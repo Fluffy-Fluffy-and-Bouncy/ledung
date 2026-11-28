@@ -13,8 +13,9 @@ project." "On the phone, this entire thing takes up about 75% of the height."
    Simon expects the click to show *only* that project.
 2. **Too tall on the phone.** At 390 px the header holds the title and tally, the One project / All switch, then one
    chip per project, wrapping. On a touch screen every button in the desk is at least 44 px tall (issue #176), so 8
-   projects wrap to about four rows of chips: with the title and the switch, roughly 300 px of an 844 px screen before
-   the first question, and more with longer names.
+   projects wrap to four rows of chips. Measured on a throwaway Ledung with 9 projects
+   ([before-390.png](waiting-filter-522/before-390.png)): the header ends at 357 px of an 844 px screen (42%), and the
+   first question starts at 472 px. Simon's 75% is with the phone's own browser bars, banners and longer names on top.
 
 ## What it does
 
@@ -47,9 +48,9 @@ Keys stay: **A** switches between All and the last single project, **P** steps t
 - **P2. A picker button.** One button, `All projects · 12 ▾` (or `Shop · 3 ▾`), opening a sheet listing every
   project with its count, and the hide ticks under it. Shortest (one row), but the per-project counts are only in
   the sheet, which comes close to "a project's count disappearing on the phone".
-- **P3. Only projects with something waiting, the rest folded.** Chips for projects with a count above 0, then
-  `+5` for the others. Short, but the row changes as counts change (Must NOT: the filter jumping or reflowing while
-  counts change).
+- **P3. Only projects with something waiting, the rest folded.** Chips for projects with a count above 0, wrapping,
+  then `+2` for the others. With 7 of 9 projects waiting it is still three rows (27%), and the row changes as counts
+  change (Must NOT: the filter jumping or reflowing while counts change).
 
 At 1280 px all options keep every project and its count visible in one wrapping row, as today (Done looks like 5).
 The chip width is held while a count changes (tabular figures, a minimum width for the count), so nothing reflows.
@@ -64,19 +65,30 @@ The chip width is held while a count changes (tabular figures, a minimum width f
 
 ## What is shown
 
-The mock-ups for Simon's choice, dark mode, each at 390 × 844 and 1280 × 800 with 9 stand-in projects (generic names,
-counts from 0 to 7, one long name, one project hidden):
+The shots are in [waiting-filter-522/](waiting-filter-522/), dark mode, each at 390 × 844 (phone, touch) and
+1280 × 800. They were taken on a throwaway Ledung on port 4394 at `ee9c3c08` (origin/main) with 9 stand-in projects
+(counts 7, 3, 0, 1, 2, 5, 1, 0, 4; one long name), by [shots.ts](waiting-filter-522/shots.ts). The "before" shots are
+the real page. The others are **mock-ups drawn over the real page**: only the filter in the header is replaced, so the
+tally ("23 waiting") and the list below still show every project, even where a mock-up has Willow hidden or Quarry
+picked. [measures.txt](waiting-filter-522/measures.txt) has where the header ends and where the first question starts
+in each.
 
-| Shot | What it shows |
-|---|---|
-| `522-before-*` | Today's filter from `main`, All pressed, on a throwaway Ledung. |
-| `522-a-p1-*` | Click rule A with the one-row phone filter: All lit; then one project lit after a click. |
-| `522-a-hide-*` | A's ⋯ Hide… menu open, one project unticked and its chip dimmed. |
-| `522-b-p1-*` | Click rule B: switch and ✓ box kept, one row on the phone. |
-| `522-a-p2-*` | A with the picker button on the phone, closed and open. |
-| `522-badge-*` | A after a sidebar badge click: the badge's project lit, the "Showing:" line. |
+| Shot (`-390`, `-1280`) | What it shows | Header at 390 |
+|---|---|---|
+| `before` | Today: the One project / All switch, then a checkbox chip per project, All pressed. | 357 px, 42% |
+| `A-P1` | **A + P1**: All is the first chip and lit; one row that scrolls sideways on the phone. | 136 px, 16% |
+| `A-P1-one-project` | A after a click on Quarry: only Quarry lit, scrolled into view. | 136 px, 16% |
+| `A-hide-menu` | A's ⋯ Hide… menu open, Willow unticked; its chip dimmed and struck through, its count kept. | 136 px, 16% |
+| `B-P1` | **B**: the switch kept; a name click shows only that project, the ✓ box hides it. One row on the phone. | 142 px, 17% |
+| `C-P1` | **C**: no extra control; after a long-press on Willow, "Willow hidden from All · Undo" under the row. | 165 px, 20% |
+| `A-P2` | **P2**: one picker button, "All projects · 22 ▾", and "1 hidden". | 136 px, 16% |
+| `A-P2-open` | P2 open: a sheet from the bottom on the phone, a menu at 1280; each project with its count and Hide. | 136 px, 16% |
+| `A-P3` | **P3**: only projects with something waiting, wrapping, then +2 and ⋯ Hide…. At 1280 the same as A-P1. | 225 px, 27% |
+| `badge-before` | #322 today: a sidebar badge (Thistle) opens the view with "Showing: Thistle · Show all". | 308 px, 36% |
+| `badge-A` | The same under A: Thistle's chip lit, the Showing line unchanged. At 390 the lit chip is scrolled into view. | 136 px, 16% |
 
-P3 and C are described, not mocked, unless Simon wants them seen.
+At 1280 every option keeps all projects and their counts on one or two lines (header 134 px against 152 today), except
+P2, which folds them into the button (63 px). The phone shots have no keyboard hints (touch), as the real page.
 
 ## Security
 
@@ -84,9 +96,7 @@ None changed: the filter is page state kept in the browser; no new API, nothing 
 
 ## Parts
 
-1. **Mock-ups.** Before shots from `main` on a throwaway Ledung (test port 4390–4399, its own config and data, 9
-   empty throwaway projects, stand-in questions); after shots from a branch build of the options. Done when: the
-   shots above exist in `docs/steps/waiting-filter-522/`, and Simon has picked a click rule and a phone filter.
+1. **Mock-ups.** Done: the shots above. Done when Simon has picked a click rule and a phone filter.
 2. **The click rule** as picked, in `filterControls` and the keys. Done when: with All shown, one click on a project
    shows only its items; one click on All brings back everything with the hidden list intact; hiding never happens on
    a plain click on a name; tests for the filter changes in `waitingLists.ts` (pure, so testable like `focusFilter`).
