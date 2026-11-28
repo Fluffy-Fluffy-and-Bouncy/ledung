@@ -427,6 +427,9 @@ export const api = {
   /** Removes an Allow always rule (issue #225). */
   removeAllowedCall: (project: string, id: number) =>
     call<ProjectInfo>('POST', `/api/projects/${encodeURIComponent(project)}/allowed-remove`, { id }),
+  /** The field a tracker tool's signature goes in, or null for None (issue #513 part 3). */
+  setTrackerField: (project: string, tool: string, field: string | null) =>
+    call<ProjectInfo>('POST', `/api/projects/${encodeURIComponent(project)}/tracker-field`, { tool, field }),
   messageManager: (name: string, text: string) => call<SessionInfo>('POST', `/api/projects/${encodeURIComponent(name)}/manager`, { text }),
   browse: (path?: string) => call<FolderListingView>('GET', `/api/browse${path ? `?path=${encodeURIComponent(path)}` : ''}`),
   containers: () => call<ContainerInfoView[]>('GET', '/api/containers'),

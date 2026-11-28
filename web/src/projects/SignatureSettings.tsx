@@ -5,6 +5,7 @@ import {
   LEDUNG_DEFAULT_SIGNATURE, PLACE_LABELS, SIGNATURE_MAX, SIGNATURE_PLACES, emptyTexts, fillSignature, sameTexts, unknownFillIn, type SignaturePlace,
 } from '../../../src/shared/signature.ts';
 import { usePlainTyping } from '../usePlainTyping.ts';
+import type { TrackerToolInfo } from '../../../src/shared/protocol.ts';
 import type { Settings } from './projectSettings.ts';
 
 /** What each place's text replaces or where it goes, under its name. */
@@ -39,7 +40,49 @@ function GrowingBox(props: TextareaHTMLAttributes<HTMLTextAreaElement> & { value
   return <textarea ref={ref} rows={1} {...typing} {...props} />;
 }
 
-export function SignatureSettings({ value, onChange, userName, project }: { value: Settings; onChange: (s: Settings) => void; userName: string; project: string }) {
+/**
+ * Other servers' write tools its sessions used (issue #513 part 3), each with the field its signature goes in. A tool's
+ * first call is asked about here afterwards ("Which field?"); None means it is never signed. A choice is saved at once,
+ * as Allow always's Remove is, and the tool's next call uses it.
+ */
+function TrackerTools({ tools, asking, onField }: { tools: TrackerToolInfo[]; asking: boolean; onField: (tool: string, field: string | null) => void }) {
+  return (
+    <>
+      <h4>Tracker tools</h4>
+      {tools.length === 0
+        ? <p className="muted small-note">None yet. The first time a session uses another server's tool that posts (Linear's create comment, say), it is listed here to choose which field gets the signature.</p>
+        : (
+          <ul className="tracker-tools">
+            {tools.map((t) => {
+              const waiting = !t.answered && asking;
+              const id = `tracker-${t.tool}`;
+              return (
+                <li key={t.tool} className={waiting ? 'waiting' : ''}>
+                  <label htmlFor={id}>{t.label}</label>
+                  <select id={id} value={t.answered ? t.field ?? '' : '?'} className={waiting ? 'wait' : ''}
+                    onChange={(e) => onField(t.tool, e.target.value === '' ? null : e.target.value)}>
+                    {!t.answered && <option value="?" disabled>{asking ? 'Which field?' : 'Not chosen'}</option>}
+                    {t.fields.map((f) => <option key={f} value={f}>{f}</option>)}
+                    <option value="">None (never signed)</option>
+                  </select>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+      <p className="muted small-note">
+        Asked once per tool; its first call goes out unsigned. None means that tool is never signed.
+        {asking ? '' : ' With Other trackers empty or the signature off, nothing is asked or signed.'} Posts through these tools are recorded either way while Record outside posts is on.
+      </p>
+    </>
+  );
+}
+
+export function SignatureSettings({ value, onChange, userName, project, trackers, onTrackerField }: {
+  value: Settings; onChange: (s: Settings) => void; userName: string; project: string;
+  /** Its tracker tools as saved, and choosing a tool's field (issue #513 part 3). */
+  trackers: TrackerToolInfo[]; onTrackerField: (tool: string, field: string | null) => void;
+}) {
   const [confirming, setConfirming] = useState(false);
   const off = value.signatureOff;
   const edited = !off && !sameTexts(value.signature, LEDUNG_DEFAULT_SIGNATURE);
@@ -88,7 +131,6 @@ export function SignatureSettings({ value, onChange, userName, project }: { valu
       <p className="muted small-note">
         Fill-ins: <code>{'{user}'}</code> <code>{'{project}'}</code> <code>{'{run}'}</code> <code>{'{workflow}'}</code> <code>{'{model}'}</code>. A line whose fill-ins are empty (outside a run, {'{run}'} and {'{workflow}'}) is left out.
         <br />If a repo or your employer asks for AI involvement to be stated, keep a line that says so.
-        <br />Other trackers get their text in a later update; GitHub's PR descriptions, commits, new issues, comments and reviews get theirs now.
       </p>
       {!off && (
         <>
@@ -99,6 +141,7 @@ export function SignatureSettings({ value, onChange, userName, project }: { valu
           </div>
         </>
       )}
+      <TrackerTools tools={trackers} asking={!off && !!value.signature.trackers.trim()} onField={onTrackerField} />
       <h4>Outbox</h4>
       <label className="toggle">
         <input type="checkbox" checked={value.recordPosts} onChange={(e) => onChange({ ...value, recordPosts: e.target.checked })} />

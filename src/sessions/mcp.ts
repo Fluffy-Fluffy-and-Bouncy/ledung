@@ -86,6 +86,20 @@ export async function mcpToolDescriptions(q: McpQuery, timeoutMs = STATUS_TIMEOU
 }
 
 /**
+ * The session's servers as Claude Code lists them, tools included (issue #513 part 3: other trackers' write tools).
+ * Empty when Claude Code can't say; never throws.
+ */
+export async function mcpServerList(q: McpQuery, timeoutMs = STATUS_TIMEOUT_MS): Promise<unknown[]> {
+  try {
+    if (typeof q.mcpServerStatus !== 'function') return [];
+    const list = await within(q.mcpServerStatus(), timeoutMs, 'the MCP status');
+    return Array.isArray(list) ? list : [];
+  } catch {
+    return [];
+  }
+}
+
+/**
  * Reconnects one server the session already has, then gives the status as it is after. Only a name
  * Claude Code just listed: nothing here can add a server, which a level B session must never gain.
  */

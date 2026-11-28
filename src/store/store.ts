@@ -18,6 +18,7 @@ import type {
   TurnResource,
 } from '../shared/protocol.ts';
 import type { IdleFacts } from '../sessions/idle.ts';
+import type { TrackerPost, TrackerToolInfo } from '../sessions/trackers.ts';
 import type { AwayRecord } from '../sessions/away.ts';
 import { isAskUser, quietTexts, type TurnEntry } from '../shared/quiet-reply.ts';
 import { elevates, raisesUac } from '../shared/elevation.ts';
@@ -112,6 +113,18 @@ function toAllowedCall(r: Row): AllowedCall {
     id: Number(r.id), project: r.project, toolName: r.tool_name, command: r.command, sensitive: r.sensitive === 1,
     allowedBy: r.allowed_by, questionId: Number(r.question_id), createdAt: Number(r.created_at),
   };
+}
+
+function toTrackerTool(r: Row): TrackerToolInfo {
+  let fields: string[] = [];
+  try {
+    const parsed = JSON.parse(r.fields);
+    if (Array.isArray(parsed)) fields = parsed.filter((f): f is string => typeof f === 'string');
+  } catch {
+    // An unreadable list offers None only.
+  }
+  const answered = r.answered === 1;
+  return { tool: r.tool, label: r.label, fields, answered, ...(answered ? { field: r.field ?? null } : {}) };
 }
 
 function toQuestion(r: Row): QuestionInfo {
@@ -920,6 +933,62 @@ export class Store {
   /** Removes one, from the project's settings; false when it is not that project's (or gone already). */
   removeAllowedCall(project: string, id: number): boolean {
     return Number(this.db.prepare('DELETE FROM allowed_calls WHERE id = ? AND project = ?').run(id, project).changes) === 1;
+  }
+
+  // --- Other trackers (issue #513 part 3) ----------------------------------------------------------------------
+
+  /** A project's tracker write tools, the ones still to be asked first, then by name. */
+  trackerTools(project: string): TrackerToolInfo[] {
+    return this.db.prepare('SELECT * FROM tracker_tools WHERE project = ? ORDER BY answered, label').all(project).map((r) => toTrackerTool(r as Row));
+  }
+
+  trackerTool(project: string, tool: string): TrackerToolInfo | null {
+    const r = this.db.prepare('SELECT * FROM tracker_tools WHERE project = ? AND tool = ?').get(project, tool) as Row | undefined;
+    return r ? toTrackerTool(r) : null;
+  }
+
+  /**
+   * A write tool's first call in a project: it waits for the person's choice of field. One already known keeps its
+   * answer; one still waiting adds the fields this call had. True when it is new (the project's badge appears).
+   */
+  noteTrackerTool(project: string, tool: string, label: string, fields: string[]): boolean {
+    const known = this.trackerTool(project, tool);
+    if (known) {
+      const more = fields.filter((f) => !known.fields.includes(f));
+      if (!known.answered && more.length) this.db.prepare('UPDATE tracker_tools SET fields = ? WHERE project = ? AND tool = ?').run(JSON.stringify([...known.fields, ...more].slice(0, 50)), project, tool);
+      return false;
+    }
+    this.db.prepare('INSERT INTO tracker_tools (project, tool, label, fields, at) VALUES (?, ?, ?, ?, ?)').run(project, tool, label, JSON.stringify(fields.slice(0, 50)), Date.now());
+    return true;
+  }
+
+  /** The person's choice for a tool: a field it offered, or null for None. False when the project has no such tool. */
+  setTrackerField(project: string, tool: string, field: string | null): boolean {
+    return Number(this.db.prepare('UPDATE tracker_tools SET field = ?, answered = 1 WHERE project = ? AND tool = ?').run(field, project, tool).changes) === 1;
+  }
+
+  /** A write that went out; posts older than 30 days go at the same time (the Outbox keeps 30 days). */
+  addTrackerPost(p: TrackerPost, at = Date.now()): void {
+    this.db.prepare(`INSERT INTO tracker_posts (at, project, session_id, run, server, tool, target, url, signed, body_hash, ok, listed)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      .run(at, p.project, p.sessionId, p.run, p.server, p.tool, p.target, p.url, p.signed ? 1 : 0, p.bodyHash, p.ok ? 1 : 0, p.listed ? 1 : 0);
+    this.db.prepare('DELETE FROM tracker_posts WHERE at < ?').run(at - 30 * 24 * 3600 * 1000);
+  }
+
+  /**
+   * The same tool, target and body went out from the project since `since`: a repeat, not signed again. A call that
+   * failed doesn't count, so trying it again is signed.
+   */
+  trackerRepeat(project: string, tool: string, target: string, hash: string, since: number): boolean {
+    return !!this.db.prepare('SELECT 1 FROM tracker_posts WHERE project = ? AND tool = ? AND target = ? AND body_hash = ? AND ok = 1 AND at >= ? LIMIT 1').get(project, tool, target, hash, since);
+  }
+
+  /** A project's recorded tracker writes, newest first (the Outbox in part 4). */
+  trackerPosts(project: string, limit = 200): (TrackerPost & { at: number })[] {
+    return (this.db.prepare('SELECT * FROM tracker_posts WHERE project = ? AND listed = 1 ORDER BY at DESC, id DESC LIMIT ?').all(project, limit) as Row[]).map((r) => ({
+      at: Number(r.at), project: r.project, sessionId: r.session_id, run: r.run ?? null, server: r.server, tool: r.tool, target: r.target,
+      url: r.url ?? null, signed: r.signed === 1, bodyHash: r.body_hash ?? null, ok: r.ok === 1, listed: true,
+    }));
   }
 
   /** The user answered this question on this computer (issue #263); false for any other answer. */

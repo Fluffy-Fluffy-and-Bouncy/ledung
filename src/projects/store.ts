@@ -70,6 +70,8 @@ export class ProjectStore {
     this.db.prepare('DELETE FROM projects WHERE name = ?').run(project.name);
     // A removed project's Allow always rules don't come back with a new one of its name (issue #225).
     this.db.prepare('DELETE FROM allowed_calls WHERE project = ?').run(project.name);
+    // Nor its tracker tools' fields (issue #513 part 3): the new project is asked afresh.
+    this.db.prepare('DELETE FROM tracker_tools WHERE project = ?').run(project.name);
     this.db.prepare('INSERT INTO projects (name, data, manager_id, created_at) VALUES (?, ?, ?, ?)')
       .run(project.name, JSON.stringify(project), managerId, Date.now());
     return this.get(project.name)!;
@@ -119,12 +121,16 @@ export class ProjectStore {
       'UPDATE command_calls SET project = ? WHERE project = ?',
       // Its Allow always rules (issue #225).
       'UPDATE allowed_calls SET project = ? WHERE project = ?',
+      // Its tracker tools' fields and what went out through them (issue #513 part 3).
+      'UPDATE OR REPLACE tracker_tools SET project = ? WHERE project = ?',
+      'UPDATE tracker_posts SET project = ? WHERE project = ?',
     ];
     this.db.exec('BEGIN');
     try {
       this.db.prepare('DELETE FROM projects WHERE name = ? AND removed_at IS NOT NULL').run(project.name);
       this.db.prepare('DELETE FROM board_projects WHERE name = ?').run(project.name);
       this.db.prepare('DELETE FROM allowed_calls WHERE project = ?').run(project.name);
+      this.db.prepare('DELETE FROM tracker_tools WHERE project = ?').run(project.name);
       this.db.prepare('UPDATE projects SET name = ?, data = ? WHERE name = ? AND removed_at IS NULL').run(project.name, JSON.stringify(project), from);
       // Its manager's title, while it is still the one Ledung gave it ("Manager: <project>", start).
       this.db.prepare(`UPDATE sessions SET title = ? WHERE project = ? AND role = 'manager' AND title = ?`).run(`Manager: ${project.name}`, from, `Manager: ${from}`);

@@ -136,6 +136,21 @@ export function standInTexts(launch: SignatureLaunch, model: string): { newIssue
   return { newIssue: fill('newIssue'), issueComment: fill('issueComment'), prComment: fill('prComment'), pr: fill('pr') };
 }
 
+/** The other-trackers text for a session (issue #513 part 3), filled in; "" when Off or emptied: nothing asked or signed. */
+export function trackerText(launch: SignatureLaunch, model: string): string {
+  if (launch.off) return '';
+  return fillSignature(launch.texts.trackers, { ...launch.values, model });
+}
+
+/**
+ * The tracker tools still waiting for the person's choice of field (issue #513 part 3), as saved: none while the
+ * project's other-trackers text is empty or Off, when nothing is asked.
+ */
+export function trackerToolsWaiting<T extends { answered: boolean }>(setting: SignatureSetting | null | undefined, tools: readonly T[] | undefined): T[] {
+  if (!signatureTexts(setting).trackers.trim()) return [];
+  return (tools ?? []).filter((t) => !t.answered);
+}
+
 /**
  * Claude Code's `attribution` setting for a session: false when Off (no line at all, Claude Code's included), else the
  * project's commit and PR texts filled in, where an empty text gives no line in that place (checked 2026-11-27 with
