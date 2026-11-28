@@ -54,9 +54,11 @@ test("the write tools are every other server's, never Ledung's own or an in-proc
     { name: 'other-sdk', source: 'sdk', tools: [{ name: 'create_thing' }] },
     { name: 'linear', source: 'user', serverInfo: { name: 'linear-mcp' }, tools: [{ name: 'create_comment' }, { name: 'list_issues' }, { name: 'update_issue', annotations: { readOnly: true } }] },
     { name: 'my.github', source: 'project', serverInfo: { name: 'github-mcp-server' }, tools: [{ name: 'add_issue_comment' }] },
+    { name: 'lookalike', source: 'user', serverInfo: { name: 'my-github-mirror' }, tools: [{ name: 'add_comment' }] },
     { name: 'broken', source: 'user' },
   ], ['ledung']);
-  assert.deepEqual([...found.keys()], ['mcp__linear__create_comment', 'mcp__my_github__add_issue_comment']);
+  assert.deepEqual([...found.keys()], ['mcp__linear__create_comment', 'mcp__my_github__add_issue_comment', 'mcp__lookalike__add_comment']);
+  assert.equal(found.get('mcp__lookalike__add_comment')!.marker, false, "only GitHub's own server name");
   assert.deepEqual(found.get('mcp__linear__create_comment'), { server: 'linear', tool: 'create_comment', label: 'linear: create_comment', marker: false });
   assert.equal(found.get('mcp__my_github__add_issue_comment')!.marker, true);
 });
@@ -67,6 +69,16 @@ test('the fields offered are the string ones, body-like first and ids last; the 
   assert.equal(targetOf(input, 'body'), 'ENG-12');
   assert.equal(targetOf({ number: 42, body: 'x' }, 'body'), '42');
   assert.equal(targetOf({ body: 'x' }, 'body'), '');
+});
+
+test("a secret-looking field is never a target and never offered, even when it looks like an id", () => {
+  assert.equal(targetOf({ api_key: 'sk-live-123', issue_key: 'E-1', body: 'hi' }, 'body'), 'E-1');
+  assert.equal(targetOf({ apiKey: 'sk-2', issueId: 'E-1' }, null), 'E-1');
+  for (const k of ['accessKey', 'private_key', 'session_key', 'auth_token', 'tokenId', 'secret_id', 'password', 'clientSecretKey', 'credential_id']) {
+    assert.equal(targetOf({ [k]: 'hidden', number: 7 }, null), '7', k);
+    assert.deepEqual(stringFields({ [k]: 'hidden', body: 'b' }), ['body'], k);
+  }
+  assert.equal(targetOf({ api_key: 'sk-3' }, null), '', 'only a secret: no target at all');
 });
 
 test('a tracker body is signed once: never with the marker, its text at the end, or "via Ledung" anywhere', () => {
@@ -85,6 +97,10 @@ test('a tracker body is signed once: never with the marker, its text at the end,
 test('the link is the first web address in the result', () => {
   assert.equal(urlIn({ content: [{ type: 'text', text: '{"id":"c1","url":"https://linear.app/x/issue/ENG-12#comment-c1"}' }] }), 'https://linear.app/x/issue/ENG-12#comment-c1');
   assert.equal(urlIn('created, no link'), null);
+  // The query is dropped: a presigned or tokenised link is never stored whole.
+  assert.equal(urlIn('see https://files.example/a.png?X-Amz-Signature=abc&token=t'), 'https://files.example/a.png');
+  assert.equal(urlIn('https://t.example/i/7?key=s#c2'), 'https://t.example/i/7#c2');
+  assert.equal(urlIn('https://u:pw@t.example/i/7'), 'https://t.example/i/7', 'no user or password either');
 });
 
 test("a signed input rides on every allow and ask; with no decision it goes alone; a refusal isn't touched", () => {

@@ -81,7 +81,8 @@ export function writeToolsOf(list: readonly ListedServer[], own: readonly string
   for (const s of list) {
     const server = String(s?.name ?? '');
     if (!server || own.includes(server) || s.source === 'sdk') continue;
-    const github = /github/i.test(String(s.serverInfo?.name ?? '')) || /^github$/i.test(server);
+    // GitHub's own server only (review of PR #523, finding 3): a lookalike's site may show the comment as text.
+    const github = /^github(-mcp-server)?$/i.test(String(s.serverInfo?.name ?? '')) || /^github$/i.test(server);
     for (const t of Array.isArray(s.tools) ? s.tools as ListedTool[] : []) {
       if (!t || !isWriteTool(t)) continue;
       const tool = String(t.name).replace(/^mcp__.*?__/, '');
@@ -91,6 +92,11 @@ export function writeToolsOf(list: readonly ListedServer[], own: readonly string
   return found;
 }
 
+/**
+ * Fields that may hold a secret: their values are never stored, as a target or otherwise, and they are never offered
+ * for the signature (review of PR #523, finding 1: `api_key` matched the id rule and was kept as a post's target).
+ */
+const SECRET_FIELD = /(token|secret|passw(or)?d|auth|credential|cookie|api[_-]?key|access[_-]?key|private[_-]?key|session[_-]?key|signing[_-]?key|client[_-]?key)/i;
 /** Fields that name what a call is about, never offered for the signature first. */
 const ID_FIELD = /(^id$|_id$|Id$|^key$|_key$|Key$|^number$|_number$|Number$|^uuid$|url$|Url$|_url$)/;
 /** Fields a signature usually goes in, offered first. */
@@ -98,7 +104,7 @@ const BODY_FIELD = /^(body|text|content|comment|description|message|markdown)$/i
 
 /** A call's string fields, as the question offers them: body-like first, ids last. */
 export function stringFields(input: Record<string, unknown>): string[] {
-  const names = Object.keys(input).filter((k) => typeof input[k] === 'string');
+  const names = Object.keys(input).filter((k) => typeof input[k] === 'string' && !SECRET_FIELD.test(k));
   const rank = (k: string) => (BODY_FIELD.test(k) ? 0 : ID_FIELD.test(k) ? 2 : 1);
   return names.sort((a, b) => rank(a) - rank(b));
 }
@@ -106,7 +112,7 @@ export function stringFields(input: Record<string, unknown>): string[] {
 /** What the call is about, for the repeat check: the first id-like field's value; "" when there is none. */
 export function targetOf(input: Record<string, unknown>, except: string | null): string {
   for (const [k, v] of Object.entries(input)) {
-    if (k === except || !ID_FIELD.test(k)) continue;
+    if (k === except || SECRET_FIELD.test(k) || !ID_FIELD.test(k)) continue;
     if (typeof v === 'string' && v.trim()) return v.trim().slice(0, 300);
     if (typeof v === 'number' && Number.isFinite(v)) return String(v);
   }
@@ -129,7 +135,10 @@ export function signTrackerBody(body: string, text: string, run: string | null, 
   return `${body.replace(/\s+$/, '')}\n\n${text}${withMarker ? `\n${marker(run)}` : ''}`;
 }
 
-/** The first web address in a tool's result, for the Outbox's link; null: none. */
+/**
+ * The first web address in a tool's result, for the Outbox's link; null: none. Its query is dropped, so a presigned or
+ * tokenised link is never stored whole; the #fragment stays, as it points at the comment (review of PR #523, finding 2).
+ */
 export function urlIn(response: unknown): string | null {
   let text: string;
   try {
@@ -138,7 +147,13 @@ export function urlIn(response: unknown): string | null {
     return null;
   }
   const m = /https?:\/\/[^\s"'<>\\)\]]+/.exec(text.slice(0, 200_000));
-  return m ? m[0].slice(0, 500) : null;
+  if (!m) return null;
+  try {
+    const u = new URL(m[0]);
+    return `${u.origin}${u.pathname}${u.hash}`.slice(0, 500);
+  } catch {
+    return null;
+  }
 }
 
 /** A write that went out, as Ledung records it (no body: only a hash for the repeat check). */
