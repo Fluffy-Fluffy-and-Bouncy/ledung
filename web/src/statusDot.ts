@@ -6,7 +6,6 @@
 // gets a muted title, so the row still says what the dot said.
 import type { SessionInfo } from '../../src/shared/protocol.ts';
 import { statusLabel } from './sessionStatus.ts';
-import { asleep } from '../../src/shared/idle-stop.ts';
 
 export const STATUS_DOT_KEY = 'ledung.statusDot';
 
@@ -29,6 +28,6 @@ export function saveStatusDot(store: DotStore, on: boolean): void {
 /** How a sidebar row shows its status: the dot, or, with the dot off, a tooltip and a muted title once ended. */
 export function rowStatus(dot: boolean, s: Pick<SessionInfo, 'status'> & Partial<Pick<SessionInfo, 'role' | 'endReason'>>): { dot: boolean; tooltip?: string; ended: boolean } {
   if (dot) return { dot: true, ended: false };
-  // An asleep manager keeps its ship, so its title is not muted (issue #524).
-  return { dot: false, tooltip: statusLabel(s), ended: s.status === 'ended' && !asleep(s) };
+  // An asleep manager is muted like an ended one, its empty sea saying it still listens (issue #527).
+  return { dot: false, tooltip: statusLabel(s), ended: s.status === 'ended' };
 }

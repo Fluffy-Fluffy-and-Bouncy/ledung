@@ -143,7 +143,7 @@ a.ctab:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .name-editor { font: inherit; flex: 1; min-width: 0; width: 100%; padding: 0.15rem 0.35rem; }
 .session-head h2 .name-editor { width: min(28rem, 100%); }
 .session-head h2 button.rename { display: inline-grid; width: 1.6rem; height: 1.6rem; margin-left: 0.2rem; vertical-align: middle; font-size: 0.85rem; }
-/* The session's ship, narrow: blue while it works, grey otherwise, red as it goes down */
+/* The session's ship, narrow: blue while it works, grey otherwise (an asleep manager's empty sea too, #527), red as it goes down */
 .session-ship { flex-shrink: 0; color: var(--muted); line-height: 0; }
 .session-ship.running, .session-ship.stopping { color: var(--accent); }
 .session-ship.ended { color: var(--danger); }
