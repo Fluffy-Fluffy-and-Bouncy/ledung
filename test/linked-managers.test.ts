@@ -127,7 +127,7 @@ test('as on one computer: an ended manager is woken, which resumes it; a wrong i
   await assert.rejects(mac.m.messageComputerManager('mac-Ledung', 'PC', 'pc-Nobody', 'hi'), /pc-Nobody is not a manager there/);
   pc.store.updateSession('pc-WebInfra', { status: 'ended', endReason: 'Stopped after 3 h idle.' });
   // Issue #524: the wake resumes an ended manager on that computer (its SessionManager, test/manager-wake.test.ts).
-  assert.match(await mac.m.messageComputerManager('mac-Ledung', 'PC', 'pc-WebInfra', 'hi'), /"Manager: WebInfra" had ended; it is resumed and gets your message once it is up/);
+  assert.match(await mac.m.messageComputerManager('mac-Ledung', 'PC', 'pc-WebInfra', 'hi'), /"Manager: WebInfra" had ended; your message waits for it, and Ledung is resuming it\./);
   assert.match(inbox(pc, 'pc-WebInfra')[0]!.text, /\n\nhi\n/);
   assert.deepEqual(pc.woken, ['pc-WebInfra']);
   pc.offline = true;

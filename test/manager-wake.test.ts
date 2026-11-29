@@ -143,6 +143,8 @@ for (const reason of STOPS) {
       ['a run\'s step', (t) => t.inner.flowRuns.p.tell('mgr-p', 'Your next step: Build.'), /Your next step: Build\./],
       ['an order\'s note (the morning report)', (t) => t.inner.orders.o.tell('mgr-p', 'While you were away: 2 orders done.'), /While you were away/],
       ['away mode\'s end', (t) => { t.manager.setAway('23:59', ['computerControl']); t.manager.away.end(); }, /./],
+      // Away mode changed while away so that computer control ends: the note a (re)start of away mode sends (Away.start).
+      ['away mode\'s "computer control ended"', (t) => { t.manager.setAway('23:59', ['computerControl']); t.manager.setAway('23:59', []); }, /./],
     ];
     for (const [what, wake, text] of kinds) {
       const t = asleepManager(reason);
@@ -239,6 +241,9 @@ test('#524: while Ledung shuts down, its sessions\' ends do not resume their sto
   assert.equal(t.fakes.get('worker')!.stops.length, 1, 'the worker was stopped by the shutdown');
   t.inner.management.onEnded('worker', 'Ledung was shut down. Resume to continue.');
   await flush();
+  // Nor does another manager's message_manager in that window (self-check finding 2): kept for it, and the sender told.
+  await assert.rejects(t.inner.management.messageManager('mgr-q', 'mgr-p', 'Late.'), /could not be resumed: Ledung is shutting down\./);
+  assert.ok(t.store.undeliveredInbox('mgr-p').some((i) => /Late\./.test(i.text)));
   assert.deepEqual(t.resumed, []);
   // Positive branch: the same note on a Ledung that is not shutting down does resume it.
   const u = asleepManager('Stopped by Simon.');

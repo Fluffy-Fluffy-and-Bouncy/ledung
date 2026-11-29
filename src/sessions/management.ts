@@ -1397,7 +1397,8 @@ ${note}`);
     this.wakeFromComputer(to.id);
     // Fetched once this call has answered, so the sender has its answer first (issue #159).
     if (remote.length) setImmediate(() => this.fetchStreams(link, to.id, remote));
-    return to.status === 'ended' ? `Manager "${to.title}" had ended; it is resumed and gets your message once it is up.` : `Sent to manager "${to.title}".`;
+    // The resume runs after this answer, so it can't say how that went (self-check of #524, finding 1): only that it is tried.
+    return to.status === 'ended' ? `Manager "${to.title}" had ended; your message waits for it, and Ledung is resuming it.` : `Sent to manager "${to.title}".`;
   }
 
   /** How streamed files are fetched; tests make the waits short. */
