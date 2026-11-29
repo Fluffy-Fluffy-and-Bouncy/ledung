@@ -97,16 +97,22 @@ test('#391: a start that fails before its resume step (a port in use) leaves eve
   assert.deepEqual(ledung(first.store).manager.managersRunningAtStop([]).sort(), ['m-clean', 'm-crashed'], 'both still found');
 });
 
-test("#391: an away period that ran out while Ledung was off reaches the managers coming back, not one stopped on purpose", () => {
+test("#391: an away period that ran out while Ledung was off reaches the managers coming back; one stopped on purpose is resumed for it (#524)", () => {
   const t = ledung();
   session(t, 'm-clean', 'clean', 'ended', { reason: 'Ledung was shut down. Resume to continue.' });
   session(t, 'm-stopped', 'stopped', 'ended', { reason: 'Stopped by Simon.' });
   t.store.setMeta('managers-at-stop', JSON.stringify(['m-clean']));
   assert.deepEqual(t.manager.managersRunningAtStop([]), ['m-clean']);
+  // Claude Code's start, stood in for: which managers a wake-up resumes is what is checked.
+  const resumed: string[] = [];
+  (t.manager as unknown as { resume(id: string): Promise<unknown> }).resume = async (id) => { resumed.push(id); return t.store.getSession(id); };
   // The note away mode sends to the managers when a period ends (Away's notify), before the resume step runs.
   (t.manager as unknown as { tellManagers(text: string): void }).tellManagers('Away ended.');
   assert.deepEqual(t.store.undeliveredInbox('m-clean').map((i) => i.text), ['Away ended.'], 'waits for its resume');
-  assert.deepEqual(t.store.undeliveredInbox('m-stopped'), []);
+  // Every wake-up resumes an ended manager, whoever stopped it (Martin, Ledung question #1315); the one coming back is
+  // left to the start's own resume step.
+  assert.deepEqual(t.store.undeliveredInbox('m-stopped').map((i) => i.text), ['Away ended.']);
+  assert.deepEqual(resumed, ['m-stopped']);
 });
 
 test('#391: after a stop that never reached shutdown, the managers the database still calls running are found; nothing else is', () => {

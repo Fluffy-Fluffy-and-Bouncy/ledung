@@ -976,10 +976,10 @@ export function ledungToolServer(h: ToolHandlers, describe?: DescribeTools): Mcp
   // Tools that reach beyond the manager's own project; none at lockdown level B (issue #109).
   if (h.role === 'manager' && m && !h.airgap) {
     tools.push(
-      tool('list_managers', 'List the other managers that are running, on this computer and on your linked computers.', {
+      tool('list_managers', 'List the other managers, on this computer and on your linked computers: running ones, and ended ones a message resumes.', {
         computer: z.string().min(1).optional().describe('Only this linked computer, as list_managers names it.'),
       }, async (a) => safely(() => m.listManagers(a.computer))) as never,
-      tool('message_manager', 'Send a message to another manager that is running, here or on a linked computer. It arrives when that manager is free. A manager that has ended is not resumed and gets nothing: start_manager starts it with your message.', {
+      tool('message_manager', 'Send a message to another manager, here or on a linked computer. It arrives when that manager is free. A manager that has ended, stopped when idle or by hand, is resumed and then gets it.', {
         id: z.string().min(8).describe('The manager id, as list_managers shows it.'),
         computer: z.string().min(1).optional().describe('The linked computer it runs on, as list_managers names it; leave out for this computer.'),
         text: z.string().min(1),
@@ -1004,7 +1004,7 @@ export function ledungToolServer(h: ToolHandlers, describe?: DescribeTools): Mcp
         project: z.string().min(1).describe('The project name, as list_projects shows it.'),
         text: z.string().min(1).describe('The message: self-contained, what you need from that project.'),
       }, async (a) => safely(() => m.startManager(a.project, a.text))) as never,
-      tool('stop_manager', `Stop another project's manager. ${who} approves it in Ledung first. message_manager doesn't reach it once stopped; start_manager starts it again.`, {
+      tool('stop_manager', `Stop another project's manager. ${who} approves it in Ledung first. The next message to it, message_manager too, resumes it.`, {
         project: z.string().min(1).describe('The project name, as list_projects shows it.'),
       }, async (a) => safely(() => m.stopManager(a.project))) as never,
       tool('project_settings', `Read the workflow settings of a project that isn't locked, your own too, or of every project, as JSON: the fields set_project_settings changes, and the workflow it follows. Only if ${who} switched these tools on for your project.`, {

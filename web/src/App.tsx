@@ -77,7 +77,7 @@ import { nameTint, withChatsColour } from './nameTint.ts';
 import { LockdownFrame } from './components/LockdownFrame.tsx';
 import { frameLevel, LOCK_HINT } from './lockdownFrame.ts';
 import { useLedung, type Connection } from './useLedung.ts';
-import { STATUS_LABEL, statusLook } from './sessionStatus.ts';
+import { statusLabel, statusLook } from './sessionStatus.ts';
 import { useNotifications } from './useNotifications.ts';
 import { followFramingApp, isMacLike, newWindowTitle, openNewWindow, type NewWindowHost } from './newWindow.ts';
 import { desktopRestart, RESTART_LINE, type DesktopUpdateHost } from './desktopUpdate.ts';
@@ -1126,7 +1126,7 @@ const Sidebar = memo(function Sidebar(props: {
           data-drag={group ?? undefined}
           data-drag-id={group ? s.id : undefined}
         >
-          {rowStatus(dotShown, s).dot && <span className={`dot ${waitingToStart(props.machine, s) ? 'queued' : statusLook(s)}`} title={waitingToStart(props.machine, s) ? 'Waiting to start' : waitingForReservation(props.machine, s) && s.status === 'idle' ? 'Waiting for its reservation' : STATUS_LABEL[s.status]} />}
+          {rowStatus(dotShown, s).dot && <span className={`dot ${waitingToStart(props.machine, s) ? 'queued' : statusLook(s)}`} title={waitingToStart(props.machine, s) ? 'Waiting to start' : waitingForReservation(props.machine, s) && s.status === 'idle' ? 'Waiting for its reservation' : statusLabel(s)} />}
           <span className="session-text">
             <span className="session-title">{s.role === 'manager' && <span className="chip">Manager</span>} <Named colour={sessionColour(s, withChatsColour(props.projects, props.chats))}>{s.title}</Named></span>
             {shows.time && <span className="session-sub">{time}</span>}
@@ -1451,7 +1451,7 @@ export function SessionView(props: {
         <button className="phone-back" aria-label="Back to the list" title="Back to the list" onClick={props.onBack}>←</button>
         <div className="session-head-text" onClick={(e) => { if (!(e.target as HTMLElement).closest('a, button')) setHeadDetails((v) => !v); }}>
           <h2>
-            <span className={`dot ${waitingToStart(ledung.machine, session) ? 'queued' : statusLook(session)} phone-dot`} title={waitingToStart(ledung.machine, session) ? 'Waiting to start' : STATUS_LABEL[session.status]} />
+            <span className={`dot ${waitingToStart(ledung.machine, session) ? 'queued' : statusLook(session)} phone-dot`} title={waitingToStart(ledung.machine, session) ? 'Waiting to start' : statusLabel(session)} />
             {session.role === 'manager' && <span className="chip">Manager</span>}{' '}
             {renaming
               ? <NameEditor value={session.title} label={`New name for ${session.title}`} onDone={() => setRenaming(false)} onSave={(name) => run(() => api.rename(session.id, name))} />
@@ -1481,7 +1481,7 @@ export function SessionView(props: {
             {/* A new session waiting for memory to start (resource limits): not "Ready" (acceptance test, finding 3). */}
             {waitingToStart(ledung.machine, session)
               ? <><span className="dot queued" /> Waiting to start: {waitingToStart(ledung.machine, session)}</>
-              : <><span className={`dot ${statusLook(session)}`} /> {STATUS_LABEL[session.status]}</>}
+              : <><span className={`dot ${statusLook(session)}`} /> {statusLabel(session)}</>}
             {session.status === 'queued' && ledung.machine && ledung.machine.line.includes(session.id) ? `: number ${ledung.machine.line.indexOf(session.id) + 1} in line` : ''}
             {session.paused ? ' · Paused' : ''}
             {waitingForReservation(ledung.machine, session) ? <span title={waitingForReservation(ledung.machine, session)!}> · Waiting for its reservation</span> : null}
