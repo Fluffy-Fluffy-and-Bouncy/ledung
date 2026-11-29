@@ -91,9 +91,9 @@ export function OutboxView(props: { projects: ProjectInfo[]; onOpen: (id: string
                   <td><span className="outbox-kind">{kindLabel(e)}</span></td>
                   <td className="outbox-post">{post(e)}</td>
                   <td>{signed(e) ?? <span className="muted">—</span>}</td>
-                  <td className="outbox-project">{e.project}</td>
+                  <td className="outbox-project"><span title={e.project}>{e.project}</span></td>
                   <td>{run(e) ?? <span className="muted">—</span>}</td>
-                  <td>{session(e)}</td>
+                  <td className="outbox-session-cell">{session(e)}</td>
                 </tr>
               ))}
             </tbody>

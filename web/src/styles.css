@@ -2226,7 +2226,7 @@ button.link-button:hover:not(:disabled) { border: none; }
 .outbox-chip.on { color: var(--text); border-color: var(--accent); }
 .outbox-body { flex: 1; overflow: auto; padding: 0.75rem 1rem 1rem; }
 .outbox-table { width: 100%; border-collapse: separate; border-spacing: 0; background: var(--panel); border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
-.outbox-table th, .outbox-table td { text-align: left; padding: 0.5rem 0.7rem; border-bottom: 1px solid var(--border); vertical-align: top; }
+.outbox-table th, .outbox-table td { text-align: left; padding: 0.5rem 0.5rem; border-bottom: 1px solid var(--border); vertical-align: top; }
 .outbox-table th { color: var(--muted); font-weight: 600; font-size: 0.8rem; background: var(--panel-2); }
 .outbox-table tr:last-child td { border-bottom: 0; }
 .outbox-when { white-space: nowrap; }
@@ -2234,7 +2234,11 @@ button.link-button:hover:not(:disabled) { border: none; }
 /* width 100% with max-width 0: the column takes the room the others leave, and never widens the table. */
 .outbox-post { width: 100%; max-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .outbox-post > a, .outbox-post > span { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.outbox-project { white-space: nowrap; }
+/* Post takes the free width (acceptance round 2 at 1280): the other columns stay as narrow as their content, and
+   Project and Session are capped and cut with "…", their full names in the tooltip. */
+.outbox-when, .outbox-project, .outbox-session-cell, .outbox-table td:nth-child(2), .outbox-table td:nth-child(4), .outbox-table td:nth-child(6) { width: 1%; white-space: nowrap; }
+.outbox-project > span { display: block; max-width: 7rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.outbox-table .outbox-session { max-width: 8rem; }
 .outbox-kind { display: inline-block; white-space: nowrap; flex: none; font-size: 0.75rem; font-weight: 600; padding: 0.05rem 0.45rem; border-radius: 4px; background: var(--panel-2); color: var(--muted); }
 .outbox-signed { color: var(--ok); }
 .outbox-signed-gh { color: var(--muted); }
