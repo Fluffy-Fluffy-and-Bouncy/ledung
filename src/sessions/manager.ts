@@ -211,6 +211,8 @@ export function resumedState(info: SessionInfo): {
 let exercised425 = false;
 let exercised96 = false;
 let exercised160 = false;
+/** The EXERCISED line of issue #524, once per run: a wake-up resumed an ended manager. */
+let exercised524 = false;
 
 /** How long the sidebar's read of which projects have a flow waits for one project (a container's docker exec). */
 const WORKFLOWS_READ_MS = 5000;
@@ -258,6 +260,10 @@ export class SessionManager {
   private readonly resuming = new Map<string, Promise<SessionInfo>>();
   /** The managers found at start that resumeManagersAtStart brings back (#391); until then they are ended. */
   private managersComingBack = new Set<string>();
+  /** Shutting down or detaching: wake-ups no longer resume ended managers (issue #524). */
+  private closing = false;
+  /** The last reason a wake-up could not resume a manager, so its chat says each reason once (issue #524). */
+  private readonly wakeFailures = new Map<string, string>();
   private idleTimer: NodeJS.Timeout | null = null;
   /** Sessions to restart with new lockdown settings once they are free (issue #109). */
   private readonly relaunching = new Set<string>();
@@ -321,7 +327,7 @@ export class SessionManager {
       tierOf: (managerId) => this.management.questionTiers(managerId)[0],
       tell: (id, text) => {
         this.store.addInbox(id, 'ledung', text);
-        this.live.get(id)?.deliver();
+        this.wakeUp(id);
       },
     });
     this.pullRequests = new PullRequestPoller({
@@ -341,8 +347,12 @@ export class SessionManager {
       publish: this.publish,
       orders: this.orders,
       away: () => this.away.current(),
-      wake: (id) => this.live.get(id)?.deliver(),
-      resume: (id) => this.resumeIfEnded(id),
+      // An ended manager is resumed by every wake-up (issue #524); a failed resume is said in its chat as well.
+      wake: (id) => this.wakeUp(id),
+      resume: (id) => this.resumeIfEnded(id).catch((e: Error) => {
+        this.wakeFailed(id, e);
+        throw e;
+      }),
       archiveSession: (id, by) => void this.archive(id, by),
       startSession: (project, task, opts) => this.start(project, task, { parentId: opts.parentId, title: opts.title, permissionMode: opts.permissionMode, model: opts.model, effort: opts.effort, profile: opts.profile, cwd: opts.cwd, before: opts.before }),
       profilesWarning: (project) => this.profilesFor(this.project(project)).warning,
@@ -901,14 +911,18 @@ export class SessionManager {
     this.publish({ type: 'config', config: status });
   }
 
-  /** Stops sessions that have been idle for the configured time, to free their processes. */
+  /**
+   * Stops sessions that have been idle for the configured time, to free their processes; a manager only when its
+   * project's setting says after how long (issue #524, off by default). Each is resumed by its next wake-up.
+   */
   async checkIdle(now = Date.now()): Promise<string[]> {
-    const minutes = this.config.idleStopMinutes;
-    if (minutes <= 0) return [];
     const stopped: string[] = [];
     for (const session of [...this.live.values()]) {
       const state = session.idleState();
-      if (!state || idleStopBlocker(state, now, minutes * 60000) !== null) continue;
+      if (!state) continue;
+      const manager = state.info.role === 'manager';
+      const minutes = manager ? this.managerIdleMinutes(session.id) : this.config.idleStopMinutes;
+      if (minutes <= 0 || idleStopBlocker(state, now, minutes * 60000, manager) !== null) continue;
       try {
         await session.stop(idleReason(minutes), { quiet: true });
         this.live.delete(session.id);
@@ -921,6 +935,13 @@ export class SessionManager {
     return stopped;
   }
 
+  /** A manager's idle time from its project's settings (issue #524); 0: never, the default, and for any other manager. */
+  private managerIdleMinutes(id: string): number {
+    const info = this.store.getSession(id);
+    const project = info ? this.projectStore.get(info.project) : undefined;
+    return project && project.managerId === id ? project.config.managerIdleStopMinutes ?? 0 : 0;
+  }
+
   get limit(): number {
     const stored = Number(this.store.getMeta(LIMIT_KEY));
     return stored >= 1 ? stored : this.config.maxWorkingSessions;
@@ -929,11 +950,59 @@ export class SessionManager {
   /** A note from Ledung to every manager that has not ended, delivered now (issue #328). */
   private tellManagers(text: string): void {
     for (const s of this.store.listSessions()) {
+      if (s.role !== 'manager') continue;
       // The managers about to be resumed at start (#391) are still ended here; their resume delivers the note.
-      if (s.role !== 'manager' || (s.status === 'ended' && !this.managersComingBack.has(s.id))) continue;
+      if (s.status === 'ended' && this.managersComingBack.has(s.id)) {
+        this.store.addInbox(s.id, 'ledung', text);
+        continue;
+      }
+      // Any other ended one is resumed for it if it is its project's manager (issue #524), whoever stopped it.
+      if (s.status === 'ended' && !this.wakesEnded(s)) continue;
       this.store.addInbox(s.id, 'ledung', text);
-      this.live.get(s.id)?.deliver();
+      this.wakeUp(s.id);
     }
+  }
+
+  /**
+   * Hands a session what waits for it in its inbox and answers. An ended manager, idle-stopped or stopped by hand, is
+   * resumed first and then gets it (issue #524; Martin, Ledung question #1315: "wake should work the same, event for a
+   * manually stopped manager"), which replaces Project-Ledung#46's rule that a message never resumes one. An ended
+   * session is left as before: its manager's own message resumes it. Two wake-ups at once share one resume (resume()).
+   */
+  private wakeUp(id: string): void {
+    const info = this.store.getSession(id);
+    if (info?.status === 'ended' && this.wakesEnded(info)) {
+      void this.resumeIfEnded(id).then(() => {
+        if (!exercised524) {
+          exercised524 = true;
+          exercisedLine(`EXERCISED #524 a wake-up resumed an ended manager (${info.endReason ?? 'no end reason'})`);
+        }
+        this.live.get(id)?.deliver();
+      }, (e: Error) => this.wakeFailed(id, e));
+      return;
+    }
+    this.live.get(id)?.deliver();
+  }
+
+  /**
+   * Whether a wake-up resumes this ended session: its project's current manager (not one a newer manager replaced,
+   * issue #515), and never while Ledung shuts down, when every session's end would otherwise wake its manager again.
+   */
+  private wakesEnded(info: SessionInfo): boolean {
+    return !this.closing && info.role === 'manager' && this.projectStore.get(info.project)?.managerId === info.id;
+  }
+
+  /**
+   * A wake-up could not resume a manager (issue #524): the person sees why in its chat, once per reason, and what woke
+   * it stays waiting in its inbox, delivered when it is next resumed, as for a session.
+   */
+  private wakeFailed(id: string, e: Error): void {
+    if (this.store.getSession(id)?.role !== 'manager') return;
+    const text = `Ledung could not resume this manager to hand it a message or note: ${e.message.replace(/^The session could not be resumed: /, '')} It waits for it; sending a message here tries again.`;
+    console.error(`Waking manager ${id}: ${e.message}`);
+    if (this.wakeFailures.get(id) === text) return;
+    this.wakeFailures.set(id, text);
+    this.publish({ type: 'message', message: this.store.addMessage(id, 'event', { text }) });
   }
 
   /** Away mode from the page (issue #35): until HH:MM, allowing merge, dev ship, computer control; again while away changes it. */
@@ -4531,6 +4600,7 @@ ${firstMessage}`);
     if (!this.resuming.has(id) && this.live.has(id) && info.status !== 'ended') return;
     const after = await this.resume(id);
     if (after.status === 'ended') throw new UserError(`The session could not be resumed: ${after.endReason ?? 'unknown reason'}`);
+    this.wakeFailures.delete(id);
   }
 
   /**
@@ -4833,6 +4903,7 @@ ${firstMessage}`);
 
   /** Lets go of every live session without stopping them; used when Ledung restarts. */
   detachAll(): void {
+    this.closing = true;
     this.monitor.stop();
     this.away.stop();
     if (this.waitTimer) clearInterval(this.waitTimer);
@@ -4847,6 +4918,8 @@ ${firstMessage}`);
     // purpose is no longer live, and one being stopped right now is 'stopping': neither is written.
     const managers = [...this.live.values()].map((s) => s.info).filter((i) => i.role === 'manager' && RUNNING_STATUSES.has(i.status)).map((i) => i.id);
     this.store.setMeta(MANAGERS_AT_STOP_KEY, JSON.stringify(managers));
+    // From here no wake-up resumes a manager (issue #524): its sessions' ends would bring it straight back.
+    this.closing = true;
     this.monitor.stop();
     this.away.stop();
     if (this.waitTimer) clearInterval(this.waitTimer);
@@ -4899,6 +4972,7 @@ function projectInfo(p: StoredProject): ProjectInfo {
     managerModel: c.managerModel ?? null,
     effort: c.effort ?? null,
     managerEffort: c.managerEffort ?? null,
+    managerIdleStopMinutes: c.managerIdleStopMinutes ?? null,
     permissionMode: c.permissionMode ?? null,
     managerGrant: c.managerGrant ?? null,
     projectToolsUnasked: c.projectToolsUnasked ?? false,
@@ -5007,6 +5081,7 @@ const FIELD_WORDS: Record<string, string> = {
   model: 'model', managerModel: "manager's model", effort: 'effort', managerEffort: "manager's effort", permissionMode: 'permission mode',
   account: 'Claude account', managerGrant: "manager's grant", workflow: 'workflow', questionTiers: 'question tiers', sensitive: 'sensitive list',
   devShipCommand: 'dev ship command', tickets: 'tickets', publishUsageName: 'usage name', usageRepo: 'usage repository',
+  managerIdleStopMinutes: "manager's idle stop",
 };
 function plainFields(line: string): string {
   const m = /^Saved (.+) for (".+")$/.exec(line);

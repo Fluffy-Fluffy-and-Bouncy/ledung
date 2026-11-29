@@ -122,13 +122,14 @@ test('a message wakes the manager on the other computer, marked as a local one i
   assert.match(inbox(mac, 'mac-Ledung')[0]!.text, /^Message from manager "Manager: WebInfra" \(pc-WebInfra\) of WebInfra on your computer "PC":\n\nGreen on Windows\./);
 });
 
-test('as on one computer: an ended manager gets nothing, a wrong id is refused, and the reason comes back', async () => {
+test('as on one computer: an ended manager is woken, which resumes it; a wrong id is refused, and the reason comes back', async () => {
   const { mac, pc } = pair();
   await assert.rejects(mac.m.messageComputerManager('mac-Ledung', 'PC', 'pc-Nobody', 'hi'), /pc-Nobody is not a manager there/);
-  pc.store.updateSession('pc-WebInfra', { status: 'ended' });
-  await assert.rejects(mac.m.messageComputerManager('mac-Ledung', 'PC', 'pc-WebInfra', 'hi'), /"Manager: WebInfra" of "WebInfra" is not running, so your message was not sent/);
-  assert.deepEqual(inbox(pc, 'pc-WebInfra'), []);
-  assert.deepEqual(pc.woken, []);
+  pc.store.updateSession('pc-WebInfra', { status: 'ended', endReason: 'Stopped after 3 h idle.' });
+  // Issue #524: the wake resumes an ended manager on that computer (its SessionManager, test/manager-wake.test.ts).
+  assert.match(await mac.m.messageComputerManager('mac-Ledung', 'PC', 'pc-WebInfra', 'hi'), /"Manager: WebInfra" had ended; it is resumed and gets your message once it is up/);
+  assert.match(inbox(pc, 'pc-WebInfra')[0]!.text, /\n\nhi\n/);
+  assert.deepEqual(pc.woken, ['pc-WebInfra']);
   pc.offline = true;
   await assert.rejects(mac.m.messageComputerManager('mac-Ledung', 'PC', 'pc-WebInfra', 'hi'), /pc\.l\.test is offline/);
 });

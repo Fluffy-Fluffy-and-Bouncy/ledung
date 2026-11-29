@@ -2,6 +2,8 @@
 // free its Claude Code process. Kept apart from Session so every rule is tested on its own.
 import type { SessionInfo } from '../shared/protocol.ts';
 
+export { idleLabel, idleReason } from '../shared/idle-stop.ts';
+
 /** What Claude Code's Stop hook said at the end of the last turn; kept in the database across restarts. */
 export interface IdleFacts {
   /** Background tasks in flight, ambient ones (Monitor, watchers) included. */
@@ -36,9 +38,10 @@ export interface IdleState {
 /**
  * Why the session may not be stopped now, or null if it may: a session, between turns, with nothing
  * waiting, nothing in the background, nothing scheduled, and no activity for the whole idle time.
+ * `managers`: its project lets an idle manager stop too (issue #524, off by default); otherwise a manager never is.
  */
-export function idleStopBlocker(s: IdleState, now: number, idleMs: number): string | null {
-  if (s.info.role !== 'session') return 'a manager';
+export function idleStopBlocker(s: IdleState, now: number, idleMs: number, managers = false): string | null {
+  if (s.info.role === 'manager' && !managers) return 'a manager';
   if (s.info.status !== 'idle' && s.info.status !== 'starting') return `status ${s.info.status}`;
   if (s.info.paused) return 'paused';
   if (s.turnOpen) return 'in a turn';
@@ -69,10 +72,3 @@ export function pauseReason(liveTasks: number, facts: IdleFacts | null): string 
   if ((facts?.crons ?? 0) > 0) return 'a wake-up is scheduled';
   return null;
 }
-
-/** "1 h", "90 min", "2 h": for the end reason. */
-export function idleLabel(minutes: number): string {
-  return minutes >= 60 && minutes % 60 === 0 ? `${minutes / 60} h` : `${minutes} min`;
-}
-
-export const idleReason = (minutes: number) => `Stopped after ${idleLabel(minutes)} idle.`;

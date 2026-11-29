@@ -17,6 +17,8 @@ export interface Settings {
   effort: EffortLevel | '';
   /** Empty: the same as its sessions. */
   managerEffort: EffortLevel | '';
+  /** Minutes idle before its manager stops (issue #524); empty: never, the default. */
+  managerIdleStopMinutes: string;
   permissionMode: PermissionMode | '';
   managerGrant: string;
   /** Its manager's project tools run unasked (decision of 2026-10-14). */
@@ -70,7 +72,7 @@ export interface Settings {
 }
 
 export const emptySettings = (name = ''): Settings => ({
-  name, account: '', model: '', managerModel: '', effort: '', managerEffort: '', permissionMode: '', managerGrant: '', projectToolsUnasked: false, projectSettingsTools: false, publishUsageName: false, usageRepo: '', managerProfile: '', sessionProfile: '', skills: {}, ...withSuggestions({ commandPatterns: [], pathPatterns: [] }), devShipCommand: '', ticketPattern: '', ticketUrl: '', questionTiers: DEFAULT_TIERS.join('\n'), extraFolders: '', workflowUse: null, workflowName: '', workflowConfig: '', followFlow: true, worktreeSetup: '',
+  name, account: '', model: '', managerModel: '', effort: '', managerEffort: '', managerIdleStopMinutes: '', permissionMode: '', managerGrant: '', projectToolsUnasked: false, projectSettingsTools: false, publishUsageName: false, usageRepo: '', managerProfile: '', sessionProfile: '', skills: {}, ...withSuggestions({ commandPatterns: [], pathPatterns: [] }), devShipCommand: '', ticketPattern: '', ticketUrl: '', questionTiers: DEFAULT_TIERS.join('\n'), extraFolders: '', workflowUse: null, workflowName: '', workflowConfig: '', followFlow: true, worktreeSetup: '',
   lockdownLevel: 'off', lockdownBoard: false, lockdownRemoteControl: false, lockdownNetwork: '', lockdownDockerNetwork: '',
   signatureOff: false, signature: { ...LEDUNG_DEFAULT_SIGNATURE }, recordPosts: true,
 });
@@ -79,6 +81,7 @@ export function settingsOf(p: ProjectInfo): Settings {
   return {
     name: p.name, account: p.account ?? '', model: p.model ?? '', managerModel: p.managerModel ?? '', permissionMode: p.permissionMode ?? '', managerGrant: p.managerGrant ?? '',
     effort: p.effort ?? '', managerEffort: p.managerEffort ?? '',
+    managerIdleStopMinutes: p.managerIdleStopMinutes ? String(p.managerIdleStopMinutes) : '',
     projectToolsUnasked: p.projectToolsUnasked,
     projectSettingsTools: p.projectSettingsTools === true,
     publishUsageName: p.publishUsageName === true,
@@ -106,6 +109,8 @@ export function toApi(s: Settings, keep: ProjectInfo | null): Record<string, unk
     ...(s.managerModel.trim() ? { managerModel: s.managerModel.trim() } : {}),
     ...(s.effort ? { effort: s.effort } : {}),
     ...(s.managerEffort ? { managerEffort: s.managerEffort } : {}),
+    // Left out while off, the default (issue #524); what is not a whole number of minutes goes as typed, for the check to name.
+    ...(s.managerIdleStopMinutes.trim() ? { managerIdleStopMinutes: Number(s.managerIdleStopMinutes.trim()) } : {}),
     ...(s.permissionMode ? { permissionMode: s.permissionMode } : {}),
     ...(s.managerGrant.trim() ? { managerGrant: s.managerGrant.trim() } : {}),
     ...(s.projectToolsUnasked ? { projectToolsUnasked: true } : {}),
@@ -159,6 +164,9 @@ const withSignature = (s: Settings) => {
 /** Whether any role has a choice of its own; none: the project follows Settings (#300). */
 export const hasSkillChoices = (c: SkillChoices) => Object.values(c).some((r) => r && (r.newSkills || r.on?.length || r.off?.length));
 
+/** The manager idle stop's time when it is switched on (issue #524): 3 h, as Martin's Ready word on #1315 set it. */
+export const MANAGER_IDLE_DEFAULT_MINUTES = 180;
+
 export const tierLines = (text: string) => [...new Set(text.split('\n').map((l) => l.trim()).filter(Boolean))];
 const sameTiers = (a: readonly string[], b: readonly string[]) => a.length === b.length && a.every((t, i) => t === b[i]);
 
@@ -178,7 +186,7 @@ export function chooseWorkflow(s: Settings, name: string, container: boolean): S
  * Message board's own fields and the name colours (saved at once) are not here.
  */
 export const FIELD_GROUP: Record<keyof Settings, string> = {
-  name: 'general', account: 'general', model: 'general', managerModel: 'general', effort: 'general', managerEffort: 'general', permissionMode: 'general', extraFolders: 'general', publishUsageName: 'general', usageRepo: 'general',
+  name: 'general', account: 'general', model: 'general', managerModel: 'general', effort: 'general', managerEffort: 'general', managerIdleStopMinutes: 'general', permissionMode: 'general', extraFolders: 'general', publishUsageName: 'general', usageRepo: 'general',
   commandPatterns: 'safety', pathPatterns: 'safety',
   managerGrant: 'powers', projectToolsUnasked: 'powers', projectSettingsTools: 'powers', devShipCommand: 'powers',
   lockdownLevel: 'powers', lockdownBoard: 'powers', lockdownRemoteControl: 'powers', lockdownNetwork: 'powers', lockdownDockerNetwork: 'powers',

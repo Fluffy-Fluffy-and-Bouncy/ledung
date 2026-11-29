@@ -99,6 +99,9 @@ export const LINK_BURST_MS = 5000;
 export const LINK_LIST_MS = 3000;
 const HOUR_MS = 3600_000;
 
+/** A manager's state as list_managers says it; an ended one is resumed by a message (issue #524). */
+const managerState = (m: SessionInfo) => (m.status === 'ended' ? 'ended; a message resumes it' : m.status);
+
 export interface ManagementContext {
   store: Store;
   userName: string;
@@ -1116,23 +1119,25 @@ ${note}`);
 
   listManagers(managerId: string): string {
     this.airgapped(managerId);
-    const managers = this.store.listSessions().filter((s) => s.role === 'manager' && s.id !== managerId && s.status !== 'ended');
+    const managers = this.reachableManagers().filter((s) => s.id !== managerId);
     if (!managers.length) return 'There are no other managers running.';
     return managers.map((m) => this.lockedAgainst(managerId, m.project)
       // By name only (Martin, 19:12, "as recommended"): no id, title or state.
       ? `- ${m.project}: locked; its manager can't be reached from other projects`
-      : `- "${m.title}" (${m.id}) for ${m.project}: ${m.status}`).join('\n');
+      : `- "${m.title}" (${m.id}) for ${m.project}: ${managerState(m)}`).join('\n');
   }
 
   /**
-   * Never to a manager that has ended, idle-stopped or not (issue #46): resuming it is start_manager's, which the
-   * user approves, so a stop they approved can't be undone by a message. Nothing is kept for it.
+   * To a manager that has ended too, idle-stopped or stopped by hand: it is resumed and then gets the message (issue
+   * #524; Martin, Ledung question #1315: "wake should work the same, event for a manually stopped manager"), which
+   * replaces Project-Ledung#46's rule that resuming one was start_manager's alone. Only a manager its project no
+   * longer uses is out of reach once ended.
    */
   async messageManager(fromId: string, toId: string, text: string): Promise<string> {
     return this.toManager(fromId, toId, text, false);
   }
 
-  /** `resume`: only for start_manager, once the user has approved it. */
+  /** `resume`: start_manager's, once the user has approved it; its manager is the project's current one (ensureManager). */
   private async toManager(fromId: string, toId: string, text: string, resume: boolean): Promise<string> {
     const to = this.store.getSession(toId);
     if (!to || to.role !== 'manager' || to.id === fromId) throw new ManagementError(`${toId} is not another manager. Use list_managers.`);
@@ -1149,13 +1154,13 @@ ${note}`);
       if (!this.store.takeReplyAllowance(fromId, toId)) {
         throw new ManagementError(`The project "${locked}" is locked: managers of other projects can't message it. Its manager may write to you; you can answer each of its messages once.`);
       }
-      if (!resume && to.status === 'ended') {
+      if (!resume && this.replacedAndEnded(to)) {
         this.store.addReplyAllowance(fromId, toId); // not used up by a reply that isn't sent
-        throw new ManagementError(`Manager "${to.title}" is not running, so your reply was not sent. ${this.ctx.userName} can start it, in the page.`);
+        throw new ManagementError(`Manager "${to.title}" has ended and is no longer its project's manager, so your reply was not sent.`);
       }
       body = `Reply from manager "${this.title(fromId)}" (${fromId}) of ${from?.project ?? 'another project'}, to your message:\n\n${text}`;
-    } else if (!resume && to.status === 'ended') {
-      throw new ManagementError(`Manager "${to.title}" of "${to.project}" is not running, so your message was not sent. To start it with your message, use start_manager, which ${this.ctx.userName} approves.`);
+    } else if (!resume && this.replacedAndEnded(to)) {
+      throw new ManagementError(`Manager "${to.title}" of "${to.project}" has ended and is no longer its project's manager, so your message was not sent. Use list_managers.`);
     } else if (from && this.lockedAgainst(toId, from.project)) {
       this.store.addReplyAllowance(toId, fromId);
       body += `\n\n(Ledung: the project "${from.project}" is locked. You can answer this message once, with message_manager to ${fromId}; it can't be reached otherwise.)`;
@@ -1163,6 +1168,16 @@ ${note}`);
     this.store.addInbox(toId, `manager:${fromId}`, body);
     const sent = locked ? 'Reply sent' : 'Sent';
     return (await this.reach(toId)) ? `Manager "${to.title}" had ended; it is resumed and gets your message once it is up.` : `${sent} to manager "${to.title}".`;
+  }
+
+  /** The managers a message reaches: running ones, and ended ones that are still their project's, which it resumes (issue #524). */
+  private reachableManagers(): SessionInfo[] {
+    return this.store.listSessions().filter((s) => s.role === 'manager' && !this.replacedAndEnded(s));
+  }
+
+  /** An ended manager that a newer one replaced (issue #515): no message resumes it, as it is not its project's any more. */
+  private replacedAndEnded(to: SessionInfo): boolean {
+    return to.status === 'ended' && this.ctx.projects().find((p) => p.name === to.project)?.managerId !== to.id;
   }
 
   // --- managers on the person's linked computers (#245, docs/steps/manager-link.md step 2) -------
@@ -1222,11 +1237,11 @@ ${note}`);
 
   /** What a linked computer's list_managers shows of this one: the same lines as a manager of another project here. */
   managersForComputer(): string {
-    const managers = this.store.listSessions().filter((s) => s.role === 'manager' && s.status !== 'ended');
+    const managers = this.reachableManagers();
     if (!managers.length) return 'There are no managers running.';
     return managers.map((m) => this.lockLevel(m.project) !== 'off'
       ? `- ${m.project}: locked; its manager can't be reached from other projects`
-      : `- "${m.title}" (${m.id}) for ${m.project}: ${m.status}`).join('\n');
+      : `- "${m.title}" (${m.id}) for ${m.project}: ${managerState(m)}`).join('\n');
   }
 
   /** list_projects on a linked computer, or here. */
@@ -1361,13 +1376,13 @@ ${note}`);
     if (withFiles && (level !== 'off' || m.fromLocked)) throw new ManagementError('No files go to or from a locked project; not sent. Send the message without them.');
     if (level !== 'off') {
       if (!this.store.takeReplyAllowance(sender, to.id)) throw new ManagementError(`The project "${to.project}" is locked: managers of other projects can't message it. Its manager may write to you; you can answer each of its messages once.`);
-      if (to.status === 'ended') {
+      if (this.replacedAndEnded(to)) {
         this.store.addReplyAllowance(sender, to.id);
-        throw new ManagementError(`Manager "${to.title}" is not running, so your reply was not sent.`);
+        throw new ManagementError(`Manager "${to.title}" has ended and is no longer its project's manager, so your reply was not sent.`);
       }
       body = `Reply from manager "${title}" (${plainTitle(m.fromId)}) of ${plainTitle(m.fromProject) || 'a project'} on your computer "${link.name}", to your message:\n\n${cut(m.text)}`;
-    } else if (to.status === 'ended') {
-      throw new ManagementError(`Manager "${to.title}" of "${to.project}" is not running, so your message was not sent. ${this.ctx.userName} can start it there.`);
+    } else if (this.replacedAndEnded(to)) {
+      throw new ManagementError(`Manager "${to.title}" of "${to.project}" has ended and is no longer its project's manager, so your message was not sent.`);
     }
     let remote: ReceivedFile[] = [];
     if (withFiles) {
@@ -1378,10 +1393,11 @@ ${note}`);
     if (m.fromLocked) body += `\n\n(Ledung: its project is locked. You can answer this message once, with message_manager to ${plainTitle(m.fromId)} on computer "${link.name}"; it can't be reached otherwise.)`;
     else body += `\n\n(Answer with message_manager to ${plainTitle(m.fromId)}, computer "${link.name}".)`;
     this.store.addInbox(to.id, `manager:${link.id}/${m.fromId}`, body);
+    // An ended one is resumed by the wake (issue #524); one that can't be says so in its chat, and the message waits.
     this.wakeFromComputer(to.id);
     // Fetched once this call has answered, so the sender has its answer first (issue #159).
     if (remote.length) setImmediate(() => this.fetchStreams(link, to.id, remote));
-    return `Sent to manager "${to.title}".`;
+    return to.status === 'ended' ? `Manager "${to.title}" had ended; it is resumed and gets your message once it is up.` : `Sent to manager "${to.title}".`;
   }
 
   /** How streamed files are fetched; tests make the waits short. */
@@ -1722,7 +1738,7 @@ ${note}`);
     const mgr = p.managerId ? this.store.getSession(p.managerId) : undefined;
     if (!mgr || mgr.status === 'ended') return `The project "${project}" has no manager running.`;
     await this.ctx.stopSession(mgr.id, `Stopped by manager "${this.title(managerId)}" with stop_manager.`);
-    return `Stopped manager "${mgr.title}". message_manager doesn't reach it now; start_manager starts it again.`;
+    return `Stopped manager "${mgr.title}". The next message to it, message_manager too, resumes it.`;
   }
 
   // --- Projects' workflow settings (issue #306) --------------------------------------------------------

@@ -2,6 +2,7 @@
 // reach it (issue #233).
 import type { SessionInfo } from '../../../src/shared/protocol.ts';
 import type { Behind } from './shipFrames.ts';
+import { asleep } from '../../../src/shared/idle-stop.ts';
 
 /** clearedAt: when the session was last cleared, so leaving 'clearing' tells a clear from a cancel. */
 export type ShipMode = { clearedAt?: number | null } & (
@@ -40,7 +41,8 @@ export function shipMode(session: SessionInfo, children: readonly SessionInfo[])
     case 'idle':
       return { kind: 'stopped', behind: stoppedBehind() };
     case 'ended':
-      return { kind: 'sunk' };
+      // An idle-stopped manager is asleep, not gone (issue #524): its ship stands, as an idle one's does.
+      return asleep(session) ? { kind: 'stopped', behind: stoppedBehind() } : { kind: 'sunk' };
     default:
       return null;
   }
