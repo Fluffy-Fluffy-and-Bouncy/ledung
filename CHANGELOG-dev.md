@@ -9,6 +9,13 @@ together, are in [CHANGELOG.md](CHANGELOG.md). Online: https://projectledung.com
 ([docs/changes/README.md](docs/changes/README.md)); `npm run publish:dev` and `npm run publish:public` fold them in
 here under the version they publish, and push the result to main.
 
+## v5.4 — 2026-11-29 12:34 CET
+- An asleep manager now looks asleep in the session list: its title is greyed out like an ended session's, and an empty sea takes the place of its ship until it wakes (#527)
+- Each project's settings can stop its manager when idle, to free its memory: off by default, after 3 h when switched on; the sidebar shows such a manager as asleep (#524)
+- An ended manager, stopped when idle or by hand, is resumed by every message, answer or note to it, from the person, another manager here or on a linked computer, its sessions, runs, the board and away mode; list_managers lists it too (#524)
+- `gh issue create` in a session's shell now ends the new issue with the project's signature ("— via Ledung for <your name>" by default), and issue comments, PR comments and reviews get theirs when set; never twice, and every other `gh` command is unchanged (#513)
+- What sessions post with `gh` (issues, comments, reviews, PRs, edits, `gh api` writes) is recorded locally for the coming Outbox, unless the project's Record outside posts is off; switching it reaches the project's running sessions at once (#513)
+
 ## v5.3 — 2026-11-28 09:54 CET
 - A linked video file (`.mp4`, `.m4v`, `.mov`, `.webm` or `.ogv`) in a chat or the Files pane now plays beside the chat, with play, pause, seek and full screen; it streams, so a large file starts at once (#520)
 - A video the browser can't play (such as HEVC or ProRes) says so instead of showing a blank player, and one with sound but no picture says that (#520)
