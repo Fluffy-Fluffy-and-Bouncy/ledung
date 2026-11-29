@@ -1135,7 +1135,8 @@ const Sidebar = memo(function Sidebar(props: {
           </span>
           {(() => {
             const mode = shipMode(s, props.index.childrenOf(s.id));
-            return mode && <span className={`session-ship ${statusLook(s)}`}><SailingShip mode={mode} width={10} sizeButton={false} hideWhenSunk maxSize={shows.shipMax} /></span>;
+            // An asleep manager's sea is grey, not an ended session's red (issue #527).
+            return mode && <span className={`session-ship ${mode.kind === 'asleep' ? 'asleep' : statusLook(s)}`}><SailingShip mode={mode} width={10} sizeButton={false} hideWhenSunk maxSize={shows.shipMax} /></span>;
           })()}
           {hiddenChip(hidden, hidden?.count === 1 ? 'sub-session' : 'sub-sessions')}
         </button>
