@@ -9,6 +9,7 @@
 //
 // A session can write to its own journal, so its lines are untrusted: only known kinds are taken, every field is
 // checked and cut, and a link is kept only when it is a github.com address. The page shows all of it as plain text.
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
@@ -23,6 +24,15 @@ const GH_KINDS = new Set<OutboxKind>(['issue', 'issue-comment', 'issue-edit', 'p
 const METHODS = new Set(['GET', 'POST', 'PATCH', 'PUT', 'DELETE']);
 /** At most this much of a journal is read at once; the rest on the next read. */
 const READ_LIMIT = 4 * 1024 * 1024;
+/** A read position names its file by a hash of this much of the read part's start (acceptance test 11 of PR #529). */
+const HEAD_BYTES = 4096;
+
+/** The hash of a journal's first `length` bytes, at most HEAD_BYTES: its lines start with their time, so another file differs. */
+function headOf(fd: number, length: number): string {
+  const buf = Buffer.alloc(Math.min(length, HEAD_BYTES));
+  const n = fs.readSync(fd, buf, 0, buf.length, 0);
+  return createHash('sha256').update(buf.subarray(0, n)).digest('hex');
+}
 
 /** What Ledung knows of a session from its own records, never from the session's files. */
 export interface OutboxSession {
@@ -139,8 +149,20 @@ export class Outbox {
     let names: string[];
     try {
       names = fs.readdirSync(this.deps.root, { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => d.name);
-    } catch {
+    } catch (e) {
       names = [];
+      // Only a folder known to be gone loses its positions: one that couldn't be listed now keeps them.
+      if ((e as NodeJS.ErrnoException).code !== 'ENOENT') {
+        this.trim();
+        return;
+      }
+    }
+    // A folder removed outside Ledung (a temp cleaner after a restart) takes its read position with it: a resume's new
+    // journal is then read from its start (acceptance test 11 of PR #529).
+    const folders = new Set(names);
+    const drop = this.db.prepare('DELETE FROM outbox_journals WHERE session_id = ?');
+    for (const r of this.db.prepare('SELECT session_id FROM outbox_journals').all() as { session_id: string }[]) {
+      if (!folders.has(r.session_id)) drop.run(r.session_id);
     }
     for (const name of names) this.collectSession(name);
     this.trim();
@@ -180,24 +202,28 @@ export class Outbox {
     } catch {
       return; // Nothing recorded yet.
     }
-    const row = this.db.prepare('SELECT offset FROM outbox_journals WHERE session_id = ?').get(sessionId) as { offset: number } | undefined;
-    // A journal shorter than what was read is a new one (its folder was written again).
-    let offset = row && Number(row.offset) <= size ? Number(row.offset) : 0;
-    if (offset === size) return;
+    const row = this.db.prepare('SELECT offset, head FROM outbox_journals WHERE session_id = ?').get(sessionId) as { offset: number; head: string | null } | undefined;
     const fd = fs.openSync(file, 'r');
     let text: string;
+    let head: string;
+    let offset = 0;
     try {
+      // The position holds only for the file it was read from: a journal shorter than it, or whose start differs, is a
+      // new one and is read from its start, whatever its length (acceptance test 11 of PR #529).
+      if (row && Number(row.offset) <= size && row.head === headOf(fd, Number(row.offset))) offset = Number(row.offset);
+      if (offset === size) return;
       const buf = Buffer.alloc(Math.min(size - offset, READ_LIMIT));
       const n = fs.readSync(fd, buf, 0, buf.length, offset);
       // Only whole lines: one being written is read next time.
       const end = buf.subarray(0, n).lastIndexOf(0x0a);
       if (end < 0) {
         // A line longer than the limit with no end is no journal line: skipped.
-        if (n === READ_LIMIT) this.saveOffset(sessionId, offset + n);
+        if (n === READ_LIMIT) this.saveOffset(sessionId, offset + n, headOf(fd, offset + n));
         return;
       }
       text = buf.subarray(0, end + 1).toString('utf8');
       offset += end + 1;
+      head = headOf(fd, offset);
     } finally {
       fs.closeSync(fd);
     }
@@ -210,7 +236,7 @@ export class Outbox {
         const p = fromJournalLine(raw, now);
         if (p) insert.run(p.at, session.project, sessionId, session.run, 'gh', p.kind, p.repo, p.url, p.label, p.signed ? 1 : 0);
       }
-      this.saveOffset(sessionId, offset);
+      this.saveOffset(sessionId, offset, head);
       this.db.exec('COMMIT');
     } catch (e) {
       this.db.exec('ROLLBACK');
@@ -218,8 +244,8 @@ export class Outbox {
     }
   }
 
-  private saveOffset(sessionId: string, offset: number): void {
-    this.db.prepare('INSERT INTO outbox_journals (session_id, offset) VALUES (?, ?) ON CONFLICT(session_id) DO UPDATE SET offset = excluded.offset').run(sessionId, offset);
+  private saveOffset(sessionId: string, offset: number, head: string): void {
+    this.db.prepare('INSERT INTO outbox_journals (session_id, offset, head) VALUES (?, ?, ?) ON CONFLICT(session_id) DO UPDATE SET offset = excluded.offset, head = excluded.head').run(sessionId, offset, head);
   }
 
   /** A board post that went out (the board calls this once it is sent). */

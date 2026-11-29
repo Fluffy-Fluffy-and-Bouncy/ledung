@@ -147,6 +147,46 @@ test('a removal that fails keeps the read position while the journal is left, an
   assert.equal(outbox.view().entries.length, 5, 'the new journal is read from its start');
 });
 
+test('a folder removed outside Ledung takes its read position with it; a resume\'s new journal is read from its start', () => {
+  // Acceptance test 11 of PR #529, check 5: a temp cleaner after a restart removes the stand-in's folders.
+  const { outbox, journal, root, store } = setup({ s1: live() });
+  const positions = () => store.database.prepare('SELECT session_id FROM outbox_journals').all().map((r) => (r as { session_id: string }).session_id);
+  journal('s1', line({ kind: 'issue', url: 'https://github.com/o/r/issues/1' }), line({ kind: 'issue', url: 'https://github.com/o/r/issues/2' }));
+  outbox.collect();
+  assert.deepEqual(positions(), ['s1']);
+  fs.rmSync(path.join(root, 's1'), { recursive: true });
+  outbox.collect();
+  assert.deepEqual(positions(), [], 'no folder, no position');
+  // Longer than the old position, so a position kept would skip its first posts.
+  journal('s1', ...[3, 4, 5, 6, 7].map((n) => line({ kind: 'pr', url: `https://github.com/o/r/pull/${n}` })));
+  outbox.collect();
+  assert.equal(outbox.view().entries.length, 7);
+  // With the whole stand-in folder gone too.
+  fs.rmSync(root, { recursive: true });
+  outbox.collect();
+  assert.deepEqual(positions(), []);
+});
+
+test('a read position holds only for its own file: a different journal under the same name is read from its start', () => {
+  // Acceptance test 11 of PR #529: the folder may be removed and written again between two reads, so no collect
+  // sees it gone; the position then names its file by a hash of the part it read.
+  const { outbox, journal, root } = setup({ s1: live() });
+  const file = path.join(root, 's1', 'journal.jsonl');
+  journal('s1', line({ kind: 'issue', url: 'https://github.com/o/r/issues/1' }), line({ kind: 'issue', url: 'https://github.com/o/r/issues/2' }));
+  outbox.collect();
+  fs.rmSync(file);
+  const later = (o: Record<string, unknown>) => JSON.stringify({ at: new Date(NOW - 30_000).toISOString(), exit: 0, ...o });
+  journal('s1', ...[3, 4, 5].map((n) => later({ kind: 'pr', url: `https://github.com/o/r/pull/${n}` })));
+  assert.ok(fs.statSync(file).size > 2 * line({ kind: 'issue', url: 'https://github.com/o/r/issues/1' }).length, 'longer than the old position');
+  outbox.collect();
+  assert.equal(outbox.view().entries.length, 5, 'all three of the new journal');
+  // The same file, added to: read on from where it stopped.
+  journal('s1', later({ kind: 'pr', url: 'https://github.com/o/r/pull/6' }));
+  outbox.collect();
+  outbox.collect();
+  assert.equal(outbox.view().entries.length, 6);
+});
+
 test('calls passed through unrecorded are counted per session, not listed', () => {
   const { outbox, journal } = setup({ s1: live() });
   journal('s1', JSON.stringify({ at: new Date(NOW).toISOString(), passedThrough: 'x' }), JSON.stringify({ at: new Date(NOW).toISOString(), passedThrough: 'y' }));
