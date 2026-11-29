@@ -13,7 +13,7 @@ import { parseConfig } from '../src/config.ts';
 import { LocalRunner } from '../src/runners/local-runner.ts';
 import { SessionManager, UserError } from '../src/sessions/manager.ts';
 import type { Management } from '../src/sessions/management.ts';
-import type { IdleState } from '../src/sessions/idle.ts';
+import { idleReason, waitingDeliveries, type IdleState } from '../src/sessions/idle.ts';
 import { openDatabase } from '../src/store/database.ts';
 import { Store } from '../src/store/store.ts';
 import type { PermissionInfo, SessionInfo } from '../src/shared/protocol.ts';
@@ -44,9 +44,9 @@ const STOPS = ['Stopped after 3 h idle.', 'Stopped by Simon.', 'Stopped by manag
 
 interface Fake { delivered: number; sent: string[]; stops: { reason: string; quiet?: boolean }[]; idle: IdleState | null }
 
-function ledung(projects: Record<string, unknown>[] = [{ name: 'p' }, { name: 'q' }]) {
+function ledung(projects: Record<string, unknown>[] = [{ name: 'p' }, { name: 'q' }], settings: Record<string, unknown> = {}) {
   const config = parseConfig({
-    userName: 'Simon', browseRoots: [home],
+    userName: 'Simon', browseRoots: [home], ...settings,
     projects: projects.map((p) => ({ runner: 'local', path: path.join(home, String(p.name)), ...p })),
   });
   const store = new Store(openDatabase(':memory:'));
@@ -143,6 +143,11 @@ for (const reason of STOPS) {
       ['a run\'s step', (t) => t.inner.flowRuns.p.tell('mgr-p', 'Your next step: Build.'), /Your next step: Build\./],
       ['an order\'s note (the morning report)', (t) => t.inner.orders.o.tell('mgr-p', 'While you were away: 2 orders done.'), /While you were away/],
       ['away mode\'s end', (t) => { t.manager.setAway('23:59', ['computerControl']); t.manager.away.end(); }, /./],
+      // A board post addressed to its project: the board's own wake (Boards' context), as SessionManager gives it.
+      ['a board post to it', (t) => {
+        t.manager.attachBoards(() => { throw new Error('no board backend in tests'); });
+        return (t.manager as unknown as { boards: { ctx: { wake(id: string): Promise<void> } } }).boards.ctx.wake('mgr-p');
+      }, null],
       // Away mode changed while away so that computer control ends: the note a (re)start of away mode sends (Away.start).
       ['away mode\'s "computer control ended"', (t) => { t.manager.setAway('23:59', ['computerControl']); t.manager.setAway('23:59', []); }, /./],
     ];
@@ -304,4 +309,41 @@ test('#524: the setting is a whole number of minutes, at least 1, and absent by 
   assert.equal(parse({ managerIdleStopMinutes: 180 }).managerIdleStopMinutes, 180);
   assert.throws(() => parse({ managerIdleStopMinutes: 0 }));
   assert.throws(() => parse({ managerIdleStopMinutes: 1.5 }));
+});
+
+test('#524 (code review, Important 1): a quiet note, such as its session\'s idle stop, does not keep a manager from its own idle stop', async () => {
+  const t = ledung([{ name: 'idle', managerIdleStopMinutes: 180 }]);
+  t.mk('mgr-idle', 'idle', 'manager');
+  t.mk('worker', 'idle', 'session', 'mgr-idle');
+  const fake = t.goLive('mgr-idle');
+  // The usual case: its session stops after Ledung's 60 minutes, long before the manager's 180, and Management leaves
+  // the manager the quiet note it leaves for every idle stop; then a turn that only paused leaves another.
+  t.inner.management.onEnded('worker', idleReason(60), true);
+  t.inner.management.onTurnFinished('worker', 'Waiting on CI.', 'background work is still running');
+  assert.equal(t.store.undeliveredInbox('mgr-idle').length, 2, 'both notes wait for it');
+  // Its idle state as Session.idleState builds it, from the store's own lists.
+  const state = () => ({ ...quiet(t.store.getSession('mgr-idle')!, 0), waitingDeliveries: waitingDeliveries(t.store, 'mgr-idle') });
+  fake.idle = state();
+  assert.deepEqual(await t.manager.checkIdle(24 * HOUR), ['mgr-idle'], 'stopped: the notes wait for its next wake-up');
+  assert.equal(t.store.undeliveredInbox('mgr-idle').length, 2, 'and are still there for it');
+  // Positive branch, same probe: a message that wakes it (another manager's) does keep it.
+  t.mk('mgr-other', 'other', 'manager');
+  t.store.updateSession('mgr-idle', { status: 'idle', endReason: null });
+  t.goLive('mgr-idle');
+  t.store.addInbox('mgr-idle', 'manager:mgr-other', 'Are you there?');
+  t.fakes.get('mgr-idle')!.idle = state();
+  assert.equal(t.fakes.get('mgr-idle')!.idle!.waitingDeliveries, 1);
+  assert.deepEqual(await t.manager.checkIdle(48 * HOUR), [], 'a message waiting keeps it');
+});
+
+test('#524 (test review): a manager its project replaced is never idle-stopped, and Ledung\'s global 0 leaves a project\'s manager idle stop on', async () => {
+  // Ledung's own "never" for sessions: the worker stays; the project's current manager still stops after its time.
+  const t = ledung([{ name: 'idle', managerIdleStopMinutes: 60 }], { idleStopMinutes: 0 });
+  t.mk('mgr-old', 'idle', 'manager');
+  t.mk('mgr-idle', 'idle', 'manager');
+  t.mk('worker', 'idle', 'session', 'mgr-idle');
+  for (const id of ['mgr-old', 'mgr-idle', 'worker']) t.goLive(id).idle = quiet(t.store.getSession(id)!, 0);
+  assert.deepEqual(await t.manager.checkIdle(10 * HOUR), ['mgr-idle'], 'only the current manager');
+  assert.deepEqual(t.fakes.get('mgr-old')!.stops, [], 'the replaced one is never stopped');
+  assert.deepEqual(t.fakes.get('worker')!.stops, [], 'sessions follow the global 0');
 });

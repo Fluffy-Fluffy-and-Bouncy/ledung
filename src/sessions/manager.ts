@@ -753,10 +753,9 @@ export class SessionManager {
         return id && store.getSession(id) ? id : null;
       },
       inbox: (id, source, text) => void store.addInbox(id, source, text),
-      wake: async (id) => {
-        await this.resumeIfEnded(id);
-        this.live.get(id)?.deliver();
-      },
+      // The same wake-up as every other (test review of #524): an ended current manager is resumed, a failure is said in
+      // its chat, and nothing is resumed while Ledung shuts down.
+      wake: async (id) => this.wakeUp(id),
       // A locked secret's value never reaches the board (issue #468).
       blank: (text) => this.secrets?.blank(text) ?? text,
       holdsSecret: (text) => this.secrets?.holdsValue(text) ?? false,

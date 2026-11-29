@@ -1,5 +1,5 @@
-// Loopback for issue #524: a throwaway Ledung on its own port (4396 unless LEDUNG_PORT says otherwise), config and data in
-// `.test/lb524`, and one project whose manager (Haiku) has "Stop its manager when idle" at 1 minute. It checks the
+// Loopback for issue #524 (with its worker's idle stop since the code review): a throwaway Ledung on its own port (4396 unless LEDUNG_PORT says otherwise), config and data in
+// `.test/lb524`, and one project whose manager (Haiku) has "Stop its manager when idle" at 3 minutes (sessions at 1). It checks the
 // manager really stops when idle and really comes back, with a real Claude Code process, on two wake-ups: away mode's
 // end (a note no one typed to it) and the person's message from the page. Everything it started is stopped by its own
 // process handle, and the session hosts by their command line, which holds this run's data folder; nothing else.
@@ -22,8 +22,10 @@ fs.rmSync(work, { recursive: true, force: true });
 fs.mkdirSync(data, { recursive: true });
 fs.mkdirSync(project, { recursive: true });
 fs.writeFileSync(path.join(work, 'config.json'), JSON.stringify({
-  userName: 'Tester', port, browseRoots: [work],
-  projects: [{ name: 'lb', runner: 'local', path: project, model: 'haiku', managerModel: 'haiku', managerIdleStopMinutes: 1 }],
+  // Sessions stop after 1 minute idle and the manager after 3, so its worker stops first and leaves it the quiet note
+  // (code review of #524, Important 1).
+  userName: 'Tester', port, browseRoots: [work], idleStopMinutes: 1,
+  projects: [{ name: 'lb', runner: 'local', path: project, model: 'haiku', managerModel: 'haiku', managerIdleStopMinutes: 3 }],
 }, null, 2));
 
 let out = '';
@@ -57,14 +59,18 @@ try {
   ws.on('message', (d) => { const e = JSON.parse(String(d)); if (e.pageKey) pageKey = e.pageKey; });
   await until(() => pageKey, 'the page key', 10_000);
 
-  await api('POST', 'projects/lb/manager', { text: 'Reply with the single word OK and nothing else. Do not use any tools.' });
+  await api('POST', 'projects/lb/manager', { text: 'Use start_session once, in this project, with the task "Reply with the single word OK and nothing else. Do not use any tools." Then reply with the single word STARTED. When that session reports back, reply with the single word DONE and do nothing else.' });
   const m = await until(managerOf, 'the manager', 30_000);
-  await until(async () => (await replies(m.id)) >= 1, 'its first reply', 120_000);
-  console.log(`manager ${m.id} answered its first message`);
+  const workerOf = async () => ((await api('GET', 'state')) as { sessions: (S & { parentId: string | null })[] }).sessions.find((s) => s.parentId === m.id);
+  const w = await until(workerOf, 'its worker', 180_000);
+  console.log(`manager ${m.id} started worker ${w.id}`);
 
-  // Idle for 1 minute with nothing waiting: the minute check stops it, with the reason the issue names.
-  const stopped = await until(async () => { const s = await managerOf(); return s?.status === 'ended' ? s : null; }, 'the idle stop', 200_000);
-  check(stopped.endReason === 'Stopped after 1 min idle.', 'an idle manager stops with "Stopped after 1 min idle."', String(stopped.endReason));
+  // The worker stops after 1 minute idle, which leaves the manager a quiet note; the manager still stops after its 3.
+  const wEnded = await until(async () => { const s = await workerOf(); return s?.status === 'ended' ? s : null; }, "the worker's idle stop", 300_000);
+  check(wEnded.endReason === 'Stopped after 1 min idle.', 'its worker stops first, after 1 min idle', String(wEnded.endReason));
+  check((await managerOf())?.status !== 'ended', 'the manager is still running when its worker stops');
+  const stopped = await until(async () => { const s = await managerOf(); return s?.status === 'ended' ? s : null; }, 'the idle stop', 360_000);
+  check(stopped.endReason === 'Stopped after 3 min idle.', 'the manager stops with "Stopped after 3 min idle.", its worker\'s quiet note waiting', String(stopped.endReason));
 
   // Wake-up 1: away mode's end, a note from Ledung to every manager. It resumes the manager, which then answers it.
   const before = await replies(m.id);
@@ -75,11 +81,11 @@ try {
   await until(async () => (await replies(m.id)) > before, 'its reply to the away note', 120_000);
   // Written to the data folder's exercised.log once the resume is done.
   const exercised = fs.readFileSync(path.join(data, 'exercised.log'), 'utf8');
-  check(exercised.includes('EXERCISED #524 a wake-up resumed an ended manager (Stopped after 1 min idle.)'), 'the EXERCISED #524 line is logged');
+  check(exercised.includes('EXERCISED #524 a wake-up resumed an ended manager (Stopped after 3 min idle.)'), 'the EXERCISED #524 line is logged');
   check(true, 'the resumed manager got the note and answered it');
 
   // It stops again, then wake-up 2: the person's message from the page.
-  await until(async () => (await managerOf())?.status === 'ended', 'the second idle stop', 200_000);
+  await until(async () => (await managerOf())?.status === 'ended', 'the second idle stop', 360_000);
   const before2 = await replies(m.id);
   await api('POST', `sessions/${m.id}/messages`, { text: 'Reply with the single word AGAIN and nothing else.' });
   await until(async () => (await replies(m.id)) > before2, 'its reply to the page message', 120_000);
@@ -89,8 +95,8 @@ try {
   console.log(out.split('\n').slice(-30).join('\n'));
 } finally {
   // Its manager first, so its host ends Claude Code itself; then Ledung, by its own handle.
-  const last = await managerOf().catch(() => undefined);
-  if (last && last.status !== 'ended') await api('POST', `sessions/${last.id}/stop`).catch(() => undefined);
+  const state = await api('GET', 'state').catch(() => null) as { sessions: S[] } | null;
+  for (const s of state?.sessions ?? []) if (s.status !== 'ended') await api('POST', `sessions/${s.id}/stop`).catch(() => undefined);
   ws?.close();
   ledung.kill();
   await new Promise((r) => setTimeout(r, 2000));

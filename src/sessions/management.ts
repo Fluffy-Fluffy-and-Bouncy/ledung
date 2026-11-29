@@ -4,6 +4,7 @@
 // questions, and can only forward an answer the user actually gave to one of the manager's own
 // questions. Nothing a session writes can reach another session as the user's words: forwardAnswer
 // copies the user's stored answer, never text the manager supplies (decision of 2026-10-10).
+import { quiet } from './idle.ts';
 import { dimLabel, formatDim } from '../resources/limits.ts';
 import type { Store } from '../store/store.ts';
 import { effortLevel, HELPER, unknownEffort } from '../shared/protocol.ts';
@@ -361,22 +362,22 @@ export class Management {
     const manager = this.managerOf(sessionId);
     if (!manager) return;
     const source = `${TURN_NOTE_SOURCE}:${sessionId}`;
-    this.store.dropInbox(this.store.undeliveredInbox(manager.id).filter((i) => i.source === source).map((i) => i.id));
+    this.store.dropInbox(this.store.undeliveredInbox(manager.id).filter((i) => i.source === source || i.source === quiet(source)).map((i) => i.id));
     const reply = `Its last reply began:\n\n${short(lastReply, 600) || '(no text)'}`;
     const who = `Ledung: session "${this.title(sessionId)}" (${sessionId})`;
-    if (pause) this.store.addInbox(manager.id, source, `${who} finished a turn, but ${pause}, so it is not done; you are woken when it is. ${reply}`);
+    if (pause) this.store.addInbox(manager.id, quiet(source), `${who} finished a turn, but ${pause}, so it is not done; you are woken when it is. ${reply}`);
     else this.tell(manager.id, source, `${who} finished a turn with nothing running: it is done or waits for someone. ${reply}`);
   }
 
   /**
-   * `quiet` (an idle stop): the note waits for the manager's next message instead of waking it, since
+   * `wakesNot` (an idle stop): the note waits for the manager's next message instead of waking it, since
    * nothing needs doing and a message to the session resumes it (docs/steps/idle-stop-and-archive.md).
    */
-  onEnded(sessionId: string, reason: string, quiet = false): void {
+  onEnded(sessionId: string, reason: string, wakesNot = false): void {
     const manager = this.managerOf(sessionId);
     if (!manager) return;
     const text = `Ledung: session "${this.title(sessionId)}" (${sessionId}) ended: ${reason}`;
-    if (quiet) this.store.addInbox(manager.id, 'ledung', `${text} A message to it resumes it.`);
+    if (wakesNot) this.store.addInbox(manager.id, quiet('ledung'), `${text} A message to it resumes it.`);
     else this.tell(manager.id, 'ledung', text);
   }
 
@@ -920,7 +921,7 @@ ${note}`);
   /** Waits for the manager's next turn instead of waking it (as for an idle stop). */
   private quietToManager(sessionId: string, text: string): void {
     const manager = this.managerOf(sessionId);
-    if (manager) this.store.addInbox(manager.id, 'ledung', text);
+    if (manager) this.store.addInbox(manager.id, quiet('ledung'), text);
   }
 
   async stopSession(managerId: string, id: string): Promise<string> {
