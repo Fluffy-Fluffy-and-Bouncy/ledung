@@ -46,7 +46,9 @@ async function api(method: string, route: string, body?: unknown): Promise<unkno
 }
 type S = { id: string; role: string; status: string; endReason: string | null };
 const managerOf = async () => ((await api('GET', 'state')) as { sessions: S[] }).sessions.find((s) => s.role === 'manager' && (s as unknown as { project: string }).project === 'lb');
-const replies = async (id: string) => ((await api('GET', `sessions/${id}/messages`)) as { kind: string }[]).filter((m) => m.kind === 'reply').length;
+// Claude's replies, as the chat stores them: Claude Code's own assistant messages.
+const replies = async (id: string) => ((await api('GET', `sessions/${id}/messages?limit=500`)) as { kind: string; data?: { type?: string } }[])
+  .filter((m) => m.kind === 'sdk' && m.data?.type === 'assistant').length;
 
 let ws: WebSocket | null = null;
 try {
@@ -70,8 +72,10 @@ try {
   await api('DELETE', 'away');
   await until(async () => (await managerOf())?.status !== 'ended', 'the resume on away end', 60_000);
   check(true, "away mode's end resumes the asleep manager");
-  check(out.includes('EXERCISED #524 a wake-up resumed an ended manager (Stopped after 1 min idle.)'), 'the EXERCISED #524 line is logged');
   await until(async () => (await replies(m.id)) > before, 'its reply to the away note', 120_000);
+  // Written to the data folder's exercised.log once the resume is done.
+  const exercised = fs.readFileSync(path.join(data, 'exercised.log'), 'utf8');
+  check(exercised.includes('EXERCISED #524 a wake-up resumed an ended manager (Stopped after 1 min idle.)'), 'the EXERCISED #524 line is logged');
   check(true, 'the resumed manager got the note and answered it');
 
   // It stops again, then wake-up 2: the person's message from the page.
