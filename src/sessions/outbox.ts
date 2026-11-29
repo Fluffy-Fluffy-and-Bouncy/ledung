@@ -109,7 +109,8 @@ export function fromJournalLine(raw: string, now: number): { at: number; kind: O
   if (kind === 'api') {
     const a = line.api as Record<string, unknown> | undefined;
     const method = typeof a?.method === 'string' ? a.method.toUpperCase() : '';
-    const p = plain(a?.path, 300);
+    // Cut at the query: a token in it (`?access_token=…`) would be kept and shown (review of PR #529, as part 3 does).
+    const p = plain(typeof a?.path === 'string' ? a.path.split(/[?#]/)[0] : null, 300);
     if (METHODS.has(method) && p) api = { method, path: p };
   }
   // A PR is signed when its body held the project's PR text, which Claude Code added (part 1).
@@ -159,9 +160,11 @@ export class Outbox {
       return;
     }
     if (session && !session.ended) return;
+    // The read position goes first: if the removal fails halfway (a file still open on Windows) and the session is
+    // resumed into this folder, its new journal must be read from the start (review of PR #529, finding 8).
+    this.db.prepare('DELETE FROM outbox_journals WHERE session_id = ?').run(folder);
     try {
       fs.rmSync(dir, { recursive: true, force: true });
-      this.db.prepare('DELETE FROM outbox_journals WHERE session_id = ?').run(folder);
     } catch {
       // A file still open (Windows): removed next time.
     }
@@ -219,7 +222,8 @@ export class Outbox {
   /** A board post that went out (the board calls this once it is sent). */
   addBoardPost(p: { project: string; sessionId: string | null; run: string | null; repo: string; threadId: string; title: string | null; url: string | null }): void {
     const title = plain(p.title, 120);
-    const label = `Board · ${p.repo} #${p.threadId}${title ? ` · "${title}"` : ''}`;
+    // The kind already says "Board post" (acceptance test of PR #529).
+    const label = `${p.repo} #${p.threadId}${title ? ` · "${title}"` : ''}`;
     this.db.prepare('INSERT INTO outbox_posts (at, project, session_id, run, source, kind, repo, url, label, signed) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0)')
       .run(this.now(), p.project, p.sessionId, p.run, 'board', 'board', p.repo, githubLink(p.url), label);
     this.trim();
@@ -240,15 +244,18 @@ export class Outbox {
     };
     const entries: OutboxEntry[] = [];
     for (const r of this.db.prepare(`SELECT * FROM outbox_posts WHERE at >= ? AND kind != 'passed' ORDER BY at DESC, id DESC LIMIT ?`).all(since, limit) as Record<string, any>[]) {
+      const source = r.source === 'board' ? 'board' : 'gh';
+      const url = githubLink(r.url);
       entries.push({
-        id: `g${r.id}`, at: Number(r.at), kind: r.kind, label: r.label ?? '', url: githubLink(r.url), signed: r.signed === 1,
+        // A gh row with no github.com link to check it by isn't called signed (review of PR #529, finding 5).
+        id: `g${r.id}`, at: Number(r.at), kind: r.kind, source, label: r.label ?? '', url, signed: r.signed === 1 && (source === 'board' || !!url),
         project: r.project, run: r.run ?? null, sessionId: r.session_id ?? null, sessionTitle: title(r.session_id ?? null),
       });
     }
     for (const r of this.db.prepare('SELECT * FROM tracker_posts WHERE listed = 1 AND at >= ? ORDER BY at DESC, id DESC LIMIT ?').all(since, limit) as Record<string, any>[]) {
       const tool = String(r.tool).split('__').pop() ?? r.tool;
       entries.push({
-        id: `t${r.id}`, at: Number(r.at), kind: 'tracker', label: `${r.target ? `${r.target} · ` : ''}${tool}`, url: httpsLink(r.url ?? null), server: r.server,
+        id: `t${r.id}`, at: Number(r.at), kind: 'tracker', source: 'tracker', label: `${r.target ? `${r.target} · ` : ''}${tool}`, url: httpsLink(r.url ?? null), server: r.server,
         signed: r.signed === 1, ...(r.ok === 1 ? {} : { failed: true }),
         project: r.project, run: r.run ?? null, sessionId: r.session_id ?? null, sessionTitle: title(r.session_id ?? null),
       });

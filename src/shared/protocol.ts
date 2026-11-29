@@ -450,6 +450,11 @@ export interface OutboxEntry {
   id: string;
   at: number;
   kind: OutboxKind;
+  /**
+   * Who recorded it: Ledung itself (board, tracker), or the session's gh stand-in (gh), whose journal the session can
+   * also write to, so a gh row's "signed" is only what the journal says (review of PR #529).
+   */
+  source: 'gh' | 'board' | 'tracker';
   /** What it was, as plain text: "example/shop PR #88 · comment", "POST repos/x/y/labels", a tracker's target. */
   label: string;
   /** A link to it; only https links, and for gh only github.com (a session can write its own journal). */

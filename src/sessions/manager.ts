@@ -2257,10 +2257,6 @@ export class SessionManager {
     };
   }
 
-  /**
-   * The field a tracker tool's signature goes in (issue #513 part 3), from the project's settings: one its calls had, or
-   * null for None (never signed). Saved at once, as Allow always's Remove is; the next call of that tool uses it.
-   */
   /** The Outbox (issue #513 part 4), with what the journals recorded since it was last read. */
   outboxView(): OutboxView {
     this.outbox.collect();
@@ -2275,6 +2271,10 @@ export class SessionManager {
     this.outbox.collect();
   }
 
+  /**
+   * The field a tracker tool's signature goes in (issue #513 part 3), from the project's settings: one its calls had, or
+   * null for None (never signed). Saved at once, as Allow always's Remove is; the next call of that tool uses it.
+   */
   setTrackerField(project: string, tool: unknown, field: unknown): ProjectInfo {
     const p = this.projectStore.get(project);
     if (!p) throw new UserError(`There is no project named "${project}".`);

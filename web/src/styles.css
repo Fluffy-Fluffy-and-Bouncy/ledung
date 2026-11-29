@@ -2230,9 +2230,14 @@ button.link-button:hover:not(:disabled) { border: none; }
 .outbox-table th { color: var(--muted); font-weight: 600; font-size: 0.8rem; background: var(--panel-2); }
 .outbox-table tr:last-child td { border-bottom: 0; }
 .outbox-when { white-space: nowrap; }
-.outbox-post { overflow-wrap: anywhere; }
+/* One line, cut with "…": the whole text is in the tooltip, as on the card (acceptance test of PR #529). */
+/* width 100% with max-width 0: the column takes the room the others leave, and never widens the table. */
+.outbox-post { width: 100%; max-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.outbox-post > a, .outbox-post > span { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.outbox-project { white-space: nowrap; }
 .outbox-kind { display: inline-block; white-space: nowrap; flex: none; font-size: 0.75rem; font-weight: 600; padding: 0.05rem 0.45rem; border-radius: 4px; background: var(--panel-2); color: var(--muted); }
 .outbox-signed { color: var(--ok); }
+.outbox-signed-gh { color: var(--muted); }
 .outbox-view a { color: var(--accent); text-decoration: none; }
 .outbox-cards { display: none; }
 @media (max-width: 760px) {

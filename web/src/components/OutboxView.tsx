@@ -43,7 +43,14 @@ export function OutboxView(props: { projects: ProjectInfo[]; onOpen: (id: string
     const href = safe(e.url);
     return href ? <a href={href} target="_blank" rel="noopener noreferrer" title={text}>{text}</a> : <span title={text}>{text}</span>;
   };
-  const signed = (e: OutboxEntry) => (e.signed ? <span className="outbox-signed">signed</span> : null);
+  // Board and tracker rows are Ledung's own record; a gh row is what the session's journal says, which the session can
+  // also write to, so its "signed" is shown quietly and says where it comes from (review of PR #529, finding 5).
+  const signed = (e: OutboxEntry) => {
+    if (!e.signed) return null;
+    return e.source === 'gh'
+      ? <span className="outbox-signed-gh" title="As the session's gh stand-in recorded it">signed</span>
+      : <span className="outbox-signed" title="Recorded by Ledung itself">signed</span>;
+  };
 
   return (
     <div className="waiting-view outbox-view">
@@ -84,7 +91,7 @@ export function OutboxView(props: { projects: ProjectInfo[]; onOpen: (id: string
                   <td><span className="outbox-kind">{kindLabel(e)}</span></td>
                   <td className="outbox-post">{post(e)}</td>
                   <td>{signed(e) ?? <span className="muted">—</span>}</td>
-                  <td>{e.project}</td>
+                  <td className="outbox-project">{e.project}</td>
                   <td>{run(e) ?? <span className="muted">—</span>}</td>
                   <td>{session(e)}</td>
                 </tr>

@@ -143,7 +143,7 @@ test('board posts and tracker writes are in the same list, newest first; 30 days
   outbox.collect();
   const v = outbox.view();
   assert.deepEqual(v.entries.map((e) => [e.kind, e.label, e.url, e.signed, e.failed ?? false]), [
-    ['board', 'Board · org/board #12 · "Review done"', 'https://github.com/org/board/issues/12#issuecomment-7', false, false],
+    ['board', 'org/board #12 · "Review done"', 'https://github.com/org/board/issues/12#issuecomment-7', false, false],
     ['tracker', 'add', null, false, true],
     ['tracker', 'SHOP-214 · create_comment', 'https://linear.app/x/issue/SHOP-214', true, false],
     ['issue', 'o/r #1', 'https://github.com/o/r/issues/1', false, false],
@@ -182,7 +182,7 @@ test('the stand-in\'s own journal lines reach the Outbox', () => {
 
 // --- The page's parts -------------------------------------------------------------------------------------------
 
-const entry = (over: Partial<OutboxEntry>): OutboxEntry => ({ id: 'g1', at: NOW, kind: 'issue', label: 'o/r #1', url: null, signed: false, project: 'shop', run: null, sessionId: null, sessionTitle: null, ...over });
+const entry = (over: Partial<OutboxEntry>): OutboxEntry => ({ id: 'g1', at: NOW, kind: 'issue', source: 'gh', label: 'o/r #1', url: null, signed: false, project: 'shop', run: null, sessionId: null, sessionTitle: null, ...over });
 
 test('the filters: a project, a run or not in a run; the runs offered are the chosen project\'s', () => {
   const all = [
@@ -204,4 +204,68 @@ test('when: the time today, Yesterday, else the date', () => {
   assert.doesNotMatch(whenLabel(new Date(2026, 10, 29, 9, 5).getTime(), now), /Yesterday|Nov/);
   assert.match(whenLabel(new Date(2026, 10, 28, 23, 0).getTime(), now), /^Yesterday /);
   assert.doesNotMatch(whenLabel(new Date(2026, 10, 20, 9, 0).getTime(), now), /Yesterday/);
+});
+
+// Review of PR #529, finding 6: the parts that live outside Outbox itself, run through Ledung's own code.
+test("through Ledung's session manager: a board post is listed under its manager's run, but not while its project's recording is off", async () => {
+  const { SessionManager } = await import('../src/sessions/manager.ts');
+  const { parseConfig } = await import('../src/config.ts');
+  const { FakeBackend, FakeBoard } = await import('../src/board/fake.ts');
+  const { refuseRealSignInStores } = await import('./signin-stores.ts');
+  const dir = path.join(base, 'manager');
+  const store = new Store(openDatabase(':memory:'));
+  const projects = [{ name: 'on', runner: 'local', path: path.join(dir, 'on') }, { name: 'off', runner: 'local', path: path.join(dir, 'off'), recordPosts: false }];
+  const manager = refuseRealSignInStores(new SessionManager(parseConfig({ userName: 'Simon', projects }), store, () => {}));
+  const backend = new FakeBackend(new FakeBoard(), 'me');
+  const boards = manager.attachBoards(() => backend);
+  for (const p of ['on', 'off']) {
+    store.createSession({ id: `m-${p}`, project: p, runner: 'local', title: `Manager: ${p}`, parentId: null, permissionMode: 'default', role: 'manager' });
+    boards.setProjectSetting(p, { enabled: true, repo: 'org/board', allow: ['alice'], channels: [], frontDesk: false });
+  }
+  await boards.board('org/board')!.pollOnce();
+  const send = async (p: string) => {
+    const said = await boards.post(`m-${p}`, p, { to: ['@alice'], title: `From ${p}`, text: 'x' });
+    const asked = /question #(\d+)/.exec(said);
+    if (asked) await boards.onUserAnswered({ id: Number(asked[1]), answeredBy: 'user', answer: 'Allow' } as never);
+  };
+  await send('on');
+  await send('off');
+  assert.equal(backend.sent.length, 2, 'both went out');
+  const { entries } = manager.outboxView();
+  assert.deepEqual(entries.map((e) => [e.kind, e.source, e.project, e.sessionId, e.label]), [['board', 'board', 'on', 'm-on', 'org/board #1 · "From on"']]);
+});
+
+test('a session that ended tells the Outbox once, only when its gh went through the stand-in', async () => {
+  const { Session } = await import('../src/sessions/session.ts');
+  const make = (id: string, standIn: boolean) => {
+    const store = new Store(openDatabase(':memory:'));
+    const info = store.createSession({ id, project: 'p', runner: 'local', title: 'Worker', parentId: null, permissionMode: 'default', role: 'session' });
+    const ended: string[] = [];
+    const s = new Session({
+      info, store, publish: () => {}, userName: 'Simon', ended: () => void ended.push(id),
+      management: new Proxy({}, { get: (_, k) => (k === 'questionTiers' ? () => [] : () => undefined) }) as never,
+      runner: { kind: 'local' } as never, gate: { mayStart: () => true, started: () => {}, ended: () => {} },
+    });
+    const inner = s as unknown as { ghStandIn: boolean; update(f: object): void };
+    inner.ghStandIn = standIn;
+    inner.update({ status: 'idle' });
+    inner.update({ status: 'ended' });
+    return ended;
+  };
+  assert.deepEqual(make('with', true), ['with']);
+  assert.deepEqual(make('without', false), []);
+});
+
+// Review of PR #529, findings 1 and 5.
+test("an API path loses its query (a token could be in it); a gh row is signed only with its github.com link, and says it is the journal's word", () => {
+  const api = fromJournalLine(line({ kind: 'api', api: { method: 'post', path: 'repos/o/r/hooks?access_token=secret#x' } }), NOW)!;
+  assert.equal(api.label, 'POST repos/o/r/hooks');
+  const { outbox, journal } = setup({ s1: live() });
+  journal('s1',
+    line({ kind: 'issue', signed: true }),
+    line({ kind: 'issue-comment', signed: true, url: 'https://github.com/o/r/issues/1#issuecomment-2' }));
+  outbox.collect();
+  const rows = outbox.view().entries.map((e) => [e.kind, e.source, e.signed]);
+  assert.deepEqual(rows.sort(), [['issue', 'gh', false], ['issue-comment', 'gh', true]]);
+  assert.doesNotMatch(JSON.stringify(outbox.view()), /secret/);
 });
