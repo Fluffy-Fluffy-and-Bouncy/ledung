@@ -211,8 +211,6 @@ export function resumedState(info: SessionInfo): {
 let exercised425 = false;
 let exercised96 = false;
 let exercised160 = false;
-/** The EXERCISED line of issue #524, once per run: a wake-up resumed an ended manager. */
-let exercised524 = false;
 
 /** How long the sidebar's read of which projects have a flow waits for one project (a container's docker exec). */
 const WORKFLOWS_READ_MS = 5000;
@@ -975,10 +973,6 @@ export class SessionManager {
     const info = this.store.getSession(id);
     if (info?.status === 'ended' && this.wakesEnded(info)) {
       void this.resumeIfEnded(id).then(() => {
-        if (!exercised524) {
-          exercised524 = true;
-          exercisedLine(`EXERCISED #524 a wake-up resumed an ended manager (${info.endReason ?? 'no end reason'})`);
-        }
         this.live.get(id)?.deliver();
       }, (e: Error) => this.wakeFailed(id, e));
       return;

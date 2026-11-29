@@ -79,9 +79,6 @@ try {
   await until(async () => (await managerOf())?.status !== 'ended', 'the resume on away end', 60_000);
   check(true, "away mode's end resumes the asleep manager");
   await until(async () => (await replies(m.id)) > before, 'its reply to the away note', 120_000);
-  // Written to the data folder's exercised.log once the resume is done.
-  const exercised = fs.readFileSync(path.join(data, 'exercised.log'), 'utf8');
-  check(exercised.includes('EXERCISED #524 a wake-up resumed an ended manager (Stopped after 3 min idle.)'), 'the EXERCISED #524 line is logged');
   check(true, 'the resumed manager got the note and answered it');
 
   // It stops again, then wake-up 2: the person's message from the page.
