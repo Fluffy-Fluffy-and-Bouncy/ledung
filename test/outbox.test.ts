@@ -30,11 +30,11 @@ const NOW = Date.parse('2026-11-29T12:00:00Z');
 const line = (o: Record<string, unknown>) => JSON.stringify({ at: new Date(NOW - 60_000).toISOString(), exit: 0, ...o });
 
 let made = 0;
-function setup(sessions: Record<string, OutboxSession | null> = {}, now = () => NOW) {
+function setup(sessions: Record<string, OutboxSession | null> = {}, now = () => NOW, rm?: (dir: string) => void) {
   const root = path.join(base, `root${++made}`);
   fs.mkdirSync(root, { recursive: true });
   const store = new Store(openDatabase(':memory:'));
-  const outbox = new Outbox(store.database, { root, session: (id) => sessions[id] ?? null, now });
+  const outbox = new Outbox(store.database, { root, session: (id) => sessions[id] ?? null, now, rm });
   const journal = (id: string, ...lines: string[]) => {
     fs.mkdirSync(path.join(root, id), { recursive: true });
     fs.appendFileSync(path.join(root, id, 'journal.jsonl'), lines.map((l) => `${l}\n`).join(''));
@@ -120,6 +120,31 @@ test('an ended session is read and its folder removed; a folder Ledung has no se
   journal('s1', line({ kind: 'issue', url: 'https://github.com/o/r/issues/4' }));
   outbox.collect();
   assert.equal(outbox.view().entries.length, 2);
+});
+
+test('a removal that fails keeps the read position while the journal is left, and drops it once the journal is gone', () => {
+  // Re-review of PR #529, finding A: a file still open on Windows makes the removal throw.
+  let mode: 'nothing' | 'journal' = 'nothing';
+  const rm = (dir: string) => {
+    if (mode === 'journal') fs.rmSync(path.join(dir, 'journal.jsonl'), { force: true });
+    throw new Error('EBUSY: resource busy or locked');
+  };
+  const sessions: Record<string, OutboxSession | null> = { s1: live({ ended: true }) };
+  const { outbox, journal, root } = setup(sessions, () => NOW, rm);
+  journal('s1', line({ kind: 'issue', url: 'https://github.com/o/r/issues/1' }), line({ kind: 'issue', url: 'https://github.com/o/r/issues/2' }));
+  outbox.collect();
+  outbox.collect();
+  assert.equal(outbox.view().entries.length, 2, 'the journal left behind is not read again from its start');
+  assert.ok(fs.existsSync(path.join(root, 's1', 'journal.jsonl')));
+  // Now the journal goes but the folder stays; the session is resumed and writes a new journal. It is longer than the
+  // old read position, so a position kept by mistake would skip its first posts (a shorter one is read from 0 anyway).
+  mode = 'journal';
+  outbox.collect();
+  assert.equal(fs.existsSync(path.join(root, 's1', 'journal.jsonl')), false);
+  sessions.s1 = live();
+  journal('s1', ...[3, 4, 5].map((n) => line({ kind: 'pr', url: `https://github.com/o/r/pull/${n}` })));
+  outbox.collect();
+  assert.equal(outbox.view().entries.length, 5, 'the new journal is read from its start');
 });
 
 test('calls passed through unrecorded are counted per session, not listed', () => {

@@ -37,6 +37,8 @@ export interface OutboxDeps {
   root: string;
   session(id: string): OutboxSession | null;
   now?: () => number;
+  /** Removes a session's folder; fs.rmSync, a stand-in in tests (a removal that fails halfway, finding A). */
+  rm?: (dir: string) => void;
 }
 
 /** A github.com address as a link; anything else isn't one. */
@@ -160,14 +162,15 @@ export class Outbox {
       return;
     }
     if (session && !session.ended) return;
-    // The read position goes first: if the removal fails halfway (a file still open on Windows) and the session is
-    // resumed into this folder, its new journal must be read from the start (review of PR #529, finding 8).
-    this.db.prepare('DELETE FROM outbox_journals WHERE session_id = ?').run(folder);
     try {
-      fs.rmSync(dir, { recursive: true, force: true });
+      (this.deps.rm ?? ((d: string) => fs.rmSync(d, { recursive: true, force: true })))(dir);
     } catch {
       // A file still open (Windows): removed next time.
     }
+    // The read position goes with the journal: a journal left behind is read on from where it stopped (no duplicates);
+    // a removed one leaves no position for a resume's new journal to be skipped by (review of PR #529, finding 8 and
+    // the re-review's finding A).
+    if (!fs.existsSync(path.join(dir, 'journal.jsonl'))) this.db.prepare('DELETE FROM outbox_journals WHERE session_id = ?').run(folder);
   }
 
   private readJournal(sessionId: string, file: string, session: OutboxSession): void {
