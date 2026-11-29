@@ -35,11 +35,12 @@ const session = (more: Partial<SessionInfo>) => ({
   backgroundTasks: 0, paused: false, clearDue: null, clearedAt: null, endReason: null, ...more,
 }) as unknown as SessionInfo;
 
-test('#524: an idle-stopped manager is asleep in the sidebar: its ship stands, its row is not muted, its label says a message resumes it', () => {
+// The ship and the muted title changed in #527 (Martin, Ledung question #1337: greyed out, an empty sea, not a ship).
+test('#524: an idle-stopped manager is asleep in the sidebar: an empty sea, a muted row, its label says a message resumes it', () => {
   const sleeping = session({ status: 'ended', endReason: idleReason(180) });
   assert.equal(asleep(sleeping), true);
-  assert.deepEqual(shipMode(sleeping, []), { kind: 'stopped', behind: 'none', clearedAt: null });
-  assert.deepEqual(rowStatus(false, sleeping), { dot: false, tooltip: 'Asleep: the next message resumes it', ended: false });
+  assert.deepEqual(shipMode(sleeping, []), { kind: 'asleep', clearedAt: null });
+  assert.deepEqual(rowStatus(false, sleeping), { dot: false, tooltip: 'Asleep: the next message resumes it', ended: true });
   assert.equal(statusLabel(sleeping), 'Asleep: the next message resumes it');
   // Stopped otherwise, or a session idle-stopped: ended, as before (the positive branch of the same probes).
   for (const gone of [session({ status: 'ended', endReason: 'Stopped by Simon.' }), session({ status: 'ended', role: 'session', endReason: idleReason(60) })]) {
@@ -48,4 +49,33 @@ test('#524: an idle-stopped manager is asleep in the sidebar: its ship stands, i
     assert.deepEqual(rowStatus(false, gone), { dot: false, tooltip: 'Ended', ended: true });
     assert.equal(statusLabel(gone), 'Ended');
   }
+});
+
+// Issue #527: an asleep manager reads "stopped, but listening": greyed out like an ended session, an empty sea in place
+// of the ship, which comes back on waking; an idle manager keeps its standing ship and a normal title. Values from the
+// issue's Done bullets.
+test('#527: an asleep manager is greyed out with an empty sea; idle and woken managers keep their ship', () => {
+  const sleeping = session({ status: 'ended', endReason: idleReason(180) });
+  // Bullet 1: the title is muted, as an ended session's is.
+  const ended = session({ status: 'ended', endReason: 'Stopped by Simon.' });
+  assert.equal(rowStatus(false, ended).ended, true);
+  assert.equal(rowStatus(false, sleeping).ended, true);
+  // Bullet 2: its own mode, apart from the idle ship and from a sunk one (which the session list hides).
+  const mode = shipMode(sleeping, []);
+  assert.equal(mode?.kind, 'asleep');
+  assert.notEqual(mode?.kind, shipMode(session({ status: 'idle' }), [])?.kind);
+  assert.notEqual(mode?.kind, shipMode(ended, [])?.kind);
+  // Still asleep while sessions it started are open: no fleet beside an empty sea.
+  assert.equal(shipMode(sleeping, [session({ id: 'w', role: 'session', parentId: 'm', status: 'running' })])?.kind, 'asleep');
+  // Bullet 3: woken (a resumed manager waits in 'starting', then works), the ship is back.
+  for (const status of ['starting', 'running'] as const) {
+    const woken = session({ status, endReason: idleReason(180) });
+    assert.equal(asleep(woken), false);
+    assert.notEqual(shipMode(woken, [])?.kind, 'asleep');
+    assert.equal(rowStatus(false, woken).ended, false);
+  }
+  // Bullet 4: an idle manager stands, title not muted.
+  const idle = session({ status: 'idle' });
+  assert.deepEqual(shipMode(idle, []), { kind: 'stopped', behind: 'none', clearedAt: null });
+  assert.deepEqual(rowStatus(false, idle), { dot: false, tooltip: 'Ready', ended: false });
 });
