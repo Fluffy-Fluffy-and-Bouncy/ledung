@@ -349,8 +349,10 @@ export class SessionManager {
       away: () => this.away.current(),
       // An ended manager is resumed by every wake-up (issue #524); a failed resume is said in its chat as well.
       wake: (id) => this.wakeUp(id),
-      // Not while Ledung shuts down, as for every wake-up (self-check of #524, finding 2): what was sent is kept for it.
-      resume: (id) => (this.closing ? Promise.reject(new UserError('Ledung is shutting down.')) : this.resumeIfEnded(id)).catch((e: Error) => {
+      // A manager is not resumed while Ledung shuts down, as by every wake-up (self-check of #524, finding 2): what was sent
+      // is kept for it. Only a manager: an ordinary session's resume stays as it was (second self-check).
+      resume: (id) => (this.closing && this.store.getSession(id)?.role === 'manager'
+        ? Promise.reject(new UserError('Ledung is shutting down.')) : this.resumeIfEnded(id)).catch((e: Error) => {
         this.wakeFailed(id, e);
         throw e;
       }),
