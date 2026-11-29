@@ -64,6 +64,7 @@ import {
   type Priority,
   type PermissionDecision,
   type PermissionMode,
+  type OutboxView,
   type ProjectInfo,
   type QuestionInfo,
   type ServerEvent,
@@ -93,6 +94,8 @@ import {
 } from '../accounts/signin.ts';
 import { McpError } from './mcp.ts';
 import { appDir, envSetting, PACKAGED, userDataDir } from '../platform/paths.ts';
+import { standInRoot } from '../gh/install.ts';
+import { Outbox } from './outbox.ts';
 import { validateSensitive } from './sensitive.ts';
 import { idleReason, idleStopBlocker, type IdleState } from './idle.ts';
 import { chooseProfile, FULL_PROFILE, pluginIdsIn, profileByName, profileNames, type Profile } from './profiles.ts';
@@ -241,6 +244,8 @@ export class SessionManager {
   /** The snapshots of files streamed to linked computers (issue #159). */
   readonly linkedOutbox: LinkedOutbox;
   readonly projectStore: ProjectStore;
+  /** What sessions posted outside Ledung (issue #513 part 4). */
+  readonly outbox: Outbox;
   readonly accounts: AccountStore;
   private readonly monitor: ResourceMonitor;
   /** Resource limits and reservations (docs/steps/resource-limits.md). */
@@ -311,6 +316,14 @@ export class SessionManager {
     };
     this.projectStore = new ProjectStore(store.database);
     this.accounts = new AccountStore(store.database);
+    this.outbox = new Outbox(store.database, {
+      root: standInRoot(userDataDir()),
+      // From Ledung's own records, never from the session's files: its project, run, title and whether it ended.
+      session: (id) => {
+        const s = store.getSession(id);
+        return s ? { project: s.project, run: s.runBlock?.run ?? null, title: s.title || null, ended: s.status === 'ended' } : null;
+      },
+    });
     // The config file's accounts, then the note in every sign-in folder, also those added in the page (issue #425).
     this.accountsFromConfig();
     for (const a of this.accounts.list()) if (!config.claudeAccounts[a.name]) this.accounts.writeAbout(a.name);
@@ -773,6 +786,12 @@ export class SessionManager {
         return q.id;
       },
       publish: (board) => this.publish({ type: 'board', board }),
+      // Into the Outbox while the project records (issue #513 part 4): one list of everything that left.
+      sent: (post) => {
+        if (this.projectStore.get(post.project)?.config.recordPosts === false) return;
+        const manager = store.getSession(post.managerId);
+        this.outbox.addBoardPost({ project: post.project, sessionId: manager ? post.managerId : null, run: manager?.runBlock?.run ?? null, repo: post.repo, threadId: post.threadId, title: post.title, url: post.url });
+      },
     });
     const moved = this.boards.adoptLegacy(this.config.board);
     if (moved.length) console.log(`Board: the config's board ${this.config.board!.repo} is now set in project(s) ${moved.join(', ')}.`);
@@ -1490,6 +1509,8 @@ export class SessionManager {
       signature: info.project === CHATS || helper ? null : () => this.signatureLaunch(info.id),
       // A tracker tool waiting for its field shows on the project at once (issue #513 part 3).
       trackerAsked: () => this.publishProjects(),
+      // Its gh journal into the Outbox at once, before a temp cleaner can take it (issue #513 part 4).
+      ended: () => this.outbox.sessionEnded(info.id),
     };
   }
 
@@ -2240,6 +2261,20 @@ export class SessionManager {
    * The field a tracker tool's signature goes in (issue #513 part 3), from the project's settings: one its calls had, or
    * null for None (never signed). Saved at once, as Allow always's Remove is; the next call of that tool uses it.
    */
+  /** The Outbox (issue #513 part 4), with what the journals recorded since it was last read. */
+  outboxView(): OutboxView {
+    this.outbox.collect();
+    return this.outbox.view();
+  }
+
+  /**
+   * At Ledung's start, and every hour: the journals are read, and the folders of sessions that ended (also while
+   * Ledung was off) go. Never throws.
+   */
+  collectOutbox(): void {
+    this.outbox.collect();
+  }
+
   setTrackerField(project: string, tool: unknown, field: unknown): ProjectInfo {
     const p = this.projectStore.get(project);
     if (!p) throw new UserError(`There is no project named "${project}".`);

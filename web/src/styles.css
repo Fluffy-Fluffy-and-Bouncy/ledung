@@ -2217,3 +2217,36 @@ button.link-button:hover:not(:disabled) { border: none; }
   .signature-place { grid-template-columns: 1fr; }
   .signature-place label { padding-top: 0; }
 }
+
+/* --- The Outbox (issue #513 part 4): a table at a wide window, a card of two lines per post on a phone. --- */
+.outbox-cant { margin: 0.5rem 1rem 0; font-size: 0.85em; }
+.outbox-filters { display: flex; flex-wrap: wrap; gap: 0.4rem; padding: 0.75rem 1rem 0; align-items: center; }
+.outbox-gap { width: 0.6rem; }
+.outbox-chip { border: 1px solid var(--border); background: var(--panel); border-radius: 999px; padding: 0.15rem 0.7rem; color: var(--muted); font: inherit; font-size: 0.9em; cursor: pointer; }
+.outbox-chip.on { color: var(--text); border-color: var(--accent); }
+.outbox-body { flex: 1; overflow: auto; padding: 0.75rem 1rem 1rem; }
+.outbox-table { width: 100%; border-collapse: separate; border-spacing: 0; background: var(--panel); border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
+.outbox-table th, .outbox-table td { text-align: left; padding: 0.5rem 0.7rem; border-bottom: 1px solid var(--border); vertical-align: top; }
+.outbox-table th { color: var(--muted); font-weight: 600; font-size: 0.8rem; background: var(--panel-2); }
+.outbox-table tr:last-child td { border-bottom: 0; }
+.outbox-when { white-space: nowrap; }
+.outbox-post { overflow-wrap: anywhere; }
+.outbox-kind { display: inline-block; white-space: nowrap; flex: none; font-size: 0.75rem; font-weight: 600; padding: 0.05rem 0.45rem; border-radius: 4px; background: var(--panel-2); color: var(--muted); }
+.outbox-signed { color: var(--ok); }
+.outbox-view a { color: var(--accent); text-decoration: none; }
+.outbox-cards { display: none; }
+@media (max-width: 760px) {
+  .outbox-table { display: none; }
+  .outbox-cards { display: block; }
+  .outbox-card { background: var(--panel); border: 1px solid var(--border); border-radius: 8px; padding: 0.55rem 0.7rem; margin-bottom: 0.5rem; }
+  .outbox-l1 { display: flex; gap: 0.5rem; align-items: baseline; min-width: 0; }
+  .outbox-l1 > a, .outbox-l1 > span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+  .outbox-l2 { font-size: 0.85em; margin-top: 0.15rem; }
+  .outbox-filters, .outbox-body { padding-left: 0.6rem; padding-right: 0.6rem; }
+  .outbox-cant { margin-left: 0.6rem; margin-right: 0.6rem; }
+}
+.footer-chips .outbox-chip-foot { flex: none; }
+/* A session's title can be its whole first message: one line, cut with "…", whole in the tooltip. */
+.outbox-view button.link-button { text-decoration: none; text-align: left; white-space: nowrap; }
+.outbox-session { display: inline-block; max-width: 14rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: bottom; }
+@media (max-width: 760px) { .outbox-session { max-width: 11rem; } }

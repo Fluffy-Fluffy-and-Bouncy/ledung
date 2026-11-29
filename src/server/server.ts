@@ -171,7 +171,7 @@ export const PLAIN_READS = new Set([
   'GET board-threads', 'GET board-thread', 'GET usage-publish', 'GET machine', 'GET sessions/:id/turns', 'GET typical-costs',
   'GET sessions/:id/folders', 'GET questions/:id', 'GET question-history', 'GET questions/:id/evidence/:id', 'GET chats', 'GET sessions/:id/shell-check',
   'GET sessions/:id/secrets', 'GET update', 'GET checkin', 'GET remote-link', 'GET relay-admin',
-  'GET sessions/:id/sent-images/:id', 'GET board-attachment',
+  'GET sessions/:id/sent-images/:id', 'GET board-attachment', 'GET outbox',
 ]);
 /**
  * Work reads asked only the browser's Sec-Fetch-Site label, not the Origin: a project's workflow view goes through
@@ -2349,6 +2349,9 @@ export class LedungServer {
       // Machine resources (step 6).
       case 'GET machine':
         return manager.machine();
+      // The Outbox (issue #513 part 4): what sessions posted outside, from Ledung's database and the stand-in's journals.
+      case 'GET outbox':
+        return manager.outboxView();
       // Away mode (issue #35): until HH:MM, allowing merge, dev ship, computer control (#328); again while away changes it; Back ends it.
       case 'POST away': {
         // It lets a manager's sensitive merges and dev ships through (#104).

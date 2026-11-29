@@ -914,6 +914,29 @@ const MIGRATIONS: Migration[] = [
   CREATE INDEX tracker_posts_by_project ON tracker_posts(project, at);
   CREATE INDEX tracker_posts_by_at ON tracker_posts(at);
   `,
+  // The Outbox (issue #513 part 4): what the stand-in gh's journals recorded and the board posts that went out, with no
+  // body; tracker writes stay in tracker_posts. Kept 30 days. `kind` 'passed' is a gh call the stand-in handed on
+  // unrecorded (counted, not listed). outbox_journals: how far each session's journal has been read.
+  `
+  CREATE TABLE outbox_posts (
+    id INTEGER PRIMARY KEY,
+    at INTEGER NOT NULL,
+    project TEXT NOT NULL,
+    session_id TEXT,
+    run TEXT,
+    source TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    repo TEXT,
+    url TEXT,
+    label TEXT,
+    signed INTEGER NOT NULL
+  );
+  CREATE INDEX outbox_posts_by_at ON outbox_posts(at);
+  CREATE TABLE outbox_journals (
+    session_id TEXT PRIMARY KEY,
+    offset INTEGER NOT NULL
+  );
+  `,
 ];
 
 export function databaseFile(dir = userDataDir()): string {

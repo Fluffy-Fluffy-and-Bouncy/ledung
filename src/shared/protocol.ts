@@ -441,6 +441,36 @@ export interface ProjectInfo {
   recordPosts?: boolean;
 }
 
+/** What an Outbox entry is (issue #513 part 4): a gh call's kind, a tracker's write, or a board post. */
+export type OutboxKind = 'issue' | 'issue-comment' | 'issue-edit' | 'pr' | 'pr-comment' | 'pr-review' | 'pr-edit' | 'api' | 'tracker' | 'board';
+
+/** One post a session made outside Ledung (issue #513 part 4). Nothing of its body is kept. */
+export interface OutboxEntry {
+  /** "g12" (gh or board) or "t5" (tracker). */
+  id: string;
+  at: number;
+  kind: OutboxKind;
+  /** What it was, as plain text: "example/shop PR #88 · comment", "POST repos/x/y/labels", a tracker's target. */
+  label: string;
+  /** A link to it; only https links, and for gh only github.com (a session can write its own journal). */
+  url: string | null;
+  /** The tracker's server for a tracker write ("linear"). */
+  server?: string;
+  signed: boolean;
+  /** A tracker write whose tool failed: it may still have reached the site. */
+  failed?: boolean;
+  project: string;
+  run: string | null;
+  sessionId: string | null;
+  sessionTitle: string | null;
+}
+
+/** The Outbox: the last 30 days, newest first, and the gh calls the stand-in handed on unrecorded, per session. */
+export interface OutboxView {
+  entries: OutboxEntry[];
+  passedThrough: { project: string; sessionId: string; sessionTitle: string | null; count: number }[];
+}
+
 /** A tracker tool as a project's settings show it (issue #513 part 3): its field, or still to be chosen. */
 export interface TrackerToolInfo {
   /** Its full name, `mcp__<server>__<tool>`. */

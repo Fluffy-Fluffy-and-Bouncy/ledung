@@ -69,7 +69,7 @@ function oldDatabase(file: string): void {
   const insert = db.prepare('INSERT INTO questions (session_id, asked_at, question, options, addressed_to, status, about_request, details, shots, answer, answered_at, answered_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)');
   ROWS.forEach((r, i) => insert.run('s', i + 1, r.question, r.options ? JSON.stringify(r.options) : null, 'user', r.answer ? 'answered' : 'open', r.about_request ?? null,
     r.details ? JSON.stringify(r.details) : null, r.shots ? JSON.stringify(r.shots) : null, r.answer ?? null, r.answer ? 5 : null, r.answer ? 'user' : null));
-  db.exec(`DROP TABLE tracker_posts; DROP TABLE tracker_tools; PRAGMA user_version = 63`);
+  db.exec(`DROP TABLE outbox_posts; DROP TABLE outbox_journals; DROP TABLE tracker_posts; DROP TABLE tracker_tools; PRAGMA user_version = 63`);
   db.close();
 }
 
@@ -86,7 +86,7 @@ test('the update rewrites every old question in blocks once; answers, texts and 
   const was = rawRows(raw);
   raw.close();
   const db = openDatabase(file);
-  assert.equal((db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version, 65);
+  assert.equal((db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version, 66);
   const now = rawRows(db);
   const store = new Store(db);
   assert.equal(now.length, ROWS.length, 'nothing deleted');
@@ -110,7 +110,7 @@ test('the update rewrites every old question in blocks once; answers, texts and 
     assert.equal(isRequest(q), !!r.details?.decisions?.length, `request or preset: ${label}`);
   });
   // Run again (a version set back): nothing changes a second time.
-  db.exec(`DROP TABLE tracker_posts; DROP TABLE tracker_tools; PRAGMA user_version = 63`);
+  db.exec(`DROP TABLE outbox_posts; DROP TABLE outbox_journals; DROP TABLE tracker_posts; DROP TABLE tracker_tools; PRAGMA user_version = 63`);
   db.close();
   const again = openDatabase(file);
   assert.deepEqual(rawRows(again), now);
@@ -134,7 +134,7 @@ test('a start stopped half-way through the update leaves every row as it was, an
   check.exec('DROP TRIGGER stop_half_way');
   check.close();
   const db = openDatabase(file);
-  assert.equal((db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version, 65);
+  assert.equal((db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version, 66);
   assert.ok(rawRows(db).some((r, i) => r.details !== was[i]!.details));
   db.close();
   fs.rmSync(dir, { recursive: true, force: true });
@@ -210,7 +210,7 @@ test('secrets stay blanked: the copies a conversion makes come from blanked text
   db.exec("INSERT INTO sessions (id, project, runner, title, status, created_at) VALUES ('s', 'p', 'local', 't', 'idle', 1)");
   db.prepare("INSERT INTO questions (session_id, asked_at, question, options, addressed_to, status, details) VALUES ('s', 1, ?, ?, 'user', 'open', ?)")
     .run('Use ••••?', JSON.stringify(['Yes ••••', 'No']), JSON.stringify({ tier: 'Process', title: 'Key ••••' }));
-  db.exec(`DROP TABLE tracker_posts; DROP TABLE tracker_tools; PRAGMA user_version = 63`);
+  db.exec(`DROP TABLE outbox_posts; DROP TABLE outbox_journals; DROP TABLE tracker_posts; DROP TABLE tracker_tools; PRAGMA user_version = 63`);
   db.close();
   const after = openDatabase(file);
   const details = (after.prepare('SELECT details FROM questions').get() as { details: string }).details;
