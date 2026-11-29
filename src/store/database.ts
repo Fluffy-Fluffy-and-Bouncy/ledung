@@ -881,6 +881,39 @@ const MIGRATIONS: Migration[] = [
   `,
   // Every stored question in one shape, its blocks (issue #509): see questionsInBlocks above.
   questionsInBlocks,
+  // Other trackers (issue #513 part 3): each project's write tools of other MCP servers with the field the person chose
+  // for the signature (answered 0: still to be asked; field NULL when answered: None, never signed), and every write
+  // that went out, with no body (a hash for the repeat check). `listed` 0: the project doesn't record, and the row is
+  // only there for the repeat check of a signed call.
+  `
+  CREATE TABLE tracker_tools (
+    project TEXT NOT NULL,
+    tool TEXT NOT NULL,
+    label TEXT NOT NULL,
+    fields TEXT NOT NULL,
+    field TEXT,
+    answered INTEGER NOT NULL DEFAULT 0,
+    at INTEGER NOT NULL,
+    PRIMARY KEY (project, tool)
+  );
+  CREATE TABLE tracker_posts (
+    id INTEGER PRIMARY KEY,
+    at INTEGER NOT NULL,
+    project TEXT NOT NULL,
+    session_id TEXT NOT NULL,
+    run TEXT,
+    server TEXT NOT NULL,
+    tool TEXT NOT NULL,
+    target TEXT NOT NULL,
+    url TEXT,
+    signed INTEGER NOT NULL,
+    body_hash TEXT,
+    ok INTEGER NOT NULL,
+    listed INTEGER NOT NULL
+  );
+  CREATE INDEX tracker_posts_by_project ON tracker_posts(project, at);
+  CREATE INDEX tracker_posts_by_at ON tracker_posts(at);
+  `,
 ];
 
 export function databaseFile(dir = userDataDir()): string {

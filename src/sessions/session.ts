@@ -47,10 +47,11 @@ import { workflowLines } from './flow-files.ts';
 import { promptNudges } from './workflow-nudges.ts';
 import { readInsideProject, readStartReadingFile, sessionStartText } from './start-reading.ts';
 import { RemoteControl } from './remote-control.ts';
-import { McpError, mcpServers, mcpToolDescriptions, reconnectMcp } from './mcp.ts';
+import { McpError, mcpServerList, mcpServers, mcpToolDescriptions, reconnectMcp } from './mcp.ts';
+import { bodyHash, signTrackerBody, stringFields, targetOf, urlIn, writeToolsOf, type ListedServer, type TrackerPost, type WriteTool } from './trackers.ts';
 import { mcpParts } from '../shared/tool-call.ts';
 import { boundarySettings, withBoundary } from './boundary.ts';
-import { attributionSetting, modelDisplayName, standInTexts, type SignatureLaunch } from '../shared/signature.ts';
+import { attributionSetting, modelDisplayName, standInTexts, trackerText, type SignatureLaunch } from '../shared/signature.ts';
 import { installStandIn, updateStandIn, withStandIn } from '../gh/install.ts';
 import type { StandInSession } from '../gh/stand-in.ts';
 import { airgapEnvironment, airgapSettings, airgapTempFolder, makeAirgapTempFolder, othersSettings, versionProblem, withAirgapSettings, withOthersSettings } from '../projects/lockdown.ts';
@@ -327,6 +328,25 @@ export interface SessionOptions {
    * lines, as before (chats, the Ledung Helper).
    */
   signature?: (() => Promise<SignatureLaunch>) | null;
+  /** A tracker tool's field is newly waiting for the person's choice in this project (issue #513 part 3): its badge. */
+  trackerAsked?: ((project: string) => void) | null;
+}
+
+/** A PreToolUse answer that refuses the call. */
+export function isDenial(out: Record<string, unknown>): boolean {
+  return (out.hookSpecificOutput as { permissionDecision?: unknown } | undefined)?.permissionDecision === 'deny';
+}
+
+/**
+ * A PreToolUse answer that carries a tracker call's signed input (issue #513 part 3): an allow or an ask keeps its
+ * decision and gets the signed field (over any input of its own), and no decision becomes the input alone, which
+ * Claude Code's own permission check then sees signed (the design's check 1).
+ */
+export function withSignedInput(out: Record<string, unknown>, signed: { input: Record<string, unknown>; field: string }): Record<string, unknown> {
+  const own = out.hookSpecificOutput as Record<string, unknown> | undefined;
+  if (!own) return { ...out, hookSpecificOutput: { hookEventName: 'PreToolUse', updatedInput: signed.input } };
+  const before = own.updatedInput as Record<string, unknown> | undefined;
+  return { ...out, hookSpecificOutput: { ...own, updatedInput: before ? { ...before, [signed.field]: signed.input[signed.field] } : signed.input } };
 }
 
 /** The environment for Claude Code: Ledung's, with the project's account login instead of any other,
@@ -475,6 +495,13 @@ export class Session {
   private readonly board: Boards | null;
   private readonly lockdown: ReturnType<typeof othersSettings>;
   private readonly signature: (() => Promise<SignatureLaunch>) | null;
+  private readonly trackerAsked: ((project: string) => void) | null;
+  /** Other servers' write tools (issue #513 part 3), by full name, and every MCP tool name listed with them. */
+  private trackerWrites = new Map<string, WriteTool>();
+  private trackerListed = new Set<string>();
+  private trackerListedAt = 0;
+  /** A tracker write on its way, by tool use id: recorded by PostToolUse once it ran; a refused one never is. */
+  private readonly trackerCalls = new Map<string, Omit<TrackerPost, 'ok' | 'url'>>();
   /** The model name its signature was last filled in with (issue #513): a new one in Claude Code's init refills it. */
   private signatureModel: string | null = null;
   /** It started with the stand-in gh on PATH (issue #513 part 2), so a changed signature rewrites its file. */
@@ -561,6 +588,7 @@ export class Session {
     this.pullRequests = opts.pullRequests ?? null;
     this.lockdown = opts.lockdown ?? null;
     this.signature = opts.signature ?? null;
+    this.trackerAsked = opts.trackerAsked ?? null;
     this.airgap = opts.airgap ?? null;
     this.remote = opts.remoteControl
       ? new RemoteControl(opts.remoteControl, () => this.publish({ type: 'session', session: this.info }), (text) => this.record('event', { text }))
@@ -1435,31 +1463,18 @@ export class Session {
             return { hookSpecificOutput: { hookEventName: 'PreToolUse' as const, permissionDecision: 'deny' as const, permissionDecisionReason: 'This project is nearly air-gapped (lockdown level B): no remote agents.' } };
           }
           const toolInput = i.tool_input && typeof i.tool_input === 'object' ? i.tool_input as Record<string, unknown> : {};
-          const shellAt = (input as { cwd?: unknown }).cwd;
-          if (toolName === 'Bash' && toolUseId && typeof shellAt === 'string') {
-            this.shellFolders.set(toolUseId, shellAt);
-            // A prompt or a refusal comes right after its call: the latest few hundred are plenty.
-            if (this.shellFolders.size > 300) this.shellFolders.delete(this.shellFolders.keys().next().value!);
-          }
-          // A subagent's call: every grant on the person's word below is the session's own (issues #146, #150).
-          const agentId = (input as { agent_id?: string }).agent_id;
-          const merge = await this.mergeOnAnswer(toolName, toolInput, toolUseId, agentId);
-          if (merge) return merge;
-          const named = this.settingsOnWord(toolName, toolInput, toolUseId, agentId);
-          if (named) return named;
-          const once = this.onceOnTap(toolName, toolInput, toolUseId, agentId);
-          if (once) return once;
-          const always = this.alwaysOnRule(toolName, toolInput, toolUseId);
-          if (always) return always;
-          const ordered = await this.onOrder(toolName, toolInput, toolUseId, agentId);
-          if (ordered) return ordered;
-          const awayMerge = await this.awayMergeHook(toolName, toolInput, toolUseId, agentId);
-          if (awayMerge) return awayMerge;
-          return sensitiveHookOutput(toolName, toolInput, this.sensitiveRules, this.alwaysAsked);
+          // Another server's write tool (issue #513 part 3): its signed input is worked out first and carried by every
+          // allow and ask below, so the person approves the text that goes out; a refusal stays one, unsigned.
+          const signed = await this.trackerStep(toolName, toolInput, toolUseId);
+          const out = await this.grantChain(toolName, toolInput, toolUseId, input);
+          if (!isDenial(out)) return signed ? withSignedInput(out, signed) : out;
+          if (toolUseId) this.trackerCalls.delete(toolUseId);
+          return out;
         }] }],
         // After a call someone in Ledung allowed: say who, so the session never guesses. A call that
         // failed was allowed all the same, and without its note would read as allowed by the session's mode.
         PostToolUse: [{ hooks: [async (input) => {
+          this.trackerRan((input as { tool_use_id?: string }).tool_use_id, true, (input as { tool_response?: unknown }).tool_response);
           this.orderRunEnded((input as { tool_use_id?: string }).tool_use_id, true, null);
           this.shellCallEnded((input as { tool_use_id?: string }).tool_use_id);
           // And, after a Ledung call, that its Ledung tools are old (issue #164).
@@ -1468,6 +1483,7 @@ export class Session {
         }] }],
         PostToolUseFailure: [{ hooks: [async (input) => {
           const failed = input as { tool_use_id?: string; tool_name?: string; error?: unknown };
+          this.trackerRan(failed.tool_use_id, false, null);
           this.orderRunEnded(failed.tool_use_id, false, typeof failed.error === 'string' ? failed.error : null);
           this.shellCallEnded(failed.tool_use_id);
           // A refused new parameter is the likeliest way old tools show (issue #164's evidence), so here too.
@@ -2505,6 +2521,101 @@ export class Session {
     await this.q.setPermissionMode(mode);
     this.record('event', { text: `Permission mode set to ${PERMISSION_MODE_LABELS[mode]} by ${by === 'user' ? this.userName : by}.` });
     this.update({ permissionMode: mode });
+  }
+
+  /**
+   * The PreToolUse hook's grants, after its checks: a merge on the person's answer, their word, Allow once, Allow
+   * always, an order, away mode's merge; else the sensitive check. Each returns the hook's answer.
+   */
+  private async grantChain(toolName: string, toolInput: Record<string, unknown>, toolUseId: string | undefined, input: unknown): Promise<Record<string, unknown>> {
+    const shellAt = (input as { cwd?: unknown }).cwd;
+    if (toolName === 'Bash' && toolUseId && typeof shellAt === 'string') {
+      this.shellFolders.set(toolUseId, shellAt);
+      // A prompt or a refusal comes right after its call: the latest few hundred are plenty.
+      if (this.shellFolders.size > 300) this.shellFolders.delete(this.shellFolders.keys().next().value!);
+    }
+    // A subagent's call: every grant on the person's word below is the session's own (issues #146, #150).
+    const agentId = (input as { agent_id?: string }).agent_id;
+    const merge = await this.mergeOnAnswer(toolName, toolInput, toolUseId, agentId);
+    if (merge) return merge;
+    const named = this.settingsOnWord(toolName, toolInput, toolUseId, agentId);
+    if (named) return named;
+    const once = this.onceOnTap(toolName, toolInput, toolUseId, agentId);
+    if (once) return once;
+    const always = this.alwaysOnRule(toolName, toolInput, toolUseId);
+    if (always) return always;
+    const ordered = await this.onOrder(toolName, toolInput, toolUseId, agentId);
+    if (ordered) return ordered;
+    const awayMerge = await this.awayMergeHook(toolName, toolInput, toolUseId, agentId);
+    if (awayMerge) return awayMerge;
+    return sensitiveHookOutput(toolName, toolInput, this.sensitiveRules, this.alwaysAsked);
+  }
+
+  // --- Other trackers (issue #513 part 3) ----------------------------------------------------------------------
+
+  /** A write tool of another server, by full name; the list is asked again for a tool it didn't name, at most every 30 s. */
+  private async trackerWrite(toolName: string): Promise<WriteTool | null> {
+    const known = this.trackerWrites.get(toolName);
+    if (known || this.trackerListed.has(toolName) || !this.q || Date.now() - this.trackerListedAt < 30_000) return known ?? null;
+    this.trackerListedAt = Date.now();
+    const list = await mcpServerList(this.q, 5000) as ListedServer[];
+    this.trackerWrites = writeToolsOf(list, [LEDUNG_SERVER]);
+    this.trackerListed = new Set(list.flatMap((sv) => (Array.isArray(sv?.tools) ? sv.tools as { name?: unknown }[] : [])
+      .map((t) => `mcp__${String(sv.name).replace(/[^a-zA-Z0-9_-]/g, '_')}__${String(t?.name)}`)));
+    return this.trackerWrites.get(toolName) ?? null;
+  }
+
+  /**
+   * Another server's write tool passing (design, "Other trackers"): noted for recording while the project records,
+   * and its chosen field signed with the other-trackers text. The tool's first call with that text set is asked
+   * about afterwards, in the project's settings, and goes through unsigned (open choice 1a). The signed input, or
+   * null. Any failure: null, and the call goes as it was.
+   */
+  private async trackerStep(toolName: string, input: Record<string, unknown>, toolUseId: string | undefined): Promise<{ input: Record<string, unknown>; field: string } | null> {
+    if (!this.signature || !toolUseId || !toolName.startsWith('mcp__') || toolName.startsWith(`mcp__${LEDUNG_SERVER}__`)) return null;
+    try {
+      const write = await this.trackerWrite(toolName);
+      if (!write) return null;
+      const launch = await this.signature();
+      const project = this.store.getSession(this.id)!.project;
+      const record = launch.record !== false;
+      const text = trackerText(launch, this.signatureModel ?? modelDisplayName(this.model ?? this.defaultModel));
+      const run = launch.values.run || null;
+      let field: string | null = null;
+      let signedBody: string | null = null;
+      // Nothing is asked or signed with the text empty or Off; the tool needs a string field to sign.
+      const fields = stringFields(input);
+      if (text && fields.length) {
+        const known = this.store.trackerTool(project, toolName);
+        if (!known?.answered) {
+          if (this.store.noteTrackerTool(project, toolName, write.label, fields)) this.trackerAsked?.(project);
+        } else if (known.field && typeof input[known.field] === 'string') field = known.field;
+      }
+      const target = targetOf(input, field);
+      const hash = field ? bodyHash(input[field] as string) : null;
+      if (field && hash && !this.store.trackerRepeat(project, toolName, target, hash, Date.now() - 24 * 3600 * 1000)) {
+        signedBody = signTrackerBody(input[field] as string, text, run, write.marker);
+      }
+      if (!record && !signedBody) return null;
+      if (this.trackerCalls.size > 300) this.trackerCalls.delete(this.trackerCalls.keys().next().value!);
+      this.trackerCalls.set(toolUseId, { project, sessionId: this.id, run, server: write.server, tool: toolName, target, signed: !!signedBody, bodyHash: hash, listed: record });
+      return signedBody && field ? { input: { ...input, [field]: signedBody }, field } : null;
+    } catch (e) {
+      console.error(`Tracker signature for session ${this.id}: ${(e as Error).message}`);
+      return null;
+    }
+  }
+
+  /** A tracker write ran (or failed: it may still have reached the site): recorded, with any link in its result. */
+  private trackerRan(toolUseId: string | undefined, ok: boolean, response: unknown): void {
+    const call = toolUseId ? this.trackerCalls.get(toolUseId) : undefined;
+    if (!call) return;
+    this.trackerCalls.delete(toolUseId!);
+    try {
+      this.store.addTrackerPost({ ...call, url: ok ? urlIn(response) : null, ok });
+    } catch (e) {
+      console.error(`Tracker post of session ${this.id} not recorded: ${(e as Error).message}`);
+    }
   }
 
   /**

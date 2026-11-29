@@ -2229,6 +2229,12 @@ export class LedungServer {
         const body = await readJson(req);
         return manager.removeAllowedCall(decodeURIComponent(id), Number(body.id));
       }
+      // The field a tracker tool's signature goes in (issue #513 part 3): a courtesy line, so the cookie and Origin of
+      // every change, as the name colours.
+      case 'POST projects/:id/tracker-field': {
+        const body = await readJson(req);
+        return manager.setTrackerField(decodeURIComponent(id), body.tool, body.field ?? null);
+      }
       // A new name (issue #116): the user's alone, from the open page; no manager tool renames a project.
       case 'POST projects/:id/rename': {
         const body = await readJson(req);

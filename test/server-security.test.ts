@@ -146,6 +146,8 @@ before(async () => {
   const pq = store.createQuestion({ sessionId: 's1', question: 'asked', options: ['Allow once', 'Deny'], addressedTo: 'user', details: { refusal: { toolName: 'mcp__ledung__set_project_settings', input: { project: 'p', managerGrant: 'anything' }, reason: 'a change to "p" that loosens what reaches you: manager grant none → "anything"', toolUseId: 't4', held: 'prompt' } } });
   store.withdrawQuestion(pq.id, 'test');
   promptQuestion = pq.id;
+  // A tracker tool of project p waiting for its signature's field (issue #513 part 3), for the choice's route.
+  store.noteTrackerTool('p', 'mcp__tracker__create_comment', 'tracker: create_comment', ['body', 'issueId']);
   // An Allow always rule of project p (issue #225), for the removal route.
   allowedRule = store.addAllowedCall({ project: 'p', toolName: 'Bash', command: 'npm run publish:dev', sensitive: false, allowedBy: 'Simon', questionId: rq.id }).id;
   // An open refused-call question that offers Allow always, for the answer route (issue #225).
@@ -330,6 +332,24 @@ test("project name colours need the sign-in and Ledung's own origin, like every 
   const ok = await request({ method: 'POST', path: p, headers: { cookie: COOKIE, origin: ORIGIN, 'content-type': 'application/json' }, body });
   assert.equal(ok.status, 200);
   assert.deepEqual(JSON.parse(ok.body).colours, { manager: 'teal', sessions: 'same' });
+});
+
+test("choosing a tracker tool's signature field needs the sign-in and Ledung's own origin, like every change (issue #513)", async () => {
+  const p = '/api/projects/p/tracker-field';
+  const body = JSON.stringify({ tool: 'mcp__tracker__create_comment', field: 'body' });
+  const tool = async () => (JSON.parse((await request({ path: '/api/projects', headers: { cookie: COOKIE } })).body) as { name: string; trackerTools?: { answered: boolean; field?: string | null }[] }[])
+    .find((x) => x.name === 'p')!.trackerTools![0]!;
+  assert.equal((await tool()).answered, false, 'listed with the project, still to be chosen');
+  assert.equal((await request({ method: 'POST', path: p, body })).status, 401);
+  assert.equal((await request({ method: 'POST', path: p, headers: { cookie: COOKIE }, body })).status, 403);
+  assert.equal((await request({ method: 'POST', path: p, headers: { cookie: COOKIE, origin: 'https://evil.example' }, body })).status, 403);
+  assert.equal((await tool()).answered, false, 'unchanged by the refused requests');
+  // Only a field its calls had, or None.
+  const bad = await request({ method: 'POST', path: p, headers: { cookie: COOKIE, origin: ORIGIN, 'content-type': 'application/json' }, body: JSON.stringify({ tool: 'mcp__tracker__create_comment', field: 'title' }) });
+  assert.equal(bad.status, 400);
+  const ok = await request({ method: 'POST', path: p, headers: { cookie: COOKIE, origin: ORIGIN, 'content-type': 'application/json' }, body });
+  assert.equal(ok.status, 200);
+  assert.deepEqual(await tool(), { tool: 'mcp__tracker__create_comment', label: 'tracker: create_comment', fields: ['body', 'issueId'], answered: true, field: 'body' });
 });
 
 test("removing an Allow always rule needs the sign-in and Ledung's own origin, like every change (issue #225)", async () => {

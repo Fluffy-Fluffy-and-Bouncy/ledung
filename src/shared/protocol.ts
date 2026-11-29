@@ -430,10 +430,28 @@ export interface ProjectInfo {
   lockdown: { level: 'off' | 'A' | 'B'; board: boolean; remoteControl: boolean; network?: string[]; dockerNetwork?: string | null };
   /** Commands the person allowed always after the classifier refused them (issue #225), newest first. */
   allowedCalls?: AllowedCall[];
+  /**
+   * Other servers' write tools its sessions used (issue #513 part 3), each with the field its signature goes in, or
+   * still to be chosen (shown with a badge while the other-trackers text isn't empty).
+   */
+  trackerTools?: TrackerToolInfo[];
   /** Its signature as saved (issue #513); null: Ledung's default. */
   signature?: SignatureSetting | null;
   /** Its sessions' outside posts are recorded for the Outbox (issue #513); on unless switched off. */
   recordPosts?: boolean;
+}
+
+/** A tracker tool as a project's settings show it (issue #513 part 3): its field, or still to be chosen. */
+export interface TrackerToolInfo {
+  /** Its full name, `mcp__<server>__<tool>`. */
+  tool: string;
+  /** "linear: create_comment". */
+  label: string;
+  /** The string fields its calls had, offered for the signature. */
+  fields: string[];
+  /** Answered: the field, or null for None (never signed). Not answered yet: undefined. */
+  field?: string | null;
+  answered: boolean;
 }
 
 /**

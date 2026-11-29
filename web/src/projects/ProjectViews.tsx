@@ -922,7 +922,8 @@ export function ProjectSettingsView({ view, project, projects, run, onOpen, onRe
       {group === 'signature' && (
         <section>
           <h3>Signature</h3>
-          <SignatureSettings value={settings} onChange={f.onChange} userName={userName} project={project.name} />
+          <SignatureSettings value={settings} onChange={f.onChange} userName={userName} project={project.name}
+            trackers={project.trackerTools ?? []} onTrackerField={(tool, field) => void run(async () => { await api.setTrackerField(project.name, tool, field); })} />
         </section>
       )}
       {group === 'board' && (

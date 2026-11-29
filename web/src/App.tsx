@@ -1,4 +1,5 @@
 import { Component, Fragment, lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type RefObject } from 'react';
+import { trackerToolsWaiting } from '../../src/shared/signature.ts';
 import { CHATS, HELPER, PERMISSION_MODES, PRIORITIES, projectLabel, type ModelChoice, type AccountInfoView, type AwayInfo, type BoardStatus, type ChatsInfo, type GitHubBudget, type CompactingInfo, type MachineInfo, type McpServerInfo, type PermissionMode, type Priority, type ProjectInfo, type QuestionInfo, type RemoteControlInfo, type SessionInfo } from '../../src/shared/protocol.ts';
 import { AddProjectView, ProjectSettingsView, ProjectStartView } from './projects/ProjectViews.tsx';
 import { ChatsSettingsView, NewChatView } from './chats/ChatViews.tsx';
@@ -1203,6 +1204,17 @@ ${moreHint}`} onClick={() => props.onOpen('chat')}><Named colour={props.chats?.c
                   ) : <span className="project-name muted">{g.name}</span>}
                   {hiddenChip(g.view.project, g.view.project?.count === 1 ? 'session' : 'sessions')}
                   {countBadge(g.view.project?.pending ?? 0, { project: g.name, sessions: [], from: projectLabel(g.name) })}
+                  {g.project && (() => {
+                    // Tracker tools waiting for the field their signature goes in (issue #513 part 3): to the project's Signature.
+                    const waiting = trackerToolsWaiting(g.project.signature, g.project.trackerTools);
+                    if (!waiting.length) return null;
+                    const title = `${waiting.map((t) => t.label).join(', ')}: which field gets the signature? Opens ${g.name}'s Signature settings.`;
+                    return (
+                      <button className="badge-button" title={title} aria-label={title} onClick={() => props.onOpen(`ps:${g.name}/signature`)}>
+                        <span className="badge settings-badge">✎ {waiting.length}</span>
+                      </button>
+                    );
+                  })()}
                   {g.project && props.workflows[g.name] && (
                     <WorkflowButton
                       counts={workflowButton(props.runs[g.name] ?? [], (id) => props.questions[id]?.status === 'open')}

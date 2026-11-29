@@ -1488,6 +1488,8 @@ export class SessionManager {
       },
       // The project's signature in place of Claude Code's lines (issue #513); chats and the Helper keep Claude Code's.
       signature: info.project === CHATS || helper ? null : () => this.signatureLaunch(info.id),
+      // A tracker tool waiting for its field shows on the project at once (issue #513 part 3).
+      trackerAsked: () => this.publishProjects(),
     };
   }
 
@@ -2228,7 +2230,25 @@ export class SessionManager {
 
   /** A project as the page shows it, with the profiles its sessions can use (#298, review round 1). */
   private projectInfo(p: StoredProject): ProjectInfo {
-    return { ...projectInfo(p), profileNames: profileNames(this.profilesFor(p.config).profiles), allowedCalls: this.store.allowedCalls(p.config.name) };
+    return {
+      ...projectInfo(p), profileNames: profileNames(this.profilesFor(p.config).profiles), allowedCalls: this.store.allowedCalls(p.config.name),
+      trackerTools: this.store.trackerTools(p.config.name),
+    };
+  }
+
+  /**
+   * The field a tracker tool's signature goes in (issue #513 part 3), from the project's settings: one its calls had, or
+   * null for None (never signed). Saved at once, as Allow always's Remove is; the next call of that tool uses it.
+   */
+  setTrackerField(project: string, tool: unknown, field: unknown): ProjectInfo {
+    const p = this.projectStore.get(project);
+    if (!p) throw new UserError(`There is no project named "${project}".`);
+    const known = typeof tool === 'string' ? this.store.trackerTool(project, tool) : null;
+    if (!known) throw new UserError('That tool is not in this project any more.');
+    if (field !== null && (typeof field !== 'string' || !known.fields.includes(field))) throw new UserError(`${known.label} has no field "${String(field)}".`);
+    this.store.setTrackerField(project, known.tool, field);
+    this.publishProjects();
+    return this.projectInfo(p);
   }
 
   /**
