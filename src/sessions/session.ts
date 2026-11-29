@@ -38,7 +38,7 @@ import { CONTEXT_TOOLS, instructions, LEDUNG_SERVER, LEDUNG_TOOLS, ledungToolSer
 import type { Boards } from '../board/boards.ts';
 import { commandKinds, detaches, heavyKinds } from '../resources/commands.ts';
 import { RESOURCE_SOURCE, type ReserveArgs } from '../resources/book.ts';
-import { FRESH_FACTS, pauseReason, type IdleState } from './idle.ts';
+import { FRESH_FACTS, pauseReason, waitingDeliveries, type IdleState } from './idle.ts';
 import { skillsFromFiles, skillsOff, withSkillsOff, type SkillChoices } from './skills.ts';
 import { withLearned, type LearnedTools } from './manager-tools.ts';
 import { needsPluginIds, parseSettingsFile, pluginIdsIn, profileOptions, settingsFilePath, type Profile } from './profiles.ts';
@@ -2795,7 +2795,8 @@ export class Session {
     return {
       info, turnOpen: this.turnOpen, pendingPermissions: this.pending.size,
       openQuestions: this.store.openQuestionCount(this.id),
-      waitingDeliveries: this.store.heldMessages(this.id).length + this.store.undeliveredAnswers(this.id).length + this.store.undeliveredInbox(this.id).length,
+      // A quiet note waits for its next wake-up by design, so it doesn't count (code review of #524, Important 1).
+      waitingDeliveries: waitingDeliveries(this.store, this.id),
       backgroundTasks: this.allBackgroundTasks, facts: this.store.idleFacts(this.id), lastActivity: this.lastActivity,
       reservation: this.gate.passWaits?.(this.id) ?? null,
       shellRunning: this.shellRun !== null,

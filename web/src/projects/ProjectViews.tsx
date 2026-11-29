@@ -23,7 +23,7 @@ import { PROJECT_GROUPS, tabGroupOf, tabGroupView, tabView } from '../settingsGr
 import { useEdited } from '../useEdited.ts';
 import { EFFORT_LABEL } from '../sidebarMenu.ts';
 import {
-  FIELD_GROUP, RESET, changedFields, chooseWorkflow, emptySettings, followsWorkflow, inherit, profileDefaults, settingsOf, tierLines, toApi, type Settings,
+  FIELD_GROUP, MANAGER_IDLE_DEFAULT_MINUTES, RESET, changedFields, chooseWorkflow, emptySettings, followsWorkflow, inherit, profileDefaults, settingsOf, tierLines, toApi, type Settings,
 } from './projectSettings.ts';
 
 type Run = (action: () => Promise<unknown>) => Promise<void>;
@@ -120,6 +120,28 @@ function ModelFields(f: FieldProps) {
           </select>
         )}
       </Field>
+    </>
+  );
+}
+
+/**
+ * Its manager stops when idle, as sessions do (issue #524): off by default; on, after 3 h unless changed. Any wake-up
+ * resumes it, so it is asleep rather than gone.
+ */
+function ManagerIdleField(f: FieldProps) {
+  const typing = usePlainTyping();
+  const on = f.value.managerIdleStopMinutes !== '';
+  return (
+    <>
+      <label className="toggle">
+        <input type="checkbox" checked={on} onChange={(e) => f.onChange({ ...f.value, managerIdleStopMinutes: e.target.checked ? String(MANAGER_IDLE_DEFAULT_MINUTES) : '' })} />
+        {' '}<span><span className="field-name">Stop its manager when idle</span> <span className="muted">(frees its memory; any message, answer or note to it resumes it first)</span></span>
+      </label>
+      {on && (
+        <Field name="Minutes idle before its manager stops" hint="(with nothing waiting, running in the background or scheduled)">
+          {(id) => <input id={id} {...typing} type="number" min={1} max={7 * 24 * 60} step={1} value={f.value.managerIdleStopMinutes} onChange={setter(f, 'managerIdleStopMinutes')} />}
+        </Field>
+      )}
     </>
   );
 }
@@ -447,6 +469,7 @@ function SettingsForm({ value, onChange, accounts, profiles, container, workflow
       <AccountField {...f} accounts={accounts} container={container} />
       <ModelFields {...f} />
       <ModeField {...f} />
+      <ManagerIdleField {...f} />
       <GrantField {...f} />
       <ToolSwitches {...f} />
       <ProjectUsagePublish value={value} onChange={onChange} />
@@ -833,6 +856,7 @@ export function ProjectSettingsView({ view, project, projects, run, onOpen, onRe
             <AccountField {...f} accounts={accounts} container={container} />
             <ModelFields {...f} />
             <ModeField {...f} />
+            <ManagerIdleField {...f} />
             {!container && <ExtraFoldersField {...f} />}
             <ProjectUsagePublish value={settings} onChange={f.onChange} />
           </div>

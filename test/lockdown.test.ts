@@ -122,16 +122,15 @@ test("a locked project's manager may write out, and gets one reply per message, 
   assert.equal(await m.messageManager('mgr-t', 'mgr-i', 'done'), 'Reply sent to manager "Manager: island".');
 });
 
-test("a reply to a locked project's manager that has ended isn't sent, kept or started, and can still be sent once it runs (issue #46)", async () => {
+test("a reply to a locked project's manager that has ended resumes it, as any message does, and uses up its one reply (issue #524, replacing #46)", async () => {
   const { m, store, resumed, ensured, inbox } = setup('A');
   await m.messageManager('mgr-i', 'mgr-m', 'question');
-  store.updateSession('mgr-i', { status: 'ended' });
-  await assert.rejects(m.messageManager('mgr-m', 'mgr-i', 'answer'), /Manager "Manager: island" is not running, so your reply was not sent\. Simon can start it, in the page\./);
-  assert.deepEqual(resumed, [], 'not resumed');
-  assert.deepEqual(ensured, [], 'not started');
-  assert.deepEqual(inbox('mgr-i'), [], 'nothing kept');
-  store.updateSession('mgr-i', { status: 'idle' });
-  assert.equal(await m.messageManager('mgr-m', 'mgr-i', 'answer'), 'Reply sent to manager "Manager: island".');
+  store.updateSession('mgr-i', { status: 'ended', endReason: 'Stopped by Simon.' });
+  assert.equal(await m.messageManager('mgr-m', 'mgr-i', 'answer'), 'Manager "Manager: island" had ended; it is resumed and gets your message once it is up.');
+  assert.deepEqual(resumed, ['mgr-i']);
+  assert.deepEqual(ensured, [], 'resumed, not started anew');
+  assert.deepEqual(inbox('mgr-i'), ['Reply from manager "Manager: mainland" (mgr-m) of mainland, to your message:\n\nanswer']);
+  await assert.rejects(m.messageManager('mgr-m', 'mgr-i', 'answer again'), /is locked/, 'the lock still allows one reply per message');
 });
 
 test('only lowering the level or letting the board or Remote Control in opens a project up', () => {

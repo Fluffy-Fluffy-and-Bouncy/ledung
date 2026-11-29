@@ -386,6 +386,8 @@ export interface ProjectInfo {
   effort?: EffortLevel | null;
   /** Its manager's effort; null or absent: the same as its sessions. */
   managerEffort?: EffortLevel | null;
+  /** Its manager stops after this many minutes idle (issue #524); null or absent: never, the default. */
+  managerIdleStopMinutes?: number | null;
   permissionMode: PermissionMode | null;
   managerGrant: string | null;
   /** Its manager's project tools run without asking the user (decision of 2026-10-14). */

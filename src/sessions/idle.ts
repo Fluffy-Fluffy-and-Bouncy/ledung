@@ -2,6 +2,29 @@
 // free its Claude Code process. Kept apart from Session so every rule is tested on its own.
 import type { SessionInfo } from '../shared/protocol.ts';
 
+export { idleLabel, idleReason } from '../shared/idle-stop.ts';
+
+/**
+ * A note that waits for the manager's next turn without waking it ("quiet:<source>"): an idle stop's, a turn that only
+ * paused, a clear or compact a session asked for itself. It never keeps the manager from its own idle stop (code review
+ * of #524, Important 1): its next wake-up delivers it.
+ */
+export const QUIET_SOURCE = 'quiet';
+export const quiet = (source: string) => `${QUIET_SOURCE}:${source}`;
+export const isQuiet = (source: string) => source.startsWith(`${QUIET_SOURCE}:`);
+
+/** The store's lists deliver() reads, for waitingDeliveries. */
+export interface WaitingLists {
+  heldMessages(id: string): unknown[];
+  undeliveredAnswers(id: string): unknown[];
+  undeliveredInbox(id: string): { source: string }[];
+}
+
+/** What waits to be delivered to the session and keeps it from an idle stop: everything but quiet notes. */
+export function waitingDeliveries(store: WaitingLists, id: string): number {
+  return store.heldMessages(id).length + store.undeliveredAnswers(id).length + store.undeliveredInbox(id).filter((i) => !isQuiet(i.source)).length;
+}
+
 /** What Claude Code's Stop hook said at the end of the last turn; kept in the database across restarts. */
 export interface IdleFacts {
   /** Background tasks in flight, ambient ones (Monitor, watchers) included. */
@@ -36,9 +59,10 @@ export interface IdleState {
 /**
  * Why the session may not be stopped now, or null if it may: a session, between turns, with nothing
  * waiting, nothing in the background, nothing scheduled, and no activity for the whole idle time.
+ * `managers`: its project lets an idle manager stop too (issue #524, off by default); otherwise a manager never is.
  */
-export function idleStopBlocker(s: IdleState, now: number, idleMs: number): string | null {
-  if (s.info.role !== 'session') return 'a manager';
+export function idleStopBlocker(s: IdleState, now: number, idleMs: number, managers = false): string | null {
+  if (s.info.role === 'manager' && !managers) return 'a manager';
   if (s.info.status !== 'idle' && s.info.status !== 'starting') return `status ${s.info.status}`;
   if (s.info.paused) return 'paused';
   if (s.turnOpen) return 'in a turn';
@@ -69,10 +93,3 @@ export function pauseReason(liveTasks: number, facts: IdleFacts | null): string 
   if ((facts?.crons ?? 0) > 0) return 'a wake-up is scheduled';
   return null;
 }
-
-/** "1 h", "90 min", "2 h": for the end reason. */
-export function idleLabel(minutes: number): string {
-  return minutes >= 60 && minutes % 60 === 0 ? `${minutes / 60} h` : `${minutes} min`;
-}
-
-export const idleReason = (minutes: number) => `Stopped after ${idleLabel(minutes)} idle.`;
