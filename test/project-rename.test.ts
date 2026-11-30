@@ -50,6 +50,8 @@ function seeded(db = openDatabase(':memory:')) {
   repo.addPost({ id: 'p1', threadId: 't1', author: 'me', viaLedung: true, fromProject: 'web', recipients: ['@friend'], text: 'hi', at: 1, receivedAt: 1, direction: 'out', status: 'sent' });
   repo.addDelivery('p1', 'web', 'wake', 1, false);
   repo.addOutbox({ project: 'web', managerId: 'mgr', threadId: null, title: 't', recipients: ['@friend'], text: 'x', attachments: [], createdAt: 1 });
+  // The Outbox's own record of what left (issue #513 part 4).
+  db.prepare(`INSERT INTO outbox_posts (at, project, session_id, run, source, kind, repo, url, label, signed) VALUES (1, 'web', 's1', NULL, 'gh', 'issue', 'o/r', NULL, 'o/r #1', 0)`).run();
   return { db, store, projects, board, open, answered };
 }
 
@@ -67,11 +69,12 @@ function rowsNaming(db: ReturnType<typeof openDatabase>, name: string): Record<s
     deliveries: count('SELECT count(*) AS n FROM board_deliveries WHERE project = ?'),
     posts: count('SELECT count(*) AS n FROM board_posts WHERE from_project = ?'),
     outbox: count('SELECT count(*) AS n FROM board_outbox WHERE project = ?'),
+    outboxPosts: count('SELECT count(*) AS n FROM outbox_posts WHERE project = ?'),
   };
 }
 
-const ALL_OF_WEB = { sessions: 2, usage: 1, usageDaily: 1, turns: 1, boardSetting: 1, frontDesk: 1, deliveries: 1, posts: 1, outbox: 1 };
-const NONE = { sessions: 0, usage: 0, usageDaily: 0, turns: 0, boardSetting: 0, frontDesk: 0, deliveries: 0, posts: 0, outbox: 0 };
+const ALL_OF_WEB = { sessions: 2, usage: 1, usageDaily: 1, turns: 1, boardSetting: 1, frontDesk: 1, deliveries: 1, posts: 1, outbox: 1, outboxPosts: 1 };
+const NONE = { sessions: 0, usage: 0, usageDaily: 0, turns: 0, boardSetting: 0, frontDesk: 0, deliveries: 0, posts: 0, outbox: 0, outboxPosts: 0 };
 
 test('a rename moves everything stored under the name, and keeps settings, folder, manager, colours and place', () => {
   const { db, store, projects, board, open, answered } = seeded();
@@ -109,7 +112,7 @@ test('every column that holds a project name is one rename moves', () => {
     .map((c) => `${t}.${c.name}`)).sort();
   assert.deepEqual(found, [
     'allowed_calls.project', 'board_boards.front_desk', 'board_deliveries.project', 'board_outbox.project', 'board_posts.from_project', 'board_projects.name',
-    'command_calls.project', 'command_marks.project', 'flow_proposals.project', 'flow_runs.project', 'job_runs.project', 'projects.name', 'sessions.project', 'tracker_posts.project', 'tracker_tools.project', 'turn_resources.project', 'usage.project',
+    'command_calls.project', 'command_marks.project', 'flow_proposals.project', 'flow_runs.project', 'job_runs.project', 'outbox_posts.project', 'projects.name', 'sessions.project', 'tracker_posts.project', 'tracker_tools.project', 'turn_resources.project', 'usage.project',
     'usage_daily.project',
   ]);
 });

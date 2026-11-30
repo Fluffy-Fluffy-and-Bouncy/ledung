@@ -124,6 +124,8 @@ export class ProjectStore {
       // Its tracker tools' fields and what went out through them (issue #513 part 3).
       'UPDATE OR REPLACE tracker_tools SET project = ? WHERE project = ?',
       'UPDATE tracker_posts SET project = ? WHERE project = ?',
+      // What its sessions posted outside, for the Outbox (issue #513 part 4).
+      'UPDATE outbox_posts SET project = ? WHERE project = ?',
     ];
     this.db.exec('BEGIN');
     try {

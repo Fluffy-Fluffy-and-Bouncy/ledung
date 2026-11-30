@@ -33,6 +33,7 @@ import { BoardChip } from './components/BoardViews.tsx';
 import { MacroChips } from './components/MacroChips.tsx';
 import { fillMacro, keyOf, macroAction, macrosFor, type Macro } from '../../src/shared/macros.ts';
 import { BoardListView, BoardThreadPage } from './components/BoardView.tsx';
+import { OutboxView } from './components/OutboxView.tsx';
 import { boardChip, connectionMark } from './boardMarks.ts';
 import { parseThreadOpenId, threadFromHash, threadHash, threadOpenId } from './boardView.ts';
 import { Named, sessionColour } from './components/ProjectName.tsx';
@@ -143,7 +144,7 @@ const MODE_HINT: Record<PermissionMode, string> = {
  * group of Settings' Ledung tab ("settings:<group>", issue #365) or of the Chats tab ("chats:<group>", #366). "accounts"
  * is the old Accounts page, now in Settings → Claude & usage.
  */
-const VIEWS = ['waiting', 'usage', 'overview', 'board', 'settings', 'add', 'accounts', 'chat', 'chats'];
+const VIEWS = ['waiting', 'usage', 'overview', 'board', 'outbox', 'settings', 'add', 'accounts', 'chat', 'chats'];
 
 const isSessionId = (id: string | null) => !!id && !VIEWS.includes(id) && !id.includes(':');
 
@@ -186,7 +187,7 @@ function viewFromHash(): string | null {
   if (question) return `q:${question[1]}`;
   const thread = threadFromHash(location.hash);
   if (thread) return threadOpenId(thread.repo, thread.id);
-  const view = location.hash.match(/^#\/(waiting|usage|overview|board|settings|add|accounts|chat|chats)$/);
+  const view = location.hash.match(/^#\/(waiting|usage|overview|board|outbox|settings|add|accounts|chat|chats)$/);
   if (view) return view[1]!;
   const group = location.hash.match(/^#\/(settings|chats)\/([a-z]+)$/);
   if (group) return `${group[1]}:${group[2]}`;
@@ -708,6 +709,8 @@ export function App() {
               focus={waitingFocus}
               onClearFocus={() => setWaitingFocus(null)}
             />
+          ) : openId === 'outbox' ? (
+            <OutboxView projects={ledung.projects} onOpen={open} />
           ) : openId === 'board' ? (
             <BoardListView board={ledung.board} onOpen={open} onOpenSettings={() => open(bannerView('board'))} />
           ) : parseThreadOpenId(openId) ? (
@@ -1301,6 +1304,13 @@ ${moreHint}`} onClick={() => props.onOpen('chat')}><Named colour={props.chats?.c
           onClick={() => props.onOpen('usage')}
         >Usage{props.overview ? ` · ${formatTokens(props.overview.todayTokens)} today` : ''}</button>
         <BoardChip board={props.board} open={props.openId === 'board' || !!parseThreadOpenId(props.openId)} connection={conn} onClick={() => props.onOpen('board')} />
+        {/* The Outbox (issue #513 part 4, open choice 5a): one place across projects, next to Usage and the board. */}
+        <button
+          className={`board-chip outbox-chip-foot${props.openId === 'outbox' ? ' on' : ''}`}
+          title="Outbox: what sessions posted outside Ledung (GitHub, other trackers, the board), the last 30 days"
+          aria-pressed={props.openId === 'outbox'}
+          onClick={() => props.onOpen('outbox')}
+        >Outbox</button>
         </span>
       </div>
     </aside>

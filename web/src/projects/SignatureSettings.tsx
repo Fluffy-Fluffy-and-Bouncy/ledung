@@ -145,7 +145,7 @@ export function SignatureSettings({ value, onChange, userName, project, trackers
       <h4>Outbox</h4>
       <label className="toggle">
         <input type="checkbox" checked={value.recordPosts} onChange={(e) => onChange({ ...value, recordPosts: e.target.checked })} />
-        {' '}<span><span className="field-name">Record outside posts</span> <span className="muted">(separate from the signature: posts are recorded even when the signature is off. Kept 30 days, on this computer; the Outbox that lists them is coming)</span></span>
+        {' '}<span><span className="field-name">Record outside posts</span> <span className="muted">(separate from the signature: posts are recorded even when the signature is off. Kept 30 days, on this computer, and listed in the Outbox, next to Usage at the foot of the sidebar)</span></span>
       </label>
     </div>
   );

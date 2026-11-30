@@ -330,6 +330,8 @@ export interface SessionOptions {
   signature?: (() => Promise<SignatureLaunch>) | null;
   /** A tracker tool's field is newly waiting for the person's choice in this project (issue #513 part 3): its badge. */
   trackerAsked?: ((project: string) => void) | null;
+  /** It ended (issue #513 part 4): the Outbox reads its stand-in gh's journal and removes its folder. */
+  ended?: (() => void) | null;
 }
 
 /** A PreToolUse answer that refuses the call. */
@@ -496,6 +498,7 @@ export class Session {
   private readonly lockdown: ReturnType<typeof othersSettings>;
   private readonly signature: (() => Promise<SignatureLaunch>) | null;
   private readonly trackerAsked: ((project: string) => void) | null;
+  private readonly onEnded: (() => void) | null;
   /** Other servers' write tools (issue #513 part 3), by full name, and every MCP tool name listed with them. */
   private trackerWrites = new Map<string, WriteTool>();
   private trackerListed = new Set<string>();
@@ -589,6 +592,7 @@ export class Session {
     this.lockdown = opts.lockdown ?? null;
     this.signature = opts.signature ?? null;
     this.trackerAsked = opts.trackerAsked ?? null;
+    this.onEnded = opts.ended ?? null;
     this.airgap = opts.airgap ?? null;
     this.remote = opts.remoteControl
       ? new RemoteControl(opts.remoteControl, () => this.publish({ type: 'session', session: this.info }), (text) => this.record('event', { text }))
@@ -678,6 +682,13 @@ export class Session {
   private update(fields: Parameters<Store['updateSession']>[1]): void {
     this.store.updateSession(this.id, fields);
     this.publish({ type: 'session', session: this.info });
+    if (fields.status === 'ended' && this.ghStandIn) {
+      try {
+        this.onEnded?.();
+      } catch (e) {
+        console.error(`Outbox for session ${this.id}: ${(e as Error).message}`);
+      }
+    }
   }
 
   private record(kind: StoredMessage['kind'], data: unknown): void {

@@ -352,6 +352,18 @@ test("choosing a tracker tool's signature field needs the sign-in and Ledung's o
   assert.deepEqual(await tool(), { tool: 'mcp__tracker__create_comment', label: 'tracker: create_comment', fields: ['body', 'issueId'], answered: true, field: 'body' });
 });
 
+test('the Outbox needs the sign-in and this host, and is read only: no change goes through it (issue #513 part 4)', async () => {
+  const store = (sessions as unknown as { store: Store }).store;
+  store.addTrackerPost({ project: 'p', sessionId: 's1', run: null, server: 'tracker', tool: 'mcp__tracker__create_comment', target: 'T-1', url: 'https://tracker.example/T-1', signed: true, bodyHash: null, ok: true, listed: true });
+  assert.equal((await request({ path: '/api/outbox' })).status, 401, 'no cookie');
+  assert.equal((await request({ path: '/api/outbox', headers: { host: 'evil.example:80', cookie: COOKIE } })).status, 403, 'another host');
+  assert.equal((await request({ method: 'POST', path: '/api/outbox', headers: { cookie: COOKIE, origin: ORIGIN, 'content-type': 'application/json' }, body: '{}' })).status, 404, 'no change route');
+  const ok = await request({ path: '/api/outbox', headers: { cookie: COOKIE } });
+  assert.equal(ok.status, 200);
+  const view = JSON.parse(ok.body) as { entries: { kind: string; label: string; url: string | null; sessionTitle: string | null }[] };
+  assert.deepEqual(view.entries.map((e) => [e.kind, e.label, e.url, e.sessionTitle]), [['tracker', 'T-1 · create_comment', 'https://tracker.example/T-1', 't']]);
+});
+
 test("removing an Allow always rule needs the sign-in and Ledung's own origin, like every change (issue #225)", async () => {
   const p = '/api/projects/p/allowed-remove';
   const body = JSON.stringify({ id: allowedRule });
