@@ -942,9 +942,8 @@ export interface MachineInfo {
   docker: { cpus: number; cores: number; memTotal: number; memUsed: number } | null;
   /** Per live session: its whole process tree (or its process group in a container). */
   sessions: Record<string, ResourceFigures>;
-  /** Sessions working now (managers and paused sessions don't count) and the limit. */
+  /** Sessions working now (managers and paused sessions don't count); there is no limit on them (issue #531). */
   working: number;
-  limit: number;
   /** Session ids waiting for a free place, in the order they will start. */
   line: string[];
   /** Resource limits, reservations and their line (docs/steps/resource-limits.md); left out by an older Ledung. */

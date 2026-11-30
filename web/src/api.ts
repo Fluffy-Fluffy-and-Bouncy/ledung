@@ -467,7 +467,6 @@ export const api = {
   machine: () => call<MachineInfo>('GET', '/api/machine'),
   /** The Outbox (issue #513 part 4): what sessions posted outside, the last 30 days. */
   outbox: () => call<OutboxView>('GET', '/api/outbox'),
-  setLimit: (limit: number) => call('POST', '/api/limit', { limit }),
   // Resource limits (docs/steps/resource-limits.md).
   setResourceLimit: (dim: string, value: number | null) => call('POST', '/api/resource-limits', { dim, value }),
   setResourceSettings: (settings: { averageSec?: number; marginPoints?: number; overSec?: number; parkSec?: number; tellManagerMin?: number }) => call('POST', '/api/resource-settings', settings),

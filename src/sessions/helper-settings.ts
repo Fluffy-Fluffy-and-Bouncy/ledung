@@ -19,8 +19,6 @@ export interface SettingsCtx {
   configFile: string | null;
   /** The watcher reads the file now (or the manager applies it), so a live setting counts at once. */
   reloadConfig(): void;
-  setLimit(n: number): void;
-  limit(): number;
   usageStops(): { account: string; kind: string; percent: number | null }[];
   setUsageStop(account: string, kind: string, percent: number | null): void;
   macros(): unknown[];
@@ -79,7 +77,6 @@ const CONFIG_SETTINGS: SettingDef[] = [
 ];
 
 const PAGE_SETTINGS: SettingDef[] = [
-  { id: 'workingLimit', label: 'Sessions that may work at once', kind: 'page', where: 'Machine panel', value: 'a number' },
   { id: 'usageStop', label: 'A usage stop', kind: 'page', where: 'Settings → Claude & usage → Usage stops', value: '{ account ("default" or a name), kind ("five_hour" or "seven_day"), percent (null removes it) }' },
   { id: 'macros', label: 'Macros', kind: 'page', where: 'Settings → Macros', value: 'the whole list, as Settings keeps it' },
   { id: 'skillDefaults', label: 'Skills managers and sessions get', kind: 'page', where: 'Settings → Sessions', value: 'the whole choice, as Settings keeps it' },
@@ -461,11 +458,6 @@ function pagePlan(ctx: SettingsCtx, id: string, value: unknown): SettingPlan {
     },
   });
   switch (id) {
-    case 'workingLimit': {
-      const n = Number(value);
-      if (!Number.isInteger(n) || n < 1 || n > 100) throw new SettingRefused('Give a whole number from 1 to 100.');
-      return plan(ctx.limit(), [], () => ctx.setLimit(n));
-    }
     case 'usageStop': {
       const v = (value ?? {}) as { account?: unknown; kind?: unknown; percent?: unknown };
       const account = String(v.account ?? 'default');
@@ -587,7 +579,8 @@ export function planSetting(ctx: SettingsCtx, id: string, value: unknown, projec
   if (secret) throw new SettingRefused(`${secret.label} holds a secret, which never passes through you: reply with a link card { kind: "link", to: "${secret.open}" }, which opens ${secret.where}, where they type it themselves.`);
   if ((BROWSER_SETTINGS as readonly string[]).includes(id)) throw new SettingRefused(`${id} is kept in their browser: reply with an apply card ({ kind: "apply", setting: "${id}", value${browserValues(id) ? `: ${browserValues(id)}` : ''} }); its button sets it there.`);
   if (id === 'projects') throw new SettingRefused('Projects are added and changed with add_project, create_project and the project tools.');
-  if (id === 'maxWorkingSessions') return pagePlan(ctx, 'workingLimit', value);
+  // The count limit is gone (issue #531); a helper that knows the old names is told why rather than "no such setting".
+  if (id === 'maxWorkingSessions' || id === 'workingLimit') throw new SettingRefused('Ledung has no limit on how many sessions work at once: only resource limits (Machine panel) and usage stops (setting "usageStop") hold work back.');
   if (id === 'usageStops') throw new SettingRefused('Usage stops go one at a time: setting "usageStop" with { account, kind, percent }.');
   if (CONFIG_SETTINGS.some((d) => d.id === id)) return configPlan(ctx, id as SettingName, value);
   if (PAGE_SETTINGS.some((d) => d.id === id)) return pagePlan(ctx, id, value);
@@ -614,7 +607,7 @@ export function settingsList(ctx: SettingsCtx): string {
     'Config file (change_ledung_setting writes it; "(restart)" ones apply after Restart Ledung). Values shown as "•••" are hidden secrets: give them back exactly as shown and Ledung keeps the saved values.',
     ...CONFIG_SETTINGS.map((d) => `- ${d.id} (${d.label}${SETTING_RELOAD[d.id as SettingName] === 'restart' ? ', restart' : ''}): ${show(d.id === 'browseRoots' ? defaultRoots(ctx.config().browseRoots) : d.id === 'projectsFolder' ? defaultProjectsFolder(ctx.config().projectsFolder) : c[d.id])} · give ${d.value}`),
     'In the page:',
-    `- workingLimit: ${ctx.limit()} · usageStop: ${show(ctx.usageStops())} · accountChoices: ${show(ctx.accountChoices())} · helperModel: ${ctx.helperModel()}`,
+    `- usageStop: ${show(ctx.usageStops())} · accountChoices: ${show(ctx.accountChoices())} · helperModel: ${ctx.helperModel()}`,
     `- updateChannel: ${ctx.server?.channel() ?? 'not here'} · checkIn: ${ctx.server ? ctx.server.checkIn() : 'not here'} · relayAddress: ${show(ctx.relayAddress())}`,
     `- macros, skillDefaults, chatsSensitive, chatsColour: as Settings shows them`,
     ...PAGE_SETTINGS.map((d) => `  ${d.id}: give ${d.value}`),

@@ -38,7 +38,7 @@ function setup() {
       decided.push({ id, decision, by });
       return true;
     },
-    machine: () => ({ at: 0, cpus: 8, cores: 1, memTotal: 16e9, memUsed: 8e9, docker: null, sessions: {}, working: 1, limit: 10, line: [] }),
+    machine: () => ({ at: 0, cpus: 8, cores: 1, memTotal: 16e9, memUsed: 8e9, docker: null, sessions: {}, working: 1, line: [] }),
     setPriority: (id, priority, note) => store.updateSession(id, { priority, priorityNote: note }),
     setPaused: (id, paused) => store.updateSession(id, { paused }),
     projects: () => projects,
@@ -324,7 +324,7 @@ test("start_session passes the manager's model choice on (model per session)", a
       return store.createSession({ id: `w${asked.length}`, project, runner: 'local', title: 'worker', parentId: opts.parentId, permissionMode: 'default', requestedModel: opts.model ?? null });
     },
     stopSession: async () => {}, archiveSession: () => {}, projectNames: () => ['p'], decidePermission: () => true,
-    machine: () => ({ at: 0, cpus: 8, cores: 1, memTotal: 16e9, memUsed: 8e9, docker: null, sessions: {}, working: 1, limit: 10, line: [] }),
+    machine: () => ({ at: 0, cpus: 8, cores: 1, memTotal: 16e9, memUsed: 8e9, docker: null, sessions: {}, working: 1, line: [] }),
     setPriority: () => {}, setPaused: () => {}, handoffProblem: () => null, shotPath: (_id, file) => file,
     projects: () => [], addProject: () => { throw new Error('not used'); }, createProject: async () => { throw new Error('not used'); },
     ensureManager: async () => { throw new Error('not used'); },
