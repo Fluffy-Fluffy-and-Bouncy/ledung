@@ -9,6 +9,9 @@ together, are in [CHANGELOG.md](CHANGELOG.md). Online: https://projectledung.com
 ([docs/changes/README.md](docs/changes/README.md)); `npm run publish:dev` and `npm run publish:public` fold them in
 here under the version they publish, and push the result to main.
 
+## v5.6 — 2026-11-30 21:26 CET
+- Waiting for you: a review or request whose evidence has pictures now shows the screenshot chip with their count, like a screenshots question; text-only evidence shows none (#535)
+
 ## v5.5 — 2026-11-30 20:38 CET
 - No limit on how many sessions work at once any more: only the resource limits and usage stops you set hold work back; an old `maxWorkingSessions` in the config is ignored (#531)
 - Other trackers (Linear, Jira and other MCP servers): a tool that posts is asked about once in the project's Signature settings (a ✎ badge on the project), and after you pick its field every post through it ends with the project's other-trackers text ("— via Ledung for <your name>" by default); never twice, never on read-only tools, and every post through them is recorded for the coming Outbox (#513)
