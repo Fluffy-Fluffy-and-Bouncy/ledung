@@ -133,7 +133,7 @@ steward, miner and metrics runs are off, and that is not a stop.
 
 | Key | Value |
 |---|---|
-| `SESSION_CEILING` | `10` |
+| `SESSION_CEILING` | `none` — no count limit: only Ledung's machine limit and line (`machine_status`) hold sessions back (agent-workflow v184; Ledung #531, Martin 2026-11-30 19:54, Ledung question #1493 on magto-mini: "I belive there should not be a limit in ledung at all.") |
 | `WORKER_REUSE_MAX_TOKENS` | `80000` |
 | `WORKER_WARM_MAX_TOKENS` | `150000` |
 | `WORKER_MODEL` | Opus |
