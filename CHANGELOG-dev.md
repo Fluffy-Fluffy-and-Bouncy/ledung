@@ -9,6 +9,11 @@ together, are in [CHANGELOG.md](CHANGELOG.md). Online: https://projectledung.com
 ([docs/changes/README.md](docs/changes/README.md)); `npm run publish:dev` and `npm run publish:public` fold them in
 here under the version they publish, and push the result to main.
 
+## v5.5 — 2026-11-30 20:38 CET
+- No limit on how many sessions work at once any more: only the resource limits and usage stops you set hold work back; an old `maxWorkingSessions` in the config is ignored (#531)
+- Other trackers (Linear, Jira and other MCP servers): a tool that posts is asked about once in the project's Signature settings (a ✎ badge on the project), and after you pick its field every post through it ends with the project's other-trackers text ("— via Ledung for <your name>" by default); never twice, never on read-only tools, and every post through them is recorded for the coming Outbox (#513)
+- The Outbox, a new chip at the foot of the sidebar next to Usage: everything sessions posted outside Ledung in the last 30 days (GitHub issues, comments, PRs, reviews, edits and API writes made with gh, other trackers' posts, board posts), signed or not, with links, filterable by project and run; it works on a phone too (#513)
+
 ## v5.4 — 2026-11-29 12:34 CET
 - An asleep manager now looks asleep in the session list: its title is greyed out like an ended session's, and an empty sea takes the place of its ship until it wakes (#527)
 - Each project's settings can stop its manager when idle, to free its memory: off by default, after 3 h when switched on; the sidebar shows such a manager as asleep (#524)
