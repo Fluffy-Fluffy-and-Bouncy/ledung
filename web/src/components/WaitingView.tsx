@@ -304,6 +304,8 @@ function Queue(p: {
     const isDone = q.status !== 'open';
     // The asker's colour, answered or not: the place mark and the pill say it is answered or withdrawn (issue #135).
     const tint = tintOf(q.sessionId);
+    // Every card with pictures, a review's or a request's image evidence too (Martin, issue #535).
+    const pictures = pictureChip(q);
     return (
       <div key={q.id} className="qrow-wrap">
         <button className={`qrow name-tinted${tint ? ' tinted' : ''}${isDone ? ' done' : ''}${firstOfFocus === `q:${q.id}` && !isDone ? ' focus-first' : ''}`} style={tint} onClick={() => props.onOpenQuestion(q.id)}>
@@ -320,8 +322,7 @@ function Queue(p: {
             {q.aboutQuestion !== null && <span>· about #{q.aboutQuestion}</span>}
             {!v.structured && <span className="chip">plain</span>}
             {v.review && <span className="chip review-chip">Review</span>}
-            {/* Every card with pictures, a review's or a request's image evidence too (Martin, issue #535). */}
-            {pictureChip(q) && <span className="chip shot-chip">{pictureChip(q)}</span>}
+            {pictures && <span className="chip shot-chip">{pictures}</span>}
             {toAnswerChip(q) && <span className="chip to-answer-chip">{toAnswerChip(q)}</span>}
           </span>
           {/* A review's excerpt is the first line of what we were solving (docs/steps/pr-review.md). */}
