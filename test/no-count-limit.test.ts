@@ -27,7 +27,10 @@ fs.mkdirSync(process.env.LEDUNG_DATA_DIR, { recursive: true });
 fs.mkdirSync(path.join(home, 'shop'), { recursive: true });
 
 const made: SessionManager[] = [];
+/** The stand-ins put in a manager's live sessions: taken out before detachAll, which they can't answer, even after a failed assert. */
+const standIns: Map<string, unknown>[] = [];
 after(() => {
+  for (const l of standIns) l.clear();
   for (const m of made) m.detachAll();
   removeTemp(base);
 });
@@ -51,6 +54,7 @@ test('#531: with 30 sessions working and an old stored limit of 2, one more may 
   const lead = 'lead';
   store.createSession({ id: lead, project: 'shop', runner: 'local', title: 'Manager: shop', parentId: null, permissionMode: 'default', role: 'manager' });
   const live = (manager as unknown as { live: Map<string, unknown> }).live;
+  standIns.push(live);
   for (let i = 0; i < 30; i++) {
     const id = `w${i}`;
     store.createSession({ id, project: 'shop', runner: 'local', title: `Worker ${i}`, parentId: lead, permissionMode: 'default' });
@@ -71,7 +75,6 @@ test('#531: with 30 sessions working and an old stored limit of 2, one more may 
   assert.match(status, /^Sessions working: 30\.$/m);
   assert.match(status, /Resource limits for the whole PC: none set/);
   assert.doesNotMatch(status, /limit of|of a limit|Waiting for a place/);
-  live.clear(); // the stand-ins have nothing for detachAll to detach
 });
 
 test("#531: the Helper has no working-limit setting and says why when asked for one; an unknown setting still isn't one", () => {
