@@ -982,7 +982,8 @@ ${note}`);
     const lines = [
       `This computer: CPU ${m.cores.toFixed(1)} of ${m.cpus} cores in use; memory ${gb(m.memUsed)} of ${gb(m.memTotal)}.`,
       m.docker ? `Docker: CPU ${m.docker.cores.toFixed(1)} of ${m.docker.cpus} cores; memory ${gb(m.docker.memUsed)} of ${gb(m.docker.memTotal)}.` : 'Docker: not measured.',
-      `Sessions working: ${m.working} of a limit of ${m.limit}. Waiting for a place: ${m.line.length}.`,
+      // No count limit (issue #531): only the resource limits below and usage stops hold work back.
+      `Sessions working: ${m.working}.${m.line.length ? ` Still waiting from before the update: ${m.line.length}.` : ''}`,
     ];
     const r = m.resources;
     // Resource limits (docs/steps/resource-limits.md): the limits, and the reservations of this manager's own sessions only.

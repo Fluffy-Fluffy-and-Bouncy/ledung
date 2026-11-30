@@ -38,7 +38,7 @@ import { LocalRunner } from '../runners/local-runner.ts';
 import { chooseClaude } from '../runners/claude-program.ts';
 import { sessionEnv, type Runner } from '../runners/runner.ts';
 import type { Store } from '../store/store.ts';
-import { lineOrder, mayStart, type LineEntry } from '../resources/line.ts';
+import { lineOrder, type LineEntry } from '../resources/line.ts';
 import { ResourceMonitor, type MonitorTarget } from '../resources/monitor.ts';
 import { ResourceBook, RESOURCE_SOURCE } from '../resources/book.ts';
 import { namesText, type JobActionResult, type JobReach } from '../shared/job-notes.ts';
@@ -163,7 +163,6 @@ export function workflowGuide(dir = WORKFLOW_PLUGIN()): string {
   return text.replace(/^---[\s\S]*?\n---\n+/, '');
 }
 
-const LIMIT_KEY = 'max-working-sessions';
 /** New sessions waiting for memory to start, with their first message (resource limits, acceptance test finding 12). */
 const WAITERS_KEY = 'resource-waiters';
 /** The managers that were running when Ledung was stopped, written by shutdown() and read once at the next start (#391). */
@@ -528,7 +527,10 @@ export class SessionManager {
       usageHold: (id) => this.usageHold(id),
       usageStops: () => this.usageStopStates(),
       freed: () => this.dispatch(),
-      mayStart: (id) => this.store.getSession(id)?.role === 'manager' || mayStart(id, this.working(), this.limit, this.lineEntries()),
+      // No limit on how many sessions work at once (issue #531; Martin, 2026-11-30, Ledung question #1493: "I belive there
+      // should not be a limit in ledung at all"). What holds work back is the resource limits and usage stops, each
+      // through its own hold; a session still marked waiting from an older Ledung starts at its next delivery.
+      mayStart: () => true,
       started: (id, trigger, at) => {
         this.turns.set(id, { at: at ?? Date.now(), trigger });
         this.monitor.beginTurn(id);
@@ -915,7 +917,6 @@ export class SessionManager {
       if (touched.length) void this.checkSignIns(touched);
     }
     if (changed.includes('usageStops')) this.refreshStops();
-    if (changed.includes('maxWorkingSessions')) this.dispatch();
     if (changed.includes('claudeExecutable')) void this.checkClaude().catch(() => undefined);
     this.publish({ type: 'projects', projects: this.projects() });
     this.publish({ type: 'chats', chats: this.chats() });
@@ -959,11 +960,6 @@ export class SessionManager {
     const info = this.store.getSession(id);
     const project = info ? this.projectStore.get(info.project) : undefined;
     return project && project.managerId === id ? project.config.managerIdleStopMinutes ?? 0 : 0;
-  }
-
-  get limit(): number {
-    const stored = Number(this.store.getMeta(LIMIT_KEY));
-    return stored >= 1 ? stored : this.config.maxWorkingSessions;
   }
 
   /** A note from Ledung to every manager that has not ended, delivered now (issue #328). */
@@ -1123,13 +1119,6 @@ export class SessionManager {
     return states;
   }
 
-  setLimit(n: number): void {
-    if (!Number.isInteger(n) || n < 1 || n > 100) throw new UserError('The limit must be a whole number from 1 to 100.');
-    this.store.setMeta(LIMIT_KEY, String(n));
-    this.publishMachine();
-    this.dispatch();
-  }
-
   /**
    * Sessions working now: in a turn (running, or waiting on a permission prompt mid-turn, which goes on
    * as soon as it is answered), not paused. Managers, and sessions between turns, don't count.
@@ -1158,7 +1147,7 @@ export class SessionManager {
     return out;
   }
 
-  /** Lets the sessions in line start, in order, as long as there is room. */
+  /** Lets the sessions in line start, in order: since #531 only ones still marked waiting by an older Ledung. */
   private dispatch(): void {
     for (const id of lineOrder(this.lineEntries())) this.live.get(id)?.deliver();
   }
@@ -1174,7 +1163,7 @@ export class SessionManager {
   machine(): MachineInfo {
     return {
       at: Date.now(), ...this.monitor.machine(), docker: this.monitor.docker, sessions: this.monitor.figures(),
-      working: this.working(), limit: this.limit, line: lineOrder(this.lineEntries()), resources: this.book.info(),
+      working: this.working(), line: lineOrder(this.lineEntries()), resources: this.book.info(),
     };
   }
 
@@ -3457,8 +3446,6 @@ export class SessionManager {
       config: () => this.config,
       configFile: this.configWriter?.file ?? null,
       reloadConfig: () => this.configWriter?.reload(),
-      setLimit: (n) => this.setLimit(n),
-      limit: () => this.limit,
       usageStops: () => this.usageStopStates().map((s) => ({ account: s.account, kind: s.kind, percent: s.percent })),
       setUsageStop: (account, kind, percent) => void this.setUsageStop(account, kind, percent),
       macros: () => this.macros(),

@@ -401,8 +401,8 @@ const Config = z.object({
   claudeAccounts: ClaudeAccountsSetting,
   /** Sensitive patterns for every project. */
   sensitive: SensitiveSetting,
-  /** How many sessions may work at the same time (step 6); managers don't count. Changeable in the page. */
-  maxWorkingSessions: z.number().int().min(1).max(100).default(10),
+  // No `maxWorkingSessions` any more (issue #531; Martin, 2026-11-30, Ledung question #1493: "I belive there should not
+  // be a limit in ledung at all"): an old config that has it still loads, as the top level ignores keys it doesn't know.
   /**
    * Usage stops (issue #278): per account ("default": this computer's own login), the percent of a plan window
    * (five_hour, seven_day) at which new turns on that account are held, e.g. { "default": { "seven_day": 98 } }.
@@ -599,7 +599,6 @@ export const SETTING_RELOAD = {
   projects: 'live',
   claudeAccounts: 'live',
   sensitive: 'live',
-  maxWorkingSessions: 'live',
   usageStops: 'live',
   keepToolResultsDays: 'live',
   idleStopMinutes: 'live',

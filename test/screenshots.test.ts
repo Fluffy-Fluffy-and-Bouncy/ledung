@@ -36,7 +36,7 @@ function setup() {
     store, userName: 'Simon', publish: () => {}, wake: () => {}, resume: async () => {},
     startSession: async () => { throw new Error('not used'); },
     stopSession: async () => {}, archiveSession: () => {}, projectNames: () => ['p'], decidePermission: () => true,
-    machine: () => ({ at: 0, cpus: 8, cores: 1, memTotal: 16e9, memUsed: 8e9, docker: null, sessions: {}, working: 1, limit: 10, line: [] }),
+    machine: () => ({ at: 0, cpus: 8, cores: 1, memTotal: 16e9, memUsed: 8e9, docker: null, sessions: {}, working: 1, line: [] }),
     setPriority: () => {}, setPaused: () => {}, handoffProblem: () => null,
     // As the session manager wires it: the file viewer's image rules on the project folder.
     shotPath: (_id, file) => readProjectImage(root, file).path,

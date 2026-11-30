@@ -2375,11 +2375,6 @@ export class LedungServer {
         const body = await readJson(req);
         return manager.liftUsageStop(String(body.account ?? ''), String(body.kind ?? ''));
       }
-      case 'POST limit': {
-        const body = await readJson(req);
-        manager.setLimit(Number(body.limit));
-        return;
-      }
       // Resource limits (docs/steps/resource-limits.md, Security): set only from the open page, never by a session's
       // tool; acting on a job's processes also needs a signed request through the public name.
       case 'POST resource-limits': {
