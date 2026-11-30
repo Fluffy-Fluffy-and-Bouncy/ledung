@@ -10,6 +10,7 @@ import { findTickets } from '../../../src/shared/tickets.ts';
 import { api } from '../api.ts';
 import { conversationOf } from '../conversation.ts';
 import { opened, readFilter, waitingLists, writeFilter, type Filter, type Item } from '../waitingLists.ts';
+import { pictureChip } from '../pictureCount.ts';
 import { focusFilter, showAll, withManager, type Aside, type WaitingFocus } from '../waitingFocus.ts';
 import { nameTint, questionLabel, withChatsColour } from '../nameTint.ts';
 import { Markdown } from './Markdown.tsx';
@@ -17,7 +18,6 @@ import { formatTime } from './MessageList.tsx';
 import { PermissionCard } from './PermissionCard.tsx';
 import { RefersTo } from './RefersTo.tsx';
 import { ReviewAnswer, ReviewEvidenceList, ReviewSections } from './ReviewView.tsx';
-import { shotCount } from './ScreenshotView.tsx';
 import { OptionsDesk } from './OptionsDesk.tsx';
 import { RequestPage, toAnswerChip } from './RequestPage.tsx';
 import { isRequest } from '../../../src/shared/requests.ts';
@@ -320,7 +320,8 @@ function Queue(p: {
             {q.aboutQuestion !== null && <span>· about #{q.aboutQuestion}</span>}
             {!v.structured && <span className="chip">plain</span>}
             {v.review && <span className="chip review-chip">Review</span>}
-            {q.shots && <span className="chip shot-chip">{shotCount(q)}</span>}
+            {/* Every card with pictures, a review's or a request's image evidence too (Martin, issue #535). */}
+            {pictureChip(q) && <span className="chip shot-chip">{pictureChip(q)}</span>}
             {toAnswerChip(q) && <span className="chip to-answer-chip">{toAnswerChip(q)}</span>}
           </span>
           {/* A review's excerpt is the first line of what we were solving (docs/steps/pr-review.md). */}
