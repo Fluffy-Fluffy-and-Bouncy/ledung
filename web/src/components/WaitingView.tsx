@@ -10,6 +10,7 @@ import { findTickets } from '../../../src/shared/tickets.ts';
 import { api } from '../api.ts';
 import { conversationOf } from '../conversation.ts';
 import { opened, readFilter, waitingLists, writeFilter, type Filter, type Item } from '../waitingLists.ts';
+import { pictureChip } from '../pictureCount.ts';
 import { focusFilter, showAll, withManager, type Aside, type WaitingFocus } from '../waitingFocus.ts';
 import { nameTint, questionLabel, withChatsColour } from '../nameTint.ts';
 import { Markdown } from './Markdown.tsx';
@@ -17,7 +18,6 @@ import { formatTime } from './MessageList.tsx';
 import { PermissionCard } from './PermissionCard.tsx';
 import { RefersTo } from './RefersTo.tsx';
 import { ReviewAnswer, ReviewEvidenceList, ReviewSections } from './ReviewView.tsx';
-import { shotCount } from './ScreenshotView.tsx';
 import { OptionsDesk } from './OptionsDesk.tsx';
 import { RequestPage, toAnswerChip } from './RequestPage.tsx';
 import { isRequest } from '../../../src/shared/requests.ts';
@@ -304,6 +304,8 @@ function Queue(p: {
     const isDone = q.status !== 'open';
     // The asker's colour, answered or not: the place mark and the pill say it is answered or withdrawn (issue #135).
     const tint = tintOf(q.sessionId);
+    // Every card with pictures, a review's or a request's image evidence too (Martin, issue #535).
+    const pictures = pictureChip(q);
     return (
       <div key={q.id} className="qrow-wrap">
         <button className={`qrow name-tinted${tint ? ' tinted' : ''}${isDone ? ' done' : ''}${firstOfFocus === `q:${q.id}` && !isDone ? ' focus-first' : ''}`} style={tint} onClick={() => props.onOpenQuestion(q.id)}>
@@ -320,7 +322,7 @@ function Queue(p: {
             {q.aboutQuestion !== null && <span>· about #{q.aboutQuestion}</span>}
             {!v.structured && <span className="chip">plain</span>}
             {v.review && <span className="chip review-chip">Review</span>}
-            {q.shots && <span className="chip shot-chip">{shotCount(q)}</span>}
+            {pictures && <span className="chip shot-chip">{pictures}</span>}
             {toAnswerChip(q) && <span className="chip to-answer-chip">{toAnswerChip(q)}</span>}
           </span>
           {/* A review's excerpt is the first line of what we were solving (docs/steps/pr-review.md). */}
