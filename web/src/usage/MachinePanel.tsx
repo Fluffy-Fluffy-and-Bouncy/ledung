@@ -1,6 +1,7 @@
 // Machine resources (step 6): the load of this computer and Docker's VM, the line for a free place with
 // Start now, and what one session's turns used. The "N of M working" line and its limit editor were
-// removed (issue #300, Martin 2026-11-12); the limit itself still applies on the server.
+// removed (issue #300, Martin 2026-11-12), and the limit itself in #531 (Martin 2026-11-30): only resource limits
+// and usage stops hold work back.
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { projectLabel, type MachineInfo, type Priority, type ResourcesInfo, type SessionInfo, type TurnResource, type TypicalCost } from '../../../src/shared/protocol.ts';
 import { formatBytes, formatCores, meterLevel } from '../../../src/shared/machine-shown.ts';
