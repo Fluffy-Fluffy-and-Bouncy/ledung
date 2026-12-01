@@ -1,3 +1,0 @@
-390: menu {"b":617.53125,"r":378,"l":12}, tapping outside on row at {"x":76,"y":665}
-  after tap outside: menu open 0, still on list 0, url http://127.0.0.1:4697/#/waiting -> http://127.0.0.1:4697/#/waiting/q/13
-  All chip (lit) in view after the menu closed: true
