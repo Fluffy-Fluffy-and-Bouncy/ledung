@@ -25,6 +25,10 @@ Managers' reports are long lists (done, building, waiting for your go, parked). 
 
 Boxes map GitHub's five kinds onto the status meanings: NOTE → information (blue, i), TIP → good (green, ✓), IMPORTANT and WARNING → attention (amber, !), CAUTION → problem (red, ✕). An unknown kind (`[!DONE]`) stays a plain quote.
 
+**How it degrades** (GitHub's documented alert rules; not checked by posting anything):
+- **On GitHub** (an issue, PR or `.md` file the session writes): boxes show as GitHub's own coloured alerts, because the five kinds are GitHub's. GitHub needs `[!KIND]` alone on the quote's first line; that is why open choice E keeps titles fixed. Chips and highlights show as their raw text, `:ok[merged]`, which still reads.
+- **As plain text** (a terminal, an e-mail, a notification before part 3 strips it): `> [!WARNING]` reads as a labelled quote and `:warn[your go]` as a tagged word. Nothing is lost except the colour.
+
 ### Meanings, markers and palette
 
 The status meanings are fixed in every project; a workflow or a manager may choose the words inside the brackets, never which colour means what.
