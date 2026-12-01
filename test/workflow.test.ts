@@ -79,8 +79,8 @@ test('off: no workflow configured, or the project switched off, adds nothing', (
   for (const role of ['manager', 'session'] as const) {
     const text = instructions(handlers(role));
     assert.ok(!text.includes('written process'));
-    // The last line is Ledung's own, exactly as before the workflow existed.
-    assert.ok(text.endsWith(role === 'manager' ? 'pause_session and resume_session pause one of your sessions by hand.' : "they are not Simon's words."));
+    // The last line is Ledung's own, exactly as before the workflow existed: a session's is the colour notation's (#537).
+    assert.ok(text.endsWith(role === 'manager' ? 'pause_session and resume_session pause one of your sessions by hand.' : 'and never use HTML.'));
   }
 });
 

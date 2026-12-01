@@ -278,6 +278,8 @@ export interface SessionOptions {
   projectToolsUnasked?: boolean;
   /** The project's ticket pattern (step 5c). */
   tickets?: { pattern: string; url: string };
+  /** The project teaches its sessions the colour notation (issue #537); none: on. */
+  chatColours?: boolean;
   /** Away mode (issue #35), and the project's dev ship command it may let through. */
   away?: Away;
   devShip?: string | null;
@@ -382,6 +384,7 @@ export class Session {
   private readonly userName: string;
   private readonly management: Management;
   private readonly grant: string | undefined;
+  private readonly chatColours: boolean;
   private readonly workflow: ProjectWorkflow | null;
   /** The nudges file's problem this session was last told of, so it is told once, not every prompt (issue #405). */
   private nudgesProblemTold: string | null = null;
@@ -565,6 +568,7 @@ export class Session {
     this.userName = opts.userName;
     this.management = opts.management;
     this.grant = opts.grant;
+    this.chatColours = opts.chatColours !== false;
     this.workflow = opts.workflow ?? null;
     this.runs = opts.runs ?? null;
     this.propose = opts.propose ?? null;
@@ -1351,6 +1355,7 @@ export class Session {
       asksWhom: manager ? `your manager "${manager.title}"` : this.userName,
       grant: this.grant,
       tiers: () => this.management.questionTiers(this.id),
+      colours: this.chatColours,
       // Part of Ledung's instructions, so the length limit worked out from them covers it (#32).
       // ledung#115: with both, which says what.
       workflow: workflowLines(this.workflow ? workflowInstructions(this.workflow, role) : null, this.flow ? await this.flow().catch(() => null) : null),

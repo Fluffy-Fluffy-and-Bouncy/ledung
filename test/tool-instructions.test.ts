@@ -14,8 +14,9 @@ const LONG_GRANT = 'G'.repeat(1000);
 const WORKFLOW_ROOM = 1000;
 // How far Ledung may raise the limit: it applies to the session's other tool servers too.
 // Raised from 8192 by the file-link sentence (#325), from 8704 by the estimates rule and work_history (#254), and from
-// 9216 by waiting_for_you (#338); the worst case here is a 1000-character grant and a 40-character name.
-const RAISE_BUDGET = 9472;
+// 9216 by waiting_for_you (#338), and from 9472 by the colour notation's three lines (#537, about 900 characters); the
+// worst case here is a 1000-character grant and a 40-character name.
+const RAISE_BUDGET = 10368;
 
 function handlers(role: 'manager' | 'session'): ToolHandlers {
   return {
@@ -57,10 +58,12 @@ test("a manager's instructions arrive whole: the limit covers them, standing gra
 test("a manager's environment raises Claude Code's limit to cover its instructions; a session's stays at the default with ordinary names", () => {
   const manager = instructions(handlers('manager'));
   assert.equal(claudeEnvironment({ PATH: 'p' }, undefined, manager)[MCP_LIMIT_ENV], String(manager.length));
-  // A managed session with ordinary names fits the default; the estimates rule (#254) took the rest of the room, so a
-  // 40-character name and a 120-character title raise it, only as far as the text needs.
+  // A managed session with ordinary names and colours off fits the default; the estimates rule (#254) took the rest of
+  // the room. The colour notation's lines (#537) raise it, as the design accepted, only as far as the text needs.
   const ordinary = { ...handlers('session'), userName: 'Simon', asksWhom: 'your manager "Manager: Project Ledung"' };
-  assert.equal(claudeEnvironment({ PATH: 'p' }, undefined, instructions(ordinary))[MCP_LIMIT_ENV], '2048');
+  assert.equal(claudeEnvironment({ PATH: 'p' }, undefined, instructions({ ...ordinary, colours: false }))[MCP_LIMIT_ENV], '2048');
+  const coloured = instructions(ordinary);
+  assert.equal(claudeEnvironment({ PATH: 'p' }, undefined, coloured)[MCP_LIMIT_ENV], String(coloured.length));
   const long = instructions(handlers('session'));
   assert.equal(claudeEnvironment({ PATH: 'p' }, undefined, long)[MCP_LIMIT_ENV], String(Math.max(2048, long.length)));
 });

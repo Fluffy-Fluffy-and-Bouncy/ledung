@@ -31,6 +31,7 @@ import { NewComputerCard } from './RelaySettings.tsx';
 import { LinkPairingCard } from './LinkPairingCard.tsx';
 import { OrderCard } from './OrderCards.tsx';
 import type { OrderInfo } from '../../../src/shared/orders.ts';
+import { plainColours } from '../../../src/shared/chat-colours.ts';
 
 export { waitingCount } from '../../../src/shared/waiting.ts';
 
@@ -229,7 +230,8 @@ function useKeys(handler: (e: KeyboardEvent, inText: boolean) => void) {
 }
 
 const firstLine = (text: string) => text.trim().split('\n')[0] ?? '';
-const excerpt = (text: string) => text.replace(/\*\*|`|^#+\s*/gm, '').replace(/\s+/g, ' ').trim().slice(0, 180);
+// The colour notation as its marker and words, `✓ merged` (issue #537).
+const excerpt = (text: string) => plainColours(text).replace(/\*\*|`|^#+\s*/gm, '').replace(/\s+/g, ' ').trim().slice(0, 180);
 
 function Queue(p: {
   ctx: DeskContext;

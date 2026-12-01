@@ -14,6 +14,7 @@ import { DECISION_KEY, isRequest, MAX_DECISIONS, MAX_REQUEST_FILES, movingDecisi
 import { commandProblem, type OrderSpec } from './orders.ts';
 import { CONFIRM, CONFIRM_KEY } from '../shared/orders.ts';
 import { SETTINGS_ACTIONS } from './word.ts';
+import { colourInstructions } from '../shared/chat-colours.ts';
 import { SETTINGS_PATCH, type SettingsPatch } from '../projects/settings-tools.ts';
 import { toolDescriptions, type DescribeTools } from './tool-descriptions.ts';
 
@@ -221,6 +222,8 @@ export interface ToolHandlers {
   grant?: string;
   /** The project's question tiers as they are now, for the instructions (issue #96); ask checks them itself. */
   tiers?: () => string[];
+  /** Its project teaches the colour notation (issue #537); none: on. */
+  colours?: boolean;
   /** The project's workflow, said after Ledung's own lines (issue #21); none: nothing added. */
   workflow?: string;
   /** aboutRequest (managers, issue #51): Ledung writes the question; `question` becomes the manager's note. */
@@ -473,6 +476,8 @@ export function instructions(h: ToolHandlers): string {
   if (h.role === 'manager' || h.asksWhom === who) {
     lines.push(`To show ${who} a file from your folder (a PNG or JPEG screenshot, Markdown, code or a log), link its path in your reply, e.g. [after](review-evidence/after.png): it opens beside the chat when clicked; only files inside your folder open.`);
   }
+  // Colour in messages (issue #537), for every role; a project with it off teaches none, so its sessions write plain text.
+  if (h.colours !== false) lines.push(...colourInstructions());
   // A session's compact_self and clear_self explain themselves in their descriptions: a line here would
   // take its instructions past Claude Code's limit, which raises it for every server (issue #32).
   if (h.role === 'manager') {

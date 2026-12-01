@@ -4,6 +4,7 @@ import type { PermissionInfo, QuestionInfo, UsageStopInfo } from '../../src/shar
 import { permissionWaits, questionWaits } from '../../src/shared/waiting.ts';
 import { isRequest, requestKinds } from '../../src/shared/requests.ts';
 import { deskQuestion } from '../../src/shared/questions.ts';
+import { plainColours } from '../../src/shared/chat-colours.ts';
 
 export interface WaitingItem {
   /** Also the notification's tag, so several open tabs don't stack duplicates. */

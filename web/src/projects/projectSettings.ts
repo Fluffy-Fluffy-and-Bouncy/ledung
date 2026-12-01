@@ -43,6 +43,8 @@ export interface Settings {
   ticketUrl: string;
   /** The order of its questions' tiers in Waiting for you, one per line (issue #59). */
   questionTiers: string;
+  /** Its sessions are taught the colour notation (issue #537); on by default. */
+  chatColours: boolean;
   /** Folders outside the project its sessions may also work in (start_session's cwd), one per line. */
   extraFolders: string;
   /** Whether it follows a configured workflow; null: the default (yes on this computer, no in a container). */
@@ -72,7 +74,7 @@ export interface Settings {
 }
 
 export const emptySettings = (name = ''): Settings => ({
-  name, account: '', model: '', managerModel: '', effort: '', managerEffort: '', managerIdleStopMinutes: '', permissionMode: '', managerGrant: '', projectToolsUnasked: false, projectSettingsTools: false, publishUsageName: false, usageRepo: '', managerProfile: '', sessionProfile: '', skills: {}, ...withSuggestions({ commandPatterns: [], pathPatterns: [] }), devShipCommand: '', ticketPattern: '', ticketUrl: '', questionTiers: DEFAULT_TIERS.join('\n'), extraFolders: '', workflowUse: null, workflowName: '', workflowConfig: '', followFlow: true, worktreeSetup: '',
+  name, account: '', model: '', managerModel: '', effort: '', managerEffort: '', managerIdleStopMinutes: '', permissionMode: '', managerGrant: '', projectToolsUnasked: false, projectSettingsTools: false, publishUsageName: false, usageRepo: '', managerProfile: '', sessionProfile: '', skills: {}, ...withSuggestions({ commandPatterns: [], pathPatterns: [] }), devShipCommand: '', ticketPattern: '', ticketUrl: '', questionTiers: DEFAULT_TIERS.join('\n'), chatColours: true, extraFolders: '', workflowUse: null, workflowName: '', workflowConfig: '', followFlow: true, worktreeSetup: '',
   lockdownLevel: 'off', lockdownBoard: false, lockdownRemoteControl: false, lockdownNetwork: '', lockdownDockerNetwork: '',
   signatureOff: false, signature: { ...LEDUNG_DEFAULT_SIGNATURE }, recordPosts: true,
 });
@@ -91,6 +93,7 @@ export function settingsOf(p: ProjectInfo): Settings {
     commandPatterns: p.sensitive.commandPatterns, pathPatterns: p.sensitive.pathPatterns, devShipCommand: p.devShipCommand ?? '',
     ticketPattern: p.tickets?.pattern ?? '', ticketUrl: p.tickets?.url ?? '',
     questionTiers: p.questionTiers.join('\n'),
+    chatColours: p.chatColours !== false,
     extraFolders: p.extraFolders.join('\n'),
     workflowUse: p.workflow?.use ?? null, workflowName: p.workflow?.name ?? '', workflowConfig: p.workflow?.projectConfig ?? '',
     followFlow: p.followFlow !== false,
@@ -126,6 +129,8 @@ export function toApi(s: Settings, keep: ProjectInfo | null): Record<string, unk
     ...(s.ticketPattern.trim() && s.ticketUrl.trim() ? { tickets: { pattern: s.ticketPattern.trim(), url: s.ticketUrl.trim() } } : {}),
     // Left out when it is the five, so a project keeps following the standard ones (issue #96).
     ...(sameTiers(tierLines(s.questionTiers), DEFAULT_TIERS) || !tierLines(s.questionTiers).length ? {} : { questionTiers: tierLines(s.questionTiers) }),
+    // Stored only when switched off: on is the default (issue #537).
+    ...(s.chatColours ? {} : { chatColours: false }),
     ...(tierLines(s.extraFolders).length ? { extraFolders: tierLines(s.extraFolders) } : {}),
     ...(s.account ? { account: s.account } : {}),
     ...(s.workflowUse !== null || s.workflowName || s.workflowConfig.trim()
@@ -192,7 +197,7 @@ export const FIELD_GROUP: Record<keyof Settings, string> = {
   lockdownLevel: 'powers', lockdownBoard: 'powers', lockdownRemoteControl: 'powers', lockdownNetwork: 'powers', lockdownDockerNetwork: 'powers',
   skills: 'skills', managerProfile: 'skills', sessionProfile: 'skills',
   workflowUse: 'workflow', workflowName: 'workflow', workflowConfig: 'workflow', followFlow: 'workflow', worktreeSetup: 'workflow',
-  ticketPattern: 'tickets', ticketUrl: 'tickets', questionTiers: 'tickets',
+  ticketPattern: 'tickets', ticketUrl: 'tickets', questionTiers: 'tickets', chatColours: 'tickets',
   signatureOff: 'signature', signature: 'signature', recordPosts: 'signature',
 };
 
