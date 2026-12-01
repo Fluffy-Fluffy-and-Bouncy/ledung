@@ -13,7 +13,7 @@ OK   390: Willow's chip is dimmed with its count (*All 22 | Orchard 7 | Lantern 
 after-hidden-390: header ends at 137 px of 844 (16%); first question from 252 to 356 px, in view
 OK   390: a click on hidden Willow shows it alone
 OK   390: Escape closes the Hide menu and keeps the view
-FAIL 390: a chip is as wide with 9 as with 10 (81.40625 / 81.421875 px)
+OK   390: a chip is as wide with 9 as with 10 (82.765625 / 82.765625 px)
 OK   390: the chips are one row that scrolls sideways (projs more-right)
 -- 1280 px: *All 23 | Orchard 7 | Lantern 3 | Harbor 0 | Meadow 1 | Copperline Analytics 2 | Quarry 5 | Willow 1 | Beacon 0 | Thistle 4 | ⋯ Hide…
 after-1280: header ends at 121 px of 800 (15%); first question from 217 to 302 px, in view
@@ -30,7 +30,7 @@ OK   1280: Willow's chip is dimmed with its count (*All 22 | Orchard 7 | Lantern
 after-hidden-1280: header ends at 121 px of 800 (15%); first question from 217 to 302 px, in view
 OK   1280: a click on hidden Willow shows it alone
 OK   1280: Escape closes the Hide menu and keeps the view
-FAIL 1280: a chip is as wide with 9 as with 10 (81.40625 / 81.421875 px)
+OK   1280: a chip is as wide with 9 as with 10 (82.765625 / 82.765625 px)
 after-badge-390: header ends at 137 px of 844 (16%); first question from 298 to 402 px, in view
 OK   390: a badge opens Thistle lit with "Showing: Thistle · Show all"
 OK   390: Show all goes back to All

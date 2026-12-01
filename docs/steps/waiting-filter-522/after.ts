@@ -13,7 +13,8 @@ import { DatabaseSync } from 'node:sqlite';
 import { Page, repo, until } from '../../../test/loopback/linked-pair.ts';
 
 const PORT = Number(process.env.LEDUNG_TEST_PORT ?? 4394);
-const work = path.join(repo, '.test', 'waiting-filter-522-after');
+// A folder of its own each run: Windows can keep an earlier run's folder locked for a while after it ends.
+const work = path.join(repo, '.test', `waiting-filter-522-after-${Date.now()}`);
 const out = path.join(repo, 'docs', 'steps', 'waiting-filter-522');
 type Tab = any;
 
