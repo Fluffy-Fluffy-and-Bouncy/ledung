@@ -56,7 +56,8 @@ test('every Waiting for you page carries the class the touch-screen sizes hang o
   const view = read('web/src/components/WaitingView.tsx');
   // The queue, the question and review pages Ledung's own questions keep, and the not-found page: four roots, none
   // without it (the screenshot page went in #502, D2). The request page carries it too.
-  assert.equal(view.match(/className="waiting-view desk-view"/g)?.length, 4);
+  // The queue's also carries queue-view, for its phone header (issue #522).
+  assert.equal(view.match(/className="waiting-view desk-view(?: queue-view)?"/g)?.length, 4);
   assert.match(read('web/src/components/RequestPage.tsx'), /className="waiting-view desk-view request-view"/);
   assert.equal(view.match(/className="waiting-view"/g), null);
 });

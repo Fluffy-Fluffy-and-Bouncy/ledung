@@ -1,6 +1,6 @@
 # Waiting for you: a project click shows only that project; a short filter on the phone (#522)
 
-**Proposal, not decided.** Nothing is built until Simon picks the options below on the mock-ups.
+**Decided and built.** Simon picked click rule **A** and phone filter **P1** (request #2532, 2026-12-01: "Approve and build"). Open choices 3 and 4 were built as recommended: a hidden project's chip stays in the row, dimmed, and a click on the lit project changes nothing. The after shots and the play check are `after-*.png` and [after-measures.txt](waiting-filter-522/after-measures.txt), by [after.ts](waiting-filter-522/after.ts).
 
 Simon, 2026-11-28: "I need us to look into the 'waiting for you'. There are a few ways we can make it better."
 "If it's set to 'all projects' and I click on a project, I expect it to select only that project; not all but that

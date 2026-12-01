@@ -1,0 +1,39 @@
+-- 390 px: *All 23 | Orchard 7 | Lantern 3 | Harbor 0 | Meadow 1 | Copperline Analytics 2 | Quarry 5 | Willow 1 | Beacon 0 | Thistle 4 | ⋯ Hide…
+after-390: header ends at 137 px of 844 (16%); first question from 252 to 356 px, in view
+OK   390: All shows several projects (Orchard, Lantern, Copperline Analytics, Quarry, Thistle, Meadow, Willow)
+OK   390: one click on Quarry shows only Quarry (Quarry)
+after-one-project-390: header ends at 137 px of 844 (16%); first question from 252 to 356 px, in view
+OK   390: a second click on Quarry changes nothing
+after-hide-menu-390: header ends at 137 px of 844 (16%); first question from 252 to 356 px, in view
+OK   390: the Hide menu stays open after a tick
+OK   390: hiding Willow leaves Quarry shown alone
+OK   390: a click outside closes the Hide menu
+OK   390: All shows every project but the hidden Willow (Orchard, Lantern, Copperline Analytics, Quarry, Thistle, Meadow)
+OK   390: Willow's chip is dimmed with its count (*All 22 | Orchard 7 | Lantern 3 | Harbor 0 | Meadow 1 | Copperline Analytics 2 | Quarry 5 | ~Willow 1 | Beacon 0 | Thistle 4 | ⋯ Hide…)
+after-hidden-390: header ends at 137 px of 844 (16%); first question from 252 to 356 px, in view
+OK   390: a click on hidden Willow shows it alone
+OK   390: Escape closes the Hide menu and keeps the view
+FAIL 390: a chip is as wide with 9 as with 10 (81.40625 / 81.421875 px)
+OK   390: the chips are one row that scrolls sideways (projs more-right)
+-- 1280 px: *All 23 | Orchard 7 | Lantern 3 | Harbor 0 | Meadow 1 | Copperline Analytics 2 | Quarry 5 | Willow 1 | Beacon 0 | Thistle 4 | ⋯ Hide…
+after-1280: header ends at 121 px of 800 (15%); first question from 217 to 302 px, in view
+OK   1280: All shows several projects (Orchard, Lantern, Copperline Analytics, Quarry, Thistle, Meadow, Willow)
+OK   1280: one click on Quarry shows only Quarry (Quarry)
+after-one-project-1280: header ends at 121 px of 800 (15%); first question from 217 to 302 px, in view
+OK   1280: a second click on Quarry changes nothing
+after-hide-menu-1280: header ends at 121 px of 800 (15%); first question from 217 to 302 px, in view
+OK   1280: the Hide menu stays open after a tick
+OK   1280: hiding Willow leaves Quarry shown alone
+OK   1280: a click outside closes the Hide menu
+OK   1280: All shows every project but the hidden Willow (Orchard, Lantern, Copperline Analytics, Quarry, Thistle, Meadow)
+OK   1280: Willow's chip is dimmed with its count (*All 22 | Orchard 7 | Lantern 3 | Harbor 0 | Meadow 1 | Copperline Analytics 2 | Quarry 5 | ~Willow 1 | Beacon 0 | Thistle 4 | ⋯ Hide…)
+after-hidden-1280: header ends at 121 px of 800 (15%); first question from 217 to 302 px, in view
+OK   1280: a click on hidden Willow shows it alone
+OK   1280: Escape closes the Hide menu and keeps the view
+FAIL 1280: a chip is as wide with 9 as with 10 (81.40625 / 81.421875 px)
+after-badge-390: header ends at 137 px of 844 (16%); first question from 298 to 402 px, in view
+OK   390: a badge opens Thistle lit with "Showing: Thistle · Show all"
+OK   390: Show all goes back to All
+after-badge-1280: header ends at 121 px of 800 (15%); first question from 264 to 349 px, in view
+OK   1280: a badge opens Thistle lit with "Showing: Thistle · Show all"
+OK   1280: Show all goes back to All
