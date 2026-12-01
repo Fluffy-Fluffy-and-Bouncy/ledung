@@ -26,3 +26,6 @@ relay/relay.config.json
 
 # Throwaway test folders: test Ledungs' config and data, the relay spike's downloads (docs/steps/relay-e2e-spike).
 .test/
+
+# Review and acceptance evidence (screenshots, logs): kept in the worktree for the reviewer, never committed to the public repository (#522 review).
+review-evidence/

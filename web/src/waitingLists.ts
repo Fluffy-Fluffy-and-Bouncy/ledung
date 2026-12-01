@@ -23,6 +23,35 @@ export function writeFilter(store: FilterStore, f: Filter): void {
   try { store.setItem(FILTER_KEY, JSON.stringify(f)); } catch { /* private mode: kept for this visit only */ }
 }
 
+// The filter's chips (issue #522; Simon, 2026-12-01, picked A): a choice of one, All the first chip. A click on a
+// project shows it alone, a click on All every project not hidden; hiding is only in the Hide… menu, never a click on
+// a name ("If it's set to 'all projects' and I click on a project, I expect it to select only that project").
+
+/** Whether the filter shows a project's items. */
+export const filterShows = (f: Filter, project: string): boolean => (f.mode === 'all' ? !f.hidden.includes(project) : project === f.one);
+
+/** A click on a project's chip: that project alone, the hidden list as it was. On the lit chip it changes nothing. */
+export const showOnly = (f: Filter, project: string): Filter => ({ ...f, mode: 'one', one: project });
+
+/** A tick in the Hide… menu: shown in All or not. What is shown alone stays shown. */
+export const toggleHidden = (f: Filter, project: string): Filter =>
+  ({ ...f, hidden: f.hidden.includes(project) ? f.hidden.filter((p) => p !== project) : [...f.hidden, project] });
+
+/**
+ * A kept "one project" whose project is gone (removed, or never there in this browser) shows All instead, so the view
+ * is never empty with no chip lit. Not written back: the project may only not have loaded yet.
+ */
+export const usableFilter = (f: Filter, projects: string[]): Filter =>
+  (f.mode === 'one' && !projects.includes(f.one) ? { ...f, mode: 'all' } : f);
+
+/** Key A: All, or back to the last project shown alone (the first one when there is none). */
+export const switchAll = (f: Filter, projects: string[]): Filter =>
+  (f.mode === 'one' ? { ...f, mode: 'all' } : { ...f, mode: 'one', one: projects.includes(f.one) ? f.one : projects[0] ?? '' });
+
+/** Key P: the next project alone, after the one shown (the first from All with none kept). */
+export const nextProject = (f: Filter, projects: string[]): Filter =>
+  (projects.length ? { ...f, mode: 'one', one: projects[(projects.indexOf(f.one) + 1) % projects.length]! } : f);
+
 /** A renamed project (issue #116) keeps its place in this browser's filter: shown alone, or hidden. */
 export function renameInFilter(store: FilterStore, from: string, to: string): void {
   const f = readFilter(store);
