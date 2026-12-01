@@ -4,7 +4,7 @@ import type { AnswerParts } from '../../src/shared/requests.ts';
 import type { JobActionResult, JobReach } from '../../src/shared/job-notes.ts';
 import type {
   AwayInfo, AwayKind, BoardOwnersView, BoardPeopleView, BoardRepoChoicesView, BoardStatus, BoardThreadsView, BoardThreadView, ProjectBoardView,
-  AccountChoices, AccountInfoView, ChatsInfo, ContainerInfoView, EffortLevel, FolderListingView, MachineInfo, McpServerInfo, ModelChoice, Overview, ProjectInfo, PermissionDecision, PermissionMode, Priority, ProjectFileView, TurnResource, TypicalCost, QuestionInfo, SessionInfo, SessionUsage, StoredMessage, UpdateView, UsageFilter, UsageReport, WorkflowCheckView,
+  AccountChoices, AccountInfoView, ChatsInfo, ContainerInfoView, EffortLevel, FolderListingView, MachineInfo, McpServerInfo, ModelChoice, OutboxView, Overview, ProjectInfo, PermissionDecision, PermissionMode, Priority, ProjectFileView, TurnResource, TypicalCost, QuestionInfo, SessionInfo, SessionUsage, StoredMessage, UpdateView, UsageFilter, UsageReport, WorkflowCheckView,
   NewComputerInfo, RelayAdminView, RelayInviteInfo, RelayOwnersView,
   ClaudeCodeView,
   ProfilesView,
@@ -427,6 +427,9 @@ export const api = {
   /** Removes an Allow always rule (issue #225). */
   removeAllowedCall: (project: string, id: number) =>
     call<ProjectInfo>('POST', `/api/projects/${encodeURIComponent(project)}/allowed-remove`, { id }),
+  /** The field a tracker tool's signature goes in, or null for None (issue #513 part 3). */
+  setTrackerField: (project: string, tool: string, field: string | null) =>
+    call<ProjectInfo>('POST', `/api/projects/${encodeURIComponent(project)}/tracker-field`, { tool, field }),
   messageManager: (name: string, text: string) => call<SessionInfo>('POST', `/api/projects/${encodeURIComponent(name)}/manager`, { text }),
   browse: (path?: string) => call<FolderListingView>('GET', `/api/browse${path ? `?path=${encodeURIComponent(path)}` : ''}`),
   containers: () => call<ContainerInfoView[]>('GET', '/api/containers'),
@@ -462,7 +465,8 @@ export const api = {
   /** The builder saves (issue #311): into the project's own .ledung/workflow; the workflow as it then reads. */
   saveFlow: (project: string, files: FlowFileWrite[]) => call<FlowView>('POST', `/api/projects/${encodeURIComponent(project)}/flow`, { files }),
   machine: () => call<MachineInfo>('GET', '/api/machine'),
-  setLimit: (limit: number) => call('POST', '/api/limit', { limit }),
+  /** The Outbox (issue #513 part 4): what sessions posted outside, the last 30 days. */
+  outbox: () => call<OutboxView>('GET', '/api/outbox'),
   // Resource limits (docs/steps/resource-limits.md).
   setResourceLimit: (dim: string, value: number | null) => call('POST', '/api/resource-limits', { dim, value }),
   setResourceSettings: (settings: { averageSec?: number; marginPoints?: number; overSec?: number; parkSec?: number; tellManagerMin?: number }) => call('POST', '/api/resource-settings', settings),

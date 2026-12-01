@@ -302,7 +302,7 @@ test('a big database is compacted at a start only once half of it is free', asyn
     store.createSession({ id: 'old', project: 'p', runner: 'local', title: 'old', parentId: null, permissionMode: 'default' });
     for (let i = 0; i < 50; i++) {
       store.addHostLine('old', 2 * i + 1, now, toolUse(`t${i}`));
-      store.addHostLine('old', 2 * i + 2, now, toolResult(`t${i}`, big(20_000)));
+      store.addHostLine('old', 2 * i + 2, now, toolResult(`t${i}`, big(40_000)));
     }
     store.updateSession('old', { status: 'ended', endedAt: now - 20 * DAY });
     // "Big" here is 64 KB, standing for the 64 MB a real start uses: the file is over 1 MB.
@@ -311,7 +311,8 @@ test('a big database is compacted at a start only once half of it is free', asyn
     // Nothing free yet: no VACUUM of the whole file at the first start after the release.
     assert.equal(compactAtStart(db, { threshold: 64 * 1024 }), null);
     assert.equal(autoVacuum(db), 0);
-    // The shrink frees about nine tenths (20,000 characters to 2,000 per result); the next start compacts.
+    // The shrink frees most of it (40,000 characters to 2,000 per result), well past half even as the schema grows (at
+    // 20,000 the margin was a few pages, and #513's tables took it); the next start compacts.
     await new HistoryTrimmer(db, { days: () => 14, now: () => now, pauseMs: 0 }).run();
     const before = size();
     const c = compactAtStart(db, { threshold: 64 * 1024 });

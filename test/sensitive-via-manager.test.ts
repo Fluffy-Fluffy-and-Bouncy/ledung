@@ -25,7 +25,7 @@ function setup() {
     stopSession: async () => {}, archiveSession: () => {}, projectNames: () => ['p'],
     // As the session manager does: the decision goes to the live session waiting on the request.
     decidePermission: (id, decision, by) => sessions.get(store.getPermission(id)!.sessionId)!.decide(id, decision, by),
-    machine: () => ({ at: 0, cpus: 8, cores: 1, memTotal: 16e9, memUsed: 8e9, docker: null, sessions: {}, working: 1, limit: 10, line: [] }),
+    machine: () => ({ at: 0, cpus: 8, cores: 1, memTotal: 16e9, memUsed: 8e9, docker: null, sessions: {}, working: 1, line: [] }),
     setPriority: () => {}, setPaused: () => {}, handoffProblem: () => null, shotPath: (_id, file) => file,
     projects: () => [], addProject: () => { throw new Error('not used'); }, createProject: async () => { throw new Error('not used'); },
     ensureManager: async () => { throw new Error('not used'); },

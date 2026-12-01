@@ -61,7 +61,7 @@ function resourcesExact(m: MachineInfo): unknown {
 
 /**
  * Everything else of `m` that reaches the screen, as it reads there: each session's figures, the
- * working count, the limit and the line exactly, and of the meters what doesn't move with load (the
+ * working count and the line exactly, and of the meters what doesn't move with load (the
  * totals, whether Docker runs). Its time (`at`) is left out: no page shows it.
  */
 export function machineExact(m: MachineInfo): string {
@@ -69,7 +69,7 @@ export function machineExact(m: MachineInfo): string {
   return JSON.stringify([
     m.cpus, formatBytes(m.memTotal), d && [d.cpus, formatBytes(d.memTotal)],
     Object.entries(m.sessions).sort(([a], [b]) => (a < b ? -1 : 1)).map(([id, f]) => [id, formatCores(f.cores), formatBytes(f.memBytes)]),
-    m.working, m.limit, m.line, resourcesExact(m),
+    m.working, m.line, resourcesExact(m),
   ]);
 }
 
@@ -81,7 +81,7 @@ export function meterMoved(was: number, now: number): boolean {
 
 /**
  * Wraps `send` for the machine's figures. With `onlyIfChanged` (a sample) it sends only when a session's
- * figures, the working count, the limit or the line show differently, or a whole-machine meter moved
+ * figures, the working count or the line show differently, or a whole-machine meter moved
  * (meterMoved) since the last one sent; without (the limit or a pause changed by hand), always.
  */
 export function machineSender(send: (m: MachineInfo) => void): (m: MachineInfo, onlyIfChanged?: boolean) => void {

@@ -386,6 +386,8 @@ export interface ProjectInfo {
   effort?: EffortLevel | null;
   /** Its manager's effort; null or absent: the same as its sessions. */
   managerEffort?: EffortLevel | null;
+  /** Its manager stops after this many minutes idle (issue #524); null or absent: never, the default. */
+  managerIdleStopMinutes?: number | null;
   permissionMode: PermissionMode | null;
   managerGrant: string | null;
   /** Its manager's project tools run without asking the user (decision of 2026-10-14). */
@@ -428,10 +430,63 @@ export interface ProjectInfo {
   lockdown: { level: 'off' | 'A' | 'B'; board: boolean; remoteControl: boolean; network?: string[]; dockerNetwork?: string | null };
   /** Commands the person allowed always after the classifier refused them (issue #225), newest first. */
   allowedCalls?: AllowedCall[];
+  /**
+   * Other servers' write tools its sessions used (issue #513 part 3), each with the field its signature goes in, or
+   * still to be chosen (shown with a badge while the other-trackers text isn't empty).
+   */
+  trackerTools?: TrackerToolInfo[];
   /** Its signature as saved (issue #513); null: Ledung's default. */
   signature?: SignatureSetting | null;
   /** Its sessions' outside posts are recorded for the Outbox (issue #513); on unless switched off. */
   recordPosts?: boolean;
+}
+
+/** What an Outbox entry is (issue #513 part 4): a gh call's kind, a tracker's write, or a board post. */
+export type OutboxKind = 'issue' | 'issue-comment' | 'issue-edit' | 'pr' | 'pr-comment' | 'pr-review' | 'pr-edit' | 'api' | 'tracker' | 'board';
+
+/** One post a session made outside Ledung (issue #513 part 4). Nothing of its body is kept. */
+export interface OutboxEntry {
+  /** "g12" (gh or board) or "t5" (tracker). */
+  id: string;
+  at: number;
+  kind: OutboxKind;
+  /**
+   * Who recorded it: Ledung itself (board, tracker), or the session's gh stand-in (gh), whose journal the session can
+   * also write to, so a gh row's "signed" is only what the journal says (review of PR #529).
+   */
+  source: 'gh' | 'board' | 'tracker';
+  /** What it was, as plain text: "example/shop PR #88 · comment", "POST repos/x/y/labels", a tracker's target. */
+  label: string;
+  /** A link to it; only https links, and for gh only github.com (a session can write its own journal). */
+  url: string | null;
+  /** The tracker's server for a tracker write ("linear"). */
+  server?: string;
+  signed: boolean;
+  /** A tracker write whose tool failed: it may still have reached the site. */
+  failed?: boolean;
+  project: string;
+  run: string | null;
+  sessionId: string | null;
+  sessionTitle: string | null;
+}
+
+/** The Outbox: the last 30 days, newest first, and the gh calls the stand-in handed on unrecorded, per session. */
+export interface OutboxView {
+  entries: OutboxEntry[];
+  passedThrough: { project: string; sessionId: string; sessionTitle: string | null; count: number }[];
+}
+
+/** A tracker tool as a project's settings show it (issue #513 part 3): its field, or still to be chosen. */
+export interface TrackerToolInfo {
+  /** Its full name, `mcp__<server>__<tool>`. */
+  tool: string;
+  /** "linear: create_comment". */
+  label: string;
+  /** The string fields its calls had, offered for the signature. */
+  fields: string[];
+  /** Answered: the field, or null for None (never signed). Not answered yet: undefined. */
+  field?: string | null;
+  answered: boolean;
 }
 
 /**
@@ -887,9 +942,8 @@ export interface MachineInfo {
   docker: { cpus: number; cores: number; memTotal: number; memUsed: number } | null;
   /** Per live session: its whole process tree (or its process group in a container). */
   sessions: Record<string, ResourceFigures>;
-  /** Sessions working now (managers and paused sessions don't count) and the limit. */
+  /** Sessions working now (managers and paused sessions don't count); there is no limit on them (issue #531). */
   working: number;
-  limit: number;
   /** Session ids waiting for a free place, in the order they will start. */
   line: string[];
   /** Resource limits, reservations and their line (docs/steps/resource-limits.md); left out by an older Ledung. */

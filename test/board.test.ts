@@ -36,6 +36,8 @@ interface Rig {
   timers: { fn: () => void; ms: number; done: boolean }[];
   /** Every status sent to the page, in order (issue #232). */
   published: BoardStatus[];
+  /** Every post that went out, as the Outbox is told (issue #513 part 4). */
+  sent: { managerId: string; project: string; repo: string; threadId: string; title: string; url: string | null }[];
   fire(): void;
   clock: { now: number };
   /** org/board's threads and posts. */
@@ -67,7 +69,7 @@ function rig(opts: {
   const projects = opts.projects ?? ['Desk', 'Other', 'Quiet'];
   const managers: Record<string, string> = { ...(opts.managers ?? { Desk: 'm-desk', Other: 'm-other' }) };
   const r: Rig = {
-    fake: fakes[REPO]!, backends, settings, store: settings.repo(REPO), inbox: [], wakes: [], started: [], asked: [], timers: [], published: [],
+    fake: fakes[REPO]!, backends, settings, store: settings.repo(REPO), inbox: [], wakes: [], started: [], asked: [], timers: [], published: [], sent: [],
     clock: { now: Date.parse('2026-10-14T12:00:00Z') },
     fire() {
       for (const t of r.timers.filter((x) => !x.done)) {
@@ -105,6 +107,7 @@ function rig(opts: {
       return 100 + r.asked.length;
     },
     publish: (status) => void r.published.push(status),
+    sent: (post) => void r.sent.push(post),
     now: () => r.clock.now,
     setTimer: (fn, ms) => {
       const t = { fn, ms, done: false };
@@ -503,7 +506,7 @@ test('migration 26 keeps the board rows of a database from before, without a rep
   try {
     // A database as migration 25 left it: the board tables in 23's shape, with a thread, a post, a delivery and a held post.
     const before = openDatabase(file);
-    before.exec(`DROP TABLE request_drafts; ALTER TABLE questions DROP COLUMN answer_parts; DROP TABLE command_calls; ALTER TABLE job_runs DROP COLUMN by_call; ALTER TABLE devices DROP COLUMN new_cookie_sealed; ALTER TABLE flow_runs DROP COLUMN retired; ALTER TABLE questions DROP COLUMN answered_here; DROP TABLE words_used; ALTER TABLE board_outbox DROP COLUMN attachments; DROP TABLE board_attachments; DROP TABLE board_threads; DROP TABLE board_posts; DROP TABLE board_deliveries; DROP TABLE board_boards;
+    before.exec(`DROP TABLE outbox_posts; DROP TABLE outbox_journals; DROP TABLE tracker_posts; DROP TABLE tracker_tools; DROP TABLE request_drafts; ALTER TABLE questions DROP COLUMN answer_parts; DROP TABLE command_calls; ALTER TABLE job_runs DROP COLUMN by_call; ALTER TABLE devices DROP COLUMN new_cookie_sealed; ALTER TABLE flow_runs DROP COLUMN retired; ALTER TABLE questions DROP COLUMN answered_here; DROP TABLE words_used; ALTER TABLE board_outbox DROP COLUMN attachments; DROP TABLE board_attachments; DROP TABLE board_threads; DROP TABLE board_posts; DROP TABLE board_deliveries; DROP TABLE board_boards;
       ALTER TABLE board_projects DROP COLUMN repo; ALTER TABLE board_projects DROP COLUMN allow; ALTER TABLE board_outbox DROP COLUMN board; ALTER TABLE sessions DROP COLUMN status_since; ALTER TABLE devices DROP COLUMN kind; ALTER TABLE devices DROP COLUMN partitioned; ALTER TABLE devices DROP COLUMN logged_on_at; ALTER TABLE devices DROP COLUMN cookie_at; ALTER TABLE devices DROP COLUMN old_cookie_hash; ALTER TABLE devices DROP COLUMN old_cookie_until; ALTER TABLE devices DROP COLUMN paired_via; ALTER TABLE sessions DROP COLUMN claude_program; ALTER TABLE accounts DROP COLUMN container_dir; ALTER TABLE accounts DROP COLUMN containers; ALTER TABLE sessions DROP COLUMN trimmed_at; ALTER TABLE limits DROP COLUMN seen_at; ALTER TABLE questions DROP COLUMN earlier; ALTER TABLE questions DROP COLUMN sources; DROP TABLE flow_runs; ALTER TABLE sessions DROP COLUMN run_block; DROP TABLE flow_proposals; DROP TABLE linked_files; DROP TABLE link_bytes; DROP TABLE linked_outbox; ALTER TABLE sessions DROP COLUMN tools_schema; ALTER TABLE sessions DROP COLUMN requested_effort; ALTER TABLE sessions DROP COLUMN effort; ALTER TABLE turn_resources DROP COLUMN waits; ALTER TABLE sessions DROP COLUMN turn_started_at; DROP INDEX messages_user_by_session; DROP TABLE job_runs; DROP TABLE command_marks; DROP TABLE allowed_calls; ALTER TABLE sessions DROP COLUMN account_switch; ALTER TABLE sessions DROP COLUMN account_chosen; ALTER TABLE devices DROP COLUMN paired_via_link; DROP TABLE waiting_lines;
       DROP TRIGGER usage_daily_insert; DROP TRIGGER usage_daily_update; DROP TRIGGER usage_daily_delete; DROP TABLE usage_daily; DROP INDEX usage_by_branch; DROP INDEX usage_by_session; CREATE INDEX usage_by_session ON usage(session_id, at);
       CREATE TABLE board_threads (id TEXT PRIMARY KEY, title TEXT NOT NULL, participants TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
@@ -518,7 +521,7 @@ test('migration 26 keeps the board rows of a database from before, without a rep
       PRAGMA user_version = 25;`);
     before.close();
     const db = openDatabase(file);
-    assert.equal((db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version, 64);
+    assert.equal((db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version, 66);
     const r = rig({ db, setup: {} });
     assert.deepEqual(r.boards.adoptLegacy(parseConfig({ board: { repo: 'org/legacy', allow: ['alice'], frontDesk: 'Desk' } }).board), ['Desk']);
     const legacy = r.settings.repo('org/legacy');
@@ -569,6 +572,18 @@ test('the first post to a login asks the user once; Allow sends it, later posts 
   const before = r.inbox.length;
   await r.board.pollOnce();
   assert.equal(r.inbox.length, before);
+});
+
+test('every post that goes out is told to the Outbox, by the manager that posted it; a refused one is not (issue #513)', async () => {
+  const r = await ready();
+  await r.boards.post('m-desk', 'Desk', { to: ['@alice/P'], title: 'Hello', text: 'x' });
+  assert.equal(r.sent.length, 0, 'held: not out yet');
+  await r.boards.onUserAnswered({ id: 101, answeredBy: 'user', answer: 'Allow' } as never);
+  await r.boards.post('m-desk', 'Desk', { thread: '1', text: 'Second' });
+  assert.deepEqual(r.sent.map((p) => [p.managerId, p.project, p.repo, p.threadId, p.title]), [['m-desk', 'Desk', REPO, '1', 'Hello'], ['m-desk', 'Desk', REPO, '1', 'Hello']]);
+  await r.boards.post('m-desk', 'Desk', { to: ['@bob'], text: 'y' }).catch(() => undefined);
+  await r.boards.onUserAnswered({ id: 102, answeredBy: 'user', answer: 'no' } as never);
+  assert.equal(r.sent.length, 2);
 });
 
 test("any other answer keeps a held post unsent", async () => {

@@ -267,6 +267,12 @@ const BoardSetting = z.object({
 export const PROJECT_NAME = /^[A-Za-z0-9][A-Za-z0-9 ._-]{0,47}$/;
 const ProjectName = z.string().regex(PROJECT_NAME, 'Use letters, digits, spaces, ".", "_" or "-" (at most 48), starting with a letter or digit.');
 
+/**
+ * Its manager stops after this many minutes idle, to free its process, as sessions do (issue #524; Martin, Ledung
+ * question #1315: "a setting on each manager that has a default off"); none: never. Any wake-up resumes it.
+ */
+const ManagerIdleStop = z.number().int().min(1).max(7 * 24 * 60).optional();
+
 const LocalProject = z.object({
   name: ProjectName,
   runner: z.literal('local'),
@@ -284,6 +290,7 @@ const LocalProject = z.object({
   effort: Effort.optional(),
   /** Its manager's effort; none: the same as its sessions. */
   managerEffort: Effort.optional(),
+  managerIdleStopMinutes: ManagerIdleStop,
   permissionMode: PermissionModeSetting,
   managerGrant: z.string().optional(),
   /** Its manager's project tools (add_project, create_project, start_manager, stop_manager) run unasked (decision of 2026-10-14). */
@@ -330,6 +337,7 @@ const DockerProject = z.object({
   managerModel: z.string().optional(),
   effort: Effort.optional(),
   managerEffort: Effort.optional(),
+  managerIdleStopMinutes: ManagerIdleStop,
   permissionMode: PermissionModeSetting,
   /** What this project's manager may decide on the user's behalf (the brief's fixed limits always apply). */
   managerGrant: z.string().optional(),
@@ -393,8 +401,8 @@ const Config = z.object({
   claudeAccounts: ClaudeAccountsSetting,
   /** Sensitive patterns for every project. */
   sensitive: SensitiveSetting,
-  /** How many sessions may work at the same time (step 6); managers don't count. Changeable in the page. */
-  maxWorkingSessions: z.number().int().min(1).max(100).default(10),
+  // No `maxWorkingSessions` any more (issue #531; Martin, 2026-11-30, Ledung question #1493: "I belive there should not
+  // be a limit in ledung at all"): an old config that has it still loads, as the top level ignores keys it doesn't know.
   /**
    * Usage stops (issue #278): per account ("default": this computer's own login), the percent of a plan window
    * (five_hour, seven_day) at which new turns on that account are held, e.g. { "default": { "seven_day": 98 } }.
@@ -407,7 +415,7 @@ const Config = z.object({
    * Default 3 (Martin, 2026-10-28, Ledung question #869; was 14).
    */
   keepToolResultsDays: z.number().int().min(1).max(3650).default(3),
-  /** Stop a session after this many minutes idle, to free its process; 0: never. Managers are never stopped. */
+  /** Stop a session after this many minutes idle, to free its process; 0: never. A manager only by its project's managerIdleStopMinutes (issue #524). */
   idleStopMinutes: z.number().int().min(0).max(7 * 24 * 60).default(60),
   /** Folders the page's folder browser may show; default: the home folder of whoever runs Ledung. */
   browseRoots: z.array(z.string().min(1)).optional(),
@@ -591,7 +599,6 @@ export const SETTING_RELOAD = {
   projects: 'live',
   claudeAccounts: 'live',
   sensitive: 'live',
-  maxWorkingSessions: 'live',
   usageStops: 'live',
   keepToolResultsDays: 'live',
   idleStopMinutes: 'live',

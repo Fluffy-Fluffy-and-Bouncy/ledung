@@ -121,6 +121,34 @@ export interface SignatureLaunch {
   off: boolean;
   texts: SignatureTexts;
   values: Omit<FillInValues, 'model'>;
+  /** Whether its outside posts are recorded (the project's Record outside posts); none: on. */
+  record?: boolean;
+}
+
+/**
+ * The stand-in gh's texts for a session (issue #513 part 2), filled in: new issues, issue comments, PR comments and
+ * reviews; and the PR text, only to tell whether a PR got its line. Off: all empty.
+ */
+export function standInTexts(launch: SignatureLaunch, model: string): { newIssue: string; issueComment: string; prComment: string; pr: string } {
+  if (launch.off) return { newIssue: '', issueComment: '', prComment: '', pr: '' };
+  const values = { ...launch.values, model };
+  const fill = (p: SignaturePlace) => fillSignature(launch.texts[p], values);
+  return { newIssue: fill('newIssue'), issueComment: fill('issueComment'), prComment: fill('prComment'), pr: fill('pr') };
+}
+
+/** The other-trackers text for a session (issue #513 part 3), filled in; "" when Off or emptied: nothing asked or signed. */
+export function trackerText(launch: SignatureLaunch, model: string): string {
+  if (launch.off) return '';
+  return fillSignature(launch.texts.trackers, { ...launch.values, model });
+}
+
+/**
+ * The tracker tools still waiting for the person's choice of field (issue #513 part 3), as saved: none while the
+ * project's other-trackers text is empty or Off, when nothing is asked.
+ */
+export function trackerToolsWaiting<T extends { answered: boolean }>(setting: SignatureSetting | null | undefined, tools: readonly T[] | undefined): T[] {
+  if (!signatureTexts(setting).trackers.trim()) return [];
+  return (tools ?? []).filter((t) => !t.answered);
 }
 
 /**

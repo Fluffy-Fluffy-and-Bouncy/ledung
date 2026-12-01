@@ -1,6 +1,6 @@
 # A project signature — proposal
 
-Nov 26, 2026, revised Nov 27 (Ledung's line replaces Claude Code's; then Simon's changes: a text per place, off is off, no PR summary; then one preset, Ledung's, editable, with Restore default and a small Off; an Outbox that records everything; no `Ledung-Run`; then existing projects on Ledung's default too, and a default text for other trackers) · Design for issue #513 (run-179). Approved by Simon on 2026-11-27 with every recommended choice ([decisions](../decisions.md)); part 1 built.
+Nov 26, 2026, revised Nov 27 (Ledung's line replaces Claude Code's; then Simon's changes: a text per place, off is off, no PR summary; then one preset, Ledung's, editable, with Restore default and a small Off; an Outbox that records everything; no `Ledung-Run`; then existing projects on Ledung's default too, and a default text for other trackers) · Design for issue #513 (run-179). Approved by Simon on 2026-11-27 with every recommended choice ([decisions](../decisions.md)); all four parts built.
 
 **Done when:** the "Done looks like" points of #513 hold, minus the living PR summary: a signature per project, Ledung's default or edited by hand, with a text per place and an Off; `gh` issue create, issue and PR comments and reviews get it from every body source on Windows and Mac, and PR descriptions and commits through Claude Code's own settings; every other `gh` call is unchanged; another server's write tool gets it after one question per tool and project; an Outbox records every outside post, signed or not, for 30 days; and never a second signature, one on a read-only call, a private detail in one, or a broken `gh`.
 
@@ -108,7 +108,7 @@ For trackers whose Markdown keeps HTML comments, the marker is added as on GitHu
 
 ### GitHub: the stand-in `gh`
 
-Ledung writes a small stand-in into its data folder (`<data>/gh-stand-in/`, via `src/platform/paths.ts`): a `gh` shell script, and if chosen a `gh.ps1`, both calling one `gh.mjs` run by Ledung's own Node. Because the Outbox records every outside post, **the folder is first on `PATH` in every local session** (`sessionEnv`), whatever the signature says. It is left out only when a project has both recording switched off and no text for the stand-in's places. A per-session file next to it holds the real `gh`'s full path (found when the session starts), the three places' texts already filled in, whether to record, and the run. No `LEDUNG_*` variable is used, so the rule "sessions don't inherit LEDUNG_* settings" stays as it is.
+Ledung writes a small stand-in into a temp folder of its own (`<tmp>/ledung-gh-<tag>/`, `src/gh/install.ts`): a `gh` shell script per session calling one `gh.mjs` run by Ledung's own Node. *(Built in part 2: not the data folder, as first written here. The data folder is out of every session's reach (#104), and on macOS and Linux the sandbox's `denyRead` would stop the shell from reading the script at all, turning `gh` into an error; the locked secrets' files are in a temp folder for the same reason. The script hands everything but `gh issue`, `gh pr` and `gh api` straight to the real `gh` without starting Node.)* Because the Outbox records every outside post, **the folder is first on `PATH` in every local session** (`sessionEnv`), whatever the signature says. It is left out only when a project has both recording switched off and no text for the stand-in's places. A per-session file next to it holds the real `gh`'s full path (found when the session starts), the three places' texts already filled in, whether to record, and the run. No `LEDUNG_*` variable is used, so the rule "sessions don't inherit LEDUNG_* settings" stays as it is.
 
 `gh.mjs` reads its arguments, not a command line:
 
@@ -116,6 +116,7 @@ Ledung writes a small stand-in into its data folder (`<data>/gh-stand-in/`, via 
 - **It signs** only `issue create`, `issue comment`, `pr comment` and `pr review` (with `--comment`, `--approve` or `--request-changes` and a body), and only when that place has a text. Edits, `pr create` and `gh api` are never signed. A call whose place has no text goes to the real `gh` unchanged and is only recorded.
 - It takes a body to sign from `--body`/`-b`, `--body-file`/`-F` (a file, or `-` for stdin), and writes the signed body to a temporary file passed as `--body-file`. Stdin is read only when the call itself reads it and the stand-in signs it; a call that is only recorded keeps its stdin untouched.
 - A call with no body of its own (`--fill`, `--web`, `--editor`, interactive) is passed through unchanged, and recorded if it is one of the kinds above.
+- *(Part 2:)* `issue comment` and `pr comment` with `--edit-last` or `--delete-last` are edits: recorded, never signed. `gh issue close --comment` and `gh pr close --comment` are not in the list above, so they go out unsigned and unrecorded.
 - Every other call `exec`s the real `gh` with the same arguments, stdin, stdout and exit code.
 - After a recorded call it appends one line to the session's journal: kind, repo, the URL `gh` printed (for `gh api`, the method and path), whether it was signed (for `pr create`, whether the body holds the project's PR text, which Claude Code added), the time. No body is kept. That journal feeds the Outbox.
 
@@ -139,6 +140,19 @@ Ledung's existing hook gets one more step for `mcp__*` tools of servers that are
 - **Fitting into the hook chain:** the signed input is worked out first. Every `allow` the chain returns afterwards (grants, rules, away mode) carries it as `updatedInput`, and an "ask" carries it too, so the person approves the signed text. A refusal stays a refusal. A signature is never added to a call that Ledung or the person would refuse, and a refused call isn't recorded, because nothing went out.
 - A failure in either step lets the call go through as it was, unsigned and unrecorded, with the reason in the journal.
 
+*(Built in part 3, 2026-11-28:)*
+
+- **Which tools write:** a name that starts by reading (`get`, `list`, `search`, `find`, `read`, …) never does; otherwise a write word anywhere in the name, `destructive` in its annotations, or a write word as the description's first word ("Creates a comment"). The description counts by its first word only, so "Lists the comments on an issue" stays a read. `send`, `submit` and `publish` count too. Ledung's own server and every in-process (`sdk`) server are left out.
+- **The fields offered** are the call's top-level string fields, body-like ones (`body`, `text`, `description`, …) first and ids last; later calls before the answer add theirs. Nested fields can't be chosen, and a field whose name looks secret (`token`, `secret`, `password`, `auth`, `api_key`, `accessKey`, …) is never offered, and its value is never stored, not even as what the call is about.
+- **The marker** goes in only for GitHub's own MCP server (named `github`, or whose `serverInfo` name is `github` or `github-mcp-server`; a lookalike's site might show the comment as text), whose Markdown hides HTML comments as checked for `gh` in part 2. No other tracker was checked, so none gets it; the text check and Ledung's record keep them from a second signature.
+- **Ledung's record is in its database, not a journal file:** Ledung itself writes it (the session can't), so part 4 reads it as it is. `tracker_tools` holds each project's tools and the field chosen (None: never signed); `tracker_posts` every write that went out, with no body (a hash of the signed field for the repeat check) and the result's link without its query (a presigned link's signature is never kept; the `#` anchor stays), trimmed to 30 days as rows are added. A signed call is kept for the repeat check even when the project doesn't record, marked not to be listed. A call that failed is kept, marked, and doesn't count as a repeat, so trying it again is signed. Both move with a renamed project.
+- **The answer is given in the project's Signature settings** (Tracker tools, a choice per tool) and saved at once, as Allow always's Remove is; the project's row in the sidebar shows a ✎ badge with the number waiting, which opens the group. Nothing is asked, and no badge shows, while the other-trackers text is empty or the signature is Off.
+- **Tried in a throwaway Ledung with Haiku** and a stand-in tracker server: the first `create_comment` went out unsigned and was asked about; after `body` was chosen in the page the next one arrived as `Second comment.\n\n— via Ledung for Simon`; the same post repeated arrived unsigned; `list_issues` (read-only) was neither touched nor recorded; an `update_issue` that needed permission showed the signed text in its prompt, and once refused, it never reached the server and wasn't recorded.
+
+![Tracker tools waiting for a field, with the badge, at 1280 px](project-signature/built-trackers-waiting-1280.png)
+
+![The permission prompt shows the signed text, at 390 px](project-signature/built-trackers-prompt-390.png)
+
 ### The Outbox
 
 **A record of every outside post the sessions make, signed or not.** It is its own per-project setting, **Record outside posts**, on by default and separate from the signature: a project whose signature is Off is recorded all the same. Switching it off stops recording for that project from the next call; what was recorded stays until it ages out.
@@ -152,6 +166,37 @@ Ledung's existing hook gets one more step for `mcp__*` tools of servers that are
 **What is shown:** newest first: when, the kind (issue, comment, PR, review, edit, API write, a tracker's comment, board post), a link to the post (for an API write, the method and path), signed or not, the project, the run (a link to it), and the session (a link to it; session titles are shown only here, inside Ledung, never in a signature). It can be filtered by project and run, or "Not in a run". Under the title, one line says what it can't see: "Not recorded: `gh` from PowerShell or cmd, sessions in containers (for now), and posts made with curl or your own scripts." Commits are not listed: they go out with a push, and the branch already shows them.
 
 **Where it is kept:** locally, in Ledung's database (a new `MIGRATIONS` entry), filled from the journals, the hook's record and the board. It is **kept 30 days**, then trimmed, and sent nowhere. At 1280 px it is a table. At 390 px each entry is a card of two lines: the kind and the link, cut off with "…", then project · run · time · session · signed. Where it lives is open choice 5. The board's held posts are also called an outbox in the code (PR #131), but the page never shows that word, so the name is free.
+
+**For part 4, from the review of PR #519 (part 2):**
+
+- **Failed calls are in the journal.** The stand-in writes a line for every recorded call with gh's exit code, since a non-zero exit doesn't prove nothing went out. The Outbox leaves out lines with `exit` other than 0: a usage error or a refused review isn't a post.
+- **The journals are in the system temp folder** (`<tmp>/ledung-gh-<tag>/<session>/journal.jsonl`), and nothing prunes them yet. The system's own cleaners (macOS's `/var/folders` sweep, Windows Storage Sense) may delete one before it is read. Part 4 reads them into the database promptly (at least when a session ends and at Ledung's start), then removes the session's folder once its session has ended; the 30 days are counted in the database.
+- **A session can write to its own journal.** Its lines are untrusted: shown as plain text, and only `https://github.com/…` addresses are made links.
+
+*(Built in part 4, 2026-11-29:)*
+
+- **Where it is:** an **Outbox** chip at the foot of the sidebar, next to Usage and the board (open choice 5a; the sidebar has no runs entry of its own, and the footer is where its other cross-project lists are). `#/outbox`.
+- **The record:** `outbox_posts` (gh posts from the journals and board posts) and `outbox_journals` (how far each session's journal has been read) in a new `MIGRATIONS` entry; tracker writes are read from part 3's `tracker_posts` as they are. A journal is read from where the last read stopped, whole lines only, at Ledung's start, when a session ends, every hour and each time the Outbox is opened. A session that has ended, or one Ledung has no record of, has its stand-in folder removed once read; a resume writes a new one. Its project, run and title come from Ledung's own records, never from the session's files.
+- **What a journal line may say:** only the stand-in's kinds; `exit` 0 only; a repo that looks like `owner/name`; a link only when it is `https://github.com/…`; a time no later than when it was read. Lines the stand-in passed through unrecorded are counted per session under the list ("N gh calls passed through unrecorded in …").
+- **Board posts** are recorded by the board when one goes out (straight away or once allowed), under the manager that posted it, while the project records; the link is the board thread's comment.
+- **What is shown:** When, What (Issue, Issue comment, PR, PR comment, PR review, PR edit, Issue edit, API write, `<server> write`, Board post), Post (built from the link: `example/shop PR #88 · comment`; for an API write the method and path without its query; a tracker write's target and tool), Signed (a PR counts as signed when it carries the project's PR text, which Claude Code adds), Project, Run (opens its project's workflow page, where the runs are) and Session. Filters by project and run, or Not in a run. Projects with recording switched off are named under the title. A PR's title isn't shown: no body or title is kept.
+- **Tried in a throwaway Ledung with Haiku**, with a stand-in for GitHub (a fake `gh.exe` that prints a link, so nothing left the computer): in one project on Ledung's default and one with the signature Off, a session ran `gh issue create`, `gh issue comment`, `gh pr comment`, `gh api -X POST` and `gh pr view`. Both projects' four posts were listed with links, the new issue signed in the first and unsigned in the second; `gh pr view` wasn't listed. Stopping the first session removed its stand-in folder and kept its posts. The tracker write, the board post and the day-old PR in the screenshots were put into the database by hand to show those rows. Covered by tests: the 30 days, board posts and tracker writes in the list (`test/outbox.test.ts`), the board telling of each post that goes out (`test/board.test.ts`), and, through Ledung's own session manager, a board post listed under its manager while recording is off for another project; a session's end reading its journal; a rename moving the Outbox's rows (`test/project-rename.test.ts`).
+- **After the review of PR #529:** an API write's path loses its query (`?access_token=…` would otherwise be kept and shown); a long post is one line cut with "…" (whole in its tooltip) and a project name doesn't break at 1280 px; a board post's text no longer starts with "Board" (the What column says it); a gh row's "signed" is shown quietly with the tooltip "As the session's gh stand-in recorded it", since the session can write to its own journal, and a gh row with no github.com link is never called signed; board and tracker rows, recorded by Ledung itself, keep the green "signed".
+- **After acceptance round 2:** at 1280 px the Post column gets the free width: Project and Session are capped (cut with "…", the whole name in the tooltip), and When, What, Signed and Run stay as narrow as their text, so with long project names and session titles Post has about 310 of 960 px instead of about 170.
+
+![The Outbox at 1280 px](project-signature/built-outbox-1280.png)
+
+![The Outbox at 390 px](project-signature/built-outbox-390.png)
+
+![Not in a run, at 1280 px](project-signature/built-outbox-filtered-1280.png)
+
+*After the review of PR #529 and acceptance round 2 (a throwaway Ledung, rows put in by hand: a long API path whose `?access_token=…` was cut, a gh comment the journal called signed with no link, a board post, a project with a long name and rows from earlier days):*
+
+![After the review, at 1280 px](project-signature/built-outbox-review-1280.png)
+
+![After the review, at 390 px](project-signature/built-outbox-review-390.png)
+
+![The Outbox chip at the foot of the sidebar, at 390 px](project-signature/built-outbox-chip-390.png)
 
 ## What is shown
 

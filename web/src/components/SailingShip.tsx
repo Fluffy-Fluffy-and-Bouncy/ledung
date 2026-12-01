@@ -1,7 +1,7 @@
 // The status line's ship. It follows the session: sailing while it works (a small fleet for a manager whose
 // sessions work), turning to face you and stopping when it waits or is done, setting off again when work
 // resumes, and sinking when the session ends with an error. A manager whose sessions have all finished
-// gathers its fleet beside it while it waits, and they depart together. While a clear counts down, the next watch
+// gathers its fleet beside it while it waits, and they depart together. An asleep manager shows only the sea (#527). While a clear counts down, the next watch
 // waits beside it; the clear changes the watch, a cancel sends the boat on. Drawings and timelines are in shipFrames.ts.
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { onTick } from '../clock.ts';
@@ -99,6 +99,9 @@ function next(mode: ShipMode, before: ShipMode | null, at: Timeline | null, inde
       return standing(mode.behind, width);
     case 'sunk':
       return before && before.kind !== 'sunk' ? sinking(x, width) : calmSea(width);
+    case 'asleep':
+      // Stopped but listening (issue #527): the waves roll on with no ship; waking brings it back as for any resume.
+      return calmSea(width);
   }
 }
 

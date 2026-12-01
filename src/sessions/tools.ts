@@ -491,7 +491,7 @@ export function instructions(h: ToolHandlers): string {
         : `Other managers: list_managers and message_manager, here and on ${who}'s linked computers, whose managers count as this computer's (give message_manager the computer); work on another computer goes through its manager. Other projects: list_projects; add_project, create_project, start_manager and stop_manager always wait for ${who}'s approval in Ledung, whatever your mode or grant, so call them only when your task needs it.`,
       `Away mode: while ${who} is away, a line in your prompt says until when and what is allowed. Then Ledung lets your own sensitive \`gh pr merge <number> -R <owner/name>\` or \`gh pr merge <PR link>\` (one plain command that names its repository; the PR open, mergeable, no check failing or still running) or your project's dev ship command (also from a session you started, and with \`cd <path> &&\` before it or an output redirect after it) through, if that kind is allowed. Anything else of yours it holds returns at once as a question to ${who}: go on with other work, and retry it only when Ledung tells you ${who} allowed it. away_log explains "computer control" and lists each decision, for your morning report.`,
       `Estimates: work_history gives your project's measured work time and plan use per kind of session; prefer it to the defaults above, and add the plan use when cost matters, e.g. "a typical build: about 35 min, about 2% of the weekly window".`,
-      `Machine resources: only a limited number of sessions may work at once; above that, sessions wait in line for a free place. machine_status shows the load, the line and what your sessions use. set_priority puts one of your sessions ahead in the line: normal or high on your own judgement; critical only when ${who} said so in an answer to one of your questions, which you give as user_question. pause_session and resume_session pause one of your sessions by hand.`,
+      `Machine resources: no limit on how many sessions work at once; only resource limits and usage stops hold work back, in a line. machine_status shows the load, the line and what your sessions use. set_priority puts one of your sessions ahead in the line: normal or high on your own judgement; critical only when ${who} said so in an answer to one of your questions, which you give as user_question. pause_session and resume_session pause one of your sessions by hand.`,
     );
   }
   if (h.role === 'manager' && h.board && !h.airgap) {
@@ -943,7 +943,7 @@ export function ledungToolServer(h: ToolHandlers, describe?: DescribeTools): Mcp
         message: z.string().optional().describe('For deny: why, or what to do instead; the session sees it.'),
       }, async (a) => safely(() => m.decidePermission(a.request, a.decision, a.scope ?? 'once', a.message))) as never,
       tool('list_permissions', 'List permission prompts from your sessions that wait for you.', {}, async () => safely(() => m.listPermissions())) as never,
-      tool('machine_status', 'The machine\'s load, how many sessions work and the limit, the line for a free place, and CPU and memory per session of yours.', {},
+      tool('machine_status', 'The machine\'s load, how many sessions work (there is no limit on the number), the resource limits and their line, and CPU and memory per session of yours.', {},
         async () => safely(() => m.machineStatus())) as never,
       tool('work_history', "How long your own project's sessions really took, for estimates: recent sessions with work time (time in turns, without waits for a person, a permission, a pause or a usage stop; waits inside a command, such as watching CI, count as work), wall time, tokens and plan use as a share of the account's 5-hour and weekly windows, plus medians and ranges by kind. Only your project.", {
         days: z.number().int().min(1).max(90).optional().describe('How far back; default 30.'),
@@ -952,7 +952,7 @@ export function ledungToolServer(h: ToolHandlers, describe?: DescribeTools): Mcp
       tool('waiting_for_you', `What waits for ${who} from your own project, as Waiting for you lists it with One project: questions and reviews (yours too, including run reviews and workflow proposals), run person steps and permission prompts, in its order, with what waits for you from your sessions listed apart, and what ${who} answered lately. Read-only: it answers, decides and marks nothing. Only your project.`, {
         answered_since_hours: z.number().int().min(0).max(720).optional().describe(`Also list what ${who} answered from your project in this many hours back; default 24, 0 for none.`),
       }, async (a) => safely(() => m.waitingForYou(a.answered_since_hours))) as never,
-      tool('set_priority', `Set the priority of one of your sessions in the line for a free place: normal or high. critical only on ${who}'s directive: give user_question, your question that ${who} answered asking for it.`, {
+      tool('set_priority', `Set the priority of one of your sessions in the line for resources: normal or high. critical only on ${who}'s directive: give user_question, your question that ${who} answered asking for it.`, {
         id,
         priority: z.enum(['normal', 'high', 'critical']),
         user_question: z.number().int().positive().optional().describe(`For critical: the number of your question whose answer from ${who} asks for it.`),
@@ -976,10 +976,10 @@ export function ledungToolServer(h: ToolHandlers, describe?: DescribeTools): Mcp
   // Tools that reach beyond the manager's own project; none at lockdown level B (issue #109).
   if (h.role === 'manager' && m && !h.airgap) {
     tools.push(
-      tool('list_managers', 'List the other managers that are running, on this computer and on your linked computers.', {
+      tool('list_managers', 'List the other managers, on this computer and on your linked computers: running ones, and ended ones a message resumes.', {
         computer: z.string().min(1).optional().describe('Only this linked computer, as list_managers names it.'),
       }, async (a) => safely(() => m.listManagers(a.computer))) as never,
-      tool('message_manager', 'Send a message to another manager that is running, here or on a linked computer. It arrives when that manager is free. A manager that has ended is not resumed and gets nothing: start_manager starts it with your message.', {
+      tool('message_manager', 'Send a message to another manager, here or on a linked computer. It arrives when that manager is free. A manager that has ended, stopped when idle or by hand, is resumed and then gets it.', {
         id: z.string().min(8).describe('The manager id, as list_managers shows it.'),
         computer: z.string().min(1).optional().describe('The linked computer it runs on, as list_managers names it; leave out for this computer.'),
         text: z.string().min(1),
@@ -1004,7 +1004,7 @@ export function ledungToolServer(h: ToolHandlers, describe?: DescribeTools): Mcp
         project: z.string().min(1).describe('The project name, as list_projects shows it.'),
         text: z.string().min(1).describe('The message: self-contained, what you need from that project.'),
       }, async (a) => safely(() => m.startManager(a.project, a.text))) as never,
-      tool('stop_manager', `Stop another project's manager. ${who} approves it in Ledung first. message_manager doesn't reach it once stopped; start_manager starts it again.`, {
+      tool('stop_manager', `Stop another project's manager. ${who} approves it in Ledung first. The next message to it, message_manager too, resumes it.`, {
         project: z.string().min(1).describe('The project name, as list_projects shows it.'),
       }, async (a) => safely(() => m.stopManager(a.project))) as never,
       tool('project_settings', `Read the workflow settings of a project that isn't locked, your own too, or of every project, as JSON: the fields set_project_settings changes, and the workflow it follows. Only if ${who} switched these tools on for your project.`, {

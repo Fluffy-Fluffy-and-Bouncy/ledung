@@ -340,7 +340,7 @@ function tools() {
       return store.createSession({ id: `w${started.length}`, project: p, runner: 'local', title: 'worker', parentId: opts.parentId, permissionMode: 'default' });
     },
     stopSession: async () => {}, archiveSession: () => {}, projectNames: () => ['p'], decidePermission: () => true,
-    machine: () => ({ at: 0, cpus: 8, cores: 1, memTotal: 16e9, memUsed: 8e9, docker: null, sessions: {}, working: 1, limit: 10, line: [] }),
+    machine: () => ({ at: 0, cpus: 8, cores: 1, memTotal: 16e9, memUsed: 8e9, docker: null, sessions: {}, working: 1, line: [] }),
     setPriority: () => {}, setPaused: () => {}, handoffProblem: () => null, shotPath: (_id, file) => file,
     projects: () => [],
     addProject: (config) => { added.push(config as never); return project(config.name); },

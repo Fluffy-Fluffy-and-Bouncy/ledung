@@ -38,7 +38,7 @@ import { LocalRunner } from '../runners/local-runner.ts';
 import { chooseClaude } from '../runners/claude-program.ts';
 import { sessionEnv, type Runner } from '../runners/runner.ts';
 import type { Store } from '../store/store.ts';
-import { lineOrder, mayStart, type LineEntry } from '../resources/line.ts';
+import { lineOrder, type LineEntry } from '../resources/line.ts';
 import { ResourceMonitor, type MonitorTarget } from '../resources/monitor.ts';
 import { ResourceBook, RESOURCE_SOURCE } from '../resources/book.ts';
 import { namesText, type JobActionResult, type JobReach } from '../shared/job-notes.ts';
@@ -64,6 +64,7 @@ import {
   type Priority,
   type PermissionDecision,
   type PermissionMode,
+  type OutboxView,
   type ProjectInfo,
   type QuestionInfo,
   type ServerEvent,
@@ -93,6 +94,8 @@ import {
 } from '../accounts/signin.ts';
 import { McpError } from './mcp.ts';
 import { appDir, envSetting, PACKAGED, userDataDir } from '../platform/paths.ts';
+import { standInRoot } from '../gh/install.ts';
+import { Outbox } from './outbox.ts';
 import { validateSensitive } from './sensitive.ts';
 import { idleReason, idleStopBlocker, type IdleState } from './idle.ts';
 import { chooseProfile, FULL_PROFILE, pluginIdsIn, profileByName, profileNames, type Profile } from './profiles.ts';
@@ -160,7 +163,6 @@ export function workflowGuide(dir = WORKFLOW_PLUGIN()): string {
   return text.replace(/^---[\s\S]*?\n---\n+/, '');
 }
 
-const LIMIT_KEY = 'max-working-sessions';
 /** New sessions waiting for memory to start, with their first message (resource limits, acceptance test finding 12). */
 const WAITERS_KEY = 'resource-waiters';
 /** The managers that were running when Ledung was stopped, written by shutdown() and read once at the next start (#391). */
@@ -241,6 +243,8 @@ export class SessionManager {
   /** The snapshots of files streamed to linked computers (issue #159). */
   readonly linkedOutbox: LinkedOutbox;
   readonly projectStore: ProjectStore;
+  /** What sessions posted outside Ledung (issue #513 part 4). */
+  readonly outbox: Outbox;
   readonly accounts: AccountStore;
   private readonly monitor: ResourceMonitor;
   /** Resource limits and reservations (docs/steps/resource-limits.md). */
@@ -258,6 +262,10 @@ export class SessionManager {
   private readonly resuming = new Map<string, Promise<SessionInfo>>();
   /** The managers found at start that resumeManagersAtStart brings back (#391); until then they are ended. */
   private managersComingBack = new Set<string>();
+  /** Shutting down or detaching: wake-ups no longer resume ended managers (issue #524). */
+  private closing = false;
+  /** The last reason a wake-up could not resume a manager, so its chat says each reason once (issue #524). */
+  private readonly wakeFailures = new Map<string, string>();
   private idleTimer: NodeJS.Timeout | null = null;
   /** Sessions to restart with new lockdown settings once they are free (issue #109). */
   private readonly relaunching = new Set<string>();
@@ -307,6 +315,14 @@ export class SessionManager {
     };
     this.projectStore = new ProjectStore(store.database);
     this.accounts = new AccountStore(store.database);
+    this.outbox = new Outbox(store.database, {
+      root: standInRoot(userDataDir()),
+      // From Ledung's own records, never from the session's files: its project, run, title and whether it ended.
+      session: (id) => {
+        const s = store.getSession(id);
+        return s ? { project: s.project, run: s.runBlock?.run ?? null, title: s.title || null, ended: s.status === 'ended' } : null;
+      },
+    });
     // The config file's accounts, then the note in every sign-in folder, also those added in the page (issue #425).
     this.accountsFromConfig();
     for (const a of this.accounts.list()) if (!config.claudeAccounts[a.name]) this.accounts.writeAbout(a.name);
@@ -321,7 +337,7 @@ export class SessionManager {
       tierOf: (managerId) => this.management.questionTiers(managerId)[0],
       tell: (id, text) => {
         this.store.addInbox(id, 'ledung', text);
-        this.live.get(id)?.deliver();
+        this.wakeUp(id);
       },
     });
     this.pullRequests = new PullRequestPoller({
@@ -341,8 +357,15 @@ export class SessionManager {
       publish: this.publish,
       orders: this.orders,
       away: () => this.away.current(),
-      wake: (id) => this.live.get(id)?.deliver(),
-      resume: (id) => this.resumeIfEnded(id),
+      // An ended manager is resumed by every wake-up (issue #524); a failed resume is said in its chat as well.
+      wake: (id) => this.wakeUp(id),
+      // A manager is not resumed while Ledung shuts down, as by every wake-up (self-check of #524, finding 2): what was sent
+      // is kept for it. Only a manager: an ordinary session's resume stays as it was (second self-check).
+      resume: (id) => (this.closing && this.store.getSession(id)?.role === 'manager'
+        ? Promise.reject(new UserError('Ledung is shutting down.')) : this.resumeIfEnded(id)).catch((e: Error) => {
+        this.wakeFailed(id, e);
+        throw e;
+      }),
       archiveSession: (id, by) => void this.archive(id, by),
       startSession: (project, task, opts) => this.start(project, task, { parentId: opts.parentId, title: opts.title, permissionMode: opts.permissionMode, model: opts.model, effort: opts.effort, profile: opts.profile, cwd: opts.cwd, before: opts.before }),
       profilesWarning: (project) => this.profilesFor(this.project(project)).warning,
@@ -504,7 +527,10 @@ export class SessionManager {
       usageHold: (id) => this.usageHold(id),
       usageStops: () => this.usageStopStates(),
       freed: () => this.dispatch(),
-      mayStart: (id) => this.store.getSession(id)?.role === 'manager' || mayStart(id, this.working(), this.limit, this.lineEntries()),
+      // No limit on how many sessions work at once (issue #531; Martin, 2026-11-30, Ledung question #1493: "I belive there
+      // should not be a limit in ledung at all"). What holds work back is the resource limits and usage stops, each
+      // through its own hold; a session still marked waiting from an older Ledung starts at its next delivery.
+      mayStart: () => true,
       started: (id, trigger, at) => {
         this.turns.set(id, { at: at ?? Date.now(), trigger });
         this.monitor.beginTurn(id);
@@ -740,10 +766,9 @@ export class SessionManager {
         return id && store.getSession(id) ? id : null;
       },
       inbox: (id, source, text) => void store.addInbox(id, source, text),
-      wake: async (id) => {
-        await this.resumeIfEnded(id);
-        this.live.get(id)?.deliver();
-      },
+      // The same wake-up as every other (test review of #524): an ended current manager is resumed, a failure is said in
+      // its chat, and nothing is resumed while Ledung shuts down.
+      wake: async (id) => this.wakeUp(id),
       // A locked secret's value never reaches the board (issue #468).
       blank: (text) => this.secrets?.blank(text) ?? text,
       holdsSecret: (text) => this.secrets?.holdsValue(text) ?? false,
@@ -763,6 +788,12 @@ export class SessionManager {
         return q.id;
       },
       publish: (board) => this.publish({ type: 'board', board }),
+      // Into the Outbox while the project records (issue #513 part 4): one list of everything that left.
+      sent: (post) => {
+        if (this.projectStore.get(post.project)?.config.recordPosts === false) return;
+        const manager = store.getSession(post.managerId);
+        this.outbox.addBoardPost({ project: post.project, sessionId: manager ? post.managerId : null, run: manager?.runBlock?.run ?? null, repo: post.repo, threadId: post.threadId, title: post.title, url: post.url });
+      },
     });
     const moved = this.boards.adoptLegacy(this.config.board);
     if (moved.length) console.log(`Board: the config's board ${this.config.board!.repo} is now set in project(s) ${moved.join(', ')}.`);
@@ -886,7 +917,6 @@ export class SessionManager {
       if (touched.length) void this.checkSignIns(touched);
     }
     if (changed.includes('usageStops')) this.refreshStops();
-    if (changed.includes('maxWorkingSessions')) this.dispatch();
     if (changed.includes('claudeExecutable')) void this.checkClaude().catch(() => undefined);
     this.publish({ type: 'projects', projects: this.projects() });
     this.publish({ type: 'chats', chats: this.chats() });
@@ -901,14 +931,18 @@ export class SessionManager {
     this.publish({ type: 'config', config: status });
   }
 
-  /** Stops sessions that have been idle for the configured time, to free their processes. */
+  /**
+   * Stops sessions that have been idle for the configured time, to free their processes; a manager only when its
+   * project's setting says after how long (issue #524, off by default). Each is resumed by its next wake-up.
+   */
   async checkIdle(now = Date.now()): Promise<string[]> {
-    const minutes = this.config.idleStopMinutes;
-    if (minutes <= 0) return [];
     const stopped: string[] = [];
     for (const session of [...this.live.values()]) {
       const state = session.idleState();
-      if (!state || idleStopBlocker(state, now, minutes * 60000) !== null) continue;
+      if (!state) continue;
+      const manager = state.info.role === 'manager';
+      const minutes = manager ? this.managerIdleMinutes(session.id) : this.config.idleStopMinutes;
+      if (minutes <= 0 || idleStopBlocker(state, now, minutes * 60000, manager) !== null) continue;
       try {
         await session.stop(idleReason(minutes), { quiet: true });
         this.live.delete(session.id);
@@ -921,19 +955,65 @@ export class SessionManager {
     return stopped;
   }
 
-  get limit(): number {
-    const stored = Number(this.store.getMeta(LIMIT_KEY));
-    return stored >= 1 ? stored : this.config.maxWorkingSessions;
+  /** A manager's idle time from its project's settings (issue #524); 0: never, the default, and for any other manager. */
+  private managerIdleMinutes(id: string): number {
+    const info = this.store.getSession(id);
+    const project = info ? this.projectStore.get(info.project) : undefined;
+    return project && project.managerId === id ? project.config.managerIdleStopMinutes ?? 0 : 0;
   }
 
   /** A note from Ledung to every manager that has not ended, delivered now (issue #328). */
   private tellManagers(text: string): void {
     for (const s of this.store.listSessions()) {
+      if (s.role !== 'manager') continue;
       // The managers about to be resumed at start (#391) are still ended here; their resume delivers the note.
-      if (s.role !== 'manager' || (s.status === 'ended' && !this.managersComingBack.has(s.id))) continue;
+      if (s.status === 'ended' && this.managersComingBack.has(s.id)) {
+        this.store.addInbox(s.id, 'ledung', text);
+        continue;
+      }
+      // Any other ended one is resumed for it if it is its project's manager (issue #524), whoever stopped it.
+      if (s.status === 'ended' && !this.wakesEnded(s)) continue;
       this.store.addInbox(s.id, 'ledung', text);
-      this.live.get(s.id)?.deliver();
+      this.wakeUp(s.id);
     }
+  }
+
+  /**
+   * Hands a session what waits for it in its inbox and answers. An ended manager, idle-stopped or stopped by hand, is
+   * resumed first and then gets it (issue #524; Martin, Ledung question #1315: "wake should work the same, event for a
+   * manually stopped manager"), which replaces Project-Ledung#46's rule that a message never resumes one. An ended
+   * session is left as before: its manager's own message resumes it. Two wake-ups at once share one resume (resume()).
+   */
+  private wakeUp(id: string): void {
+    const info = this.store.getSession(id);
+    if (info?.status === 'ended' && this.wakesEnded(info)) {
+      void this.resumeIfEnded(id).then(() => {
+        this.live.get(id)?.deliver();
+      }, (e: Error) => this.wakeFailed(id, e));
+      return;
+    }
+    this.live.get(id)?.deliver();
+  }
+
+  /**
+   * Whether a wake-up resumes this ended session: its project's current manager (not one a newer manager replaced,
+   * issue #515), and never while Ledung shuts down, when every session's end would otherwise wake its manager again.
+   */
+  private wakesEnded(info: SessionInfo): boolean {
+    return !this.closing && info.role === 'manager' && this.projectStore.get(info.project)?.managerId === info.id;
+  }
+
+  /**
+   * A wake-up could not resume a manager (issue #524): the person sees why in its chat, once per reason, and what woke
+   * it stays waiting in its inbox, delivered when it is next resumed, as for a session.
+   */
+  private wakeFailed(id: string, e: Error): void {
+    if (this.store.getSession(id)?.role !== 'manager') return;
+    const text = `Ledung could not resume this manager to hand it a message or note: ${e.message.replace(/^The session could not be resumed: /, '')} It waits for it; sending a message here tries again.`;
+    console.error(`Waking manager ${id}: ${e.message}`);
+    if (this.wakeFailures.get(id) === text) return;
+    this.wakeFailures.set(id, text);
+    this.publish({ type: 'message', message: this.store.addMessage(id, 'event', { text }) });
   }
 
   /** Away mode from the page (issue #35): until HH:MM, allowing merge, dev ship, computer control; again while away changes it. */
@@ -1039,13 +1119,6 @@ export class SessionManager {
     return states;
   }
 
-  setLimit(n: number): void {
-    if (!Number.isInteger(n) || n < 1 || n > 100) throw new UserError('The limit must be a whole number from 1 to 100.');
-    this.store.setMeta(LIMIT_KEY, String(n));
-    this.publishMachine();
-    this.dispatch();
-  }
-
   /**
    * Sessions working now: in a turn (running, or waiting on a permission prompt mid-turn, which goes on
    * as soon as it is answered), not paused. Managers, and sessions between turns, don't count.
@@ -1074,7 +1147,7 @@ export class SessionManager {
     return out;
   }
 
-  /** Lets the sessions in line start, in order, as long as there is room. */
+  /** Lets the sessions in line start, in order: since #531 only ones still marked waiting by an older Ledung. */
   private dispatch(): void {
     for (const id of lineOrder(this.lineEntries())) this.live.get(id)?.deliver();
   }
@@ -1090,7 +1163,7 @@ export class SessionManager {
   machine(): MachineInfo {
     return {
       at: Date.now(), ...this.monitor.machine(), docker: this.monitor.docker, sessions: this.monitor.figures(),
-      working: this.working(), limit: this.limit, line: lineOrder(this.lineEntries()), resources: this.book.info(),
+      working: this.working(), line: lineOrder(this.lineEntries()), resources: this.book.info(),
     };
   }
 
@@ -1423,6 +1496,10 @@ export class SessionManager {
       },
       // The project's signature in place of Claude Code's lines (issue #513); chats and the Helper keep Claude Code's.
       signature: info.project === CHATS || helper ? null : () => this.signatureLaunch(info.id),
+      // A tracker tool waiting for its field shows on the project at once (issue #513 part 3).
+      trackerAsked: () => this.publishProjects(),
+      // Its gh journal into the Outbox at once, before a temp cleaner can take it (issue #513 part 4).
+      ended: () => this.outbox.sessionEnded(info.id),
     };
   }
 
@@ -1439,6 +1516,7 @@ export class SessionManager {
       off: config.signature?.off === true,
       texts: signatureTexts(config.signature),
       values: { user: this.config.userName, project: config.name, run: run?.run ?? '', workflow: run?.workflow ?? '' },
+      record: config.recordPosts !== false,
     };
   }
 
@@ -2162,7 +2240,39 @@ export class SessionManager {
 
   /** A project as the page shows it, with the profiles its sessions can use (#298, review round 1). */
   private projectInfo(p: StoredProject): ProjectInfo {
-    return { ...projectInfo(p), profileNames: profileNames(this.profilesFor(p.config).profiles), allowedCalls: this.store.allowedCalls(p.config.name) };
+    return {
+      ...projectInfo(p), profileNames: profileNames(this.profilesFor(p.config).profiles), allowedCalls: this.store.allowedCalls(p.config.name),
+      trackerTools: this.store.trackerTools(p.config.name),
+    };
+  }
+
+  /** The Outbox (issue #513 part 4), with what the journals recorded since it was last read. */
+  outboxView(): OutboxView {
+    this.outbox.collect();
+    return this.outbox.view();
+  }
+
+  /**
+   * At Ledung's start, and every hour: the journals are read, and the folders of sessions that ended (also while
+   * Ledung was off) go. Never throws.
+   */
+  collectOutbox(): void {
+    this.outbox.collect();
+  }
+
+  /**
+   * The field a tracker tool's signature goes in (issue #513 part 3), from the project's settings: one its calls had, or
+   * null for None (never signed). Saved at once, as Allow always's Remove is; the next call of that tool uses it.
+   */
+  setTrackerField(project: string, tool: unknown, field: unknown): ProjectInfo {
+    const p = this.projectStore.get(project);
+    if (!p) throw new UserError(`There is no project named "${project}".`);
+    const known = typeof tool === 'string' ? this.store.trackerTool(project, tool) : null;
+    if (!known) throw new UserError('That tool is not in this project any more.');
+    if (field !== null && (typeof field !== 'string' || !known.fields.includes(field))) throw new UserError(`${known.label} has no field "${String(field)}".`);
+    this.store.setTrackerField(project, known.tool, field);
+    this.publishProjects();
+    return this.projectInfo(p);
   }
 
   /**
@@ -2689,8 +2799,9 @@ export class SessionManager {
       this.publishProjects();
       // Locked, unlocked or a locked project's folders changed: sessions whose launch settings that changes restart (issue #109).
       this.relaunchChanged();
-      // Its running sessions get a changed signature at once (issue #513): Claude Code takes it mid-session.
-      if (!sameSignature(before?.signature, p.config.signature)) {
+      // Its running sessions get a changed signature or recording switch at once (issue #513): Claude Code takes the
+      // signature mid-session, and the stand-in gh reads both from its file at each call.
+      if (!sameSignature(before?.signature, p.config.signature) || (before?.recordPosts !== false) !== (p.config.recordPosts !== false)) {
         for (const s of this.live.values()) if (s.info.project === p.config.name) void s.refreshSignature();
       }
       return this.projectInfo(p);
@@ -3335,8 +3446,6 @@ export class SessionManager {
       config: () => this.config,
       configFile: this.configWriter?.file ?? null,
       reloadConfig: () => this.configWriter?.reload(),
-      setLimit: (n) => this.setLimit(n),
-      limit: () => this.limit,
       usageStops: () => this.usageStopStates().map((s) => ({ account: s.account, kind: s.kind, percent: s.percent })),
       setUsageStop: (account, kind, percent) => void this.setUsageStop(account, kind, percent),
       macros: () => this.macros(),
@@ -4529,6 +4638,7 @@ ${firstMessage}`);
     if (!this.resuming.has(id) && this.live.has(id) && info.status !== 'ended') return;
     const after = await this.resume(id);
     if (after.status === 'ended') throw new UserError(`The session could not be resumed: ${after.endReason ?? 'unknown reason'}`);
+    this.wakeFailures.delete(id);
   }
 
   /**
@@ -4831,6 +4941,7 @@ ${firstMessage}`);
 
   /** Lets go of every live session without stopping them; used when Ledung restarts. */
   detachAll(): void {
+    this.closing = true;
     this.monitor.stop();
     this.away.stop();
     if (this.waitTimer) clearInterval(this.waitTimer);
@@ -4845,6 +4956,8 @@ ${firstMessage}`);
     // purpose is no longer live, and one being stopped right now is 'stopping': neither is written.
     const managers = [...this.live.values()].map((s) => s.info).filter((i) => i.role === 'manager' && RUNNING_STATUSES.has(i.status)).map((i) => i.id);
     this.store.setMeta(MANAGERS_AT_STOP_KEY, JSON.stringify(managers));
+    // From here no wake-up resumes a manager (issue #524): its sessions' ends would bring it straight back.
+    this.closing = true;
     this.monitor.stop();
     this.away.stop();
     if (this.waitTimer) clearInterval(this.waitTimer);
@@ -4897,6 +5010,7 @@ function projectInfo(p: StoredProject): ProjectInfo {
     managerModel: c.managerModel ?? null,
     effort: c.effort ?? null,
     managerEffort: c.managerEffort ?? null,
+    managerIdleStopMinutes: c.managerIdleStopMinutes ?? null,
     permissionMode: c.permissionMode ?? null,
     managerGrant: c.managerGrant ?? null,
     projectToolsUnasked: c.projectToolsUnasked ?? false,
@@ -5005,6 +5119,7 @@ const FIELD_WORDS: Record<string, string> = {
   model: 'model', managerModel: "manager's model", effort: 'effort', managerEffort: "manager's effort", permissionMode: 'permission mode',
   account: 'Claude account', managerGrant: "manager's grant", workflow: 'workflow', questionTiers: 'question tiers', sensitive: 'sensitive list',
   devShipCommand: 'dev ship command', tickets: 'tickets', publishUsageName: 'usage name', usageRepo: 'usage repository',
+  managerIdleStopMinutes: "manager's idle stop",
 };
 function plainFields(line: string): string {
   const m = /^Saved (.+) for (".+")$/.exec(line);

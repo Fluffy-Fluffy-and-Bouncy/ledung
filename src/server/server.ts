@@ -171,7 +171,7 @@ export const PLAIN_READS = new Set([
   'GET board-threads', 'GET board-thread', 'GET usage-publish', 'GET machine', 'GET sessions/:id/turns', 'GET typical-costs',
   'GET sessions/:id/folders', 'GET questions/:id', 'GET question-history', 'GET questions/:id/evidence/:id', 'GET chats', 'GET sessions/:id/shell-check',
   'GET sessions/:id/secrets', 'GET update', 'GET checkin', 'GET remote-link', 'GET relay-admin',
-  'GET sessions/:id/sent-images/:id', 'GET board-attachment',
+  'GET sessions/:id/sent-images/:id', 'GET board-attachment', 'GET outbox',
 ]);
 /**
  * Work reads asked only the browser's Sec-Fetch-Site label, not the Origin: a project's workflow view goes through
@@ -2229,6 +2229,12 @@ export class LedungServer {
         const body = await readJson(req);
         return manager.removeAllowedCall(decodeURIComponent(id), Number(body.id));
       }
+      // The field a tracker tool's signature goes in (issue #513 part 3): a courtesy line, so the cookie and Origin of
+      // every change, as the name colours.
+      case 'POST projects/:id/tracker-field': {
+        const body = await readJson(req);
+        return manager.setTrackerField(decodeURIComponent(id), body.tool, body.field ?? null);
+      }
       // A new name (issue #116): the user's alone, from the open page; no manager tool renames a project.
       case 'POST projects/:id/rename': {
         const body = await readJson(req);
@@ -2343,6 +2349,9 @@ export class LedungServer {
       // Machine resources (step 6).
       case 'GET machine':
         return manager.machine();
+      // The Outbox (issue #513 part 4): what sessions posted outside, from Ledung's database and the stand-in's journals.
+      case 'GET outbox':
+        return manager.outboxView();
       // Away mode (issue #35): until HH:MM, allowing merge, dev ship, computer control (#328); again while away changes it; Back ends it.
       case 'POST away': {
         // It lets a manager's sensitive merges and dev ships through (#104).
@@ -2365,11 +2374,6 @@ export class LedungServer {
         await this.requirePage(req, url);
         const body = await readJson(req);
         return manager.liftUsageStop(String(body.account ?? ''), String(body.kind ?? ''));
-      }
-      case 'POST limit': {
-        const body = await readJson(req);
-        manager.setLimit(Number(body.limit));
-        return;
       }
       // Resource limits (docs/steps/resource-limits.md, Security): set only from the open page, never by a session's
       // tool; acting on a job's processes also needs a signed request through the public name.

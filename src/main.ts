@@ -132,6 +132,10 @@ async function main(): Promise<void> {
   const leftover = store.markUnfinishedSessionsEnded('Ledung stopped before this session ended. Resume to continue.', attached);
   // Those that were waiting for memory to start never ran: they say so, and their managers get the task back.
   manager.settleWaitersAfterRestart();
+  // The stand-in gh's journals into the Outbox (issue #513 part 4): those of sessions that ended while Ledung was off
+  // now, before a temp cleaner can take them, and every hour, so they never wait long in a temp folder.
+  manager.collectOutbox();
+  setInterval(() => manager.collectOutbox(), 60 * 60 * 1000).unref();
   // In the background: a container that doesn't answer never holds up the start.
   void manager.cleanSecretsAtStart(attached).catch((e) => console.log(`Secrets: the clean-up at start failed: ${(e as Error).message}`));
   // Only now: an away period that ran out while Ledung was off tells the managers that are live (issue #328).

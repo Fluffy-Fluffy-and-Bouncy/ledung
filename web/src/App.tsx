@@ -1,4 +1,5 @@
 import { Component, Fragment, lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type RefObject } from 'react';
+import { trackerToolsWaiting } from '../../src/shared/signature.ts';
 import { CHATS, HELPER, PERMISSION_MODES, PRIORITIES, projectLabel, type ModelChoice, type AccountInfoView, type AwayInfo, type BoardStatus, type ChatsInfo, type GitHubBudget, type CompactingInfo, type MachineInfo, type McpServerInfo, type PermissionMode, type Priority, type ProjectInfo, type QuestionInfo, type RemoteControlInfo, type SessionInfo } from '../../src/shared/protocol.ts';
 import { AddProjectView, ProjectSettingsView, ProjectStartView } from './projects/ProjectViews.tsx';
 import { ChatsSettingsView, NewChatView } from './chats/ChatViews.tsx';
@@ -32,6 +33,7 @@ import { BoardChip } from './components/BoardViews.tsx';
 import { MacroChips } from './components/MacroChips.tsx';
 import { fillMacro, keyOf, macroAction, macrosFor, type Macro } from '../../src/shared/macros.ts';
 import { BoardListView, BoardThreadPage } from './components/BoardView.tsx';
+import { OutboxView } from './components/OutboxView.tsx';
 import { boardChip, connectionMark } from './boardMarks.ts';
 import { parseThreadOpenId, threadFromHash, threadHash, threadOpenId } from './boardView.ts';
 import { Named, sessionColour } from './components/ProjectName.tsx';
@@ -77,7 +79,7 @@ import { nameTint, withChatsColour } from './nameTint.ts';
 import { LockdownFrame } from './components/LockdownFrame.tsx';
 import { frameLevel, LOCK_HINT } from './lockdownFrame.ts';
 import { useLedung, type Connection } from './useLedung.ts';
-import { STATUS_LABEL, statusLook } from './sessionStatus.ts';
+import { statusLabel, statusLook } from './sessionStatus.ts';
 import { useNotifications } from './useNotifications.ts';
 import { followFramingApp, isMacLike, newWindowTitle, openNewWindow, type NewWindowHost } from './newWindow.ts';
 import { desktopRestart, RESTART_LINE, type DesktopUpdateHost } from './desktopUpdate.ts';
@@ -142,7 +144,7 @@ const MODE_HINT: Record<PermissionMode, string> = {
  * group of Settings' Ledung tab ("settings:<group>", issue #365) or of the Chats tab ("chats:<group>", #366). "accounts"
  * is the old Accounts page, now in Settings → Claude & usage.
  */
-const VIEWS = ['waiting', 'usage', 'overview', 'board', 'settings', 'add', 'accounts', 'chat', 'chats'];
+const VIEWS = ['waiting', 'usage', 'overview', 'board', 'outbox', 'settings', 'add', 'accounts', 'chat', 'chats'];
 
 const isSessionId = (id: string | null) => !!id && !VIEWS.includes(id) && !id.includes(':');
 
@@ -185,7 +187,7 @@ function viewFromHash(): string | null {
   if (question) return `q:${question[1]}`;
   const thread = threadFromHash(location.hash);
   if (thread) return threadOpenId(thread.repo, thread.id);
-  const view = location.hash.match(/^#\/(waiting|usage|overview|board|settings|add|accounts|chat|chats)$/);
+  const view = location.hash.match(/^#\/(waiting|usage|overview|board|outbox|settings|add|accounts|chat|chats)$/);
   if (view) return view[1]!;
   const group = location.hash.match(/^#\/(settings|chats)\/([a-z]+)$/);
   if (group) return `${group[1]}:${group[2]}`;
@@ -707,6 +709,8 @@ export function App() {
               focus={waitingFocus}
               onClearFocus={() => setWaitingFocus(null)}
             />
+          ) : openId === 'outbox' ? (
+            <OutboxView projects={ledung.projects} onOpen={open} />
           ) : openId === 'board' ? (
             <BoardListView board={ledung.board} onOpen={open} onOpenSettings={() => open(bannerView('board'))} />
           ) : parseThreadOpenId(openId) ? (
@@ -1126,7 +1130,7 @@ const Sidebar = memo(function Sidebar(props: {
           data-drag={group ?? undefined}
           data-drag-id={group ? s.id : undefined}
         >
-          {rowStatus(dotShown, s).dot && <span className={`dot ${waitingToStart(props.machine, s) ? 'queued' : statusLook(s)}`} title={waitingToStart(props.machine, s) ? 'Waiting to start' : waitingForReservation(props.machine, s) && s.status === 'idle' ? 'Waiting for its reservation' : STATUS_LABEL[s.status]} />}
+          {rowStatus(dotShown, s).dot && <span className={`dot ${waitingToStart(props.machine, s) ? 'queued' : statusLook(s)}`} title={waitingToStart(props.machine, s) ? 'Waiting to start' : waitingForReservation(props.machine, s) && s.status === 'idle' ? 'Waiting for its reservation' : statusLabel(s)} />}
           <span className="session-text">
             <span className="session-title">{s.role === 'manager' && <span className="chip">Manager</span>} <Named colour={sessionColour(s, withChatsColour(props.projects, props.chats))}>{s.title}</Named></span>
             {shows.time && <span className="session-sub">{time}</span>}
@@ -1134,7 +1138,8 @@ const Sidebar = memo(function Sidebar(props: {
           </span>
           {(() => {
             const mode = shipMode(s, props.index.childrenOf(s.id));
-            return mode && <span className={`session-ship ${statusLook(s)}`}><SailingShip mode={mode} width={10} sizeButton={false} hideWhenSunk maxSize={shows.shipMax} /></span>;
+            // An asleep manager's sea is grey, not an ended session's red (issue #527).
+            return mode && <span className={`session-ship ${mode.kind === 'asleep' ? 'asleep' : statusLook(s)}`}><SailingShip mode={mode} width={10} sizeButton={false} hideWhenSunk maxSize={shows.shipMax} /></span>;
           })()}
           {hiddenChip(hidden, hidden?.count === 1 ? 'sub-session' : 'sub-sessions')}
         </button>
@@ -1202,6 +1207,17 @@ ${moreHint}`} onClick={() => props.onOpen('chat')}><Named colour={props.chats?.c
                   ) : <span className="project-name muted">{g.name}</span>}
                   {hiddenChip(g.view.project, g.view.project?.count === 1 ? 'session' : 'sessions')}
                   {countBadge(g.view.project?.pending ?? 0, { project: g.name, sessions: [], from: projectLabel(g.name) })}
+                  {g.project && (() => {
+                    // Tracker tools waiting for the field their signature goes in (issue #513 part 3): to the project's Signature.
+                    const waiting = trackerToolsWaiting(g.project.signature, g.project.trackerTools);
+                    if (!waiting.length) return null;
+                    const title = `${waiting.map((t) => t.label).join(', ')}: which field gets the signature? Opens ${g.name}'s Signature settings.`;
+                    return (
+                      <button className="badge-button" title={title} aria-label={title} onClick={() => props.onOpen(`ps:${g.name}/signature`)}>
+                        <span className="badge settings-badge">✎ {waiting.length}</span>
+                      </button>
+                    );
+                  })()}
                   {g.project && props.workflows[g.name] && (
                     <WorkflowButton
                       counts={workflowButton(props.runs[g.name] ?? [], (id) => props.questions[id]?.status === 'open')}
@@ -1288,6 +1304,13 @@ ${moreHint}`} onClick={() => props.onOpen('chat')}><Named colour={props.chats?.c
           onClick={() => props.onOpen('usage')}
         >Usage{props.overview ? ` · ${formatTokens(props.overview.todayTokens)} today` : ''}</button>
         <BoardChip board={props.board} open={props.openId === 'board' || !!parseThreadOpenId(props.openId)} connection={conn} onClick={() => props.onOpen('board')} />
+        {/* The Outbox (issue #513 part 4, open choice 5a): one place across projects, next to Usage and the board. */}
+        <button
+          className={`board-chip outbox-chip-foot${props.openId === 'outbox' ? ' on' : ''}`}
+          title="Outbox: what sessions posted outside Ledung (GitHub, other trackers, the board), the last 30 days"
+          aria-pressed={props.openId === 'outbox'}
+          onClick={() => props.onOpen('outbox')}
+        >Outbox</button>
         </span>
       </div>
     </aside>
@@ -1451,7 +1474,7 @@ export function SessionView(props: {
         <button className="phone-back" aria-label="Back to the list" title="Back to the list" onClick={props.onBack}>←</button>
         <div className="session-head-text" onClick={(e) => { if (!(e.target as HTMLElement).closest('a, button')) setHeadDetails((v) => !v); }}>
           <h2>
-            <span className={`dot ${waitingToStart(ledung.machine, session) ? 'queued' : statusLook(session)} phone-dot`} title={waitingToStart(ledung.machine, session) ? 'Waiting to start' : STATUS_LABEL[session.status]} />
+            <span className={`dot ${waitingToStart(ledung.machine, session) ? 'queued' : statusLook(session)} phone-dot`} title={waitingToStart(ledung.machine, session) ? 'Waiting to start' : statusLabel(session)} />
             {session.role === 'manager' && <span className="chip">Manager</span>}{' '}
             {renaming
               ? <NameEditor value={session.title} label={`New name for ${session.title}`} onDone={() => setRenaming(false)} onSave={(name) => run(() => api.rename(session.id, name))} />
@@ -1481,7 +1504,7 @@ export function SessionView(props: {
             {/* A new session waiting for memory to start (resource limits): not "Ready" (acceptance test, finding 3). */}
             {waitingToStart(ledung.machine, session)
               ? <><span className="dot queued" /> Waiting to start: {waitingToStart(ledung.machine, session)}</>
-              : <><span className={`dot ${statusLook(session)}`} /> {STATUS_LABEL[session.status]}</>}
+              : <><span className={`dot ${statusLook(session)}`} /> {statusLabel(session)}</>}
             {session.status === 'queued' && ledung.machine && ledung.machine.line.includes(session.id) ? `: number ${ledung.machine.line.indexOf(session.id) + 1} in line` : ''}
             {session.paused ? ' · Paused' : ''}
             {waitingForReservation(ledung.machine, session) ? <span title={waitingForReservation(ledung.machine, session)!}> · Waiting for its reservation</span> : null}
