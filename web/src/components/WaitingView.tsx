@@ -1,6 +1,6 @@
 // "Waiting for you" as a question desk (issue #59), modelled on the Master Question Desk in Ledung's look:
 // a queue grouped by what each answer unblocks (the tier), one question per page answered from the
-// keyboard, and a One project / All filter. Permission prompts head the queue and the recently answered
+// keyboard, and a filter of project chips, All first (issue #522). Permission prompts head the queue and the recently answered
 // questions follow. What a manager is handling is not listed: the manager handles it (issue #96). Answers
 // take the same path as the chat's question card.
 import { Fragment, lazy, Suspense, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
@@ -9,7 +9,7 @@ import { disagree, mergeTiers } from '../../../src/shared/questions.ts';
 import { findTickets } from '../../../src/shared/tickets.ts';
 import { api } from '../api.ts';
 import { conversationOf } from '../conversation.ts';
-import { opened, readFilter, waitingLists, writeFilter, type Filter, type Item } from '../waitingLists.ts';
+import { filterShows, nextProject, opened, readFilter, showOnly, switchAll, toggleHidden, usableFilter, waitingLists, writeFilter, type Filter, type Item } from '../waitingLists.ts';
 import { pictureChip } from '../pictureCount.ts';
 import { focusFilter, showAll, withManager, type Aside, type WaitingFocus } from '../waitingFocus.ts';
 import { nameTint, questionLabel, withChatsColour } from '../nameTint.ts';
@@ -76,11 +76,13 @@ export function WaitingView(props: {
   onClearFocus?: () => void;
 }) {
   const [saved, setFilterState] = useState(() => readFilter(localStorage));
-  const filter = focusFilter(saved, props.focus ?? null);
-  const setFilter = (f: Filter) => {
-    props.onClearFocus?.();
+  const keepFilter = (f: Filter) => {
     setFilterState(f);
     writeFilter(localStorage, f);
+  };
+  const setFilter = (f: Filter) => {
+    props.onClearFocus?.();
+    keepFilter(f);
   };
 
   // Each card looks its session up in one index of the list, not by scanning it (issue #235).
@@ -94,7 +96,8 @@ export function WaitingView(props: {
   const tintOf = (sessionId: string) => nameTint(sessionOf(sessionId), withChatsColour(props.projects, props.chats));
   // Chats (issue #211) are filtered like a project, once there is one.
   const projectNames = [...props.projects.map((p) => p.name), ...(props.sessions.some((s) => s.project === CHATS) ? [CHATS] : [])];
-  const shown = (p: string) => (filter.mode === 'all' ? !filter.hidden.includes(p) : p === filter.one);
+  const filter = focusFilter(usableFilter(saved, projectNames), props.focus ?? null);
+  const shown = (p: string) => filterShows(filter, p);
 
   // Tier colours follow every project's tiers, so a tier keeps its colour whatever the filter shows.
   const allTiers = mergeTiers(props.projects.map((p) => p.questionTiers));
@@ -179,6 +182,8 @@ export function WaitingView(props: {
       focus={props.focus ?? null}
       withManager={props.focus ? withManager(props.focus, props.questions, props.permissions, projectOf) : []}
       onShowAll={() => setFilter(showAll(saved))}
+      // The Hide… menu changes only what All shows: a badge's project (issue #322) stays shown for its visit.
+      onToggleHidden={(name) => keepFilter(toggleHidden(saved, name))}
     />
   );
 }
@@ -246,14 +251,60 @@ function Queue(p: {
   focus: WaitingFocus | null;
   withManager: Aside[];
   onShowAll: () => void;
+  onToggleHidden: (project: string) => void;
 }) {
   const { props, nameOf, titleOf, projectOf, tierColor, tintOf, header } = p.ctx;
   const { filter, setFilter } = p;
-  const setMode = (mode: Filter['mode']) => setFilter({ ...filter, mode, one: p.projectNames.includes(filter.one) ? filter.one : p.projectNames[0] ?? '' });
-  const nextProject = () => {
-    const ps = p.projectNames;
-    if (ps.length) setFilter({ ...filter, mode: 'one', one: ps[(ps.indexOf(filter.one) + 1) % ps.length]! });
+  const [hideMenu, setHideMenu] = useState(false);
+  const chipRow = useRef<HTMLDivElement>(null);
+  const hideButton = useRef<HTMLButtonElement>(null);
+  const hideBox = useRef<HTMLDivElement>(null);
+  // The Hide… menu closes on a click or tap outside it, and on Escape before the view hears it (which would close the view).
+  useEffect(() => {
+    if (!hideMenu) return;
+    const onDown = (e: PointerEvent) => {
+      const t = e.target as Node;
+      if (!hideBox.current?.contains(t) && !hideButton.current?.contains(t)) setHideMenu(false);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      e.preventDefault();
+      e.stopPropagation();
+      setHideMenu(false);
+      hideButton.current?.focus();
+    };
+    document.addEventListener('pointerdown', onDown, true);
+    document.addEventListener('keydown', onKey, true);
+    return () => {
+      document.removeEventListener('pointerdown', onDown, true);
+      document.removeEventListener('keydown', onKey, true);
+    };
+  }, [hideMenu]);
+  // On a phone the chips are one row that scrolls sideways (issue #522, P1): the lit chip is scrolled into view.
+  const lit = filter.mode === 'all' ? '' : filter.one;
+  useEffect(() => {
+    const row = chipRow.current;
+    const chip = row?.querySelector<HTMLElement>('.proj.on');
+    if (!row || !chip || row.scrollWidth <= row.clientWidth) return;
+    const left = chip.getBoundingClientRect().left - row.getBoundingClientRect().left + row.scrollLeft;
+    if (left < row.scrollLeft || left + chip.offsetWidth > row.scrollLeft + row.clientWidth) row.scrollLeft = Math.max(0, left - 40);
+  }, [lit]);
+  // The row fades at an edge with more chips past it, so it is clear a swipe shows more; set on the element, not in state.
+  const edges = () => {
+    const row = chipRow.current;
+    if (!row) return;
+    const more = row.scrollWidth - row.clientWidth;
+    row.classList.toggle('more-left', more > 1 && row.scrollLeft > 1);
+    row.classList.toggle('more-right', more > 1 && row.scrollLeft < more - 1);
   };
+  useEffect(edges);
+  useEffect(() => {
+    const row = chipRow.current;
+    if (!row || typeof ResizeObserver !== 'function') return;
+    const watch = new ResizeObserver(edges);
+    watch.observe(row);
+    return () => watch.disconnect();
+  }, []);
 
   useKeys((e, inText) => {
     if (e.key === 'Escape') {
@@ -267,8 +318,8 @@ function Queue(p: {
       e.preventDefault();
       props.onOpenQuestion(p.forYou[0].q.id);
     } else if (/^[1-9]$/.test(e.key) && p.forYou[Number(e.key) - 1]) props.onOpenQuestion(p.forYou[Number(e.key) - 1]!.q.id);
-    else if (k === 'a') setMode(filter.mode === 'all' ? 'one' : 'all');
-    else if (k === 'p') nextProject();
+    else if (k === 'a') setFilter(switchAll(filter, p.projectNames));
+    else if (k === 'p') setFilter(nextProject(filter, p.projectNames));
   });
 
   const waiting = p.forYou.length + p.permsForYou.length + props.newComputers.length + props.linkPairings.length;
@@ -349,26 +400,39 @@ function Queue(p: {
     <h3 className="group-head" style={{ '--c': color } as CSSProperties}><i />{label}{count !== undefined && <span className="count">{count}</span>}</h3>
   );
 
+  // All is the first chip, then a chip per project, each with its count; a click shows that alone (issue #522). A
+  // hidden project keeps its chip, dimmed and struck through, so its count is never lost and it can still be shown alone.
+  const allCount = p.projectNames.filter((name) => !filter.hidden.includes(name)).reduce((n, name) => n + p.waitingIn(name), 0);
   const filterControls = (
     <div className="filter">
-      <div className="seg-control" role="group" aria-label="Show">
-        <button className={filter.mode === 'one' ? 'on' : ''} aria-pressed={filter.mode === 'one'} onClick={() => setMode('one')}>One project</button>
-        <button className={filter.mode === 'all' ? 'on' : ''} aria-pressed={filter.mode === 'all'} onClick={() => setMode('all')}>All</button>
-      </div>
-      <div className="projs">
+      <div className="projs" role="group" aria-label="Show" ref={chipRow} onScroll={edges}>
+        <button className={`proj${filter.mode === 'all' ? ' on' : ''}`} aria-pressed={filter.mode === 'all'} title="Every project not hidden (A)"
+          onClick={p.onShowAll}>All <b>{allCount}</b></button>
         {p.projectNames.map((name) => {
-          const on = filter.mode === 'all' ? !filter.hidden.includes(name) : name === filter.one;
-          const click = () => filter.mode === 'one'
-            ? setFilter({ ...filter, one: name })
-            : setFilter({ ...filter, hidden: filter.hidden.includes(name) ? filter.hidden.filter((x) => x !== name) : [...filter.hidden, name] });
+          const on = filter.mode === 'one' && filter.one === name;
+          const hidden = !on && filter.hidden.includes(name);
           return (
-            <button key={name} className={`proj ${on ? 'on' : 'off'}`} aria-pressed={on} onClick={click}>
-              {filter.mode === 'all' && <span className="box">{on ? '✓' : ''}</span>}
-              {projectLabel(name)} <b>{p.waitingIn(name)}</b>
+            <button key={name} className={`proj${on ? ' on' : ''}${hidden ? ' hidden' : ''}`} aria-pressed={on}
+              title={hidden ? `${projectLabel(name)} alone (hidden from All)` : `${projectLabel(name)} alone`}
+              onClick={() => { if (!on || p.focus) setFilter(showOnly(filter, name)); }}>
+              <span className="proj-name">{projectLabel(name)}</span> <b>{p.waitingIn(name)}</b>
             </button>
           );
         })}
+        <button className={`proj hide-open${hideMenu ? ' open' : ''}`} aria-haspopup="true" aria-expanded={hideMenu} ref={hideButton}
+          title="Choose the projects All shows" onClick={() => setHideMenu(!hideMenu)}>⋯ Hide…</button>
       </div>
+      {hideMenu && (
+        <div className="hide-menu" role="group" aria-label="Shown in All" ref={hideBox}>
+          <div className="hide-menu-head">Shown in All</div>
+          {p.projectNames.map((name) => (
+            <label key={name}>
+              <input type="checkbox" checked={!filter.hidden.includes(name)} onChange={() => p.onToggleHidden(name)} />
+              <span className="proj-name">{projectLabel(name)}</span> <b>{p.waitingIn(name)}</b>
+            </label>
+          ))}
+        </div>
+      )}
     </div>
   );
 
@@ -377,12 +441,12 @@ function Queue(p: {
   // Proposed orders (Ledung question #1290 "a"): the person confirms the exact command before it is in force.
   const confirm = p.forYou.filter((i) => i.q.details?.order?.confirm);
   // The orders themselves, in the projects shown.
-  const orders = props.orders.filter((o) => filter.mode === 'all' ? !filter.hidden.includes(o.project) : o.project === filter.one);
+  const orders = props.orders.filter((o) => filterShows(filter, o.project));
   // Calls the auto mode classifier refused (issue #104), and a manager's calls away mode held (#262), first in the list.
   const refused = p.forYou.filter((i) => i.q.details?.refusal);
   let place = 0;
   return (
-    <div className="waiting-view desk-view">
+    <div className="waiting-view desk-view queue-view">
       {header(<span className="tally"><b>{waiting}</b> waiting · <b>{answered}</b> answered</span>, filterControls)}
       <div className="desk">
         <div className="desk-body">
@@ -427,7 +491,7 @@ function Queue(p: {
           {p.done.length > 0 && <>{groupHead('Answered recently', 'var(--ok)')}{p.done.map((i) => row(i, null))}</>}
           <div className="keys">
             <span><kbd>Enter</kbd> first question</span><span><kbd>1</kbd>–<kbd>9</kbd> open by place</span><span><kbd>P</kbd> next project</span>
-            <span><kbd>A</kbd> one project / all</span><span><ConvIcon /> on a row: its conversation</span>
+            <span><kbd>A</kbd> all / last project</span><span><ConvIcon /> on a row: its conversation</span>
             <span><kbd>S</kbd> hide / show sidebar</span><span><kbd>Esc</kbd> close</span>
           </div>
         </div>

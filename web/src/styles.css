@@ -234,13 +234,42 @@ button.small { font-size: 0.95em; padding: 0.15rem 0.55rem; }
 .desk { flex: 1; overflow-y: auto; }
 .desk-body { max-width: 880px; padding: 1rem 1rem 3rem; display: flex; flex-direction: column; gap: 0.6rem; }
 .desk-body .group { display: contents; }
-.filter { display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem 0.6rem; }
-.projs { display: flex; flex-wrap: wrap; gap: 0.3rem; }
-.proj { display: inline-flex; align-items: center; gap: 0.35rem; border-radius: 999px; padding: 0.1rem 0.6rem; font-size: 0.85em; background: var(--panel); }
-.proj b { font-variant-numeric: tabular-nums; }
-.proj.on { border-color: var(--accent); background: var(--user-bg); }
-.proj.off { opacity: 0.55; }
-.proj .box { display: inline-grid; place-items: center; width: 1em; height: 1em; border: 1px solid var(--muted); border-radius: 3px; font-size: 0.75em; line-height: 1; }
+/* The filter's chips (issue #522): All first, a chip per project with its count, the lit one shown alone; hiding from All
+   is in the Hide… menu. A count's room is held for two figures, so a count going from 9 to 10 moves nothing. */
+.filter { display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem 0.6rem; min-width: 0; }
+.projs { display: flex; flex-wrap: wrap; gap: 0.3rem; min-width: 0; }
+.proj { display: inline-flex; flex: none; align-items: center; gap: 0.35rem; border-radius: 999px; padding: 0.1rem 0.45rem 0.1rem 0.65rem; font-size: 0.85em; background: var(--panel); white-space: nowrap; }
+.proj b { font-variant-numeric: tabular-nums; min-width: 2.2ch; }
+.proj.on { border-color: var(--accent); background: var(--accent); color: var(--accent-text); }
+.proj.hidden { opacity: 0.5; }
+.proj.hidden .proj-name { text-decoration: line-through; }
+.proj.hide-open { border-style: dashed; color: var(--muted); padding-right: 0.65rem; }
+.proj.hide-open.open { border-style: solid; border-color: var(--accent); color: var(--text); }
+.queue-view .desk-head { position: relative; }
+.hide-menu { position: absolute; z-index: 50; right: 1rem; top: 100%; margin-top: 0.3rem; min-width: 15rem; max-width: calc(100% - 2rem); max-height: 60vh; overflow-y: auto; padding: 0.3rem 0; background: var(--panel-2); border: 1px solid var(--border); border-radius: 6px; box-shadow: 0 6px 18px rgba(0, 0, 0, 0.35); }
+.hide-menu .hide-menu-head { padding: 0.2rem 0.9rem 0.35rem; font-size: 0.8em; color: var(--muted); }
+.hide-menu label { display: flex; align-items: center; gap: 0.6rem; padding: 0.35rem 0.9rem; cursor: pointer; }
+.hide-menu label:hover { background: color-mix(in srgb, var(--accent) 14%, transparent); }
+.hide-menu label .proj-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.hide-menu label b { margin-left: auto; padding-left: 1rem; font-variant-numeric: tabular-nums; color: var(--muted); }
+@media (pointer: coarse) { .hide-menu label { min-height: 44px; } }
+/* On a phone (issue #522, P1): the title and tally on one line, the chips one row that scrolls sideways and fades at
+   the edge where there is more, so the header is about two rows (it wrapped to four rows of chips, 42% of the screen). */
+@media (max-width: 760px) {
+  .queue-view .desk-head { padding: 0.5rem 0.75rem; }
+  .queue-view .desk-head .head-main { flex-direction: column; flex-wrap: nowrap; align-items: stretch; gap: 0.35rem; }
+  .queue-view .desk-head .head-text { display: flex; align-items: baseline; gap: 0.6rem; min-width: 0; }
+  .queue-view .desk-head .head-text h2 { white-space: nowrap; }
+  .queue-view .desk-head .head-text .muted { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .queue-view .desk-head .head-controls { margin-left: 0; min-width: 0; }
+  .queue-view .filter { flex-wrap: nowrap; }
+  .queue-view .projs { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; overscroll-behavior-x: contain; }
+  .queue-view .projs::-webkit-scrollbar { display: none; }
+  .queue-view .projs.more-right { mask-image: linear-gradient(to right, #000 85%, transparent); }
+  .queue-view .projs.more-left { mask-image: linear-gradient(to left, #000 85%, transparent); }
+  .queue-view .projs.more-left.more-right { mask-image: linear-gradient(to right, transparent, #000 15%, #000 85%, transparent); }
+  .hide-menu { right: 0.75rem; left: 0.75rem; max-width: none; }
+}
 .tally { font-variant-numeric: tabular-nums; }
 .tally b { color: var(--text); }
 .lede { margin: 0; font-size: 0.9em; }
