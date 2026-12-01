@@ -95,6 +95,11 @@ export function hostEntry(packaged = PACKAGED): string {
   return packaged ? path.join(appDir(), 'dist', 'host.js') : path.join(appDir(), 'src', 'host', 'host.ts');
 }
 
+/** The stand-in gh a local session runs (issue #513): the bundled one in the npm package, the source otherwise. */
+export function ghStandInEntry(packaged = PACKAGED): string {
+  return packaged ? path.join(appDir(), 'dist', 'gh-stand-in.js') : path.join(appDir(), 'src', 'gh', 'stand-in.ts');
+}
+
 /** The version in the package.json Ledung runs from. */
 export function appVersion(): string {
   try {
@@ -103,4 +108,15 @@ export function appVersion(): string {
   } catch {
     return 'unknown';
   }
+}
+
+let loadedVersion: string | null = null;
+/**
+ * The version this process runs: package.json as it was at the first call, which main.ts makes at start. appVersion()
+ * reads the disk, where an npm update may already have put another version before the restart (#435): Settings →
+ * About and the page's build must name what runs, not what is installed.
+ */
+export function runningVersion(read: () => string = appVersion): string {
+  loadedVersion ??= read();
+  return loadedVersion;
 }

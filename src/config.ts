@@ -12,6 +12,7 @@ import { SkillChoicesSetting } from './sessions/skills.ts';
 import { LockdownSetting } from './projects/lockdown.ts';
 import { COMPUTER_COLOURS, COMPUTER_NAME_MAX, type ComputerColour } from './shared/computers.ts';
 import { USAGE_REPO } from './shared/published-usage.ts';
+import { PLACE_LABELS, SIGNATURE_MAX, SIGNATURE_PLACES, unknownFillIn, type SignaturePlace } from './shared/signature.ts';
 import { ACCOUNT_NAME, canonicalContainerFolder, DEFAULT_ACCOUNT, sameFolder, sharedLoginFolders } from './accounts/store.ts';
 
 /** Patterns that make a request sensitive (always to the user), on top of the built-in ones. */
@@ -32,6 +33,26 @@ const Effort = z.enum(EFFORT_LEVELS as [EffortLevel, ...EffortLevel[]]);
 
 /** Ticket ids to find in a session's title, branch and pull request, shown as links (step 5c). */
 const TicketsSetting = z.object({ pattern: z.string().min(1), url: z.string().min(1) }).optional();
+
+/**
+ * A place's signature text (issue #513): only the five fill-ins, so nothing private can be put in one. The message
+ * names the place as the page does ("Issue comments: …"), and parseProject shows it without the internal path.
+ */
+const signatureText = (place: SignaturePlace) => z.string().max(SIGNATURE_MAX).superRefine((t, ctx) => {
+  const unknown = unknownFillIn(t);
+  if (unknown) ctx.addIssue({ code: 'custom', message: `${PLACE_LABELS[place]}: ${unknown} is not a fill-in; use {user}, {project}, {run}, {workflow} or {model}.`, params: { plain: true } });
+});
+
+/**
+ * The project's signature (issue #513, docs/steps/project-signature.md): none, Ledung's default; `off`, no line
+ * anywhere, Claude Code's included; or a text per place, a place left out keeping its default. Projects without
+ * it follow later changes to the default (Simon, 2026-11-27: "I want it to go to Ledung's standard").
+ */
+const SignatureSetting = z.object({
+  $comment: z.string().optional(),
+  off: z.boolean().optional(),
+  texts: z.object(Object.fromEntries(SIGNATURE_PLACES.map((p) => [p, signatureText(p).optional()])) as Record<SignaturePlace, z.ZodOptional<ReturnType<typeof signatureText>>>).optional(),
+}).optional();
 
 /**
  * A written process projects' sessions follow (issue #21): a folder with a manager's file and a
@@ -246,6 +267,12 @@ const BoardSetting = z.object({
 export const PROJECT_NAME = /^[A-Za-z0-9][A-Za-z0-9 ._-]{0,47}$/;
 const ProjectName = z.string().regex(PROJECT_NAME, 'Use letters, digits, spaces, ".", "_" or "-" (at most 48), starting with a letter or digit.');
 
+/**
+ * Its manager stops after this many minutes idle, to free its process, as sessions do (issue #524; Martin, Ledung
+ * question #1315: "a setting on each manager that has a default off"); none: never. Any wake-up resumes it.
+ */
+const ManagerIdleStop = z.number().int().min(1).max(7 * 24 * 60).optional();
+
 const LocalProject = z.object({
   name: ProjectName,
   runner: z.literal('local'),
@@ -263,6 +290,7 @@ const LocalProject = z.object({
   effort: Effort.optional(),
   /** Its manager's effort; none: the same as its sessions. */
   managerEffort: Effort.optional(),
+  managerIdleStopMinutes: ManagerIdleStop,
   permissionMode: PermissionModeSetting,
   managerGrant: z.string().optional(),
   /** Its manager's project tools (add_project, create_project, start_manager, stop_manager) run unasked (decision of 2026-10-14). */
@@ -291,6 +319,9 @@ const LocalProject = z.object({
   skills: SkillChoicesSetting.optional(),
   /** Lockdown (issue #109): walled off from other projects' agents; none: off. */
   lockdown: LockdownSetting,
+  signature: SignatureSetting,
+  /** Its sessions' outside posts are recorded for the Outbox (issue #513), whatever the signature; none: on. */
+  recordPosts: z.boolean().optional(),
 });
 
 const DockerProject = z.object({
@@ -306,6 +337,7 @@ const DockerProject = z.object({
   managerModel: z.string().optional(),
   effort: Effort.optional(),
   managerEffort: Effort.optional(),
+  managerIdleStopMinutes: ManagerIdleStop,
   permissionMode: PermissionModeSetting,
   /** What this project's manager may decide on the user's behalf (the brief's fixed limits always apply). */
   managerGrant: z.string().optional(),
@@ -331,6 +363,8 @@ const DockerProject = z.object({
   profiles: RoleProfilesSetting.optional(),
   skills: SkillChoicesSetting.optional(),
   lockdown: LockdownSetting,
+  signature: SignatureSetting,
+  recordPosts: z.boolean().optional(),
 });
 
 const Project = z.discriminatedUnion('runner', [LocalProject, DockerProject]);
@@ -350,13 +384,25 @@ const Config = z.object({
   lan: z.union([z.boolean(), z.ipv4()]).default(false),
   /** With "lan": false here means other computers need no sign-in; anyone on that network can use Ledung. */
   lanSignIn: z.boolean().default(true),
+  /**
+   * Ledung's icon in the notification area or menu bar (issue #347): its default before it is switched in Settings.
+   * Unset: on, except for a Ledung with its own data folder (LEDUNG_DATA_DIR), where `true` turns it on.
+   */
+  trayIcon: z.boolean().optional(),
+  /**
+   * Whether `ledung` opens the desktop app (issue #407): false keeps it on the browser for good, exactly as before the
+   * app shipped. npm installs Electron's package with every global install, --omit=optional or not (Martin,
+   * 2026-11-19, Ledung question #585: "b — Keep the optional dependency, add an off switch"). Read by the `ledung`
+   * command at each run (src/platform/desktop-app.ts desktopAppOff); `ledung app` still opens the app.
+   */
+  desktopApp: z.boolean().default(true),
   projects: z.array(Project).default([]),
   /** Claude accounts written in the file (issue #425): added when Ledung doesn't have them; the page adds and removes too. */
   claudeAccounts: ClaudeAccountsSetting,
   /** Sensitive patterns for every project. */
   sensitive: SensitiveSetting,
-  /** How many sessions may work at the same time (step 6); managers don't count. Changeable in the page. */
-  maxWorkingSessions: z.number().int().min(1).max(100).default(10),
+  // No `maxWorkingSessions` any more (issue #531; Martin, 2026-11-30, Ledung question #1493: "I belive there should not
+  // be a limit in ledung at all"): an old config that has it still loads, as the top level ignores keys it doesn't know.
   /**
    * Usage stops (issue #278): per account ("default": this computer's own login), the percent of a plan window
    * (five_hour, seven_day) at which new turns on that account are held, e.g. { "default": { "seven_day": 98 } }.
@@ -369,7 +415,7 @@ const Config = z.object({
    * Default 3 (Martin, 2026-10-28, Ledung question #869; was 14).
    */
   keepToolResultsDays: z.number().int().min(1).max(3650).default(3),
-  /** Stop a session after this many minutes idle, to free its process; 0: never. Managers are never stopped. */
+  /** Stop a session after this many minutes idle, to free its process; 0: never. A manager only by its project's managerIdleStopMinutes (issue #524). */
   idleStopMinutes: z.number().int().min(0).max(7 * 24 * 60).default(60),
   /** Folders the page's folder browser may show; default: the home folder of whoever runs Ledung. */
   browseRoots: z.array(z.string().min(1)).optional(),
@@ -385,8 +431,8 @@ const Config = z.object({
   pluginsOff: z.array(z.string().min(1)).default([]),
   /**
    * Features being tried out before they are on for everyone, by name (#293, Martin 2026-11-12, Ledung question #881:
-   * "feature-flag it"): "step-questions-picker", the first-run picker for how workflow-step questions are written.
-   * A name Ledung doesn't know is ignored, so the same list works across versions.
+   * "feature-flag it"). None is being tried out now ("step-questions-picker" went with its setting, #351). A name Ledung
+   * doesn't know is ignored, so the same list works across versions.
    */
   testFeatures: z.array(z.string().min(1)).default([]),
   /** Managers turn on Remote Control, as "<project> lead" in the Claude app (#19); false: none do. */
@@ -497,7 +543,8 @@ export function parseConfig(raw: unknown): LedungConfig {
 export function parseProject(raw: unknown): ProjectConfig {
   const result = Project.safeParse(raw);
   if (!result.success) {
-    throw new Error(result.error.issues.map((i) => `${i.path.join('.') || 'project'}: ${i.message}`).join('; '));
+    // A message that names its own place (a signature text's) is shown as it is, not after its internal path.
+    throw new Error(result.error.issues.map((i) => (i.code === 'custom' && (i as { params?: { plain?: boolean } }).params?.plain ? i.message : `${i.path.join('.') || 'project'}: ${i.message}`)).join('; '));
   }
   validateSensitive(result.data.sensitive);
   return result.data;
@@ -547,10 +594,11 @@ export const SETTING_RELOAD = {
   userName: 'restart',
   lan: 'restart',
   lanSignIn: 'restart',
+  trayIcon: 'live',
+  desktopApp: 'live',
   projects: 'live',
   claudeAccounts: 'live',
   sensitive: 'live',
-  maxWorkingSessions: 'live',
   usageStops: 'live',
   keepToolResultsDays: 'live',
   idleStopMinutes: 'live',

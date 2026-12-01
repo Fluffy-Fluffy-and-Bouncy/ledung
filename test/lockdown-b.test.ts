@@ -57,6 +57,8 @@ test('a level B manager gets only its own-session tools and ask_user; its instru
   const reaching = ['add_project', 'board_post', 'board_read', 'board_threads', 'create_project', 'list_managers', 'list_projects', 'message_manager', 'start_manager', 'stop_manager',
     // Settings' page-only actions (issue #263), as the other tools that reach beyond the project.
     'invite_computer', 'link_code', 'link_computer', 'relay_address', 'relay_admin_key', 'settings_status',
+    // Unlinking (issue #346), beside the link tools.
+    'unlink_computer',
     // Projects' workflow settings (issue #306).
     'project_settings', 'set_project_settings',
     // Publishing usage (issue #376).
@@ -91,7 +93,7 @@ function managers(level: Level) {
     store, userName: 'Simon', publish: () => {}, wake: () => {}, resume: async () => {},
     startSession: async () => { throw new Error('not used'); },
     stopSession: async () => {}, archiveSession: () => {}, projectNames: () => projects.map((p) => p.name), decidePermission: () => true,
-    machine: () => ({ at: 0, cpus: 8, cores: 1, memTotal: 16e9, memUsed: 8e9, docker: null, sessions: {}, working: 1, limit: 10, line: [] }),
+    machine: () => ({ at: 0, cpus: 8, cores: 1, memTotal: 16e9, memUsed: 8e9, docker: null, sessions: {}, working: 1, line: [] }),
     setPriority: () => {}, setPaused: () => {}, projects: () => projects,
     addProject: (c) => {
       added.push(c);

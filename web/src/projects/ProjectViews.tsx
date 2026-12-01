@@ -16,13 +16,14 @@ import { frameLevel } from '../lockdownFrame.ts';
 import { usePlainTyping } from '../usePlainTyping.ts';
 import { SkillPicker, skillCounts, useSkillList } from '../components/SkillPicker.tsx';
 import { NameColourPickers } from '../components/ProjectName.tsx';
+import { SignatureSettings } from './SignatureSettings.tsx';
 import { InheritLine, SaveBar, SettingsSplit, useNarrow } from '../components/SettingsFrame.tsx';
 import { NARROW_QUERY } from '../sidebarSize.ts';
 import { PROJECT_GROUPS, tabGroupOf, tabGroupView, tabView } from '../settingsGroups.ts';
 import { useEdited } from '../useEdited.ts';
 import { EFFORT_LABEL } from '../sidebarMenu.ts';
 import {
-  FIELD_GROUP, RESET, changedFields, chooseWorkflow, emptySettings, followsWorkflow, inherit, profileDefaults, settingsOf, tierLines, toApi, type Settings,
+  FIELD_GROUP, MANAGER_IDLE_DEFAULT_MINUTES, RESET, changedFields, chooseWorkflow, emptySettings, followsWorkflow, inherit, profileDefaults, settingsOf, tierLines, toApi, type Settings,
 } from './projectSettings.ts';
 
 type Run = (action: () => Promise<unknown>) => Promise<void>;
@@ -73,13 +74,13 @@ function NameField(f: FieldProps) {
 
 function AccountField(f: FieldProps & { accounts: AccountInfoView[]; container?: boolean }) {
   return (
-    <Field name="Claude account" hint="(for its manager and all its sessions)" line={inheritLine(f, 'account', "this computer's own login")}>
+    <Field name="Claude account" hint="(for its manager and all its sessions; running ones switch to a new one when their turn ends)" line={inheritLine(f, 'account', "this computer's own login")}>
       {(id) => (
         <select id={id} value={f.value.account} onChange={setter(f, 'account')}>
           <option value="">default: this computer's own login</option>
           {f.accounts.map((a) => (
             <option key={a.name} value={a.name} disabled={f.container && a.kind === 'folder'}>
-              {a.name}{a.email ? ` (${a.email})` : ''}{f.container && a.kind === 'folder' ? ' — login folders work only on this computer' : ''}
+              {a.name}{f.container && a.kind === 'folder' ? ' — login folders work only on this computer' : ''}
             </option>
           ))}
         </select>
@@ -119,6 +120,28 @@ function ModelFields(f: FieldProps) {
           </select>
         )}
       </Field>
+    </>
+  );
+}
+
+/**
+ * Its manager stops when idle, as sessions do (issue #524): off by default; on, after 3 h unless changed. Any wake-up
+ * resumes it, so it is asleep rather than gone.
+ */
+function ManagerIdleField(f: FieldProps) {
+  const typing = usePlainTyping();
+  const on = f.value.managerIdleStopMinutes !== '';
+  return (
+    <>
+      <label className="toggle">
+        <input type="checkbox" checked={on} onChange={(e) => f.onChange({ ...f.value, managerIdleStopMinutes: e.target.checked ? String(MANAGER_IDLE_DEFAULT_MINUTES) : '' })} />
+        {' '}<span><span className="field-name">Stop its manager when idle</span> <span className="muted">(frees its memory; any message, answer or note to it resumes it first)</span></span>
+      </label>
+      {on && (
+        <Field name="Minutes idle before its manager stops" hint="(with nothing waiting, running in the background or scheduled)">
+          {(id) => <input id={id} {...typing} type="number" min={1} max={7 * 24 * 60} step={1} value={f.value.managerIdleStopMinutes} onChange={setter(f, 'managerIdleStopMinutes')} />}
+        </Field>
+      )}
     </>
   );
 }
@@ -446,6 +469,7 @@ function SettingsForm({ value, onChange, accounts, profiles, container, workflow
       <AccountField {...f} accounts={accounts} container={container} />
       <ModelFields {...f} />
       <ModeField {...f} />
+      <ManagerIdleField {...f} />
       <GrantField {...f} />
       <ToolSwitches {...f} />
       <ProjectUsagePublish value={value} onChange={onChange} />
@@ -742,13 +766,15 @@ export function AddProjectView({ run, onAdded, accounts, defaultAccount, profile
  * What is typed is kept while moving between the tab's groups. "What always goes to you" is a group of its own, and the
  * name colours, moved here from the manager's ⚙, still save at once.
  */
-export function ProjectSettingsView({ view, project, projects, run, onOpen, onRemoved, onRenamed, onWorkflow, accounts, profiles, board, lockdownB }: {
+export function ProjectSettingsView({ view, project, projects, run, onOpen, onRemoved, onRenamed, onWorkflow, accounts, profiles, board, lockdownB, userName }: {
   view: string; board: BoardStatus | null; project: ProjectInfo; projects: ProjectInfo[]; run: Run; onOpen: (view: string) => void; onRemoved: () => void;
   /** After a rename: the view to open, the same group under the new name. */
   onRenamed: (view: string) => void;
   /** Opens the project's workflow page, its drawn process (issue #310). */
   onWorkflow: () => void;
   accounts: AccountInfoView[]; profiles: string[]; lockdownB: string | null;
+  /** The person's name, for the signature's preview (issue #513). */
+  userName: string;
 }) {
   const narrow = useNarrow(NARROW_QUERY);
   const group = tabGroupOf(tabView(view) ?? { project: project.name, group: null }, narrow);
@@ -783,6 +809,7 @@ export function ProjectSettingsView({ view, project, projects, run, onOpen, onRe
     safety: String(settings.commandPatterns.length + settings.pathPatterns.length),
     powers: settings.lockdownLevel === 'off' ? '' : `lockdown ${settings.lockdownLevel}`,
     board: boardEdit.saved.enabled ? '' : 'off',
+    signature: edited.saved.signatureOff ? 'off' : '',
   };
   // The board first, under the name it is saved under now; then the project, which a new name goes with in one
   // request (issue #116): refused, nothing changes and the tab keeps what was typed; saved, it moves to the new name.
@@ -807,9 +834,15 @@ export function ProjectSettingsView({ view, project, projects, run, onOpen, onRe
   });
   const discard = () => { edited.discard(); boardEdit.discard(); };
   const blocked = (boardCount ? boardBlocked(boardEdit.value) : null) ?? (settings.name.trim() ? null : 'The project needs a name.');
+  // A changed signature reaches running sessions at once (issue #513), unlike the other settings.
+  const signing = changed.some((k) => k === 'signature' || k === 'signatureOff');
   const note = renaming
-    ? 'saving renames the project; its sessions, manager and questions stay with it, and its folder is not moved'
-    : 'running sessions keep theirs; new and resumed ones get these';
+    ? `saving renames the project; its sessions, manager and questions stay with it, and its folder is not moved${signing ? '; the signature reaches running sessions at once' : ''}`
+    : signing
+      ? changed.every((k) => FIELD_GROUP[k] === 'signature') && !boardCount
+        ? 'the signature reaches running sessions at once'
+        : 'the signature reaches running sessions at once; for the rest, running sessions keep theirs and new and resumed ones get these'
+      : 'running sessions keep theirs; new and resumed ones get these';
   return (
     <SettingsSplit groups={PROJECT_GROUPS} current={group} words={words} marked={marked} narrow={narrow}
       onOpen={(g) => onOpen(g === null ? `ps:${project.name}` : tabGroupView(project.name, g))}
@@ -823,6 +856,7 @@ export function ProjectSettingsView({ view, project, projects, run, onOpen, onRe
             <AccountField {...f} accounts={accounts} container={container} />
             <ModelFields {...f} />
             <ModeField {...f} />
+            <ManagerIdleField {...f} />
             {!container && <ExtraFoldersField {...f} />}
             <ProjectUsagePublish value={settings} onChange={f.onChange} />
           </div>
@@ -883,6 +917,13 @@ export function ProjectSettingsView({ view, project, projects, run, onOpen, onRe
             <TicketFields {...f} />
             <TiersField {...f} />
           </div>
+        </section>
+      )}
+      {group === 'signature' && (
+        <section>
+          <h3>Signature</h3>
+          <SignatureSettings value={settings} onChange={f.onChange} userName={userName} project={project.name}
+            trackers={project.trackerTools ?? []} onTrackerField={(tool, field) => void run(async () => { await api.setTrackerField(project.name, tool, field); })} />
         </section>
       )}
       {group === 'board' && (

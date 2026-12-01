@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { lineOrder, mayStart } from '../src/resources/line.ts';
+import { lineOrder } from '../src/resources/line.ts';
 import { commandKinds } from '../src/resources/commands.ts';
 import { typicalCosts } from '../src/resources/typical.ts';
 import { parseMeminfo, parseVmStat } from '../src/platform/memory.ts';
@@ -13,12 +13,6 @@ test('the line: priority first, then who waited longest', () => {
     { id: 'd', priority: 'normal' as const, since: 0 },
   ];
   assert.deepEqual(lineOrder(line), ['c', 'b', 'd', 'a']);
-  // With 1 of 2 places taken, only the first in line may start; someone new joins at the back.
-  assert.equal(mayStart('c', 1, 2, line), true);
-  assert.equal(mayStart('b', 1, 2, line), false);
-  assert.equal(mayStart('new', 1, 2, line), false);
-  assert.equal(mayStart('new', 1, 2, []), true);
-  assert.equal(mayStart('new', 2, 2, []), false);
 });
 
 test('kinds of command, without the ones that only look around', () => {
