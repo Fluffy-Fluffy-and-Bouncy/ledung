@@ -2315,14 +2315,27 @@ export class SessionManager {
    * and offer to update"), one at a time, then looks again so the page shows the new version. Running sessions keep the
    * program they started with; new ones get the new one. Never throws for the update itself: a failure is in the status.
    */
-  async updateClaude(by: 'button' | 'auto' = 'button'): Promise<ClaudeCodeView> {
+  updateClaude(by: 'button' | 'auto' = 'button'): Promise<ClaudeCodeView> {
     if (this.claudeUpdate?.state === 'running') return this.claudeCodeView();
+    // Taken before any await (#540 review): the look before the update awaits, so a button press during the automatic
+    // update's start (or a double press) would otherwise pass the check above and run a second `claude update`. A
+    // second request joins the one starting.
+    this.claudeUpdateStarting ??= this.startClaudeUpdate(by).finally(() => { this.claudeUpdateStarting = null; });
+    return this.claudeUpdateStarting;
+  }
+
+  /** The update being started, until it is marked running in claudeUpdate. */
+  private claudeUpdateStarting: Promise<ClaudeCodeView> | null = null;
+
+  private async startClaudeUpdate(by: 'button' | 'auto'): Promise<ClaudeCodeView> {
     const before = await this.claudeCodeView();
     const program = before.installed;
     if (!before.canUpdate || !program) throw new UserError(before.setting === 'bundled' ? 'Ledung runs its own Claude Code ("claudeExecutable": "bundled"), which comes with Ledung: there is nothing to update.' : "Ledung found no Claude Code of yours that it can update. Install it, then press Check again.");
     this.claudeUpdate = { state: 'running', by, startedAt: Date.now(), endedAt: null, before: program.version, after: null, output: null };
     this.publishAccounts();
-    void this.runClaudeUpdateWith(program.path).then(async (outcome) => {
+    // A run that throws (rather than reporting a failure) still ends the status, so the page never stays at "running".
+    const run = this.runClaudeUpdateWith(program.path).catch((e: Error): UpdateOutcome => ({ ok: false, output: `claude update could not run: ${e.message}` }));
+    void run.then(async (outcome) => {
       // The version is read again from the program, not from what was read before: an update may leave the file it
       // runs as it was (a launcher, a link, a script beside its version), so the cache would still say the old one.
       forgetVersions();

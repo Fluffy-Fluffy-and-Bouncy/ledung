@@ -73,15 +73,19 @@ test("the desktop app's own copy behind the SDK runs with a warning, but is the 
 });
 
 /** A fake Claude Code: a Node program that answers --version from a file and, on `update`, does what `behaviour` says. */
-function fakeClaude(name: string, behaviour: 'updates' | 'fails'): { program: string; versionFile: string } {
+function fakeClaude(name: string, behaviour: 'updates' | 'fails' | 'slow'): { program: string; versionFile: string; runsFile: string } {
   const dir = path.join(base, name);
   fs.mkdirSync(dir, { recursive: true });
   const versionFile = path.join(dir, 'version.txt');
   fs.writeFileSync(versionFile, '2.1.333');
   const program = path.join(dir, 'claude.js');
-  const update = behaviour === 'updates'
-    ? `fs.writeFileSync(${JSON.stringify(versionFile)}, '2.1.334'); console.log('Successfully updated from 2.1.333 to version 2.1.334');`
-    : `console.error('Error: could not reach the update server'); process.exit(1);`;
+  const runsFile = path.join(dir, 'runs.txt');
+  const done = `fs.writeFileSync(${JSON.stringify(versionFile)}, '2.1.334'); console.log('Successfully updated from 2.1.333 to version 2.1.334');`;
+  const update = `fs.appendFileSync(${JSON.stringify(runsFile)}, 'update\\n'); ` + (behaviour === 'updates'
+    ? done
+    : behaviour === 'slow'
+      ? `setTimeout(() => { ${done} }, 600);`
+      : `console.error('Error: could not reach the update server'); process.exit(1);`);
   fs.writeFileSync(program, `const fs = require('node:fs');
 const arg = process.argv[2];
 if (arg === '--version') console.log(fs.readFileSync(${JSON.stringify(versionFile)}, 'utf8') + ' (Claude Code)');
@@ -89,7 +93,7 @@ else if (arg === 'update') { ${update} }
 else { console.error('unexpected ' + process.argv.slice(2).join(' ')); process.exit(2); }
 `);
   fs.writeFileSync(path.join(dir, 'package.json'), '{"type":"commonjs"}');
-  return { program, versionFile };
+  return { program, versionFile, runsFile };
 }
 
 test('runClaudeUpdate runs `<program> update` without a shell and gives its output', async () => {
@@ -164,6 +168,35 @@ test('after an update the version is read again even when the program file looks
   const done = await settled(manager);
   assert.equal(done.after, '2.1.334');
   assert.equal(manager.accountsEvent().claudeWarning, null);
+});
+
+test('a button press while the automatic update starts, or a double press, joins it: one claude update, not two', async () => {
+  // Review finding (#540): the "already running?" check and marking it running were apart by an await.
+  const { program, runsFile } = fakeClaude('slow', 'slow');
+  const { manager, ran } = managerWith(program);
+  await manager.checkSignIns();
+  const slowLook = manager.chooseClaudeWith;
+  manager.chooseClaudeWith = async (setting) => { await new Promise((r) => setTimeout(r, 100)); return slowLook(setting); };
+  const [auto, press, again] = await Promise.all([manager.updateClaude('auto'), manager.updateClaude('button'), manager.updateClaude('button')]);
+  assert.deepEqual([auto.update?.state, press.update?.state, again.update?.state], ['running', 'running', 'running']);
+  assert.equal(press.update?.by, 'auto', 'the press joined the automatic update');
+  // A press once it is running gets the running one too.
+  assert.equal((await manager.updateClaude('button')).update?.startedAt, auto.update?.startedAt);
+  const done = await settled(manager);
+  assert.equal(done.state, 'done');
+  assert.deepEqual(ran, [program]);
+  assert.equal(fs.readFileSync(runsFile, 'utf8'), 'update\n', 'the fake claude was updated once');
+});
+
+test('an update that throws instead of failing still ends as failed, never stuck at running', async () => {
+  const { program } = fakeClaude('throws', 'updates');
+  const { manager } = managerWith(program);
+  await manager.checkSignIns();
+  manager.runClaudeUpdateWith = async () => { throw new Error('spawn EACCES'); };
+  await manager.updateClaude('button');
+  const failed = await settled(manager);
+  assert.equal(failed.state, 'failed');
+  assert.match(failed.output ?? '', /could not run: spawn EACCES/);
 });
 
 test('a failed update says why, and the warning with its button stays', async () => {
