@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { parseArgs, publishArgs, publishedVersions, refusals, runPublish, type PublishOptions, type PublishState, type PublishSteps } from '../scripts/publish.ts';
+import { parseArgs, publishArgs, publishedVersions, refusals, runPublish, SDK, sdkMismatch, type PublishOptions, type PublishState, type PublishSteps } from '../scripts/publish.ts';
 import { stagePackage } from '../scripts/build-package.ts';
 import { appDir } from '../src/platform/paths.ts';
 import { compareVersions, displayVersion, isDevVersion, isPublicVersion, nextVersion, offeredVersion } from '../src/shared/version.ts';
@@ -139,6 +139,13 @@ test("the package is stamped with the build's version, not the clone's, and the 
 const git = (cwd: string, ...args: string[]) =>
   execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', '-c', 'core.autocrlf=false', ...args], { cwd, stdio: ['ignore', 'pipe', 'pipe'] }).toString().trim();
 
+/** The test clone's package.json and lock file with Agent SDK `sdk` (#540). */
+const cloneManifest = (sdk: string) => ({ name: 'ledung', version: '1.0.0', dependencies: { [SDK]: `^${sdk}` } });
+const cloneLock = (sdk: string) => ({
+  name: 'ledung', version: '1.0.0', lockfileVersion: 3,
+  packages: { '': { name: 'ledung', version: '1.0.0', dependencies: { [SDK]: `^${sdk}` } }, [`node_modules/${SDK}`]: { version: sdk } },
+});
+
 /** A clone on main that is origin/main, with a package.json at 1.0.0 and a tracked web/public folder. */
 function cleanClone(name: string): string {
   const origin = path.join(base, `${name}-origin.git`);
@@ -148,7 +155,8 @@ function cleanClone(name: string): string {
   git(clone, 'checkout', '-q', '-B', 'main');
   // The publish commits its changelog with the clone's own identity (#417).
   for (const [key, value] of [['user.name', 't'], ['user.email', 't@t'], ['commit.gpgsign', 'false'], ['core.autocrlf', 'false']]) git(clone, 'config', key!, value!);
-  fs.writeFileSync(path.join(clone, 'package.json'), JSON.stringify({ name: 'ledung', version: '1.0.0' }));
+  fs.writeFileSync(path.join(clone, 'package.json'), JSON.stringify(cloneManifest('0.3.1')));
+  fs.writeFileSync(path.join(clone, 'package-lock.json'), JSON.stringify(cloneLock('0.3.1')));
   fs.mkdirSync(path.join(clone, 'web', 'public'), { recursive: true });
   fs.writeFileSync(path.join(clone, 'web', 'public', 'icon.svg'), '<svg/>');
   // A tracked file the package does not take in: a change to it is still a change (test review of PR #13 round 2).
@@ -165,6 +173,9 @@ function recorder() {
   const calls: string[] = [];
   const steps: PublishSteps = {
     npmView: () => { calls.push('npm view'); return ['1.0.0']; },
+    // npm's newest Agent SDK is the one the clone has, unless a test says otherwise.
+    updateSdk: () => { calls.push('sdk'); return { from: '0.3.1', to: '0.3.1' }; },
+    reinstall: () => { calls.push('reinstall'); },
     check: () => { calls.push('check'); },
     build: async (_s, version) => { calls.push(`build ${version}`); return `ledung-${version}.tgz`; },
     publish: (args) => { calls.push(`npm ${args.join(' ')}`); },
@@ -175,14 +186,93 @@ function recorder() {
   return { calls, steps };
 }
 
+/** The updateSdk step as npm does it: package.json and the lock file move to Agent SDK `to`. */
+function sdkUpdate(r: ReturnType<typeof recorder>, to: string): void {
+  r.steps.updateSdk = (s) => {
+    r.calls.push('sdk');
+    fs.writeFileSync(path.join(s, 'package.json'), JSON.stringify(cloneManifest(to)));
+    fs.writeFileSync(path.join(s, 'package-lock.json'), JSON.stringify(cloneLock(to)));
+    return { from: '0.3.1', to };
+  };
+}
+
+test('every publish updates the Agent SDK to npm latest before the check; the updated lock file goes to main with the changelog (#540)', async () => {
+  const clone = cleanClone('sdk');
+  const originDir = path.join(base, 'sdk-origin.git');
+  const lines: string[] = [];
+  const r = recorder();
+  sdkUpdate(r, '0.3.9');
+  r.steps.log = (l) => { lines.push(l); };
+  let atBuild = '';
+  r.steps.build = async (s, version) => { r.calls.push(`build ${version}`); atBuild = fs.readFileSync(path.join(s, 'package-lock.json'), 'utf8'); return `ledung-${version}.tgz`; };
+  assert.equal(await runPublish({ channel: 'dev', dryRun: false }, clone, r.steps), 0);
+  assert.deepEqual(r.calls, ['npm view', 'sdk', 'check', 'build 1.1.0', 'npm publish ledung-1.1.0.tgz --tag dev --access public']);
+  assert.ok(lines.includes('Agent SDK 0.3.1 -> 0.3.9.'), lines.join(' | '));
+  // The package is built from the updated lock file, and main gets it in the changelog commit.
+  assert.equal(JSON.parse(atBuild).packages[`node_modules/${SDK}`].version, '0.3.9');
+  assert.equal(git(originDir, 'log', '-1', '--format=%s', 'main'), "Changelog for v1.1, published to npm's dev tag, with Agent SDK 0.3.9");
+  assert.equal(JSON.parse(show(originDir, 'main:package-lock.json')).packages[`node_modules/${SDK}`].version, '0.3.9');
+  assert.equal(JSON.parse(show(originDir, 'main:package.json')).dependencies[SDK], '^0.3.9');
+  assert.equal(git(clone, 'status', '--porcelain'), '');
+});
+
+test('a dry run updates the SDK, checks and packs, then puts package.json and the lock file back and reinstalls (#540)', async () => {
+  const clone = cleanClone('sdk-dry');
+  const r = recorder();
+  sdkUpdate(r, '0.3.9');
+  assert.equal(await runPublish({ channel: 'dev', dryRun: true }, clone, r.steps), 0);
+  assert.deepEqual(r.calls, ['npm view', 'sdk', 'check', 'build 1.1.0', 'reinstall']);
+  assert.equal(git(clone, 'status', '--porcelain', '--untracked-files=all'), '');
+  // Already the newest: nothing to put back, so no reinstall.
+  const same = recorder();
+  assert.equal(await runPublish({ channel: 'dev', dryRun: true }, clone, same.steps), 0);
+  assert.ok(!same.calls.includes('reinstall'));
+});
+
+test('a check that fails after the SDK update stops the publish, names the update and puts the files back (#540)', async () => {
+  const clone = cleanClone('sdk-fail');
+  const originDir = path.join(base, 'sdk-fail-origin.git');
+  const head = git(clone, 'rev-parse', 'HEAD');
+  const r = recorder();
+  sdkUpdate(r, '0.3.9');
+  r.steps.check = () => { r.calls.push('check'); throw new Error('3 tests failed'); };
+  assert.equal(await runPublish({ channel: 'dev', dryRun: false }, clone, r.steps), 1);
+  assert.deepEqual(r.calls, [
+    'npm view', 'sdk', 'check', 'reinstall',
+    'Stopped: the check failed with the Agent SDK updated from 0.3.1 to 0.3.9: the update is the likely cause. Nothing was published; package.json and the lock file are as they were.',
+    '3 tests failed',
+  ]);
+  assert.equal(git(clone, 'status', '--porcelain', '--untracked-files=all'), '');
+  assert.equal(git(originDir, 'rev-parse', 'main'), head);
+  // An update that does not take (npm left the lock file behind) stops it before the check.
+  const stuck = recorder();
+  stuck.steps.updateSdk = () => { stuck.calls.push('sdk'); throw new Error('The Agent SDK update to 0.3.9 did not take'); };
+  await assert.rejects(runPublish({ channel: 'dev', dryRun: false }, clone, stuck.steps), /did not take/);
+  assert.deepEqual(stuck.calls, ['npm view', 'sdk']);
+});
+
+test("the SDK update counts only when package.json and the lock file both say npm's newest (#540)", () => {
+  const dir = fs.mkdtempSync(path.join(base, 'sdk-mismatch-'));
+  const write = (range: string, locked: string) => {
+    fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ dependencies: { [SDK]: range } }));
+    fs.writeFileSync(path.join(dir, 'package-lock.json'), JSON.stringify(cloneLock(locked)));
+  };
+  write('^0.3.9', '0.3.9');
+  assert.equal(sdkMismatch(dir, '0.3.9'), null);
+  write('^0.3.1', '0.3.9');
+  assert.match(sdkMismatch(dir, '0.3.9')!, /package\.json asks for .* \^0\.3\.1, not \^0\.3\.9/);
+  write('^0.3.9', '0.3.1');
+  assert.match(sdkMismatch(dir, '0.3.9')!, /lock file has .* 0\.3\.1, not 0\.3\.9/);
+});
+
 test('a clean main publishes the next dev build to the dev tag; a dry run builds it and publishes nothing', async () => {
   const clone = cleanClone('clean');
   const dry = recorder();
   assert.equal(await runPublish({ channel: 'dev', dryRun: true }, clone, dry.steps), 0);
-  assert.deepEqual(dry.calls, ['npm view', 'build 1.1.0']);
+  assert.deepEqual(dry.calls, ['npm view', 'sdk', 'check', 'build 1.1.0']);
   const real = recorder();
   assert.equal(await runPublish({ channel: 'dev', dryRun: false }, clone, real.steps), 0);
-  assert.deepEqual(real.calls, ['npm view', 'check', 'build 1.1.0', 'npm publish ledung-1.1.0.tgz --tag dev --access public']);
+  assert.deepEqual(real.calls, ['npm view', 'sdk', 'check', 'build 1.1.0', 'npm publish ledung-1.1.0.tgz --tag dev --access public']);
 });
 
 test("a public release from a clean main is refused without --confirm, with nothing checked, built or published, and goes to latest with it", async () => {
@@ -195,7 +285,7 @@ test("a public release from a clean main is refused without --confirm, with noth
   assert.ok(!wrong.calls.some((c) => /^(npm publish|check|build)/.test(c)), wrong.calls.join(' | '));
   const confirmed = recorder();
   assert.equal(await runPublish({ channel: 'public', dryRun: false, confirm: '2.0.0' }, clone, confirmed.steps), 0);
-  assert.deepEqual(confirmed.calls, ['npm view', 'check', 'build 2.0.0', 'npm publish ledung-2.0.0.tgz --tag latest --access public']);
+  assert.deepEqual(confirmed.calls, ['npm view', 'sdk', 'check', 'build 2.0.0', 'npm publish ledung-2.0.0.tgz --tag latest --access public']);
 });
 
 test('a refused clone stops before npm is asked or anything is built: changes, an untracked file the package takes in, another branch, a main not pushed', async () => {

@@ -23,12 +23,7 @@ export function formatTokens(n: number): string {
   return String(Math.round(n));
 }
 
-export function formatCost(n: number | null | undefined): string {
-  if (n == null) return '—';
-  if (n >= 100) return `$${Math.round(n).toLocaleString('en-US')}`;
-  if (n >= 1) return `$${n.toFixed(2)}`;
-  return `$${n.toFixed(3)}`;
-}
+export { PRICE_UNKNOWN, formatCost, formatCostSum, unpricedNote, costTile, type PricedSum } from './costText.ts';
 
 export const pct = (x: number) => `${Math.round(x * 100)}%`;
 
@@ -41,7 +36,7 @@ export function prLabel(pr: NonNullable<SessionInfo['pr']>): string {
 
 
 /** Models Ledung knows, in palette order; others follow alphabetically. */
-const MODEL_ORDER = ['opus-5-5', 'sonnet-5-5', 'haiku-5-5', 'fable-5-1', 'opus-5', 'sonnet-5', 'haiku-4-5'];
+const MODEL_ORDER = ['opus-5-5', 'sonnet-5-5', 'haiku-5-5', 'fable-5-2', 'fable-5-1', 'opus-5', 'sonnet-5', 'haiku-4-5'];
 export const TRIGGERS = ['user', 'answer', 'manager', 'ledung', 'unknown'];
 export const TRIGGER_LABEL: Record<string, string> = {
   user: 'You typed', answer: 'Your answer', manager: 'A manager', ledung: 'Ledung update', unknown: 'Unknown',

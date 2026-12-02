@@ -271,6 +271,16 @@ test('a session start is refused when the installed Claude Code is too old, with
   assert.match(r.session.endReason ?? '', /yours is 2\.1\.200; Ledung needs 2\.1\.295 or newer\. Update it \(`claude update`\)/);
 });
 
+test('a session starts a Claude Code behind the SDK but at least the floor, with no refusal (#540)', async () => {
+  forgetVersions();
+  const files = withBundled('win32', { [MINE]: 'bin' });
+  const behind = await chooseClaude('installed', computer({ platform: 'win32', files, versions: { [MINE]: '2.1.333 (Claude Code)' }, env: { Path: 'C:\\Users\\sam\\.local\\bin' }, required: '2.1.334' }));
+  assert.match(behind.warning ?? '', /2\.1\.333 is behind the 2\.1\.334/);
+  const r = await startWith(behind);
+  assert.equal(r.given?.pathToClaudeCodeExecutable, MINE);
+  assert.notEqual(r.session.status, 'ended');
+});
+
 test(`with "bundled" in the config, a session runs the SDK's own copy`, async () => {
   const r = await startWith(await choice('bundled', null));
   assert.equal(r.given?.pathToClaudeCodeExecutable, undefined, 'the SDK starts its own copy');

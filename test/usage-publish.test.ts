@@ -178,7 +178,7 @@ test('daily totals for 400 days and hourly ones for 8 days, with every figure', 
   // Only the last 8 days are hourly: the two calls of now, on two models.
   assert.equal(a.hourly.length, 2);
   const opus = a.hourly.find((h) => h.model === 'opus-5-5')!;
-  assert.deepEqual({ ...opus, t: 0 }, { t: 0, model: 'opus-5-5', project: 'Open Project', input: 100, cacheWrite: 10, cacheRead: 1000, output: 50, cost: 0.01, calls: 1 });
+  assert.deepEqual({ ...opus, t: 0 }, { t: 0, model: 'opus-5-5', project: 'Open Project', input: 100, cacheWrite: 10, cacheRead: 1000, output: 50, cost: 0.01, calls: 1, unpriced: 0 });
   assert.equal(opus.t % 3600_000, 0, 'an hour starts on the hour');
 });
 
@@ -456,14 +456,14 @@ test('daily figures come from the daily totals table when the database has it', 
   assert.equal(fromCalls.hourly.length, 1);
   if (!db.prepare(`SELECT 1 FROM sqlite_master WHERE name = 'usage_daily'`).get()) {
     db.exec(`CREATE TABLE usage_daily (day TEXT, account TEXT, machine TEXT, model TEXT, project TEXT, role TEXT, trigger TEXT, input INTEGER,
-      cache_write INTEGER, cache_read INTEGER, output INTEGER, thinking INTEGER, cost REAL, calls INTEGER, subagent_tokens INTEGER)`);
+      cache_write INTEGER, cache_read INTEGER, output INTEGER, thinking INTEGER, cost REAL, calls INTEGER, subagent_tokens INTEGER, unpriced INTEGER)`);
   }
   db.exec(`DELETE FROM usage_daily`);
-  // Two rows of one day that differ only in what the file does not carry (computer, role) are summed.
-  db.exec(`INSERT INTO usage_daily VALUES ('2026-01-02', 'default', 'pc', 'claude-opus-5-5', 'p', 'session', 'user', 7, 1, 2, 3, 0, 0.5, 2, 0),
-    ('2026-01-02', 'default', 'pc2', 'claude-opus-5-5', 'p', 'manager', 'user', 3, 0, 0, 1, 0, 0.25, 1, 0)`);
+  // Two rows of one day that differ only in what the file does not carry (computer, role) are summed, the unpriced count too (#540).
+  db.exec(`INSERT INTO usage_daily VALUES ('2026-01-02', 'default', 'pc', 'claude-opus-5-5', 'p', 'session', 'user', 7, 1, 2, 3, 0, 0.5, 2, 0, 1),
+    ('2026-01-02', 'default', 'pc2', 'claude-opus-5-5', 'p', 'manager', 'user', 3, 0, 0, 1, 0, 0.25, 1, 0, 0)`);
   const fromTable = usageSlices(db, range);
-  assert.deepEqual(fromTable.daily, [{ day: '2026-01-02', account: 'default', model: 'claude-opus-5-5', project: 'p', input: 10, cacheWrite: 1, cacheRead: 2, output: 4, cost: 0.75, calls: 3 }]);
+  assert.deepEqual(fromTable.daily, [{ day: '2026-01-02', account: 'default', model: 'claude-opus-5-5', project: 'p', input: 10, cacheWrite: 1, cacheRead: 2, output: 4, cost: 0.75, calls: 3, unpriced: 1 }]);
   assert.deepEqual(fromTable.hourly, fromCalls.hourly, 'hours still come from the calls');
 });
 

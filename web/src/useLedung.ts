@@ -1,7 +1,7 @@
 // The page's live view of Ledung: sessions, pending permissions and the open session's messages,
 // kept up to date over the live connection.
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { AccountChoices, AccountInfoView, DefaultAccountView, ChatsInfo, AwayInfo, ConfigStatus, BoardStatus, GitHubBudget, LimitInfo, UsageStopInfo, SignInProblem, MachineInfo, Overview, PermissionInfo, ProjectInfo, QuestionInfo, NewComputerInfo, LinkPairingInfo, DesktopAppInfo, RemoteStatus, ServerEvent, SessionInfo, SourceOffer } from '../../src/shared/protocol.ts';
+import type { AccountChoices, ClaudeUpdateStatus, AccountInfoView, DefaultAccountView, ChatsInfo, AwayInfo, ConfigStatus, BoardStatus, GitHubBudget, LimitInfo, UsageStopInfo, SignInProblem, MachineInfo, Overview, PermissionInfo, ProjectInfo, QuestionInfo, NewComputerInfo, LinkPairingInfo, DesktopAppInfo, RemoteStatus, ServerEvent, SessionInfo, SourceOffer } from '../../src/shared/protocol.ts';
 import type { HelperInfo } from '../../src/shared/setup.ts';
 import type { OrderInfo } from '../../src/shared/orders.ts';
 import type { Macro } from '../../src/shared/macros.ts';
@@ -46,6 +46,10 @@ export function useLedung(openSessionId: string | null) {
   const [signedOut, setSignedOut] = useState<SignInProblem[]>([]);
   const [claudeProblem, setClaudeProblem] = useState<string | null>(null);
   const [claudeLooked, setClaudeLooked] = useState<string[]>([]);
+  // Claude Code behind the version Ledung was built with, and its "Run claude update" (#540).
+  const [claudeWarning, setClaudeWarning] = useState<string | null>(null);
+  const [claudeCanUpdate, setClaudeCanUpdate] = useState(false);
+  const [claudeUpdate, setClaudeUpdate] = useState<ClaudeUpdateStatus | null>(null);
   const [accountProblems, setAccountProblems] = useState<string[]>([]);
   const [overview, setOverview] = useState<Overview | null>(null);
   const [machine, setMachine] = useState<MachineInfo | null>(null);
@@ -196,6 +200,9 @@ export function useLedung(openSessionId: string | null) {
               setSignedOut(a.signedOut ?? []);
               setClaudeProblem(a.claudeProblem ?? null);
               setClaudeLooked(a.claudeLooked ?? []);
+              setClaudeWarning(a.claudeWarning ?? null);
+              setClaudeCanUpdate(!!a.claudeCanUpdate);
+              setClaudeUpdate(a.claudeUpdate ?? null);
               setAccountProblems(a.configFileProblems ?? []);
             }, () => {});
             break;
@@ -232,6 +239,9 @@ export function useLedung(openSessionId: string | null) {
             setSignedOut(event.signedOut ?? []);
             setClaudeProblem(event.claudeProblem ?? null);
             setClaudeLooked(event.claudeLooked ?? []);
+            setClaudeWarning(event.claudeWarning ?? null);
+            setClaudeCanUpdate(!!event.claudeCanUpdate);
+            setClaudeUpdate(event.claudeUpdate ?? null);
             setAccountProblems(event.configFileProblems ?? []);
             break;
           case 'board':
@@ -351,5 +361,5 @@ export function useLedung(openSessionId: string | null) {
     };
   }, []);
 
-  return { runs, workflows, connection, loaded, canRestart, hellos, updated, desktopApp, desktopAppHere, userName, source, questions, limits, usageStops, macros, signedOut, claudeProblem, claudeLooked, accountProblems, overview, machine, away, orders, accounts, accountChoices, defaultIdentity, board, github, remote, computers, newComputers, linkPairings, throughPublicName, configStatus, chats, helper, profiles, lockdownB, bangShell, sessions, olderArchived, loadArchived, loadHistory, projects, permissions, messages, hasEarlier, loadEarlier };
+  return { runs, workflows, connection, loaded, canRestart, hellos, updated, desktopApp, desktopAppHere, userName, source, questions, limits, usageStops, macros, signedOut, claudeProblem, claudeLooked, claudeWarning, claudeCanUpdate, claudeUpdate, accountProblems, overview, machine, away, orders, accounts, accountChoices, defaultIdentity, board, github, remote, computers, newComputers, linkPairings, throughPublicName, configStatus, chats, helper, profiles, lockdownB, bangShell, sessions, olderArchived, loadArchived, loadHistory, projects, permissions, messages, hasEarlier, loadEarlier };
 }

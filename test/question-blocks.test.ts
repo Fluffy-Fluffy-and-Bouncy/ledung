@@ -86,7 +86,7 @@ test('the update rewrites every old question in blocks once; answers, texts and 
   const was = rawRows(raw);
   raw.close();
   const db = openDatabase(file);
-  assert.equal((db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version, 66);
+  assert.equal((db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version, 67);
   const now = rawRows(db);
   const store = new Store(db);
   assert.equal(now.length, ROWS.length, 'nothing deleted');
@@ -134,7 +134,7 @@ test('a start stopped half-way through the update leaves every row as it was, an
   check.exec('DROP TRIGGER stop_half_way');
   check.close();
   const db = openDatabase(file);
-  assert.equal((db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version, 66);
+  assert.equal((db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version, 67);
   assert.ok(rawRows(db).some((r, i) => r.details !== was[i]!.details));
   db.close();
   fs.rmSync(dir, { recursive: true, force: true });

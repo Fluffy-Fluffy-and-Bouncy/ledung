@@ -591,6 +591,20 @@ export interface ClaudeProgramInfo {
 }
 
 /** Settings' Claude Code (issue #341): which program new sessions start, or why none can. */
+/** A `claude update` Ledung ran (#540): under way, or how it ended. */
+export interface ClaudeUpdateStatus {
+  state: 'running' | 'done' | 'failed';
+  /** By the button, or by itself on the first start of a new Ledung version. */
+  by: 'button' | 'auto';
+  startedAt: number;
+  endedAt: number | null;
+  /** The version before, and after once done (re-read). */
+  before: string | null;
+  after: string | null;
+  /** Its output, when it failed. */
+  output: string | null;
+}
+
 export interface ClaudeCodeView {
   /** The config's "claudeExecutable": "installed", "bundled" or a path. */
   setting: string;
@@ -603,6 +617,12 @@ export interface ClaudeCodeView {
   bundled: ClaudeProgramInfo | null;
   /** Why no session can start: Claude Code missing, too old, or its version unreadable, with how to fix it; null: none. */
   problem: string | null;
+  /** Claude Code behind the SDK's version but at least the floor (#540): sessions start, and the page warns; null: none. */
+  warning?: string | null;
+  /** Whether Ledung can run `claude update` on the program found: the user's own, not the desktop app's copy (#540). */
+  canUpdate?: boolean;
+  /** The last `claude update` Ledung ran (#540), by the button or after a Ledung update; null: none this run. */
+  update?: ClaudeUpdateStatus | null;
   /** Every file Ledung tried, in order (#455): the PATH's folders, the installers' places, the desktop app's. */
   looked?: string[];
 }
@@ -861,9 +881,11 @@ export interface UsageTotals {
   cacheRead: number;
   output: number;
   thinking: number;
-  /** API-equivalent, in dollars. */
+  /** API-equivalent, in dollars, of the calls with a price. */
   cost: number;
   calls: number;
+  /** Calls on a model Ledung has no price for (#540): left out of `cost`, and the page says so. */
+  unpriced: number;
   sessions: number;
   subagentTokens: number;
 }
@@ -872,6 +894,9 @@ export interface UsageCell {
   byModel: Record<string, number>;
   tokens: number;
   cost: number;
+  calls: number;
+  /** Calls without a price, left out of `cost` (#540). */
+  unpriced: number;
   subagentShare: number;
 }
 
@@ -886,7 +911,7 @@ export interface UsageReport {
   daily: { day: string; tokens: number; byModel: Record<string, number>; byProject: Record<string, number>; byTrigger: Record<string, number> }[];
   recent: {
     sessionId: string; title: string; role: SessionRole; project: string; branch: string | null; models: string[];
-    firstAt: number; lastAt: number; calls: number; tokens: number; cost: number; subagentShare: number;
+    firstAt: number; lastAt: number; calls: number; tokens: number; cost: number; unpriced: number; subagentShare: number;
   }[];
 }
 
@@ -915,7 +940,7 @@ export interface SessionUsage {
 /** Where every session stands, for the Overview and the session list. */
 export interface Overview {
   todayTokens: number;
-  sessions: Record<string, { today: number; total: number; costTotal: number; lastReply: string | null; lastReplyAt: number | null }>;
+  sessions: Record<string, { today: number; total: number; costTotal: number; calls: number; unpriced: number; lastReply: string | null; lastReplyAt: number | null }>;
 }
 
 /** A file from a session's project folder, as the file viewer shows it. */
@@ -1671,6 +1696,11 @@ export type ServerEvent =
       claudeProblem?: string | null;
       /** Where Ledung looked for Claude Code, shown with that problem (#455); left out: nowhere to show. */
       claudeLooked?: string[];
+      /** Claude Code behind the version Ledung was built with (#540): sessions start; null or left out: none. */
+      claudeWarning?: string | null;
+      /** Whether that warning (or the problem) can offer "Run claude update", and the last such run (#540). */
+      claudeCanUpdate?: boolean;
+      claudeUpdate?: ClaudeUpdateStatus | null;
       /** Accounts in the config file's "claudeAccounts" that couldn't be added or changed (issue #425), in words; empty or left out: none. */
       configFileProblems?: string[];
     };

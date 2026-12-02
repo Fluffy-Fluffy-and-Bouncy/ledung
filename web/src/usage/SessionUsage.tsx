@@ -5,7 +5,7 @@ import type { SessionUsage as Usage } from '../../../src/shared/protocol.ts';
 import { api } from '../api.ts';
 import { pollWhileShown } from '../pollShown.ts';
 import { SessionTurns } from './MachinePanel.tsx';
-import { colorMap, formatCost, formatTokens, Legend, pct, StackedBars, Tile, TRIGGER_LABEL } from './charts.tsx';
+import { colorMap, costTile, formatCost, PRICE_UNKNOWN, formatTokens, Legend, pct, StackedBars, Tile, TRIGGER_LABEL } from './charts.tsx';
 
 export function SessionUsagePanel({ sessionId, onClose }: { sessionId: string; onClose: () => void }) {
   const [usage, setUsage] = useState<Usage | null>(null);
@@ -39,7 +39,8 @@ export function SessionUsagePanel({ sessionId, onClose }: { sessionId: string; o
           <>
             <div className="tiles">
               <Tile label="Tokens" value={formatTokens(t.tokens)} sub={`${t.calls} model calls`} />
-              <Tile label="API-equivalent cost" value={formatCost(t.cost)} />
+              {/* Calls of a model Ledung has no price for count nothing in the cost, and say so (#540). */}
+              <Tile label="API-equivalent cost" {...costTile(t)} />
               <Tile label="Cache read share" value={t.tokens ? pct(t.cacheRead / t.tokens) : '—'} />
               <Tile label="In subagents" value={t.tokens ? pct(t.subagentTokens / t.tokens) : '—'} />
             </div>
@@ -84,7 +85,9 @@ export function SessionUsagePanel({ sessionId, onClose }: { sessionId: string; o
                           <td className="num muted">{c.thinking ? `~${formatTokens(c.thinking)}` : ''}</td>
                           <td className="num strong">{formatTokens(c.tokens)}</td>
                           <td className="num">{c.tokens ? pct(c.cacheRead / c.tokens) : ''}</td>
-                          <td className="num">{formatCost(c.cost)}</td>
+                          {c.cost == null
+                            ? <td className="num muted nowrap" title={`Ledung has no price for ${c.model}`}>{PRICE_UNKNOWN}</td>
+                            : <td className="num">{formatCost(c.cost)}</td>}
                           <td className="num muted">{formatCost(running)}</td>
                           <td className="muted nowrap">{c.subagent ? `subagent: ${c.subagent}` : TRIGGER_LABEL[c.trigger] ?? c.trigger}</td>
                         </tr>

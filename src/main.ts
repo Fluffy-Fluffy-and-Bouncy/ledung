@@ -15,7 +15,7 @@ import { waitingCount } from './shared/waiting.ts';
 import { exercisedLine } from './platform/exercised.ts';
 import { lanNames } from './platform/network.ts';
 import { iconFiles, launchTarget, Shortcuts, startMenuFolder } from './platform/shortcuts.ts';
-import { appDir, appVersion, chatImagesDir, envSetting, PACKAGED, remoteDir, runningVersion, userDataDir } from './platform/paths.ts';
+import { appDir, appVersion, chatImagesDir, envSetting, PACKAGED, remoteDir, runningBuild, runningVersion, userDataDir } from './platform/paths.ts';
 import {
   codeIntoKept, desktopAppState, desktopAvailability, ensureApp, offersApp, openApp, openMadeApp, progressPrinter, trayOpen,
 } from './platform/desktop-app.ts';
@@ -144,6 +144,10 @@ async function main(): Promise<void> {
   manager.orders.recover();
   // Whether Claude Code is signed in, so a first start says how to sign in before a session fails on it (issue #333).
   void manager.checkSignIns();
+  // The first start of a new Ledung brings Claude Code up to the version it was built with, once (#540). In the
+  // background: the start never waits for it, and a failure leaves the page's warning with its button. Not in a Ledung
+  // with its own data folder (tests and throwaway copies, as the tray icon): it would update the computer's real Claude Code.
+  if (!envSetting('DATA_DIR')) void manager.updateClaudeAfterUpgrade(runningBuild()).catch((e) => console.log(`Claude Code: the update check at start failed: ${(e as Error).message}`));
 
   let shuttingDown = false;
   // why: what asked for it, in the log, so a stop can always be traced to its cause (#503).

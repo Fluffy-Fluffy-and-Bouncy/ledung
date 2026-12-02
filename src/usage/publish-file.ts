@@ -76,7 +76,7 @@ export function publishRange(now: number): { since: number; sinceDay: string; ho
   return { since: d.getTime(), sinceDay: localDay(d.getTime()), hourSince: Math.floor(now / HOUR) * HOUR - (PUBLISHED_HOURS - 1) * HOUR };
 }
 
-const zero = (): PublishedTotals => ({ input: 0, cacheWrite: 0, cacheRead: 0, output: 0, cost: 0, calls: 0 });
+const zero = (): PublishedTotals => ({ input: 0, cacheWrite: 0, cacheRead: 0, output: 0, cost: 0, calls: 0, unpriced: 0 });
 const add = (t: PublishedTotals, s: PublishedTotals) => {
   t.input += s.input;
   t.cacheWrite += s.cacheWrite;
@@ -84,6 +84,7 @@ const add = (t: PublishedTotals, s: PublishedTotals) => {
   t.output += s.output;
   t.cost += s.cost;
   t.calls += s.calls;
+  t.unpriced = (t.unpriced ?? 0) + (s.unpriced ?? 0);
 };
 
 export function buildPublishedUsage(input: BuildInput): PublishedUsage {

@@ -35,7 +35,7 @@ import { pipePath } from '../host/protocol.ts';
 import { recordAllowAlways } from './refusals.ts';
 import { DockerRunner } from '../runners/docker-runner.ts';
 import { LocalRunner } from '../runners/local-runner.ts';
-import { chooseClaude } from '../runners/claude-program.ts';
+import { atLeast, chooseClaude, forgetVersions, runClaudeUpdate, type ClaudeChoice, type UpdateOutcome } from '../runners/claude-program.ts';
 import { sessionEnv, type Runner } from '../runners/runner.ts';
 import type { Store } from '../store/store.ts';
 import { lineOrder, type LineEntry } from '../resources/line.ts';
@@ -115,7 +115,7 @@ import { PullRequestPoller } from './pr-poll.ts';
 import { macrosProblem, type Macro } from '../shared/macros.ts';
 import { MacroList } from './macro-list.ts';
 import { holdingStop, liftKey, nextReset, stopStates, validStop, windowName, type LiftedStops, type UsageStops } from '../usage/stops.ts';
-import type { ClaudeCodeView, ConfigStatus, ProfilesView, SkillListView, UsageStopInfo } from '../shared/protocol.ts';
+import type { ClaudeCodeView, ClaudeUpdateStatus, ConfigStatus, ProfilesView, SkillListView, UsageStopInfo } from '../shared/protocol.ts';
 import { effectiveProfiles, readWorkflowProfiles, type EffectiveProfiles } from './workflow-profiles.ts';
 import { SkillChoicesSetting, skillsFromFiles, type SkillChoices } from './skills.ts';
 import { exercisedLine } from '../platform/exercised.ts';
@@ -2296,10 +2296,74 @@ export class SessionManager {
   }
 
   /** Settings' Claude Code (issue #341): what a session started now runs, or why none can. */
-  claudeCodeView(): Promise<ClaudeCodeView> {
-    return chooseClaude(this.config.claudeExecutable).catch((e: Error) => ({
+  async claudeCodeView(): Promise<ClaudeCodeView> {
+    const view: ClaudeCodeView = await this.chooseClaudeWith(this.config.claudeExecutable).catch((e: Error) => ({
       setting: this.config.claudeExecutable, required: null, program: null, installed: null, bundled: null, problem: `Ledung could not look for Claude Code: ${e.message}`,
     }));
+    return { ...view, update: this.claudeUpdate };
+  }
+
+  /** Which Claude Code new sessions run; the tests give their own computer. */
+  chooseClaudeWith: (setting: string) => Promise<ClaudeChoice> = (setting) => chooseClaude(setting);
+  /** Runs `claude update` on a program (#540); the tests give a fake one, never the real update. */
+  runClaudeUpdateWith: (program: string) => Promise<UpdateOutcome> = runClaudeUpdate;
+  /** The last `claude update` this Ledung ran (#540), for Settings and the banner. */
+  private claudeUpdate: ClaudeUpdateStatus | null = null;
+
+  /**
+   * Runs `claude update` on the user's own Claude Code (#540; Simon, 2026-12-02, question #2669: "Warn, don't refuse,
+   * and offer to update"), one at a time, then looks again so the page shows the new version. Running sessions keep the
+   * program they started with; new ones get the new one. Never throws for the update itself: a failure is in the status.
+   */
+  updateClaude(by: 'button' | 'auto' = 'button'): Promise<ClaudeCodeView> {
+    if (this.claudeUpdate?.state === 'running') return this.claudeCodeView();
+    // Taken before any await (#540 review): the look before the update awaits, so a button press during the automatic
+    // update's start (or a double press) would otherwise pass the check above and run a second `claude update`. A
+    // second request joins the one starting.
+    this.claudeUpdateStarting ??= this.startClaudeUpdate(by).finally(() => { this.claudeUpdateStarting = null; });
+    return this.claudeUpdateStarting;
+  }
+
+  /** The update being started, until it is marked running in claudeUpdate. */
+  private claudeUpdateStarting: Promise<ClaudeCodeView> | null = null;
+
+  private async startClaudeUpdate(by: 'button' | 'auto'): Promise<ClaudeCodeView> {
+    const before = await this.claudeCodeView();
+    const program = before.installed;
+    if (!before.canUpdate || !program) throw new UserError(before.setting === 'bundled' ? 'Ledung runs its own Claude Code ("claudeExecutable": "bundled"), which comes with Ledung: there is nothing to update.' : "Ledung found no Claude Code of yours that it can update. Install it, then press Check again.");
+    this.claudeUpdate = { state: 'running', by, startedAt: Date.now(), endedAt: null, before: program.version, after: null, output: null };
+    this.publishAccounts();
+    // A run that throws (rather than reporting a failure) still ends the status, so the page never stays at "running".
+    const run = this.runClaudeUpdateWith(program.path).catch((e: Error): UpdateOutcome => ({ ok: false, output: `claude update could not run: ${e.message}` }));
+    void run.then(async (outcome) => {
+      // The version is read again from the program, not from what was read before: an update may leave the file it
+      // runs as it was (a launcher, a link, a script beside its version), so the cache would still say the old one.
+      forgetVersions();
+      const after = await this.checkClaude();
+      const version = after.installed?.version ?? null;
+      const ok = outcome.ok && !!version;
+      this.claudeUpdate = { ...this.claudeUpdate!, state: ok ? 'done' : 'failed', endedAt: Date.now(), after: version, output: ok ? null : outcome.output || 'claude update ended without saying why.' };
+      console.log(`Claude Code: claude update (${by}) ${ok ? `done, ${program.version ?? '?'} -> ${version}` : `failed: ${this.claudeUpdate.output}`}`);
+      this.publishAccounts();
+    });
+    return this.claudeCodeView();
+  }
+
+  /**
+   * On the first start of a newly installed Ledung (#540), runs `claude update` once when Claude Code is behind the
+   * version this Ledung was built with, so an update of Ledung brings Claude Code along. Once per build, whether it
+   * works or not (a failure leaves the warning and its button); never holds up the start.
+   */
+  async updateClaudeAfterUpgrade(build: string): Promise<'ran' | 'not behind' | 'seen'> {
+    const key = 'claude-auto-update-build';
+    if (this.store.getMeta(key) === build) return 'seen';
+    this.store.setMeta(key, build);
+    const view = await this.checkClaude();
+    const version = view.installed?.version;
+    if (!view.canUpdate || !view.required || !version || atLeast(version, view.required)) return 'not behind';
+    console.log(`Claude Code ${version} is behind the ${view.required} this Ledung was built with: running claude update once.`);
+    await this.updateClaude('auto').catch((e: Error) => console.log(`Claude Code: claude update could not start: ${e.message}`));
+    return 'ran';
   }
 
   /**
@@ -2377,6 +2441,7 @@ export class SessionManager {
       defaultIdentity: defaultKind ? { signInKind: defaultKind, plan: own?.plan ?? null } : null,
       choices: this.accountChoices(), signedOut: this.signedOut(),
       claudeProblem: this.claudeProblem, claudeLooked: this.claudeProblem ? this.claudeLooked : [], configFileProblems: this.accountFileProblems,
+      claudeWarning: this.claudeWarning, claudeCanUpdate: this.claudeCanUpdate, claudeUpdate: this.claudeUpdate,
     };
   }
 
@@ -2428,12 +2493,18 @@ export class SessionManager {
   async checkClaude(): Promise<ClaudeCodeView> {
     const view = await this.claudeCodeView();
     this.claudeLooked = view.looked ?? [];
-    if (view.problem !== this.claudeProblem) {
+    if (view.problem !== this.claudeProblem || (view.warning ?? null) !== this.claudeWarning || !!view.canUpdate !== this.claudeCanUpdate) {
       this.claudeProblem = view.problem;
+      this.claudeWarning = view.warning ?? null;
+      this.claudeCanUpdate = !!view.canUpdate;
       this.publishAccounts();
     }
     return view;
   }
+  /** Claude Code behind the SDK's version, run with a warning (#540); null: none. */
+  private claudeWarning: string | null = null;
+  /** Whether Ledung can run `claude update` on the Claude Code it found (#540). */
+  private claudeCanUpdate = false;
   /** Asks Claude Code in a container about a login folder there (#342); the tests give their own answers. */
   checkContainerSignInWith: (place: ContainerPlace, folder: string | null) => Promise<SignIn> = (place, folder) => checkContainerSignIn(place, folder);
   /** Removes a removed account's sign-in from Claude Code's store at that place, and nothing else (#342, R2-M4). Never throws. */
@@ -2449,6 +2520,8 @@ export class SessionManager {
     // Check again also looks for Claude Code again (issue #341): its banner has the same button.
     const [claude] = await Promise.all([this.claudeCodeView(), ...all.map((n) => this.checkSignInOf(n))]);
     this.claudeProblem = claude.problem;
+    this.claudeWarning = claude.warning ?? null;
+    this.claudeCanUpdate = !!claude.canUpdate;
     this.claudeLooked = claude.looked ?? [];
     this.publishAccounts();
   }

@@ -515,7 +515,9 @@ export class Store {
          ON CONFLICT (session_id, message_id) DO UPDATE SET
            input = MAX(input, excluded.input), cache_write = MAX(cache_write, excluded.cache_write),
            cache_read = MAX(cache_read, excluded.cache_read), output = MAX(output, excluded.output),
-           thinking = COALESCE(thinking, excluded.thinking), cost = MAX(COALESCE(cost, 0), COALESCE(excluded.cost, 0))`,
+           thinking = COALESCE(thinking, excluded.thinking),
+           -- A call without a price stays without one when recorded again, rather than becoming $0 (#540).
+           cost = CASE WHEN cost IS NULL AND excluded.cost IS NULL THEN NULL ELSE MAX(COALESCE(cost, 0), COALESCE(excluded.cost, 0)) END`,
       )
       .run(u.sessionId, u.messageId, u.at, u.model, u.input, u.cacheWrite, u.cacheRead, u.output, u.thinking, u.cost,
         u.project, u.role, u.team, u.subagent, u.branch, u.trigger, u.machine, u.account ?? 'default', u.kind ?? 'call');

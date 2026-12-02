@@ -13,7 +13,7 @@ import { HelperSettings } from '../helper/HelperViews.tsx';
 import type { HelperInfo } from '../../../src/shared/setup.ts';
 import { Fragment, useEffect, useState, type ReactNode } from 'react';
 import { BoatSlider } from './BoatSlider.tsx';
-import type { AccountChoices, AccountInfoView, BoardStatus, CertificateStatus, ConfigStatus, NewComputerInfo, ProjectInfo, RelayAdminView, RemoteStatus, SessionInfo, SourceOffer, UpdateStepView, UpdateView, UsageStopInfo } from '../../../src/shared/protocol.ts';
+import type { AccountChoices, AccountInfoView, BoardStatus, CertificateStatus, ClaudeUpdateStatus, ConfigStatus, NewComputerInfo, ProjectInfo, RelayAdminView, RemoteStatus, SessionInfo, SourceOffer, UpdateStepView, UpdateView, UsageStopInfo } from '../../../src/shared/protocol.ts';
 import { UsageStopsSettings } from './UsageStopsSettings.tsx';
 import { SkillDefaults } from './SkillPicker.tsx';
 import { ProfilesSettings } from './ProfilesSettings.tsx';
@@ -57,6 +57,8 @@ export function SettingsView(props: {
   defaultIdentity: DefaultIdentity;
   /** Accounts in the config file that could not be added or changed (issue #425). */
   accountProblems: string[];
+  /** The last `claude update` Ledung ran (#540). */
+  claudeUpdate: ClaudeUpdateStatus | null;
   usageStops: UsageStopInfo[];
   macros: Macro[];
   board: BoardStatus | null;
@@ -125,7 +127,7 @@ function GroupContent(props: GroupProps) {
         <>
           <AccountsSettings accounts={props.accounts} choices={props.accountChoices} defaultIdentity={props.defaultIdentity} configFileProblems={props.accountProblems} projects={props.projects} run={props.run} remote={props.throughPublicName} />
           <UsageStopsSettings accounts={props.accounts} usageStops={props.usageStops} run={props.run} />
-          <ClaudeCodeSettings sessions={props.sessions} />
+          <ClaudeCodeSettings sessions={props.sessions} update={props.claudeUpdate} />
           <UsagePublishSettings accounts={props.accounts} run={props.run} />
         </>
       );

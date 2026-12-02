@@ -9,7 +9,7 @@ import path from 'node:path';
 import { type Duplex, duplexPair } from 'node:stream';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { WebSocketServer, type WebSocket } from 'ws';
-import { appDir, PACKAGED, runningVersion } from '../platform/paths.ts';
+import { appDir, PACKAGED, runningBuild, runningVersion } from '../platform/paths.ts';
 import { listenAddresses } from '../platform/port-claim.ts';
 import { readRepository, sourceOffer } from './source.ts';
 import type { SessionManager } from '../sessions/manager.ts';
@@ -828,7 +828,7 @@ export class LedungServer {
     return {
       type: 'hello',
       // A release is named by its folder; the npm package's folder never changes, so by its version (#105).
-      build: PACKAGED ? `ledung@${runningVersion()}` : path.basename(appDir()),
+      build: runningBuild(),
       canRestart: !!this.opts.onRestart,
       source: this.source(),
       userName: manager.userName,
@@ -2075,7 +2075,7 @@ export class LedungServer {
         for (const s of manager.sessions()) {
           const last = s.status === 'ended' && !per[s.id] ? null : store.lastReply(s.id);
           overview.sessions[s.id] = {
-            today: per[s.id]?.today ?? 0, total: per[s.id]?.total ?? 0, costTotal: per[s.id]?.costTotal ?? 0,
+            today: per[s.id]?.today ?? 0, total: per[s.id]?.total ?? 0, costTotal: per[s.id]?.costTotal ?? 0, calls: per[s.id]?.calls ?? 0, unpriced: per[s.id]?.unpriced ?? 0,
             lastReply: last?.text ?? null, lastReplyAt: last?.at ?? null,
           };
         }
@@ -2115,6 +2115,10 @@ export class LedungServer {
       case 'POST account-choices':
         return manager.setAccountChoices(await readJson(req));
       // Check again on the sign-in banner (issue #333): runs Claude Code's own status, no tokens.
+      // "Run claude update" (#540): the user's own Claude Code updates itself, from the page or a phone like any change
+      // (sign-in cookie, Host and Origin); never from a manager's tools, which don't reach these routes.
+      case 'POST claude-update':
+        return manager.updateClaude('button');
       case 'POST signin-check':
         await manager.checkSignIns();
         return manager.accountsEvent();

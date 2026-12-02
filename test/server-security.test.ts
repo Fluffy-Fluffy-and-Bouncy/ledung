@@ -320,6 +320,32 @@ test("the sign-in banner's Check again needs the sign-in and Ledung's own origin
   assert.equal(JSON.parse(ok.body).type, 'accounts');
 });
 
+test("Run claude update needs the sign-in, Ledung's own host and origin, like every change (#540)", async () => {
+  const p = '/api/claude-update';
+  // A fake Claude Code that is behind, and a fake update: the real `claude update` never runs in a test.
+  const ran: string[] = [];
+  const before = sessions.chooseClaudeWith;
+  const beforeRun = sessions.runClaudeUpdateWith;
+  const program = { kind: 'installed' as const, path: '/fake/claude', version: '2.1.300' };
+  sessions.chooseClaudeWith = async (setting) => ({ setting, required: '2.1.334', bundled: null, installed: program, program, problem: null, warning: 'behind', canUpdate: true, looked: [] });
+  sessions.runClaudeUpdateWith = async (path) => { ran.push(path); return { ok: true, output: '' }; };
+  try {
+    assert.equal((await request({ method: 'POST', path: p, body: '{}' })).status, 401);
+    assert.equal((await request({ method: 'POST', path: p, headers: { cookie: COOKIE }, body: '{}' })).status, 403);
+    assert.equal((await request({ method: 'POST', path: p, headers: { cookie: COOKIE, origin: 'https://evil.example' }, body: '{}' })).status, 403);
+    assert.equal((await request({ method: 'POST', path: p, headers: { host: 'evil.example:80', cookie: COOKIE, origin: 'http://evil.example:80' }, body: '{}' })).status, 403, 'another host');
+    assert.deepEqual(ran, [], 'nothing ran for a refused request');
+    const ok = await request({ method: 'POST', path: p, headers: { cookie: COOKIE, origin: ORIGIN }, body: '{}' });
+    assert.equal(ok.status, 200);
+    assert.equal(JSON.parse(ok.body).update.state, 'running');
+    await new Promise((r) => setTimeout(r, 50));
+    assert.deepEqual(ran, ['/fake/claude']);
+  } finally {
+    sessions.chooseClaudeWith = before;
+    sessions.runClaudeUpdateWith = beforeRun;
+  }
+});
+
 test("project name colours need the sign-in and Ledung's own origin, like every change (issue #83)", async () => {
   const p = '/api/projects/p/colours';
   const body = JSON.stringify({ manager: 'teal', sessions: 'same' });

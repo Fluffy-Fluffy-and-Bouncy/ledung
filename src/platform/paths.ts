@@ -120,3 +120,8 @@ export function runningVersion(read: () => string = appVersion): string {
   loadedVersion ??= read();
   return loadedVersion;
 }
+
+/** The build this process runs, as the page names it: a release by its folder, the npm package by its version (#105). */
+export function runningBuild(): string {
+  return PACKAGED ? `ledung@${runningVersion()}` : path.basename(appDir());
+}

@@ -7,6 +7,7 @@ import type {
   AccountChoices, AccountInfoView, ChatsInfo, ContainerInfoView, EffortLevel, FolderListingView, MachineInfo, McpServerInfo, ModelChoice, OutboxView, Overview, ProjectInfo, PermissionDecision, PermissionMode, Priority, ProjectFileView, TurnResource, TypicalCost, QuestionInfo, SessionInfo, SessionUsage, StoredMessage, UpdateView, UsageFilter, UsageReport, WorkflowCheckView,
   NewComputerInfo, RelayAdminView, RelayInviteInfo, RelayOwnersView,
   ClaudeCodeView,
+  ClaudeUpdateStatus,
   ProfilesView,
   SkillListView, SignInProblem,
   ShortcutAction, ShortcutsView, TrayView,
@@ -409,7 +410,7 @@ export const api = {
   /** The sidebar order (issue #88): all projects, or one row's siblings, in their new order. */
   orderProjects: (names: string[]) => call<ProjectInfo[]>('POST', '/api/projects-order', { names }),
   orderSessions: (ids: string[]) => call('POST', '/api/sessions-order', { ids }),
-  accounts: () => call<{ accounts: AccountInfoView[]; defaultIdentity: unknown; choices: AccountChoices; signedOut?: SignInProblem[]; claudeProblem?: string | null; claudeLooked?: string[]; configFileProblems?: string[] }>('GET', '/api/accounts'),
+  accounts: () => call<{ accounts: AccountInfoView[]; defaultIdentity: unknown; choices: AccountChoices; signedOut?: SignInProblem[]; claudeProblem?: string | null; claudeLooked?: string[]; claudeWarning?: string | null; claudeCanUpdate?: boolean; claudeUpdate?: ClaudeUpdateStatus | null; configFileProblems?: string[] }>('GET', '/api/accounts'),
   /** Check again on the sign-in banner (issue #333); answers with the problems as they are now (#455). */
   checkSignIn: () => call<{ signedOut?: SignInProblem[]; claudeProblem?: string | null }>('POST', '/api/signin-check'),
   addAccount: (a: { name: string; containerDir?: string }) => call<AccountInfoView>('POST', '/api/accounts', a),
@@ -441,6 +442,8 @@ export const api = {
   profiles: () => call<ProfilesView>('GET', '/api/profiles'),
   /** Which Claude Code new sessions run, or why none can (#341); asking also refreshes the page's banner. */
   claudeCode: () => call<ClaudeCodeView>('GET', '/api/claude-code'),
+  /** Runs `claude update` on the user's own Claude Code (#540); the result comes with the accounts event. */
+  updateClaude: () => call<ClaudeCodeView>('POST', '/api/claude-update'),
   browseContainer: (container: string, user: string, path?: string) =>
     call<FolderListingView>('GET', `/api/browse-container?${new URLSearchParams({ container, user, path: path ?? '' }).toString()}`),
   workflowCheck: (path?: string, config?: string, workflow?: string) =>
