@@ -673,7 +673,7 @@ function QuestionPage({ ctx, item, list, onAnswered }: { ctx: DeskContext; item:
       // preventDefault: otherwise the digit also lands in the Other box that picking it focuses.
       const n = Number(e.key);
       if (n <= v.options.length) { e.preventDefault(); pick(v.options[n - 1]!.key); }
-      else if (n === otherKey) { e.preventDefault(); pick('other'); }
+      else if (n === otherKey) { e.preventDefault(); pick('other'); setTimeout(() => document.querySelector<HTMLElement>('.opts-block textarea')?.focus()); }
     } else if (k === 'n' && takesNote) { e.preventDefault(); noteRef.current?.focus(); }
   });
 

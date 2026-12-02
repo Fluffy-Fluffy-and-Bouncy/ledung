@@ -11,6 +11,7 @@ import { imageUrl, ProjectImage } from './ProjectImage.tsx';
 import { usePlainTyping } from '../usePlainTyping.ts';
 import { coarsePointer } from '../coarsePointer.ts';
 import { Withdraw } from './Withdraw.tsx';
+import { useRoving } from '../roving.ts';
 
 /** A folded text file shows this many lines. */
 const FOLDED_LINES = 8;
@@ -35,15 +36,17 @@ export function ReviewSections({ review, sessionId }: { review: ReviewDetails; s
 export function ReviewEvidenceList(props: { q: QuestionInfo; evidence: ReviewEvidence[]; shown: number | null; onShow: (i: number | null) => void; heading?: boolean }) {
   const { q, evidence } = props;
   const images = evidence.filter((e) => e.kind !== 'text');
+  // The thumbnails are one Tab stop; ← / → move between them (issue #542).
+  const rove = useRoving(images.length, 0);
   return (
     <section className="block">
       {/* In a request's Evidence block (issue #502) the block has the heading. */}
       {props.heading !== false && <h4>Evidence</h4>}
       {images.length > 0 && (
-        <div className="rev-thumbs">
+        <div className="rev-thumbs" role="toolbar" aria-label="Evidence images" {...rove.group}>
           {images.map((e, i) => (
             <figure key={i}>
-              <Thumb q={q} ev={e} onOpen={() => props.onShow(i)} />
+              <Thumb q={q} ev={e} tabIndex={rove.tabIndex(i)} onOpen={() => props.onShow(i)} />
               <figcaption>{e.caption}</figcaption>
             </figure>
           ))}
@@ -58,10 +61,10 @@ export function ReviewEvidenceList(props: { q: QuestionInfo; evidence: ReviewEvi
 }
 
 /** A screenshot's thumbnail; one that can't be shown says so, and opening it large gives the reason. */
-function Thumb({ q, ev, onOpen }: { q: QuestionInfo; ev: ReviewEvidence; onOpen: () => void }) {
+function Thumb({ q, ev, tabIndex, onOpen }: { q: QuestionInfo; ev: ReviewEvidence; tabIndex: number; onOpen: () => void }) {
   const [broken, setBroken] = useState(false);
   return (
-    <button className="rev-thumb" aria-label={`Open large: ${ev.caption}`} onClick={onOpen}>
+    <button className="rev-thumb" tabIndex={tabIndex} data-rove="" aria-label={`Open large: ${ev.caption}`} onClick={onOpen}>
       {broken ? <span className="rev-thumb-problem">Can't be shown</span> : <img src={imageUrl(q.sessionId, ev.file)} alt="" onError={() => setBroken(true)} />}
     </button>
   );

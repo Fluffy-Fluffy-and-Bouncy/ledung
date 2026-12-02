@@ -2,9 +2,10 @@
 // of Ledung's own, a plain question and each decision of a request (issue #502). Simon, 2026-11-24, after trying the
 // preview: "I like the existing options we have, where we put border based on who recommends what. I think the
 // decisions should use the same layout, and be able to stack multiple of them."
-import { Fragment, useEffect, useRef, type CSSProperties, type ReactNode } from 'react';
+import { Fragment, useId, useRef, type CSSProperties, type ReactNode } from 'react';
 import { disagree, MAX_BORDER_PARTS, type DeskOpinion, type DeskOption } from '../../../src/shared/questions.ts';
 import { usePlainTyping } from '../usePlainTyping.ts';
+import { useRoving } from '../roving.ts';
 
 /** What the pick marks on the options mean, for the opinions this question has. */
 export function Legend({ opinions, whoOf }: { opinions: DeskOpinion[]; whoOf: (o: DeskOpinion) => string }) {
@@ -58,13 +59,16 @@ export interface OptionsDeskProps {
 export function OptionsDesk(p: OptionsDeskProps) {
   const typing = usePlainTyping();
   const otherRef = useRef<HTMLTextAreaElement>(null);
-  useEffect(() => { if (p.selected === 'other') otherRef.current?.focus(); }, [p.selected]);
+  const uid = useId();
   const ops = p.opinions;
   // Up to five opinions split each option's border, one part each; more are named in writing (issue #96).
   const split = ops.length <= MAX_BORDER_PARTS;
   const whoOf = (o: DeskOpinion) => o.who ?? p.asker;
   const part = (i: number) => ({ '--i': i, '--n': ops.length }) as CSSProperties;
   const otherKey = p.options.length + 1;
+  // The options are one Tab stop; ↑ / ↓ move between them (issue #542). Tab lands on the picked one, else the first.
+  const picked = p.open ? (p.selected === 'other' ? p.options.length : p.options.findIndex((o) => o.key === p.selected)) : p.options.findIndex((o) => o.key === p.chosen);
+  const rove = useRoving(p.options.length + (p.open ? 1 : 0), picked);
   const pickLabel = (key: string) => {
     const i = p.options.findIndex((o) => o.key === key);
     return i < 0 ? key : `${i + 1} · ${p.options[i]!.label.replace(/\*\*/g, '')}`;
@@ -76,15 +80,17 @@ export function OptionsDesk(p: OptionsDeskProps) {
           <h4>{p.heading}</h4>
           {p.intro}
           {p.options.length > 0 && <Legend opinions={ops} whoOf={whoOf} />}
-          <div className="opts" role="radiogroup" aria-label={p.ariaLabel ?? 'Options'}>
+          <div className="opts" role="radiogroup" aria-label={p.ariaLabel ?? 'Options'} {...rove.group}>
             {p.options.map((o, i) => {
               const on = p.open ? p.selected === o.key : p.chosen === o.key;
               return (
-                <button key={o.key} className={`opt${on ? ' on' : ''}`} role="radio" aria-checked={on} disabled={!p.open} onClick={() => p.onPick(o.key)}>
-                  <span className="k">{i + 1}</span>
+                <button key={o.key} className={`opt${on ? ' on' : ''}`} role="radio" aria-checked={on} disabled={!p.open} tabIndex={rove.tabIndex(i)} data-rove="" onClick={() => p.onPick(o.key)}
+                  // A short name for a screen reader (issue #542): the number and label; the detail and cost are read as its description.
+                  aria-label={`${i + 1}: ${o.label.replace(/\*\*/g, '')}`} aria-describedby={o.detail || o.cost ? `${uid}-${i}` : undefined} aria-keyshortcuts={i < 9 ? String(i + 1) : undefined}>
+                  <span className="k" aria-hidden="true">{i + 1}</span>
                   <span className="lab">{p.structured && <span className="letter">{o.key}</span>}{o.label.replace(/\*\*/g, '')}</span>
-                  {o.detail && <span className="det prose">{p.md(o.detail)}</span>}
-                  {o.cost && <span className="cost muted"><b>Cost</b> · {o.cost}</span>}
+                  {o.detail && <span className="det prose" id={`${uid}-${i}`}>{p.md(o.detail)}</span>}
+                  {o.cost && <span className="cost muted" id={o.detail ? undefined : `${uid}-${i}`}><b>Cost</b> · {o.cost}</span>}
                   {split && ops.map((op, j) => op.pick === o.key && (
                     <Fragment key={j}>
                       <span className={`edge${j === 0 ? ' first' : ''}${j === ops.length - 1 ? ' last' : ''}`} style={part(j)} />
@@ -100,15 +106,16 @@ export function OptionsDesk(p: OptionsDeskProps) {
               );
             })}
             {p.open && (
-              <button className={`opt${p.selected === 'other' ? ' on' : ''}`} role="radio" aria-checked={p.selected === 'other'} onClick={() => p.onPick('other')}>
-                <span className="k">{otherKey}</span>
+              <button className={`opt${p.selected === 'other' ? ' on' : ''}`} role="radio" aria-checked={p.selected === 'other'} tabIndex={rove.tabIndex(p.options.length)} data-rove="" aria-label={`${otherKey}: Other answer, in your own words`} aria-keyshortcuts={otherKey <= 9 ? String(otherKey) : undefined} onClick={() => { p.onPick('other'); setTimeout(() => otherRef.current?.focus()); }}>
+                <span className="k" aria-hidden="true">{otherKey}</span>
                 <span className="lab">Other answer</span>
                 <span className="det">{p.otherHint}</span>
               </button>
             )}
           </div>
           {p.open && p.selected === 'other' && (
-            <textarea {...typing} ref={otherRef} className="box" aria-label="Your answer, in your own words" placeholder="Your answer, in your own words" value={p.other} onChange={(e) => p.onOther(e.target.value)} />
+            // Part of its decision: reached by the Other option (Enter or its number puts the cursor here), not a Tab stop of its own.
+            <textarea {...typing} ref={otherRef} tabIndex={-1} className="box" aria-label="Your answer, in your own words" placeholder="Your answer, in your own words" value={p.other} onChange={(e) => p.onOther(e.target.value)} />
           )}
         </section>
       )}

@@ -15,7 +15,10 @@ import { api } from '../api.ts';
 import { questionLabel } from '../nameTint.ts';
 import { draftParts, emptyRequestDraft, isEmptyDraft, nextOpen, onDraftChanged, openParts, readDraft, rebaseDraft, requestDrafts, sameDraft, type RequestDraft } from '../requestDraft.ts';
 import { emptyDraft as emptyShotDraft, type ShotDraft } from '../shotDrafts.ts';
+import { requestKey } from '../requestKeys.ts';
 import { usePlainTyping } from '../usePlainTyping.ts';
+import { useRoving } from '../roving.ts';
+import { onMac } from './MacroChips.tsx';
 import type { Item } from '../waitingLists.ts';
 import { RunLine } from './FlowRuns.tsx';
 import { Markdown } from './Markdown.tsx';
@@ -150,18 +153,24 @@ export function RequestPage({ ctx, item, list, onAnswered }: { ctx: DeskContext;
   const left = openParts(m, draft);
   const order = [...m.decisions.map((x) => partId(x.key)), ...(m.signOff ? ['sign-off'] : [])];
   const judged = Object.values(draft.judged).filter((j) => j?.verdict).length;
+  // The sign-off's two buttons and the screenshot thumbnails are one Tab stop each, arrows inside (issue #542).
+  const signRove = useRoving(2, draft.signOff.verdict === 'changes' ? 1 : 0);
+  const shotRove = useRoving(q.shots?.length ?? 0, 0);
 
   const pick = (key: string, option: string) => setDraft({ ...draft, decisions: { ...draft.decisions, [key]: { pick: option } } });
   const setOther = (key: string, other: string) => setDraft({ ...draft, decisions: { ...draft.decisions, [key]: { other } } });
   const setSignOff = (s: RequestDraft['signOff']) => setDraft({ ...draft, signOff: s });
 
+  // Set at once, not on the next render, so two quick presses of Ctrl+Enter never send twice (issue #542, Done 9).
+  const sending = useRef(false);
   const send = async () => {
-    if (!open || busy) return;
+    if (!open || busy || sending.current) return;
     if (left.length) {
       setErr(`${left.length} to answer first.`);
       jump(nextOpen(order, left, null, 1));
       return;
     }
+    sending.current = true;
     setBusy(true);
     setErr('');
     try {
@@ -171,6 +180,8 @@ export function RequestPage({ ctx, item, list, onAnswered }: { ctx: DeskContext;
     } catch (e) {
       setErr((e as Error).message);
       setBusy(false);
+    } finally {
+      sending.current = false;
     }
   };
   const withdraw = async () => {
@@ -191,52 +202,98 @@ export function RequestPage({ ctx, item, list, onAnswered }: { ctx: DeskContext;
     setTimeout(() => {
       const el = document.querySelector<HTMLElement>(`[data-part="${CSS.escape(id)}"]`);
       el?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
-      el?.querySelector<HTMLElement>('button.opt, button.allow, textarea')?.focus({ preventScroll: true });
+      // The part's Tab stop: the option or sign-off button that holds it (issue #542), else its box.
+      el?.querySelector<HTMLElement>('[data-rove][tabindex="0"], textarea')?.focus({ preventScroll: true });
     });
   };
   const currentPart = () => (document.activeElement as HTMLElement | null)?.closest<HTMLElement>('[data-part]')?.dataset.part ?? null;
 
+  /** After a pick by key, the focus goes on to the next part still open, or to Send when none is (issue #542). */
+  const onwards = (done: string) => {
+    const next = nextOpen(order, left.filter((p) => p !== done), done, 1);
+    if (next) jump(next);
+    else setTimeout(focusSend);
+  };
+  // The rail's Send on a wide screen, the bar's on a phone: whichever is shown.
+  const focusSend = () => [...document.querySelectorAll<HTMLElement>('.req-rail button.primary, .req-bar button.primary')].find((b) => b.offsetParent !== null)?.focus();
+  const focusBox = (part: string) => setTimeout(() => document.querySelector<HTMLElement>(`[data-part="${CSS.escape(part)}"] textarea`)?.focus());
+  /** Opens or closes an evidence image large; closing puts the focus back on its thumbnail (as the review page did). */
+  const showEvidence = (i: number | null) => {
+    const was = evidenceShown;
+    setEvidenceShown(i);
+    if (i === null && was !== null) setTimeout(() => document.querySelectorAll<HTMLElement>('.rev-thumb')[was]?.focus());
+  };
+  const evidenceImages = (q.details?.review?.evidence ?? []).filter((x) => x.kind !== 'text').length;
+
   useKeys((e, inText) => {
-    // The large views take the keys while they are open (they close with Esc).
-    if (shotsAt !== null) return;
-    if (evidenceShown !== null) {
-      if (e.key === 'Escape') { e.preventDefault(); setEvidenceShown(null); }
-      return;
+    const active = document.activeElement as HTMLElement | null;
+    // An unfolded text file scrolls with the arrow keys: they move in it, not to another request.
+    const inLog = !!active?.closest('.rev-text-body');
+    const a = requestKey({
+      key: e.key, ctrl: e.ctrlKey, meta: e.metaKey, alt: e.altKey, shift: e.shiftKey, repeat: e.repeat,
+      inText: inText || inLog,
+      nothingFocused: !active || active === document.body,
+      part: currentPart(),
+      open,
+      decisions: m.decisions.map((x) => ({ id: partId(x.key), options: x.options.length })),
+      signOff: m.signOff,
+      left,
+      shots: shots.length,
+      large: shotsAt !== null ? { kind: 'shots' } : evidenceShown !== null ? { kind: 'evidence', at: evidenceShown, count: evidenceImages } : null,
+    });
+    if (!a) return;
+    if (a.do !== 'sidebar' && a.do !== 'conversation' && a.do !== 'step' && a.do !== 'back' && a.do !== 'blur') e.preventDefault();
+    switch (a.do) {
+      case 'swallow': return;
+      case 'send':
+        // Something still open is shown on the page, so a large view over it closes first.
+        if (left.length) { setShotsAt(null); setEvidenceShown(null); }
+        void send();
+        return;
+      case 'blur': active?.blur(); return;
+      case 'back': props.onOpenQuestion(null); return;
+      case 'part': jump(nextOpen(order, left.length ? left : order, currentPart(), a.dir)); return;
+      case 'pick': {
+        const x = m.decisions.find((d) => partId(d.key) === a.part)!;
+        pick(x.key, x.options[a.option]!.key);
+        onwards(a.part);
+        return;
+      }
+      case 'other': {
+        const x = m.decisions.find((d) => partId(d.key) === a.part)!;
+        setOther(x.key, draft.decisions[x.key]?.other ?? '');
+        focusBox(a.part);
+        return;
+      }
+      case 'signOff':
+        setSignOff({ ...draft.signOff, verdict: a.verdict });
+        if (a.verdict === 'changes') focusBox('sign-off'); else onwards('sign-off');
+        return;
+      case 'judge': {
+        // The view mounts within this key press and listens on window: the key that opened it mustn't judge there too.
+        e.stopPropagation();
+        const first = shots.findIndex((_, i) => !draft.judged[i]?.verdict);
+        setShotsAt(first < 0 ? 0 : first);
+        return;
+      }
+      case 'note': setNoteOpen(true); setTimeout(() => (noteRef.current?.offsetParent ? noteRef.current : document.querySelector<HTMLElement>('.req-phone-note textarea'))?.focus()); return;
+      case 'sidebar': props.onToggleSidebar(); return;
+      case 'conversation': props.onGoToConversation(q.id); return;
+      case 'step': step(a.dir); return;
+      case 'evidence': showEvidence(a.to); return;
+      case 'enter':
+        if (a.last) focusSend();
+        // The top of the request's own content, so Tab goes on in reading order: evidence, options, note, Send.
+        else [...document.querySelectorAll<HTMLElement>('.req-blocks :is(a[href], button, textarea, summary, [tabindex="0"]):not([tabindex="-1"])')].find((x) => !x.matches(':disabled') && x.offsetParent !== null)?.focus();
+        return;
+      case 'trap': {
+        // The large image is a dialog: Tab stays in it, so Enter can't press something on the page behind it.
+        const inside = [...document.querySelectorAll<HTMLElement>('.rev-large button')];
+        const at = inside.indexOf(active as HTMLElement);
+        inside[(at + (a.back ? -1 : 1) + inside.length) % inside.length]?.focus();
+        return;
+      }
     }
-    if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') { e.preventDefault(); void send(); return; }
-    if (e.key === 'Escape') {
-      if (inText) (document.activeElement as HTMLElement).blur(); else props.onOpenQuestion(null);
-      return;
-    }
-    if (e.altKey && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
-      e.preventDefault();
-      jump(nextOpen(order, left.length ? left : order, currentPart(), e.key === 'ArrowDown' ? 1 : -1));
-      return;
-    }
-    if (inText || e.ctrlKey || e.metaKey || e.altKey) return;
-    const k = e.key.toLowerCase();
-    const part = currentPart();
-    // Inside a decision, its option keys pick; inside the sign-off, A and C (design section 5).
-    if (open && part?.startsWith('d:') && /^[1-9]$/.test(e.key)) {
-      const x = m.decisions.find((d) => partId(d.key) === part);
-      const n = Number(e.key);
-      if (x && n <= x.options.length) { e.preventDefault(); pick(x.key, x.options[n - 1]!.key); jump(nextOpen(order, left.filter((p) => p !== part), part, 1)); }
-      else if (x && n === x.options.length + 1) { e.preventDefault(); setOther(x.key, draft.decisions[x.key]?.other ?? ''); setTimeout(() => document.querySelector<HTMLElement>(`[data-part="${CSS.escape(part)}"] textarea`)?.focus()); }
-      return;
-    }
-    if (open && part === 'sign-off' && (k === 'a' || k === 'c')) {
-      e.preventDefault();
-      setSignOff({ ...draft.signOff, verdict: k === 'a' ? 'accept' : 'changes' });
-      if (k === 'c') setTimeout(() => document.querySelector<HTMLElement>('[data-part="sign-off"] textarea')?.focus());
-      return;
-    }
-    const nothingFocused = !document.activeElement || document.activeElement === document.body;
-    if (k === 's') props.onToggleSidebar();
-    else if (k === 'c') props.onGoToConversation(q.id);
-    else if (k === 'n' && open) { e.preventDefault(); setNoteOpen(true); setTimeout(() => noteRef.current?.focus()); }
-    // ← / → move between requests only when nothing on the page has focus (design section 5).
-    else if (nothingFocused && e.key === 'ArrowRight') step(1);
-    else if (nothingFocused && e.key === 'ArrowLeft') step(-1);
   });
 
   const asker = nameOf(q.sessionId);
@@ -300,14 +357,14 @@ export function RequestPage({ ctx, item, list, onAnswered }: { ctx: DeskContext;
     <section className="req-block">
       <h4 className="req-head">Evidence</h4>
       {v.evidence && <details className="ev"><summary>What was checked</summary><div className="prose">{md(v.evidence)}</div></details>}
-      {evidenceFiles.length > 0 && <ReviewEvidenceList q={q} evidence={evidenceFiles} shown={evidenceShown} onShow={setEvidenceShown} heading={false} />}
+      {evidenceFiles.length > 0 && <ReviewEvidenceList q={q} evidence={evidenceFiles} shown={evidenceShown} onShow={showEvidence} heading={false} />}
       {shots.length > 0 && (
         <div className="req-shots-row">
-          <div className="req-shot-thumbs">
+          <div className="req-shot-thumbs" role="toolbar" aria-label="Screenshots to judge" {...shotRove.group}>
             {shots.map((s, i) => {
               const j = open ? draft.judged[i] : sentJudged[i];
               return (
-                <button key={i} className="thumb" aria-label={`Open large to judge: ${s.group} ${s.path}`} onClick={() => setShotsAt(i)}>
+                <button key={i} className="thumb" tabIndex={shotRove.tabIndex(i)} data-rove="" aria-label={`Open large to judge: ${s.group} ${s.path}`} onClick={() => setShotsAt(i)}>
                   <img src={imageUrl(q.sessionId, s.path)} alt="" />
                   <span className={`vdot${j?.verdict ? ` ${j.verdict}` : ''}${j?.note?.trim() ? ' n' : ''}`} />
                 </button>
@@ -335,7 +392,7 @@ Note: `))?.key ?? null
       : a?.pick ?? null;
     const heading = m.preset === 'question' ? 'Options' : m.decisions.length > 1 ? `${n + 1} · ${plainColours(x.title)}` : plainColours(x.title);
     return (
-      <div key={x.key} className={`req-decision${m.preset === 'question' ? ' req-question' : ''}`} data-part={partId(x.key)}>
+      <div key={x.key} className={`req-decision${m.preset === 'question' ? ' req-question' : ''}`} data-part={partId(x.key)} role="group" aria-label={m.decisions.length > 1 ? `Decision ${n + 1} of ${m.decisions.length}: ${plainColours(x.title)}` : plainColours(x.title)}>
         <OptionsDesk
           heading={heading}
           intro={m.preset !== 'question' && x.issue ? <div className="issue prose">{md(x.issue)}</div> : undefined}
@@ -362,17 +419,17 @@ Note: `))?.key ?? null
   const signOffBlock = m.signOff && (() => {
     const s = open ? draft.signOff : sent?.signOff ? { verdict: sent.signOff.verdict, note: sent.signOff.note ?? '' } : null;
     return (
-      <section className="req-block" data-part="sign-off">
+      <section className="req-block" data-part="sign-off" role="group" aria-label="Sign-off">
         <h4 className="req-head">Sign-off</h4>
         {signOffOpinions.length > 0 && (
           <div className="req-opinions">{signOffOpinions.map((o, j) => <div key={j} className="req-opinion"><b>{o.who}</b>{o.why ? <div className="prose">{md(o.why)}</div> : null}</div>)}</div>
         )}
         {open ? (
           <>
-            <div className="send">
+            <div className="send" role="radiogroup" aria-label="Verdict" {...signRove.group}>
               {/* A choice here, not a send: only the chosen one is coloured (Send is in the rail). */}
-              <button className={s?.verdict === 'accept' ? 'allow on' : 'sign-choice'} aria-pressed={s?.verdict === 'accept'} onClick={() => setSignOff({ ...draft.signOff, verdict: 'accept' })}>Accepted</button>
-              <button className={s?.verdict === 'changes' ? 'deny on' : 'sign-choice'} aria-pressed={s?.verdict === 'changes'} onClick={() => setSignOff({ ...draft.signOff, verdict: 'changes' })}>Changes needed</button>
+              <button className={s?.verdict === 'accept' ? 'allow on' : 'sign-choice'} role="radio" aria-checked={s?.verdict === 'accept'} tabIndex={signRove.tabIndex(0)} data-rove="" aria-keyshortcuts="1 A" onClick={() => setSignOff({ ...draft.signOff, verdict: 'accept' })}><span className="kn" aria-hidden="true">1</span>Accepted</button>
+              <button className={s?.verdict === 'changes' ? 'deny on' : 'sign-choice'} role="radio" aria-checked={s?.verdict === 'changes'} tabIndex={signRove.tabIndex(1)} data-rove="" aria-keyshortcuts="2 C" onClick={() => setSignOff({ ...draft.signOff, verdict: 'changes' })}><span className="kn" aria-hidden="true">2</span>Changes needed</button>
             </div>
             <label className="muted rev-box-label" htmlFor={`req-sign-${q.id}`}>{s?.verdict === 'changes' ? 'What needs changing (required)' : 'A note with the sign-off (optional)'}</label>
             <textarea {...typing} id={`req-sign-${q.id}`} className="box" value={draft.signOff.note} onChange={(e) => setSignOff({ ...draft.signOff, note: e.target.value })} />
@@ -401,8 +458,10 @@ Note: `))?.key ?? null
     </section>
   );
 
+  const mac = onMac();
+  const sendShortcut = mac ? 'Meta+Enter' : 'Control+Enter';
   const sendButton = (cls = '') => (
-    <button className={`primary${cls}`} disabled={busy} aria-disabled={left.length > 0} onClick={() => void send()}>Send answer</button>
+    <button className={`primary${cls}`} disabled={busy} aria-disabled={left.length > 0} aria-keyshortcuts={sendShortcut} aria-label={left.length ? `Send answer (${left.length} still to answer)` : 'Send answer'} onClick={() => void send()}>Send answer</button>
   );
   const noteBox = (
     <textarea {...typing} className="box" aria-label="Note to the asker" placeholder="Anything to go with the answer" value={draft.note} onChange={(e) => setDraft({ ...draft, note: e.target.value })} />
@@ -440,7 +499,7 @@ Note: `))?.key ?? null
         {sendButton()}
         {left.length > 0 && <span className="muted">needs {left.length} more</span>}
       </div>
-      <span className="muted send-hint"><kbd>Ctrl</kbd>/<kbd>⌘</kbd>+<kbd>Enter</kbd> sends</span>
+      <span className="muted send-hint"><kbd>{mac ? '⌘' : 'Ctrl'}</kbd>+<kbd>Enter</kbd> sends</span>
       {err && <p className="status error" role="status">{err}</p>}
       <Withdraw busy={busy} onWithdraw={() => void withdraw()} />
     </aside>
@@ -467,12 +526,19 @@ Note: `))?.key ?? null
             {open && noteOpen && <section className="req-block req-phone-note"><label className="lbl">Note to the asker</label>{noteBox}</section>}
             {/* The rail's draft line and Withdraw, which a phone hides with the rail (acceptance round 1: Withdraw out of reach at 390 px). */}
             {open && <div className="req-phone-only">{draftStatus}<Withdraw busy={busy} onWithdraw={() => void withdraw()} /></div>}
-            <div className="keys">
+            {/* The short line first (issue #542, Done 5); the rest under it. Both hidden on a touch screen. */}
+            {open && (
+              <div className="keys req-keys" aria-hidden="true">
+                <span><kbd>1</kbd>–<kbd>9</kbd> pick</span><span><kbd>↑</kbd><kbd>↓</kbd> move</span><span><kbd>Tab</kbd> next part</span><span><kbd>{mac ? '⌘' : 'Ctrl'}</kbd>+<kbd>Enter</kbd> send</span><span><kbd>Esc</kbd> back</span>
+              </div>
+            )}
+            <div className="keys req-keys-more">
+              {open && <span><kbd>Space</kbd> or <kbd>Enter</kbd> picks the focused option</span>}
               {open && <span><kbd>Alt</kbd>+<kbd>↓</kbd><kbd>↑</kbd> next / previous open part</span>}
-              {open && <span>In a decision <kbd>1</kbd>–<kbd>9</kbd> pick</span>}
               {open && m.signOff && <span>In the sign-off <kbd>A</kbd> accepted, <kbd>C</kbd> changes</span>}
               {open && <span><kbd>N</kbd> note</span>}
-              <span><kbd>←</kbd><kbd>→</kbd> previous / next</span><span><kbd>C</kbd> conversation</span><span><kbd>Esc</kbd> queue</span><span><kbd>S</kbd> sidebar</span>
+              {evidenceImages > 0 && <span>On a large image <kbd>←</kbd><kbd>→</kbd> the others</span>}
+              <span><kbd>←</kbd><kbd>→</kbd> previous / next request</span><span><kbd>C</kbd> conversation</span><span><kbd>S</kbd> sidebar</span>
             </div>
           </div>
           {rail}

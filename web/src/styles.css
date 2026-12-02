@@ -2255,6 +2255,16 @@ button.link-button:hover:not(:disabled) { border: none; }
 .req-decision .opts-block { margin-top: 0; }
 .req-decision .opts-block > h4 { font-size: 0.95rem; text-transform: none; letter-spacing: 0; color: var(--text); }
 .req-decision.req-question .opts-block > h4 { font-size: 0.8rem; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); }
+/* Keyboard focus on a request page (issue #542, Done 5): a ring in the text colour with a gap, so it reads in dark and
+   light and stays apart from a chosen option's accent outline, which is drawn over the gap. */
+.request-view :is(button, a, summary, [tabindex]):focus-visible, .rev-large button:focus-visible { outline: none; box-shadow: 0 0 0 3px var(--bg), 0 0 0 5px var(--text); }
+.request-view .opt.on:focus-visible { outline: 2px solid var(--accent); }
+.request-view .req-block .send button.on:focus-visible { outline: none; }
+/* The sign-off's number keys, shown as the options show theirs. */
+.req-block .send .kn { display: inline-grid; place-items: center; min-width: 1.3em; height: 1.3em; margin-right: 0.45em; border-radius: 4px; border: 1px solid currentColor; font-family: ui-monospace, Consolas, monospace; font-size: 0.8em; opacity: 0.8; }
+.req-keys { margin-top: 1.2rem; color: var(--text); }
+.req-keys + .req-keys-more { margin-top: 0.3rem; }
+@media (max-width: 760px) { .req-keys, .req-keys-more { display: none; } }
 
 /* A project's Signature group (issue #513): a text per place, the label beside it, stacked on a narrow screen. */
 .signature { display: flex; flex-direction: column; gap: 0.5rem; max-width: 52rem; }
