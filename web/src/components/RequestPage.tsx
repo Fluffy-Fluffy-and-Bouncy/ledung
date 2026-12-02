@@ -17,6 +17,7 @@ import { draftParts, emptyRequestDraft, isEmptyDraft, nextOpen, onDraftChanged, 
 import { emptyDraft as emptyShotDraft, type ShotDraft } from '../shotDrafts.ts';
 import { requestKey } from '../requestKeys.ts';
 import { usePlainTyping } from '../usePlainTyping.ts';
+import { useRoving } from '../roving.ts';
 import { onMac } from './MacroChips.tsx';
 import type { Item } from '../waitingLists.ts';
 import { RunLine } from './FlowRuns.tsx';
@@ -152,6 +153,9 @@ export function RequestPage({ ctx, item, list, onAnswered }: { ctx: DeskContext;
   const left = openParts(m, draft);
   const order = [...m.decisions.map((x) => partId(x.key)), ...(m.signOff ? ['sign-off'] : [])];
   const judged = Object.values(draft.judged).filter((j) => j?.verdict).length;
+  // The sign-off's two buttons and the screenshot thumbnails are one Tab stop each, arrows inside (issue #542).
+  const signRove = useRoving(2, draft.signOff.verdict === 'changes' ? 1 : 0);
+  const shotRove = useRoving(q.shots?.length ?? 0, 0);
 
   const pick = (key: string, option: string) => setDraft({ ...draft, decisions: { ...draft.decisions, [key]: { pick: option } } });
   const setOther = (key: string, other: string) => setDraft({ ...draft, decisions: { ...draft.decisions, [key]: { other } } });
@@ -198,7 +202,8 @@ export function RequestPage({ ctx, item, list, onAnswered }: { ctx: DeskContext;
     setTimeout(() => {
       const el = document.querySelector<HTMLElement>(`[data-part="${CSS.escape(id)}"]`);
       el?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
-      el?.querySelector<HTMLElement>('button.opt, button.allow, button.sign-choice, textarea')?.focus({ preventScroll: true });
+      // The part's Tab stop: the option or sign-off button that holds it (issue #542), else its box.
+      el?.querySelector<HTMLElement>('[data-rove][tabindex="0"], textarea')?.focus({ preventScroll: true });
     });
   };
   const currentPart = () => (document.activeElement as HTMLElement | null)?.closest<HTMLElement>('[data-part]')?.dataset.part ?? null;
@@ -279,7 +284,7 @@ export function RequestPage({ ctx, item, list, onAnswered }: { ctx: DeskContext;
       case 'enter':
         if (a.last) focusSend();
         // The top of the request's own content, so Tab goes on in reading order: evidence, options, note, Send.
-        else [...document.querySelectorAll<HTMLElement>('.req-blocks :is(a[href], button, textarea, summary, [tabindex="0"])')].find((x) => !x.matches(':disabled') && x.offsetParent !== null)?.focus();
+        else [...document.querySelectorAll<HTMLElement>('.req-blocks :is(a[href], button, textarea, summary, [tabindex="0"]):not([tabindex="-1"])')].find((x) => !x.matches(':disabled') && x.offsetParent !== null)?.focus();
         return;
       case 'trap': {
         // The large image is a dialog: Tab stays in it, so Enter can't press something on the page behind it.
@@ -355,11 +360,11 @@ export function RequestPage({ ctx, item, list, onAnswered }: { ctx: DeskContext;
       {evidenceFiles.length > 0 && <ReviewEvidenceList q={q} evidence={evidenceFiles} shown={evidenceShown} onShow={showEvidence} heading={false} />}
       {shots.length > 0 && (
         <div className="req-shots-row">
-          <div className="req-shot-thumbs">
+          <div className="req-shot-thumbs" role="toolbar" aria-label="Screenshots to judge" {...shotRove.group}>
             {shots.map((s, i) => {
               const j = open ? draft.judged[i] : sentJudged[i];
               return (
-                <button key={i} className="thumb" aria-label={`Open large to judge: ${s.group} ${s.path}`} onClick={() => setShotsAt(i)}>
+                <button key={i} className="thumb" tabIndex={shotRove.tabIndex(i)} data-rove="" aria-label={`Open large to judge: ${s.group} ${s.path}`} onClick={() => setShotsAt(i)}>
                   <img src={imageUrl(q.sessionId, s.path)} alt="" />
                   <span className={`vdot${j?.verdict ? ` ${j.verdict}` : ''}${j?.note?.trim() ? ' n' : ''}`} />
                 </button>
@@ -421,10 +426,10 @@ Note: `))?.key ?? null
         )}
         {open ? (
           <>
-            <div className="send">
+            <div className="send" role="radiogroup" aria-label="Verdict" {...signRove.group}>
               {/* A choice here, not a send: only the chosen one is coloured (Send is in the rail). */}
-              <button className={s?.verdict === 'accept' ? 'allow on' : 'sign-choice'} aria-pressed={s?.verdict === 'accept'} aria-keyshortcuts="1 A" onClick={() => setSignOff({ ...draft.signOff, verdict: 'accept' })}><span className="kn" aria-hidden="true">1</span>Accepted</button>
-              <button className={s?.verdict === 'changes' ? 'deny on' : 'sign-choice'} aria-pressed={s?.verdict === 'changes'} aria-keyshortcuts="2 C" onClick={() => setSignOff({ ...draft.signOff, verdict: 'changes' })}><span className="kn" aria-hidden="true">2</span>Changes needed</button>
+              <button className={s?.verdict === 'accept' ? 'allow on' : 'sign-choice'} role="radio" aria-checked={s?.verdict === 'accept'} tabIndex={signRove.tabIndex(0)} data-rove="" aria-keyshortcuts="1 A" onClick={() => setSignOff({ ...draft.signOff, verdict: 'accept' })}><span className="kn" aria-hidden="true">1</span>Accepted</button>
+              <button className={s?.verdict === 'changes' ? 'deny on' : 'sign-choice'} role="radio" aria-checked={s?.verdict === 'changes'} tabIndex={signRove.tabIndex(1)} data-rove="" aria-keyshortcuts="2 C" onClick={() => setSignOff({ ...draft.signOff, verdict: 'changes' })}><span className="kn" aria-hidden="true">2</span>Changes needed</button>
             </div>
             <label className="muted rev-box-label" htmlFor={`req-sign-${q.id}`}>{s?.verdict === 'changes' ? 'What needs changing (required)' : 'A note with the sign-off (optional)'}</label>
             <textarea {...typing} id={`req-sign-${q.id}`} className="box" value={draft.signOff.note} onChange={(e) => setSignOff({ ...draft.signOff, note: e.target.value })} />
@@ -524,10 +529,11 @@ Note: `))?.key ?? null
             {/* The short line first (issue #542, Done 5); the rest under it. Both hidden on a touch screen. */}
             {open && (
               <div className="keys req-keys" aria-hidden="true">
-                <span><kbd>1</kbd>–<kbd>9</kbd> pick</span><span><kbd>Tab</kbd> next</span><span><kbd>{mac ? '⌘' : 'Ctrl'}</kbd>+<kbd>Enter</kbd> send</span><span><kbd>Esc</kbd> back</span>
+                <span><kbd>1</kbd>–<kbd>9</kbd> pick</span><span><kbd>↑</kbd><kbd>↓</kbd> move</span><span><kbd>Tab</kbd> next part</span><span><kbd>{mac ? '⌘' : 'Ctrl'}</kbd>+<kbd>Enter</kbd> send</span><span><kbd>Esc</kbd> back</span>
               </div>
             )}
             <div className="keys req-keys-more">
+              {open && <span><kbd>Space</kbd> or <kbd>Enter</kbd> picks the focused option</span>}
               {open && <span><kbd>Alt</kbd>+<kbd>↓</kbd><kbd>↑</kbd> next / previous open part</span>}
               {open && m.signOff && <span>In the sign-off <kbd>A</kbd> accepted, <kbd>C</kbd> changes</span>}
               {open && <span><kbd>N</kbd> note</span>}
