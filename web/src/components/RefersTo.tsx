@@ -6,6 +6,7 @@
 import type { CSSProperties, ReactNode } from 'react';
 import type { AttachedSource, ConversationLine, FailedSource, OriginalQuestion, QuestionInfo } from '../../../src/shared/protocol.ts';
 import { deskQuestion } from '../../../src/shared/questions.ts';
+import { plainColours } from '../../../src/shared/chat-colours.ts';
 import { Markdown } from './Markdown.tsx';
 import { formatTime } from './MessageList.tsx';
 
@@ -82,7 +83,7 @@ function QuestionBody({ o, nav, children }: { o: OriginalQuestion; nav: SourceNa
   const md = (text: string) => <Markdown text={text} sessionId={o.sessionId} />;
   return (
     <div className="ref-body">
-      <h5 className="ref-title">{v.title}</h5>
+      <h5 className="ref-title">{plainColours(v.title)}</h5>
       {v.issue && <><h6>The issue</h6><div className="prose">{md(v.issue)}</div></>}
       {v.options.length > 0 && (
         <>

@@ -5,6 +5,7 @@ import type { PermissionInfo } from '../../../src/shared/protocol.ts';
 import { api } from '../api.ts';
 import { ToolPreview } from './ToolPreview.tsx';
 import { toolLabel } from '../../../src/shared/tool-call.ts';
+import { plainColours } from '../../../src/shared/chat-colours.ts';
 import { usePlainTyping } from '../usePlainTyping.ts';
 import { NOT_AT_PC, STOP_NOTE, UAC_NOTE } from '../../../src/shared/elevation.ts';
 
@@ -157,7 +158,7 @@ function QuestionCard({ permission }: { permission: PermissionInfo }) {
       {questions.map((q) => (
         <fieldset key={q.question}>
           <legend>
-            {q.header && <span className="chip">{q.header}</span>} {q.question}
+            {q.header && <span className="chip">{plainColours(q.header)}</span>} {plainColours(q.question)}
           </legend>
           {q.options.map((o) => {
             const on = (picked[q.question] ?? []).includes(o.label);

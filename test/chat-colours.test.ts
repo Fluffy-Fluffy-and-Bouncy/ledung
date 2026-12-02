@@ -59,6 +59,30 @@ test('an escaped bracket inside the words is a bracket, not the end', () => {
   assert.equal(html(':bad[x\\[1\\] **y**]'), '<p><span class="c-chip c-bad"><span class="c-mark" title="problem">✕\uFE0E</span>x[1] <strong>y</strong></span></p>');
 });
 
+test('escapes still count in the text after formatted words and after a box title (acceptance round 2)', () => {
+  const ok = (words: string) => `<span class="c-chip c-ok"><span class="c-mark" title="done">✓</span>${words}</span>`;
+  assert.equal(html(':ok[**a**] :ok[b \\] c]'), `<p>${ok('<strong>a</strong>')} ${ok('b ] c')}</p>`);
+  assert.equal(html(':ok[**a** b] \\:ok[c]'), `<p>${ok('<strong>a</strong> b')} :ok[c]</p>`);
+  assert.equal(html(':ok[**a** b] and :ok[x **y**] then :ok[z \\] w]'), `<p>${ok('<strong>a</strong> b')} and ${ok('x <strong>y</strong>')} then ${ok('z ] w')}</p>`);
+  assert.ok(html('> [!NOTE]\n> :ok[b \\] c] and \\:ok[d]').includes(`${ok('b ] c')} and :ok[d]`));
+});
+
+test('question, review and decision titles show the plain form, never raw notation (acceptance round 2)', () => {
+  const src = (f: string) => fs.readFileSync(path.join(import.meta.dirname, '..', 'web', 'src', 'components', f), 'utf8');
+  const spots: [string, string[]][] = [
+    ['RequestPage.tsx', ['<h3>{plainColours(v.title)}</h3>', '${plainColours(x.title)}` : plainColours(x.title)', 'ariaLabel={plainColours(x.title)}', 'title={plainColours(v.title)}', "'Your pick' : plainColours(x.title)"]],
+    ['WaitingView.tsx', ['{plainColours(v.title)}{disagree', '<h3>{plainColours(v.title)}</h3>']],
+    ['QuestionCard.tsx', ['{plainColours(review.title || deskQuestion(q).title)}']],
+    ['RefersTo.tsx', ['{plainColours(v.title)}</h5>']],
+    ['FilesPane.tsx', ['plainColours(review.details.title)']],
+    ['PermissionCard.tsx', ['{plainColours(q.question)}']],
+  ];
+  for (const [file, uses] of spots) for (const u of uses) assert.ok(src(file).includes(u), `${file}: ${u}`);
+  // No title is shown as written anywhere else in these files.
+  for (const [file] of spots) assert.doesNotMatch(src(file), /[>{ ]\{(v|x)\.title\}|<h\d[^>]*>\{[^}]*\.title\}/, file);
+  assert.equal(plainColours('Notify :ok[test]'), 'Notify ✓ test');
+});
+
 test('a chip never wraps inside; a table too wide for its bubble scrolls (acceptance round 1)', () => {
   const css = fs.readFileSync(path.join(import.meta.dirname, '..', 'web', 'src', 'styles.css'), 'utf8');
   assert.match(/\n\.c-chip \{([^}]*)\}/.exec(css)![1]!, /white-space: nowrap;/);

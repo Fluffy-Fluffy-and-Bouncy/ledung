@@ -11,9 +11,17 @@ interface Node {
   children?: Node[];
   data?: { hName?: string; hProperties?: Record<string, unknown> };
   position?: { start: { offset?: number }; end: { offset?: number } };
+  /** For a text this plugin cut from a parsed one (no position of its own): which of its characters were escaped. */
+  escaped?: Set<number>;
 }
 
 const text = (value: string): Node => ({ type: 'text', value });
+/** value.slice(from, to) as a text that keeps knowing which of its characters were escaped (acceptance round 2). */
+const piece = (value: string, escaped: Set<number>, from: number, to = value.length): Node => {
+  const shifted = new Set<number>();
+  for (const k of escaped) if (k >= from && k < to) shifted.add(k - from);
+  return { type: 'text', value: value.slice(from, to), escaped: shifted };
+};
 const span = (className: string[], children: Node[], title?: string): Node => ({
   type: 'colour', data: { hName: 'span', hProperties: { className, ...(title ? { title } : {}) } }, children,
 });
@@ -29,6 +37,7 @@ const BETWEEN = new Set(['strong', 'emphasis', 'inlineCode', 'delete']);
  * can't be lined up (an unusual entity), the rest counts as not escaped.
  */
 function escapedAt(node: Node, source: string): Set<number> {
+  if (node.escaped) return node.escaped;
   const out = new Set<number>();
   const start = node.position?.start.offset;
   const end = node.position?.end.offset;
@@ -37,11 +46,13 @@ function escapedAt(node: Node, source: string): Set<number> {
   const raw = source.slice(start, end);
   if (raw === value) return out;
   for (let i = 0, j = 0; i < raw.length && j < value.length;) {
+    // A value line after the first: the source line may start with a quote's "> " or a list's indent first.
+    if (j > 0 && value[j - 1] === '\n' && raw[i - 1] === '\n') i += /^[ \t]*(?:>[ \t]?)*/.exec(raw.slice(i))![0].length;
     if (raw[i] === value[j]) { i++; j++; continue; }
     if (raw[i] === '\\' && raw[i + 1] === value[j]) { out.add(j); i += 2; j++; continue; }
     const entity = /^&(#\d+|#x[0-9a-f]+|[a-z][a-z0-9]*);/i.exec(raw.slice(i));
     if (entity) { i += entity[0].length; j++; continue; }
-    if (/\s/.test(raw[i]!)) { i++; continue; } // a quote's "> " or a list's indent between the lines of the value
+    if (/\s/.test(raw[i]!)) { i++; continue; } // other white space the parser left out
     break;
   }
   return out;
@@ -81,12 +92,12 @@ function splitText(node: Node, source: string): Node[] | null {
     if (anyEscaped(escaped, [colon, open])) continue;
     const close = closeAt(value, open + 1, escaped);
     if (close <= open + 1) continue; // empty, unclosed here or stopped; an inner opening may still be whole
-    if (colon > last) parts.push(text(value.slice(last, colon)));
-    parts.push(wrap(!!m[1], colourOf(m[2]!)!, [text(value.slice(open + 1, close))]));
+    if (colon > last) parts.push(piece(value, escaped, last, colon));
+    parts.push(wrap(!!m[1], colourOf(m[2]!)!, [piece(value, escaped, open + 1, close)]));
     last = re.lastIndex = close + 1;
   }
   if (!parts.length) return null;
-  if (last < value.length) parts.push(text(value.slice(last)));
+  if (last < value.length) parts.push(piece(value, escaped, last));
   return parts;
 }
 
@@ -107,25 +118,25 @@ function joinRun(children: Node[], i: number, source: string): Node[] | null {
   }
   if (!m) return null;
   const colon = m.index;
-  const words = value.slice(colon + m[0].length);
-  const inside: Node[] = words ? [text(words)] : [];
+  const start = colon + m[0].length;
+  const inside: Node[] = start < value.length ? [piece(value, escaped, start)] : [];
   let formatted = false;
   for (let j = i + 1; j < children.length; j++) {
     const n = children[j]!;
     if (BETWEEN.has(n.type)) { inside.push(n); formatted = true; continue; }
     if (n.type !== 'text') return null;
     const v = n.value ?? '';
-    const close = closeAt(v, 0, escapedAt(n, source));
+    const esc = escapedAt(n, source);
+    const close = closeAt(v, 0, esc);
     if (close === STOPPED) return null;
-    if (close === OPEN) { if (v) inside.push(text(v)); continue; } // plain words between two formatted parts
-    if (close > 0) inside.push(text(v.slice(0, close)));
+    if (close === OPEN) { if (v) inside.push(n); continue; } // plain words between two formatted parts
+    if (close > 0) inside.push(piece(v, esc, 0, close));
     if (!formatted) return null;
-    const before = value.slice(0, colon);
-    const after = v.slice(close + 1);
     return [
-      ...children.slice(0, i), ...(before ? [text(before)] : []),
+      ...children.slice(0, i), ...(colon ? [piece(value, escaped, 0, colon)] : []),
       wrap(!!m[1], colourOf(m[2]!)!, inside),
-      ...(after ? [text(after)] : []), ...children.slice(j + 1),
+      // The rest keeps its escapes, so `:ok[b \] c]` after it stays as written (acceptance round 2).
+      ...(close + 1 < v.length ? [piece(v, esc, close + 1)] : []), ...children.slice(j + 1),
     ];
   }
   return null;
@@ -166,8 +177,9 @@ function box(node: Node, source: string): void {
   if (!first || t?.type !== 'text') return;
   const m = BOX_LINE.exec(t.value ?? '');
   const kind = m && boxTitle(m[1]!);
-  if (!m || !kind || escapedAt(t, source).has(0)) return;
-  t.value = t.value!.slice(m[0].length);
+  const escaped = escapedAt(t, source);
+  if (!m || !kind || escaped.has(0)) return;
+  Object.assign(t, piece(t.value!, escaped, m[0].length));
   if (!t.value) first.children!.shift();
   if (!first.children!.length) node.children!.shift();
   node.data = { hName: 'div', hProperties: { className: ['c-box', `c-${kind.colour.name}`] } };

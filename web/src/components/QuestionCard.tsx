@@ -4,6 +4,7 @@ import { useState } from 'react';
 import { projectLabel, type QuestionInfo } from '../../../src/shared/protocol.ts';
 import { deskQuestion, shownFile } from '../../../src/shared/questions.ts';
 import { isRequest, requestKinds } from '../../../src/shared/requests.ts';
+import { plainColours } from '../../../src/shared/chat-colours.ts';
 import { api } from '../api.ts';
 import { Markdown } from './Markdown.tsx';
 import { formatTime } from './MessageList.tsx';
@@ -83,7 +84,7 @@ export function QuestionCard(props: {
     </div>
   );
   const text = review
-    ? <div className="question-text"><strong>{review.title || deskQuestion(q).title}</strong></div>
+    ? <div className="question-text"><strong>{plainColours(review.title || deskQuestion(q).title)}</strong></div>
     : <div className="question-text"><Markdown text={q.question} onOpenFile={props.onOpenFile} /></div>;
   const answeredBy =
     q.answeredBy === 'user'
