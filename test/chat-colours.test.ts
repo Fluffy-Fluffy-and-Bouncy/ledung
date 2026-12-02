@@ -45,6 +45,26 @@ test('notation works in lists, headings, tables and next to each other, and wrap
   assert.match(html(':ok[a] then :warn[**b**]'), /c-ok.*c-warn"><span[^>]*>!<\/span><strong>b<\/strong><\/span><\/p>$/);
 });
 
+test('plain words between formatted words stay inside the chip (acceptance round 1)', () => {
+  const mark = (t: string, m: string) => `<span class="c-mark" title="${t}">${m}</span>`;
+  assert.equal(html(':ok[**merged** into `main`]'), `<p><span class="c-chip c-ok">${mark('done', '✓')}<strong>merged</strong> into <code>main</code></span></p>`);
+  assert.equal(html(':hl-warn[see **this** and **that**] now'), `<p><span class="c-hl c-warn">${mark('attention', '!')}see <strong>this</strong> and <strong>that</strong></span> now</p>`);
+  assert.equal(html('a :ok[**b** c *d* e `f`] g'), `<p>a <span class="c-chip c-ok">${mark('done', '✓')}<strong>b</strong> c <em>d</em> e <code>f</code></span> g</p>`);
+  // Unclosed or stopped by a bracket or a line break after formatted words: stays as written.
+  for (const md of [':ok[**a** b **c**', ':ok[**a** b [c] d]', ':ok[**a** b\nc]', ':ok[**a** b \\]']) assert.equal(html(md), plain(md), md);
+});
+
+test('an escaped bracket inside the words is a bracket, not the end', () => {
+  assert.equal(html(':ok[a\\]b]'), '<p><span class="c-chip c-ok"><span class="c-mark" title="done">✓</span>a]b</span></p>');
+  assert.equal(html(':bad[x\\[1\\] **y**]'), '<p><span class="c-chip c-bad"><span class="c-mark" title="problem">✕\uFE0E</span>x[1] <strong>y</strong></span></p>');
+});
+
+test('a chip never wraps inside; a table too wide for its bubble scrolls (acceptance round 1)', () => {
+  const css = fs.readFileSync(path.join(import.meta.dirname, '..', 'web', 'src', 'styles.css'), 'utf8');
+  assert.match(/\n\.c-chip \{([^}]*)\}/.exec(css)![1]!, /white-space: nowrap;/);
+  assert.match(/\n\.markdown table \{([^}]*)\}/.exec(css)![1]!, /overflow-x: auto;/);
+});
+
 test('every GitHub alert becomes a box with its fixed title; any other quote stays a quote', () => {
   for (const [kind, k] of Object.entries(BOX_KINDS)) {
     const out = html(`> [!${kind}]\n> A **whole** paragraph.`);
@@ -93,6 +113,7 @@ test('the plain-text form shows marker and words, and box lines as their titles 
   assert.ok(p.includes('> ! Important\n> **For you to do or decide**'));
   assert.ok(p.includes('> ✓ Tip\n> My suggestion'));
   assert.ok(!/:(hl-)?(ok|warn|bad|info|skip|violet|teal|pink)\[|\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]/.test(p), 'no notation left');
+  assert.equal(plainColours(':ok[**merged** into `main`] :hl-warn[see **this** and **that**] :ok[a\\]b]'), '✓ **merged** into `main` ! see **this** and **that** ✓ a\\]b');
   assert.equal(plainColours('`:ok[code]` and :ok[x]\n```\n:ok[fenced]\n```\n10:30[x] :green[y]'), '`:ok[code]` and ✓ x\n```\n:ok[fenced]\n```\n10:30[x] :green[y]');
 });
 

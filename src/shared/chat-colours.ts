@@ -46,13 +46,12 @@ export const BOX_KINDS: Readonly<Record<string, { colour: string; title: string 
 const NAMES = CHAT_COLOURS.map((c) => c.name).join('|');
 
 /**
- * `:name[words]` or `:hl-name[words]`, only for the names above and only where the colon starts a word, so `10:30[x]`,
- * `a::ok[x]` and `\:ok[x]` stay as written. Group 1 is "hl-" for a highlight, 2 the name, 3 the words.
- * The words hold no brackets and no line break: no nesting, and an unclosed bracket stays text.
+ * The opening of `:name[words]` or `:hl-name[words]`, only for the names above and only where the colon starts a word,
+ * so `10:30[x]`, `a::ok[x]` and `\:ok[x]` stay as written. Group 1 is "hl-" for a highlight, 2 the name. The renderer
+ * finds the closing itself: the words hold no unescaped bracket and no line break (no nesting; an unclosed bracket stays
+ * text), and may run across bold or code words (`:ok[**merged** into main]`).
  */
-export const inlinePattern = () => new RegExp(`(?<![\\w:\\\\]):(hl-)?(${NAMES})\\[([^\\[\\]\\n]+)\\]`, 'g');
-/** An opening with no closing in the same text: the closing may be after bold or code words (`:ok[**merged**]`). */
-export const openingPattern = () => new RegExp(`(?<![\\w:\\\\]):(hl-)?(${NAMES})\\[([^\\[\\]\\n]*)$`);
+export const openingPattern = () => new RegExp(String.raw`(?<![\w:\\]):(hl-)?(${NAMES})\[`, 'g');
 
 /** A box's first line in a quote's text, as the parser gives it (no "> "): `[!NOTE]` alone on the line. */
 export const BOX_LINE = new RegExp(`^\\[!(${Object.keys(BOX_KINDS).join('|')})\\][ \\t]*(?:\\n|$)`, 'i');
@@ -63,6 +62,10 @@ export function boxTitle(kind: string): { colour: ChatColour; title: string } | 
   const colour = k && colourOf(k.colour);
   return k && colour ? { colour, title: k.title } : null;
 }
+
+/** For the plain form: a code span outside notation stays as written (group 1); notation's words may hold code spans
+ *  and escaped characters, as the renderer allows (`:ok[**merged** into `main`]`, `:ok[a\]b]`). */
+const PLAIN = new RegExp(String.raw`(${'`'}+[^${'`'}]*${'`'}+)|(?<![\w:\\]):(hl-)?(${NAMES})\[((?:${'`'}[^${'`'}\n]*${'`'}|\\.|[^\[\]\n\\${'`'}])+)\]`, 'g');
 
 /**
  * The notation as plain text, for the places that show text without Markdown (notifications, excerpts; part 3):
@@ -81,7 +84,7 @@ export function plainColours(text: string): string {
     const box = /^(\s*(?:>\s*)+)\[!(\w+)\]\s*$/.exec(line);
     const t = box && boxTitle(box[2]!);
     if (box && t) return `${box[1]}${t.colour.mark} ${t.title}`;
-    return line.split(/(`+[^`]*`+)/).map((part, i) => (i % 2 ? part : part.replace(inlinePattern(), (_m, _hl, name: string, words: string) => `${colourOf(name)!.mark} ${words}`))).join('');
+    return line.replace(PLAIN, (whole, code: string | undefined, _hl, name: string, words: string) => (code ? whole : `${colourOf(name)!.mark} ${words}`));
   }).join('\n');
 }
 

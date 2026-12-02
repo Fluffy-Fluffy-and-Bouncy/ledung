@@ -541,7 +541,8 @@ a.file-link { text-decoration-style: dotted; }
 .markdown code { background: var(--code-bg); padding: 0.05rem 0.3rem; border-radius: 4px; }
 .markdown pre code { background: none; padding: 0; }
 .table-scroll { overflow-x: auto; }
-.markdown table { border-collapse: collapse; }
+/* A table wider than its bubble (nowrap chips in its cells, #537) scrolls on its own rather than widening the page. */
+.markdown table { border-collapse: collapse; display: block; max-width: 100%; overflow-x: auto; }
 .markdown th, .markdown td { border: 1px solid var(--border); padding: 0.25rem 0.5rem; text-align: left; }
 
 /* Colour in sessions' messages (issue #537, docs/steps/chat-colours.md): a band behind the words, never coloured
@@ -568,9 +569,10 @@ a.file-link { text-decoration-style: dotted; }
 /* The marker carries the meaning without colour: ✓ ! ✕ i – for status, ◆ ▲ ● for the free colours. */
 .c-mark { color: var(--c-ink); font-weight: 700; margin-right: 0.3em; font-variant-emoji: text; }
 .c-hl { background: var(--c-bg); border-radius: 3px; padding: 0.05em 0.25em; box-decoration-break: clone; -webkit-box-decoration-break: clone; }
-/* No border and no pointer, smaller than text: a chip never looks like one of Ledung's buttons. An inline block moves
-   to the next line whole, and only a chip wider than the bubble wraps inside, so nothing runs out on a phone. */
-.c-chip { display: inline-block; max-width: 100%; background: var(--c-bg); border-radius: 999px; padding: 0 0.55em; font-size: 0.82em; line-height: 1.6; vertical-align: 0.05em; }
+/* No border and no pointer, smaller than text: a chip never looks like one of Ledung's buttons. A chip never wraps
+   inside (acceptance round 1: in a phone's narrow table column the bubble's "break anywhere" split "done" into "do/ne");
+   it moves to the next line whole, and a table too wide for the bubble scrolls sideways instead. */
+.c-chip { display: inline-block; white-space: nowrap; overflow-wrap: normal; background: var(--c-bg); border-radius: 999px; padding: 0 0.55em; font-size: 0.82em; line-height: 1.6; vertical-align: 0.05em; }
 .c-box { background: color-mix(in srgb, var(--c-bg) 60%, var(--panel)); border-left: 3px solid var(--c-ink); border-radius: 6px; padding: 0.45rem 0.75rem; margin: 0.6rem 0; }
 .c-box > :last-child { margin-bottom: 0; }
 .markdown .c-box-title { color: var(--c-ink); font-weight: 600; margin: 0 0 0.2rem; font-size: 0.9em; }

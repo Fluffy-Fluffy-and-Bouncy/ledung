@@ -2,7 +2,7 @@
 // notation into spans and boxes. Only the names in src/shared/chat-colours.ts are known; anything else stays text as
 // written. Nothing a session writes becomes a class, a style, an attribute or a title: they all come from that table,
 // and react-markdown still runs without raw HTML.
-import { boxTitle, BOX_LINE, colourOf, inlinePattern, openingPattern, type ChatColour } from '../../src/shared/chat-colours.ts';
+import { boxTitle, BOX_LINE, colourOf, openingPattern, type ChatColour } from '../../src/shared/chat-colours.ts';
 
 /** The little of mdast this needs (react-markdown's tree). */
 interface Node {
@@ -47,8 +47,25 @@ function escapedAt(node: Node, source: string): Set<number> {
   return out;
 }
 
-/** Whether a match's colon, bracket or closing bracket was escaped. */
+/** Whether a match's colon or bracket was escaped. */
 const anyEscaped = (escaped: Set<number>, at: number[]) => at.some((i) => escaped.has(i));
+
+/** No closing in this text yet: the words may go on after bold or code words. */
+const OPEN = -1;
+/** An opening bracket or a line break came first: not notation (no nesting, one line). */
+const STOPPED = -2;
+
+/** The closing `]` of words starting at `from`, skipping escaped brackets (`\]`, `\[`), or OPEN or STOPPED. */
+function closeAt(value: string, from: number, escaped: Set<number>): number {
+  for (let k = from; k < value.length; k++) {
+    const ch = value[k];
+    if (ch === '\n') return STOPPED;
+    if ((ch === '[' || ch === ']') && escaped.has(k)) continue;
+    if (ch === ']') return k;
+    if (ch === '[') return STOPPED;
+  }
+  return OPEN;
+}
 
 /** Splits one text node at every whole `:name[words]` in it; null when there is none. */
 function splitText(node: Node, source: string): Node[] | null {
@@ -57,13 +74,16 @@ function splitText(node: Node, source: string): Node[] | null {
   const escaped = escapedAt(node, source);
   const parts: Node[] = [];
   let last = 0;
-  for (const m of value.matchAll(inlinePattern())) {
+  const re = openingPattern();
+  for (let m = re.exec(value); m; m = re.exec(value)) {
     const colon = m.index;
-    const open = colon + 1 + (m[1]?.length ?? 0) + m[2]!.length;
-    if (anyEscaped(escaped, [colon, open, m.index + m[0].length - 1])) continue;
+    const open = colon + m[0].length - 1;
+    if (anyEscaped(escaped, [colon, open])) continue;
+    const close = closeAt(value, open + 1, escaped);
+    if (close <= open + 1) continue; // empty, unclosed here or stopped; an inner opening may still be whole
     if (colon > last) parts.push(text(value.slice(last, colon)));
-    parts.push(wrap(!!m[1], colourOf(m[2]!)!, [text(m[3]!)]));
-    last = m.index + m[0].length;
+    parts.push(wrap(!!m[1], colourOf(m[2]!)!, [text(value.slice(open + 1, close))]));
+    last = re.lastIndex = close + 1;
   }
   if (!parts.length) return null;
   if (last < value.length) parts.push(text(value.slice(last)));
@@ -71,27 +91,36 @@ function splitText(node: Node, source: string): Node[] | null {
 }
 
 /**
- * An opening at the end of children[i] whose closing `]` starts a later text sibling, with only formatted words
- * between: the run is wrapped as one. Returns the new children, or null when there is no such run.
+ * An opening in children[i] whose words go on past the end of that text, through formatted words and plain words
+ * between them (`:ok[**merged** into `main`]`), to a closing `]` in a later text sibling: the run is wrapped as one.
+ * Returns the new children, or null when there is no such run.
  */
 function joinRun(children: Node[], i: number, source: string): Node[] | null {
   const first = children[i]!;
-  const m = openingPattern().exec(first.value ?? '');
+  const value = first.value ?? '';
+  const escaped = escapedAt(first, source);
+  const re = openingPattern();
+  let m: RegExpExecArray | null = null;
+  for (let o = re.exec(value); o; o = re.exec(value)) {
+    const open = o.index + o[0].length - 1;
+    if (!anyEscaped(escaped, [o.index, open]) && closeAt(value, open + 1, escaped) === OPEN) { m = o; break; }
+  }
   if (!m) return null;
   const colon = m.index;
-  const open = colon + 1 + (m[1]?.length ?? 0) + m[2]!.length;
-  if (anyEscaped(escapedAt(first, source), [colon, open])) return null;
-  const inside: Node[] = m[3] ? [text(m[3])] : [];
+  const words = value.slice(colon + m[0].length);
+  const inside: Node[] = words ? [text(words)] : [];
+  let formatted = false;
   for (let j = i + 1; j < children.length; j++) {
     const n = children[j]!;
-    if (BETWEEN.has(n.type)) { inside.push(n); continue; }
+    if (BETWEEN.has(n.type)) { inside.push(n); formatted = true; continue; }
     if (n.type !== 'text') return null;
     const v = n.value ?? '';
-    const close = v.search(/[[\]\n]/);
-    if (close < 0 || v[close] !== ']' || escapedAt(n, source).has(close)) return null;
+    const close = closeAt(v, 0, escapedAt(n, source));
+    if (close === STOPPED) return null;
+    if (close === OPEN) { if (v) inside.push(text(v)); continue; } // plain words between two formatted parts
     if (close > 0) inside.push(text(v.slice(0, close)));
-    if (!inside.length) return null;
-    const before = (first.value ?? '').slice(0, colon);
+    if (!formatted) return null;
+    const before = value.slice(0, colon);
     const after = v.slice(close + 1);
     return [
       ...children.slice(0, i), ...(before ? [text(before)] : []),
