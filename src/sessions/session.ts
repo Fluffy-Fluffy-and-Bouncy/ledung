@@ -59,7 +59,7 @@ import { userDataDir } from '../platform/paths.ts';
 import { startShell, SHELL_TIMEOUT_MS, type ShellKind, type ShellRun } from '../runners/shell-run.ts';
 import { bashModeText } from './bang.ts';
 import type { SessionSecrets } from '../secrets/live.ts';
-import { localSecretsDir } from '../secrets/runtime.ts';
+import { localSecretsDir, oldLocalSecretsDir } from '../secrets/runtime.ts';
 import type { LaunchSecrets } from '../runners/runner.ts';
 import { SECRET_FOR_CLAUDE_START, SECRET_RULE, type SecretInfo } from '../shared/secrets.ts';
 import { conversationBefore } from './earlier.ts';
@@ -1383,10 +1383,12 @@ export class Session {
     const tmp = this.airgap?.sandbox ? this.airgapTmp ?? airgapTempFolder(this.id) : null;
     // Ledung's data folder and the hosts' sockets are out of every session's reach (#104).
     // And every local session's file of locked secrets, to the file tools (review of #468, finding 3).
-    const boundary = boundarySettings({ dataDir: userDataDir(), ownLoginFolder: this.loginFolder() ?? process.env.CLAUDE_CONFIG_DIR ?? null, toolsDenied: [localSecretsDir(userDataDir())] });
+    const boundary = boundarySettings({ dataDir: userDataDir(), ownLoginFolder: this.loginFolder() ?? process.env.CLAUDE_CONFIG_DIR ?? null, toolsDenied: [localSecretsDir(userDataDir()), oldLocalSecretsDir(userDataDir())] });
     // Its locked secrets (issue #468), written for this launch; a reattached process already has its env file.
     const launched = this.secrets && !this.attachTo ? await this.secrets.launch(tmp) : null;
     this.launchSecrets = launched?.secrets;
+    // Not written: it starts without them, and the person is told, not left to find out from a failing command (#337).
+    if (this.secrets?.problem && !this.attachTo) this.secretsProblemSaid(this.secrets.problem);
     // And another project's locked folders, while one is (issue #109); none locked: unchanged. Level B's
     // airgap last, so nothing before it keeps a way out.
     const settings = withAirgapSettings(
@@ -1446,6 +1448,8 @@ export class Session {
           if (Date.now() - waitFrom >= 1000) this.turnWaits.push([waitFrom, Date.now()]);
           const i = input as { tool_name?: string; tool_input?: unknown };
           const toolName = i.tool_name ?? '';
+          // Its locked secrets' files, written again if something removed them, before the command sources them (#337).
+          if (SHELL_TOOLS.includes(toolName)) await this.secretsBeforeCommand(toolUseId);
           // Resource limits: no shell call is refused or held by its command's name (issue #500, Simon 2026-11-23, "Go with
           // B"): names are a guess. What actually runs is measured and judged (book.ts); the call is only followed here.
           if (SHELL_TOOLS.includes(toolName) && this.gate.callStarted) {
@@ -1494,7 +1498,7 @@ export class Session {
           this.orderRunEnded((input as { tool_use_id?: string }).tool_use_id, true, null);
           this.shellCallEnded((input as { tool_use_id?: string }).tool_use_id);
           // And, after a Ledung call, that its Ledung tools are old (issue #164).
-          const note = joinNotes(this.allowedBy.take((input as { tool_use_id?: string }).tool_use_id), this.staleToolsNote((input as { tool_name?: string }).tool_name));
+          const note = joinNotes(this.allowedBy.take((input as { tool_use_id?: string }).tool_use_id), this.staleToolsNote((input as { tool_name?: string }).tool_name), this.secretsNote((input as { tool_use_id?: string }).tool_use_id));
           return note === undefined ? {} : { hookSpecificOutput: { hookEventName: 'PostToolUse' as const, additionalContext: note } };
         }] }],
         PostToolUseFailure: [{ hooks: [async (input) => {
@@ -1503,7 +1507,7 @@ export class Session {
           this.orderRunEnded(failed.tool_use_id, false, typeof failed.error === 'string' ? failed.error : null);
           this.shellCallEnded(failed.tool_use_id);
           // A refused new parameter is the likeliest way old tools show (issue #164's evidence), so here too.
-          const note = joinNotes(this.allowedBy.take(failed.tool_use_id), this.staleToolsNote(failed.tool_name));
+          const note = joinNotes(this.allowedBy.take(failed.tool_use_id), this.staleToolsNote(failed.tool_name), this.secretsNote(failed.tool_use_id));
           return note === undefined ? {} : { hookSpecificOutput: { hookEventName: 'PostToolUseFailure' as const, additionalContext: note } };
         }] }],
         // Idle stop: at the end of each turn Claude Code says what still runs in the background and what
@@ -2862,8 +2866,37 @@ export class Session {
   }
 
   /** Its secrets changed (issue #468): the running Claude Code's next command has them. */
-  secretsChanged(): Promise<void> {
-    return this.secrets?.refresh() ?? Promise.resolve();
+  async secretsChanged(): Promise<void> {
+    if (!this.secrets) return;
+    const r = await this.secrets.check(true);
+    if (r.changed && r.problem) this.secretsProblemSaid(r.problem);
+  }
+
+  /** Tool use ids whose result carries the note that the session's secrets didn't reach the command (issue #337). */
+  private readonly secretsNoteDue = new Set<string>();
+
+  /**
+   * Before a shell command: its secrets' files there, written again if they went (issue #337). One that can't be
+   * written is said on the session once, and the command's result tells Claude why its variables are empty.
+   */
+  private async secretsBeforeCommand(toolUseId: string | undefined): Promise<void> {
+    if (!this.secrets || this.stopping) return;
+    const r = await this.secrets.check();
+    if (r.changed) {
+      if (r.problem) this.secretsProblemSaid(r.problem);
+      this.publish({ type: 'secrets', sessionId: this.id, secrets: this.secretList() });
+    }
+    if (r.problem && toolUseId) this.secretsNoteDue.add(toolUseId);
+  }
+
+  private secretsNote(toolUseId: string | undefined): string | undefined {
+    if (!toolUseId || !this.secretsNoteDue.delete(toolUseId)) return undefined;
+    return `Ledung could not write this session's locked secrets for its commands, so their variables may be empty in this command. Don't keep trying commands that need them: tell ${this.userName} to restart the session.`;
+  }
+
+  /** The notice on the session, in its chat. */
+  private secretsProblemSaid(problem: string): void {
+    this.record('event', { text: problem });
   }
 
   /** The secrets this session may use, for the page: never a value. */

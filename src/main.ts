@@ -44,7 +44,7 @@ import { computerList } from './shared/computers.ts';
 import { remoteSecretText } from './remote/secret.ts';
 import { Secrets } from './secrets/secrets.ts';
 import { osGuard, Vault } from './secrets/vault.ts';
-import { localSecretsDir } from './secrets/runtime.ts';
+import { localSecretsDir, oldLocalSecretsDir } from './secrets/runtime.ts';
 import { runtimeRefusal } from './platform/runtime.ts';
 import { claimPort, listenAddresses, RESTART_PORT_WAIT_MS } from './platform/port-claim.ts';
 
@@ -123,7 +123,7 @@ async function main(): Promise<void> {
   manager.attachChatImages(chatImages);
   // Locked secrets (issue #468), read before any session is reattached, so its output is blanked from the first line.
   const secrets = await Secrets.open(new Vault(path.join(userDataDir(), 'secrets.enc'), osGuard(userDataDir())), (line) => console.log(line));
-  manager.attachSecrets(secrets, localSecretsDir(userDataDir()));
+  manager.attachSecrets(secrets, localSecretsDir(userDataDir()), oldLocalSecretsDir(userDataDir()));
 
   // Reconnect to sessions whose hosts survived the restart, then mark the rest as ended.
   const attached = await manager.attachRunningHosts();

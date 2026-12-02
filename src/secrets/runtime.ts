@@ -6,15 +6,18 @@
 // only, while the session runs; it goes when the session's Claude Code ends, and on Ledung's start for any
 // session no longer running.
 //
-// A local session's files are in a private folder in this user's temp folder (not the data folder, which a
-// sandboxed shell may not read, #104); a container session's are in the container's /tmp, written through
-// `docker exec -i` with the values on stdin, never on a command line.
+// A local session's files are in a private folder in Ledung's runtime folder: not the data folder, which a
+// sandboxed shell may not read (#104), and not the temp folder, whose automatic clean-up took them from a running
+// session (#337). Whatever removes them, the next command's PreToolUse writes them back (ensure). A container
+// session's are in the container's /tmp, written through `docker exec -i` with the values on stdin, never on a
+// command line.
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { runWithInput } from '../runners/runner.ts';
 import { writeFileSafely } from '../platform/safe-write.ts';
+import { runtimeDir } from '../platform/paths.ts';
 
 /** A secret as it goes into a command's environment. */
 export interface SecretValue {
@@ -31,6 +34,13 @@ export interface SecretRuntime {
   prepare(script: string): void;
   /** Rewrites the values file; none left, it goes. */
   write(values: readonly SecretValue[]): Promise<void>;
+  /**
+   * Before a command: both files as they should be (issue #337): the env file written again if it went missing, the
+   * values file if it went missing or changed.
+   * True when something was written. Throws when it can't. A container's /tmp isn't cleaned from outside, and a
+   * `docker exec` per command would cost more than it guards: a no-op there.
+   */
+  ensure(script: string, values: readonly SecretValue[]): Promise<boolean>;
   /** Removes both files. Never throws. */
   clear(): Promise<void>;
 }
@@ -58,13 +68,21 @@ function envScriptFor(valuesFile: string, launchNames: readonly string[], chaine
 /** The file names of a session's two files; only the characters a session id has. */
 const base = (sessionId: string) => `ledung-${sessionId.replace(/[^A-Za-z0-9-]/g, '')}`;
 
+const dirTag = (dataDir: string) => crypto.createHash('sha256').update(path.resolve(dataDir)).digest('hex').slice(0, 8);
+
 /**
- * This Ledung's private folder for local sessions' files: in the user's temp folder, named per data folder so
- * a test copy has its own. Made owner-only; one that exists but isn't a private folder of this user's is refused.
+ * This Ledung's private folder for local sessions' files: in its data folder's runtime folder (runtimeDir), out of
+ * the temp folder's automatic clean-up (issue #337); a test copy's is beside its own data folder. Made owner-only;
+ * one that exists but isn't a private folder of this user's is refused. The name keeps "ledung-secrets", which the
+ * sensitive-path rules match (SECRET_FILE_PATTERN).
  */
 export function localSecretsDir(dataDir: string): string {
-  const tag = crypto.createHash('sha256').update(path.resolve(dataDir)).digest('hex').slice(0, 8);
-  return path.join(os.tmpdir(), `ledung-secrets-${tag}`);
+  return path.join(runtimeDir(dataDir), `ledung-secrets-${dirTag(dataDir)}`);
+}
+
+/** Where they were before #337, in the temp folder: still cleaned at the start, and still refused to the file tools. */
+export function oldLocalSecretsDir(dataDir: string): string {
+  return path.join(os.tmpdir(), `ledung-secrets-${dirTag(dataDir)}`);
 }
 
 function ensurePrivateDir(dir: string): void {
@@ -136,6 +154,25 @@ export class LocalSecretRuntime implements SecretRuntime {
     writePrivate(this.valuesFile, exportLines(values));
   }
 
+  async ensure(script: string, values: readonly SecretValue[]): Promise<boolean> {
+    const now = (f: string) => {
+      try {
+        return fs.readFileSync(f, 'utf8');
+      } catch {
+        return null;
+      }
+    };
+    const want = values.length ? exportLines(values) : null;
+    // The env file only when it's gone: what else may have added to it since launch (a SessionStart hook) stays
+    // (review of #337, finding 3). The values file is Ledung's alone, so it is put back exactly.
+    const envOk = fs.existsSync(this.envFile);
+    const valuesOk = now(this.valuesFile) === want;
+    if (envOk && valuesOk) return false;
+    if (!envOk) this.prepare(script);
+    if (!valuesOk) await this.write(values);
+    return true;
+  }
+
   async clear(): Promise<void> {
     for (const f of [this.valuesFile, this.envFile]) {
       try {
@@ -185,6 +222,10 @@ export class DockerSecretRuntime implements SecretRuntime {
     }
     // A new file renamed into place: /tmp is shared, so nothing another user put there is written through.
     await this.sh(`umask 077; t=$(mktemp /tmp/ledung-XXXXXX) || exit 1; trap 'rm -f "$t"' EXIT; cat > "$t" && mv -f "$t" ${shQuote(this.valuesFile)}`, exportLines(values));
+  }
+
+  async ensure(): Promise<boolean> {
+    return false;
   }
 
   async clear(): Promise<void> {
