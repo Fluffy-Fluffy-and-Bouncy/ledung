@@ -9,6 +9,25 @@ together, are in [CHANGELOG.md](CHANGELOG.md). Online: https://projectledung.com
 ([docs/changes/README.md](docs/changes/README.md)); `npm run publish:dev` and `npm run publish:public` fold them in
 here under the version they publish, and push the result to main.
 
+## v5.7 — 2026-12-02 17:05 CET
+- On a question, review or request page, 1–9 pick straight after it opens, in the first part still to answer (a review's sign-off: 1 Accepted, 2 Changes needed; screenshots only: a digit opens them to judge); after a pick the focus moves to the next open part, or to Send when nothing is left. (#542)
+- Tab and Shift+Tab on a request page go part by part: a decision's options, the sign-off's two buttons and the evidence thumbnails are one stop each, ↑ / ↓ (or ← / →) move inside one without leaving the request, and Space or Enter picks; Enter on "Other answer" puts the cursor in its box. (#542)
+- Tab on a request page with nothing focused starts at the request instead of the sidebar, Shift+Tab goes to Send; a clear focus ring in dark and light, and a short key line at the bottom ("1–9 pick · ↑↓ move · Tab next part · Ctrl+Enter send · Esc back", ⌘ on a Mac), hidden on a phone. (#542)
+- A review's evidence image open large steps to the previous and next image with ← / →, Tab stays in it, and Esc puts the focus back on its thumbnail. (#542)
+- Ctrl+Enter held down or pressed twice quickly sends a request only once; a draft with an "Other" answer no longer pulls the cursor into its box when the page opens. (#542)
+- Options, decisions, the sign-off and Send have screen-reader names and roles (the sign-off and options as radio groups; the option's number and label, with its detail read as a description). (#542)
+- Every published Ledung comes with the newest Claude Code (Agent SDK) of its day; this one with 0.3.334, so model "fable" is Claude Fable 5.2. (#540)
+- A Claude Code older than the one Ledung was built with no longer stops sessions: they start, and the page warns, down to 2.1.295, below which sessions are refused as before. (#540)
+- "Run claude update" in that warning and in Settings → Claude Code updates your Claude Code and shows how it went; new sessions use the new version. (#540)
+- After a Ledung update, Ledung runs `claude update` once by itself when Claude Code is behind, without holding up the start. (#540)
+- Usage costs for Claude Fable 5.2 and Mythos 5.2 at their own price, $8 / $40. (#540)
+- A model Ledung has no price for shows "price unknown" instead of a near model's price, and a total that leaves such calls out says so ("$0.308 + unpriced calls"): in a session's usage, on the Usage page, in the session list and in shared usage. (#540)
+- Sessions can colour their messages: status chips (✓ done, ! needs attention, ✕ problem, i information, – unimportant), highlighted words, three free colours they explain in the message, and tinted boxes (GitHub's `> [!NOTE]` and friends); the same on question and review pages, and as marker and words in notifications and in question, review and decision titles (#537)
+- Ledung teaches every session the colour notation; a project's Settings → Tickets & questions → Colours in messages switches the teaching off, and colours already written stay (#537)
+- A table in a message that is wider than the message scrolls sideways on its own, so words and status chips in narrow columns no longer break mid-word on a phone (#537)
+- Waiting for you: a click on a project's chip shows only that project, and All is the first chip; hiding a project from All moves to a "⋯ Hide…" menu, and a hidden project keeps its dimmed chip and count (#522)
+- Waiting for you on a phone: the project chips are one row that scrolls sideways, with the title and tally on one line, so the questions start near the top (#522)
+
 ## v5.6 — 2026-11-30 21:26 CET
 - Waiting for you: a review or request whose evidence has pictures now shows the screenshot chip with their count, like a screenshots question; text-only evidence shows none (#535)
 
