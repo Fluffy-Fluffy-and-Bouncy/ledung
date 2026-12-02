@@ -492,7 +492,14 @@ test('issue #337 review: a reattached container session runs no docker exec befo
   await secrets.add(scope, 'npm-token', VALUE, 'session');
   book.set(id, { kind: 'docker', container: 'box', user: 'dev' });
   const calls: string[][] = [];
-  const rt = new DockerSecretRuntime({ container: 'box', user: 'dev' }, id, async (args) => void calls.push(args));
+  let failing = 0;
+  const rt = new DockerSecretRuntime({ container: 'box', user: 'dev' }, id, async (args) => {
+    calls.push(args);
+    if (failing > 0) {
+      failing--;
+      throw new Error('container is paused');
+    }
+  });
   const live = new SessionSecrets({ secrets, scope, runtime: rt, book, log: () => {} });
   live.attached();
   for (let i = 0; i < 3; i++) assert.deepEqual(await live.check(), { problem: null, changed: false, repaired: false });
@@ -500,6 +507,21 @@ test('issue #337 review: a reattached container session runs no docker exec befo
   assert.equal(live.list(true)[0]!.reachesNow, true);
   await live.refresh();
   assert.equal(calls.length, 1, 'one when its secrets change');
+
+  // Review round 2: a write that failed is tried again by the next command, and only a write that worked clears it.
+  failing = 2;
+  await live.refresh();
+  assert.equal(calls.length, 2);
+  assert.equal(live.list(true)[0]!.reachesNow, false, 'the failed write is shown');
+  const retried = await live.check();
+  assert.equal(calls.length, 3, 'the next command tries the write again');
+  assert.equal(retried.changed, false);
+  assert.match(retried.problem ?? '', /container is paused/, 'still failing: the problem stands');
+  assert.deepEqual(await live.check(), { problem: null, changed: true, repaired: false }, 'cleared by a write that worked');
+  assert.equal(calls.length, 4);
+  assert.equal(live.list(true)[0]!.reachesNow, true);
+  await live.check();
+  assert.equal(calls.length, 4, 'and no docker exec per command again');
 
   // A local session launched by a Ledung from before #337 (no names recorded): its files are not touched per command.
   const dir = tmp();

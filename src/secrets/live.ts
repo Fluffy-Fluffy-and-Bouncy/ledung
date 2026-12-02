@@ -137,9 +137,10 @@ export class SessionSecrets {
       try {
         const values = this.secrets.values(this.scope);
         // A session whose env file isn't known (a container's, or one launched before #337) is written only when its
-        // secrets change: before every command that would be a `docker exec` each time (review of #337, finding 1).
+        // secrets change: before every command that would be a `docker exec` each time (review of #337, finding 1). And
+        // again while a write has failed, so a problem is cleared only by a write that worked (review round 2).
         if (this.script !== null) repaired = await this.runtime.ensure(this.script, values);
-        else if (expected) await this.runtime.write(values);
+        else if (expected || this.problem !== null) await this.runtime.write(values);
         this.problem = null;
         if (repaired && !expected) this.log(`Secrets for session ${this.scope.sessionId}: its files had gone; written again.`);
       } catch (e) {
