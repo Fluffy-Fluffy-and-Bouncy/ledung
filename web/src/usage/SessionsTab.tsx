@@ -4,7 +4,7 @@ import { projectLabel, type MachineInfo, type Overview, type SessionInfo } from 
 import { formatBytes, formatCores, PRIORITY_LABEL } from './MachinePanel.tsx';
 import { formatTime } from '../components/MessageList.tsx';
 import { STATUS_LABEL, statusLook } from '../sessionStatus.ts';
-import { formatCost, formatTokens, pct, prLabel } from './charts.tsx';
+import { formatCostSum, formatTokens, pct, prLabel, unpricedNote } from './charts.tsx';
 import { contextSize } from '../../../src/shared/context-size.ts';
 import { usageRows } from '../sessionTree.ts';
 
@@ -76,7 +76,7 @@ export function SessionsTab(props: {
                 {s.tickets.map((t) => (
                   <a key={t.id} href={t.url} target="_blank" rel="noreferrer noopener" onClick={(e) => e.stopPropagation()}>{t.id}</a>
                 ))}
-                {u && <span title="Tokens today / in total">{formatTokens(u.today)} today · {formatTokens(u.total)} total · {formatCost(u.costTotal)}</span>}
+                {u && <span title={['Tokens today / in total', unpricedNote({ cost: u.costTotal, calls: u.calls, unpriced: u.unpriced })].filter(Boolean).join('. ')}>{formatTokens(u.today)} today · {formatTokens(u.total)} total · {formatCostSum({ cost: u.costTotal, calls: u.calls, unpriced: u.unpriced })}</span>}
                 {/* The size as the prompt line says it, after how full it is, so the large sessions show (issue #405). */}
                 {s.contextTokens != null && (
                   <span className={ctx != null && ctx > 0.8 ? 'ctx-high' : ''} title="How full the context window is, and its size in tokens">

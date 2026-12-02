@@ -5,7 +5,7 @@ import type { SessionUsage as Usage } from '../../../src/shared/protocol.ts';
 import { api } from '../api.ts';
 import { pollWhileShown } from '../pollShown.ts';
 import { SessionTurns } from './MachinePanel.tsx';
-import { colorMap, formatCost, PRICE_UNKNOWN, formatTokens, Legend, pct, StackedBars, Tile, TRIGGER_LABEL } from './charts.tsx';
+import { colorMap, costTile, formatCost, PRICE_UNKNOWN, formatTokens, Legend, pct, StackedBars, Tile, TRIGGER_LABEL } from './charts.tsx';
 
 export function SessionUsagePanel({ sessionId, onClose }: { sessionId: string; onClose: () => void }) {
   const [usage, setUsage] = useState<Usage | null>(null);
@@ -25,8 +25,6 @@ export function SessionUsagePanel({ sessionId, onClose }: { sessionId: string; o
   const t = usage?.totals;
   // The latest 120 calls fit a chart; the table has them all.
   const shown = usage ? usage.calls.slice(-120) : [];
-  // Calls of a model Ledung has no price for count nothing in the cost, and say so (#540).
-  const unpriced = usage ? usage.calls.filter((c) => c.cost == null).length : 0;
 
   return (
     <aside className="file-panel" aria-label="Usage">
@@ -41,11 +39,8 @@ export function SessionUsagePanel({ sessionId, onClose }: { sessionId: string; o
           <>
             <div className="tiles">
               <Tile label="Tokens" value={formatTokens(t.tokens)} sub={`${t.calls} model calls`} />
-              <Tile
-                label="API-equivalent cost"
-                value={unpriced && unpriced === t.calls ? PRICE_UNKNOWN : formatCost(t.cost)}
-                sub={unpriced && unpriced < t.calls ? `${unpriced} ${unpriced === 1 ? 'call' : 'calls'} without a price left out` : undefined}
-              />
+              {/* Calls of a model Ledung has no price for count nothing in the cost, and say so (#540). */}
+              <Tile label="API-equivalent cost" {...costTile(t)} />
               <Tile label="Cache read share" value={t.tokens ? pct(t.cacheRead / t.tokens) : '—'} />
               <Tile label="In subagents" value={t.tokens ? pct(t.subagentTokens / t.tokens) : '—'} />
             </div>

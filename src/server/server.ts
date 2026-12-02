@@ -2075,7 +2075,7 @@ export class LedungServer {
         for (const s of manager.sessions()) {
           const last = s.status === 'ended' && !per[s.id] ? null : store.lastReply(s.id);
           overview.sessions[s.id] = {
-            today: per[s.id]?.today ?? 0, total: per[s.id]?.total ?? 0, costTotal: per[s.id]?.costTotal ?? 0,
+            today: per[s.id]?.today ?? 0, total: per[s.id]?.total ?? 0, costTotal: per[s.id]?.costTotal ?? 0, calls: per[s.id]?.calls ?? 0, unpriced: per[s.id]?.unpriced ?? 0,
             lastReply: last?.text ?? null, lastReplyAt: last?.at ?? null,
           };
         }

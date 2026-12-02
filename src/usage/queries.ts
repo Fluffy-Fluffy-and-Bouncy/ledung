@@ -55,6 +55,8 @@ interface Part {
   thinking: number;
   cost: number;
   calls: number;
+  /** Calls without a price (#540), left out of `cost`. */
+  unpriced: number;
   subagent_tokens: number;
 }
 
@@ -103,12 +105,12 @@ function partOf(r: Row): Part {
   return {
     day: dayKey(r.at), account: r.account ?? 'default', machine: r.machine, model: r.model, project: r.project, role: r.role, trigger: r.trigger,
     input: r.input, cache_write: r.cache_write, cache_read: r.cache_read, output: r.output, thinking: r.thinking ?? 0, cost: r.cost ?? 0,
-    calls: 1, subagent_tokens: r.subagent ? tokensOf(r) : 0,
+    calls: 1, unpriced: r.cost == null ? 1 : 0, subagent_tokens: r.subagent ? tokensOf(r) : 0,
   };
 }
 
 function totals(parts: Part[], sessions: number): UsageTotals {
-  const t = { tokens: 0, input: 0, cacheWrite: 0, cacheRead: 0, output: 0, thinking: 0, cost: 0, calls: 0, sessions, subagentTokens: 0 };
+  const t = { tokens: 0, input: 0, cacheWrite: 0, cacheRead: 0, output: 0, thinking: 0, cost: 0, calls: 0, unpriced: 0, sessions, subagentTokens: 0 };
   for (const p of parts) {
     t.tokens += tokensOf(p);
     t.input += p.input;
@@ -118,6 +120,7 @@ function totals(parts: Part[], sessions: number): UsageTotals {
     t.thinking += p.thinking;
     t.cost += p.cost;
     t.calls += p.calls;
+    t.unpriced += p.unpriced;
     t.subagentTokens += p.subagent_tokens;
   }
   return t;
@@ -195,7 +198,7 @@ export class UsageQueries {
       const byModel: Record<string, number> = {};
       for (const p of ps) byModel[shortModel(p.model)] = (byModel[shortModel(p.model)] ?? 0) + tokensOf(p);
       const t = totals(ps, 0);
-      return { byModel, tokens: t.tokens, cost: t.cost, subagentShare: t.tokens ? t.subagentTokens / t.tokens : 0 };
+      return { byModel, tokens: t.tokens, cost: t.cost, calls: t.calls, unpriced: t.unpriced, subagentShare: t.tokens ? t.subagentTokens / t.tokens : 0 };
     };
     const matrix = [...matrixMap.entries()]
       .map(([project, ps]) => ({
@@ -251,10 +254,11 @@ export class UsageQueries {
       .map(({ session_id: sessionId }) => {
         const rs = callsOf.all(sessionId, ...args) as unknown as Row[];
         const s = sessions.find((x) => x.id === sessionId);
-        const t = { tokens: 0, cost: 0, subagentTokens: 0 };
+        const t = { tokens: 0, cost: 0, unpriced: 0, subagentTokens: 0 };
         for (const r of rs) {
           t.tokens += tokensOf(r);
           t.cost += r.cost ?? 0;
+          if (r.cost == null) t.unpriced++;
           if (r.subagent) t.subagentTokens += tokensOf(r);
         }
         return {
@@ -269,6 +273,7 @@ export class UsageQueries {
           calls: rs.length,
           tokens: t.tokens,
           cost: t.cost,
+          unpriced: t.unpriced,
           subagentShare: t.tokens ? t.subagentTokens / t.tokens : 0,
         };
       });
@@ -307,15 +312,16 @@ export class UsageQueries {
   }
 
   /** Per session: tokens today and in total, for the session list and the Overview. */
-  perSession(): Record<string, { today: number; total: number; costTotal: number }> {
+  perSession(): Record<string, { today: number; total: number; costTotal: number; calls: number; unpriced: number }> {
     const today = startOfDay(Date.now());
-    const out: Record<string, { today: number; total: number; costTotal: number }> = {};
+    const out: Record<string, { today: number; total: number; costTotal: number; calls: number; unpriced: number }> = {};
     const rows = this.db.prepare(
       `SELECT session_id, SUM(input + cache_write + cache_read + output) AS total, SUM(COALESCE(cost, 0)) AS cost,
+              COUNT(*) AS calls, SUM(cost IS NULL) AS unpriced,
               SUM(CASE WHEN at >= ? THEN input + cache_write + cache_read + output ELSE 0 END) AS today
        FROM usage GROUP BY session_id`,
-    ).all(today) as { session_id: string; total: number; cost: number; today: number }[];
-    for (const r of rows) out[r.session_id] = { today: Number(r.today), total: Number(r.total), costTotal: Number(r.cost) };
+    ).all(today) as { session_id: string; total: number; cost: number; calls: number; unpriced: number; today: number }[];
+    for (const r of rows) out[r.session_id] = { today: Number(r.today), total: Number(r.total), costTotal: Number(r.cost), calls: Number(r.calls), unpriced: Number(r.unpriced) };
     return out;
   }
 

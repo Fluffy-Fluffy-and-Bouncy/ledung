@@ -25,6 +25,7 @@ function slice(r: Record<string, number | string>): UsageSlice {
   return {
     account: String(r.account), model: String(r.model), project: String(r.project),
     input: Number(r.input), cacheWrite: Number(r.cache_write), cacheRead: Number(r.cache_read), output: Number(r.output), cost: Number(r.cost), calls: Number(r.calls),
+    unpriced: Number(r.unpriced ?? 0),
   };
 }
 
@@ -35,13 +36,13 @@ function hasDailyTable(db: DatabaseSync): boolean {
 /** Days from `sinceDay` (inclusive; `since` is its start in ms), hours from `hourSince`. */
 export function usageSlices(db: DatabaseSync, range: { since: number; sinceDay: string; hourSince: number }): UsageSlices {
   const daily = (hasDailyTable(db)
-    ? db.prepare(`SELECT day, account, model, project, ${SUMS}, SUM(calls) AS calls FROM usage_daily WHERE day >= ? GROUP BY day, account, model, project`).all(range.sinceDay)
+    ? db.prepare(`SELECT day, account, model, project, ${SUMS}, SUM(calls) AS calls, SUM(unpriced) AS unpriced FROM usage_daily WHERE day >= ? GROUP BY day, account, model, project`).all(range.sinceDay)
     : db.prepare(
-      `SELECT date(at / 1000, 'unixepoch', 'localtime') AS day, COALESCE(account, 'default') AS account, model, project, ${SUMS}, COUNT(*) AS calls
+      `SELECT date(at / 1000, 'unixepoch', 'localtime') AS day, COALESCE(account, 'default') AS account, model, project, ${SUMS}, COUNT(*) AS calls, SUM(cost IS NULL) AS unpriced
        FROM usage WHERE at >= ? GROUP BY 1, 2, 3, 4`,
     ).all(range.since)) as Record<string, number | string>[];
   const hourly = db.prepare(
-    `SELECT CAST(at / ${HOUR} AS INTEGER) * ${HOUR} AS hour, COALESCE(account, 'default') AS account, model, project, ${SUMS}, COUNT(*) AS calls
+    `SELECT CAST(at / ${HOUR} AS INTEGER) * ${HOUR} AS hour, COALESCE(account, 'default') AS account, model, project, ${SUMS}, COUNT(*) AS calls, SUM(cost IS NULL) AS unpriced
      FROM usage WHERE at >= ? GROUP BY 1, 2, 3, 4`,
   ).all(range.hourSince) as Record<string, number | string>[];
   return {

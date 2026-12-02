@@ -23,15 +23,7 @@ export function formatTokens(n: number): string {
   return String(Math.round(n));
 }
 
-/** What a cost shows for a model Ledung has no price for, rather than another model's price (#540). */
-export const PRICE_UNKNOWN = 'price unknown';
-
-export function formatCost(n: number | null | undefined): string {
-  if (n == null) return '—';
-  if (n >= 100) return `$${Math.round(n).toLocaleString('en-US')}`;
-  if (n >= 1) return `$${n.toFixed(2)}`;
-  return `$${n.toFixed(3)}`;
-}
+export { PRICE_UNKNOWN, formatCost, formatCostSum, unpricedNote, costTile, type PricedSum } from './costText.ts';
 
 export const pct = (x: number) => `${Math.round(x * 100)}%`;
 

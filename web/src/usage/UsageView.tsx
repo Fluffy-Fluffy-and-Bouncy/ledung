@@ -8,7 +8,7 @@ import { projectLabel, type MachineInfo, type Overview, type SessionInfo, type U
 import { api } from '../api.ts';
 import { pollWhileShown } from '../pollShown.ts';
 import { formatTime } from '../components/MessageList.tsx';
-import { colorMap, formatCost, formatTokens, Legend, pct, StackedBars, Tile, TRIGGER_LABEL, TRIGGERS } from './charts.tsx';
+import { colorMap, costTile, formatCostSum, formatTokens, Legend, pct, StackedBars, Tile, TRIGGER_LABEL, TRIGGERS, unpricedNote } from './charts.tsx';
 import { TypicalCosts } from './MachinePanel.tsx';
 import { ReservedJobs } from './ReservedJobs.tsx';
 import { SessionsTab } from './SessionsTab.tsx';
@@ -133,7 +133,8 @@ function ComputerUsage({ onOpenSession }: { onOpenSession: (id: string) => void 
 
       <div className="tiles">
         <Tile label="Tokens" value={formatTokens(t.tokens)} sub={`${formatTokens(t.output)} output`} />
-        <Tile label="API-equivalent cost" value={formatCost(t.cost)} sub="not what a plan charges" />
+        {/* A total that leaves out calls without a price says so (#540); otherwise the usual reminder. */}
+        <Tile label="API-equivalent cost" value={costTile(t).value} sub={costTile(t).sub ?? 'not what a plan charges'} />
         <Tile label="Model calls" value={t.calls.toLocaleString()} sub={`${t.sessions} session${t.sessions === 1 ? '' : 's'}`} />
         <Tile label="Cache read share" value={t.tokens ? pct(t.cacheRead / t.tokens) : '—'} sub="higher is cheaper" />
         <Tile label="In subagents" value={t.tokens ? pct(t.subagentTokens / t.tokens) : '—'} />
@@ -181,7 +182,7 @@ function ComputerUsage({ onOpenSession }: { onOpenSession: (id: string) => void 
                     </td>
                     {report.models.map((m) => <td key={m} className="num">{row.byModel[m] ? formatTokens(row.byModel[m]!) : ''}</td>)}
                     <td className="num strong">{formatTokens(row.tokens)}</td>
-                    <td className="num">{formatCost(row.cost)}</td>
+                    <td className="num" title={unpricedNote(row)}>{formatCostSum(row)}</td>
                     <td className="num muted">{row.subagentShare ? pct(row.subagentShare) : ''}</td>
                   </tr>
                   {open[row.project] && row.roles.map((r) => (
@@ -189,7 +190,7 @@ function ComputerUsage({ onOpenSession }: { onOpenSession: (id: string) => void 
                       <td>↳ {r.role === 'manager' ? 'managers' : 'sessions'}</td>
                       {report.models.map((m) => <td key={m} className="num">{r.byModel[m] ? formatTokens(r.byModel[m]!) : ''}</td>)}
                       <td className="num">{formatTokens(r.tokens)}</td>
-                      <td className="num">{formatCost(r.cost)}</td>
+                      <td className="num" title={unpricedNote(r)}>{formatCostSum(r)}</td>
                       <td className="num muted">{r.subagentShare ? pct(r.subagentShare) : ''}</td>
                     </tr>
                   ))}
@@ -220,7 +221,7 @@ function ComputerUsage({ onOpenSession }: { onOpenSession: (id: string) => void 
                   <td className="muted">{s.models.join(', ')}</td>
                   <td className="num">{s.calls}</td>
                   <td className="num">{formatTokens(s.tokens)}</td>
-                  <td className="num">{formatCost(s.cost)}</td>
+                  <td className="num" title={unpricedNote(s)}>{formatCostSum(s)}</td>
                   <td className="num muted">{s.subagentShare ? pct(s.subagentShare) : ''}</td>
                 </tr>
               ))}

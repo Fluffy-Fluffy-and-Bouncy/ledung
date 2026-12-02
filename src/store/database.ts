@@ -11,16 +11,18 @@ const dailyDay = (r: string) => `date(${r}.at / 1000, 'unixepoch', 'localtime')`
 const dailySubagent = (r: string) => `CASE WHEN ${r}.subagent IS NULL THEN 0 ELSE ${r}.input + ${r}.cache_write + ${r}.cache_read + ${r}.output END`;
 const dailyKey = (r: string) =>
   `day = ${dailyDay(r)} AND account = ${r}.account AND machine = ${r}.machine AND model = ${r}.model AND project = ${r}.project AND role = ${r}.role AND trigger = ${r}.trigger`;
-const dailyAdd = (r: string) => `
+// With `unpriced` (issue #540) a row also counts its calls without a price; migration 38 keeps the form it had.
+const dailyUnpriced = (r: string) => `CASE WHEN ${r}.cost IS NULL THEN 1 ELSE 0 END`;
+const dailyAdd = (r: string, unpriced = false) => `
   INSERT INTO usage_daily VALUES (${dailyDay(r)}, ${r}.account, ${r}.machine, ${r}.model, ${r}.project, ${r}.role, ${r}.trigger,
-    ${r}.input, ${r}.cache_write, ${r}.cache_read, ${r}.output, COALESCE(${r}.thinking, 0), COALESCE(${r}.cost, 0), 1, ${dailySubagent(r)})
+    ${r}.input, ${r}.cache_write, ${r}.cache_read, ${r}.output, COALESCE(${r}.thinking, 0), COALESCE(${r}.cost, 0), 1, ${dailySubagent(r)}${unpriced ? `, ${dailyUnpriced(r)}` : ''})
   ON CONFLICT DO UPDATE SET input = input + excluded.input, cache_write = cache_write + excluded.cache_write,
     cache_read = cache_read + excluded.cache_read, output = output + excluded.output, thinking = thinking + excluded.thinking,
-    cost = cost + excluded.cost, calls = calls + 1, subagent_tokens = subagent_tokens + excluded.subagent_tokens;`;
-const dailyTake = (r: string) => `
+    cost = cost + excluded.cost, calls = calls + 1, subagent_tokens = subagent_tokens + excluded.subagent_tokens${unpriced ? ', unpriced = unpriced + excluded.unpriced' : ''};`;
+const dailyTake = (r: string, unpriced = false) => `
   UPDATE usage_daily SET input = input - ${r}.input, cache_write = cache_write - ${r}.cache_write, cache_read = cache_read - ${r}.cache_read,
     output = output - ${r}.output, thinking = thinking - COALESCE(${r}.thinking, 0), cost = cost - COALESCE(${r}.cost, 0), calls = calls - 1,
-    subagent_tokens = subagent_tokens - ${dailySubagent(r)}
+    subagent_tokens = subagent_tokens - ${dailySubagent(r)}${unpriced ? `, unpriced = unpriced - ${dailyUnpriced(r)}` : ''}
   WHERE ${dailyKey(r)};
   DELETE FROM usage_daily WHERE ${dailyKey(r)} AND calls <= 0;`;
 
@@ -939,7 +941,31 @@ const MIGRATIONS: Migration[] = [
     head TEXT
   );
   `,
+  // The calls without a price in each day's totals (issue #540): a total that leaves such calls out says so, rather
+  // than showing $0 or a sum that looks complete. Counted from the calls so far, then kept up by the triggers, made
+  // again with the count. The column only when missing, the triggers IF EXISTS: tests wind a database back and start it
+  // again, and the count is made afresh from the calls either way.
+  (db) => {
+    const columns = db.prepare('PRAGMA table_info(usage_daily)').all() as { name: string }[];
+    if (!columns.some((c) => c.name === 'unpriced')) db.exec('ALTER TABLE usage_daily ADD COLUMN unpriced INTEGER NOT NULL DEFAULT 0');
+    db.exec(UNPRICED_DAILY);
+  },
 ];
+
+const UNPRICED_DAILY = `
+  UPDATE usage_daily SET unpriced = (
+    SELECT COUNT(*) FROM usage u WHERE u.cost IS NULL AND date(u.at / 1000, 'unixepoch', 'localtime') = usage_daily.day
+      AND u.account = usage_daily.account AND u.machine = usage_daily.machine AND u.model = usage_daily.model
+      AND u.project = usage_daily.project AND u.role = usage_daily.role AND u.trigger = usage_daily.trigger);
+  DROP TRIGGER IF EXISTS usage_daily_insert;
+  DROP TRIGGER IF EXISTS usage_daily_delete;
+  DROP TRIGGER IF EXISTS usage_daily_update;
+  CREATE TRIGGER usage_daily_insert AFTER INSERT ON usage BEGIN ${dailyAdd('new', true)} END;
+  CREATE TRIGGER usage_daily_delete AFTER DELETE ON usage BEGIN ${dailyTake('old', true)} END;
+  CREATE TRIGGER usage_daily_update AFTER UPDATE ON usage
+    WHEN ${DAILY_COLUMNS.map((c) => `old.${c} IS NOT new.${c}`).join(' OR ')}
+    BEGIN ${dailyTake('old', true)} ${dailyAdd('new', true)} END;
+  `;
 
 export function databaseFile(dir = userDataDir()): string {
   return path.join(dir, 'ledung.db');

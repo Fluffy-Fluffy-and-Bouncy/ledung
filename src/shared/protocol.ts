@@ -881,9 +881,11 @@ export interface UsageTotals {
   cacheRead: number;
   output: number;
   thinking: number;
-  /** API-equivalent, in dollars. */
+  /** API-equivalent, in dollars, of the calls with a price. */
   cost: number;
   calls: number;
+  /** Calls on a model Ledung has no price for (#540): left out of `cost`, and the page says so. */
+  unpriced: number;
   sessions: number;
   subagentTokens: number;
 }
@@ -892,6 +894,9 @@ export interface UsageCell {
   byModel: Record<string, number>;
   tokens: number;
   cost: number;
+  calls: number;
+  /** Calls without a price, left out of `cost` (#540). */
+  unpriced: number;
   subagentShare: number;
 }
 
@@ -906,7 +911,7 @@ export interface UsageReport {
   daily: { day: string; tokens: number; byModel: Record<string, number>; byProject: Record<string, number>; byTrigger: Record<string, number> }[];
   recent: {
     sessionId: string; title: string; role: SessionRole; project: string; branch: string | null; models: string[];
-    firstAt: number; lastAt: number; calls: number; tokens: number; cost: number; subagentShare: number;
+    firstAt: number; lastAt: number; calls: number; tokens: number; cost: number; unpriced: number; subagentShare: number;
   }[];
 }
 
@@ -935,7 +940,7 @@ export interface SessionUsage {
 /** Where every session stands, for the Overview and the session list. */
 export interface Overview {
   todayTokens: number;
-  sessions: Record<string, { today: number; total: number; costTotal: number; lastReply: string | null; lastReplyAt: number | null }>;
+  sessions: Record<string, { today: number; total: number; costTotal: number; calls: number; unpriced: number; lastReply: string | null; lastReplyAt: number | null }>;
 }
 
 /** A file from a session's project folder, as the file viewer shows it. */
