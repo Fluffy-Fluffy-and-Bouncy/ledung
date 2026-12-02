@@ -14,8 +14,14 @@
 // version (scripts/changelog.ts), so the package carries them; once npm has the version, that fold is committed and
 // pushed to main. That push is the only one a publish makes (Martin, 2026-11-19 14:20, Ledung question #613: "the
 // publish step may push its changelog commit to main"). A build or publish that fails puts the files back as they were.
-// --dry-run (also `npm run publish:dev --dry-run`, which npm passes on as npm_config_dry_run) checks, builds and
-// packs, prints the changelog section and the publish it would run instead of running it, and puts the files back.
+// --dry-run (also `npm run publish:dev --dry-run`, which npm passes on as npm_config_dry_run) updates the Agent SDK,
+// checks, builds and packs, prints the changelog section and the publish it would run instead of running it, and puts
+// the files back.
+// The newest Claude Code in every publish (#540; Simon, 2026-12-02: "Let's do it on publish then."): before the check,
+// the Agent SDK (which carries Claude Code) is updated to npm's `latest` and the lock file with it, so the package's
+// shrinkwrap pins the newest at publish time instead of whatever someone last bumped by hand. A check that fails then
+// stops the publish and names the update as the likely cause; the updated package.json and lock file go into the
+// changelog commit. A dry run or a failure puts both back and reinstalls, so node_modules matches them again.
 import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -90,11 +96,50 @@ export function publishedVersions(json: string): string[] {
 
 const git = (cwd: string, args: string[]) => execFileSync('git', args, { cwd, stdio: ['ignore', 'pipe', 'pipe'] }).toString().trim();
 
-function npmView(name: string, cwd: string): string[] {
-  const args = ['view', name, 'versions', '--json'];
-  const r = process.env.npm_execpath
+function npmQuery(args: string[], cwd: string) {
+  return process.env.npm_execpath
     ? spawnSync(process.execPath, [process.env.npm_execpath, ...args], { cwd, encoding: 'utf8' })
     : spawnSync(process.platform === 'win32' ? 'npm.cmd' : 'npm', args, { cwd, encoding: 'utf8', shell: process.platform === 'win32' });
+}
+
+/** The Agent SDK, which carries Claude Code: updated to npm's newest at every publish (#540). */
+export const SDK = '@anthropic-ai/claude-agent-sdk';
+
+/** The Agent SDK's version in the clone's lock file, and the range its package.json asks for. */
+export function sdkVersions(source: string): { locked?: string; range?: string } {
+  const lock = JSON.parse(fs.readFileSync(path.join(source, 'package-lock.json'), 'utf8')) as { packages?: Record<string, { version?: string }> };
+  const pkg = JSON.parse(fs.readFileSync(path.join(source, 'package.json'), 'utf8')) as { dependencies?: Record<string, string> };
+  return { locked: lock.packages?.[`node_modules/${SDK}`]?.version, range: pkg.dependencies?.[SDK] };
+}
+
+/** Why the clone's package.json and lock file don't both carry `version` of the SDK; null when they do. */
+export function sdkMismatch(source: string, version: string): string | null {
+  const { locked, range } = sdkVersions(source);
+  if (locked !== version) return `the lock file has ${SDK} ${locked ?? 'missing'}, not ${version}`;
+  if (range !== `^${version}`) return `package.json asks for ${SDK} ${range ?? 'nothing'}, not ^${version}`;
+  return null;
+}
+
+/** npm's newest Agent SDK, by its `latest` tag. */
+function sdkLatest(cwd: string): string {
+  const r = npmQuery(['view', `${SDK}@latest`, 'version'], cwd);
+  const version = r.stdout.trim();
+  if (r.status !== 0 || !/^\d+\.\d+\.\d+$/.test(version)) throw new Error(`npm view ${SDK}@latest failed:\n${r.stderr || r.stdout}`);
+  return version;
+}
+
+/** Updates the clone's Agent SDK, package.json and lock file to npm's newest; throws when they don't all say it after. */
+function updateSdk(source: string): { from: string; to: string } {
+  const from = sdkVersions(source).locked ?? 'none';
+  const to = sdkLatest(source);
+  if (sdkMismatch(source, to)) npm(['install', `${SDK}@^${to}`, '--no-audit', '--no-fund'], source);
+  const wrong = sdkMismatch(source, to);
+  if (wrong) throw new Error(`The Agent SDK update to ${to} did not take: ${wrong}.`);
+  return { from, to };
+}
+
+function npmView(name: string, cwd: string): string[] {
+  const r = npmQuery(['view', name, 'versions', '--json'], cwd);
   if (r.status === 0) return publishedVersions(r.stdout);
   if (/E404/.test(`${r.stdout}${r.stderr}`)) return [];
   throw new Error(`npm view ${name} failed:\n${r.stderr || r.stdout}`);
@@ -124,6 +169,10 @@ export function cloneState(source: string): Pick<PublishState, 'branch' | 'dirty
 /** Everything the publish does outside git; tests replace them, so nothing reaches npm. */
 export interface PublishSteps {
   npmView(name: string, cwd: string): string[];
+  /** Updates the Agent SDK in package.json, the lock file and node_modules to npm's newest; `from` is the lock file's before. */
+  updateSdk(source: string): { from: string; to: string };
+  /** Installs what package.json and the lock file say again, after they were put back. */
+  reinstall(source: string): void;
   check(source: string): void;
   build(source: string, version: string): Promise<string>;
   publish(args: string[], source: string): void;
@@ -135,6 +184,8 @@ export interface PublishSteps {
 
 const REAL_STEPS: PublishSteps = {
   npmView,
+  updateSdk,
+  reinstall: (source) => npm(['install', '--no-audit', '--no-fund'], source),
   check: (source) => npm(['run', 'check', '--silent'], source),
   build: buildPackage,
   publish: (args, source) => npm(args, source),
@@ -160,9 +211,33 @@ export async function runPublish(opts: PublishOptions, source: string, steps: Pu
   steps.log(`${clone.name} ${version} (${displayVersion(version)}) from ${local.head.slice(0, 7)}, to npm's ${tag} tag${opts.dryRun ? ' (dry run)' : ''}.`);
   const refused = refusals(opts, { ...local, version, published });
   if (refused.length) return refuse(refused);
-  if (!opts.dryRun) {
-    steps.log('Checking...');
+
+  // The newest Claude Code (#540). package.json and the lock file as they were, to put back on a dry run or a failure.
+  const deps = new Map(['package.json', 'package-lock.json'].map((f) => [path.join(source, f), fs.readFileSync(path.join(source, f), 'utf8')]));
+  const depsBack = () => {
+    const changed = [...deps].some(([file, text]) => fs.readFileSync(file, 'utf8') !== text);
+    for (const [file, text] of deps) fs.writeFileSync(file, text);
+    if (changed) steps.reinstall(source);
+  };
+  steps.log("Updating the Agent SDK (Claude Code) to npm's latest...");
+  let sdk: { from: string; to: string };
+  try {
+    sdk = steps.updateSdk(source);
+  } catch (e) {
+    depsBack();
+    throw e;
+  }
+  const sdkUpdated = sdk.from !== sdk.to;
+  steps.log(sdkUpdated ? `Agent SDK ${sdk.from} -> ${sdk.to}.` : `Agent SDK ${sdk.to}, already the newest.`);
+  steps.log('Checking...');
+  try {
     steps.check(source);
+  } catch (e) {
+    depsBack();
+    const cause = sdkUpdated ? ` with the Agent SDK updated from ${sdk.from} to ${sdk.to}: the update is the likely cause` : '';
+    steps.error(`Stopped: the check failed${cause}. Nothing was published; package.json and the lock file are as they were.`);
+    steps.error((e as Error).message);
+    return 1;
   }
   const folded = fold(source, version, steps.stamp(), published);
   const before = applyWrites(source, folded.writes);
@@ -173,15 +248,19 @@ export async function runPublish(opts: PublishOptions, source: string, steps: Pu
       steps.log(`Dry run: the changelog would get\n${folded.section}`);
       steps.log(`Dry run: would run npm ${args.join(' ')}`);
       applyWrites(source, before);
+      depsBack();
       return 0;
     }
     steps.publish(args, source);
   } catch (e) {
     applyWrites(source, before);
+    depsBack();
     throw e;
   }
   steps.log(`Published ${displayVersion(version)} to ${tag}.`);
-  return pushChangelog(source, version, opts.channel, [...folded.writes.keys()], steps);
+  // The updated package.json and lock file go to main with the changelog, so main says what was published.
+  const files = [...folded.writes.keys(), ...(sdkUpdated ? ['package.json', 'package-lock.json'] : [])];
+  return pushChangelog(source, version, opts.channel, files, steps, sdkUpdated ? sdk.to : undefined);
 }
 
 /**
@@ -189,10 +268,10 @@ export async function runPublish(opts: PublishOptions, source: string, steps: Pu
  * goes on top of it once (a rebase that only adds the changelog files), and is pushed again. When that fails too, the
  * commit stays in the clone, the next publish refuses it as "main is not origin/main", and this says what to do.
  */
-export function pushChangelog(source: string, version: string, channel: Channel, files: string[], steps: Pick<PublishSteps, 'log' | 'error'>): number {
+export function pushChangelog(source: string, version: string, channel: Channel, files: string[], steps: Pick<PublishSteps, 'log' | 'error'>, sdk?: string): number {
   const run = (args: string[]) => spawnSync('git', args, { cwd: source, encoding: 'utf8' });
   const added = run(['add', '-A', '--', ...files.map((f) => f.split(path.sep).join('/'))]);
-  const committed = added.status === 0 ? run(['commit', '-q', '-m', `Changelog for ${displayVersion(version)}, published to npm's ${CHANNEL_TAG[channel]} tag`]) : added;
+  const committed = added.status === 0 ? run(['commit', '-q', '-m', `Changelog for ${displayVersion(version)}, published to npm's ${CHANNEL_TAG[channel]} tag${sdk ? `, with Agent SDK ${sdk}` : ''}`]) : added;
   if (committed.status !== 0) {
     steps.error(`Published ${displayVersion(version)}, but the changelog could not be committed:\n${committed.stderr || committed.stdout}`);
     return 1;

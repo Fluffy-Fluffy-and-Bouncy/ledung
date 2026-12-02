@@ -92,6 +92,27 @@ test('API-equivalent cost per call; unknown models get none', () => {
   assert.equal(callCost('some-other-model', { input: 1, output: 1, cacheWrite: 0, cacheRead: 0 }), null);
 });
 
+test('Fable 5.2 and Mythos 5.2 at $8 / $40, cache reads $0.20; never the price of Fable 5 (#540)', () => {
+  const all = { input: 1_000_000, output: 1_000_000, cacheWrite: 1_000_000, cacheRead: 1_000_000 };
+  for (const model of ['claude-fable-5-2', 'claude-mythos-5-2', 'claude-fable-5-2[1m]', 'Claude-Fable-5-2-20261201']) {
+    assert.ok(Math.abs(callCost(model, all)! - (8 + 40 + 10 + 0.2)) < 1e-9, model);
+  }
+  assert.ok(Math.abs(callCost('claude-fable-5-1', all)! - (10 + 50 + 12.5 + 0.25)) < 1e-9);
+  assert.ok(Math.abs(callCost('claude-fable-5', all)! - (10 + 50 + 12.5 + 1)) < 1e-9);
+});
+
+test('a model is priced by its exact ID: an unknown one gets no price rather than a close one (#540)', () => {
+  const out = (model: string) => callCost(model, { input: 0, output: 1_000_000, cacheWrite: 0, cacheRead: 0 });
+  assert.equal(out('claude-opus-4-8'), 25);
+  assert.equal(out('claude-sonnet-4-6'), 15);
+  assert.equal(out('claude-haiku-4-5@20251001'), 5);
+  assert.equal(out('claude-opus-5-5[1m]'), 20);
+  // A newer model than the table knows, and look-alikes, are unknown.
+  for (const model of ['claude-fable-5-3', 'claude-opus-5-5-fast', 'claude-sonnet-5-5x', 'claude-opus-4-9', 'claude-fable', '<synthetic>', '']) {
+    assert.equal(out(model), null, model);
+  }
+});
+
 test("Claude Code's synthetic placeholder replies are not model calls", () => {
   const r = new UsageRecorder();
   const out = r.feed({ type: 'assistant', parent_tool_use_id: null, message: { id: 'x', model: '<synthetic>', usage: { input_tokens: 0, output_tokens: 0 }, content: [] } }, 1, facts);
