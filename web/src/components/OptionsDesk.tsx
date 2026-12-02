@@ -2,7 +2,7 @@
 // of Ledung's own, a plain question and each decision of a request (issue #502). Simon, 2026-11-24, after trying the
 // preview: "I like the existing options we have, where we put border based on who recommends what. I think the
 // decisions should use the same layout, and be able to stack multiple of them."
-import { Fragment, useEffect, useRef, type CSSProperties, type ReactNode } from 'react';
+import { Fragment, useId, useRef, type CSSProperties, type ReactNode } from 'react';
 import { disagree, MAX_BORDER_PARTS, type DeskOpinion, type DeskOption } from '../../../src/shared/questions.ts';
 import { usePlainTyping } from '../usePlainTyping.ts';
 
@@ -58,7 +58,7 @@ export interface OptionsDeskProps {
 export function OptionsDesk(p: OptionsDeskProps) {
   const typing = usePlainTyping();
   const otherRef = useRef<HTMLTextAreaElement>(null);
-  useEffect(() => { if (p.selected === 'other') otherRef.current?.focus(); }, [p.selected]);
+  const uid = useId();
   const ops = p.opinions;
   // Up to five opinions split each option's border, one part each; more are named in writing (issue #96).
   const split = ops.length <= MAX_BORDER_PARTS;
@@ -80,11 +80,13 @@ export function OptionsDesk(p: OptionsDeskProps) {
             {p.options.map((o, i) => {
               const on = p.open ? p.selected === o.key : p.chosen === o.key;
               return (
-                <button key={o.key} className={`opt${on ? ' on' : ''}`} role="radio" aria-checked={on} disabled={!p.open} onClick={() => p.onPick(o.key)}>
-                  <span className="k">{i + 1}</span>
+                <button key={o.key} className={`opt${on ? ' on' : ''}`} role="radio" aria-checked={on} disabled={!p.open} onClick={() => p.onPick(o.key)}
+                  // A short name for a screen reader (issue #542): the number and label; the detail and cost are read as its description.
+                  aria-label={`${i + 1}: ${o.label.replace(/\*\*/g, '')}`} aria-describedby={o.detail || o.cost ? `${uid}-${i}` : undefined} aria-keyshortcuts={i < 9 ? String(i + 1) : undefined}>
+                  <span className="k" aria-hidden="true">{i + 1}</span>
                   <span className="lab">{p.structured && <span className="letter">{o.key}</span>}{o.label.replace(/\*\*/g, '')}</span>
-                  {o.detail && <span className="det prose">{p.md(o.detail)}</span>}
-                  {o.cost && <span className="cost muted"><b>Cost</b> · {o.cost}</span>}
+                  {o.detail && <span className="det prose" id={`${uid}-${i}`}>{p.md(o.detail)}</span>}
+                  {o.cost && <span className="cost muted" id={o.detail ? undefined : `${uid}-${i}`}><b>Cost</b> · {o.cost}</span>}
                   {split && ops.map((op, j) => op.pick === o.key && (
                     <Fragment key={j}>
                       <span className={`edge${j === 0 ? ' first' : ''}${j === ops.length - 1 ? ' last' : ''}`} style={part(j)} />
@@ -100,8 +102,8 @@ export function OptionsDesk(p: OptionsDeskProps) {
               );
             })}
             {p.open && (
-              <button className={`opt${p.selected === 'other' ? ' on' : ''}`} role="radio" aria-checked={p.selected === 'other'} onClick={() => p.onPick('other')}>
-                <span className="k">{otherKey}</span>
+              <button className={`opt${p.selected === 'other' ? ' on' : ''}`} role="radio" aria-checked={p.selected === 'other'} aria-label={`${otherKey}: Other answer, in your own words`} aria-keyshortcuts={otherKey <= 9 ? String(otherKey) : undefined} onClick={() => { p.onPick('other'); setTimeout(() => otherRef.current?.focus()); }}>
+                <span className="k" aria-hidden="true">{otherKey}</span>
                 <span className="lab">Other answer</span>
                 <span className="det">{p.otherHint}</span>
               </button>
