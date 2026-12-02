@@ -2,10 +2,10 @@
 // so Ledung is a front end to the user's Claude Code (#339 point 3), or the copy the Agent SDK installs with
 // Ledung when the config asks for it. The SDK names the Claude Code it was built against in its package.json
 // (`claudeCodeVersion`), and `claude --version` prints "2.1.304 (Claude Code)" without signing in or spending
-// tokens (checked 2026-10-27 on 2.1.295 and 2.1.304). An installed one older than the SDK's own, one whose
-// version can't be read, or none at all is never run: the SDK speaks to Claude Code in a protocol that moves
-// with it, so an older program may misread what it is sent. Sessions are refused and the page says how to
-// install or update it; nothing falls back silently (Martin, 2026-10-27).
+// tokens (checked 2026-10-27 on 2.1.295 and 2.1.304). One older than CLAUDE_FLOOR, one whose version can't be
+// read, or none at all is never run: sessions are refused and the page says how to install or update it; nothing
+// falls back silently (Martin, 2026-10-27). Since every publish takes the newest SDK (#540), one between the floor
+// and the SDK's own version runs, with a warning and a "Run claude update" button (Simon, 2026-12-02, question #2669).
 import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
@@ -371,9 +371,9 @@ let appCopyLogged = false;
 
 /**
  * The Claude Code a session on this computer starts with this setting: the installed one or a given path,
- * which must be there and at least the version the SDK was built for; or the SDK's copy, only when the
- * setting says "bundled" (Martin, 2026-10-27, on #341: installed Claude Code is a requirement, with no silent
- * fallback). Otherwise there is no program, and the problem says how to install or update it.
+ * which must be there and at least CLAUDE_FLOOR (behind the SDK's own version: run, with a warning, #540); or the
+ * SDK's copy, only when the setting says "bundled" (Martin, 2026-10-27, on #341: installed Claude Code is a
+ * requirement, with no silent fallback). Otherwise there is no program, and the problem says how to install or update it.
  */
 export async function chooseClaude(setting: ClaudeSetting = 'installed', look: Lookup = realLookup()): Promise<ClaudeChoice> {
   const required = look.required;
@@ -381,7 +381,7 @@ export async function chooseClaude(setting: ClaudeSetting = 'installed', look: L
   const bundled: ClaudeProgramInfo | null = look.bundled ? { kind: 'bundled', path: look.bundled, version: bundledVersion } : null;
   const base = { setting, required, bundled };
   if (setting === 'bundled') {
-    return { ...base, installed: null, program: bundled, problem: bundled ? null : noBundledProblem(look) };
+    return { ...base, installed: null, program: bundled, problem: bundled ? null : noBundledProblem(look), warning: null, canUpdate: false };
   }
   const given = setting !== 'installed';
   let found: string | null;
@@ -414,7 +414,10 @@ export async function chooseClaude(setting: ClaudeSetting = 'installed', look: L
   const version = found ? await programVersion(found, look) : null;
   const installed: ClaudeProgramInfo | null = found ? { kind: given ? 'path' : 'installed', path: found, version, ...(app ? { app: true } : {}) } : null;
   const install = `install Claude Code (\`${installCommand(look.platform)}\`, or see ${INSTALL_LINK}), then press Check again`;
+  // Below the floor a session is refused; between it and the SDK's version it runs with a warning (#540).
+  const floor = required && !atLeast(required, CLAUDE_FLOOR) ? required : CLAUDE_FLOOR;
   let problem: string | null = null;
+  let warning: string | null = null;
   if (!required) {
     // Without the SDK's own version nothing can be checked, and an unchecked Claude Code is never run (review of #341).
     problem = "Ledung could not read which Claude Code version its Agent SDK needs (the SDK's package.json). Install Ledung again (`npm install`).";
@@ -424,12 +427,48 @@ export async function chooseClaude(setting: ClaudeSetting = 'installed', look: L
       : `Ledung runs your Claude Code, and it isn't installed on this computer. Install it from ${INSTALL_LINK}, then press Check again.`;
   } else if (app && !version) {
     problem = `Ledung runs your Claude Code, and the only one on this computer is the Claude desktop app's own copy at ${found}, whose version couldn't be read. The app keeps that copy for itself: ${install}.`;
-  } else if (app && !atLeast(version!, required)) {
-    problem = `Ledung runs your Claude Code, and the only one on this computer is the Claude desktop app's own copy, ${version} at ${found}; Ledung needs ${required} or newer. The app keeps that copy for itself: ${install}.`;
+  } else if (app && !atLeast(version!, floor)) {
+    problem = `Ledung runs your Claude Code, and the only one on this computer is the Claude desktop app's own copy, ${version} at ${found}; Ledung needs ${floor} or newer. The app keeps that copy for itself: ${install}.`;
   } else if (!version) {
     problem = `Ledung runs your Claude Code, and the version of the one at ${found} couldn't be read. Update it (\`claude update\`) or install it again from ${INSTALL_LINK}.`;
+  } else if (!atLeast(version, floor)) {
+    problem = `Ledung runs your Claude Code, and yours is ${version}; Ledung needs ${floor} or newer. Update it (\`claude update\`), then press Check again.`;
   } else if (!atLeast(version, required)) {
-    problem = `Ledung runs your Claude Code, and yours is ${version}; Ledung needs ${required} or newer. Update it (\`claude update\`), then press Check again.`;
+    warning = app
+      ? `Claude Code ${version} (the Claude desktop app's own copy) is behind the ${required} Ledung was built with; some features may not work until it's updated. The app updates that copy itself, or ${install}.`
+      : `Claude Code ${version} is behind the ${required} Ledung was built with; some features may not work until it's updated.`;
   }
-  return { ...base, installed, program: problem ? null : installed, problem, looked };
+  // `claude update` is offered for the user's own program; the desktop app's copy is the app's to update.
+  const canUpdate = !!installed && !app;
+  return { ...base, installed, program: problem ? null : installed, problem, warning, canUpdate, looked };
+}
+
+/**
+ * The oldest Claude Code Ledung runs at all (#540; Simon, 2026-12-02, question #2669: "Warn, don't refuse, and offer to
+ * update"): the version the Agent SDK needed before every publish took the newest SDK, 0.3.295's 2.1.295, which is
+ * also what lockdown level B needs (AIRGAP_MIN_CLAUDE). Between it and the SDK's own version a session runs and the
+ * page warns. Raise it only when Ledung itself starts using something an older Claude Code lacks.
+ */
+export const CLAUDE_FLOOR = '2.1.295';
+
+/** What `claude update` did: the version before and after, and its output when it failed. */
+export interface UpdateOutcome {
+  ok: boolean;
+  /** Its output (stdout and stderr), the end of it when long. */
+  output: string;
+}
+
+/**
+ * Runs `<program> update`, the user's own Claude Code updating itself (#540). No shell: the program and its argument
+ * go to execFile as they are, like `--version`. Five minutes at most; never throws.
+ */
+export function runClaudeUpdate(program: string): Promise<UpdateOutcome> {
+  return new Promise((resolve) => {
+    const { command, args } = commandFor(program);
+    execFile(command, [...args, 'update'], { windowsHide: true, timeout: 5 * 60_000, maxBuffer: 4 * 1024 * 1024 }, (err, stdout, stderr) => {
+      const output = `${String(stdout ?? '')}${String(stderr ?? '')}`.trim();
+      const tail = output.length > 4000 ? `…${output.slice(-4000)}` : output;
+      resolve({ ok: !err, output: err && !tail ? err.message : tail });
+    });
+  });
 }

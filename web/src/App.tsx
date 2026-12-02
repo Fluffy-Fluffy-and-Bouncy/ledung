@@ -26,7 +26,7 @@ import { awayBannerShown } from './awayBanner.ts';
 import { SettingsView } from './components/SettingsView.tsx';
 import { SettingsFrame, type UpdateState } from './components/SettingsFrame.tsx';
 import { bannerView, tabGroupView, tabOf, tabView } from './settingsGroups.ts';
-import { LookedList, ProblemText } from './components/ClaudeCodeSettings.tsx';
+import { ClaudeUpdateButton, ClaudeUpdateResult, LookedList, ProblemText } from './components/ClaudeCodeSettings.tsx';
 import { CheckAgain } from './components/CheckAgain.tsx';
 import { usageStopLine } from './components/UsageStopsSettings.tsx';
 import { BoardChip } from './components/BoardViews.tsx';
@@ -481,7 +481,7 @@ export function App() {
   const settingsBody: ((update: UpdateState) => ReactNode) | null =
     settingsTab === 'ledung' ? (update) => (
       <SettingsView view={openId!} update={update} run={run} board={ledung.board} remote={ledung.remote} throughPublicName={ledung.throughPublicName} newComputers={ledung.newComputers} projects={ledung.projects} computers={ledung.computers} sessions={ledung.sessions}
-        accounts={ledung.accounts} accountChoices={ledung.accountChoices} defaultIdentity={ledung.defaultIdentity} accountProblems={ledung.accountProblems} usageStops={ledung.usageStops} macros={ledung.macros} canRestart={ledung.canRestart} source={ledung.source} config={ledung.configStatus} hellos={ledung.hellos} notify={notify} onOpen={open} helper={ledung.helper} />
+        accounts={ledung.accounts} accountChoices={ledung.accountChoices} defaultIdentity={ledung.defaultIdentity} accountProblems={ledung.accountProblems} claudeUpdate={ledung.claudeUpdate} usageStops={ledung.usageStops} macros={ledung.macros} canRestart={ledung.canRestart} source={ledung.source} config={ledung.configStatus} hellos={ledung.hellos} notify={notify} onOpen={open} helper={ledung.helper} />
     ) : settingsTab === 'add' ? () => (
       <>
         <p className="helper-offer">✦ <button className="link-button" onClick={() => void newProject()}>Let the Ledung Helper set it up with you</button> <span className="muted">, or fill in the form below.</span></p>
@@ -578,10 +578,27 @@ export function App() {
       {ledung.claudeProblem && (
         <div className="banner updated signin" role="alert">
           <span><ProblemText text={ledung.claudeProblem} /></span>
-          <CheckAgain check={async () => !!(await api.checkSignIn()).claudeProblem} />
+          {ledung.claudeCanUpdate && <ClaudeUpdateButton update={ledung.claudeUpdate} primary />}
+          <CheckAgain primary={!ledung.claudeCanUpdate} check={async () => !!(await api.checkSignIn()).claudeProblem} />
           <button className="small" onClick={() => open(bannerView('claudeProblem'))}>Settings</button>
+          <ClaudeUpdateResult update={ledung.claudeUpdate} />
           {/* Every place it tried (#455), so a "not found" can be acted on. */}
           {ledung.claudeLooked.length > 0 && <LookedList looked={ledung.claudeLooked} />}
+        </div>
+      )}
+      {/* Claude Code behind the version Ledung was built with (#540): sessions start; one press updates it. */}
+      {!ledung.claudeProblem && ledung.claudeWarning && (
+        <div className="banner updated" role="status">
+          <span><ProblemText text={ledung.claudeWarning} /></span>
+          {ledung.claudeCanUpdate && <ClaudeUpdateButton update={ledung.claudeUpdate} primary />}
+          <button className="small" onClick={() => open(bannerView('claudeProblem'))}>Settings</button>
+          <ClaudeUpdateResult update={ledung.claudeUpdate} />
+        </div>
+      )}
+      {/* The update's result stays a while after the warning went, so a press is never left without an answer. */}
+      {!ledung.claudeProblem && !ledung.claudeWarning && ledung.claudeUpdate?.state === 'done' && ledung.claudeUpdate.endedAt && Date.now() - ledung.claudeUpdate.endedAt < 10 * 60_000 && (
+        <div className="banner updated" role="status">
+          <ClaudeUpdateResult update={ledung.claudeUpdate} />
         </div>
       )}
       {/* A changed config file that was refused (issue #353): the settings in use stay. */}
