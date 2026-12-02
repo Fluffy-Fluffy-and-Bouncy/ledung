@@ -284,6 +284,7 @@ export class SessionManager {
   private secrets: Secrets | null = null;
   private secretBook: PlaceBook | null = null;
   private secretsDir = '';
+  private oldSecretsDir: string | undefined;
   /** Images sent with the person's messages (issue #128); null: none in this Ledung (tests that don't attach them). */
   private chatImages: ChatImages | null = null;
   /** The one pull request poll for every live session (issue #252). */
@@ -659,10 +660,14 @@ export class SessionManager {
 
   // --- Locked secrets (issue #468) -------------------------------------------------------------------
 
-  /** Gives sessions their locked secrets, and blanks the values in everything stored. localDir: local sessions' runtime files. */
-  attachSecrets(secrets: Secrets, localDir: string): void {
+  /**
+   * Gives sessions their locked secrets, and blanks the values in everything stored. localDir: local sessions' runtime
+   * files; oldLocalDir: where they were before issue #337 (the temp folder), still cleaned at the start.
+   */
+  attachSecrets(secrets: Secrets, localDir: string, oldLocalDir?: string): void {
     this.secrets = secrets;
     this.secretsDir = localDir;
+    this.oldSecretsDir = oldLocalDir;
     this.secretBook = metaPlaceBook({ get: (k) => this.store.getMeta(k), set: (k, v) => this.store.setMeta(k, v) });
     this.store.setBlanker({ text: (s) => secrets.blank(s), deep: (d) => secrets.blankDeep(d) });
     secrets.onChange = (change) => this.secretsChanged(change);
@@ -736,7 +741,7 @@ export class SessionManager {
     const containers = this.projectStore.list().map((p) => p.config).filter((p) => p.runner === 'docker')
       .map((p) => ({ container: p.container, user: p.user || undefined }));
     const unique = [...new Map(containers.map((c) => [`${c.container}:${c.user ?? ''}`, c])).values()];
-    await cleanStaleRuntime({ book: this.secretBook, live, localDir: this.secretsDir, containers: unique, log: (line) => console.log(line) });
+    await cleanStaleRuntime({ book: this.secretBook, live, localDir: this.secretsDir, oldLocalDir: this.oldSecretsDir, containers: unique, log: (line) => console.log(line) });
   }
 
   // --- The message board (docs/steps/message-board.md) ----------------------------------------------
