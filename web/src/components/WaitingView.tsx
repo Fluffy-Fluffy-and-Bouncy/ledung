@@ -364,7 +364,7 @@ function Queue(p: {
         <button className={`qrow name-tinted${tint ? ' tinted' : ''}${isDone ? ' done' : ''}${firstOfFocus === `q:${q.id}` && !isDone ? ' focus-first' : ''}`} style={tint} onClick={() => props.onOpenQuestion(q.id)}>
           <span className="border-label">{questionLabel(i.tier, i.project)}</span>
           <span className="place">{isDone ? (q.status === 'answered' ? '✓' : '–') : place ?? '·'}</span>
-          <span className="t">{v.title}{disagree(v.opinions) && !isDone && <> <span className="split">They disagree</span></>}</span>
+          <span className="t">{plainColours(v.title)}{disagree(v.opinions) && !isDone && <> <span className="split">They disagree</span></>}</span>
           {isDone
             ? q.status === 'answered'
               ? <span className="pill">{q.answeredBy === 'user' ? 'You' : 'Manager'} · {formatTime(q.answeredAt ?? q.askedAt)}</span>
@@ -582,7 +582,7 @@ function ReviewPage({ ctx, item, list, onAnswered }: { ctx: DeskContext; item: I
               <span className="muted">· <button className="link" onClick={() => props.onOpenSession(q.sessionId)}>{asker}</button> · asked {formatTime(q.askedAt)}</span>
               {q.addressedTo !== 'user' && <span className="muted">· to manager "{titleOf(q.addressedTo)}"</span>}
             </div>
-            <h3>{v.title}</h3>
+            <h3>{plainColours(v.title)}</h3>
             {q.details?.run && <RunLine run={q.details.run} project={project} />}
             {v.refs.length > 0 && (
               <div className="refs">
@@ -715,7 +715,7 @@ function QuestionPage({ ctx, item, list, onAnswered }: { ctx: DeskContext; item:
               {!v.structured && <span className="chip" title="Asked with text and option labels only">plain question</span>}
               {!v.structured && <span className="muted touch-only">· asked with text and option labels only</span>}
             </div>
-            <h3>{v.title}</h3>
+            <h3>{plainColours(v.title)}</h3>
             {q.details?.run && <RunLine run={q.details.run} project={project} />}
             {v.refs.length > 0 && (
               <div className="refs">

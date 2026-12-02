@@ -14,8 +14,9 @@ export interface WaitingItem {
   body: string;
 }
 
+/** A notification shows plain text: notation becomes marker and words (`:ok[merged]` → "✓ merged", #537). */
 const firstLine = (text: string, max = 140): string => {
-  const line = text.split('\n').map((l) => l.trim()).find(Boolean) ?? '';
+  const line = plainColours(text).split('\n').map((l) => l.trim()).find(Boolean) ?? '';
   return line.length > max ? `${line.slice(0, max - 1)}…` : line;
 };
 
@@ -29,7 +30,8 @@ function permissionBody(p: PermissionInfo): string {
 }
 
 /** The open questions and permission prompts addressed to the user (not those a manager handles). */
-export function waitingItems(questions: QuestionInfo[], permissions: PermissionInfo[], sessionTitle: (id: string) => string): WaitingItem[] {
+export function waitingItems(questions: QuestionInfo[], permissions: PermissionInfo[], titleOf: (id: string) => string): WaitingItem[] {
+  const sessionTitle = (id: string) => plainColours(titleOf(id));
   return [
     ...questions.filter(questionWaits).map((q) => ({
       id: `q${q.id}`,
