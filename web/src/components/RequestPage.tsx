@@ -10,6 +10,7 @@ import { projectLabel, type QuestionInfo } from '../../../src/shared/protocol.ts
 import { isRequest, requestKinds, requestModel, type RequestDecision } from '../../../src/shared/requests.ts';
 import { VERDICT_LABEL, VERDICTS } from '../../../src/shared/shots.ts';
 import { findTickets } from '../../../src/shared/tickets.ts';
+import { plainColours } from '../../../src/shared/chat-colours.ts';
 import { api } from '../api.ts';
 import { questionLabel } from '../nameTint.ts';
 import { draftParts, emptyRequestDraft, isEmptyDraft, nextOpen, onDraftChanged, openParts, readDraft, rebaseDraft, requestDrafts, sameDraft, type RequestDraft } from '../requestDraft.ts';
@@ -271,7 +272,7 @@ export function RequestPage({ ctx, item, list, onAnswered }: { ctx: DeskContext;
           <span className="muted">· <button className="link" onClick={() => props.onOpenSession(q.sessionId)}>{asker}</button> · asked {formatTime(q.askedAt)}</span>
           {q.addressedTo !== 'user' && <span className="muted">· to manager "{titleOf(q.addressedTo)}"</span>}
         </div>
-        <h3>{v.title}</h3>
+        <h3>{plainColours(v.title)}</h3>
         <div className="refs">
           {review && <span className="chip review-chip">Review</span>}
           {open && m.parts > 1 && left.length > 0 && <span className="chip to-answer-chip">{left.length} to answer</span>}
@@ -332,7 +333,7 @@ export function RequestPage({ ctx, item, list, onAnswered }: { ctx: DeskContext;
 
 Note: `))?.key ?? null
       : a?.pick ?? null;
-    const heading = m.preset === 'question' ? 'Options' : m.decisions.length > 1 ? `${n + 1} · ${x.title}` : x.title;
+    const heading = m.preset === 'question' ? 'Options' : m.decisions.length > 1 ? `${n + 1} · ${plainColours(x.title)}` : plainColours(x.title);
     return (
       <div key={x.key} className={`req-decision${m.preset === 'question' ? ' req-question' : ''}`} data-part={partId(x.key)}>
         <OptionsDesk
@@ -351,7 +352,7 @@ Note: `))?.key ?? null
           otherHint={m.preset === 'question' ? 'Say it in your own words.' : 'Say it in your own words, or "not sure yet".'}
           opinionsWhenNone={m.preset === 'question' && v.structured}
           md={md}
-          ariaLabel={x.title}
+          ariaLabel={plainColours(x.title)}
         />
         {!open && a?.other && <div className="answered-box"><div><strong>Other answer:</strong> {a.other}</div></div>}
       </div>
@@ -422,7 +423,7 @@ Note: `))?.key ?? null
           const a = draft.decisions[x.key];
           return (
             <li key={x.key} className={done ? 'done' : ''}>
-              <button className="link" onClick={() => jump(partId(x.key))}><span aria-hidden="true">{done ? '✓' : '○'}</span> {m.preset === 'question' ? 'Your pick' : x.title}{done && a?.pick ? `: ${a.pick}` : done ? ': other' : ''}</button>
+              <button className="link" onClick={() => jump(partId(x.key))}><span aria-hidden="true">{done ? '✓' : '○'}</span> {m.preset === 'question' ? 'Your pick' : plainColours(x.title)}{done && a?.pick ? `: ${a.pick}` : done ? ': other' : ''}</button>
             </li>
           );
         })}
@@ -491,7 +492,7 @@ Note: `))?.key ?? null
             key={shotsAt}
             startAt={shotsAt}
             question={{ ...q, shots }}
-            title={v.title}
+            title={plainColours(v.title)}
             issue={review ? review.solving : v.issue}
             userName={props.userName}
             session={{ title: asker, project, onOpen: () => props.onOpenSession(q.sessionId) }}

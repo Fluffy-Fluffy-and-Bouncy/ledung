@@ -1468,6 +1468,8 @@ export class SessionManager {
       // A project the user opted in lets its manager's project tools run unasked (decision of 2026-10-14).
       projectToolsUnasked: project.projectToolsUnasked ?? false,
       userName: this.config.userName, management: this.management, grant: project.managerGrant, tickets: project.tickets, gate: this.gate,
+      // Read on every start and resume: a project switched off teaches its sessions none of the colour notation (#537).
+      chatColours: project.chatColours !== false,
       away: this.away, devShip: project.devShipCommand ?? null, orders: this.orders,
       // The board tools, for a manager whose project has the board on (decision 9); looked at on every start and resume.
       board: launch.board ? this.boards : null,
@@ -5022,6 +5024,7 @@ function projectInfo(p: StoredProject): ProjectInfo {
     devShipCommand: c.devShipCommand ?? null,
     tickets: c.tickets ?? null,
     questionTiers: tiersOf(c.questionTiers),
+    chatColours: c.chatColours !== false,
     extraFolders: c.runner === 'local' ? c.extraFolders ?? [] : [],
     workflow: c.workflow ?? null,
     followFlow: c.followFlow !== false,

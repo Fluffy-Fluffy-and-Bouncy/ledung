@@ -2,6 +2,7 @@
 import { createContext, memo, useContext, useMemo, useState, type ReactNode } from 'react';
 import ReactMarkdown, { type Components } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
+import { remarkColours } from '../colours.ts';
 import { isImagePath, ProjectImage } from './ProjectImage.tsx';
 import { useStableCallback } from '../useStableCallback.ts';
 
@@ -142,4 +143,6 @@ function Table({ children }: { children?: ReactNode }) {
 // away for a new one on every redraw. Every live update then drew each code block and table anew, back at the left
 // of their sideways scroll, and loaded each image again (issue #200).
 const COMPONENTS: Components = { pre: CodeBlock, a: Link, img: Image, table: Table };
-const PLUGINS = [remarkGfm];
+// Colour notation (issue #537) in every place that shows Markdown: chat, files, question and review pages alike. It is
+// rendered whether or not the project teaches it (Simon, 2026-12-01): switching it off only stops teaching it.
+const PLUGINS = [remarkGfm, remarkColours];

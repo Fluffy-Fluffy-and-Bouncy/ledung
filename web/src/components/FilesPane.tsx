@@ -8,6 +8,7 @@ import type { QuestionInfo, SessionInfo } from '../../../src/shared/protocol.ts'
 import type { DiffFile, DiffLine, PaneFolderKey, PaneFolders, SessionChanges, TreeEntry, TreeListing } from '../../../src/shared/files-pane.ts';
 import { formatLineComments, lineCommentsMessage, openReviewFor, reviewAnswerWithComments } from '../../../src/shared/line-comments.ts';
 import { CHATS } from '../../../src/shared/protocol.ts';
+import { plainColours } from '../../../src/shared/chat-colours.ts';
 import { api } from '../api.ts';
 import { usePlainTyping } from '../usePlainTyping.ts';
 import { usePaneWidth } from './PaneResizer.tsx';
@@ -472,7 +473,7 @@ function SendBar(props: {
             <>
               <p className="muted">
                 With your answer to the open review{' '}
-                <button className="link" onClick={() => props.onOpenQuestion(review.id)}>{review.details?.title ?? `#${review.id}`}</button>.
+                <button className="link" onClick={() => props.onOpenQuestion(review.id)}>{review.details?.title ? plainColours(review.details.title) : `#${review.id}`}</button>.
               </p>
               <label className="radio"><input type="radio" checked={verdict === 'changes'} onChange={() => setVerdict('changes')} /> <span><strong>As “Changes needed”</strong><br /><span className="muted">The manager hands them to the worker as a review round; each one is a finding to check, not an order.</span></span></label>
               <label className="radio"><input type="radio" checked={verdict === 'accept'} onChange={() => setVerdict('accept')} /> <span><strong>As notes with “Accept”</strong><br /><span className="muted">Small things the worker may take or leave; the change can go ahead.</span></span></label>

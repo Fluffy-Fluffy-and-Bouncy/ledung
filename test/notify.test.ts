@@ -64,3 +64,19 @@ test('a usage stop that holds work notifies once per window and opens Settings (
   assert.deepEqual(planNotifications(before, stopItems([stop])).show, [], 'the same window: not again');
   assert.equal(planNotifications(before, stopItems([{ ...stop, resetsAt: 2000 }])).show.length, 1, 'the next window: again');
 });
+
+test('a notification shows colour notation as marker and words, never raw (#537)', () => {
+  const colourful = (id: string) => (id === 's1' ? 'Report :ok[done]' : 'Beta');
+  const [question, prompt] = waitingItems(
+    [q(1, { question: ':ok[merged] login page · :warn[your go] CSV export\n> [!WARNING]' })],
+    [p('a', { toolName: 'AskUserQuestion', input: { questions: [{ question: ':hl-bad[**wrong** today]?' }] } })],
+    colourful,
+  );
+  assert.equal(question!.title, 'Question from Report ✓ done');
+  assert.equal(question!.body, '✓ merged login page · ! your go CSV export');
+  assert.equal(prompt!.title, 'Question from Report ✓ done');
+  assert.equal(prompt!.body, '✕\uFE0E **wrong** today?');
+  // A long line is shortened after the notation is gone, so no half notation is left at the cut.
+  const [long] = waitingItems([q(2, { question: `${'x'.repeat(130)} :ok[merged into main]` })], [], title);
+  assert.equal(long!.body, `${'x'.repeat(130)} ✓ merged…`);
+});

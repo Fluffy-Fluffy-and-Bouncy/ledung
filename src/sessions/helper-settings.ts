@@ -96,6 +96,7 @@ const PROJECT_SETTINGS: SettingDef[] = [
   { id: 'project.lockdown', label: 'Lockdown', kind: 'project', where: "project → Manager's powers", value: '"A" or "B" (only tightening; off is the person\'s own, in the page)' },
   { id: 'project.worktreeSetup', label: "Command run in a run's new worktree", kind: 'project', where: 'project → Workflow', value: 'a command, or null' },
   { id: 'project.followFlow', label: 'Ledung follows its drawn workflow', kind: 'project', where: 'project → Workflow', value: 'true or false' },
+  { id: 'project.chatColours', label: "Colours in its sessions' messages (they are taught the notation)", kind: 'project', where: 'project → Tickets & questions', value: 'true or false' },
   { id: 'project.name', label: 'Its name', kind: 'project', where: 'project → General', value: 'the new name' },
 ];
 

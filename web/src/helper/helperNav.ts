@@ -92,7 +92,7 @@ const SETTING_WORDS: Record<string, string> = {
   chatsColour: "the chats' colour", helperModel: "the helper's model", updateChannel: 'the update channel', checkIn: 'the usage count',
   relayAddress: 'the relay address', 'project.extraFolders': 'its extra folders', 'project.projectToolsUnasked': "its manager's project tools",
   'project.projectSettingsTools': "its manager's settings tools", 'project.lockdown': 'its lockdown', 'project.worktreeSetup': 'its worktree command',
-  'project.followFlow': 'whether Ledung follows its workflow', 'project.name': 'its name',
+  'project.followFlow': 'whether Ledung follows its workflow', 'project.chatColours': 'colours in its messages', 'project.name': 'its name',
 };
 
 /** The pending setting to scroll to and highlight once its Settings group is on screen (SettingsFrame takes it). */

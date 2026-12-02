@@ -410,6 +410,8 @@ export interface ProjectInfo {
   tickets: { pattern: string; url: string } | null;
   /** Its question tiers in order (issues #59, #96): never empty, the five standard ones unless the project changed them. */
   questionTiers: string[];
+  /** Its sessions are taught the colour notation (issue #537); on unless switched off. */
+  chatColours?: boolean;
   /** Folders outside the project folder its sessions may also work in, such as its git worktrees (2026-10-14). */
   extraFolders: string[];
   /** Whether it follows a configured workflow (issue #21) and which by name (issue #132; none: the first); null: the default for its kind. */

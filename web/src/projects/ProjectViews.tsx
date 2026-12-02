@@ -340,6 +340,16 @@ function TiersField(f: FieldProps) {
   );
 }
 
+/** Whether the project's sessions are taught the colour notation (issue #537). Messages already written keep their colours. */
+function ChatColoursField(f: FieldProps) {
+  return (
+    <label className="toggle">
+      <input type="checkbox" checked={f.value.chatColours} onChange={(e) => f.onChange({ ...f.value, chatColours: e.target.checked })} />
+      {' '}<span><span className="field-name">Colours in messages</span> <span className="muted">(its sessions may mark status with coloured chips, highlights and boxes, each with a marker: ✓ done, ! attention, ✕ problem, i information. Off: they are not told how and write plain text; colours already in messages stay)</span></span>
+    </label>
+  );
+}
+
 /**
  * The commands the person allowed always after the classifier refused them (issue #225): each exact command, who
  * allowed it, when and on which question. Removing one saves at once, as the name colours do: it only takes a
@@ -479,11 +489,12 @@ function SettingsForm({ value, onChange, accounts, profiles, container, workflow
       <ProjectSkills {...f} project={undefined} />
       {!!workflow?.workflows.length && <WorkflowFields {...f} workflow={workflow} container={!!container} />}
       <details>
-        <summary>More: actions that always go to you, tickets, question tiers{container ? '' : ' and extra folders'}</summary>
+        <summary>More: actions that always go to you, tickets, question tiers, colours{container ? '' : ' and extra folders'}</summary>
         <SensitiveList value={value} onChange={onChange} />
         <DevShipField {...f} />
         <TicketFields {...f} />
         <TiersField {...f} />
+        <ChatColoursField {...f} />
         {!container && <ExtraFoldersField {...f} />}
       </details>
     </div>
@@ -916,6 +927,7 @@ export function ProjectSettingsView({ view, project, projects, run, onOpen, onRe
           <div className="form">
             <TicketFields {...f} />
             <TiersField {...f} />
+            <ChatColoursField {...f} />
           </div>
         </section>
       )}

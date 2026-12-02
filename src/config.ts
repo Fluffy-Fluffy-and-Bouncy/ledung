@@ -306,6 +306,8 @@ const LocalProject = z.object({
   tickets: TicketsSetting,
   /** Its question tiers in order, for ask_user and Waiting for you (issues #59, #96); none or empty: the five standard ones. */
   questionTiers: z.array(z.string().min(1).max(80)).optional(),
+  /** Its sessions are taught the colour notation (issue #537); none: on. The page renders it either way. */
+  chatColours: z.boolean().optional(),
   workflow: ProjectWorkflowSetting,
   /** Ledung follows the project's flow with its manager (workflow part 3): runs, counts, block sessions; none: on (Simon, 2026-11-03). */
   followFlow: z.boolean().optional(),
@@ -354,6 +356,8 @@ const DockerProject = z.object({
   tickets: TicketsSetting,
   /** Its question tiers in order, for ask_user and Waiting for you (issues #59, #96); none or empty: the five standard ones. */
   questionTiers: z.array(z.string().min(1).max(80)).optional(),
+  /** Its sessions are taught the colour notation (issue #537); none: on. The page renders it either way. */
+  chatColours: z.boolean().optional(),
   workflow: ProjectWorkflowSetting,
   /** Ledung follows the project's flow with its manager (workflow part 3): runs, counts, block sessions; none: on (Simon, 2026-11-03). */
   followFlow: z.boolean().optional(),

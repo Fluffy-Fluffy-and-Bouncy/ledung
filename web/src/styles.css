@@ -541,8 +541,41 @@ a.file-link { text-decoration-style: dotted; }
 .markdown code { background: var(--code-bg); padding: 0.05rem 0.3rem; border-radius: 4px; }
 .markdown pre code { background: none; padding: 0; }
 .table-scroll { overflow-x: auto; }
-.markdown table { border-collapse: collapse; }
+/* A table wider than its bubble (nowrap chips in its cells, #537) scrolls on its own rather than widening the page. */
+.markdown table { border-collapse: collapse; display: block; max-width: 100%; overflow-x: auto; }
 .markdown th, .markdown td { border: 1px solid var(--border); padding: 0.25rem 0.5rem; text-align: left; }
+
+/* Colour in sessions' messages (issue #537, docs/steps/chat-colours.md): a band behind the words, never coloured
+   letters, so the text keeps its full contrast. Each meaning has a band and an ink (marker and box stripe). The status
+   inks are the page's own status colours; the free ones keep away from the status hues. */
+:root {
+  --c-ok-bg: light-dark(#d9f0de, #213d2a);     --c-ok-ink: light-dark(#256b2a, #81c995);
+  --c-warn-bg: light-dark(#fcecc4, #43361a);   --c-warn-ink: light-dark(#8a5a00, #f2b84b);
+  --c-bad-bg: light-dark(#fbdcd9, #4a2523);    --c-bad-ink: light-dark(#b3261e, #f28b82);
+  --c-info-bg: light-dark(#dce6fa, #1f3050);   --c-info-ink: light-dark(#3459b3, #7aa2f7);
+  --c-skip-bg: light-dark(#e9ecf0, #2c3039);   --c-skip-ink: light-dark(#5a606c, #9aa1ad);
+  --c-violet-bg: light-dark(#e8e0fa, #352a52); --c-violet-ink: light-dark(#6a4bc4, #b69cf6);
+  --c-teal-bg: light-dark(#d3efec, #173c3b);   --c-teal-ink: light-dark(#0d6b64, #5fd1c5);
+  --c-pink-bg: light-dark(#f9dcec, #4a2340);   --c-pink-ink: light-dark(#a8327a, #f48fc8);
+}
+.c-ok { --c-bg: var(--c-ok-bg); --c-ink: var(--c-ok-ink); }
+.c-warn { --c-bg: var(--c-warn-bg); --c-ink: var(--c-warn-ink); }
+.c-bad { --c-bg: var(--c-bad-bg); --c-ink: var(--c-bad-ink); }
+.c-info { --c-bg: var(--c-info-bg); --c-ink: var(--c-info-ink); }
+.c-skip { --c-bg: var(--c-skip-bg); --c-ink: var(--c-skip-ink); }
+.c-violet { --c-bg: var(--c-violet-bg); --c-ink: var(--c-violet-ink); }
+.c-teal { --c-bg: var(--c-teal-bg); --c-ink: var(--c-teal-ink); }
+.c-pink { --c-bg: var(--c-pink-bg); --c-ink: var(--c-pink-ink); }
+/* The marker carries the meaning without colour: ✓ ! ✕ i – for status, ◆ ▲ ● for the free colours. */
+.c-mark { color: var(--c-ink); font-weight: 700; margin-right: 0.3em; font-variant-emoji: text; }
+.c-hl { background: var(--c-bg); border-radius: 3px; padding: 0.05em 0.25em; box-decoration-break: clone; -webkit-box-decoration-break: clone; }
+/* No border and no pointer, smaller than text: a chip never looks like one of Ledung's buttons. A chip never wraps
+   inside (acceptance round 1: in a phone's narrow table column the bubble's "break anywhere" split "done" into "do/ne");
+   it moves to the next line whole, and a table too wide for the bubble scrolls sideways instead. */
+.c-chip { display: inline-block; white-space: nowrap; overflow-wrap: normal; background: var(--c-bg); border-radius: 999px; padding: 0 0.55em; font-size: 0.82em; line-height: 1.6; vertical-align: 0.05em; }
+.c-box { background: color-mix(in srgb, var(--c-bg) 60%, var(--panel)); border-left: 3px solid var(--c-ink); border-radius: 6px; padding: 0.45rem 0.75rem; margin: 0.6rem 0; }
+.c-box > :last-child { margin-bottom: 0; }
+.markdown .c-box-title { color: var(--c-ink); font-weight: 600; margin: 0 0 0.2rem; font-size: 0.9em; }
 .code-block { position: relative; margin: 0.4rem 0; }
 .code-block pre { background: var(--code-bg); border: 1px solid var(--border); border-radius: 6px; padding: 0.6rem 0.75rem; overflow-x: auto; margin: 0; }
 /* A long call in a question (a refused call's input, issue #399) folds into its own scroll, so the answers stay near. */
