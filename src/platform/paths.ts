@@ -11,10 +11,10 @@ export function envSetting(name: string): string | undefined {
   return process.env[`LEDUNG_${name}`];
 }
 
-function platformDataDir(): string {
-  return process.platform === 'win32'
+function platformDataDir(platform: NodeJS.Platform = process.platform): string {
+  return platform === 'win32'
     ? path.join(process.env.APPDATA ?? path.join(os.homedir(), 'AppData', 'Roaming'), APP_NAME)
-    : process.platform === 'darwin'
+    : platform === 'darwin'
       ? path.join(os.homedir(), 'Library', 'Application Support', APP_NAME)
       : path.join(process.env.XDG_DATA_HOME ?? path.join(os.homedir(), '.local', 'share'), APP_NAME.toLowerCase());
 }
@@ -77,13 +77,16 @@ export function chatImagesDir(): string {
  * data folder, which a sandboxed shell may not read (#104). The usual data folder's is the platform's place for it; any
  * other's (LEDUNG_DATA_DIR: a test copy) sits right beside it, `<data folder>-runtime`, so a throwaway Ledung never
  * writes into the real one's. Not made here: whoever puts something in it makes its own private folder.
+ *
+ * On macOS too the XDG state folder, not ~/Library/Application Support: its space would be in CLAUDE_ENV_FILE's path,
+ * and how Claude Code sources that path can't be checked (closed code; review of #337, finding 2). Ledung's own
+ * scripts quote every path.
  */
-export function runtimeDir(dataDir: string): string {
+export function runtimeDir(dataDir: string, platform: NodeJS.Platform = process.platform): string {
   const own = path.resolve(dataDir);
-  const same = (a: string, b: string) => (process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b);
-  if (!same(own, path.resolve(platformDataDir()))) return `${own}-runtime`;
-  if (process.platform === 'win32') return path.join(process.env.LOCALAPPDATA ?? path.join(os.homedir(), 'AppData', 'Local'), APP_NAME, 'Runtime');
-  if (process.platform === 'darwin') return path.join(os.homedir(), 'Library', 'Application Support', `${APP_NAME} Runtime`);
+  const same = (a: string, b: string) => (platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b);
+  if (!same(own, path.resolve(platformDataDir(platform)))) return `${own}-runtime`;
+  if (platform === 'win32') return path.join(process.env.LOCALAPPDATA ?? path.join(os.homedir(), 'AppData', 'Local'), APP_NAME, 'Runtime');
   return path.join(process.env.XDG_STATE_HOME ?? path.join(os.homedir(), '.local', 'state'), `${APP_NAME.toLowerCase()}-runtime`);
 }
 

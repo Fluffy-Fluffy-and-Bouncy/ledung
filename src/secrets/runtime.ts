@@ -35,7 +35,8 @@ export interface SecretRuntime {
   /** Rewrites the values file; none left, it goes. */
   write(values: readonly SecretValue[]): Promise<void>;
   /**
-   * Before a command: both files as they should be, each written again if it went missing or changed (issue #337).
+   * Before a command: both files as they should be (issue #337): the env file written again if it went missing, the
+   * values file if it went missing or changed.
    * True when something was written. Throws when it can't. A container's /tmp isn't cleaned from outside, and a
    * `docker exec` per command would cost more than it guards: a no-op there.
    */
@@ -162,7 +163,9 @@ export class LocalSecretRuntime implements SecretRuntime {
       }
     };
     const want = values.length ? exportLines(values) : null;
-    const envOk = now(this.envFile) === script;
+    // The env file only when it's gone: what else may have added to it since launch (a SessionStart hook) stays
+    // (review of #337, finding 3). The values file is Ledung's alone, so it is put back exactly.
+    const envOk = fs.existsSync(this.envFile);
     const valuesOk = now(this.valuesFile) === want;
     if (envOk && valuesOk) return false;
     if (!envOk) this.prepare(script);

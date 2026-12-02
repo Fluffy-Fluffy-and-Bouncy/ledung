@@ -11,7 +11,8 @@ import {
 } from '../src/shared/secrets.ts';
 import { Secrets } from '../src/secrets/secrets.ts';
 import { dpapiGuard, fileGuard, Vault, type KeyGuard } from '../src/secrets/vault.ts';
-import { cleanContainer, containerEnvFilePart, DockerSecretRuntime, exportLines, localRuntimeSessions, LocalSecretRuntime, localSecretsDir, oldLocalSecretsDir } from '../src/secrets/runtime.ts';
+import { cleanContainer, containerEnvFilePart, DockerSecretRuntime, exportLines, localRuntimeSessions, LocalSecretRuntime, localSecretsDir, oldLocalSecretsDir, shQuote } from '../src/secrets/runtime.ts';
+import { runtimeDir } from '../src/platform/paths.ts';
 import { cleanStaleRuntime, metaPlaceBook, SessionSecrets } from '../src/secrets/live.ts';
 import { LocalRunner } from '../src/runners/local-runner.ts';
 import { DockerRunner } from '../src/runners/docker-runner.ts';
@@ -364,7 +365,7 @@ async function launchedSession(dir: string, id: string) {
   const runner = new LocalRunner({ name: 'p', runner: 'local', path: os.tmpdir() } as never);
   // As Claude Code runs a Bash command: the env file sourced first, the launch environment around it.
   const seen = async (name: string) => {
-    const r = await startShell(runner.shell(`. '${rt.envFile.replace(/\\/g, '/')}'; printf '%s' "\${${name}-unset}"`, 'bash', { ...process.env, ...launch.env } as Record<string, string>)).done;
+    const r = await startShell(runner.shell(`. ${shQuote(rt.envFile.replace(/\\/g, '/'))}; printf '%s' "\${${name}-unset}"`, 'bash', { ...process.env, ...launch.env } as Record<string, string>)).done;
     return r.stdout;
   };
   return { secrets, book, scope, rt, live, seen, logs };
@@ -480,6 +481,84 @@ test('issue #337: the local folder is out of the temp folder and the data folder
   assert.ok(!real.startsWith(`${usual}-runtime`), real);
   assert.ok(inside(oldLocalSecretsDir(data), os.tmpdir()));
   assert.ok(SECRET_FILE_PATTERN.test(path.join(dir, 'x')) && SECRET_FILE_PATTERN.test(path.join(real, 'x')));
+});
+
+test('issue #337 review: a reattached container session runs no docker exec before its commands, only when its secrets change; an older local one is left alone too', async () => {
+  const secrets = Secrets.memory();
+  const meta = new Map<string, string>();
+  const book = metaPlaceBook({ get: (k) => meta.get(k) ?? null, set: (k, v) => void meta.set(k, v) });
+  const id = 'c0ffee00-0000-4000-8000-000000000337';
+  const scope = { sessionId: id, project: 'p' };
+  await secrets.add(scope, 'npm-token', VALUE, 'session');
+  book.set(id, { kind: 'docker', container: 'box', user: 'dev' });
+  const calls: string[][] = [];
+  const rt = new DockerSecretRuntime({ container: 'box', user: 'dev' }, id, async (args) => void calls.push(args));
+  const live = new SessionSecrets({ secrets, scope, runtime: rt, book, log: () => {} });
+  live.attached();
+  for (let i = 0; i < 3; i++) assert.deepEqual(await live.check(), { problem: null, changed: false, repaired: false });
+  assert.equal(calls.length, 0, 'no docker exec per command');
+  assert.equal(live.list(true)[0]!.reachesNow, true);
+  await live.refresh();
+  assert.equal(calls.length, 1, 'one when its secrets change');
+
+  // A local session launched by a Ledung from before #337 (no names recorded): its files are not touched per command.
+  const dir = tmp();
+  try {
+    const old = 'a1de0000-0000-4000-8000-000000000337';
+    const oldScope = { sessionId: old, project: 'p' };
+    await secrets.add(oldScope, 'npm-token', VALUE, 'session');
+    book.set(old, { kind: 'local', dir });
+    const local = new SessionSecrets({ secrets, scope: oldScope, runtime: new LocalSecretRuntime(dir, old, null), book, log: () => {} });
+    local.attached();
+    await local.check();
+    assert.deepEqual(fs.readdirSync(dir), [], 'nothing written before a command');
+    await local.refresh();
+    assert.deepEqual(fs.readdirSync(dir), [`ledung-${old}.secrets`], 'the values file when its secrets change');
+  } finally {
+    removeTemp(dir);
+  }
+});
+
+test('issue #337 review: an env file something added to since launch is kept as it is; only a missing one is written again', async () => {
+  const dir = tmp();
+  try {
+    const id = 'f1b1c2d3-0000-4000-8000-000000000337';
+    const { rt, live, seen } = await launchedSession(dir, id);
+    fs.appendFileSync(rt.envFile, 'export FROM_A_HOOK=kept\n');
+    assert.equal((await live.check()).repaired, false);
+    assert.equal(await seen('FROM_A_HOOK'), 'kept');
+    assert.equal(await seen('NPM_TOKEN'), VALUE);
+    fs.rmSync(rt.envFile);
+    assert.equal((await live.check()).repaired, true);
+    assert.equal(await seen('NPM_TOKEN'), VALUE);
+  } finally {
+    removeTemp(dir);
+  }
+});
+
+test('issue #337 review: the usual runtime folder has no space of its own on any platform; a folder with spaces and quotes still works, every path quoted', async () => {
+  // Below the home folder (or XDG_STATE_HOME / LOCALAPPDATA, which the person sets), nothing Ledung adds has a space:
+  // macOS's Application Support would have put one in CLAUDE_ENV_FILE's path.
+  for (const platform of ['darwin', 'linux', 'win32'] as const) {
+    const usual = platform === 'win32' ? path.join(process.env.APPDATA ?? path.join(os.homedir(), 'AppData', 'Roaming'), 'Ledung')
+      : platform === 'darwin' ? path.join(os.homedir(), 'Library', 'Application Support', 'Ledung')
+        : path.join(process.env.XDG_DATA_HOME ?? path.join(os.homedir(), '.local', 'share'), 'ledung');
+    const dir = runtimeDir(usual, platform);
+    const root = platform === 'win32' ? (process.env.LOCALAPPDATA ?? path.join(os.homedir(), 'AppData', 'Local')) : (process.env.XDG_STATE_HOME ?? os.homedir());
+    const own = path.relative(root, dir);
+    assert.ok(!own.startsWith('..') && !own.includes(' '), `${platform}: ${dir}`);
+    assert.ok(!dir.includes('Application Support'), `${platform}: ${dir}`);
+  }
+  // A person's home may still have a space (as their temp folder did before): Ledung's scripts quote each path.
+  const base = tmp();
+  try {
+    const id = 'f2b1c2d3-0000-4000-8000-000000000337';
+    const { rt, seen } = await launchedSession(path.join(base, "with space's"), id);
+    assert.ok(rt.envFile.includes(' '));
+    assert.equal(await seen('NPM_TOKEN'), VALUE);
+  } finally {
+    removeTemp(base);
+  }
 });
 
 test("at Ledung's start the runtime files of sessions no longer running go, the ones still running stay", async () => {
