@@ -57,37 +57,28 @@ export function changedLines(before: string, after: string): InstructionChanges 
   return { added: [...now].filter((l) => !old.has(l)), removed: [...old].filter((l) => !now.has(l)) };
 }
 
-/** The chat shows a few of the changes, each cut short, so a change to many lines (the person's name) doesn't fill it. */
-const EVENT_LINE_MAX = 300;
-const EVENT_LINES = 5;
-/** A note to a working session carries every line whole, up to this much in all. */
+/** A note to a working session carries every changed line whole, up to this much in all; the chat names only the version. */
 const NOTE_MAX = 6000;
 
-function cut(line: string, max: number): string {
-  return line.length <= max ? line : `${line.slice(0, max - 1)}…`;
-}
-
-function section(title: string, lines: string[], lineMax: number, count: number): string {
-  const shown = lines.slice(0, count).map((l) => `- ${cut(l, lineMax)}`);
-  if (lines.length > count) shown.push(`… and ${lines.length - count} more`);
-  return `${title}\n${shown.join('\n')}`;
-}
-
-function listed(changes: InstructionChanges, lineMax: number, count: number): string {
+function listed(changes: InstructionChanges): string {
+  const section = (title: string, lines: string[]) => `${title}\n${lines.map((l) => `- ${l}`).join('\n')}`;
   const parts: string[] = [];
-  if (changes.added.length) parts.push(section('New or changed:', changes.added, lineMax, count));
-  if (changes.removed.length) parts.push(section('No longer there:', changes.removed, lineMax, count));
+  if (changes.added.length) parts.push(section('New or changed:', changes.added));
+  if (changes.removed.length) parts.push(section('No longer there:', changes.removed));
   return parts.join('\n\n') || 'Only spacing changed.';
 }
 
-/** The chat line after a refresh compact went in. */
-export function refreshedEvent(version: string, changes: InstructionChanges): string {
-  return `Instructions refreshed for Ledung ${version}: compacted so the session has Ledung's current instructions.\n\n${listed(changes, EVENT_LINE_MAX, EVENT_LINES)}`;
+/**
+ * The chat line after a refresh compact went in: the version only. The session already holds the new text, so a list
+ * of changed lines would be noise (Simon, 2026-12-03: "I don't think it should say which instructions were updated.").
+ */
+export function refreshedEvent(version: string): string {
+  return `Instructions refreshed for Ledung ${version}.`;
 }
 
-/** The chat line when a working session is sent the changed lines instead of a compact. */
-export function noteSentEvent(version: string, changes: InstructionChanges): string {
-  return `Instructions updated for Ledung ${version}: the session is not compacted mid-task; it gets the changed lines with its next message.\n\n${listed(changes, EVENT_LINE_MAX, EVENT_LINES)}`;
+/** The chat line when a working session is sent the changed lines instead of a compact; the lines are in the note only. */
+export function noteSentEvent(version: string): string {
+  return `Updated instructions for Ledung ${version} sent to this session, with its next message.`;
 }
 
 const NOTE_START = "Ledung's instructions to you changed";
@@ -99,6 +90,6 @@ export function isRefreshNote(text: string): boolean {
 
 /** The note itself, for the session. */
 export function refreshNote(version: string, changes: InstructionChanges): string {
-  const text = `${NOTE_START} (Ledung ${version}). They now read as below; they replace what your Ledung instructions said on the same points.\n\n${listed(changes, NOTE_MAX, Infinity)}`;
+  const text = `${NOTE_START} (Ledung ${version}). They now read as below; they replace what your Ledung instructions said on the same points.\n\n${listed(changes)}`;
   return text.length <= NOTE_MAX ? text : `${text.slice(0, NOTE_MAX - 1)}…`;
 }

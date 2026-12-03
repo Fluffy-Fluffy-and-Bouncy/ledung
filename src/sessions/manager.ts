@@ -1844,7 +1844,7 @@ export class SessionManager {
       this.store.dropInbox(waiting.map((i) => i.id));
       this.store.setInstructionsState(id, { acted: fingerprint, held: current, notebase: base });
       this.store.addInbox(id, quiet('ledung'), refreshNote(version, changes));
-      this.publish({ type: 'message', message: this.store.addMessage(id, 'event', { text: noteSentEvent(version, changes) }) });
+      this.publish({ type: 'message', message: this.store.addMessage(id, 'event', { text: noteSentEvent(version) }) });
       return;
     }
     if (!this.quietForRefresh(id, session, info)) return;
@@ -1862,7 +1862,7 @@ export class SessionManager {
     }
     const refused = this.management.refreshCompact(id);
     if (refused) return;
-    this.store.setInstructionsRefreshing(id, { event: refreshedEvent(version, changes), note: refreshNote(version, changes) });
+    this.store.setInstructionsRefreshing(id, { event: refreshedEvent(version), note: refreshNote(version, changes) });
     this.live.get(id)?.deliver();
   }
 

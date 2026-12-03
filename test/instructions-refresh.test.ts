@@ -37,22 +37,20 @@ test('what is done: nothing when unchanged or already done for this text; a note
   assert.equal(refreshAction(st(OLD, OLD), NEW, 'note'), 'note');
 });
 
-test('the changes are whole lines; the chat line, the event for a note and the note say them', () => {
+test('the changes are whole lines; the chat names only the version, the note carries the lines', () => {
   const changes = changedLines(OLD, `${NEW}\n\n`);
   assert.deepEqual(changes, { added: ['Rule one, reworded.', 'Rule three.'], removed: ['Rule one.'] });
-  assert.equal(refreshedEvent('3.15', changes),
-    "Instructions refreshed for Ledung 3.15: compacted so the session has Ledung's current instructions.\n\n" +
+  // Simon, 2026-12-03: the chat doesn't say which instructions changed; only the note to a working session does.
+  assert.equal(refreshedEvent('3.15'), 'Instructions refreshed for Ledung 3.15.');
+  assert.equal(noteSentEvent('3.15'), 'Updated instructions for Ledung 3.15 sent to this session, with its next message.');
+  assert.equal(refreshNote('3.15', changes),
+    "Ledung's instructions to you changed (Ledung 3.15). They now read as below; they replace what your Ledung instructions said on the same points.\n\n" +
     'New or changed:\n- Rule one, reworded.\n- Rule three.\n\nNo longer there:\n- Rule one.');
-  assert.match(noteSentEvent('3.15', changes), /^Instructions updated for Ledung 3\.15: the session is not compacted mid-task; it gets the changed lines with its next message\./);
-  assert.match(refreshNote('3.15', changes), /^Ledung's instructions to you changed \(Ledung 3\.15\)\..*\n\nNew or changed:\n- Rule one, reworded\.\n- Rule three\./s);
   const long = 'x'.repeat(400);
-  assert.match(refreshedEvent('1', changedLines('', long)), /- x{299}…$/, 'cut short in the chat');
   assert.ok(refreshNote('1', changedLines('', long)).includes(long), 'whole in the note');
   assert.ok(refreshNote('1', changedLines('', 'y'.repeat(9000))).length <= 6000);
-  // A change to many lines (the person's name is in most): five in the chat, every one in the note.
   const many = changedLines('', Array.from({ length: 8 }, (_, i) => `Line ${i}.`).join('\n'));
-  assert.match(refreshedEvent('1', many), /- Line 4\.\n… and 3 more$/);
-  assert.match(refreshNote('1', many), /- Line 7\.$/);
+  assert.match(refreshNote('1', many), /- Line 7\.$/, 'every line in the note');
 });
 
 // --- The session: what it launched with and what its conversation holds ---------------------------
@@ -119,7 +117,7 @@ test("any compact or clear brings the launched text in; Ledung's own says what c
   // Ledung's own: requested as Ledung's, and the chat says what changed once it went in.
   store.setInstructionsState('m', { held: OLD });
   assert.equal(management.refreshCompact('m'), null);
-  store.setInstructionsRefreshing('m', { event: refreshedEvent('3.15', changedLines(OLD, NEW)), note: 'unused' });
+  store.setInstructionsRefreshing('m', { event: refreshedEvent('3.15'), note: 'unused' });
   session.deliver();
   assert.equal(pushed.at(-1), '/compact');
   assert.equal(store.getSession('m')!.compacting!.requester, REFRESH_REQUESTER);
@@ -302,7 +300,7 @@ test('an idle manager launched with the old text: restarted keeping its conversa
   assert.equal(m.store.instructionsState('mgr').launched, NEW);
   assert.ok(compactQueued(m.store, 'mgr'));
   assert.ok(delivered.includes('mgr'));
-  assert.match(m.store.instructionsRefreshing('mgr')!.event, /^Instructions refreshed for Ledung .*New or changed:\n- Rule one, reworded\.\n- Rule three\./s);
+  assert.match(m.store.instructionsRefreshing('mgr')!.event, /^Instructions refreshed for Ledung [\d.]+\.$/, 'the version only, no lines');
   // Never twice for the same change, even before the compact went in.
   m.store.markInboxDelivered(m.store.undeliveredInbox('mgr').map((i) => i.id));
   await checks(m);
@@ -368,7 +366,7 @@ test("a run's session gets the changed lines as a note with its next message, ne
   assert.ok(!delivered.includes('builder'));
   assert.ok(!compactQueued(m.store, 'builder'));
   assert.deepEqual(stops, []);
-  assert.match(events(m.store, 'builder').at(-1)!, /^Instructions updated for Ledung .*not compacted mid-task/);
+  assert.match(events(m.store, 'builder').at(-1)!, /^Updated instructions for Ledung [\d.]+ sent to this session, with its next message\.$/, 'short in the chat');
   await checks(m);
   assert.equal(m.store.undeliveredInbox('builder').length, 1, 'once per change');
   // Another change before the note went in: one note, counted from what the session last got (OLD), not two.
