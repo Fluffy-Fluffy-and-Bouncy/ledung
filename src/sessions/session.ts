@@ -34,7 +34,7 @@ import { findTickets } from '../usage/links.ts';
 import { projectRepo, type PullRequestPoller } from './pr-poll.ts';
 import { helperToolServer, type HelperHandlers } from './helper-tools.ts';
 import { helperInstructions, helperSkillAllowed } from './helper.ts';
-import { REFRESH_REQUESTER } from './instructions-refresh.ts';
+import { REFRESH_REQUESTER, instructionsFingerprint } from './instructions-refresh.ts';
 import { CONTEXT_TOOLS, instructions, LEDUNG_SERVER, LEDUNG_TOOLS, ledungToolServer, MCP_LIMIT_ENV, mcpLimitFor, BASICS_TOOLS, LEDUNG_SETTING_TOOLS, SETTINGS_CHANGE_RULE, SETTINGS_CHANGE_TOOLS, SETTINGS_TOOLS, USAGE_PUBLISH_TOOLS, USER_APPROVED_TOOLS, type BoardHandlers, type ManagerHandlers, type ProposeHandlers, type RunHandlers, type ToolHandlers } from './tools.ts';
 import type { Boards } from '../board/boards.ts';
 import { commandKinds, detaches, heavyKinds } from '../resources/commands.ts';
@@ -1363,8 +1363,15 @@ export class Session {
 
   /** A compact or clear went in: the conversation now holds what the process was launched with (issue #546). */
   private instructionsReloaded(compacted: boolean): void {
-    const { launched } = this.store.instructionsState(this.id);
-    if (launched !== null) this.store.setInstructionsState(this.id, { held: launched });
+    const { launched, acted } = this.store.instructionsState(this.id);
+    if (launched !== null) {
+      // A compact or clear brings back the text the process was launched with. When that isn't the text Ledung last
+      // sent it (a run's session told by note, its process still on the older text), the change counts as not handled,
+      // so the next quiet check tells it again, counting from what it now holds (code review of PR #547, finding 1).
+      // No loop: a note never compacts.
+      const stale = acted !== null && acted !== instructionsFingerprint(launched);
+      this.store.setInstructionsState(this.id, { held: launched, notebase: null, ...(stale ? { acted: null } : {}) });
+    }
     const refreshed = this.store.instructionsRefreshing(this.id);
     if (refreshed === null) return;
     this.store.setInstructionsRefreshing(this.id, null);
@@ -1708,7 +1715,7 @@ export class Session {
     if (m.num_turns !== 0) return;
     const before = this.store.listMessages(this.id, { limit: 400 }).filter((x) => x.kind === 'sdk').map((x) => x.data);
     const c = this.store.getSession(this.id)?.compacting;
-    const trigger = c && c.requester !== this.id ? 'manager' : 'ledung';
+    const trigger = c && c.requester !== this.id && c.requester !== REFRESH_REQUESTER ? 'manager' : 'ledung';
     const records = compactionUsage(before, m, at, { ...this.usageFacts(), trigger });
     if (records === null) this.record('event', { text: 'The cost of this compact is not known.' });
     for (const r of records ?? []) this.store.addUsage(r);

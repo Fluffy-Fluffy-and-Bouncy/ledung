@@ -154,6 +154,36 @@ test("Ledung's refresh compact that fails: said in the chat, and the changed lin
   assert.match(delivered.data.context, /Ledung's instructions to you changed \(Ledung 3\.15\).*- Rule three\./s, 'the note went in at once');
 });
 
+test("a compact that brings back older text than the session was last sent: the change counts as not handled again", () => {
+  // A run's session told by note while its process still runs with the old text (code review of PR #547, finding 1).
+  const { store, feed } = sessionSetup({ resume: 'claude-1' });
+  store.setInstructionsState('m', { held: NEW, launched: OLD, acted: instructionsFingerprint(NEW), notebase: OLD });
+  feed(BOUNDARY);
+  assert.deepEqual(store.instructionsState('m'), { held: OLD, launched: OLD, acted: null });
+  assert.equal(store.instructionsNoteBase('m'), null, 'the next note counts from what it now holds');
+  // Once the process has the text Ledung last acted on, a compact leaves that mark alone: once per change.
+  store.setInstructionsState('m', { held: OLD, launched: NEW, acted: instructionsFingerprint(NEW) });
+  feed(BOUNDARY);
+  assert.deepEqual(store.instructionsState('m'), { held: NEW, launched: NEW, acted: instructionsFingerprint(NEW) });
+});
+
+test("Ledung's refresh compact is counted as Ledung's, not a manager's (code review of PR #547, nit 3)", () => {
+  const { store, management, session, feed } = sessionSetup({ resume: 'claude-1' });
+  const totals = (n: number) => ({ 'claude-haiku-5-5': { inputTokens: n, outputTokens: n, cacheReadInputTokens: n, cacheCreationInputTokens: n } });
+  // Each line as the host gives it: stored and counted first, then handled.
+  const host = session as unknown as { onHostLine(seq: number, at: number, json: string): void };
+  let seq = 0;
+  const line = (m: unknown) => { host.onHostLine(++seq, Date.now(), JSON.stringify(m)); feed(m); };
+  line({ type: 'result', subtype: 'success', num_turns: 1, result: 'done', modelUsage: totals(100) });
+  management.refreshCompact('m');
+  session.deliver();
+  line(BOUNDARY);
+  line({ type: 'result', subtype: 'success', num_turns: 0, result: '', modelUsage: totals(150) });
+  const rows = (store as unknown as { db: { prepare(q: string): { all(): { trigger: string }[] } } }).db
+    .prepare("SELECT trigger FROM usage WHERE kind = 'compaction'").all();
+  assert.deepEqual(rows.map((r) => r.trigger), ['ledung']);
+});
+
 // --- The manager: when, and to whom ----------------------------------------------------------------
 
 const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'ledung-instr-')));
@@ -347,4 +377,29 @@ test("a run's session gets the changed lines as a note with its next message, ne
   const notes = m.store.undeliveredInbox('builder');
   assert.equal(notes.length, 1);
   assert.match(notes[0]!.text, /New or changed:\n- Rule one, reworded\.\n- Rule three\.\n- Rule four\.\n\nNo longer there:\n- Rule one\./);
+});
+
+test("a run's session that compacts after its note, back to its process's older text, is sent the note again; no loop", async () => {
+  // Code review of PR #547, finding 1: its process (reattached after Ledung's restart) still has OLD.
+  current = OLD;
+  const m = ledung();
+  running(m, 'builder', { runBlock: { run: 'run-1', block: 'build', runTitle: 'x', blockTitle: 'Build', flow: 'main' } } as never);
+  current = NEW;
+  stops.length = 0;
+  await checks(m);
+  const first = m.store.undeliveredInbox('builder');
+  assert.equal(first.length, 1);
+  m.store.markInboxDelivered(first.map((i) => i.id));
+  // Its next compact (its own, the person's /compact or a run step's fresh context): Claude Code brings OLD back.
+  const reload = (Session.prototype as unknown as { instructionsReloaded(this: unknown, compacted: boolean): void }).instructionsReloaded;
+  reload.call({ store: m.store, id: 'builder', record: () => {} }, true);
+  assert.equal(m.store.instructionsState('builder').held, OLD);
+  await checks(m);
+  const again = m.store.undeliveredInbox('builder');
+  assert.equal(again.length, 1, 'told again');
+  assert.match(again[0]!.text, /New or changed:\n- Rule one, reworded\.\n- Rule three\.\n\nNo longer there:\n- Rule one\./);
+  assert.ok(!compactQueued(m.store, 'builder'));
+  assert.deepEqual(stops, []);
+  await checks(m);
+  assert.equal(m.store.undeliveredInbox('builder').length, 1, 'and only once until the next compact');
 });

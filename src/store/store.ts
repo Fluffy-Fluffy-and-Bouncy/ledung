@@ -649,8 +649,12 @@ export class Store {
     return this.getMeta(`instructions-notebase:${sessionId}`);
   }
 
-  setInstructionsState(sessionId: string, state: { held?: string; launched?: string; acted?: string; notebase?: string }): void {
-    for (const [k, v] of Object.entries(state)) if (v !== undefined) this.setMeta(`instructions-${k}:${sessionId}`, v);
+  /** null forgets that value. */
+  setInstructionsState(sessionId: string, state: { held?: string | null; launched?: string | null; acted?: string | null; notebase?: string | null }): void {
+    for (const [k, v] of Object.entries(state)) {
+      if (v === null) this.deleteMeta(`instructions-${k}:${sessionId}`);
+      else if (v !== undefined) this.setMeta(`instructions-${k}:${sessionId}`, v);
+    }
   }
 
   /**
