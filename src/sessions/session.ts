@@ -34,6 +34,7 @@ import { findTickets } from '../usage/links.ts';
 import { projectRepo, type PullRequestPoller } from './pr-poll.ts';
 import { helperToolServer, type HelperHandlers } from './helper-tools.ts';
 import { helperInstructions, helperSkillAllowed } from './helper.ts';
+import { REFRESH_REQUESTER } from './instructions-refresh.ts';
 import { CONTEXT_TOOLS, instructions, LEDUNG_SERVER, LEDUNG_TOOLS, ledungToolServer, MCP_LIMIT_ENV, mcpLimitFor, BASICS_TOOLS, LEDUNG_SETTING_TOOLS, SETTINGS_CHANGE_RULE, SETTINGS_CHANGE_TOOLS, SETTINGS_TOOLS, USAGE_PUBLISH_TOOLS, USER_APPROVED_TOOLS, type BoardHandlers, type ManagerHandlers, type ProposeHandlers, type RunHandlers, type ToolHandlers } from './tools.ts';
 import type { Boards } from '../board/boards.ts';
 import { commandKinds, detaches, heavyKinds } from '../resources/commands.ts';
@@ -1321,6 +1322,55 @@ export class Session {
     if (this.remote && this.q) void this.remote.enable(this.q);
   }
 
+  /**
+   * What Ledung's instructions to this session are made of (tools.ts instructions()): read on every launch, and by the
+   * refresh check (issue #546), so both say the same. `flow` decides what a failed read of the project's flow gives.
+   */
+  private async instructionFacts(flow: (read: Promise<string | null>) => Promise<string | null>): Promise<Pick<ToolHandlers, 'userName' | 'role' | 'asksWhom' | 'grant' | 'colours' | 'workflow' | 'board' | 'airgap'>> {
+    const role = this.store.getSession(this.id)!.role;
+    const manager = this.management.managerOf(this.id);
+    return {
+      userName: this.userName,
+      role,
+      asksWhom: manager ? `your manager "${manager.title}"` : this.userName,
+      grant: this.grant,
+      colours: this.chatColours,
+      // Part of Ledung's instructions, so the length limit worked out from them covers it (#32).
+      // ledung#115: with both, which says what.
+      workflow: workflowLines(this.workflow ? workflowInstructions(this.workflow, role) : null, this.flow ? await flow(this.flow()) : null),
+      board: role === 'manager' ? this.boardHandlers() : undefined,
+      airgap: !!this.airgap,
+    };
+  }
+
+  /**
+   * The instructions this session would get if it were launched now (issue #546); null for the Ledung Helper, which
+   * has its own. Throws when the project's flow can't be read, so a passing read problem is never taken for a change.
+   */
+  async currentInstructions(): Promise<string | null> {
+    if (this.helper) return null;
+    return instructions(await this.instructionFacts((flow) => flow) as ToolHandlers);
+  }
+
+  /**
+   * A new process brings in the instructions it is launched with at its next compact or clear; a fresh conversation
+   * holds them from the start (issue #546). A reattached process keeps what it was launched with, so nothing changes.
+   */
+  private noteInstructionsLaunched(text: string | null): void {
+    if (text === null || this.attachTo) return;
+    this.store.setInstructionsState(this.id, this.resume ? { launched: text } : { launched: text, held: text });
+  }
+
+  /** A compact or clear went in: the conversation now holds what the process was launched with (issue #546). */
+  private instructionsReloaded(compacted: boolean): void {
+    const { launched } = this.store.instructionsState(this.id);
+    if (launched !== null) this.store.setInstructionsState(this.id, { held: launched });
+    const refreshed = this.store.instructionsRefreshing(this.id);
+    if (refreshed === null) return;
+    this.store.setInstructionsRefreshing(this.id, null);
+    if (compacted) this.record('event', { text: refreshed.event });
+  }
+
   /** Claude Code's options for this session: its profile's (#20), then Ledung's own, with Ledung's tool server last. */
   async claudeOptions(handlers: ConnectionHandlers): Promise<Options> {
     // The profile's options (#20). Plugins go off one by one, by the ids the session's own settings name;
@@ -1348,26 +1398,16 @@ export class Session {
     // A new process starts with the list owed; a running one being reattached already has it (#469).
     this.startReadingPending = !this.attachTo;
     const role = this.store.getSession(this.id)!.role;
-    const manager = this.management.managerOf(this.id);
     const tools: ToolHandlers = {
-      userName: this.userName,
-      role,
-      asksWhom: manager ? `your manager "${manager.title}"` : this.userName,
-      grant: this.grant,
+      ...(await this.instructionFacts((flow) => flow.catch(() => null))),
       tiers: () => this.management.questionTiers(this.id),
-      colours: this.chatColours,
-      // Part of Ledung's instructions, so the length limit worked out from them covers it (#32).
-      // ledung#115: with both, which says what.
-      workflow: workflowLines(this.workflow ? workflowInstructions(this.workflow, role) : null, this.flow ? await this.flow().catch(() => null) : null),
       ask: (question, options, about, aboutRequest, details, shots, sources) => this.ask(question, options, about, aboutRequest, details, shots, sources),
       attach: (sources) => attachSources(sources, this.sourceContext()),
       keepFiles: (files) => this.management.keepFiles(this.id, files),
       withdraw: (id, reason) => this.withdraw(id, reason),
       manager: role === 'manager' ? this.managerHandlers() : undefined,
-      board: role === 'manager' ? this.boardHandlers() : undefined,
       runs: (this.runs ? await this.runs().catch(() => null) : null) ?? undefined,
       propose: role === 'manager' ? this.propose ?? undefined : undefined,
-      airgap: !!this.airgap,
       self: role === 'manager' ? undefined : {
         compact: (note, then) => this.management.compactSelf(this.id, note, then),
         clear: (file, then, seconds) => this.management.clearSelf(this.id, file, then, seconds),
@@ -1379,6 +1419,8 @@ export class Session {
         ...(this.gate.resourceFacts?.() ?? { threads: 0, gpus: [] }),
       } : undefined,
     };
+    const instructionsText = this.helper ? null : instructions(tools);
+    this.noteInstructionsLaunched(instructionsText);
     // Level B's own temp folder; a reattached session already runs with it.
     const tmp = this.airgap?.sandbox ? this.airgapTmp ?? airgapTempFolder(this.id) : null;
     // Ledung's data folder and the hosts' sockets are out of every session's reach (#104).
@@ -1408,7 +1450,7 @@ export class Session {
       // None: left out, and Claude Code takes its own default as before.
       ...(this.askedEffort() ? { effort: this.askedEffort() } : {}),
       // Level B keeps only what Claude Code and a shell need of Ledung's environment (issue #109).
-      env: this.withGhStandIn({ ...claudeEnvironment(this.airgap ? airgapEnvironment(process.env, tmp) : process.env, this.account?.env, this.helper ? helperInstructions(this.userName) : instructions(tools)), ...launched?.env }, signed?.standIn),
+      env: this.withGhStandIn({ ...claudeEnvironment(this.airgap ? airgapEnvironment(process.env, tmp) : process.env, this.account?.env, instructionsText ?? helperInstructions(this.userName)), ...launched?.env }, signed?.standIn),
       resume: this.attachTo ? undefined : this.resume,
       // Always explicit: without it a session may pick a mode from its settings (spike finding 1).
       permissionMode: this.store.getSession(this.id)!.permissionMode,
@@ -1775,6 +1817,10 @@ export class Session {
       this.remote?.onBridgeState(m as { state?: unknown });
     }
     this.followCompact(m);
+    // Any compact (Ledung's, the person's /compact, Claude Code's own) or clear brings the launched instructions in (#546).
+    const sys = m as { type: string; subtype?: string; parent_tool_use_id?: string | null };
+    if (sys.type === 'system' && sys.subtype === 'compact_boundary' && !sys.parent_tool_use_id) this.instructionsReloaded(true);
+    else if (sys.type === 'conversation_reset') this.instructionsReloaded(false);
     if (m.type === 'result' && m.num_turns === 0 && this.shellResultsToSkip > 0) {
       this.shellResultsToSkip--;
       return;
@@ -1846,6 +1892,18 @@ export class Session {
     else if (outcome.kind === 'nothing') this.record('event', { text: 'Nothing to compact yet; the context is unchanged.' });
     else if (outcome.kind === 'ended') this.record('event', { text: 'The session ended during the compact; the context is unchanged.' });
     this.update({ compacting: null });
+    // Ledung's own refresh (issue #546) that didn't go in: said, and not tried again for the same change (no loop).
+    // Then it gets the changed lines as a note, as a working session does (live test: a manager compacted shortly
+    // before had "Not enough messages to compact"). The refresh began at a quiet moment, so the note goes in now.
+    const refreshing = c.requester === REFRESH_REQUESTER && outcome.kind !== 'success' ? this.store.instructionsRefreshing(this.id) : null;
+    if (refreshing) {
+      this.store.setInstructionsRefreshing(this.id, null);
+      this.store.addInbox(this.id, 'ledung', refreshing.note);
+      // The next change is counted from here, as after a note to a working session.
+      const { launched } = this.store.instructionsState(this.id);
+      if (launched !== null) this.store.setInstructionsState(this.id, { held: launched });
+      this.record('event', { text: "Ledung's updated instructions could not be loaded with a compact; the session gets the changed lines as a note instead." });
+    }
     this.management.onCompactEnded(this.id, c, outcome);
   }
 
@@ -2320,11 +2378,13 @@ export class Session {
   private startCompact(item: { id: number; source: string; text: string }): void {
     const requester = compactRequester(item.source);
     const note = item.text.trim() || null;
-    const who = requester === this.id ? 'the session itself' : `manager "${this.management.title(requester)}"`;
+    const who = requester === this.id ? 'the session itself'
+      : requester === REFRESH_REQUESTER ? 'Ledung, to load its updated instructions (#546)'
+        : `manager "${this.management.title(requester)}"`;
     const compacting: CompactingInfo = { requester, startedAt: Date.now(), note };
     this.store.markInboxDelivered([item.id]);
     this.record('event', { text: `Compact requested by ${who}.${note ? ` Note for the summary: ${note}` : ''}` });
-    const trigger = requester === this.id ? 'ledung' : 'manager';
+    const trigger = requester === this.id || requester === REFRESH_REQUESTER ? 'ledung' : 'manager';
     this.usage.startTurn(trigger);
     this.pushInput(compactCommand(note, who, this.userName));
     this.lastActivity = Date.now();

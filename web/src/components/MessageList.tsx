@@ -628,7 +628,7 @@ const MessageItem = memo(function MessageItem(props: ItemProps) {
         </div>
       );
     case 'event':
-      return <div className="event">{item.text} {time}</div>;
+      return <div className={item.text.includes('\n') ? 'event lines' : 'event'}>{item.text} {time}</div>;
     case 'waiting':
       return <WaitingLineRow {...props} line={item.line} time={time} />;
     case 'card':

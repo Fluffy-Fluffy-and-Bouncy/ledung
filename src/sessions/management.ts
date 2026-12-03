@@ -4,6 +4,7 @@
 // questions, and can only forward an answer the user actually gave to one of the manager's own
 // questions. Nothing a session writes can reach another session as the user's words: forwardAnswer
 // copies the user's stored answer, never text the manager supplies (decision of 2026-10-10).
+import { REFRESH_REQUESTER } from './instructions-refresh.ts';
 import { quiet } from './idle.ts';
 import { dimLabel, formatDim } from '../resources/limits.ts';
 import type { Store } from '../store/store.ts';
@@ -850,6 +851,12 @@ ${note}`);
     const refused = this.queueCompact(this.store.getSession(sessionId)!, sessionId, compactNote(instructions), then);
     if (refused) return refused;
     return `Your conversation is compacted after this turn ends${then?.trim() ? ', then your note arrives' : ''}. Finish what you are doing and end your turn.`;
+  }
+
+  /** Ledung's own compact to load a session's updated instructions (issue #546). Returns why not, or null. */
+  refreshCompact(sessionId: string): string | null {
+    const s = this.store.getSession(sessionId);
+    return s ? this.queueCompact(s, REFRESH_REQUESTER, undefined, undefined) : 'The session is gone.';
   }
 
   /** clear_self: a session clears itself once it has written a handoff (decided 2026-10-13), with clear_session's countdown. */

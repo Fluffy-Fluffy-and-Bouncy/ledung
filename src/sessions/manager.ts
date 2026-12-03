@@ -93,11 +93,12 @@ import {
   type ContainerPlace, type LoginPlace, type SignIn, type SignInContext,
 } from '../accounts/signin.ts';
 import { McpError } from './mcp.ts';
-import { appDir, envSetting, PACKAGED, userDataDir } from '../platform/paths.ts';
+import { appDir, envSetting, PACKAGED, runningVersion, userDataDir } from '../platform/paths.ts';
+import { changedLines, instructionsFingerprint, isRefreshNote, noteSentEvent, refreshAction, refreshedEvent, refreshNote } from './instructions-refresh.ts';
 import { standInRoot } from '../gh/install.ts';
 import { Outbox } from './outbox.ts';
 import { validateSensitive } from './sensitive.ts';
-import { idleReason, idleStopBlocker, type IdleState } from './idle.ts';
+import { idleReason, idleStopBlocker, quiet, type IdleState } from './idle.ts';
 import { chooseProfile, FULL_PROFILE, pluginIdsIn, profileByName, profileNames, type Profile } from './profiles.ts';
 import { Boards } from '../board/boards.ts';
 import { BOARD_FILE_PREFIX, bytesKind, MAX_IMAGE_BYTES as EVIDENCE_IMAGE_MAX_BYTES, MAX_TEXT_BYTES as EVIDENCE_TEXT_MAX_BYTES, readEvidence, readLinkOutgoing, type AttachmentKind, type OutgoingFile } from '../board/attachments.ts';
@@ -269,6 +270,9 @@ export class SessionManager {
   private idleTimer: NodeJS.Timeout | null = null;
   /** Sessions to restart with new lockdown settings once they are free (issue #109). */
   private readonly relaunching = new Set<string>();
+  /** Per session, the fingerprint of the changed instructions seen at the last check (issue #546). */
+  private readonly instructionsSeen = new Map<string, string>();
+  private refreshingInstructions = false;
   /**
    * Account switches under way (issue #395), so the minute check, a turn end and Switch now never start two; each
    * settles when the session runs again, so a message sent meanwhile waits for it (code review of #395, finding 1).
@@ -541,6 +545,8 @@ export class SessionManager {
         this.dispatch();
         // A session waiting to take new lockdown settings may now be free (issue #109).
         if (this.relaunching.has(id) || this.switchDue(id)) setImmediate(() => void this.relaunchWaiting());
+        // And one whose instructions changed (issue #546).
+        setImmediate(() => void this.refreshInstructions());
       },
     };
     Object.assign(this.gate, {
@@ -893,6 +899,7 @@ export class SessionManager {
       this.linkedFiles.prune();
       this.linkedOutbox.prune();
       void this.relaunchWaiting();
+      void this.refreshInstructions();
       // A person step its coordinator gave no write-up for gets Ledung's own card (#291).
       void this.flowRuns.overdue().catch((e: Error) => console.error(`Workflow: ${e.message}`));
     }, 60000);
@@ -1772,6 +1779,104 @@ export class SessionManager {
     }
     if (done.length) this.dispatch();
     return done;
+  }
+
+  // --- Updated instructions (issue #546) ----------------------------------------------------------
+
+  /**
+   * Every live session whose Ledung instructions changed since its conversation got them is brought up to date once
+   * per change (Simon, 2026-12-03: always automatic, no setting). Managers and chats are compacted at a quiet moment,
+   * after a restart that keeps the conversation when their process runs with older text (a compact brings back what
+   * the process was launched with); working sessions, a run's or a manager's, get the changed lines as a note with
+   * their next message instead, never a compact mid-task. Called every minute and at each turn end.
+   */
+  async refreshInstructions(): Promise<void> {
+    if (this.refreshingInstructions) return;
+    this.refreshingInstructions = true;
+    try {
+      for (const [id, session] of [...this.live]) {
+        try {
+          await this.refreshInstructionsOf(id, session);
+        } catch (e) {
+          console.error(`Instructions refresh of ${id}: ${(e as Error).message}`);
+        }
+      }
+    } finally {
+      this.refreshingInstructions = false;
+    }
+  }
+
+  private async refreshInstructionsOf(id: string, session: Session): Promise<void> {
+    const info = this.store.getSession(id);
+    if (!info || info.status === 'ended' || info.project === HELPER || !info.claudeSessionId) return;
+    // A lockdown restart or account switch first: it restarts the process anyway, and one restart at a time.
+    if (this.switching.has(id) || this.relaunching.has(id) || this.switchDue(id)) return;
+    // Throws when the project's flow can't be read: no change is taken from a passing read problem.
+    const current = await session.currentInstructions();
+    if (current === null) return;
+    const state = this.store.instructionsState(id);
+    const how = info.role === 'manager' || info.project === CHATS ? 'compact' : 'note';
+    const action = refreshAction(state, current, how);
+    if (action === 'none') {
+      this.instructionsSeen.delete(id);
+      return;
+    }
+    if (action === 'baseline') {
+      this.store.setInstructionsState(id, { held: current });
+      return;
+    }
+    // The same text at two checks in a row (a minute apart at most), so a change being saved isn't acted on halfway.
+    const fingerprint = instructionsFingerprint(current);
+    if (this.instructionsSeen.get(id) !== fingerprint) {
+      this.instructionsSeen.set(id, fingerprint);
+      return;
+    }
+    const version = runningVersion();
+    if (action === 'note') {
+      // Added only between turns: added mid-turn, the turn's end would deliver it alone and start a turn of its own;
+      // added now, it waits for the session's next message (its next step, its manager's word).
+      const turn = session.idleState();
+      if (!turn || (turn.info.status !== 'idle' && turn.info.status !== 'starting') || turn.turnOpen || info.compacting) return;
+      // A note still waiting from an earlier change is replaced, and the new one counts from what the session last got.
+      const waiting = this.store.undeliveredInbox(id).filter((i) => i.source === quiet('ledung') && isRefreshNote(i.text));
+      const base = (waiting.length ? this.store.instructionsNoteBase(id) : null) ?? state.held!;
+      const changes = changedLines(base, current);
+      this.store.dropInbox(waiting.map((i) => i.id));
+      this.store.setInstructionsState(id, { acted: fingerprint, held: current, notebase: base });
+      this.store.addInbox(id, quiet('ledung'), refreshNote(version, changes));
+      this.publish({ type: 'message', message: this.store.addMessage(id, 'event', { text: noteSentEvent(version, changes) }) });
+      return;
+    }
+    if (!this.quietForRefresh(id, session, info)) return;
+    const changes = changedLines(state.held!, current);
+    // Marked before anything is done, so a failure is never tried again for the same change (no compact loop).
+    this.store.setInstructionsState(id, { acted: fingerprint });
+    if (action === 'restart') {
+      await this.whileSwitching(id, async () => {
+        await session.stop("Ledung restarted this session to load its updated instructions; its conversation is kept.", { restart: true });
+        this.live.delete(id);
+        await this.resume(id);
+      });
+      // The new process has today's text unless it changed again meanwhile: then the next change does it.
+      if (this.store.instructionsState(id).launched !== current) return;
+    }
+    const refused = this.management.refreshCompact(id);
+    if (refused) return;
+    this.store.setInstructionsRefreshing(id, { event: refreshedEvent(version, changes), note: refreshNote(version, changes) });
+    this.live.get(id)?.deliver();
+  }
+
+  /**
+   * Nothing a compact would get in the way of (issue #546): idle, not paused, no turn, prompt, "!" command, background
+   * work or wake-up, no open question, nothing waiting to be delivered, and no clear or compact already on its way.
+   */
+  private quietForRefresh(id: string, session: Session, info: SessionInfo): boolean {
+    const state = session.idleState();
+    if (!state || (state.info.status !== 'idle' && state.info.status !== 'starting') || state.info.paused || state.turnOpen || state.pendingPermissions
+      || state.shellRunning || state.backgroundTasks || state.facts?.backgroundTasks || state.facts?.crons) return false;
+    if (info.compacting || this.management.pendingClearOrCompact(id)) return false;
+    if (this.store.openQuestionCount(id) > 0 || this.store.pendingPermissions().some((p) => p.sessionId === id)) return false;
+    return !this.store.undeliveredInbox(id).length && !this.store.heldMessages(id).length && !this.store.undeliveredAnswers(id).length;
   }
 
   /** Sessions waiting to be restarted with new lockdown settings. */

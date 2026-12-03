@@ -635,6 +635,38 @@ export class Store {
     this.setMeta(`lockdown-launch:${sessionId}`, key);
   }
 
+  /** Ledung's instructions as a session holds them, was launched with and was last refreshed to (issue #546). */
+  instructionsState(sessionId: string): { held: string | null; launched: string | null; acted: string | null } {
+    return {
+      held: this.getMeta(`instructions-held:${sessionId}`),
+      launched: this.getMeta(`instructions-launched:${sessionId}`),
+      acted: this.getMeta(`instructions-acted:${sessionId}`),
+    };
+  }
+
+  /** What a working session held before the note that still waits for it was added (issue #546): a newer note starts there. */
+  instructionsNoteBase(sessionId: string): string | null {
+    return this.getMeta(`instructions-notebase:${sessionId}`);
+  }
+
+  setInstructionsState(sessionId: string, state: { held?: string; launched?: string; acted?: string; notebase?: string }): void {
+    for (const [k, v] of Object.entries(state)) if (v !== undefined) this.setMeta(`instructions-${k}:${sessionId}`, v);
+  }
+
+  /**
+   * A refresh compact under way (issue #546): the chat line it shows once it went in, and the note the session gets
+   * instead if it doesn't; null: none under way.
+   */
+  instructionsRefreshing(sessionId: string): { event: string; note: string } | null {
+    const v = this.getMeta(`instructions-refreshing:${sessionId}`);
+    return v === null ? null : JSON.parse(v) as { event: string; note: string };
+  }
+
+  setInstructionsRefreshing(sessionId: string, value: { event: string; note: string } | null): void {
+    if (value === null) this.deleteMeta(`instructions-refreshing:${sessionId}`);
+    else this.setMeta(`instructions-refreshing:${sessionId}`, JSON.stringify(value));
+  }
+
   getMeta(key: string): string | null {
     const r = this.db.prepare('SELECT value FROM meta WHERE key = ?').get(key) as { value: string } | undefined;
     return r?.value ?? null;
