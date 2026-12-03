@@ -519,6 +519,8 @@ a.file-link { text-decoration-style: dotted; }
 .event, .note, .divider { font-size: 0.85em; color: var(--muted); text-align: center; }
 /* A long unbroken path in an event line (a sign-in's folder, issue #395's failed switch) wraps, not widening a phone's chat. */
 .event { overflow-wrap: anywhere; }
+/* An event of several lines (issue #546's refreshed instructions: a list of the changed lines) keeps them, read left to right. */
+.event.lines { white-space: pre-line; text-align: left; }
 .note.technical { text-align: left; }
 /* A "Waiting for you" line in a manager's chat (issue #350): one compact line, marked while it waits, quiet once decided. */
 .waiting-line { font-size: 0.85em; color: var(--muted); max-width: 920px; padding: 0.3rem 0.6rem; border-left: 3px solid var(--border); overflow-wrap: anywhere; }

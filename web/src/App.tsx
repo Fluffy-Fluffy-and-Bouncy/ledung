@@ -1580,7 +1580,9 @@ export function SessionView(props: {
           <div className="session-notice">
             <Compacting
               compacting={session.compacting!}
-              by={session.compacting!.requester === session.id ? 'the session itself' : `manager "${index.byId.get(session.compacting!.requester)?.title ?? 'a manager'}"`}
+              by={session.compacting!.requester === session.id ? 'the session itself'
+                : session.compacting!.requester === 'ledung' ? 'Ledung, to load its updated instructions'
+                : `manager "${index.byId.get(session.compacting!.requester)?.title ?? 'a manager'}"`}
             />
           </div>
         )}
