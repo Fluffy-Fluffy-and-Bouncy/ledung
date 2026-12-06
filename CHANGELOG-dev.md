@@ -9,6 +9,17 @@ together, are in [CHANGELOG.md](CHANGELOG.md). Online: https://projectledung.com
 ([docs/changes/README.md](docs/changes/README.md)); `npm run publish:dev` and `npm run publish:public` fold them in
 here under the version they publish, and push the result to main.
 
+## v5.8 — 2026-12-06 13:08 CET
+- A call auto mode refuses no longer goes straight to Waiting for you: the session shows "N refused calls" with the list (time, call, the classifier's reason, what became of it), and you are asked only when the session needs the call (#548)
+- A session that needs a refused call asks for it with a one-line reason (the new `need_refused_call`), and you get the permission question with the exact call and that reason (#548)
+- Ledung still asks you when a session ends its turn stuck on a refused call, says it can't go on, or makes the same refused call again; a call on the project's sensitive list still comes at once (#548)
+- A refused call's question closes as no longer needed (kept in history) when its session is stopped by you or its manager or is archived, its workflow step is reported, or the same call runs later; closing Ledung keeps them for when the session resumes, and nothing is ever allowed by closing (#548)
+- Waiting for you shows several refused calls from one session as one card, and puts those whose session has ended or moved on under "Possibly no longer needed" with Dismiss these (#548)
+- Sessions that already run get Ledung's updated instructions: an idle manager or chat is compacted once per change (restarted first, keeping its conversation, when needed), and its chat says "Instructions refreshed for Ledung X.Y."; a working session gets the changed lines as a note with its next message instead (#546)
+- A session's locked secrets keep reaching its commands when their files are removed from outside (a temp-folder clean-up, for one): Ledung writes them again before the session's next command, and when a secret is added. (#337)
+- The files a local session's locked secrets reach its commands through are no longer in the temp folder, which Windows Storage Sense and the like clean by themselves, but in Ledung's own runtime folder (on Windows `%LOCALAPPDATA%\Ledung\Runtime`). (#337)
+- When Ledung can't write them, the session says so in its chat ("Its locked secrets can't reach its commands: restart the session."), its 🔑 list shows them as not reaching it, and the session is told why its variables are empty, instead of commands just failing. (#337)
+
 ## v5.7 — 2026-12-02 17:05 CET
 - On a question, review or request page, 1–9 pick straight after it opens, in the first part still to answer (a review's sign-off: 1 Accepted, 2 Changes needed; screenshots only: a digit opens them to judge); after a pick the focus moves to the next open part, or to Send when nothing is left. (#542)
 - Tab and Shift+Tab on a request page go part by part: a decision's options, the sign-off's two buttons and the evidence thumbnails are one stop each, ↑ / ↓ (or ← / →) move inside one without leaving the request, and Space or Enter picks; Enter on "Other answer" puts the cursor in its box. (#542)
