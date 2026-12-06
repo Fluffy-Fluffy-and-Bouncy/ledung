@@ -3151,7 +3151,7 @@ export class SessionManager {
   async removeProject(name: string): Promise<void> {
     this.project(name);
     const running = [...this.live.values()].filter((s) => s.info.project === name && s.info.status !== 'ended');
-    await Promise.all(running.map((s) => s.stop(`The project "${name}" was removed.`).catch(() => {})));
+    await Promise.all(running.map((s) => s.stop(`The project "${name}" was removed.`, { endsWork: true }).catch(() => {})));
     for (const s of running) this.live.delete(s.id);
     this.projectStore.remove(name);
     this.flowRuns.stopProject(name, `the project "${name}" was removed`);
@@ -5025,7 +5025,8 @@ ${firstMessage}`);
       this.live.delete(id);
       return;
     }
-    await this.liveSession(id).stop(reason);
+    // A person's or a manager's stop ends the session's work: its refusal questions close (issue #548).
+    await this.liveSession(id).stop(reason, { endsWork: true });
     this.live.delete(id);
     this.dispatch();
   }
@@ -5172,6 +5173,7 @@ ${firstMessage}`);
     this.away.stop();
     if (this.waitTimer) clearInterval(this.waitTimer);
     if (this.idleTimer) clearInterval(this.idleTimer);
+    // Not `endsWork`: their refusal questions stay open for when they resume (review of PR #549, finding 1).
     await Promise.all([...this.live.values()].map((s) => s.stop(reason).catch(() => {})));
     this.live.clear();
   }

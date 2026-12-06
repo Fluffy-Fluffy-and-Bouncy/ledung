@@ -315,6 +315,10 @@ test('a retry refused again after an Allow once tells the person, with the call 
   assert.deepEqual(q.options, ['Done by hand', 'Deny'], 'not Allow once again');
   assert.equal(q.details!.refusal!.byHand, 'retried');
   assert.equal(q.details!.refusal!.retryOf, first.id);
+  // Its own reason (review of PR #549, nit): never set aside by age as a question from before #548.
+  assert.equal(q.details!.refusal!.asked, 'retried');
+  assert.match(q.question, /Allow once didn't get the retry past Claude Code/);
+  assert.ok(!staleRefusal({ ...q, askedAt: Date.now() - STALE_REFUSAL_MS - 1 }, false));
   assert.ok(q.question.includes(`You allowed this Bash command once (question #${first.id})`), q.question);
   assert.match(q.question, /refused it again/);
   assert.match(q.question, /Run this yourself, in Bash, in the session's folder:\n\n```bash\nSet-Content \.claude\/settings\.local\.json "\{\}"\n```/);
@@ -667,31 +671,33 @@ test('#548: the same call running later and the session ending close its questio
   assert.equal(store.getQuestion(refusals().find((x) => x.details!.refusal!.toolUseId === 'tu-3')!.id)!.withdrawnReason, 'No longer needed: the session ended.');
 });
 
-test("#548: a new turn marks an open refusal question as moved on; Waiting for you groups a session's refusals and sets moved-on ones apart", () => {
+test("#548: a later turn marks an open refusal question as moved on; Waiting for you groups a session's refusals and sets moved-on ones apart", () => {
   const { refuse, refusals, store, ran, endTurn } = setup();
   refuse('tu-1', 'cmd-one');
   refuse('tu-2', 'cmd-two');
   const [a, b] = refusals().sort((x, y) => x.id - y.id);
-  // refuse('tu-2') began a new turn after question a was asked: a is marked moved on, b is not yet.
-  assert.ok(store.getQuestion(a!.id)!.details!.refusal!.movedOn, 'a later turn began');
+  // Each ended its turn stuck: a later turn marks them moved on only once a call runs in it (review of PR #549, finding 3).
+  assert.ok(!store.getQuestion(a!.id)!.details!.refusal!.movedOn, 'a later turn began, but nothing ran in it');
   assert.ok(!store.getQuestion(b!.id)!.details!.refusal!.movedOn, 'still the turn it was asked in');
   ran('tu-3', 'Bash', { command: 'ls' });
   endTurn('Done.');
   const marked = store.getQuestion(b!.id)!;
   assert.equal(marked.status, 'open', 'moved on is still open');
   assert.ok(marked.details!.refusal!.movedOn);
+  assert.ok(store.getQuestion(a!.id)!.details!.refusal!.movedOn);
   // The page: two from one session as one card; moved-on ones apart; an ended session's too; a held call never.
   const tiers = ['Blocks a finished PR'];
   const now = Date.now();
   const fresh = (id: number, sessionId: string, extra: Record<string, unknown> = {}) =>
     ({ ...b!, id, sessionId, askedAt: now - id, details: { ...b!.details, refusal: { ...b!.details!.refusal!, movedOn: undefined, ...extra } } }) as QuestionInfo;
-  const qs = [fresh(901, 's'), fresh(902, 'other'), fresh(903, 's'), fresh(904, 's', { movedOn: now }), fresh(905, 'gone'), fresh(906, 'other', { held: 'away', movedOn: now })];
+  const qs = [fresh(901, 's'), fresh(902, 'other'), fresh(903, 's'), fresh(904, 's', { movedOn: now }), fresh(905, 'gone', { asked: 'repeated' }), fresh(906, 'other', { held: 'away', movedOn: now }), fresh(909, 'gone', { asked: 'session' })];
   const lists = waitingLists(qs, () => 'p', () => tiers, () => true, tiers);
   const rq = refusalQueue(lists.forYou, (i) => staleRefusal(i.q, i.q.sessionId === 'gone', now));
   const sessionOfGroup = rq.groups.map((g) => [g[0]!.q.sessionId, g.map((i) => i.q.id).sort()]);
   assert.deepEqual(sessionOfGroup.find(([s]) => s === 's')?.[1], [901, 903], "one card for the session's two");
   assert.deepEqual(sessionOfGroup.find(([s]) => s === 'other')?.[1], [902, 906], 'a held call is never stale');
-  assert.deepEqual(rq.stale.map((i) => i.q.id).sort(), [904, 905]);
+  assert.deepEqual(rq.stale.map((i) => i.q.id).sort(), [904, 905], "an ended session's question it needs is not stale (review of PR #549, finding 1)");
+  for (const asked of ['session', 'said-blocked', 'turn-ended', 'retried'] as const) assert.ok(!staleRefusal(fresh(910, 'gone', { asked }), true, now), asked);
   assert.deepEqual(rq.order.slice(-2).map((i) => i.q.id).sort(), [904, 905], 'the stale ones last, as the page shows them');
   // A question from before #548 (no `asked`) counts as stale after a day; one the session asked for never by age.
   assert.ok(staleRefusal({ ...fresh(907, 's', { asked: undefined }), askedAt: now - STALE_REFUSAL_MS - 1 } as QuestionInfo, false, now));
@@ -699,7 +705,10 @@ test("#548: a new turn marks an open refusal question as moved on; Waiting for y
 });
 
 test('#548: the words that say a session is stuck', () => {
-  for (const t of ["I can't continue without it.", 'Unable to proceed.', 'I am blocked on the push.', 'This needs your approval.', 'Waiting for your permission.']) assert.ok(saysBlocked(t), t);
+  for (const t of ["I can't continue without it.", 'Unable to proceed.', 'I am blocked on the push.', 'This needs your approval.', 'Waiting for your permission.',
+    // Review of PR #549, finding 2.
+    "I couldn't push the branch: auto mode refused it.", 'I could not run the migration.', 'The push was denied, so the PR is not open.',
+    "I wasn't able to finish.", 'I couldn’t push.', 'The calls were refused.']) assert.ok(saysBlocked(t), t);
   for (const t of ['Done: pushed to a branch instead.', 'All tests pass.', 'The classifier refused the force push, so I used a PR.']) assert.ok(!saysBlocked(t), t);
 });
 
@@ -708,4 +717,59 @@ test('#548: the session instructions and the tool need_refused_call', () => {
   const tools = (ledungToolServer(h).instance as unknown as { _registeredTools: Record<string, unknown> })._registeredTools;
   assert.ok(tools.need_refused_call, 'the tool');
   assert.match(instructions(h), /If you can't go on without that call, call need_refused_call with a one-line reason/);
+});
+
+test("#548 (review of PR #549, finding 1): Ledung's shutdown and an unexpected end keep a session's refusal questions; a stop that ends its work closes them", async () => {
+  const { refuse, ran, session, refusals, store } = setup();
+  const s = session as unknown as {
+    needRefusedCall(why: string): string; q: unknown; stopping: boolean;
+    stop(reason: string, opts?: { endsWork?: boolean }): Promise<void>; readLoop(q: AsyncIterable<unknown>): Promise<void>;
+  };
+  refuse('tu-1', 'npm publish', '[Production Deploy]', true, true);
+  ran('tu-2', 'Read', { file_path: 'package.json' });
+  s.needRefusedCall('Publishing is the task.');
+  const q = refusals()[0]!;
+  assert.equal(q.details!.refusal!.asked, 'session');
+  const live = () => { s.stopping = false; s.q = { close() {} }; store.updateSession('s', { status: 'running' }); };
+  // Ledung closed or restarted: shutdown() stops every session just so, with no options.
+  live();
+  await s.stop('Ledung was shut down. Resume to continue.');
+  assert.equal(store.getSession('s')!.status, 'ended');
+  assert.equal(store.getQuestion(q.id)!.status, 'open', 'the session waits for its answer when it resumes');
+  // Claude Code ended unexpectedly (readLoop's end): the session can be resumed, so the question stays too.
+  live();
+  await s.readLoop((async function* () {})());
+  assert.equal(store.getSession('s')!.status, 'ended');
+  assert.equal(store.getQuestion(q.id)!.status, 'open');
+  // Stopped by Simon or a manager (the manager's stop passes endsWork): no longer needed, kept in history.
+  live();
+  await s.stop('Stopped by Simon.', { endsWork: true });
+  const closed = store.getQuestion(q.id)!;
+  assert.equal(closed.status, 'withdrawn');
+  assert.equal(closed.withdrawnReason, 'No longer needed: the session was stopped.');
+});
+
+test("#548 (review of PR #549, finding 3): a manager's next message doesn't set aside a question the session is stuck on; a call run in a later turn sets aside one it only ended its turn on", () => {
+  const { refuse, ran, endTurn, refusals } = setup();
+  const of = (id: string) => refusals().find((x) => x.details!.refusal!.toolUseId === id)!;
+  // Said blocked: other calls ran, and its last words say it couldn't.
+  refuse('tu-1', 'gh secret set TOKEN', '[Credential Write]', true, true);
+  ran('tu-2', 'Bash', { command: 'git status' });
+  endTurn("I couldn't set the secret, so the deploy is not done.");
+  assert.equal(of('tu-1').details!.refusal!.asked, 'said-blocked');
+  // Ended its turn stuck: nothing ran after the refusal.
+  refuse('tu-3', 'gh release create v1');
+  assert.equal(of('tu-3').details!.refusal!.asked, 'turn-ended');
+  // The manager's "carry on": a later turn that only talks.
+  endTurn('I will wait for the answer.');
+  assert.ok(!of('tu-1').details!.refusal!.movedOn, 'said blocked: stays in the main list');
+  assert.ok(!of('tu-3').details!.refusal!.movedOn, 'a message alone does not show it got past');
+  assert.ok(!staleRefusal(of('tu-1'), false) && !staleRefusal(of('tu-3'), false));
+  // A later turn in which a call runs: it got on, so the one it ended its turn on is possibly no longer needed.
+  ran('tu-4', 'Bash', { command: 'ls' });
+  endTurn('Done.');
+  assert.ok(of('tu-3').details!.refusal!.movedOn);
+  assert.equal(of('tu-3').status, 'open', 'set aside, still open');
+  assert.ok(staleRefusal(of('tu-3'), false));
+  assert.ok(!of('tu-1').details!.refusal!.movedOn, 'one it said it could not go on without, never');
 });

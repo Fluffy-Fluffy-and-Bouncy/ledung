@@ -129,12 +129,15 @@ export const STALE_REFUSAL_MS = 24 * 60 * 60 * 1000;
  * Whether a question about a call the classifier refused is possibly no longer needed (issue #548): its session has
  * ended, or started a later turn since it was asked (Ledung marks it moved on), or it was asked at the refusal, before
  * #548, more than a day ago. A call away mode held or Ledung asked instead of a prompt (#262, #308) never ran, so it
- * is never counted stale.
+ * is never counted stale. Nor, for an ended session, one it needs to go on (asked for it, said it was stuck, ended its
+ * turn on it, or a change by hand): a session ended by Ledung's closing or a crash keeps those open for when it
+ * resumes, and Dismiss these must not close them (review of PR #549, finding 1).
  */
 export function staleRefusal(q: QuestionInfo, sessionEnded: boolean, now = Date.now()): boolean {
   const r = q.details?.refusal;
   if (!r || r.held || q.status !== 'open') return false;
-  return sessionEnded || !!r.movedOn || (!r.asked && now - q.askedAt > STALE_REFUSAL_MS);
+  const needed = r.asked === 'session' || r.asked === 'said-blocked' || r.asked === 'turn-ended' || r.asked === 'retried';
+  return (sessionEnded && !needed) || !!r.movedOn || (!r.asked && now - q.askedAt > STALE_REFUSAL_MS);
 }
 
 /**

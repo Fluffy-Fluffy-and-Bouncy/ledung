@@ -348,16 +348,18 @@ function askedLine(r: RefusalDetails, title: string): string | null {
     case 'said-blocked': return `**Why it comes to you:** "${title}" ended its turn saying it can't go on without it.`;
     case 'repeated': return `**Why it comes to you:** "${title}" made the same call again after it was refused.`;
     case 'sensitive': return "**Why it comes to you at once:** the call is on the project's sensitive list.";
+    case 'retried': return "**Why it comes to you at once:** Allow once didn't get the retry past Claude Code.";
     default: return null;
   }
 }
 
 /**
  * Words in a turn's last reply that say the session is stuck (issue #548, the safety net): "I can't continue", "blocked
- * on", "need your approval". Only read when a refused call of that turn is still unasked; a false match asks the person
- * once, which is the safe side.
+ * on", "need your approval", "I couldn't push", "wasn't able to", "the push was denied" (review of PR #549, finding 2).
+ * Only read when a refused call of that turn is still unasked; a false match asks the person once, which is the safe
+ * side.
  */
-const SAYS_BLOCKED = /\b(?:can(?:no|')t|cannot|unable to|not able to)\s+(?:continue|proceed|go on|finish|complete)|\bblocked\b|\bstuck\b|\bneed(?:s)?\s+(?:your|the user's|\w+'s)\s+(?:approval|permission|allow|go-ahead)|\bwaiting (?:for|on) (?:your )?(?:approval|permission)/i;
+const SAYS_BLOCKED = /\b(?:can(?:no|'|’)t|cannot|unable to|not able to)\s+(?:continue|proceed|go on|finish|complete)|\bcould(?:n't|n’t| not)\b|\b(?:was|were)(?:n't|n’t| not) able to\b|\b(?:was|were) (?:refused|denied)\b|\bblocked\b|\bstuck\b|\bneed(?:s)?\s+(?:your|the user's|\w+'s)\s+(?:approval|permission|allow|go-ahead)|\bwaiting (?:for|on) (?:your )?(?:approval|permission)/i;
 
 export function saysBlocked(text: string): boolean {
   return SAYS_BLOCKED.test(text);

@@ -420,6 +420,8 @@ export class Session {
   private ranSeq = 0;
   /** The count when each refused call of the turn was refused, by its record's id (issue #548). */
   private readonly refusedSeq = new Map<number, number>();
+  /** A call has run in this turn (review of PR #549, finding 3): a question it ended an earlier turn stuck on moved on. */
+  private ranInTurn = false;
   /**
    * What the session's other MCP servers' tools do, by full tool name, from Claude Code's list (issue #399): asked for
    * once per server, when the session first calls one of its tools, so a refusal seconds later can say it.
@@ -1169,9 +1171,9 @@ export class Session {
       this.record('event', { text: `The auto mode classifier refused the same call again; it still waits for ${this.userName} as question #${open.id}.` });
       return;
     }
-    const asked = sensitiveRule !== null ? 'sensitive' as const : earlier ? 'repeated' as const : null;
-    if (retryOf !== undefined || asked) {
-      this.askRefusal(stored, asked ?? undefined);
+    const asked = retryOf !== undefined ? 'retried' as const : sensitiveRule !== null ? 'sensitive' as const : earlier ? 'repeated' as const : null;
+    if (asked) {
+      this.askRefusal(stored, asked);
       return;
     }
     this.record('event', { text: `The auto mode classifier refused a ${call.toolName} call. Ledung noted it on the session and did not ask ${this.userName}: the session asks if it can't go on without it.` });
@@ -1288,14 +1290,19 @@ export class Session {
 
   /**
    * A new turn began (issue #548): a refusal question still open from before it is marked as moved on, so Waiting for
-   * you lists it under "Possibly no longer needed". The question itself stays open. Not one the session asked for
-   * itself (need_refused_call), which it withdraws when no longer needed, nor a sensitive call's.
+   * you lists it under "Possibly no longer needed". The question itself stays open. Never one the session asked for
+   * itself (need_refused_call), which it withdraws when no longer needed, one it said it can't go on without, a
+   * sensitive call's or a change by hand after Allow once. One it ended its turn stuck on is marked only once a call
+   * has run in the later turn (`ran`): a manager's "carry on" alone doesn't show it got past (review of PR #549,
+   * finding 3).
    */
-  private markRefusalsMovedOn(at: number): void {
+  private markRefusalsMovedOn(at: number, ran = false): void {
     if (!(this.store.getSession(this.id)?.refusedCalls ?? 0)) return;
     for (const q of this.store.refusalQuestions(this.id)) {
       const r = refusalOf(q);
-      if (!r || q.status !== 'open' || r.held || r.movedOn || r.asked === 'session' || r.asked === 'sensitive' || q.askedAt > at) continue;
+      if (!r || q.status !== 'open' || r.held || r.movedOn || q.askedAt > at) continue;
+      if (r.asked === 'session' || r.asked === 'said-blocked' || r.asked === 'sensitive' || r.asked === 'retried') continue;
+      if (r.asked === 'turn-ended' && !ran) continue;
       this.store.setQuestionDetails(q.id, { ...q.details, refusal: { ...r, movedOn: at } });
       this.publish({ type: 'question', question: this.store.getQuestion(q.id)! });
     }
@@ -1396,6 +1403,14 @@ export class Session {
         this.ranSeq++;
         const call = this.toolCalls.get(b.tool_use_id);
         if (call) this.refusedCallRan(call.toolName, call.input);
+        if (this.turnOpen && !this.ranInTurn && this.turnStartedAt !== null) {
+          this.ranInTurn = true;
+          try {
+            this.markRefusalsMovedOn(this.turnStartedAt, true);
+          } catch (e) {
+            console.error(`Refusals for session ${this.id}: ${(e as Error).message}`);
+          }
+        }
       }
     }
   }
@@ -1910,7 +1925,8 @@ export class Session {
     this.record('event', { text: reason });
     this.backgroundTasks = 0;
     this.update({ status: 'ended', endedAt: Date.now(), endReason: reason });
-    this.closeRefusals('No longer needed: the session ended.');
+    // Its refusal questions stay open (review of PR #549, finding 1): a session that ended unexpectedly can be resumed,
+    // and one it asked for (need_refused_call) still waits for the answer.
     this.management.onEnded(this.id, reason);
   }
 
@@ -2414,6 +2430,7 @@ export class Session {
     this.turnWaits = [];
     this.store.setTurnStart(this.id, this.turnStartedAt);
     this.gate.started(this.id, trigger, this.turnStartedAt);
+    this.ranInTurn = false;
     try {
       this.markRefusalsMovedOn(this.turnStartedAt);
     } catch (e) {
@@ -3043,8 +3060,11 @@ export class Session {
   /**
    * Ends the session: the host stops Claude Code and everything it started. `quiet`: the manager is
    * told without being woken (an idle stop). `restart`: it is resumed straight after, so it isn't told at all.
+   * `endsWork`: a stop that ends its work (by the person, a manager or a removed project), so its open refusal
+   * questions close as no longer needed (issue #548). Any other stop keeps them, as a resumed session still waits for
+   * their answers: Ledung closed or restarted, an idle stop (review of PR #549, finding 1).
    */
-  async stop(reason = 'Stopped.', opts: { quiet?: boolean; restart?: boolean } = {}): Promise<void> {
+  async stop(reason = 'Stopped.', opts: { quiet?: boolean; restart?: boolean; endsWork?: boolean } = {}): Promise<void> {
     if (this.stopping || this.detaching || !this.q) return;
     this.stopping = true;
     this.pullRequests?.forget(this.id);
@@ -3073,8 +3093,8 @@ export class Session {
     this.record('event', { text: reason });
     this.backgroundTasks = 0;
     this.update({ status: 'ended', endedAt: Date.now(), endReason: reason });
-    // Its refused calls are no longer needed (issue #548), unless it only stops to start again with new settings.
-    if (!opts.restart) this.closeRefusals('No longer needed: the session was stopped.');
+    // Its refused calls are no longer needed (issue #548) only when its work ends; a resumed session waits for them.
+    if (opts.endsWork && !opts.restart) this.closeRefusals('No longer needed: the session was stopped.');
     // Stopped only to start again with new settings (issue #109): nothing for its manager.
     if (!opts.restart) this.management.onEnded(this.id, reason, opts.quiet);
   }

@@ -276,7 +276,7 @@ export interface RefusalDetails {
    * ended its turn saying it can't go on; `repeated`, it made the same refused call again; `sensitive`, the call is on
    * the project's sensitive list, which always comes at once. Absent: asked before #548, at once.
    */
-  asked?: 'session' | 'turn-ended' | 'said-blocked' | 'repeated' | 'sensitive';
+  asked?: 'session' | 'turn-ended' | 'said-blocked' | 'repeated' | 'sensitive' | 'retried';
   /** With `session`: the session's own reason, one line. */
   why?: string;
   /**
