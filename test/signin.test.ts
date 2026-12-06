@@ -111,11 +111,16 @@ test('the help says how to sign in for each kind of account', () => {
   assert.ok(!inBox.includes('"$HOME'), 'no double quotes in the command: PowerShell 5.1 drops them');
 });
 
-function ledung(projects: object[] = []) {
+/** A stand-in Claude Code, so the texts don't depend on whether this computer (or CI's) has one installed. */
+const STAND_IN = path.join(base, 'bin', 'claude');
+
+function ledung(projects: object[] = [], claude: string | null = STAND_IN) {
   const folder = path.join(base, `project-${made.length}`);
   fs.mkdirSync(folder);
   const manager = refuseRealSignInStores(new SessionManager(parseConfig({ userName: 'Simon', projects: [{ name: 'p', runner: 'local', path: folder }, ...projects] }), new Store(openDatabase(':memory:')), () => {}));
   made.push(manager);
+  const found = claude ? { kind: 'installed' as const, path: claude, version: '2.1.300' } : null;
+  manager.chooseClaudeWith = async (setting) => ({ setting, required: '2.1.300', bundled: null, installed: found, program: found, problem: found ? null : 'Claude Code was not found', warning: null, canUpdate: false });
   const seen: Record<string, string>[] = [];
   const places: (SignInContext | undefined)[] = [];
   let answer: SignIn['state'] | Error = 'in';
@@ -134,8 +139,9 @@ test('signed out: the banner says how, and a session start explains it instead o
   await manager.checkSignIns();
   assert.ok(places.length === 1 && places[0] === undefined, "the banner's check is about the account, not a project");
   assert.deepEqual(manager.accountsEvent().signedOut?.map((s) => s.account), ['default']);
-  // The Claude Code this computer has, by its full path, or how to install it where it has none (#550).
-  assert.match(manager.signedOut()[0]!.help, /run `[^`]*claude[^`]*` and type `\/login`|Install Claude Code/);
+  // The Claude Code found, by its full path (#550).
+  assert.ok(manager.signedOut()[0]!.help.includes(STAND_IN), manager.signedOut()[0]!.help);
+  assert.match(manager.signedOut()[0]!.help, /run `[^`]*claude[^`]*` and type `\/login`/);
   assert.ok(seen.every((env) => !Object.keys(env).some((k) => k.startsWith('LEDUNG_'))), "Ledung's own settings never reach the check");
 
   const session = await manager.start('p');
@@ -152,6 +158,21 @@ test('signed out: the banner says how, and a session start explains it instead o
   assert.deepEqual(manager.signedOut().map((s) => s.account), ['default']);
   await manager.checkSignIns();
   assert.deepEqual(manager.signedOut(), []);
+});
+
+test('signed out with no Claude Code installed: the banner and a refused start say how to install it (#550)', async () => {
+  const { manager, answer } = ledung([], null);
+  answer('out');
+  await manager.checkSignIns();
+  const help = manager.signedOut()[0]!.help;
+  assert.match(help, /not signed in.*not installed.*Install Claude Code/, help);
+  assert.ok(!help.includes('/login'), 'no command to run: there is no Claude Code to start');
+  assert.equal(manager.signedOut()[0]!.terminal, undefined);
+  assert.equal(manager.accountsEvent().signInCommands?.defaultCommand, null);
+  const session = await manager.start('p');
+  const ended = manager.sessions().find((s) => s.id === session.id)!;
+  assert.equal(ended.status, 'ended');
+  assert.match(ended.endReason ?? '', /Install Claude Code/);
 });
 
 test("a start that would work is not refused: the project's own settings sign it in (review of #333, point 3)", async () => {
@@ -185,6 +206,7 @@ test('a check that fails refuses nothing and shows no banner: the start goes on 
 test("an added account is checked with its own login; the computer's own only while something uses it", async () => {
   const { manager, seen, answer } = ledung();
   answer('out');
+  await manager.claudeCodeView();
   const added = manager.addAccount({ name: 'work' });
   await new Promise((r) => setImmediate(r));
   assert.equal(seen.at(-1)?.CLAUDE_SECURESTORAGE_CONFIG_DIR, added.configDir, 'checked when added, with its own sign-in folder');
