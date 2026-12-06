@@ -7,6 +7,7 @@ import type { ProjectInfo } from '../../../src/shared/protocol.ts';
 import type { HelperCard } from '../../../src/shared/helper-cards.ts';
 import { SETUP_STEPS, stepLine, type HelperInfo, type SetupStepId } from '../../../src/shared/setup.ts';
 import { api, type ClaudeCheck } from '../api.ts';
+import { OpenTerminalButton } from '../projects/AccountsView.tsx';
 import { FolderBrowser } from '../projects/ProjectViews.tsx';
 import { ProblemText, LookedList } from '../components/ClaudeCodeSettings.tsx';
 import { CheckInNotice } from '../components/CheckIn.tsx';
@@ -90,7 +91,7 @@ export function SetupScreens({ helper, run, here = false }: { helper: HelperInfo
               : <div className="setup-help">
                   {check.help ? <ProblemText text={check.help} /> : 'Ledung could not tell whether Claude Code is signed in. Press Check again.'}
                   {check.terminal && here && (
-                    <div><button className="small" onClick={() => void run(() => api.openSignInTerminal(check.terminal!))}>Open a terminal for me</button> <span className="muted">it runs that command; then type <code>/login</code> there</span></div>
+                    <div><OpenTerminalButton account={check.terminal} /></div>
                   )}
                 </div>}
           </li>

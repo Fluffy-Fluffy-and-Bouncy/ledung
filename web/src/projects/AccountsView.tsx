@@ -25,11 +25,36 @@ function CommandLine({ text }: { text: string }) {
 }
 
 /**
+ * "Open a terminal for me" (#550), with what came of the click beside it: which terminal opened, or why none did.
+ * Its own feedback rather than the page's error banner, so the person sees it where they clicked.
+ */
+export function OpenTerminalButton({ account, disabled, title }: { account: string; disabled?: boolean; title?: string }) {
+  const [state, setState] = useState<{ busy: true } | { opened: string; note?: string } | { error: string } | null>(null);
+  const open = async () => {
+    setState({ busy: true });
+    try {
+      const { opened, note } = await api.openSignInTerminal(account);
+      setState({ opened, note });
+    } catch (e) {
+      setState({ error: (e as Error).message });
+    }
+  };
+  return (
+    <>
+      <button className="small" disabled={disabled || (!!state && 'busy' in state)} title={title ?? 'Opens a terminal running the sign-in command; you type /login'}
+        onClick={() => void open()}>{state && 'busy' in state ? 'Opening a terminal…' : 'Open a terminal for me'}</button>
+      {state && 'opened' in state && <span role="status"> Opened {state.opened} running the sign-in command: type <span className="mono">/login</span> there.{state.note && <span className="muted"> {state.note}</span>}</span>}
+      {state && 'error' in state && <span role="alert" className="error"> {state.error}</span>}
+    </>
+  );
+}
+
+/**
  * Signing in with /login (#550): the command that starts Claude Code by its full path, with "Open a terminal for me"
  * where Ledung opens one (macOS, Windows) and the page is on that computer's screen; or, when there is no Claude Code
  * a terminal should start (none, or only the desktop app's own copy), how to install it, and no command.
  */
-export function LoginCommand({ account, command, commands, here, run }: { account: string; command: string | null | undefined; commands: SignInCommands | null; here: boolean; run: Run }) {
+export function LoginCommand({ account, command, commands, here }: { account: string; command: string | null | undefined; commands: SignInCommands | null; here: boolean }) {
   if (!command) return commands?.installHelp ? <p className="muted"><ProblemText text={commands.installHelp} /></p> : null;
   return (
     <>
@@ -37,9 +62,8 @@ export function LoginCommand({ account, command, commands, here, run }: { accoun
       <CommandLine text={command} />
       {commands?.openTerminal && (
         <p>
-          <button className="small" disabled={!here} title={here ? 'Opens a terminal running the command above; you type /login' : 'Only on the computer Ledung runs on'}
-            onClick={() => void run(() => api.openSignInTerminal(account))}>Open a terminal for me</button>
-          {' '}<span className="muted">{here ? 'it runs the command above; then type /login there' : 'from the computer Ledung runs on'}</span>
+          <OpenTerminalButton account={account} disabled={!here} title={here ? 'Opens a terminal running the command above; you type /login' : 'Only on the computer Ledung runs on'} />
+          {!here && <span className="muted"> from the computer Ledung runs on</span>}
         </p>
       )}
     </>
@@ -89,7 +113,7 @@ export function AccountsSettings(props: { accounts: AccountInfoView[]; choices: 
                 <td colSpan={4}>
                   <details>
                     <summary className="muted">Sign in, or change how it is signed in</summary>
-                    <LoginCommand account="default" command={props.signInCommands.defaultCommand} commands={props.signInCommands} here={!!props.onThisComputer} run={props.run} />
+                    <LoginCommand account="default" command={props.signInCommands.defaultCommand} commands={props.signInCommands} here={!!props.onThisComputer} />
                   </details>
                 </td>
               </tr>
@@ -117,7 +141,7 @@ export function AccountsSettings(props: { accounts: AccountInfoView[]; choices: 
                 <td colSpan={4}>
                   <details>
                     <summary className="muted">Sign in, or change how it is signed in</summary>
-                    <LoginCommand account={a.name} command={a.loginCommand} commands={props.signInCommands ?? null} here={!!props.onThisComputer} run={props.run} />
+                    <LoginCommand account={a.name} command={a.loginCommand} commands={props.signInCommands ?? null} here={!!props.onThisComputer} />
                     {a.tokenCommand && <TokenCommand command={a.tokenCommand} />}
                     <p className="muted">Either one replaces the sign-in that is there. For a project in a container, sign in inside the container with <span className="mono">/login</span>.</p>
                   </details>
@@ -168,7 +192,7 @@ export function AccountsSettings(props: { accounts: AccountInfoView[]; choices: 
           <div className="banner">
             Added <strong>{added.name}</strong>. Choose it in a project's settings (⚙ next to the project), or above for chats and new projects.
             {' '}Now sign in once, with this account.
-            <LoginCommand account={added.name} command={added.loginCommand ?? props.accounts.find((a) => a.name === added.name)?.loginCommand} commands={props.signInCommands ?? null} here={!!props.onThisComputer} run={props.run} />
+            <LoginCommand account={added.name} command={added.loginCommand ?? props.accounts.find((a) => a.name === added.name)?.loginCommand} commands={props.signInCommands ?? null} here={!!props.onThisComputer} />
             For a container project, the same inside the container:
             <pre className="mono">{`docker exec -it <container> sh -c 'CLAUDE_SECURESTORAGE_CONFIG_DIR=${(added.containerDir ?? `~/.ledung-accounts/${added.name}`).replace(/^~\//, '$HOME/')} exec claude'`}</pre>
             {added.tokenCommand && <TokenCommand command={added.tokenCommand} />}

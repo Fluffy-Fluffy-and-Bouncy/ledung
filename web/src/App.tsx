@@ -8,6 +8,7 @@ import type { HelperCard } from '../../src/shared/helper-cards.ts';
 import { helperHasSpoken } from './helper/cardOrder.ts';
 import { backToSetupMarked, clearBackToSetup, helperToolWords, markBackToSetup } from './helper/helperNav.ts';
 import { api } from './api.ts';
+import { OpenTerminalButton } from './projects/AccountsView.tsx';
 import { dataUrl, imageFiles, MAX_CHAT_IMAGES, prepareImage, SECRETS_HINT } from './chatImages.ts';
 import { MessageList, formatTime } from './components/MessageList.tsx';
 import { WorkingIndicator } from './components/WorkingIndicator.tsx';
@@ -614,7 +615,7 @@ export function App() {
         <div key={`signin:${s.account}`} className="banner updated signin">
           {/* What to type is between backticks in the help: shown as code. */}
           <span>{s.help.split('`').map((part, i) => (i % 2 ? <code key={i}>{part}</code> : part))}</span>
-          {s.terminal && ledung.onThisComputer && <button className="small" title="Opens a terminal running the sign-in command; you type /login" onClick={() => void run(() => api.openSignInTerminal(s.account))}>Open a terminal for me</button>}
+          {s.terminal && ledung.onThisComputer && <OpenTerminalButton account={s.account} />}
           <CheckAgain check={async () => !!(await api.checkSignIn()).signedOut?.some((o) => o.account === s.account)} />
           {s.account !== 'default' && <button className="small" onClick={() => open('settings:claude')}>Accounts</button>}
         </div>

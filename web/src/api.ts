@@ -421,7 +421,7 @@ export const api = {
   addAccount: (a: { name: string; containerDir?: string }) => call<AccountInfoView>('POST', '/api/accounts', a),
   setAccountChoices: (c: Partial<AccountChoices>) => call<AccountChoices>('POST', '/api/account-choices', c),
   /** Open a terminal for me (#550): a terminal on this computer running the account's sign-in command ("default": the computer's own login). */
-  openSignInTerminal: (name: string) => call('POST', `/api/accounts/${encodeURIComponent(name)}/open-terminal`, {}),
+  openSignInTerminal: (name: string) => call<{ opened: string; note?: string }>('POST', `/api/accounts/${encodeURIComponent(name)}/open-terminal`, {}),
   openAccountFolder: (name: string) => call('POST', `/api/accounts/${encodeURIComponent(name)}/open-folder`, {}),
   removeAccount: (name: string) => call('POST', `/api/accounts/${encodeURIComponent(name)}/remove`, {}),
   addProject: (settings: Record<string, unknown>) => call<ProjectInfo>('POST', '/api/projects', settings),

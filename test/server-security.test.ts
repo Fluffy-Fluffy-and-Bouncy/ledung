@@ -217,7 +217,7 @@ before(async () => {
     canOpenDesktopApp: () => true, openDesktopApp: async () => { desktopOpens++; return null; }, openFolder: async (f) => {
     openedFolders.push(f);
     if (openFolderFails) throw new Error(openFolderFails);
-  }, openTerminal: async (command) => { openedTerminals.push(command); } });
+  }, openTerminal: async (command) => { openedTerminals.push(command); return { name: 'Test terminal' }; } });
   server.attachRemote(new RemoteLink({ server, dir: relayDir, configured: { relay: 'wss://relay.example.test', name: 'pc', publicName: PUBLIC, secret: 's', tls: 'optional' }, fetch: offline, log: () => {} }));
   await server.listen();
 });
@@ -2396,6 +2396,7 @@ test("'Open a terminal for me' runs only the sign-in command Ledung makes, only 
     // This computer's open page: exactly the command the page shows for that account.
     const ok = await change(p, { command: 'calc' }, { 'x-ledung-page': page.key });
     assert.equal(ok.status, 200, ok.body);
+    assert.equal(JSON.parse(ok.body).opened, 'Test terminal', 'the page says which terminal opened');
     const shown = paneManager.accountsEvent().accounts.find((a) => a.name === 'term')!.loginCommand!;
     assert.deepEqual(openedTerminals, [shown]);
     assert.ok(shown.includes(program) && shown.includes(folder));

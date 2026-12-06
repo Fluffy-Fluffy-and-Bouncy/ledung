@@ -280,7 +280,7 @@ export interface ServerOptions {
   /** Shows a folder in the file manager (Settings' Open folder, issue #414); tests replace it. */
   openFolder?: (folder: string) => Promise<void>;
   /** Opens a terminal running a sign-in command ("Open a terminal for me", #550); tests replace it. */
-  openTerminal?: (command: string) => Promise<void>;
+  openTerminal?: (command: string) => Promise<{ name: string; note?: string }>;
 }
 
 /** Where the computers' names and colours from the page are kept (issue #240), as the chats' settings are. */
@@ -2142,12 +2142,14 @@ export class LedungServer {
         await this.requirePage(req, url);
         const command = manager.signInCommandFor(decodeURIComponent(id));
         if (!command) throw new UserError('There is no Claude Code here for a terminal to start: install it first, as Settings → Claude & usage → Accounts says.');
+        let opened: { name: string; note?: string };
         try {
-          await (this.opts.openTerminal ?? openTerminal)(command);
+          opened = await (this.opts.openTerminal ?? openTerminal)(command);
         } catch (e) {
           throw new UserError(`Couldn't open a terminal: ${(e as Error).message}. Copy the command into one instead.`);
         }
-        return { ok: true };
+        // What the page says after the click (#550): which terminal it was.
+        return { ok: true, opened: opened.name, note: opened.note };
       }
       case 'POST accounts/:id/remove':
         // Says where it signed out, and where not because the folder is another login's too (review of #342, I3).
