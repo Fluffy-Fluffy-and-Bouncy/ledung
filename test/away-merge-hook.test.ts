@@ -879,10 +879,12 @@ test("#262: the held call's result is not read as a classifier refusal, so it ra
   t.mgr.failed('held', MERGE, msg(out));
   await t.flush();
   assert.equal(t.refusals().length, 1, 'still one question');
-  // The positive branch: a real classifier refusal of another call in the same stream is asked.
+  assert.equal(t.store.refusedCalls('mgr').length, 0, 'nor recorded as a refused call (#548)');
+  // The positive branch: a real classifier refusal of another call in the same stream is one (since #548 recorded, and
+  // asked when it is needed).
   t.mgr.refuse('real', 'git push --force origin main', 'Force push');
   await t.flush();
-  assert.equal(t.refusals().length, 2);
+  assert.deepEqual(t.store.refusedCalls('mgr').map((c) => c.toolUseId), ['real']);
   t.away.stop();
 });
 

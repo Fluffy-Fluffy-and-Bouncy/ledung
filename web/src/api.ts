@@ -2,6 +2,7 @@
 import type { Macro } from '../../src/shared/macros.ts';
 import type { AnswerParts } from '../../src/shared/requests.ts';
 import type { JobActionResult, JobReach } from '../../src/shared/job-notes.ts';
+import type { RefusedCallInfo } from '../../src/shared/protocol.ts';
 import type {
   AwayInfo, AwayKind, BoardOwnersView, BoardPeopleView, BoardRepoChoicesView, BoardStatus, BoardThreadsView, BoardThreadView, ProjectBoardView,
   AccountChoices, AccountInfoView, ChatsInfo, ContainerInfoView, EffortLevel, FolderListingView, MachineInfo, McpServerInfo, ModelChoice, OutboxView, Overview, ProjectInfo, PermissionDecision, PermissionMode, Priority, ProjectFileView, TurnResource, TypicalCost, QuestionInfo, SessionInfo, SessionUsage, StoredMessage, UpdateView, UsageFilter, UsageReport, WorkflowCheckView,
@@ -380,6 +381,10 @@ export const api = {
   overview: () => call<Overview>('GET', '/api/overview'),
   answerQuestion: (id: number, answer: string) => call<QuestionInfo>('POST', `/api/questions/${id}/answer`, { answer }),
   withdrawQuestion: (id: number) => call('POST', `/api/questions/${id}/withdraw`, {}),
+  /** "Dismiss these" (issue #548): a refusal question closes as no longer needed; nothing is allowed. */
+  dismissRefusal: (id: number) => call('POST', `/api/questions/${id}/dismiss`, {}),
+  /** A session's calls the auto mode classifier refused, newest first (issue #548). */
+  refusedCalls: (sessionId: string) => call<RefusedCallInfo[]>('GET', `/api/sessions/${sessionId}/refused-calls`),
   /** A request's answer as its parts (issue #502); Ledung writes the text the asker reads. */
   answerRequest: (id: number, parts: AnswerParts) => call<QuestionInfo>('POST', `/api/questions/${id}/answer`, { parts }),
   /** A request's draft, kept in Ledung so it follows the person between devices (issue #502, D4). */

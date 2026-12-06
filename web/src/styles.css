@@ -452,6 +452,20 @@ button.link { background: none; border: none; padding: 0; color: var(--accent); 
 .came-from { display: flex; align-items: center; gap: 0.6rem; padding: 0.35rem 1rem; background: var(--user-bg); border-bottom: 1px solid var(--border); font-size: 0.85em; }
 /* An icon on each queue row (stronger on hover or focus), a button in the question's header. */
 .qrow-wrap { position: relative; margin-top: 0.3rem; }
+/* Several refused calls from one session as one card (issue #548): its rows open under the summary. */
+.refusal-card { margin-top: 0.3rem; background: var(--panel); border: 1px solid var(--border); border-left: 4px solid var(--danger); border-radius: 8px; }
+.refusal-card.tinted { border-left-color: var(--nc); }
+.refusal-card > summary { display: grid; grid-template-columns: 1.3rem 1fr auto; gap: 0.1rem 0.5rem; padding: 0.7rem 0.8rem 0.55rem; cursor: pointer; list-style: none; }
+.refusal-card > summary::-webkit-details-marker { display: none; }
+.refusal-card > summary .chev { color: var(--muted); transition: transform 0.15s; display: inline-block; }
+.refusal-card[open] > summary .chev { transform: rotate(90deg); }
+.refusal-card > summary .t { font-weight: 600; min-width: 0; }
+.refusal-card > summary .when { font-size: 0.8em; color: var(--muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.refusal-card > summary .meta { grid-column: 2 / -1; font-size: 0.8em; color: var(--muted); min-width: 0; overflow-wrap: anywhere; }
+.refusal-card-rows { padding: 0 0.5rem 0.5rem; }
+@media (pointer: coarse) { .refusal-card > summary { min-height: 44px; } }
+.stale-note { display: flex; align-items: center; gap: 0.4rem 0.8rem; flex-wrap: wrap; margin-top: 0.3rem; }
+.stale-note button { flex-shrink: 0; }
 .qrow-wrap .qrow { padding-right: 2.6rem; }
 .conv-row { position: absolute; right: 0.45rem; bottom: 0.4rem; width: 1.9rem; height: 1.9rem; opacity: 0.45; background: var(--panel); }
 .qrow-wrap:hover .conv-row, .conv-row:focus-visible { opacity: 1; }
@@ -1036,6 +1050,24 @@ table.calls td { white-space: nowrap; }
    squeezed the title to one word per line (issues #74 and #214). The compacting notice takes the first free full row under it all (row 2 or 3). */
 .session-head > .session-actions { max-width: 50cqi; }
 .session-head > .session-notice { grid-column: 1 / -1; grid-row: auto; min-width: 0; font-size: 0.85em; }
+/* A session's refused calls (issue #548): the header's mark and the list it opens under the header. */
+.refused-mark { color: inherit; text-decoration: underline dotted; }
+.refused-mark.on { color: var(--text); }
+.refused-calls { border: 1px solid var(--border); border-radius: 8px; background: var(--panel); padding: 0.5rem 0.75rem; max-height: 40vh; overflow-y: auto; }
+.refused-calls .refused-head { display: flex; align-items: baseline; gap: 0.6rem; flex-wrap: wrap; }
+.refused-calls .refused-head .icon { margin-left: auto; }
+.refused-calls ul { list-style: none; margin: 0.4rem 0 0; padding: 0; display: grid; gap: 0.35rem; }
+.refused-calls li { display: grid; grid-template-columns: auto 1fr auto; gap: 0.1rem 0.6rem; align-items: baseline; padding-top: 0.35rem; border-top: 1px solid var(--border); }
+.refused-calls li .when { color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.refused-calls li .call { min-width: 0; overflow-wrap: anywhere; }
+.refused-calls li .reason { grid-column: 2 / 4; min-width: 0; overflow-wrap: anywhere; }
+.refused-calls li .chip { white-space: nowrap; justify-self: end; }
+.refused-calls .state-asked { border-color: var(--warn-border); }
+@media (max-width: 760px) {
+  .refused-calls li { grid-template-columns: 1fr auto; }
+  .refused-calls li .when { grid-column: 1 / 3; }
+  .refused-calls li .reason { grid-column: 1 / 3; }
+}
 /* A narrow header (half a screen, issue #74): the actions column kept its full width and squeezed the text column to
    nothing, one word per line. Below 60rem the actions get their own row under the text; the ⚙ stays beside the title. */
 @container (max-width: 60rem) {

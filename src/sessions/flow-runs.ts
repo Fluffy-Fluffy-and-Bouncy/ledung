@@ -69,6 +69,11 @@ export interface FlowRunsPorts {
   markDelivered(questionId: number): void;
   /** A person block's question no longer needed: the run moved or stopped without its answer. */
   withdraw(questionId: number, reason: string): void;
+  /**
+   * A block's step was reported (issue #548): its sessions' questions about calls the auto mode classifier refused are
+   * no longer needed. Left out: nothing happens.
+   */
+  blockLeft?(project: string, run: string, block: string, reason: string): void;
   /** Stops a block's session that has done its part (an earlier round's). */
   stopSession(id: string, reason: string): Promise<void>;
   /** Archives an ended session (part 3f, a run's tidying). */
@@ -415,6 +420,7 @@ export class FlowRuns {
     // Reported without the person's answer (the coordinator's word goes, the workflow guides): the question goes.
     // No lock (Simon, #1183): the history says who stepped, and the person reads why their question went.
     if (run.question !== null) this.p.withdraw(run.question, `${by} reported "${said}" for "${block.title}" of ${run.id} instead of waiting for your answer, and the run went on; its history on the workflow page says so.`);
+    this.p.blockLeft?.(run.project, run.id, block.id, `No longer needed: "${block.title}" of ${run.id} ended ("${said}").`);
     const counted = decision.kind === 'move' && decision.outcome.times ? ` (its ${ordinal(decision.n)} time)` : '';
     const handoff = this.handoff(run, flow, block, note);
     if (decision.kind === 'end') {

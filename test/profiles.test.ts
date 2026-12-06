@@ -415,8 +415,9 @@ test("a manager's options, profile and all, raise Claude Code's tool server limi
         const limit = Number(env[MCP_LIMIT_ENV]);
         if (role === 'manager') assert.ok(limit > MCP_INSTRUCTIONS_LIMIT, `a manager's limit is ${limit}`);
         // A session the person talks to directly has the file-link line too; with the estimates rule (#254) and the colour
-        // notation's lines (#537, about 900 characters) that takes it past the default, raised only as far as its text needs.
-        else assert.ok(limit >= MCP_INSTRUCTIONS_LIMIT && limit <= MCP_INSTRUCTIONS_LIMIT + 256 + 900, `a session's limit is ${limit}`);
+        // notation's lines (#537, about 900 characters) and the refused-call line (#548, about 150) that takes it past the
+        // default, raised only as far as its text needs.
+        else assert.ok(limit >= MCP_INSTRUCTIONS_LIMIT && limit <= MCP_INSTRUCTIONS_LIMIT + 256 + 900 + 150, `a session's limit is ${limit}`);
         // The account's login is still the one the session gets.
         assert.equal(env.CLAUDE_CONFIG_DIR, path.dirname(s.project) + path.sep + 'config');
       } finally {

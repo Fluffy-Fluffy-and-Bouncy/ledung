@@ -13,10 +13,10 @@ import { connectHost, type ConnectionHandlers, type HostConnection } from '../ho
 import type { Runner } from '../runners/runner.ts';
 import type { SignInContext } from '../accounts/signin.ts';
 import { LOGIN_ENV } from '../accounts/store.ts';
-import type { Store } from '../store/store.ts';
+import type { Store, StoredRefusedCall } from '../store/store.ts';
 import type { UsageStopInfo } from '../shared/protocol.ts';
 import { promptUsageLine, windowName } from '../usage/stops.ts';
-import type { AttachedSource, CompactingInfo, McpServerInfo, PermissionDecision, PermissionMode, PullRequestInfo, ServerEvent, SessionInfo, StoredMessage } from '../shared/protocol.ts';
+import type { AttachedSource, CompactingInfo, McpServerInfo, PermissionDecision, PermissionMode, PullRequestInfo, QuestionInfo, ServerEvent, SessionInfo, StoredMessage } from '../shared/protocol.ts';
 import type { McpSdkServerConfigWithInstance, PermissionUpdate } from '@anthropic-ai/claude-agent-sdk';
 import { AllowedNotes, asSessionUpdate, describeRule, exactRule, rulesFromSuggestions } from './grants.ts';
 import {
@@ -68,7 +68,7 @@ import { attachSources, type SourceContext } from './sources.ts';
 import type { SessionRole, ShellBlock } from '../shared/protocol.ts';
 import { effortLevel, type EffortLevel } from '../shared/protocol.ts';
 import { exercisedLine } from '../platform/exercised.ts';
-import { alwaysOffer, askedMessage, classifierReason, declinedMessage, guardedWrite, heldMessage, MANAGER_DECLINED_TOOLS, ONCE_ACTION, ONCE_GRANT_MS, onceGrant, refusalOf, refusalQuestion, sameCall } from './refusals.ts';
+import { alwaysOffer, askedMessage, callText, classifierReason, closeRefusalQuestions, declinedMessage, guardedWrite, heldMessage, MANAGER_DECLINED_TOOLS, ONCE_ACTION, ONCE_GRANT_MS, onceGrant, refusalOf, refusalQuestion, sameCall, saysBlocked } from './refusals.ts';
 import { orderNote, type Orders } from './orders.ts';
 import type { ChatImages, ImageBlock } from './chat-images.ts';
 import { heldImageNames, heldText } from '../store/store.ts';
@@ -416,6 +416,12 @@ export class Session {
   private readonly allowedBy = new AllowedNotes();
   /** The latest tool calls by id, so a refusal in a tool result can be shown with its exact input (issue #104). */
   private readonly toolCalls = new Map<string, { toolName: string; input: Record<string, unknown> }>();
+  /** Tool results that were no error, counted (issue #548): a refused call with none after it left the session stuck. */
+  private ranSeq = 0;
+  /** The count when each refused call of the turn was refused, by its record's id (issue #548). */
+  private readonly refusedSeq = new Map<number, number>();
+  /** A call has run in this turn (review of PR #549, finding 3): a question it ended an earlier turn stuck on moved on. */
+  private ranInTurn = false;
   /**
    * What the session's other MCP servers' tools do, by full tool name, from Claude Code's list (issue #399): asked for
    * once per server, when the session first calls one of its tools, so a refusal seconds later can say it.
@@ -1120,29 +1126,26 @@ export class Session {
   }
 
   /**
-   * A tool result that is the auto mode classifier's refusal (issue #104): the user is asked at once, Allow once or
-   * Deny, at the top of Waiting for you and with a push (every question addressed to the user pushes). Always the
-   * user's, never a manager's, whoever started the session. Once per refused call; while one such question is open
-   * for the same call, a repeat of it is only noted. When Allow once can't lift the call (Project-Ledung#470), because
-   * it writes a file Claude Code guards or because a retry an Allow once let through was refused again, the person is
-   * asked to make it by hand instead, and Allow once isn't offered.
+   * A tool result that is the auto mode classifier's refusal (issue #104). Since issue #548 it is recorded on the
+   * session ("N refused calls") rather than asked at once: the session usually finds another way, and a question asked
+   * at the refusal stayed in Waiting for you long after it was needed. It goes to the user (always the user, never a
+   * manager) when the session asks for it (need_refused_call), when its turn ends stuck on it (refusalsAtTurnEnd), or
+   * at once when the call is on the sensitive list, repeats a call refused before, or is a retry an Allow once let
+   * through that was refused again (Project-Ledung#470: then made by hand). A repeat while its question is open is only
+   * noted.
    */
   private raiseRefusal(toolUseId: string, reason: string, byAgent = false): void {
     const call = this.toolCalls.get(toolUseId);
     if (!call) return;
+    // A replayed stream line: recorded or asked already.
+    if (this.store.refusedCallKnown(this.id, toolUseId)) return;
     // This session's refusal questions only, by a query (issue #232), not the newest 500 of every session.
     const mine = this.store.refusalQuestions(this.id).filter((q) => refusalOf(q));
     if (mine.some((q) => refusalOf(q)!.toolUseId === toolUseId)) return;
     const retryOf = this.onceUsedBy.get(toolUseId);
     // The grant's note never reaches the session: the call it was for didn't run.
     if (retryOf !== undefined) this.allowedBy.take(toolUseId);
-    const open = mine.find((q) => q.status === 'open' && sameCall(refusalOf(q)!, call.toolName, call.input) && (refusalOf(q)!.byAgent ?? false) === byAgent);
-    if (open) {
-      this.record('event', { text: `The auto mode classifier refused the same call again; it still waits for ${this.userName} as question #${open.id}.` });
-      return;
-    }
     const byHand = retryOf !== undefined ? 'retried' as const : guardedWrite(call.toolName, call.input) ? 'protected' as const : null;
-    const info = this.store.getSession(this.id)!;
     // Allow always (issue #225): for a shell command Allow once could lift; its own button when the command is sensitive.
     let sensitiveRule: string | null;
     try {
@@ -1151,26 +1154,158 @@ export class Session {
       sensitiveRule = 'a list Ledung could not check';
     }
     const always = alwaysOffer(call.toolName, call.input, byHand !== null, sensitiveRule);
-    const refusal = {
+    const refusal: RefusalDetails = {
       ...call, reason, toolUseId, ...(byAgent ? { byAgent } : {}), ...(byHand ? { byHand } : {}), ...(retryOf !== undefined ? { retryOf } : {}),
       ...(always ? { always } : {}), ...(always === 'sensitive' && sensitiveRule ? { sensitiveRule } : {}),
       ...this.describedTool(call.toolName),
     };
-    const asked = refusalQuestion(refusal, { title: info.title, project: info.project }, this.management.questionTiers(this.id)[0]);
-    const q = this.store.createQuestion({ sessionId: this.id, question: asked.question, options: asked.options, addressedTo: 'user', details: asked.details });
-    if (byHand) {
+    // Made again after an earlier refusal in the last day (issue #548, the safety net): it needs it.
+    const earlier = this.store.refusedCalls(this.id, undefined, 100)
+      .some((c) => c.at > Date.now() - ONCE_GRANT_MS && sameCall(c.refusal, call.toolName, call.input) && (c.refusal.byAgent ?? false) === byAgent);
+    const stored = this.store.addRefusedCall(this.id, toolUseId, refusal);
+    this.refusedSeq.set(stored.id, this.ranSeq);
+    this.publish({ type: 'session', session: this.info });
+    const open = mine.find((q) => q.status === 'open' && sameCall(refusalOf(q)!, call.toolName, call.input) && (refusalOf(q)!.byAgent ?? false) === byAgent);
+    if (open) {
+      this.store.setRefusedCallState([stored.id], 'asked', open.id);
+      this.record('event', { text: `The auto mode classifier refused the same call again; it still waits for ${this.userName} as question #${open.id}.` });
+      return;
+    }
+    const asked = retryOf !== undefined ? 'retried' as const : sensitiveRule !== null ? 'sensitive' as const : earlier ? 'repeated' as const : null;
+    if (asked) {
+      this.askRefusal(stored, asked);
+      return;
+    }
+    this.record('event', { text: `The auto mode classifier refused a ${call.toolName} call. Ledung noted it on the session and did not ask ${this.userName}: the session asks if it can't go on without it.` });
+  }
+
+  /**
+   * Puts a refused call to the user as its question (issue #104), and marks it asked (issue #548). `asked` says why it
+   * comes now; `why` is the session's own reason, when it asked. An open question about the same call is used instead
+   * of a second one.
+   */
+  private askRefusal(c: StoredRefusedCall, asked: RefusalDetails['asked'] | undefined, why?: string): QuestionInfo {
+    const r = c.refusal;
+    const open = this.store.refusalQuestions(this.id).find((q) => {
+      const x = refusalOf(q);
+      return !!x && q.status === 'open' && !x.held && sameCall(x, r.toolName, r.input) && (x.byAgent ?? false) === (r.byAgent ?? false);
+    });
+    if (open) {
+      this.store.setRefusedCallState([c.id], 'asked', open.id);
+      return open;
+    }
+    const info = this.store.getSession(this.id)!;
+    const refusal: RefusalDetails = { ...r, ...(asked ? { asked } : {}), ...(why ? { why } : {}) };
+    const made = refusalQuestion(refusal, { title: info.title, project: info.project }, this.management.questionTiers(this.id)[0]);
+    const q = this.store.createQuestion({ sessionId: this.id, question: made.question, options: made.options, addressedTo: 'user', details: made.details });
+    this.store.setRefusedCallState([c.id], 'asked', q.id);
+    if (r.byHand) {
       this.record('event', {
-        text: byHand === 'retried'
-          ? `The auto mode classifier refused the ${call.toolName} call again after ${this.userName}'s Allow once (question #${retryOf}): Allow once can't get it past Claude Code. Ledung asked ${this.userName} to make it by hand (question #${q.id}).`
-          : `The auto mode classifier refused a ${call.toolName} call that writes a file Claude Code guards itself, which Allow once can't get past. Ledung asked ${this.userName} to make it by hand (question #${q.id}).`,
+        text: r.byHand === 'retried'
+          ? `The auto mode classifier refused the ${r.toolName} call again after ${this.userName}'s Allow once (question #${r.retryOf}): Allow once can't get it past Claude Code. Ledung asked ${this.userName} to make it by hand (question #${q.id}).`
+          : `The auto mode classifier refused a ${r.toolName} call that writes a file Claude Code guards itself, which Allow once can't get past. Ledung asked ${this.userName} to make it by hand (question #${q.id}).`,
       });
       if (!byHandExercised) {
         byHandExercised = true;
-        exercisedLine(`EXERCISED #470 a refusal Allow once can't lift (${byHand}) asked of the person as a change by hand`);
+        exercisedLine(`EXERCISED #470 a refusal Allow once can't lift (${r.byHand}) asked of the person as a change by hand`);
       }
-    } else this.record('event', { text: `The auto mode classifier refused a ${call.toolName} call; Ledung asked ${this.userName} (question #${q.id}).` });
+    } else {
+      const because = asked === 'session' ? 'the session needs it' : asked === 'turn-ended' ? 'the session ended its turn stuck on it'
+        : asked === 'said-blocked' ? "the session said it can't go on" : asked === 'repeated' ? 'the session made the same call again'
+        : asked === 'sensitive' ? "it is on the project's sensitive list" : 'it was refused';
+      this.record('event', { text: `The auto mode classifier refused a ${r.toolName} call; Ledung asked ${this.userName} (question #${q.id}), because ${because}.` });
+    }
     this.record('question', { questionId: q.id });
     this.publish({ type: 'question', question: q });
+    return q;
+  }
+
+  /**
+   * need_refused_call (issue #548): the session can't go on without a call the classifier refused, and says why. The
+   * newest such call in the last day, or the one `which` names (its command, or its tool), goes to the user as the
+   * refused call's question, with the session's reason. Returns what the session is told.
+   */
+  private needRefusedCall(why: string, which?: string): string {
+    const recent = this.store.refusedCalls(this.id, undefined, 100).filter((c) => c.at > Date.now() - ONCE_GRANT_MS);
+    const named = which?.trim();
+    const fits = (c: StoredRefusedCall) => !named || callText(c.refusal).trim() === named || c.refusal.toolName === named || callText(c.refusal).includes(named);
+    const c = recent.find((x) => fits(x) && (x.state === 'pending' || x.state === 'passed')) ?? recent.find((x) => fits(x));
+    if (!c) {
+      return named
+        ? `No call of yours the auto mode classifier refused in the last day matches "${named}". Give its command as it was refused, or leave "call" out for the latest.`
+        : 'No call of yours was refused by the auto mode classifier in the last day, so there is nothing to ask for.';
+    }
+    const before = c.questionId !== null ? this.store.getQuestion(c.questionId) : undefined;
+    if (before?.status === 'open') return `${this.userName} has it already, as question #${before.id}. End your turn now; don't wait or poll. The answer will arrive as a new message.`;
+    const q = this.askRefusal(c, 'session', why.replace(/\s+/g, ' ').trim().slice(0, 300));
+    return `Asked ${this.userName} as question #${q.id}, with the exact call and your reason. End your turn now; don't wait or poll. ` +
+      `When ${this.userName} answers, Ledung tells you: after Allow once, retry exactly that call once. If you get past it another way meanwhile, withdraw question #${q.id} with withdraw_question.`;
+  }
+
+  /**
+   * The safety net at a turn's end (issue #548): a refused call still unasked is put to the user when nothing ran after
+   * it (the session stopped there) or when the last reply says it can't go on; any other has been got past.
+   */
+  private refusalsAtTurnEnd(reply: string): void {
+    if (!(this.store.getSession(this.id)?.refusedCalls ?? 0)) return;
+    const pending = this.store.refusedCalls(this.id, ['pending']);
+    if (!pending.length) return;
+    const said = saysBlocked(reply);
+    const passed: number[] = [];
+    // Oldest first, so the questions come in the order the calls were refused.
+    const began = this.turnStartedAt ?? this.turnBegan;
+    for (const c of [...pending].reverse()) {
+      // Not known after a restart: counted as stuck when refused in this turn, the side that never loses a question; one
+      // left from an earlier turn that never ended (the session stopped mid-turn) is not put to the person days later.
+      const seq = this.refusedSeq.get(c.id);
+      const stuck = seq === undefined ? c.at >= began : seq === this.ranSeq;
+      if (seq === undefined && c.at < began) {
+        passed.push(c.id);
+        continue;
+      }
+      if (said || stuck) this.askRefusal(c, said ? 'said-blocked' : 'turn-ended');
+      else passed.push(c.id);
+      this.refusedSeq.delete(c.id);
+    }
+    this.store.setRefusedCallState(passed, 'passed');
+  }
+
+  /**
+   * A call ran (issue #548): a refused call of the same kind is no longer needed. Its open question is closed, kept in
+   * history, and an unasked one is marked as run.
+   */
+  private refusedCallRan(toolName: string, input: Record<string, unknown>): void {
+    if (!(this.store.getSession(this.id)?.refusedCalls ?? 0)) return;
+    const ran = this.store.refusedCalls(this.id, ['pending', 'passed'], 100).filter((c) => sameCall(c.refusal, toolName, input));
+    this.store.setRefusedCallState(ran.map((c) => c.id), 'ran');
+    const closed = closeRefusalQuestions(this.store, this.publish, this.id, 'No longer needed: the same call ran later without it.', (_q, r) => sameCall(r, toolName, input));
+    if (closed.length) this.record('event', { text: `The same call ran later, so Ledung closed question${closed.length === 1 ? '' : 's'} ${closed.map((id) => `#${id}`).join(', ')} as no longer needed.` });
+  }
+
+  /** The session ended (issue #548): its open refusal questions close as no longer needed, kept in history. */
+  private closeRefusals(reason: string): void {
+    if (!(this.store.getSession(this.id)?.refusedCalls ?? 0)) return;
+    closeRefusalQuestions(this.store, this.publish, this.id, reason);
+  }
+
+  /**
+   * A new turn began (issue #548): a refusal question still open from before it is marked as moved on, so Waiting for
+   * you lists it under "Possibly no longer needed". The question itself stays open. Never one the session asked for
+   * itself (need_refused_call), which it withdraws when no longer needed, one it said it can't go on without, a
+   * sensitive call's or a change by hand after Allow once. One it ended its turn stuck on is marked only once a call
+   * has run in the later turn (`ran`): a manager's "carry on" alone doesn't show it got past (review of PR #549,
+   * finding 3).
+   */
+  private markRefusalsMovedOn(at: number, ran = false): void {
+    if (!(this.store.getSession(this.id)?.refusedCalls ?? 0)) return;
+    for (const q of this.store.refusalQuestions(this.id)) {
+      const r = refusalOf(q);
+      if (!r || q.status !== 'open' || r.held || r.movedOn || q.askedAt > at) continue;
+      if (r.asked === 'session' || r.asked === 'said-blocked' || r.asked === 'sensitive' || r.asked === 'retried') continue;
+      if (r.asked === 'turn-ended' && !ran) continue;
+      this.store.setQuestionDetails(q.id, { ...q.details, refusal: { ...r, movedOn: at } });
+      this.publish({ type: 'question', question: this.store.getQuestion(q.id)! });
+    }
   }
 
   /**
@@ -1262,6 +1397,20 @@ export class Session {
             this.raiseRefusal(id, reason);
           });
         } else this.raiseRefusal(b.tool_use_id, reason, !!parent);
+      }
+      // A call that ran (issue #548): after a refusal, the session got on; and a refused call of the same kind is no longer needed.
+      if (m.type === 'user' && b.type === 'tool_result' && b.is_error !== true && b.tool_use_id) {
+        this.ranSeq++;
+        const call = this.toolCalls.get(b.tool_use_id);
+        if (call) this.refusedCallRan(call.toolName, call.input);
+        if (this.turnOpen && !this.ranInTurn && this.turnStartedAt !== null) {
+          this.ranInTurn = true;
+          try {
+            this.markRefusalsMovedOn(this.turnStartedAt, true);
+          } catch (e) {
+            console.error(`Refusals for session ${this.id}: ${(e as Error).message}`);
+          }
+        }
       }
     }
   }
@@ -1412,6 +1561,7 @@ export class Session {
       attach: (sources) => attachSources(sources, this.sourceContext()),
       keepFiles: (files) => this.management.keepFiles(this.id, files),
       withdraw: (id, reason) => this.withdraw(id, reason),
+      needRefusedCall: (why, which) => this.needRefusedCall(why, which),
       manager: role === 'manager' ? this.managerHandlers() : undefined,
       runs: (this.runs ? await this.runs().catch(() => null) : null) ?? undefined,
       propose: role === 'manager' ? this.propose ?? undefined : undefined,
@@ -1775,6 +1925,8 @@ export class Session {
     this.record('event', { text: reason });
     this.backgroundTasks = 0;
     this.update({ status: 'ended', endedAt: Date.now(), endReason: reason });
+    // Its refusal questions stay open (review of PR #549, finding 1): a session that ended unexpectedly can be resumed,
+    // and one it asked for (need_refused_call) still waits for the answer.
     this.management.onEnded(this.id, reason);
   }
 
@@ -1838,6 +1990,15 @@ export class Session {
       this.awaitingResumeResult = false;
       if (emptyResume && this.turnOpen) return;
       if (status !== 'idle' && this.pending.size === 0) this.update({ status: 'idle' });
+      // A refused call the session stopped at reaches the person now (issue #548). Only a turn that ended by itself:
+      // one stopped or failed is looked at when the next turn ends.
+      if (m.num_turns > 0 && m.subtype === 'success') {
+        try {
+          this.refusalsAtTurnEnd(this.lastReply);
+        } catch (e) {
+          console.error(`Refusals for session ${this.id}: ${(e as Error).message}`);
+        }
+      }
       // A real turn ended (not the empty one on resume): tell the manager, unless a question already did.
       if (m.num_turns > 0 && !this.askedThisTurn) {
         // Background work or a wake-up means Claude Code starts the next turn itself: a pause, no wake (2026-10-13).
@@ -2269,6 +2430,12 @@ export class Session {
     this.turnWaits = [];
     this.store.setTurnStart(this.id, this.turnStartedAt);
     this.gate.started(this.id, trigger, this.turnStartedAt);
+    this.ranInTurn = false;
+    try {
+      this.markRefusalsMovedOn(this.turnStartedAt);
+    } catch (e) {
+      console.error(`Refusals for session ${this.id}: ${(e as Error).message}`);
+    }
   }
 
   private endTurn(): void {
@@ -2893,8 +3060,11 @@ export class Session {
   /**
    * Ends the session: the host stops Claude Code and everything it started. `quiet`: the manager is
    * told without being woken (an idle stop). `restart`: it is resumed straight after, so it isn't told at all.
+   * `endsWork`: a stop that ends its work (by the person, a manager or a removed project), so its open refusal
+   * questions close as no longer needed (issue #548). Any other stop keeps them, as a resumed session still waits for
+   * their answers: Ledung closed or restarted, an idle stop (review of PR #549, finding 1).
    */
-  async stop(reason = 'Stopped.', opts: { quiet?: boolean; restart?: boolean } = {}): Promise<void> {
+  async stop(reason = 'Stopped.', opts: { quiet?: boolean; restart?: boolean; endsWork?: boolean } = {}): Promise<void> {
     if (this.stopping || this.detaching || !this.q) return;
     this.stopping = true;
     this.pullRequests?.forget(this.id);
@@ -2923,6 +3093,8 @@ export class Session {
     this.record('event', { text: reason });
     this.backgroundTasks = 0;
     this.update({ status: 'ended', endedAt: Date.now(), endReason: reason });
+    // Its refused calls are no longer needed (issue #548) only when its work ends; a resumed session waits for them.
+    if (opts.endsWork && !opts.restart) this.closeRefusals('No longer needed: the session was stopped.');
     // Stopped only to start again with new settings (issue #109): nothing for its manager.
     if (!opts.restart) this.management.onEnded(this.id, reason, opts.quiet);
   }

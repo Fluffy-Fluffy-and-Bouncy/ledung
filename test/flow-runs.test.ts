@@ -1564,3 +1564,14 @@ test('#502 a review step may carry decisions and screenshots; its sign-off moves
   await runs.onAnswered(store.getQuestion(2)!);
   assert.equal(ports.runs.get('run-1')!.history.at(-1)!.word, 'Accepted');
 });
+
+test("issue #548: a block's step reported tells Ledung the block was left, so its sessions' refused-call questions close", async () => {
+  const { runs, ports } = await engine();
+  const left: string[][] = [];
+  ports.blockLeft = (project, run, block, reason) => left.push([project, run, block, reason]);
+  await runs.start('manager-1', { title: 'Fix the cart total', ref: '#142' });
+  await runs.step('manager-1', { run: 'run-1', outcome: 'Ready' });
+  await runs.step('manager-1', { run: 'run-1', outcome: 'PR opened', note: 'PR #143' });
+  assert.deepEqual(left.map((l) => l.slice(0, 3)), [['shop', 'run-1', 'issue'], ['shop', 'run-1', 'build']]);
+  assert.match(left[1]![3]!, /^No longer needed: "Build" of run-1 ended \("PR opened"\)\.$/);
+});

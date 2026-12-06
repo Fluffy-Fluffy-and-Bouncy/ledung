@@ -22,7 +22,7 @@ import type { TrackerPost, TrackerToolInfo } from '../sessions/trackers.ts';
 import type { AwayRecord } from '../sessions/away.ts';
 import { isAskUser, quietTexts, type TurnEntry } from '../shared/quiet-reply.ts';
 import { elevates, raisesUac } from '../shared/elevation.ts';
-import { COPY_REFS, lightQuestion, type QuestionDetails } from '../shared/questions.ts';
+import { COPY_REFS, lightQuestion, type QuestionDetails, type RefusalDetails } from '../shared/questions.ts';
 import { toBlocks } from '../shared/blocks.ts';
 import type { AnswerParts } from '../shared/requests.ts';
 import type { OrderInfo, OrderStatus } from '../shared/orders.ts';
@@ -33,6 +33,20 @@ import { exercisedLine } from '../platform/exercised.ts';
 type Row = Record<string, any>;
 
 /** Permission rows with their session's runner, which decides whether an elevation raises UAC here (#213). */
+/** How long refused calls are kept (issue #548). */
+const REFUSED_CALLS_KEPT_MS = 30 * 24 * 3600 * 1000;
+
+/** A refused call as stored (issue #548): the page's RefusedCallInfo is made from it. */
+export interface StoredRefusedCall {
+  id: number;
+  sessionId: string;
+  toolUseId: string;
+  at: number;
+  refusal: RefusalDetails;
+  state: 'pending' | 'passed' | 'ran' | 'asked';
+  questionId: number | null;
+}
+
 const PERMISSION_ROWS = 'SELECT *, (SELECT runner FROM sessions WHERE sessions.id = permissions.session_id) AS session_runner FROM permissions';
 
 function toSession(r: Row): SessionInfo {
@@ -80,6 +94,7 @@ function toSession(r: Row): SessionInfo {
     runBlock: r.run_block ? JSON.parse(r.run_block) : null,
     accountSwitch: r.account_switch ? JSON.parse(r.account_switch) : null,
     accountChosen: !!r.account_chosen,
+    refusedCalls: Number(r.refused_calls ?? 0),
   };
 }
 
@@ -230,7 +245,7 @@ export class Store {
     id: string,
     fields: Partial<Pick<SessionInfo,
       'status' | 'title' | 'permissionMode' | 'claudeSessionId' | 'model' | 'claudeVersion' | 'claudeProgram' | 'cwd' | 'endedAt' | 'endReason' | 'branch' | 'contextTokens' | 'contextWindow' | 'pr'
-      | 'priority' | 'priorityNote' | 'paused' | 'queuedAt' | 'account' | 'archivedAt' | 'clearDue' | 'clearedAt' | 'compacting' | 'runBlock' | 'requestedModel' | 'requestedEffort' | 'effort' | 'accountSwitch' | 'accountChosen'>>,
+      | 'priority' | 'priorityNote' | 'paused' | 'queuedAt' | 'account' | 'archivedAt' | 'clearDue' | 'clearedAt' | 'compacting' | 'runBlock' | 'requestedModel' | 'requestedEffort' | 'effort' | 'accountSwitch' | 'accountChosen' | 'refusedCalls'>>,
   ): void {
     const columns: Record<string, string> = {
       pr: 'pr',
@@ -243,6 +258,7 @@ export class Store {
       runBlock: 'run_block',
       accountSwitch: 'account_switch',
       accountChosen: 'account_chosen',
+      refusedCalls: 'refused_calls',
       priorityNote: 'priority_note',
       paused: 'paused',
       queuedAt: 'queued_at',
@@ -841,6 +857,40 @@ export class Store {
   answeredAfter(since: number): QuestionInfo[] {
     return this.db.prepare(`SELECT * FROM questions WHERE status = 'answered' AND answered_at > ? ORDER BY answered_at DESC, id DESC`)
       .all(since).map((r) => toQuestion({ ...(r as Row), earlier: null, sources: null }));
+  }
+
+  /**
+   * Records a call the auto mode classifier refused (issue #548) and counts it on the session. Records older than
+   * 30 days go at the same time: the list is for what happened lately, and a refused Write can carry a whole file.
+   */
+  addRefusedCall(sessionId: string, toolUseId: string, refusal: RefusalDetails, at = Date.now()): StoredRefusedCall {
+    this.db.prepare('DELETE FROM refused_calls WHERE at < ?').run(at - REFUSED_CALLS_KEPT_MS);
+    const r = this.db.prepare('INSERT INTO refused_calls (session_id, tool_use_id, at, refusal) VALUES (?, ?, ?, ?)').run(sessionId, toolUseId, at, JSON.stringify(refusal));
+    this.db.prepare('UPDATE sessions SET refused_calls = refused_calls + 1 WHERE id = ?').run(sessionId);
+    return { id: Number(r.lastInsertRowid), sessionId, toolUseId, at, refusal, state: 'pending', questionId: null };
+  }
+
+  /** A session's refused calls (issue #548), newest first; `states` narrows them. */
+  refusedCalls(sessionId: string, states?: StoredRefusedCall['state'][], limit = 200): StoredRefusedCall[] {
+    const where = states?.length ? ` AND state IN (${states.map(() => '?').join(', ')})` : '';
+    return (this.db.prepare(`SELECT * FROM refused_calls WHERE session_id = ?${where} ORDER BY at DESC, id DESC LIMIT ?`).all(sessionId, ...(states ?? []), limit) as Row[])
+      .map((r) => ({ id: Number(r.id), sessionId: r.session_id, toolUseId: r.tool_use_id, at: Number(r.at), refusal: JSON.parse(r.refusal), state: r.state, questionId: r.question_id == null ? null : Number(r.question_id) }));
+  }
+
+  /** Whether this refusal (its tool call's id) is recorded already: a replayed stream line records nothing new. */
+  refusedCallKnown(sessionId: string, toolUseId: string): boolean {
+    return this.db.prepare('SELECT 1 FROM refused_calls WHERE session_id = ? AND tool_use_id = ?').get(sessionId, toolUseId) !== undefined;
+  }
+
+  /** Moves refused calls on (issue #548): passed, ran, or asked as a question. */
+  setRefusedCallState(ids: number[], state: StoredRefusedCall['state'], questionId: number | null = null): void {
+    const set = this.db.prepare('UPDATE refused_calls SET state = ?, question_id = COALESCE(?, question_id) WHERE id = ?');
+    for (const id of ids) set.run(state, questionId, id);
+  }
+
+  /** Rewrites a question's stored details (issue #548: a refusal question marked as moved on). */
+  setQuestionDetails(id: number, details: QuestionDetails): void {
+    this.db.prepare('UPDATE questions SET details = ? WHERE id = ?').run(JSON.stringify(details), id);
   }
 
   /**

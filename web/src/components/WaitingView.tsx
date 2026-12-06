@@ -9,7 +9,7 @@ import { disagree, mergeTiers } from '../../../src/shared/questions.ts';
 import { findTickets } from '../../../src/shared/tickets.ts';
 import { api } from '../api.ts';
 import { conversationOf } from '../conversation.ts';
-import { filterShows, nextProject, opened, readFilter, showOnly, switchAll, toggleHidden, usableFilter, waitingLists, writeFilter, type Filter, type Item } from '../waitingLists.ts';
+import { filterShows, nextProject, opened, readFilter, refusalQueue, showOnly, staleRefusal, switchAll, toggleHidden, usableFilter, waitingLists, writeFilter, type Filter, type Item } from '../waitingLists.ts';
 import { pictureChip } from '../pictureCount.ts';
 import { focusFilter, showAll, withManager, type Aside, type WaitingFocus } from '../waitingFocus.ts';
 import { nameTint, questionLabel, withChatsColour } from '../nameTint.ts';
@@ -136,7 +136,9 @@ export function WaitingView(props: {
     </header>
   );
 
-  const ctx: DeskContext = { props, nameOf, titleOf, projectOf, tierColor, tintOf, settingsOf, header };
+  // A session gone from the list, or ended, has moved on for good (issue #548).
+  const endedOf = (sessionId: string) => { const s = sessionOf(sessionId); return !s || s.status === 'ended'; };
+  const ctx: DeskContext = { props, nameOf, titleOf, projectOf, tierColor, tintOf, settingsOf, header, endedOf };
 
   if (props.questionId !== null) {
     // Not here, or a history entry still being read whole (issue #306).
@@ -213,6 +215,8 @@ export interface DeskContext {
   tintOf: (sessionId: string) => CSSProperties | undefined;
   settingsOf: (project: string) => ProjectInfo | undefined;
   header: (sub: ReactNode, controls: ReactNode, conv?: QuestionInfo) => ReactNode;
+  /** Whether a session has ended (or is no longer known): its refused calls are possibly no longer needed (issue #548). */
+  endedOf: (sessionId: string) => boolean;
 }
 
 const ConvIcon = () => (
@@ -253,8 +257,12 @@ function Queue(p: {
   onShowAll: () => void;
   onToggleHidden: (project: string) => void;
 }) {
-  const { props, nameOf, titleOf, projectOf, tierColor, tintOf, header } = p.ctx;
+  const { props, nameOf, titleOf, projectOf, tierColor, tintOf, header, endedOf } = p.ctx;
   const { filter, setFilter } = p;
+  // Refused calls (issue #548): several from one session as one card, and those whose session moved on apart, with
+  // Dismiss. `order` is every open question as shown, so the keys' numbers agree with the places.
+  const rq = refusalQueue(p.forYou, (i) => staleRefusal(i.q, endedOf(i.q.sessionId)));
+  const ordered = rq.order;
   const [hideMenu, setHideMenu] = useState(false);
   const chipRow = useRef<HTMLDivElement>(null);
   const hideButton = useRef<HTMLButtonElement>(null);
@@ -314,10 +322,10 @@ function Queue(p: {
     if (inText || e.ctrlKey || e.metaKey || e.altKey) return;
     const k = e.key.toLowerCase();
     if (k === 's') props.onToggleSidebar();
-    else if (e.key === 'Enter' && p.forYou[0] && document.activeElement?.tagName !== 'BUTTON' && document.activeElement?.tagName !== 'A') {
+    else if (e.key === 'Enter' && ordered[0] && document.activeElement?.tagName !== 'BUTTON' && document.activeElement?.tagName !== 'A' && document.activeElement?.tagName !== 'SUMMARY') {
       e.preventDefault();
-      props.onOpenQuestion(p.forYou[0].q.id);
-    } else if (/^[1-9]$/.test(e.key) && p.forYou[Number(e.key) - 1]) props.onOpenQuestion(p.forYou[Number(e.key) - 1]!.q.id);
+      props.onOpenQuestion(ordered[0].q.id);
+    } else if (/^[1-9]$/.test(e.key) && ordered[Number(e.key) - 1]) props.onOpenQuestion(ordered[Number(e.key) - 1]!.q.id);
     else if (k === 'a') setFilter(switchAll(filter, p.projectNames));
     else if (k === 'p') setFilter(nextProject(filter, p.projectNames));
   });
@@ -332,9 +340,10 @@ function Queue(p: {
     const order = [
       ...qs(p.forYou.filter((i) => i.q.details?.order && !i.q.details.order.confirm)),
       ...qs(p.forYou.filter((i) => i.q.details?.order?.confirm)),
-      ...qs(p.forYou.filter((i) => i.q.details?.refusal)),
+      ...qs(rq.groups.flat()),
       ...p.permsForYou.map((perm) => ({ key: `p:${perm.id}`, sessionId: perm.sessionId })),
       ...[...p.tiers, null].flatMap((t) => qs(p.forYou.filter((i) => i.tier === t && !special(i)))),
+      ...qs(rq.stale),
     ];
     return order.find((o) => mine.has(o.sessionId))?.key ?? null;
   })();
@@ -442,9 +451,29 @@ function Queue(p: {
   const confirm = p.forYou.filter((i) => i.q.details?.order?.confirm);
   // The orders themselves, in the projects shown.
   const orders = props.orders.filter((o) => filterShows(filter, o.project));
-  // Calls the auto mode classifier refused (issue #104), and a manager's calls away mode held (#262), first in the list.
-  const refused = p.forYou.filter((i) => i.q.details?.refusal);
+  // Calls the auto mode classifier refused (issue #104), and a manager's calls away mode held (#262), first in the list;
+  // several from one session as one card (issue #548), which opens to show each.
+  const refused = rq.groups.flat();
   let place = 0;
+  const refusalCard = (g: Item[]) => {
+    const sessionId = g[0]!.q.sessionId;
+    const tint = tintOf(sessionId);
+    const latest = Math.max(...g.map((i) => i.q.askedAt));
+    return (
+      <details key={`s:${sessionId}`} className={`refusal-card name-tinted${tint ? ' tinted' : ''}`} style={tint} open={g.some((i) => firstOfFocus === `q:${i.q.id}`) || undefined}>
+        <summary>
+          <span className="chev" aria-hidden="true">▸</span>
+          <span className="t">{g.length} refused calls from {nameOf(sessionId)}</span>
+          <span className="when">{formatTime(latest)}</span>
+          <span className="meta">{g.map((i) => `#${i.q.id}`).join(' · ')} · {projectLabel(projectOf(sessionId))}</span>
+        </summary>
+        <div className="refusal-card-rows">{g.map((i) => row(i, ++place))}</div>
+      </details>
+    );
+  };
+  const dismissStale = () => props.run(async () => {
+    for (const i of rq.stale) await api.dismissRefusal(i.q.id).catch(() => {});
+  });
   return (
     <div className="waiting-view desk-view queue-view">
       {header(<span className="tally"><b>{waiting}</b> waiting · <b>{answered}</b> answered</span>, filterControls)}
@@ -473,7 +502,7 @@ function Queue(p: {
           {orders.length > 0 && <div className="group">{groupHead('Orders', 'var(--accent)', orders.length)}{orders.map((o) => (
             <OrderCard key={o.id} order={o} userName={props.userName} sessionTitle={titleOf} onOpenSession={props.onOpenSession} run={props.run} />
           ))}</div>}
-          {refused.length > 0 && <div className="group">{groupHead('Calls refused or held for you', 'var(--danger)', refused.length)}{refused.map((i) => row(i, ++place))}</div>}
+          {refused.length > 0 && <div className="group">{groupHead('Calls refused or held for you', 'var(--danger)', refused.length)}{rq.groups.map((g) => (g.length === 1 ? row(g[0]!, ++place) : refusalCard(g)))}</div>}
           {props.newComputers.length > 0 && <>{groupHead('New computers', 'var(--warn-border)', props.newComputers.length)}{props.newComputers.map((c) => <NewComputerCard key={c.name} computer={c} run={props.run} throughPublicName={props.throughPublicName} />)}</>}
           {props.linkPairings.length > 0 && <>{groupHead('Paired through the link', 'var(--warn-border)', props.linkPairings.length)}{props.linkPairings.map((l) => <LinkPairingCard key={l.id} pairing={l} run={props.run} />)}</>}
           {p.permsForYou.length > 0 && <>{groupHead('Permission prompts', 'var(--warn-border)', p.permsForYou.length)}{p.permsForYou.map(permission)}</>}
@@ -488,6 +517,16 @@ function Queue(p: {
               </div>
             );
           })}
+          {rq.stale.length > 0 && (
+            <div className="group stale-refusals">
+              {groupHead('Possibly no longer needed', 'var(--s-other)', rq.stale.length)}
+              <div className="group-note muted stale-note">
+                <span>Refused calls whose session has ended, moved on to other work, or that were asked over a day ago. Dismissing closes them as no longer needed; nothing is allowed.</span>
+                <button className="small" onClick={() => void dismissStale()}>Dismiss these</button>
+              </div>
+              {rq.stale.map((i) => row(i, ++place))}
+            </div>
+          )}
           {p.done.length > 0 && <>{groupHead('Answered recently', 'var(--ok)')}{p.done.map((i) => row(i, null))}</>}
           <div className="keys">
             <span><kbd>Enter</kbd> first question</span><span><kbd>1</kbd>–<kbd>9</kbd> open by place</span><span><kbd>P</kbd> next project</span>

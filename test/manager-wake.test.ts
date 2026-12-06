@@ -42,7 +42,7 @@ const HOUR = 3600_000;
 /** The three ways a manager ends that a wake-up must undo alike (issue #524, Done bullets 2 and 3). */
 const STOPS = ['Stopped after 3 h idle.', 'Stopped by Simon.', 'Stopped by manager "Manager: q" with stop_manager.'];
 
-interface Fake { delivered: number; sent: string[]; stops: { reason: string; quiet?: boolean }[]; idle: IdleState | null }
+interface Fake { delivered: number; sent: string[]; stops: { reason: string; quiet?: boolean; endsWork?: boolean }[]; idle: IdleState | null }
 
 function ledung(projects: Record<string, unknown>[] = [{ name: 'p' }, { name: 'q' }], settings: Record<string, unknown> = {}) {
   const config = parseConfig({
@@ -68,8 +68,8 @@ function ledung(projects: Record<string, unknown>[] = [{ name: 'p' }, { name: 'q
       send: (text: string) => { fake.sent.push(text); },
       idleState: () => fake.idle,
       detach: () => {},
-      stop: async (reason: string, opts: { quiet?: boolean } = {}) => {
-        fake.stops.push({ reason, quiet: opts.quiet });
+      stop: async (reason: string, opts: { quiet?: boolean; endsWork?: boolean } = {}) => {
+        fake.stops.push({ reason, quiet: opts.quiet, ...(opts.endsWork ? { endsWork: true } : {}) });
         store.updateSession(id, { status: 'ended', endReason: reason });
       },
     });
@@ -255,6 +255,16 @@ test('#524: while Ledung shuts down, its sessions\' ends do not resume their sto
   u.inner.management.onEnded('worker', 'Ledung was shut down. Resume to continue.');
   await flush();
   assert.deepEqual(u.resumed, ['mgr-p']);
+});
+
+test("#548 (review of PR #549, finding 1): only a stop that ends a session's work closes its refusal questions; Ledung's shutdown doesn't", async () => {
+  const t = asleepManager('Stopped by Simon.');
+  await t.manager.stop('worker');
+  assert.deepEqual(t.fakes.get('worker')!.stops.map((x) => x.endsWork), [true], "Simon's stop ends its work");
+  const u = asleepManager('Stopped by Simon.');
+  await u.manager.shutdown();
+  assert.deepEqual(u.fakes.get('worker')!.stops.map((x) => x.endsWork), [undefined], 'a shutdown keeps them for when it resumes');
+  assert.deepEqual(u.fakes.get('mgr-q')!.stops.map((x) => x.endsWork), [undefined]);
 });
 
 /** A live manager's idle state: between turns, nothing waiting, nothing in the background or scheduled. */

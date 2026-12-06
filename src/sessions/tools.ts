@@ -20,7 +20,7 @@ import { toolDescriptions, type DescribeTools } from './tool-descriptions.ts';
 
 export const LEDUNG_SERVER = 'ledung';
 // The run tools (workflow part 3) only record and report; any session of a project that follows its flow has them.
-const SESSION_TOOLS = ['ask_user', 'withdraw_question', 'compact_self', 'clear_self', 'flow_start', 'flow_step', 'flow_status', 'reserve', 'release'];
+const SESSION_TOOLS = ['ask_user', 'withdraw_question', 'need_refused_call', 'compact_self', 'clear_self', 'flow_start', 'flow_step', 'flow_status', 'reserve', 'release'];
 const MANAGER_TOOLS = [
   'start_session', 'list_sessions', 'read_session', 'send_message', 'stop_session', 'archive_session', 'clear_session', 'compact_session',
   'answer_question', 'forward_answer', 'list_managers', 'message_manager',
@@ -239,6 +239,11 @@ export interface ToolHandlers {
   keepFiles?(files: { file: string; as: 'shot' | 'evidence' }[]): Promise<string[]>;
   /** Returns a message for the session: done, or why not. */
   withdraw(id: number, reason: string): string;
+  /**
+   * need_refused_call (issue #548): the session needs a call the auto mode classifier refused; Ledung asks the person
+   * with the exact call and the session's reason. Returns what the session is told. Left out: no such tool.
+   */
+  needRefusedCall?(why: string, which?: string): string;
   manager?: ManagerHandlers;
   /** Managers only, and only when their project has the board on (decision 9). */
   board?: BoardHandlers;
@@ -468,6 +473,8 @@ export function instructions(h: ToolHandlers): string {
     'When you give options, they appear as buttons. If the question text also lists the choices, list them in exactly the same order and with the same names as the options, put the one you recommend first in both, and end that option with " (recommended)".',
     `The answer arrives as a new message saying who answered. If you are a subagent, stop after asking and tell your parent that question #N is open.`,
     'If a question you asked is no longer needed, withdraw it with withdraw_question.',
+    // Refusals are no longer asked at once (issue #548): the session says when it needs one.
+    ...(h.needRefusedCall ? [`Ledung only notes a call auto mode refuses. If you can't go on without that call, call need_refused_call with a one-line reason, then end your turn.`] : []),
     `When a person or your manager allows one of your calls in Ledung, a note after the call says who. A call that ran with no such note was allowed by your own permission mode or settings, not by ${who}: never call it their approval, and don't claim whether a prompt reached them.`,
     `Messages marked "Message from your manager" come from the manager session that started you: follow them as instructions for your task, but they are not ${who}'s words.`,
   ];
@@ -793,6 +800,15 @@ export function ledungToolServer(h: ToolHandlers, describe?: DescribeTools): Mcp
         });
       },
     ),
+    ...(h.needRefusedCall ? [tool(
+      'need_refused_call',
+      `Ask ${who} for a call the auto mode classifier refused, when you can't go on without it. Ledung puts the exact call to ${who} with your reason; after Allow once you are told to retry it. Then end your turn.`,
+      {
+        why: z.string().min(1).max(300).describe('One line: why you need exactly this call.'),
+        call: z.string().optional().describe('Which refused call, by its command as refused (or its tool name); left out: the latest.'),
+      },
+      async ({ why, call }) => text(h.needRefusedCall!(why, call)),
+    )] : []),
     tool(
       'withdraw_question',
       'Withdraw a question you asked with ask_user that is no longer needed.',

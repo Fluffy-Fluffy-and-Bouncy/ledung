@@ -171,7 +171,7 @@ export const PLAIN_READS = new Set([
   'GET board-threads', 'GET board-thread', 'GET usage-publish', 'GET machine', 'GET sessions/:id/turns', 'GET typical-costs',
   'GET sessions/:id/folders', 'GET questions/:id', 'GET question-history', 'GET questions/:id/evidence/:id', 'GET chats', 'GET sessions/:id/shell-check',
   'GET sessions/:id/secrets', 'GET update', 'GET checkin', 'GET remote-link', 'GET relay-admin',
-  'GET sessions/:id/sent-images/:id', 'GET board-attachment', 'GET outbox',
+  'GET sessions/:id/sent-images/:id', 'GET board-attachment', 'GET outbox', 'GET sessions/:id/refused-calls',
 ]);
 /**
  * Work reads asked only the browser's Sec-Fetch-Site label, not the Origin: a project's workflow view goes through
@@ -2698,6 +2698,13 @@ export class LedungServer {
       case 'POST questions/:id/withdraw':
         manager.withdrawQuestion(Number(id));
         return;
+      // "Dismiss these" under Possibly no longer needed (issue #548): closes refusal questions only; it allows nothing.
+      case 'POST questions/:id/dismiss':
+        manager.dismissRefusal(Number(id));
+        return;
+      // The session's "N refused calls" list (issue #548).
+      case 'GET sessions/:id/refused-calls':
+        return manager.refusedCalls(id);
       case 'POST restart':
         if (!this.opts.onRestart) throw new HttpError(404, 'Restarting is not available.');
         // Answer first; the restart closes this server.
