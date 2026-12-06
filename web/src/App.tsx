@@ -11,6 +11,7 @@ import { api } from './api.ts';
 import { dataUrl, imageFiles, MAX_CHAT_IMAGES, prepareImage, SECRETS_HINT } from './chatImages.ts';
 import { MessageList, formatTime } from './components/MessageList.tsx';
 import { WorkingIndicator } from './components/WorkingIndicator.tsx';
+import { RefusedCallsList, RefusedCallsMark } from './components/RefusedCalls.tsx';
 import { SailingShip, shipMode } from './components/SailingShip.tsx';
 import { indexSessions, REMOVED_PROJECTS, sidebarTree, type Row, type SessionIndex } from './sessionTree.ts';
 import { useNow } from './clock.ts';
@@ -1398,6 +1399,9 @@ export function SessionView(props: {
   }, []);
   /** The Files pane (issue #225, a test feature), and the file opened from it with the folder it is in. */
   const [pane, setPane] = useState(false);
+  // The "N refused calls" list under the header (issue #548), per session visit.
+  const [refusedOpen, setRefusedOpen] = useState(false);
+  useEffect(() => setRefusedOpen(false), [session.id]);
   const [paneFile, setPaneFile] = useState<{ stack: string[]; folder: PaneFolderKey } | null>(null);
   /** The Workflow pane (2026-11-04): one pane at a time beside the chat, so it and Files close each other. */
   const [flowPane, setFlowPane] = useState(false);
@@ -1544,6 +1548,7 @@ export function SessionView(props: {
             {session.pr ? <> · <a href={session.pr.url} target="_blank" rel="noreferrer noopener" title={`${session.pr.title} — checks ${session.pr.checks}`}>{prLabel(session.pr)}</a></> : null}
             {session.tickets.map((t) => <span key={t.id}> · <a href={t.url} target="_blank" rel="noreferrer noopener">{t.id}</a></span>)}
             {session.remoteControl ? <> · <RemoteControlLink rc={session.remoteControl} /></> : null}
+            {session.refusedCalls ? <> · <RefusedCallsMark count={session.refusedCalls} open={refusedOpen} onToggle={() => setRefusedOpen((v) => !v)} /></> : null}
           </div>
         </div>
         <SessionMenu
@@ -1584,6 +1589,11 @@ export function SessionView(props: {
                 : session.compacting!.requester === 'ledung' ? 'Ledung, to load its updated instructions'
                 : `manager "${index.byId.get(session.compacting!.requester)?.title ?? 'a manager'}"`}
             />
+          </div>
+        )}
+        {refusedOpen && !!session.refusedCalls && (
+          <div className="session-notice">
+            <RefusedCallsList sessionId={session.id} count={session.refusedCalls} onClose={() => setRefusedOpen(false)} />
           </div>
         )}
         {session.accountSwitch && (

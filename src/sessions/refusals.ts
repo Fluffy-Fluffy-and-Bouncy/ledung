@@ -9,10 +9,16 @@
 // The grant is kept as the answered question itself, and used up through the store's words_used (atomic), so a
 // restart neither loses nor repeats it. Kept apart from the session so the order record (#105) can grant a call the
 // same way: `sameCall` and `onceGrant` know nothing about where the grant came from but the question.
-import type { QuestionInfo } from '../shared/protocol.ts';
+//
+// Since issue #548 (Simon, 2026-12-06: "We need to do something about all the auto permission prompts that clogs
+// 'waiting for you'") a refusal is no longer asked at once: the session usually finds another way. It is recorded on
+// the session, and asked only when the session needs the call (need_refused_call), when its turn ends with nothing run
+// after it, when it says it can't go on, or when it makes the same call again. A call on the sensitive list still comes
+// at once. Nothing is ever allowed without the person's answer; a question is only closed when no longer needed.
+import type { QuestionInfo, RefusedCallInfo, ServerEvent } from '../shared/protocol.ts';
 import type { QuestionDetails, RefusalDetails } from '../shared/questions.ts';
-import type { Store } from '../store/store.ts';
-import { inputLines, isShell, keyInput, oneLineDescription, toolLabel } from '../shared/tool-call.ts';
+import type { Store, StoredRefusedCall } from '../store/store.ts';
+import { callLine, inputLines, isShell, keyInput, oneLineDescription, toolLabel } from '../shared/tool-call.ts';
 
 /** What Claude Code puts in the tool result when the classifier refuses a call (its own text, Claude Code 2.1.x). */
 export const CLASSIFIER_REFUSAL = 'Permission for this action was denied by the Claude Code auto mode classifier.';
@@ -290,8 +296,10 @@ export function refusalQuestion(
     const why = r.byHand === 'retried'
       ? `You allowed this ${what} once${r.retryOf !== undefined ? ` (question #${r.retryOf})` : ''}. The session "${session.title}" (project ${session.project}) retried it unchanged, and the auto mode classifier refused it again. **Allow once can't get this call past Claude Code**, so Ledung doesn't offer it again.`
       : `The auto mode classifier refused this ${what} in the session "${session.title}" (project ${session.project}). It writes \`${guardedWrite(r.toolName, r.input)}\`, a file Claude Code guards itself. **Allow once in Ledung can't get it past Claude Code**, so Ledung doesn't offer it.`;
+    const came = askedLine(r, session.title);
     const issue = [
       why,
+      ...(came ? [came] : []),
       call,
       reason,
       `**Only you can do it.** ${byHandText(r)}`,
@@ -301,6 +309,7 @@ export function refusalQuestion(
     return { question: `**${title}**\n\n${issue}`, options: [DONE_BY_HAND, DENY], details };
   }
   const held = r.held === 'away' || r.held === 'prompt';
+  const came = askedLine(r, session.title);
   const title = r.held === 'away' ? `Away mode held ${named} in "${session.title}"`
     : r.held === 'prompt' ? `${named[0]!.toUpperCase()}${named.slice(1)} in "${session.title}" needs your allow`
     : `Auto mode refused ${named} in "${session.title}"`;
@@ -311,6 +320,7 @@ export function refusalQuestion(
       : r.held === 'prompt'
       ? `The manager "${session.title}" (project ${session.project}) made this ${what}, which only you allow. Ledung asks you here instead of a prompt that would stop the manager until you answer: the call did not run, and the manager was told at once and goes on with other work.`
       : `The auto mode classifier refused this ${what} in the session "${session.title}" (project ${session.project}).`,
+    ...(came ? [came] : []),
     call,
     r.held === 'away' ? `**Away mode's reason:** ${r.reason}` : r.held === 'prompt' ? `**Why it comes to you:** ${r.reason}` : reason,
     (held
@@ -328,6 +338,54 @@ export function refusalQuestion(
   ].join('\n\n');
   const details: QuestionDetails = { title, issue, ...(tier ? { tier } : {}), rank: 0, refusal: r };
   return { question: `**${title}**\n\n${issue}`, options: always ? [ALLOW_ONCE, always, DENY] : [ALLOW_ONCE, DENY], details };
+}
+
+/** Why a refusal reached the person (issue #548), as a line of its question; null: asked at once, as before #548. */
+function askedLine(r: RefusalDetails, title: string): string | null {
+  switch (r.asked) {
+    case 'session': return `**"${title}" needs this call to go on:** ${r.why ?? 'it gave no reason'}`;
+    case 'turn-ended': return `**Why it comes to you:** "${title}" ended its turn without running anything after the refusal, so it may be stuck on it.`;
+    case 'said-blocked': return `**Why it comes to you:** "${title}" ended its turn saying it can't go on without it.`;
+    case 'repeated': return `**Why it comes to you:** "${title}" made the same call again after it was refused.`;
+    case 'sensitive': return "**Why it comes to you at once:** the call is on the project's sensitive list.";
+    default: return null;
+  }
+}
+
+/**
+ * Words in a turn's last reply that say the session is stuck (issue #548, the safety net): "I can't continue", "blocked
+ * on", "need your approval". Only read when a refused call of that turn is still unasked; a false match asks the person
+ * once, which is the safe side.
+ */
+const SAYS_BLOCKED = /\b(?:can(?:no|')t|cannot|unable to|not able to)\s+(?:continue|proceed|go on|finish|complete)|\bblocked\b|\bstuck\b|\bneed(?:s)?\s+(?:your|the user's|\w+'s)\s+(?:approval|permission|allow|go-ahead)|\bwaiting (?:for|on) (?:your )?(?:approval|permission)/i;
+
+export function saysBlocked(text: string): boolean {
+  return SAYS_BLOCKED.test(text);
+}
+
+/** A stored refused call as the page's list shows it (issue #548). */
+export function refusedCallInfo(c: StoredRefusedCall): RefusedCallInfo {
+  return { id: c.id, sessionId: c.sessionId, at: c.at, toolName: c.refusal.toolName, call: callLine(c.refusal.toolName, c.refusal.input, 300), reason: c.refusal.reason, state: c.state, questionId: c.questionId };
+}
+
+/**
+ * Closes a session's open questions about calls the classifier refused (issue #548), as no longer needed: kept in
+ * history as withdrawn with `reason`. A call held by away mode or asked instead of a prompt (#262, #308) is a manager's
+ * call that never ran, not a refusal it may have got past, and stays. `only`: just the questions that pass it.
+ */
+export function closeRefusalQuestions(
+  store: Pick<Store, 'refusalQuestions' | 'withdrawQuestion' | 'getQuestion'>, publish: (e: ServerEvent) => void, sessionId: string, reason: string,
+  only: (q: QuestionInfo, r: RefusalDetails) => boolean = () => true,
+): number[] {
+  const closed: number[] = [];
+  for (const q of store.refusalQuestions(sessionId)) {
+    const r = refusalOf(q);
+    if (!r || q.status !== 'open' || r.held || !only(q, r)) continue;
+    if (!store.withdrawQuestion(q.id, reason)) continue;
+    closed.push(q.id);
+    publish({ type: 'question', question: store.getQuestion(q.id)! });
+  }
+  return closed;
 }
 
 /** What the session is told when the person answered (buildDelivery): retry once, stop, or what they said instead. */

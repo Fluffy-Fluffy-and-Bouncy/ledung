@@ -12,16 +12,16 @@ import { Store } from '../src/store/store.ts';
 import { buildDelivery, Management } from '../src/sessions/management.ts';
 import { Session } from '../src/sessions/session.ts';
 import { Push, type PushPayload } from '../src/server/push.ts';
-import { callBlock, classifierReason, guardedWrite, recordAllowAlways, refusalAnswerText, sameCall } from '../src/sessions/refusals.ts';
+import { callBlock, classifierReason, guardedWrite, recordAllowAlways, refusalAnswerText, sameCall, saysBlocked } from '../src/sessions/refusals.ts';
 import { permissionLine, questionLine } from '../src/shared/waiting-line.ts';
 import { callLine, inputLines, oneLineDescription, toolLabel } from '../src/shared/tool-call.ts';
-import { ledungToolServer, type ToolHandlers } from '../src/sessions/tools.ts';
+import { instructions, ledungToolServer, type ToolHandlers } from '../src/sessions/tools.ts';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { ProjectStore } from '../src/projects/store.ts';
-import { waitingLists } from '../web/src/waitingLists.ts';
+import { refusalQueue, STALE_REFUSAL_MS, staleRefusal, waitingLists } from '../web/src/waitingLists.ts';
 import type { QuestionInfo, ServerEvent } from '../src/shared/protocol.ts';
 import { removeTemp } from './temp.ts';
 
@@ -63,15 +63,30 @@ function setup(sensitive?: { commandPatterns: string[] }) {
   const s = session as unknown as { q: unknown; onMessage(m: unknown): void };
   s.q = {};
   store.updateSession('s', { status: 'running' });
-  /** The two lines a refused call gives: the model's tool_use, then Claude Code's error result for it. */
-  const refuse = (id: string, command: string, reason = 'External System Writes', isError = true) => {
+  /** The turn ends (Claude Code's result), with the session's last words, if any (issue #548: the safety net reads them). */
+  const endTurn = (said?: string) => {
+    if (said) s.onMessage({ type: 'assistant', parent_tool_use_id: null, message: { content: [{ type: 'text', text: said }] } });
+    s.onMessage({ type: 'result', subtype: 'success', num_turns: 1, result: said ?? '', session_id: 'c', duration_ms: 1, is_error: false });
+  };
+  /** A call that ran: its tool_use and a result that is no error. */
+  const ran = (id: string, name: string, input: Record<string, unknown>) => {
+    s.onMessage({ type: 'assistant', parent_tool_use_id: null, message: { content: [{ type: 'tool_use', id, name, input }] } });
+    s.onMessage({ type: 'user', parent_tool_use_id: null, message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: id, is_error: false, content: 'ok' }] } });
+  };
+  /**
+   * The two lines a refused call gives: the model's tool_use, then Claude Code's error result for it. Then, unless
+   * `keepTurn`, the turn ends there, stuck on it: since issue #548 that is what puts it to the person.
+   */
+  const refuse = (id: string, command: string, reason = 'External System Writes', isError = true, keepTurn = false) => {
     s.onMessage({ type: 'assistant', parent_tool_use_id: null, message: { content: [{ type: 'tool_use', id, name: 'Bash', input: { command, description: 'Do it' } }] } });
     s.onMessage({ type: 'user', parent_tool_use_id: null, message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: id, is_error: isError, content: REFUSED(reason) }] } });
+    if (!keepTurn) endTurn();
   };
-  /** The same two lines for any tool's call (Project-Ledung#470). */
-  const refuseCall = (id: string, name: string, input: Record<string, unknown>, reason = '[Self-Modification]') => {
+  /** The same two lines for any tool's call (Project-Ledung#470), and the turn's end unless `keepTurn`. */
+  const refuseCall = (id: string, name: string, input: Record<string, unknown>, reason = '[Self-Modification]', keepTurn = false) => {
     s.onMessage({ type: 'assistant', parent_tool_use_id: null, message: { content: [{ type: 'tool_use', id, name, input }] } });
     s.onMessage({ type: 'user', parent_tool_use_id: null, message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: id, is_error: true, content: REFUSED(reason) }] } });
+    if (!keepTurn) endTurn();
   };
   const refusals = () => store.listQuestions(100).filter((q) => q.details?.refusal);
   const hooks = async () => {
@@ -96,7 +111,7 @@ function setup(sensitive?: { commandPatterns: string[] }) {
       },
     };
   };
-  return { store, session, management, sent, published, refuse, refuseCall, refusals, hooks };
+  return { store, session, management, sent, published, refuse, refuseCall, refusals, hooks, endTurn, ran };
 }
 
 test("the classifier's refusal is found in a tool result, with its reason; any other error is not", () => {
@@ -110,7 +125,7 @@ test("the classifier's refusal is found in a tool result, with its reason; any o
   assert.equal(classifierReason('Permission for this action has been denied. Reason: a deny rule'), null, 'a deny rule is not the classifier');
 });
 
-test('a refusal becomes, at once, a question to the user at the top of Waiting for you, with the call, the reason and a push', () => {
+test('a refusal the session stops at becomes a question to the user at the top of Waiting for you, with the call, the reason and a push', () => {
   const { refuse, refusals, sent, store } = setup();
   // An error result that is not the classifier's, and a successful result that only shows its words: nothing.
   refuse('tu-0', 'grep -r "auto mode classifier" src', 'x', false);
@@ -123,8 +138,9 @@ test('a refusal becomes, at once, a question to the user at the top of Waiting f
   assert.equal(q.status, 'open');
   // Allow always next to Allow once on a shell command (issue #225).
   assert.deepEqual(q.options, ['Allow once', 'Allow always', 'Deny']);
-  assert.deepEqual(q.details!.refusal, { toolName: 'Bash', input: { command: 'gh pr merge 12 --merge', description: 'Do it' }, reason: '[External System Writes]', toolUseId: 'tu-1', always: 'plain' });
+  assert.deepEqual(q.details!.refusal, { toolName: 'Bash', input: { command: 'gh pr merge 12 --merge', description: 'Do it' }, reason: '[External System Writes]', toolUseId: 'tu-1', always: 'plain', asked: 'turn-ended' });
   assert.match(q.question, /gh pr merge 12 --merge/, 'the exact command');
+  assert.match(q.question, /ended its turn without running anything after the refusal/, 'why it comes now (issue #548)');
   assert.match(q.question, /\[External System Writes\]/, "the classifier's reason");
   assert.match(q.question, /"Worker" \(project p\)/, 'the session and its project');
   assert.equal(q.details!.tier, 'Blocks a finished PR', "the project's first tier");
@@ -553,4 +569,143 @@ test("a tool server hands its tools' descriptions to the session that built it",
   };
   assert.match(descriptions('your manager "Manager: A"').get('ask_user')!, /Manager: A/);
   assert.match(descriptions('your manager "Manager: B"').get('ask_user')!, /Manager: B/);
+});
+
+// --- Ask only when needed (issue #548) -----------------------------------------------------------------------------
+
+test('#548: a refusal the session works around never reaches Waiting for you; the session shows one refused call', () => {
+  const { refuse, ran, endTurn, refusals, sent, store, published } = setup();
+  refuse('tu-1', 'git push --force origin main', '[Git Force Push]', true, true);
+  assert.equal(refusals().length, 0, 'nothing asked at the refusal');
+  assert.equal(store.getSession('s')!.refusedCalls, 1, 'counted on the session');
+  assert.ok(published.some((e) => e.type === 'session' && e.session.refusedCalls === 1), 'the page gets the count with the session');
+  // It gets on another way, then ends its turn.
+  ran('tu-2', 'Bash', { command: 'git push origin fix-branch' });
+  endTurn('Pushed to a branch instead and opened a PR.');
+  assert.equal(refusals().length, 0);
+  assert.equal(sent.length, 0, 'no push either');
+  const [c] = store.refusedCalls('s');
+  assert.equal(c!.state, 'passed');
+  assert.equal(c!.refusal.reason, '[Git Force Push]');
+  assert.ok(store.listMessages('s', { limit: 50 }).some((m) => m.kind === 'event' && /noted it on the session and did not ask Simon/.test(String(m.data.text))));
+});
+
+test('#548: a session that needs the call asks with a reason, and the person gets one clear permission question', () => {
+  const { refuse, ran, endTurn, refusals, session, store } = setup();
+  refuse('tu-1', 'npm publish', '[Production Deploy]', true, true);
+  ran('tu-2', 'Read', { file_path: 'package.json' });
+  const need = (why: string, which?: string) => (session as unknown as { needRefusedCall(w: string, c?: string): string }).needRefusedCall(why, which);
+  const told = need('The release step is the task; nothing else publishes the package.');
+  const [q, ...more] = refusals();
+  assert.ok(q);
+  assert.equal(more.length, 0);
+  assert.match(told, new RegExp(`Asked Simon as question #${q.id}`));
+  assert.match(told, /End your turn now/);
+  assert.deepEqual(q.options, ['Allow once', 'Allow always', 'Deny'], 'the permission question, as before');
+  assert.equal(q.details!.refusal!.asked, 'session');
+  assert.match(q.question, /"Worker" needs this call to go on:\*\* The release step is the task/);
+  assert.match(q.question, /npm publish/);
+  assert.equal(store.refusedCalls('s')[0]!.state, 'asked');
+  assert.equal(store.refusedCalls('s')[0]!.questionId, q.id);
+  // Asking again gives the same question; the turn ending doesn't add one.
+  assert.match(need('again'), new RegExp(`as question #${q.id}`));
+  endTurn("I can't continue until Simon allows it.");
+  assert.equal(refusals().length, 1);
+  // A call it names that was never refused: said so, nothing asked.
+  assert.match(need('x', 'rm -rf /'), /No call of yours the auto mode classifier refused in the last day matches/);
+});
+
+test('#548: the safety net: a turn ended stuck on it, a turn ended saying it is blocked, and a repeated call reach the person', () => {
+  const { refuse, ran, endTurn, refusals } = setup();
+  // Stuck: nothing ran after the refusal (the harness's refuse ends the turn there).
+  refuse('tu-1', 'gh release create v1');
+  assert.equal(refusals()[0]!.details!.refusal!.asked, 'turn-ended');
+  // Said blocked: other calls ran, but the last words say it can't go on.
+  refuse('tu-2', 'gh secret set TOKEN', '[Credential Write]', true, true);
+  ran('tu-3', 'Bash', { command: 'git status' });
+  endTurn('I am blocked: I cannot continue without setting the secret.');
+  const blocked = refusals().find((q) => q.details!.refusal!.toolUseId === 'tu-2');
+  assert.equal(blocked?.details!.refusal!.asked, 'said-blocked');
+  // Repeated: got past it in one turn, then the same call again later: asked at once, before the turn ends.
+  refuse('tu-4', 'docker system prune -af', '[Destructive]', true, true);
+  ran('tu-5', 'Bash', { command: 'docker ps' });
+  endTurn('Done.');
+  assert.ok(!refusals().some((q) => q.details!.refusal!.toolUseId === 'tu-4'), 'got past the first time');
+  refuse('tu-6', 'docker system prune -af', '[Destructive]', true, true);
+  const again = refusals().find((q) => q.details!.refusal!.toolUseId === 'tu-6');
+  assert.equal(again?.details!.refusal!.asked, 'repeated');
+  assert.match(again!.question, /made the same call again after it was refused/);
+});
+
+test("#548: a call on the project's sensitive list still comes at once", () => {
+  const { refuse, refusals } = setup({ commandPatterns: ['kubectl apply'] });
+  refuse('tu-1', 'kubectl apply -f prod.yaml', '[Production Deploy]', true, true);
+  const [q] = refusals();
+  assert.ok(q, 'asked at the refusal, without waiting for the turn to end');
+  assert.equal(q.details!.refusal!.asked, 'sensitive');
+  assert.deepEqual(q.options, ['Allow once', 'Allow always, though sensitive', 'Deny']);
+});
+
+test('#548: the same call running later and the session ending close its questions as no longer needed; nothing is allowed', async () => {
+  const { refuse, ran, refusals, store, session, hooks } = setup();
+  refuse('tu-1', 'gh pr merge 7 --squash');
+  const q = refusals()[0]!;
+  // The same call runs later (allowed some other way): its question closes, kept in history.
+  ran('tu-2', 'Bash', { command: 'gh pr merge 7 --squash', description: 'Merge it' });
+  const closed = store.getQuestion(q.id)!;
+  assert.equal(closed.status, 'withdrawn');
+  assert.match(closed.withdrawnReason!, /No longer needed: the same call ran later/);
+  // Closed is not allowed: the call is not let through by it.
+  const { decide } = await hooks();
+  assert.equal(await decide('gh pr merge 7 --squash', 'x-1'), null);
+  // The session ends: an open refusal question closes; a manager's held call (#262) is not touched.
+  refuse('tu-3', 'gh pr close 8');
+  const held = store.createQuestion({ sessionId: 's', question: 'held', options: ['Allow once', 'Deny'], addressedTo: 'user', details: { refusal: { toolName: 'Bash', input: { command: 'x' }, reason: 'r', toolUseId: 'h', held: 'away' } } });
+  (session as unknown as { closeRefusals(r: string): void }).closeRefusals('No longer needed: the session ended.');
+  const open = refusals().filter((x) => x.status === 'open');
+  assert.deepEqual(open.map((x) => x.id), [held.id]);
+  assert.equal(store.getQuestion(refusals().find((x) => x.details!.refusal!.toolUseId === 'tu-3')!.id)!.withdrawnReason, 'No longer needed: the session ended.');
+});
+
+test("#548: a new turn marks an open refusal question as moved on; Waiting for you groups a session's refusals and sets moved-on ones apart", () => {
+  const { refuse, refusals, store, ran, endTurn } = setup();
+  refuse('tu-1', 'cmd-one');
+  refuse('tu-2', 'cmd-two');
+  const [a, b] = refusals().sort((x, y) => x.id - y.id);
+  // refuse('tu-2') began a new turn after question a was asked: a is marked moved on, b is not yet.
+  assert.ok(store.getQuestion(a!.id)!.details!.refusal!.movedOn, 'a later turn began');
+  assert.ok(!store.getQuestion(b!.id)!.details!.refusal!.movedOn, 'still the turn it was asked in');
+  ran('tu-3', 'Bash', { command: 'ls' });
+  endTurn('Done.');
+  const marked = store.getQuestion(b!.id)!;
+  assert.equal(marked.status, 'open', 'moved on is still open');
+  assert.ok(marked.details!.refusal!.movedOn);
+  // The page: two from one session as one card; moved-on ones apart; an ended session's too; a held call never.
+  const tiers = ['Blocks a finished PR'];
+  const now = Date.now();
+  const fresh = (id: number, sessionId: string, extra: Record<string, unknown> = {}) =>
+    ({ ...b!, id, sessionId, askedAt: now - id, details: { ...b!.details, refusal: { ...b!.details!.refusal!, movedOn: undefined, ...extra } } }) as QuestionInfo;
+  const qs = [fresh(901, 's'), fresh(902, 'other'), fresh(903, 's'), fresh(904, 's', { movedOn: now }), fresh(905, 'gone'), fresh(906, 'other', { held: 'away', movedOn: now })];
+  const lists = waitingLists(qs, () => 'p', () => tiers, () => true, tiers);
+  const rq = refusalQueue(lists.forYou, (i) => staleRefusal(i.q, i.q.sessionId === 'gone', now));
+  const sessionOfGroup = rq.groups.map((g) => [g[0]!.q.sessionId, g.map((i) => i.q.id).sort()]);
+  assert.deepEqual(sessionOfGroup.find(([s]) => s === 's')?.[1], [901, 903], "one card for the session's two");
+  assert.deepEqual(sessionOfGroup.find(([s]) => s === 'other')?.[1], [902, 906], 'a held call is never stale');
+  assert.deepEqual(rq.stale.map((i) => i.q.id).sort(), [904, 905]);
+  assert.deepEqual(rq.order.slice(-2).map((i) => i.q.id).sort(), [904, 905], 'the stale ones last, as the page shows them');
+  // A question from before #548 (no `asked`) counts as stale after a day; one the session asked for never by age.
+  assert.ok(staleRefusal({ ...fresh(907, 's', { asked: undefined }), askedAt: now - STALE_REFUSAL_MS - 1 } as QuestionInfo, false, now));
+  assert.ok(!staleRefusal({ ...fresh(908, 's', { asked: 'session' }), askedAt: now - STALE_REFUSAL_MS - 1 } as QuestionInfo, false, now));
+});
+
+test('#548: the words that say a session is stuck', () => {
+  for (const t of ["I can't continue without it.", 'Unable to proceed.', 'I am blocked on the push.', 'This needs your approval.', 'Waiting for your permission.']) assert.ok(saysBlocked(t), t);
+  for (const t of ['Done: pushed to a branch instead.', 'All tests pass.', 'The classifier refused the force push, so I used a PR.']) assert.ok(!saysBlocked(t), t);
+});
+
+test('#548: the session instructions and the tool need_refused_call', () => {
+  const h = { userName: 'Simon', role: 'session', asksWhom: 'Simon', ask: () => { throw new Error('x'); }, withdraw: () => '', needRefusedCall: () => 'ok' } as unknown as ToolHandlers;
+  const tools = (ledungToolServer(h).instance as unknown as { _registeredTools: Record<string, unknown> })._registeredTools;
+  assert.ok(tools.need_refused_call, 'the tool');
+  assert.match(instructions(h), /If you can't go on without that call, call need_refused_call with a one-line reason/);
 });

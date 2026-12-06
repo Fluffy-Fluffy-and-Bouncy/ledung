@@ -4,7 +4,7 @@ import type { DockerProjectConfig, LedungConfig, LocalProjectConfig, ProjectConf
 import { ProjectStore, type StoredProject } from '../projects/store.ts';
 import { AccountError, AccountStore, DEFAULT_ACCOUNT, SIGN_IN_ENV, type AccountPlace } from '../accounts/store.ts';
 import { removeSignIn } from '../accounts/signin-store.ts';
-import type { AccountChoices, AccountInfoView, AccountSwitch, AwayInfo, AwayKind, HeavyCommandInfo, JobKindInfo, SignInProblem } from '../shared/protocol.ts';
+import type { AccountChoices, AccountInfoView, AccountSwitch, AwayInfo, AwayKind, HeavyCommandInfo, JobKindInfo, RefusedCallInfo, SignInProblem } from '../shared/protocol.ts';
 import { Away } from './away.ts';
 import { Orders } from './orders.ts';
 import { WaitingLines } from './waiting-lines.ts';
@@ -32,7 +32,7 @@ import {
 } from '../projects/browse.ts';
 import { hostReachable, listHostRecords, removeHostRecord } from '../host/client.ts';
 import { pipePath } from '../host/protocol.ts';
-import { recordAllowAlways } from './refusals.ts';
+import { closeRefusalQuestions, recordAllowAlways, refusedCallInfo } from './refusals.ts';
 import { DockerRunner } from '../runners/docker-runner.ts';
 import { LocalRunner } from '../runners/local-runner.ts';
 import { atLeast, chooseClaude, forgetVersions, runClaudeUpdate, type ClaudeChoice, type UpdateOutcome } from '../runners/claude-program.ts';
@@ -489,6 +489,11 @@ export class SessionManager {
         this.live.get(id)?.deliver();
       },
       archiveSession: (id, by) => void this.archive(id, by),
+      blockLeft: (project, run, block, reason) => {
+        for (const s of this.store.listSessions()) {
+          if (s.project === project && s.runBlock?.run === run && s.runBlock.block === block && s.refusedCalls) closeRefusalQuestions(this.store, this.publish, s.id, reason);
+        }
+      },
       waitsOnPerson: (id) => this.store.openQuestionCount(id) > 0 || this.store.pendingPermissions().some((p) => p.sessionId === id),
       worktreeHost: (name) => {
         const config = this.projectStore.get(name)?.config;
@@ -2018,6 +2023,24 @@ export class SessionManager {
    */
   private recordAllowAlways(q: QuestionInfo): void {
     if (recordAllowAlways(this.store, q, this.config.userName)) this.publishProjects();
+  }
+
+  /**
+   * "Dismiss these" (issue #548): a question about a call the auto mode classifier refused closes as no longer
+   * needed, kept in history. Only such a question; nothing is allowed by it, and the session isn't told.
+   */
+  dismissRefusal(id: number): void {
+    const q = this.store.getQuestion(id);
+    const r = q?.details?.refusal;
+    if (!q || !r || r.held) throw new UserError('Only a question about a refused call can be dismissed this way.');
+    if (!this.store.withdrawQuestion(id, `Dismissed by ${this.config.userName} as no longer needed.`)) throw new UserError('This question is no longer open.');
+    this.publish({ type: 'question', question: this.store.getQuestion(id)! });
+  }
+
+  /** A session's refused calls, newest first (issue #548). */
+  refusedCalls(id: string): RefusedCallInfo[] {
+    if (!this.store.getSession(id)) throw new UserError('No such session.');
+    return this.store.refusedCalls(id).map(refusedCallInfo);
   }
 
   withdrawQuestion(id: number): void {
@@ -4272,6 +4295,8 @@ ${firstMessage}`);
     if (info.status !== 'ended') throw new UserError('Only an ended session can be archived. Stop it first.');
     if (info.archivedAt) return info;
     this.setArchived(id, Date.now(), `Archived by ${by}.`);
+    // Its refused calls are no longer needed (issue #548): an open question about one closes, kept in history.
+    closeRefusalQuestions(this.store, this.publish, id, 'No longer needed: the session was archived.');
     // Its secrets for this session go with it, but those kept until removed (issue #468).
     void this.secrets?.endSession(id).catch((e) => console.error(`Secrets of ${id}: ${(e as Error).message}`));
     return this.store.getSession(id)!;

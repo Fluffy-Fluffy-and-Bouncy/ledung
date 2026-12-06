@@ -950,6 +950,26 @@ const MIGRATIONS: Migration[] = [
     if (!columns.some((c) => c.name === 'unpriced')) db.exec('ALTER TABLE usage_daily ADD COLUMN unpriced INTEGER NOT NULL DEFAULT 0');
     db.exec(UNPRICED_DAILY);
   },
+  // Calls the auto mode classifier refused (issue #548): recorded on the session rather than asked of the person at
+  // once. `refusal` is the call as a question would carry it (RefusalDetails); state pending, passed, ran or asked.
+  // The session's count is kept on the session, so the page gets it with the session. Only what is missing: tests wind
+  // a database back and start it again, as for #540 above.
+  (db) => {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS refused_calls (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        session_id TEXT NOT NULL REFERENCES sessions(id),
+        tool_use_id TEXT NOT NULL,
+        at INTEGER NOT NULL,
+        refusal TEXT NOT NULL,
+        state TEXT NOT NULL DEFAULT 'pending',
+        question_id INTEGER
+      );
+      CREATE INDEX IF NOT EXISTS refused_calls_session ON refused_calls(session_id, at);
+    `);
+    const columns = db.prepare('PRAGMA table_info(sessions)').all() as { name: string }[];
+    if (!columns.some((c) => c.name === 'refused_calls')) db.exec('ALTER TABLE sessions ADD COLUMN refused_calls INTEGER NOT NULL DEFAULT 0');
+  },
 ];
 
 const UNPRICED_DAILY = `

@@ -223,6 +223,28 @@ export interface SessionInfo {
   accountSwitch?: AccountSwitch | null;
   /** A chat whose account was picked in New chat (issue #395): it keeps it when Settings' account for chats changes. */
   accountChosen?: boolean;
+  /**
+   * How many of its calls the auto mode classifier refused (issue #548): recorded on the session, not asked of the
+   * person unless the session needs the call. Absent or 0: none.
+   */
+  refusedCalls?: number;
+}
+
+/**
+ * A call the auto mode classifier refused, as the session's "N refused calls" list shows it (issue #548). `pending`:
+ * the turn it was refused in is still under way; `passed`: the turn ended with the session past it; `ran`: the same
+ * call ran later; `asked`: it went to the person as question `questionId`.
+ */
+export interface RefusedCallInfo {
+  id: number;
+  sessionId: string;
+  at: number;
+  toolName: string;
+  /** The call in one line: a shell command as it is, any other tool by name and its key input. */
+  call: string;
+  reason: string;
+  state: 'pending' | 'passed' | 'ran' | 'asked';
+  questionId: number | null;
 }
 
 /** A session's account switch (issue #395); `to` null: the computer's own login. */

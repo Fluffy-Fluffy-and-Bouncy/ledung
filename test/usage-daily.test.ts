@@ -196,13 +196,14 @@ test('a database from before the unpriced count has it filled from its calls at 
   const kept = dailyRows(db) as { unpriced: number }[];
   assert.ok(kept.some((r) => r.unpriced > 0), 'some days have calls without a price');
   const version = Number((db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version);
-  // Back to the migration before: no count, and triggers of the old kind (stand-ins here: they are dropped again).
+  // Back to the migration before (and the refused calls one after it, #548, which runs again as it is): no count, and
+  // triggers of the old kind (stand-ins here: they are dropped again).
   db.exec(`DROP TRIGGER usage_daily_insert; DROP TRIGGER usage_daily_update; DROP TRIGGER usage_daily_delete;
     ALTER TABLE usage_daily DROP COLUMN unpriced;
     CREATE TRIGGER usage_daily_insert AFTER INSERT ON usage BEGIN SELECT 1; END;
     CREATE TRIGGER usage_daily_update AFTER UPDATE ON usage BEGIN SELECT 1; END;
     CREATE TRIGGER usage_daily_delete AFTER DELETE ON usage BEGIN SELECT 1; END;
-    PRAGMA user_version = ${version - 1};`);
+    PRAGMA user_version = ${version - 2};`);
   db.close();
   db = openDatabase(file);
   assert.deepEqual(dailyRows(db), kept);

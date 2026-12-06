@@ -270,6 +270,20 @@ export interface RefusalDetails {
    * is otherwise only a name and its input. Shown to the person; never part of what makes it the same call.
    */
   description?: string;
+  /**
+   * Why a classifier's refusal reached the person (issue #548), which is no longer at once: `session`, it asked for the
+   * call (need_refused_call) with `why`; `turn-ended`, its turn ended with nothing run after it; `said-blocked`, it
+   * ended its turn saying it can't go on; `repeated`, it made the same refused call again; `sensitive`, the call is on
+   * the project's sensitive list, which always comes at once. Absent: asked before #548, at once.
+   */
+  asked?: 'session' | 'turn-ended' | 'said-blocked' | 'repeated' | 'sensitive';
+  /** With `session`: the session's own reason, one line. */
+  why?: string;
+  /**
+   * When the session started a later turn while this question stayed open (issue #548): it has moved on, so Waiting
+   * for you lists it under "Possibly no longer needed".
+   */
+  movedOn?: number;
 }
 
 /** The run and block a person block's question belongs to (workflow part 3b), with their titles as asked. */

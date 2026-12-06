@@ -121,3 +121,39 @@ export function waitingLists(
   const listFor = (i: Item) => (i.q.status !== 'open' ? done : i.q.addressedTo === 'user' ? forYou : [i]);
   return { items, forYou, done, listFor };
 }
+
+/** A refused call's question from before issue #548 older than this is "possibly no longer needed". */
+export const STALE_REFUSAL_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * Whether a question about a call the classifier refused is possibly no longer needed (issue #548): its session has
+ * ended, or started a later turn since it was asked (Ledung marks it moved on), or it was asked at the refusal, before
+ * #548, more than a day ago. A call away mode held or Ledung asked instead of a prompt (#262, #308) never ran, so it
+ * is never counted stale.
+ */
+export function staleRefusal(q: QuestionInfo, sessionEnded: boolean, now = Date.now()): boolean {
+  const r = q.details?.refusal;
+  if (!r || r.held || q.status !== 'open') return false;
+  return sessionEnded || !!r.movedOn || (!r.asked && now - q.askedAt > STALE_REFUSAL_MS);
+}
+
+/**
+ * The refused calls' part of the queue (issue #548): the current ones grouped by session, in the order their first one
+ * came, and the stale ones apart. `order` is every open question in the order the page shows them, for the keys.
+ */
+export function refusalQueue(forYou: Item[], stale: (i: Item) => boolean): { groups: Item[][]; stale: Item[]; order: Item[] } {
+  const refused = forYou.filter((i) => i.q.details?.refusal);
+  const old = refused.filter(stale);
+  const bySession = new Map<string, Item[]>();
+  for (const i of refused) {
+    if (old.includes(i)) continue;
+    const group = bySession.get(i.q.sessionId);
+    if (group) group.push(i);
+    else bySession.set(i.q.sessionId, [i]);
+  }
+  const groups = [...bySession.values()];
+  const others = forYou.filter((i) => !i.q.details?.refusal);
+  const orders = others.filter((i) => i.q.details?.order);
+  const rest = others.filter((i) => !i.q.details?.order);
+  return { groups, stale: old, order: [...orders, ...groups.flat(), ...rest, ...old] };
+}
