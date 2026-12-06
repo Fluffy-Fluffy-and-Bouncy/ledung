@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { checkContainerSignIn, checkSignIn, containerSignInHelp, readAuthStatus, sdkClaudeBinary, signInHelp, type RunCommand, type SignIn, type SignInContext } from '../src/accounts/signin.ts';
+import { checkContainerSignIn, checkSignIn, claudeCall, commandClaude, containerSignInHelp, readAuthStatus, sdkClaudeBinary, shQuote, psQuote, signInCommand, signInHelp, type RunCommand, type SignIn, type SignInContext } from '../src/accounts/signin.ts';
 import { parseConfig } from '../src/config.ts';
 import { SessionManager } from '../src/sessions/manager.ts';
 import { openDatabase } from '../src/store/database.ts';
@@ -88,13 +88,23 @@ test("the SDK's own Claude Code answers: an empty login folder is signed out, a 
 });
 
 test('the help says how to sign in for each kind of account', () => {
-  assert.match(signInHelp({ name: 'default', kind: 'default' }), /`claude`.*`\/login`.*`ANTHROPIC_API_KEY`/);
+  const mac = { program: '/Users/you/.local/bin/claude', app: false };
+  const win = { program: 'C:\\Users\\you\\.local\\bin\\claude.exe', app: false };
+  // Claude Code by its full path: ~/.local/bin is often not on a terminal's PATH (#550).
+  assert.match(signInHelp({ name: 'default', kind: 'default' }, mac, 'darwin'), /`'\/Users\/you\/\.local\/bin\/claude'`.*`\/login`.*`ANTHROPIC_API_KEY`/);
+  assert.match(signInHelp({ name: 'default', kind: 'default' }, win, 'win32'), /PowerShell.*`& 'C:\\Users\\you\\\.local\\bin\\claude\.exe'`.*`\/login`/);
   // A sign-in folder's sign-in is a command to paste, in the shell's own way of setting the sign-in folder (#342).
-  assert.match(signInHelp({ name: 'home', kind: 'folder', configDir: 'C:\\logins\\home' }, 'win32'), /"home".*PowerShell.*`\$env:CLAUDE_SECURESTORAGE_CONFIG_DIR="C:\\logins\\home"; claude`.*`\/login`/);
-  assert.match(signInHelp({ name: 'home', kind: 'folder', configDir: '/logins/home' }, 'darwin'), /"home".*`CLAUDE_SECURESTORAGE_CONFIG_DIR="\/logins\/home" claude`.*`\/login`/);
-  assert.match(signInHelp({ name: 'home', kind: 'folder', configDir: '/logins/home' }, 'linux'), /`CLAUDE_SECURESTORAGE_CONFIG_DIR="\/logins\/home" claude`/);
+  assert.match(signInHelp({ name: 'home', kind: 'folder', configDir: 'C:\\logins\\home' }, win, 'win32'), /"home".*PowerShell.*`\$env:CLAUDE_SECURESTORAGE_CONFIG_DIR='C:\\logins\\home'; & 'C:\\Users\\you\\\.local\\bin\\claude\.exe'`.*`\/login`/);
+  assert.match(signInHelp({ name: 'home', kind: 'folder', configDir: '/logins/home' }, mac, 'darwin'), /"home".*`CLAUDE_SECURESTORAGE_CONFIG_DIR='\/logins\/home' '\/Users\/you\/\.local\/bin\/claude'`.*`\/login`/);
   // No other way in: Ledung never points at a token, not even one of the user's own (#342).
-  assert.ok(!signInHelp({ name: 'home', kind: 'folder', configDir: '/logins/home' }, 'linux').includes('CLAUDE_CODE_OAUTH_TOKEN'));
+  assert.ok(!signInHelp({ name: 'home', kind: 'folder', configDir: '/logins/home' }, mac, 'linux').includes('CLAUDE_CODE_OAUTH_TOKEN'));
+  // With only the desktop app's copy, or none: how to install, and no command that would not find Claude Code (#550).
+  const app = signInHelp({ name: 'home', kind: 'folder', configDir: '/logins/home' }, { program: null, app: true }, 'darwin');
+  assert.match(app, /desktop app's own copy.*`curl -fsSL https:\/\/claude\.ai\/install\.sh \| bash`.*Check again.*~\/\.zshrc/);
+  assert.ok(!app.includes('CLAUDE_SECURESTORAGE_CONFIG_DIR') && !app.includes('/login'));
+  const none = signInHelp({ name: 'default', kind: 'default' }, { program: null, app: false }, 'win32');
+  assert.match(none, /not installed.*PowerShell.*`irm https:\/\/claude\.ai\/install\.ps1 \| iex`/);
+  assert.ok(!none.includes('zshrc'));
   // In a container: Claude Code's /login there, in the account's folder in the container user's home.
   const inBox = containerSignInHelp('work', { container: 'devbox', user: 'dev' }, '~/.ledung-accounts/work');
   assert.match(inBox, /"work".*inside the container "devbox".*`docker exec -it -u dev devbox sh -c 'CLAUDE_SECURESTORAGE_CONFIG_DIR=\$HOME\/\.ledung-accounts\/work exec claude'`.*`\/login`/);
@@ -124,7 +134,8 @@ test('signed out: the banner says how, and a session start explains it instead o
   await manager.checkSignIns();
   assert.ok(places.length === 1 && places[0] === undefined, "the banner's check is about the account, not a project");
   assert.deepEqual(manager.accountsEvent().signedOut?.map((s) => s.account), ['default']);
-  assert.match(manager.signedOut()[0]!.help, /`claude`.*`\/login`/);
+  // The Claude Code this computer has, by its full path, or how to install it where it has none (#550).
+  assert.match(manager.signedOut()[0]!.help, /run `[^`]*claude[^`]*` and type `\/login`|Install Claude Code/);
   assert.ok(seen.every((env) => !Object.keys(env).some((k) => k.startsWith('LEDUNG_'))), "Ledung's own settings never reach the check");
 
   const session = await manager.start('p');
@@ -212,4 +223,46 @@ test('a container project may use a login-folder account, and its start is refus
   // Signed in there; a new, empty sign-in folder is not (a Claude Code that keeps sign-ins per folder, R2-I1).
   manager.checkContainerSignInWith = async (_place, folder) => folder === null ? { state: 'out', method: null, detail: null, checkedAt: 0 } : { state: 'in', method: 'claude.ai', detail: null, checkedAt: 0 };
   assert.equal(await manager.containerSignInRefusal('box', { container: 'devbox' }), null);
+});
+
+test('sign-in commands quote paths with spaces and quotes for each shell, and start a JavaScript Claude Code with Node (#550)', () => {
+  assert.equal(shQuote("/Users/Jo O'Neil/x"), `'/Users/Jo O'\\''Neil/x'`);
+  assert.equal(psQuote("C:\\Users\\Jo O'Neil\\x"), "'C:\\Users\\Jo O''Neil\\x'");
+  assert.equal(psQuote('C:\\$x`y'), "'C:\\$x`y'", 'nothing in single quotes is expanded');
+  const mac = signInCommand('/Users/Jo Smith/Library/Application Support/Ledung/accounts/work', '/Users/Jo Smith/.local/bin/claude', 'darwin');
+  assert.equal(mac, "CLAUDE_SECURESTORAGE_CONFIG_DIR='/Users/Jo Smith/Library/Application Support/Ledung/accounts/work' '/Users/Jo Smith/.local/bin/claude'");
+  const win = signInCommand('C:\\Users\\Jo Smith\\AppData\\Roaming\\Ledung\\accounts\\work', 'C:\\Users\\Jo Smith\\.local\\bin\\claude.exe', 'win32');
+  assert.equal(win, "$env:CLAUDE_SECURESTORAGE_CONFIG_DIR='C:\\Users\\Jo Smith\\AppData\\Roaming\\Ledung\\accounts\\work'; & 'C:\\Users\\Jo Smith\\.local\\bin\\claude.exe'");
+  assert.equal(signInCommand(null, '/opt/claude', 'linux'), "'/opt/claude'", "the computer's own login: no sign-in folder");
+  assert.equal(claudeCall('/usr/lib/node_modules/@anthropic-ai/claude-code/cli.js', 'darwin'), `${shQuote(process.execPath)} '/usr/lib/node_modules/@anthropic-ai/claude-code/cli.js'`);
+  // The desktop app's copy is never what a command starts; the one found though too old still is (it signs in).
+  assert.deepEqual(commandClaude({ program: { kind: 'installed', path: '/a/claude', version: '2.1.300', app: true }, installed: { kind: 'installed', path: '/a/claude', version: '2.1.300', app: true } }), { program: null, app: true });
+  assert.deepEqual(commandClaude({ program: null, installed: { kind: 'installed', path: '/b/claude', version: '2.0.1' } }), { program: '/b/claude', app: false });
+  assert.deepEqual(commandClaude(null), { program: null, app: false });
+});
+
+test("the first start's check and the banner: the desktop app's copy is not 'found', and a real one gets a command and a terminal (#550)", async () => {
+  const { manager, answer } = ledung();
+  const info = (p: string, app: boolean) => ({ kind: 'installed' as const, path: p, version: '2.1.300', ...(app ? { app: true as const } : {}) });
+  const choose = (i: ReturnType<typeof info>) => async (setting: string) => ({ setting, required: '2.1.300', bundled: null, installed: i, program: i, problem: null, warning: null, canUpdate: !i.app });
+  answer('out');
+  manager.chooseClaudeWith = choose(info(path.join(base, 'Claude', 'claude-code', '2.1.300', 'claude'), true));
+  const app = await manager.claudeCheck();
+  assert.equal(app.app, true);
+  assert.match(app.installHelp ?? '', /desktop app's own copy.*Install Claude Code/);
+  assert.equal(app.terminal, null, 'no terminal: there is no command to run');
+  assert.ok(!app.help!.includes('/login') && /Install Claude Code/.test(app.help!), app.help!);
+  assert.equal(manager.accountsEvent().signInCommands?.defaultCommand, null);
+  assert.equal(manager.signedOut()[0]!.terminal, undefined);
+
+  const program = path.join(base, 'my bin', 'claude');
+  manager.chooseClaudeWith = choose(info(program, false));
+  const real = await manager.claudeCheck();
+  assert.equal(real.app, false);
+  assert.equal(real.installHelp, null);
+  assert.ok(real.help!.includes(program) && real.help!.includes('/login'));
+  const here = process.platform === 'darwin' || process.platform === 'win32';
+  assert.equal(real.terminal, here ? 'default' : null);
+  assert.equal(manager.signedOut()[0]!.terminal, here ? true : undefined);
+  assert.ok(manager.accountsEvent().signInCommands!.defaultCommand!.includes(program));
 });

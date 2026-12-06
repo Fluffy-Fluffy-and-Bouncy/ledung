@@ -15,6 +15,7 @@ import { parseConfig } from '../src/config.ts';
 import { LedungServer } from '../src/server/server.ts';
 import { securityHeaders } from '../src/server/security.ts';
 import { SessionManager } from '../src/sessions/manager.ts';
+import type { ClaudeProgramInfo } from '../src/shared/protocol.ts';
 import { openDatabase } from '../src/store/database.ts';
 import { Store } from '../src/store/store.ts';
 import { FakeBackend, FakeBoard } from '../src/board/fake.ts';
@@ -75,6 +76,9 @@ let orderCommandQuestion = 0;
 let managerQuestion = 0;
 let managerRequest = 0;
 let paneStore: Store;
+let paneManager: SessionManager;
+/** The commands "Open a terminal for me" was given (#550). */
+const openedTerminals: string[] = [];
 /** The folders Settings' Open folder was asked to show (issue #414); nothing is opened for real. */
 const openedFolders: string[] = [];
 /** When set, Open folder fails with these words (issue #83). */
@@ -189,6 +193,7 @@ before(async () => {
   store.addMessage('w1', 'sdk', { type: 'assistant', parent_tool_use_id: null, message: { content: [{ type: 'tool_use', id: 'toolu_w1', name: 'EnterWorktree', input: { name: 'fix-x' } }] } });
   store.addMessage('w1', 'sdk', { type: 'user', parent_tool_use_id: null, message: { content: [{ type: 'tool_result', tool_use_id: 'toolu_w1', content: `Created worktree at ${fixX} on branch worktree-fix-x.` }] } });
   paneStore = store;
+  paneManager = manager;
   // An updater for a Ledung that is not a release: a request that gets past the guard is refused, and nothing runs (#100).
   const updater = new Updater({ appDir: projectRoot, dataDir: projectRoot, configPath: path.join(projectRoot, 'config.json'), onRestart: () => { throw new Error('must not restart'); } });
   // Settings → Relay and Join (issue #237), with their files in a temp folder; nothing may reach a relay or Cloudflare.
@@ -212,7 +217,7 @@ before(async () => {
     canOpenDesktopApp: () => true, openDesktopApp: async () => { desktopOpens++; return null; }, openFolder: async (f) => {
     openedFolders.push(f);
     if (openFolderFails) throw new Error(openFolderFails);
-  } });
+  }, openTerminal: async (command) => { openedTerminals.push(command); } });
   server.attachRemote(new RemoteLink({ server, dir: relayDir, configured: { relay: 'wss://relay.example.test', name: 'pc', publicName: PUBLIC, secret: 's', tls: 'optional' }, fetch: offline, log: () => {} }));
   await server.listen();
 });
@@ -2354,6 +2359,55 @@ test("an account's folder opens only on this computer, from its open page (issue
   } finally {
     page.close();
     paneStore.database.prepare('DELETE FROM accounts WHERE name = ?').run('work');
+  }
+});
+
+test("'Open a terminal for me' runs only the sign-in command Ledung makes, only from this computer's open page (#550)", async () => {
+  const folder = path.join(projectRoot, 'account-term');
+  paneStore.database.prepare('INSERT INTO accounts (name, kind, config_dir, created_at) VALUES (?, ?, ?, ?)').run('term', 'folder', folder, Date.now());
+  const chooseBefore = paneManager.chooseClaudeWith;
+  const choice = (info: ClaudeProgramInfo | null) => async (setting: string) => ({ setting, required: '2.1.300', bundled: null, installed: info, program: info, problem: info ? null : 'none', warning: null, canUpdate: !!info });
+  const p = '/api/accounts/term/open-terminal';
+  const page = await livePage();
+  try {
+    // With only the desktop app's copy there is no command, so nothing is opened.
+    paneManager.chooseClaudeWith = choice({ kind: 'installed', path: path.join(projectRoot, 'app', 'claude'), version: '2.1.300', app: true });
+    await paneManager.claudeCodeView();
+    const none = await change(p, {}, { 'x-ledung-page': page.key });
+    assert.equal(none.status, 400, none.body);
+    assert.match(errorOf(none), /install it first/);
+    assert.deepEqual(openedTerminals, []);
+
+    const program = path.join(projectRoot, 'my claude', 'claude');
+    paneManager.chooseClaudeWith = choice({ kind: 'installed', path: program, version: '2.1.300' });
+    await paneManager.claudeCodeView();
+    // The cookie alone: refused. A command in the body is never what runs.
+    assert.equal((await change(p, { command: 'calc' })).status, 403);
+    // A paired device through the public name: refused.
+    const d = await deviceWithPasskey('Terminal phone');
+    try {
+      assert.equal((await pubChange('/api/device-unlock', '{}', d.cookie, { ...d.withKey, 'x-ledung-passkey': await d.sign('/api/device-unlock', '{}') })).status, 200);
+      const remote = await pubChange(p, '{}', d.cookie, { ...d.withKey, 'x-ledung-passkey': await d.sign(p, '{}') });
+      assert.equal(remote.status, 403, remote.body);
+    } finally {
+      d.page.close();
+    }
+    assert.deepEqual(openedTerminals, []);
+    // This computer's open page: exactly the command the page shows for that account.
+    const ok = await change(p, { command: 'calc' }, { 'x-ledung-page': page.key });
+    assert.equal(ok.status, 200, ok.body);
+    const shown = paneManager.accountsEvent().accounts.find((a) => a.name === 'term')!.loginCommand!;
+    assert.deepEqual(openedTerminals, [shown]);
+    assert.ok(shown.includes(program) && shown.includes(folder));
+    assert.equal((await change('/api/accounts/default/open-terminal', {}, { 'x-ledung-page': page.key })).status, 200);
+    assert.equal(openedTerminals[1], paneManager.accountsEvent().signInCommands?.defaultCommand);
+    assert.equal((await change('/api/accounts/nobody/open-terminal', {}, { 'x-ledung-page': page.key })).status, 400);
+    assert.equal(openedTerminals.length, 2);
+  } finally {
+    page.close();
+    paneManager.chooseClaudeWith = chooseBefore;
+    await paneManager.claudeCodeView();
+    paneStore.database.prepare('DELETE FROM accounts WHERE name = ?').run('term');
   }
 });
 

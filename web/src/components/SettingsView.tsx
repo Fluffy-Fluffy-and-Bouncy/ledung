@@ -13,7 +13,7 @@ import { HelperSettings } from '../helper/HelperViews.tsx';
 import type { HelperInfo } from '../../../src/shared/setup.ts';
 import { Fragment, useEffect, useState, type ReactNode } from 'react';
 import { BoatSlider } from './BoatSlider.tsx';
-import type { AccountChoices, AccountInfoView, BoardStatus, CertificateStatus, ClaudeUpdateStatus, ConfigStatus, NewComputerInfo, ProjectInfo, RelayAdminView, RemoteStatus, SessionInfo, SourceOffer, UpdateStepView, UpdateView, UsageStopInfo } from '../../../src/shared/protocol.ts';
+import type { AccountChoices, AccountInfoView, BoardStatus, CertificateStatus, ClaudeUpdateStatus, ConfigStatus, SignInCommands, NewComputerInfo, ProjectInfo, RelayAdminView, RemoteStatus, SessionInfo, SourceOffer, UpdateStepView, UpdateView, UsageStopInfo } from '../../../src/shared/protocol.ts';
 import { UsageStopsSettings } from './UsageStopsSettings.tsx';
 import { SkillDefaults } from './SkillPicker.tsx';
 import { ProfilesSettings } from './ProfilesSettings.tsx';
@@ -57,6 +57,9 @@ export function SettingsView(props: {
   defaultIdentity: DefaultIdentity;
   /** Accounts in the config file that could not be added or changed (issue #425). */
   accountProblems: string[];
+  /** Signing in from a terminal (#550), and whether this page is on the screen of the computer Ledung runs on. */
+  signInCommands?: SignInCommands | null;
+  onThisComputer?: boolean;
   /** The last `claude update` Ledung ran (#540). */
   claudeUpdate: ClaudeUpdateStatus | null;
   usageStops: UsageStopInfo[];
@@ -125,7 +128,8 @@ function GroupContent(props: GroupProps) {
     case 'claude':
       return (
         <>
-          <AccountsSettings accounts={props.accounts} choices={props.accountChoices} defaultIdentity={props.defaultIdentity} configFileProblems={props.accountProblems} projects={props.projects} run={props.run} remote={props.throughPublicName} />
+          <AccountsSettings accounts={props.accounts} choices={props.accountChoices} defaultIdentity={props.defaultIdentity} configFileProblems={props.accountProblems} projects={props.projects} run={props.run} remote={props.throughPublicName}
+            signInCommands={props.signInCommands ?? null} onThisComputer={props.onThisComputer} />
           <UsageStopsSettings accounts={props.accounts} usageStops={props.usageStops} run={props.run} />
           <ClaudeCodeSettings sessions={props.sessions} update={props.claudeUpdate} />
           <UsagePublishSettings accounts={props.accounts} run={props.run} />

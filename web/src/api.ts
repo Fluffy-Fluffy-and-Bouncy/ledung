@@ -10,7 +10,7 @@ import type {
   ClaudeCodeView,
   ClaudeUpdateStatus,
   ProfilesView,
-  SkillListView, SignInProblem,
+  SkillListView, SignInProblem, SignInCommands, ClaudeCheckView,
   ShortcutAction, ShortcutsView, TrayView,
   CheckInAction, CheckInView,
   HeavyCommandInfo, JobKindInfo,
@@ -27,7 +27,7 @@ import type { SecretInfo, SecretLifetime } from '../../src/shared/secrets.ts';
 import type { SharedUsageView, UsagePublishView } from '../../src/shared/published-usage.ts';
 import type { HelperInfo, SetupStepId } from '../../src/shared/setup.ts';
 /** The first start's Claude check (src/sessions/manager.ts, claudeCheck). */
-export type ClaudeCheck = { problem: string | null; looked: string[]; signIn: 'in' | 'out' | 'unknown'; help: string | null };
+export type ClaudeCheck = ClaudeCheckView;
 /** The words Ledung refuses a request with when it needs the passkey (src/server/passkeys.ts). */
 export const PASSKEY_NEEDED = 'This needs your passkey.';
 /** The words for a device that has to unlock first (src/server/passkeys.ts). */
@@ -415,11 +415,13 @@ export const api = {
   /** The sidebar order (issue #88): all projects, or one row's siblings, in their new order. */
   orderProjects: (names: string[]) => call<ProjectInfo[]>('POST', '/api/projects-order', { names }),
   orderSessions: (ids: string[]) => call('POST', '/api/sessions-order', { ids }),
-  accounts: () => call<{ accounts: AccountInfoView[]; defaultIdentity: unknown; choices: AccountChoices; signedOut?: SignInProblem[]; claudeProblem?: string | null; claudeLooked?: string[]; claudeWarning?: string | null; claudeCanUpdate?: boolean; claudeUpdate?: ClaudeUpdateStatus | null; configFileProblems?: string[] }>('GET', '/api/accounts'),
+  accounts: () => call<{ accounts: AccountInfoView[]; defaultIdentity: unknown; choices: AccountChoices; signedOut?: SignInProblem[]; claudeProblem?: string | null; claudeLooked?: string[]; claudeWarning?: string | null; claudeCanUpdate?: boolean; claudeUpdate?: ClaudeUpdateStatus | null; configFileProblems?: string[]; signInCommands?: SignInCommands }>('GET', '/api/accounts'),
   /** Check again on the sign-in banner (issue #333); answers with the problems as they are now (#455). */
   checkSignIn: () => call<{ signedOut?: SignInProblem[]; claudeProblem?: string | null }>('POST', '/api/signin-check'),
   addAccount: (a: { name: string; containerDir?: string }) => call<AccountInfoView>('POST', '/api/accounts', a),
   setAccountChoices: (c: Partial<AccountChoices>) => call<AccountChoices>('POST', '/api/account-choices', c),
+  /** Open a terminal for me (#550): a terminal on this computer running the account's sign-in command ("default": the computer's own login). */
+  openSignInTerminal: (name: string) => call('POST', `/api/accounts/${encodeURIComponent(name)}/open-terminal`, {}),
   openAccountFolder: (name: string) => call('POST', `/api/accounts/${encodeURIComponent(name)}/open-folder`, {}),
   removeAccount: (name: string) => call('POST', `/api/accounts/${encodeURIComponent(name)}/remove`, {}),
   addProject: (settings: Record<string, unknown>) => call<ProjectInfo>('POST', '/api/projects', settings),

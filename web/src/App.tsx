@@ -482,7 +482,7 @@ export function App() {
   const settingsBody: ((update: UpdateState) => ReactNode) | null =
     settingsTab === 'ledung' ? (update) => (
       <SettingsView view={openId!} update={update} run={run} board={ledung.board} remote={ledung.remote} throughPublicName={ledung.throughPublicName} newComputers={ledung.newComputers} projects={ledung.projects} computers={ledung.computers} sessions={ledung.sessions}
-        accounts={ledung.accounts} accountChoices={ledung.accountChoices} defaultIdentity={ledung.defaultIdentity} accountProblems={ledung.accountProblems} claudeUpdate={ledung.claudeUpdate} usageStops={ledung.usageStops} macros={ledung.macros} canRestart={ledung.canRestart} source={ledung.source} config={ledung.configStatus} hellos={ledung.hellos} notify={notify} onOpen={open} helper={ledung.helper} />
+        accounts={ledung.accounts} accountChoices={ledung.accountChoices} defaultIdentity={ledung.defaultIdentity} accountProblems={ledung.accountProblems} signInCommands={ledung.signInCommands} onThisComputer={ledung.onThisComputer} claudeUpdate={ledung.claudeUpdate} usageStops={ledung.usageStops} macros={ledung.macros} canRestart={ledung.canRestart} source={ledung.source} config={ledung.configStatus} hellos={ledung.hellos} notify={notify} onOpen={open} helper={ledung.helper} />
     ) : settingsTab === 'add' ? () => (
       <>
         <p className="helper-offer">✦ <button className="link-button" onClick={() => void newProject()}>Let the Ledung Helper set it up with you</button> <span className="muted">, or fill in the form below.</span></p>
@@ -614,6 +614,7 @@ export function App() {
         <div key={`signin:${s.account}`} className="banner updated signin">
           {/* What to type is between backticks in the help: shown as code. */}
           <span>{s.help.split('`').map((part, i) => (i % 2 ? <code key={i}>{part}</code> : part))}</span>
+          {s.terminal && ledung.onThisComputer && <button className="small" title="Opens a terminal running the sign-in command; you type /login" onClick={() => void run(() => api.openSignInTerminal(s.account))}>Open a terminal for me</button>}
           <CheckAgain check={async () => !!(await api.checkSignIn()).signedOut?.some((o) => o.account === s.account)} />
           {s.account !== 'default' && <button className="small" onClick={() => open('settings:claude')}>Accounts</button>}
         </div>
@@ -641,7 +642,7 @@ export function App() {
     return (
       <div className="page setup-page">
         {error && <div className="banner error" onClick={() => setError(null)}>{error} <span className="muted">(click to dismiss)</span></div>}
-        <SetupScreens helper={helper} run={run} />
+        <SetupScreens helper={helper} run={run} here={ledung.onThisComputer} />
       </div>
     );
   }

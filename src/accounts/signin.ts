@@ -6,8 +6,8 @@
 // is present counts as signed in, and a bad one still fails at the session's first turn.
 import { execFile } from 'node:child_process';
 import path from 'node:path';
-import { commandFor, sdkClaudeBinary } from '../runners/claude-program.ts';
-import type { ShownSignIn, SignInInfo, SignInKind } from '../shared/protocol.ts';
+import { commandFor, installCommand, sdkClaudeBinary } from '../runners/claude-program.ts';
+import type { ClaudeCodeView, ShownSignIn, SignInInfo, SignInKind } from '../shared/protocol.ts';
 
 export type SignIn = Omit<SignInInfo, 'account'>;
 
@@ -145,22 +145,78 @@ export async function checkContainerSignIn(place: ContainerPlace, folder: string
   return readSignIn(result);
 }
 
-/** How to sign in, for the page's banner and a refused session start. What to type is between backticks. */
-export function signInHelp(account: { name: string; kind: 'default' | 'folder'; configDir?: string | null }, platform = process.platform): string {
-  if (account.kind === 'default') {
-    return 'Claude Code is not signed in on this computer. Open a terminal, run `claude` and type `/login`, '
-      + 'or give Ledung an API key in `ANTHROPIC_API_KEY`; then press Check again.';
-  }
-  const run = signInCommand(account.configDir ?? '', platform);
-  const shell = platform === 'win32' ? 'PowerShell' : 'a terminal';
-  return `The account "${account.name}" is not signed in. In ${shell}, run \`${run}\` and type \`/login\`; then press Check again.`;
+/**
+ * The Claude Code the shown commands start (#550): its full path, since a bare `claude` is often not on a terminal's
+ * PATH (the macOS installer puts it in ~/.local/bin, which zsh doesn't search by default). Null when there is none
+ * a terminal should start: none at all, or only the Claude desktop app's own copy (then `app`), which the app keeps
+ * for itself in a folder named after its version.
+ */
+export interface CommandClaude {
+  program: string | null;
+  app: boolean;
 }
 
-/** The command that starts Claude Code on a sign-in folder of this computer: PowerShell on Windows, else sh (issue #425 shares it). */
-export function signInCommand(dir: string, platform = process.platform): string {
+/** The Claude Code for commands from what Ledung found: the program sessions run, or the one found though too old (it still signs in). */
+export function commandClaude(view: Pick<ClaudeCodeView, 'program' | 'installed'> | null): CommandClaude {
+  const p = view?.program ?? view?.installed ?? null;
+  return { program: p && !p.app ? p.path : null, app: !!p?.app };
+}
+
+/** A word for sh, zsh and bash: single quotes keep everything as it is; a ' inside closes, escapes and reopens them. */
+export function shQuote(s: string): string {
+  return `'${s.replaceAll("'", "'\\''")}'`;
+}
+
+/** A word for PowerShell: single quotes keep everything as it is (no $ or ` expansion); a ' inside is doubled. */
+export function psQuote(s: string): string {
+  return `'${s.replaceAll("'", "''")}'`;
+}
+
+/** How a terminal starts this Claude Code by its full path: PowerShell on Windows (`& '…'`), else sh. A JavaScript one runs with Node, as sessions run it. */
+export function claudeCall(program: string, platform: string = process.platform): string {
+  const { command, args } = commandFor(program);
+  if (platform === 'win32') return `& ${[command, ...args].map(psQuote).join(' ')}`;
+  return [command, ...args].map(shQuote).join(' ');
+}
+
+/** The terminal each platform's commands are written for. */
+function shellName(platform: string): string {
+  return platform === 'win32' ? 'PowerShell' : 'a terminal';
+}
+
+/**
+ * How to install Claude Code when there is none a terminal should start (#550): the native installer's command and,
+ * on macOS and Linux, the line that puts it on the shell's PATH, so `claude` works when typed too.
+ */
+export function installHelp(claude: CommandClaude, platform: string = process.platform): string {
+  const why = claude.app
+    ? "The only Claude Code Ledung found is the Claude desktop app's own copy, which the app keeps for itself and isn't for starting from a terminal."
+    : 'Claude Code is not installed on this computer.';
+  const onPath = platform === 'win32'
+    ? ''
+    : " To type `claude` yourself too, add its folder to your shell's PATH: `echo 'export PATH=\"$HOME/.local/bin:$PATH\"' >> ~/.zshrc` (`~/.bashrc` for bash), and open a new terminal.";
+  return `${why} Install Claude Code: in ${shellName(platform)}, run \`${installCommand(platform as NodeJS.Platform)}\`, then press Check again.${onPath}`;
+}
+
+/** How to sign in, for the page's banner, a refused session start and the first start's check. What to type is between backticks. */
+export function signInHelp(account: { name: string; kind: 'default' | 'folder'; configDir?: string | null }, claude: CommandClaude, platform: string = process.platform): string {
+  const who = account.kind === 'default' ? 'Claude Code is not signed in on this computer.' : `The account "${account.name}" is not signed in.`;
+  if (!claude.program) return `${who} ${installHelp(claude, platform)}`;
+  const run = signInCommand(account.kind === 'default' ? null : account.configDir ?? '', claude.program, platform);
+  const key = account.kind === 'default' ? ', or give Ledung an API key in `ANTHROPIC_API_KEY`' : '';
+  return `${who} In ${shellName(platform)}, run \`${run}\` and type \`/login\`${key}; then press Check again.`;
+}
+
+/**
+ * The command that starts this Claude Code, on a sign-in folder of this computer or (null) on the computer's own
+ * login: PowerShell on Windows, else sh (issue #425 shares it). Both quoted, so a path with spaces or quotes works (#550).
+ */
+export function signInCommand(dir: string | null, program: string, platform: string = process.platform): string {
   // The sign-in folder goes in Claude Code's environment, which each shell sets its own way. The path is the
   // one Ledung keeps, written exactly so: macOS names the Keychain entry from it (#342).
-  return platform === 'win32' ? `$env:CLAUDE_SECURESTORAGE_CONFIG_DIR="${dir}"; claude` : `CLAUDE_SECURESTORAGE_CONFIG_DIR="${dir}" claude`;
+  const run = claudeCall(program, platform);
+  if (dir === null) return run;
+  return platform === 'win32' ? `$env:CLAUDE_SECURESTORAGE_CONFIG_DIR=${psQuote(dir)}; ${run}` : `CLAUDE_SECURESTORAGE_CONFIG_DIR=${shQuote(dir)} ${run}`;
 }
 
 /**

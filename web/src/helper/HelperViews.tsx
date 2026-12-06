@@ -24,7 +24,7 @@ import { applyTheme, saveTheme } from '../theme.ts';
 type Run = (action: () => Promise<unknown>) => Promise<void>;
 
 /** What the Welcome and Claude check screens say; the helper takes over after them. */
-export function SetupScreens({ helper, run }: { helper: HelperInfo; run: Run }) {
+export function SetupScreens({ helper, run, here = false }: { helper: HelperInfo; run: Run; here?: boolean }) {
   const [check, setCheck] = useState<ClaudeCheck | null>(null);
   const [checking, setChecking] = useState(false);
   const [starting, setStarting] = useState(false);
@@ -74,17 +74,25 @@ export function SetupScreens({ helper, run }: { helper: HelperInfo; run: Run }) 
         <h1>Is Claude Code ready?</h1>
         <p className="muted">Ledung runs your own Claude Code, signed in with your own Claude account. The helper is Claude too, so it needs this first.</p>
         <ul className="setup-checklist">
-          <li className={check ? (check.problem ? 'bad' : 'good') : ''}>
+          {/* The desktop app's own copy runs sessions, but no shown command starts it: not "found", how to install (#550). */}
+          <li className={check ? (check.problem || (check.app && check.signIn !== 'in') ? 'bad' : check.app ? '' : 'good') : ''}>
             <b>Claude Code installed</b>
             {!check ? <span className="muted"> · checking…</span> : check.problem
               ? <div className="setup-help"><ProblemText text={check.problem} />{check.looked.length > 0 && <LookedList looked={check.looked} />}</div>
-              : <span className="muted"> · found</span>}
+              : check.app
+                ? <><span className="muted"> · only the Claude desktop app's own copy</span>{check.installHelp && <div className="setup-help"><ProblemText text={check.installHelp} /></div>}</>
+                : <span className="muted"> · found</span>}
           </li>
-          <li className={check && !check.problem ? (check.signIn === 'in' ? 'good' : 'bad') : ''}>
+          <li className={check && !check.problem && !(check.app && check.signIn !== 'in') ? (check.signIn === 'in' ? 'good' : 'bad') : ''}>
             <b>Signed in</b>
-            {!check || check.problem ? <span className="muted"> · {check ? 'after Claude Code is installed' : 'checking…'}</span> : check.signIn === 'in'
+            {!check || check.problem || (check.app && check.signIn !== 'in') ? <span className="muted"> · {check ? 'after Claude Code is installed' : 'checking…'}</span> : check.signIn === 'in'
               ? <span className="muted"> · yes</span>
-              : <div className="setup-help">{(check.help ?? 'Sign in to Claude Code in a terminal: run `claude`, then `/login`.').split('`').map((part, i) => (i % 2 ? <code key={i}>{part}</code> : part))}</div>}
+              : <div className="setup-help">
+                  {check.help ? <ProblemText text={check.help} /> : 'Ledung could not tell whether Claude Code is signed in. Press Check again.'}
+                  {check.terminal && here && (
+                    <div><button className="small" onClick={() => void run(() => api.openSignInTerminal(check.terminal!))}>Open a terminal for me</button> <span className="muted">it runs that command; then type <code>/login</code> there</span></div>
+                  )}
+                </div>}
           </li>
         </ul>
         <div className="setup-actions">

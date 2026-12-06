@@ -5,8 +5,9 @@
 // and settings are shared by every session whatever its account. Ledung takes no tokens (issue #342): a long-lived
 // token goes in through a command the user runs in their own terminal, and the page only shows that command (#85).
 import { Fragment, useState } from 'react';
-import type { AccountChoices, AccountInfoView, DefaultAccountView, ProjectInfo } from '../../../src/shared/protocol.ts';
+import type { AccountChoices, AccountInfoView, DefaultAccountView, ProjectInfo, SignInCommands } from '../../../src/shared/protocol.ts';
 import { api } from '../api.ts';
+import { ProblemText } from '../components/ClaudeCodeSettings.tsx';
 import { CopyButton } from '../components/Markdown.tsx';
 import { usePlainTyping } from '../usePlainTyping.ts';
 import { signedInWith } from './signedInWith.ts';
@@ -23,6 +24,28 @@ function CommandLine({ text }: { text: string }) {
   return <div className="sign-in-command"><code className="remote-record">{text}</code> <CopyButton text={text} /></div>;
 }
 
+/**
+ * Signing in with /login (#550): the command that starts Claude Code by its full path, with "Open a terminal for me"
+ * where Ledung opens one (macOS, Windows) and the page is on that computer's screen; or, when there is no Claude Code
+ * a terminal should start (none, or only the desktop app's own copy), how to install it, and no command.
+ */
+export function LoginCommand({ account, command, commands, here, run }: { account: string; command: string | null | undefined; commands: SignInCommands | null; here: boolean; run: Run }) {
+  if (!command) return commands?.installHelp ? <p className="muted"><ProblemText text={commands.installHelp} /></p> : null;
+  return (
+    <>
+      <p className="muted">With Claude Code's own <span className="mono">/login</span>: run this in a terminal on this computer, then type <span className="mono">/login</span>.</p>
+      <CommandLine text={command} />
+      {commands?.openTerminal && (
+        <p>
+          <button className="small" disabled={!here} title={here ? 'Opens a terminal running the command above; you type /login' : 'Only on the computer Ledung runs on'}
+            onClick={() => void run(() => api.openSignInTerminal(account))}>Open a terminal for me</button>
+          {' '}<span className="muted">{here ? 'it runs the command above; then type /login there' : 'from the computer Ledung runs on'}</span>
+        </p>
+      )}
+    </>
+  );
+}
+
 /** The command for a long-lived token (#85), with what it does. */
 function TokenCommand({ command }: { command: string }) {
   return (
@@ -33,7 +56,7 @@ function TokenCommand({ command }: { command: string }) {
   );
 }
 
-export function AccountsSettings(props: { accounts: AccountInfoView[]; choices: AccountChoices; defaultIdentity: DefaultIdentity; configFileProblems: string[]; projects: ProjectInfo[]; run: Run; remote?: boolean }) {
+export function AccountsSettings(props: { accounts: AccountInfoView[]; choices: AccountChoices; defaultIdentity: DefaultIdentity; configFileProblems: string[]; projects: ProjectInfo[]; run: Run; remote?: boolean; signInCommands?: SignInCommands | null; onThisComputer?: boolean }) {
   const typing = usePlainTyping();
   const [name, setName] = useState('');
   const [containerDir, setContainerDir] = useState('');
@@ -61,6 +84,16 @@ export function AccountsSettings(props: { accounts: AccountInfoView[]; choices: 
               <td data-label="Used by">{usedBy(null)}</td>
               <td />
             </tr>
+            {props.signInCommands && (
+              <tr>
+                <td colSpan={4}>
+                  <details>
+                    <summary className="muted">Sign in, or change how it is signed in</summary>
+                    <LoginCommand account="default" command={props.signInCommands.defaultCommand} commands={props.signInCommands} here={!!props.onThisComputer} run={props.run} />
+                  </details>
+                </td>
+              </tr>
+            )}
             {props.accounts.map((a) => (
               <Fragment key={a.name}>
               <tr>
@@ -84,10 +117,7 @@ export function AccountsSettings(props: { accounts: AccountInfoView[]; choices: 
                 <td colSpan={4}>
                   <details>
                     <summary className="muted">Sign in, or change how it is signed in</summary>
-                    {a.loginCommand && <>
-                      <p className="muted">With Claude Code's own <span className="mono">/login</span>: run this in a terminal on this computer, then type <span className="mono">/login</span>.</p>
-                      <CommandLine text={a.loginCommand} />
-                    </>}
+                    <LoginCommand account={a.name} command={a.loginCommand} commands={props.signInCommands ?? null} here={!!props.onThisComputer} run={props.run} />
                     {a.tokenCommand && <TokenCommand command={a.tokenCommand} />}
                     <p className="muted">Either one replaces the sign-in that is there. For a project in a container, sign in inside the container with <span className="mono">/login</span>.</p>
                   </details>
@@ -137,8 +167,8 @@ export function AccountsSettings(props: { accounts: AccountInfoView[]; choices: 
         {added && (
           <div className="banner">
             Added <strong>{added.name}</strong>. Choose it in a project's settings (⚙ next to the project), or above for chats and new projects.
-            {' '}Now sign in once. With Claude Code's own <span className="mono">/login</span>: run this in a terminal on this computer, then type <span className="mono">/login</span> and sign in with this account.
-            {added.loginCommand && <CommandLine text={added.loginCommand} />}
+            {' '}Now sign in once, with this account.
+            <LoginCommand account={added.name} command={added.loginCommand ?? props.accounts.find((a) => a.name === added.name)?.loginCommand} commands={props.signInCommands ?? null} here={!!props.onThisComputer} run={props.run} />
             For a container project, the same inside the container:
             <pre className="mono">{`docker exec -it <container> sh -c 'CLAUDE_SECURESTORAGE_CONFIG_DIR=${(added.containerDir ?? `~/.ledung-accounts/${added.name}`).replace(/^~\//, '$HOME/')} exec claude'`}</pre>
             {added.tokenCommand && <TokenCommand command={added.tokenCommand} />}

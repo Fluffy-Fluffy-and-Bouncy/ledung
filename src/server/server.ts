@@ -35,6 +35,7 @@ import { CertificateFiles } from './tunnel-tls.ts';
 import { readClientHello } from '../remote/clienthello.ts';
 import type { RemoteLink } from '../remote/link.ts';
 import { openFolder } from '../platform/open-folder.ts';
+import { openTerminal } from '../platform/open-terminal.ts';
 import { NONCE } from '../platform/running.ts';
 import { exercisedLine } from '../platform/exercised.ts';
 import type { RelayAdmin } from '../remote/admin.ts';
@@ -278,6 +279,8 @@ export interface ServerOptions {
   waitingPollMs?: number;
   /** Shows a folder in the file manager (Settings' Open folder, issue #414); tests replace it. */
   openFolder?: (folder: string) => Promise<void>;
+  /** Opens a terminal running a sign-in command ("Open a terminal for me", #550); tests replace it. */
+  openTerminal?: (command: string) => Promise<void>;
 }
 
 /** Where the computers' names and colours from the page are kept (issue #240), as the chats' settings are. */
@@ -863,6 +866,8 @@ export class LedungServer {
       desktopApp: viaPublic ? undefined : this.opts.desktopApp?.() ?? undefined,
       // "Open in the Ledung app" only on this computer's own screen (#409): never through the public name or the network.
       desktopAppHere: here && this.opts.canOpenDesktopApp?.() === true ? true : undefined,
+      // "Open a terminal for me" (#550) only on this computer's own screen, as its route requires.
+      onThisComputer: here ? true : undefined,
     };
   }
 
@@ -2129,6 +2134,21 @@ export class LedungServer {
         await this.requirePage(req, url);
         await this.openAccountFolder(manager.accountFolder(decodeURIComponent(id)));
         return { ok: true };
+      // Open a terminal for me (#550): a terminal on the computer Ledung runs on, so only from its own screen (not a
+      // phone on the local network nor through the relay), and only ever the sign-in command the page shows for that
+      // account, made here from the account's name: the request names no command.
+      case 'POST accounts/:id/open-terminal': {
+        if (this.guard.isPublic(req) || !fromThisComputer(req)) throw new HttpError(403, 'A terminal is opened from the computer Ledung runs on.');
+        await this.requirePage(req, url);
+        const command = manager.signInCommandFor(decodeURIComponent(id));
+        if (!command) throw new UserError('There is no Claude Code here for a terminal to start: install it first, as Settings → Claude & usage → Accounts says.');
+        try {
+          await (this.opts.openTerminal ?? openTerminal)(command);
+        } catch (e) {
+          throw new UserError(`Couldn't open a terminal: ${(e as Error).message}. Copy the command into one instead.`);
+        }
+        return { ok: true };
+      }
       case 'POST accounts/:id/remove':
         // Says where it signed out, and where not because the folder is another login's too (review of #342, I3).
         return await manager.removeAccount(decodeURIComponent(id));

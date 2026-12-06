@@ -243,9 +243,16 @@ test('the page gets, with each account, how it is signed in and the commands; ad
   const manager = refuseRealSignInStores(new SessionManager(parseConfig({ port: 4397 }), store, () => {}));
   made.push(manager);
   manager.checkSignInWith = async () => TOKEN_SIGN_IN;
+  const program = path.join(path.sep, 'opt', 'claude code', 'claude');
+  manager.chooseClaudeWith = async (setting) => ({ setting, required: '2.1.300', bundled: null, installed: { kind: 'installed', path: program, version: '2.1.300' }, program: { kind: 'installed', path: program, version: '2.1.300' }, problem: null, warning: null, canUpdate: true });
   const added = manager.addAccount({ name: 'work' });
   assert.match(added.tokenCommand!, /account token work$/);
-  assert.ok(added.loginCommand!.includes(added.configDir));
+  assert.equal(added.loginCommand, undefined, 'no command before Claude Code is found (#550)');
+  await manager.claudeCodeView();
+  const login = manager.accountsEvent().accounts[0]!.loginCommand!;
+  assert.ok(login.includes(added.configDir));
+  assert.ok(login.includes(program), 'Claude Code by its full path (#550)');
+  assert.equal(manager.accountsEvent().signInCommands?.installHelp, null);
   await manager.checkSignIns();
   const event = manager.accountsEvent();
   assert.equal(event.accounts[0]!.signInKind, 'token');
