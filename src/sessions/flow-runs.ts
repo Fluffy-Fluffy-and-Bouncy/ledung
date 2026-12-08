@@ -128,6 +128,12 @@ let exercised497 = false;
 /** A check's name as the flow format allows it (#497): any other names no command. */
 const ID_NAME = /^[a-z0-9][a-z0-9-]{0,47}$/;
 
+/**
+ * The steps that count as the run having moved while a check ran (#497): in a fork, the branch's own, so a sibling
+ * branch's step meanwhile doesn't throw this one's result away (self-check, finding 3); else every step.
+ */
+const stepsOf = (run: FlowRun, branch: string | undefined): number => (branch ? run.history.filter((h) => h.branch === branch).length : run.history.length);
+
 /** What a step records of its outcome's check (#497). */
 type StepCheck = NonNullable<RunStep['check']>;
 
@@ -369,7 +375,7 @@ export class FlowRuns {
     if (!command) return { unchecked: { name: check.name, result: 'unchecked' } };
     return {
       run: run.id, block: block.id, word: args.outcome, said: decision.kind === 'end' ? decision.word : decision.outcome!.word, note: args.note, by,
-      ...(branch ? { branch } : {}), check, command, steps: run.history.length,
+      ...(branch ? { branch } : {}), check, command, steps: stepsOf(run, branch),
     };
   }
 
@@ -386,7 +392,7 @@ export class FlowRuns {
       FLOW_OUTCOME: p.said, FLOW_BRANCH: before?.worktree?.branch ?? '', FLOW_NOTE: p.note?.trim() ?? '',
     };
     const result: CheckResult = host
-      ? await runCheck(host, p.command, before?.worktree?.path ?? host.root, env, p.check.pass)
+      ? await runCheck(host, p.command, before?.worktree?.path ?? host.root, env, p.check.pass?.trim() ? p.check.pass : undefined)
       : { passed: false, why: 'start', lines: ['the project is not there for Ledung to run it in.'], exitCode: null };
     if (!exercised497) {
       exercised497 = true;
@@ -398,7 +404,7 @@ export class FlowRuns {
       const flow = run && this.flowOf(flows, run);
       const block = flow?.blocks.find((b) => b.id === p.block);
       const there = run && (p.branch ? run.fork?.branches.some((b) => b.word === p.branch && b.at === p.block && !b.joined) : !run.fork && run.at === p.block);
-      if (!run || !flow || !block || !there || run.history.length !== p.steps || run.state === 'ended' || run.state === 'stopped' || run.state === 'queued') {
+      if (!run || !flow || !block || !there || stepsOf(run, p.branch) !== p.steps || run.state === 'ended' || run.state === 'stopped' || run.state === 'queued') {
         throw new FlowRunError(`${run ? runLabel(run) : p.run} moved on while the check "${p.check.name}" of "${p.said}" ran (${run ? this.stateLine(run, (b) => flow?.blocks.find((x) => x.id === b)?.title ?? b ?? '') : 'it is gone'}): nothing was recorded. flow_status shows its history.`);
       }
       if (result.passed) {

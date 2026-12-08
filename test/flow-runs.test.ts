@@ -18,6 +18,7 @@ import { decideStep, countBadge } from '../src/shared/flow-run.ts';
 import { checkFlow, checkFlowCalls, parseFlow, uncheckedHints } from '../src/shared/flow-check.ts';
 import { answerWord, FlowRuns, LATE_HEAD, lastReplyOf, WRITE_UP_MINUTES, type BlockSessionStart, type FlowRunsPorts } from '../src/sessions/flow-runs.ts';
 import type { WorktreeHost } from '../src/sessions/run-worktrees.ts';
+import { readCheck } from '../src/sessions/outcome-check.ts';
 import { RunStore, runNumber } from '../src/sessions/run-store.ts';
 import { ledungToolServer, type RunHandlers, type ToolHandlers } from '../src/sessions/tools.ts';
 import type { SessionInfo } from '../src/shared/protocol.ts';
@@ -1659,6 +1660,30 @@ test('#497: the format takes a check on an outcome, and the checks say when its 
   const person = flow([{ word: 'Go', end: true, check: { name: 'c' } }], 'person');
   assert.deepEqual(person.problems.map((p) => [p.at, p.hint]), [['blocks.m.outcomes.1.check', true]]);
   assert.match(person.problems[0]!.message, /the person's own answer is never checked/);
+});
+
+test('#497: a check with an empty or over-long name, or an empty pass, still loads and the checks say so', () => {
+  const load = (check: unknown) => {
+    const p = parseFlow(JSON.stringify({ version: 1, blocks: [{ id: 'm', kind: 'work', title: 'M', runs: 'manager', outcomes: [{ word: 'X', end: true, check }, { word: 'Y', end: true }] }] }));
+    assert.ok(p.flow, `the file still loads: ${JSON.stringify(p.problems)}`);
+    return checkFlow(p.flow, () => true).filter((x) => !x.hint).map((x) => x.at);
+  };
+  assert.deepEqual(load({ name: '' }), ['blocks.m.outcomes.1.check.name']);
+  assert.deepEqual(load({ name: 'a'.repeat(60) }), ['blocks.m.outcomes.1.check.name']);
+  assert.deepEqual(load({ name: 'ok', pass: '' }), ['blocks.m.outcomes.1.check.pass']);
+  assert.deepEqual(load({ name: 'ok', else: '' }), ['blocks.m.outcomes.1.check.else']);
+  assert.deepEqual(load({ name: 'ok', pass: 'p'.repeat(300), else: 'Y' }), [], 'a long pass text is no fault');
+});
+
+test('#497: a pass line on the output is found however much the check writes to its error stream', () => {
+  const warnings = Array.from({ length: 400 }, (_, i) => `warning ${i}: something deprecated`).join('\n');
+  const r = readCheck({ stdout: 'building\nplay check: not needed — test\n', stderr: warnings, exitCode: 1, cut: null }, 'play check: not needed');
+  assert.equal(r.passed, true);
+  assert.deepEqual(r.lines, ['play check: not needed — test']);
+  // And the same output without the line says no, quoting its last lines.
+  const no = readCheck({ stdout: 'building\n', stderr: warnings, exitCode: 1, cut: null }, 'play check: not needed');
+  assert.equal(no.passed, false);
+  assert.deepEqual(no.lines, ['warning 394: something deprecated', 'warning 395: something deprecated', 'warning 396: something deprecated', 'warning 397: something deprecated', 'warning 398: something deprecated', 'warning 399: something deprecated']);
 });
 
 test('#497: the workflow page hints at a check the project has no command for, and not at one it has', () => {

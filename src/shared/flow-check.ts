@@ -73,13 +73,13 @@ const Outcome = z.object({
   /** It ends the flow with its word (#447), instead of leading to a block. */
   end: z.literal(true, { message: 'is true (the outcome ends the flow) or left out' }).optional(),
   /**
-   * A check Ledung runs when a session reports it (#497). Its name is plain text here and checked as an id by
-   * checkFlow, so a flow with a bad name still loads and says so.
+   * A check Ledung runs when a session reports it (#497). Any text here; checkFlow says what is wrong with it (a name
+   * that is no id, an empty pass, an else that is no outcome), so a flow with a bad check still loads (self-check, 2).
    */
   check: z.object({
-    name: Text(48),
-    pass: Text(200).optional(),
-    else: Text(80).optional(),
+    name: z.string(),
+    pass: z.string().optional(),
+    else: z.string().optional(),
   }, { message: 'is { "name": "play-check" }, with "pass" (the line that passes it) and "else" (the outcome to report instead) if wanted' }).optional(),
 });
 
@@ -404,6 +404,7 @@ export function checkFlow(flow: Flow, exists: (file: string) => boolean, profile
       if (o.check) {
         const cat = `${at}.outcomes.${i + 1}.check`;
         if (!ID.test(o.check.name)) add(`${cat}.name`, `The check "${o.check.name}" of "${outcomeName(o)}" needs a name of lower case letters, digits and "-" (at most 48), as the project's settings name its command.`);
+        if (o.check.pass !== undefined && !o.check.pass.trim()) add(`${cat}.pass`, `The check on "${outcomeName(o)}" passes on an empty line: give the text a passing line starts with, or take "pass" out (then exit code 0 passes).`);
         const other = o.check.else === undefined ? null : (b.outcomes ?? []).find((x) => x !== o && endingKey(x.word) === endingKey(o.check!.else!));
         if (o.check.else !== undefined && !other) add(`${cat}.else`, `"${outcomeName(o)}" names "${o.check.else}" to report when its check says no, but that is no other outcome of "${b.title}": give one of its words.`);
         if (b.kind === 'person') hint(`${cat}`, `"${b.title}" is a person's: the person's own answer is never checked, only "${outcomeName(o)}" reported by a session.`);

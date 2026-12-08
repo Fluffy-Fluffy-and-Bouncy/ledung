@@ -7,8 +7,8 @@ import { FLOW_CHECK_SECONDS } from '../config.ts';
 import { startShell, type ShellResult } from '../runners/shell-run.ts';
 import type { WorktreeHost } from './run-worktrees.ts';
 
-/** The most of a check's output Ledung keeps, as for the worktree setup command. */
-const KEPT_CHARS = 4000;
+/** The most of each of a check's output streams Ledung keeps (the first so many characters, as a "!" command's). */
+const KEPT_CHARS = 30_000;
 /** The most lines of its output a refusal quotes (#497, Done looks like). */
 export const QUOTED_LINES = 6;
 
@@ -36,9 +36,11 @@ const NOT_STARTED = new Set([126, 127]);
 
 /** The result read: `pass` given, a line of the output starting with it (spaces before it aside); else exit code 0. */
 export function readCheck(r: Pick<ShellResult, 'stdout' | 'stderr' | 'exitCode' | 'cut'>, pass: string | undefined): CheckResult {
-  const all = `${r.stdout}${r.stdout && r.stderr && !r.stdout.endsWith('\n') ? '\n' : ''}${r.stderr}`.slice(-KEPT_CHARS);
-  const lines = all.split(/\r?\n/).map((l) => l.trimEnd()).filter((l) => l.trim());
-  const last = lines.slice(-QUOTED_LINES);
+  // Each stream on its own, as the runner kept it: a lot of warnings on stderr never pushes the pass line out of stdout
+  // (self-check, finding 1). Quoted: the last lines, the output's before the warnings'.
+  const split = (s: string) => s.split(/\r?\n/).map((l) => l.trimEnd()).filter((l) => l.trim());
+  const lines = [...split(r.stdout), ...split(r.stderr)];
+  const last = lines.slice(-QUOTED_LINES).map((l) => (l.length > 300 ? `${l.slice(0, 300)}…` : l));
   if (r.cut === 'timeout') return { passed: false, why: 'timeout', lines: last, exitCode: null };
   // No exit code and not cut: the shell itself could not be started (spawn failed), or it was ended by a signal.
   if (r.exitCode === null || NOT_STARTED.has(r.exitCode)) return { passed: false, why: 'start', lines: last, exitCode: r.exitCode };
@@ -59,6 +61,8 @@ export async function runCheck(host: WorktreeHost, check: CheckCommand, cwd: str
     return { passed: false, why: 'start', lines: [(e as Error).message], exitCode: null };
   }
   const result = await startShell(spec, { timeoutMs: seconds * 1000, maxChars: KEPT_CHARS }).done;
+  // A pass line late in a long output is past what the runner keeps: said, rather than read as a no without a word.
+  if (result.truncated && pass !== undefined) result.stderr += `\n(Ledung kept only the first ${KEPT_CHARS} characters of each stream.)`;
   return readCheck(result, pass);
 }
 
