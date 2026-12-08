@@ -1869,6 +1869,35 @@ test('#497: Take anyway applies a refused step with the person\'s name, and is r
   }
 });
 
+test("#497: in a fork, a sibling branch's step while a check runs doesn't throw that check's result away", async () => {
+  const parsed = parseFlow(JSON.stringify({
+    version: 1, title: 'Forked',
+    blocks: [
+      { id: 'split', kind: 'fork', title: 'Split', outcomes: [{ word: 'Code', to: 'code' }, { word: 'Docs', to: 'docs' }] },
+      { id: 'code', kind: 'work', title: 'Code', runs: 'manager', outcomes: [{ word: 'Merged', to: 'join', check: { name: 'play-check', pass: 'play check: not needed' } }] },
+      { id: 'docs', kind: 'work', title: 'Docs', runs: 'manager', outcomes: [{ word: 'Written', to: 'join' }] },
+      { id: 'join', kind: 'join', title: 'Join', outcomes: [{ word: 'Done', end: true }] },
+    ],
+  }));
+  assert.ok(parsed.flow, JSON.stringify(parsed.problems));
+  const e = await checkedEngine({ 'play-check': { command: 'setTimeout(() => console.log("play check: not needed"), 1500)' } });
+  try {
+    e.ports.flows = async () => ({ folder: FIXTURE, flows: new Map([['main', parsed.flow!]]), titles: new Map([['main', 'Forked']]), text: async () => null }) as never;
+    await e.runs.start('manager-1', { title: 'Both' });
+    assert.ok(e.ports.runs.get('run-1')!.fork, 'the run is in the fork');
+    const checking = e.runs.step('manager-1', { run: 'run-1', outcome: 'Merged', block: 'code' });
+    await new Promise((r) => setTimeout(r, 200));
+    // The other branch steps while the Code branch's check runs.
+    await e.runs.step('manager-1', { run: 'run-1', outcome: 'Written', block: 'docs' });
+    assert.match(await checking, /^Its check "play-check" passed \(play check: not needed\)\. Recorded "Merged" for "Code"/);
+    const run = e.ports.runs.get('run-1')!;
+    // Each branch's arrival is in the history too ("Code", "Docs"); after it, the two steps in the order they landed.
+    assert.deepEqual(run.history.filter((h) => h.branch).map((h) => [h.branch, h.word, h.check?.result ?? null]), [['Code', 'Code', null], ['Docs', 'Docs', null], ['Docs', 'Written', null], ['Code', 'Merged', 'passed']]);
+  } finally {
+    e.done();
+  }
+});
+
 test('#497: a check that runs a while holds no other run of the project, and a run that moved meanwhile has nothing recorded', async () => {
   const slow = 'setTimeout(() => { console.log("play check: not needed"); }, 1500)';
   const e = await checkedEngine({ 'play-check': { command: slow } });
