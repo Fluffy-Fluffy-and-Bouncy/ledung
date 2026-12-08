@@ -2637,8 +2637,8 @@ export class SessionManager {
     const token = tokenCommand(a.name, { packaged: PACKAGED, appDir: appDir(), dataDir: data ? path.resolve(data) : undefined, platform: process.platform });
     return {
       ...a, signInKind: shownSignIn(this.signIns.get(a.name)), plan: this.signIns.get(a.name)?.plan ?? null, loginCommand: program ? signInCommand(a.configDir, program) : undefined,
-      ...(program ? { loginSteps: loginHelp(a.configDir, program) } : {}),
-      tokenCommand: token, tokenSteps: tokenHelp(token, program),
+      ...(program ? { loginSteps: loginHelp(a.configDir, program), tokenSteps: tokenHelp(token, program) } : {}),
+      tokenCommand: token,
     };
   }
 

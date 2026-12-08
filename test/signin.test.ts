@@ -102,10 +102,10 @@ test('the help says how to sign in for each kind of account, as numbered steps w
   // Claude Code by its full path: ~/.local/bin is often not on a terminal's PATH (#550). First into a folder whose trust
   // is harmless (Claude Code asks, with "No, exit" chosen: board thread 38), then Claude Code, then /login on its own.
   const own = signInHelp({ name: 'default', kind: 'default' }, mac, 'darwin');
-  assert.deepEqual(commandsOf(own), ['cd ~/.claude', "'/Users/you/.local/bin/claude'", '/login'], own);
+  assert.deepEqual(commandsOf(own), ['mkdir -p ~/.claude && cd ~/.claude', "'/Users/you/.local/bin/claude'", '/login'], own);
   assert.match(wordsOf(own).join('\n'), /trust the folder, choose Yes[\s\S]*In Claude Code, type:[\s\S]*ANTHROPIC_API_KEY/);
   assert.match(own, /^Claude Code is not signed in on this computer\. To sign in:\n1\. Open a terminal and go to/);
-  assert.deepEqual(commandsOf(signInHelp({ name: 'default', kind: 'default' }, win, 'win32')), ['cd ~\\.claude', "& 'C:\\Users\\you\\.local\\bin\\claude.exe'", '/login']);
+  assert.deepEqual(commandsOf(signInHelp({ name: 'default', kind: 'default' }, win, 'win32')), ['cd (mkdir -Force ~\\.claude)', "& 'C:\\Users\\you\\.local\\bin\\claude.exe'", '/login']);
   // A sign-in folder's sign-in starts in that folder, in the shell's own way of setting the sign-in folder (#342).
   const home = signInHelp({ name: 'home', kind: 'folder', configDir: 'C:\\logins\\home' }, win, 'win32');
   assert.match(home, /"home".*\n1\. Open PowerShell/);
@@ -138,7 +138,9 @@ test('the help says how to sign in for each kind of account, as numbered steps w
 });
 
 test('"Open a terminal for me" goes to the folder first, then starts Claude Code; a missing folder does not stop it (#550)', () => {
-  assert.equal(signInTerminalCommand(null, '/Users/you/.local/bin/claude', 'darwin'), "cd ~/.claude; '/Users/you/.local/bin/claude'");
+  // ~/.claude made first: a fresh install may have none, and Claude Code would start in the home folder (acceptance round 4).
+  assert.equal(signInTerminalCommand(null, '/Users/you/.local/bin/claude', 'darwin'), "mkdir -p ~/.claude && cd ~/.claude; '/Users/you/.local/bin/claude'");
+  assert.equal(signInTerminalCommand(null, 'C:\\c.exe', 'win32'), "cd (mkdir -Force ~\\.claude); & 'C:\\c.exe'");
   assert.equal(signInTerminalCommand('C:\\it\'s', 'C:\\c.exe', 'win32'), "cd 'C:\\it''s'; $env:CLAUDE_SECURESTORAGE_CONFIG_DIR='C:\\it''s'; & 'C:\\c.exe'");
 });
 

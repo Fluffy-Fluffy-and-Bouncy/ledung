@@ -1,8 +1,8 @@
 // Set-up instructions as numbered steps (#550, Simon's review, question #2999): each command in a block of its own with
 // a Copy button, never inside a sentence, so what to type is never mixed up with what is said about it. The text comes
 // from the server (src/shared/setup-steps.ts says how it is written); one without steps is shown as before.
-import { Fragment, type ReactNode } from 'react';
-import { hasSteps, readSteps } from '../../../src/shared/setup-steps.ts';
+import { Fragment, useState, type ReactNode } from 'react';
+import { firstLine, hasSteps, readSteps } from '../../../src/shared/setup-steps.ts';
 import { ProblemText } from './ClaudeCodeSettings.tsx';
 import { CopyButton } from './Markdown.tsx';
 
@@ -40,6 +40,26 @@ export function SetupText({ text, first }: { text: string; first?: ReactNode }) 
             </ol>
           ))}
       {after()}
+    </div>
+  );
+}
+
+/**
+ * Steps in a notice at the top of the page, folded to their first sentence with "Show steps" (acceptance round 4): the
+ * notices stack above everything, and two of them unfolded left a phone no room for the page, Settings included.
+ * Unfolded, the rest of the text follows; the first line is already there.
+ */
+export function BannerSteps({ text, first }: { text: string; first?: ReactNode }) {
+  const [open, setOpen] = useState(false);
+  if (!hasSteps(text)) return <div className="banner-steps"><SetupText text={text} first={first} /></div>;
+  const rest = text.slice(text.indexOf('\n') + 1);
+  return (
+    <div className={`banner-steps${open ? ' open' : ''}`}>
+      <span className="banner-steps-head">
+        <ProblemText text={firstLine(text)} />{' '}
+        <button className="small" aria-expanded={open} onClick={() => setOpen(!open)}>{open ? 'Hide steps' : 'Show steps'}</button>
+      </span>
+      {open && <SetupText text={rest} first={first} />}
     </div>
   );
 }

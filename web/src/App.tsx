@@ -29,7 +29,7 @@ import { SettingsView } from './components/SettingsView.tsx';
 import { SettingsFrame, type UpdateState } from './components/SettingsFrame.tsx';
 import { bannerView, tabGroupView, tabOf, tabView } from './settingsGroups.ts';
 import { ClaudeUpdateButton, ClaudeUpdateResult, LookedList } from './components/ClaudeCodeSettings.tsx';
-import { SetupText } from './components/SetupText.tsx';
+import { BannerSteps } from './components/SetupText.tsx';
 import { firstLine } from '../../src/shared/setup-steps.ts';
 import { CheckAgain } from './components/CheckAgain.tsx';
 import { usageStopLine } from './components/UsageStopsSettings.tsx';
@@ -581,7 +581,7 @@ export function App() {
       {/* Claude Code missing or too old (issue #341): how to install or update it, and Check again once done. */}
       {ledung.claudeProblem && (
         <div className="banner updated signin" role="alert">
-          <div className="banner-steps"><SetupText text={ledung.claudeProblem} /></div>
+          <BannerSteps text={ledung.claudeProblem} />
           {ledung.claudeCanUpdate && <ClaudeUpdateButton update={ledung.claudeUpdate} primary />}
           <CheckAgain primary={!ledung.claudeCanUpdate} check={async () => !!(await api.checkSignIn()).claudeProblem} />
           <button className="small" onClick={() => open(bannerView('claudeProblem'))}>Settings</button>
@@ -593,7 +593,7 @@ export function App() {
       {/* Claude Code behind the version Ledung was built with (#540): sessions start; one press updates it. */}
       {!ledung.claudeProblem && ledung.claudeWarning && (
         <div className="banner updated" role="status">
-          <div className="banner-steps"><SetupText text={ledung.claudeWarning} /></div>
+          <BannerSteps text={ledung.claudeWarning} />
           {ledung.claudeCanUpdate && <ClaudeUpdateButton update={ledung.claudeUpdate} primary />}
           <button className="small" onClick={() => open(bannerView('claudeProblem'))}>Settings</button>
           <ClaudeUpdateResult update={ledung.claudeUpdate} />
@@ -615,8 +615,8 @@ export function App() {
       {/* Claude Code not signed in for an account in use (issue #333): how to, and Check again once done. */}
       {ledung.signedOut.map((s) => (
         <div key={`signin:${s.account}`} className="banner updated signin">
-          {/* Numbered steps, each command on a line of its own; "Open a terminal for me" beside step 1's (#550). */}
-          <div className="banner-steps"><SetupText text={s.help} first={s.terminal && ledung.onThisComputer ? <OpenTerminalButton account={s.account} /> : undefined} /></div>
+          {/* Numbered steps, each command on a line of its own, folded to one line; "Open a terminal for me" beside step 1's (#550). */}
+          <BannerSteps text={s.help} first={s.terminal && ledung.onThisComputer ? <OpenTerminalButton account={s.account} /> : undefined} />
           <CheckAgain check={async () => !!(await api.checkSignIn()).signedOut?.some((o) => o.account === s.account)} />
           {s.account !== 'default' && <button className="small" onClick={() => open('settings:claude')}>Accounts</button>}
         </div>

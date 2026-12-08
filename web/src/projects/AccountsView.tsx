@@ -84,7 +84,7 @@ function containerSteps(name: string, containerDir: string | null | undefined): 
     { text: "On this computer, start Claude Code in the container on this account (put your container's name in place of <container>):", command: `docker exec -it <container> sh -c 'CLAUDE_SECURESTORAGE_CONFIG_DIR=${dir} exec claude'` },
     { text: 'If Claude Code asks whether to trust the folder, choose Yes.' },
     { text: 'In Claude Code, type:', command: '/login' },
-    { text: 'Sign in in the browser that opens, then press Check again.' },
+    { text: 'Finish signing in with the browser that opens, then press Check again.' },
   ]);
 }
 
@@ -151,7 +151,7 @@ export function AccountsSettings(props: { accounts: AccountInfoView[]; choices: 
                     <summary className="muted">Sign in, or change how it is signed in</summary>
                     <LoginCommand account={a.name} steps={a.loginSteps} commands={props.signInCommands ?? null} here={!!props.onThisComputer} />
                     {a.tokenSteps && <TokenCommand steps={a.tokenSteps} />}
-                    <p className="muted">Either one replaces the sign-in that is there. For a project in a container, sign in inside the container with /login.</p>
+                    {a.tokenSteps && <p className="muted">Either one replaces the sign-in that is there. For a project in a container, sign in inside the container with /login.</p>}
                   </details>
                 </td>
               </tr>

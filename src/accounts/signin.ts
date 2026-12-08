@@ -199,10 +199,12 @@ export function installHelp(claude: CommandClaude, platform: string = process.pl
 /**
  * Where a sign-in terminal starts (#550, Martin's manager, board thread 38): Claude Code asks whether to trust the folder
  * it starts in, with "No, exit" chosen, so in the home folder Enter quits. In the account's own sign-in folder (the
- * computer's own login: Claude Code's ~/.claude, which its installer makes), trusting it opens nothing else to it.
+ * computer's own login: Claude Code's ~/.claude), trusting it opens nothing else to it.
  */
 export function signInFolderCommand(dir: string | null, platform: string = process.platform): string {
-  if (dir === null) return platform === 'win32' ? 'cd ~\\.claude' : 'cd ~/.claude';
+  // ~/.claude made first if it isn't there yet (acceptance round 4): a fresh install that never ran Claude Code has
+  // none, and a failed cd would leave Claude Code starting in the home folder after all.
+  if (dir === null) return platform === 'win32' ? 'cd (mkdir -Force ~\\.claude)' : 'mkdir -p ~/.claude && cd ~/.claude';
   return `cd ${platform === 'win32' ? psQuote(dir) : shQuote(dir)}`;
 }
 
@@ -225,7 +227,7 @@ export function loginSteps(dir: string | null, program: string, platform: string
     { text: own ? 'Start Claude Code:' : 'Start Claude Code on this account:', command: signInCommand(dir, program, platform) },
     { text: 'If Claude Code asks whether to trust the folder, choose Yes.' },
     { text: 'In Claude Code, type:', command: '/login' },
-    { text: 'Sign in in the browser that opens, then press Check again.' },
+    { text: 'Finish signing in with the browser that opens, then press Check again.' },
   ];
 }
 
@@ -260,9 +262,13 @@ export function signInCommand(dir: string | null, program: string, platform: str
  * the npm package, otherwise this copy's own cli.ts, since a clone or a release has no `ledung` on the PATH. A Ledung
  * with a data folder of its own says so, or the command would look for the account in the usual one.
  */
-export function tokenCommand(name: string, how: { packaged: boolean; appDir: string; dataDir?: string | undefined; platform?: string }): string {
-  const run = how.packaged ? 'ledung' : `node "${path.join(how.appDir, 'src', 'cli.ts')}"`;
-  const data = !how.dataDir ? '' : how.platform === 'win32' ? `$env:LEDUNG_DATA_DIR="${how.dataDir}"; ` : `LEDUNG_DATA_DIR="${how.dataDir}" `;
+export function tokenCommand(name: string, how: { packaged: boolean; appDir: string; dataDir?: string | undefined; platform?: string; node?: string }): string {
+  // Not packaged: this Node by its full path, since `node` may not be on a terminal's PATH (acceptance round 4); quoted
+  // for the shell it is written for, so a path with spaces or quotes works.
+  const win = how.platform === 'win32';
+  const q = win ? psQuote : shQuote;
+  const run = how.packaged ? 'ledung' : `${win ? '& ' : ''}${q(how.node ?? process.execPath)} ${q(path.join(how.appDir, 'src', 'cli.ts'))}`;
+  const data = !how.dataDir ? '' : win ? `$env:LEDUNG_DATA_DIR=${psQuote(how.dataDir)}; ` : `LEDUNG_DATA_DIR=${shQuote(how.dataDir)} `;
   return `${data}${run} account token ${name}`;
 }
 
@@ -280,14 +286,18 @@ export function containerSignInHelp(name: string, place: ContainerPlace, folder:
     { text: `On this computer, open ${shellName(platform)} and start Claude Code in the container on this account:`, command: containerSignInCommand(place, folder) },
     { text: 'If Claude Code asks whether to trust the folder, choose Yes.' },
     { text: 'In Claude Code, type:', command: '/login' },
-    { text: 'Sign in in the browser that opens, then press Check again.' },
+    { text: 'Finish signing in with the browser that opens, then press Check again.' },
   ]);
 }
 
-/** Putting a long-lived token into an account's sign-in (#85), as numbered steps (#550): get one, then run Ledung's command. */
-export function tokenHelp(command: string, program: string | null, platform: string = process.platform): string {
+/**
+ * Putting a long-lived token into an account's sign-in (#85), as numbered steps (#550): get one, then run Ledung's
+ * command. Only with a Claude Code a terminal can start: a bare `claude` may not be found (acceptance round 4), so
+ * without one the page shows the install help instead.
+ */
+export function tokenHelp(command: string, program: string, platform: string = process.platform): string {
   return stepsText(null, [
-    { text: `Open ${shellName(platform)} and get a long-lived token (it is printed at the end):`, command: `${program ? claudeCall(program, platform) : 'claude'} setup-token` },
+    { text: `Open ${shellName(platform)} and get a long-lived token (it is printed at the end):`, command: `${claudeCall(program, platform)} setup-token` },
     { text: "Put it into this account's sign-in: run this and paste the token when asked. It goes straight into Claude Code's sign-in; Ledung never receives it.", command },
     { text: 'Press Check again.' },
   ]);

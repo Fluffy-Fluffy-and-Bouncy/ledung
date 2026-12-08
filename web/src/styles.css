@@ -1308,8 +1308,10 @@ a.button-link { align-self: center; padding: 0.3rem 0.7rem; border-radius: 6px; 
 .setup-text .sign-in-command code { flex: 1 1 auto; min-width: 0; display: block; background: var(--code-bg); border: 1px solid var(--border); border-radius: 4px; padding: 0.3rem 0.5rem; color: var(--text); }
 .setup-first { margin: 0.3rem 0 0.2rem; }
 .banner-steps { flex: 1 1 30rem; min-width: 0; }
-/* Its buttons at the foot of the steps, by "press Check again", not halfway down them. */
-.banner.signin:has(.banner-steps) { align-items: flex-end; }
+.banner-steps-head { overflow-wrap: anywhere; }
+.banner-steps-head > button { margin-left: 0.25rem; }
+/* Unfolded, its buttons at the foot of the steps, by "press Check again", not halfway down them. */
+.banner.signin:has(.banner-steps.open) { align-items: flex-end; }
 .event.steps { text-align: left; max-width: 52rem; margin: 0 auto; }
 /* Join with a code, Settings → Relay and the Approve card (issue #237). */
 .relay-row { display: flex; align-items: center; gap: 0.4rem; flex-wrap: wrap; margin: 0.35rem 0; }
