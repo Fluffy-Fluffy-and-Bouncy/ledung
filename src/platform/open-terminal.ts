@@ -1,5 +1,6 @@
-// "Open a terminal for me" (#550): a terminal window on the computer Ledung runs on, running the sign-in command the
-// page shows, so the person only types /login. Terminal.app on macOS; on Windows, Windows Terminal when it is there,
+// "Open a terminal for me" (#550): a terminal window on the computer Ledung runs on, doing the page's first two steps
+// (into the account's folder, then the sign-in command), so the person only says Yes to trusting the folder and types
+// /login. Terminal.app on macOS; on Windows, Windows Terminal when it is there,
 // else a PowerShell window; elsewhere there is no one terminal to pick, and the page shows the command to copy. The
 // command is passed whole as one argument (osascript's argv, PowerShell's -EncodedCommand), never pieced into a script,
 // so nothing is re-quoted.

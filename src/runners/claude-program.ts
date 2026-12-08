@@ -15,6 +15,7 @@ import { fileURLToPath } from 'node:url';
 import type { ClaudeCodeView, ClaudeProgramInfo } from '../shared/protocol.ts';
 import { PACKAGED } from '../platform/paths.ts';
 import { exercisedLine } from '../platform/exercised.ts';
+import { stepsText, type SetupStep } from '../shared/setup-steps.ts';
 
 const SDK = '@anthropic-ai/claude-agent-sdk';
 
@@ -366,6 +367,22 @@ export function installCommand(platform: NodeJS.Platform): string {
   return platform === 'win32' ? 'irm https://claude.ai/install.ps1 | iex' : 'curl -fsSL https://claude.ai/install.sh | bash';
 }
 
+/**
+ * Installing Claude Code as numbered steps (#550, Simon's review): the installer's command on a line of its own, then
+ * Check again. With `path`, on macOS and Linux, the optional line that puts it on the shell's PATH, so `claude` typed
+ * in a new terminal works too (Ledung itself starts it by its full path).
+ */
+export function installSteps(platform: string, opts: { path?: boolean } = {}): SetupStep[] {
+  const shell = platform === 'win32' ? 'PowerShell' : 'a terminal';
+  return [
+    { text: `Open ${shell} and run the installer:`, command: installCommand(platform as NodeJS.Platform) },
+    ...(opts.path && platform !== 'win32'
+      ? [{ text: "Optional, so that typing claude in a new terminal works too: add its folder to your shell's PATH (for bash, write ~/.bashrc instead of ~/.zshrc):", command: `echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.zshrc` }]
+      : []),
+    { text: 'Press Check again.' },
+  ];
+}
+
 /** The desktop app's copy is logged once per run (#455). */
 let appCopyLogged = false;
 
@@ -413,7 +430,8 @@ export async function chooseClaude(setting: ClaudeSetting = 'installed', look: L
   }
   const version = found ? await programVersion(found, look) : null;
   const installed: ClaudeProgramInfo | null = found ? { kind: given ? 'path' : 'installed', path: found, version, ...(app ? { app: true } : {}) } : null;
-  const install = `install Claude Code (\`${installCommand(look.platform)}\`, or see ${INSTALL_LINK}), then press Check again`;
+  // How to install it, as steps on lines of their own (#550, Simon's review), with the page for other ways last.
+  const install = (intro: string) => stepsText(intro, installSteps(look.platform), `Other ways to install it: ${INSTALL_LINK}`);
   // Below the floor a session is refused; between it and the SDK's version it runs with a warning (#540).
   const floor = required && !atLeast(required, CLAUDE_FLOOR) ? required : CLAUDE_FLOOR;
   let problem: string | null = null;
@@ -424,18 +442,18 @@ export async function chooseClaude(setting: ClaudeSetting = 'installed', look: L
   } else if (!found) {
     problem = given
       ? `Ledung runs your Claude Code, and there is none at ${setting} (the config's "claudeExecutable"). Install it from ${INSTALL_LINK}, or correct the path.`
-      : `Ledung runs your Claude Code, and it isn't installed on this computer. Install it from ${INSTALL_LINK}, then press Check again.`;
+      : install("Ledung runs your Claude Code, and it isn't installed on this computer. To install it:");
   } else if (app && !version) {
-    problem = `Ledung runs your Claude Code, and the only one on this computer is the Claude desktop app's own copy at ${found}, whose version couldn't be read. The app keeps that copy for itself: ${install}.`;
+    problem = install(`Ledung runs your Claude Code, and the only one on this computer is the Claude desktop app's own copy at ${found}, whose version couldn't be read. The app keeps that copy for itself, so install Claude Code:`);
   } else if (app && !atLeast(version!, floor)) {
-    problem = `Ledung runs your Claude Code, and the only one on this computer is the Claude desktop app's own copy, ${version} at ${found}; Ledung needs ${floor} or newer. The app keeps that copy for itself: ${install}.`;
+    problem = install(`Ledung runs your Claude Code, and the only one on this computer is the Claude desktop app's own copy, ${version} at ${found}; Ledung needs ${floor} or newer. The app keeps that copy for itself, so install Claude Code:`);
   } else if (!version) {
     problem = `Ledung runs your Claude Code, and the version of the one at ${found} couldn't be read. Update it (\`claude update\`) or install it again from ${INSTALL_LINK}.`;
   } else if (!atLeast(version, floor)) {
     problem = `Ledung runs your Claude Code, and yours is ${version}; Ledung needs ${floor} or newer. Update it (\`claude update\`), then press Check again.`;
   } else if (!atLeast(version, required)) {
     warning = app
-      ? `Claude Code ${version} (the Claude desktop app's own copy) is behind the ${required} Ledung was built with; some features may not work until it's updated. The app updates that copy itself, or ${install}.`
+      ? install(`Claude Code ${version} (the Claude desktop app's own copy) is behind the ${required} Ledung was built with; some features may not work until it's updated. The app updates that copy itself, or install Claude Code:`)
       : `Claude Code ${version} is behind the ${required} Ledung was built with; some features may not work until it's updated.`;
   }
   // `claude update` is offered for the user's own program; the desktop app's copy is the app's to update.

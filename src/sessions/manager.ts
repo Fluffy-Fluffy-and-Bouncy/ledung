@@ -89,7 +89,7 @@ import { findTickets } from '../usage/links.ts';
 import { claudeEnvironment, Session, type SessionOptions, type TurnGate } from './session.ts';
 import { ManagerTools } from './manager-tools.ts';
 import {
-  checkContainerSignIn, checkSignIn, commandClaude, containerSignInHelp, dockerExecArgs, installHelp, runCommand, sdkClaudeBinary, shellFolder, shownSignIn, signInCommand, signInHelp, tokenCommand,
+  checkContainerSignIn, checkSignIn, commandClaude, containerSignInHelp, dockerExecArgs, installHelp, runCommand, sdkClaudeBinary, shellFolder, loginHelp, shownSignIn, signInCommand, signInHelp, signInTerminalCommand, tokenCommand, tokenHelp,
   type CommandClaude, type ContainerPlace, type LoginPlace, type SignIn, type SignInContext,
 } from '../accounts/signin.ts';
 import { McpError } from './mcp.ts';
@@ -2462,10 +2462,20 @@ export class SessionManager {
     return signInCommand(account.configDir, program);
   }
 
+  /** What "Open a terminal for me" runs for an account (#550): into its folder, then its sign-in command; null: no Claude Code to start. */
+  signInTerminalFor(name: string): string | null {
+    const program = this.commandClaude.program;
+    if (!program) return null;
+    if (name === DEFAULT_ACCOUNT) return signInTerminalCommand(null, program);
+    const account = this.accounts.get(name);
+    if (!account) throw new UserError(`There is no account named "${name}".`);
+    return signInTerminalCommand(account.configDir, program);
+  }
+
   /** What the page shows for signing in from a terminal (#550): the computer's own login's command, or how to install Claude Code first. */
   signInCommands(): SignInCommands {
     const program = this.commandClaude.program;
-    return { defaultCommand: this.signInCommandFor(DEFAULT_ACCOUNT), installHelp: program ? null : installHelp(this.commandClaude), app: this.commandClaude.app, openTerminal: canOpenTerminal() };
+    return { defaultCommand: this.signInCommandFor(DEFAULT_ACCOUNT), defaultSteps: program ? loginHelp(null, program) : null, installHelp: program ? null : installHelp(this.commandClaude), app: this.commandClaude.app, openTerminal: canOpenTerminal() };
   }
 
   /** Which Claude Code new sessions run; the tests give their own computer. */
@@ -2614,9 +2624,12 @@ export class SessionManager {
   /** An account as the page shows it: how it is signed in (from the last check) and the commands to sign it in (#85). */
   private accountView(a: AccountInfoView): AccountInfoView {
     const data = envSetting('DATA_DIR');
+    const program = this.commandClaude.program;
+    const token = tokenCommand(a.name, { packaged: PACKAGED, appDir: appDir(), dataDir: data ? path.resolve(data) : undefined, platform: process.platform });
     return {
-      ...a, signInKind: shownSignIn(this.signIns.get(a.name)), plan: this.signIns.get(a.name)?.plan ?? null, loginCommand: this.commandClaude.program ? signInCommand(a.configDir, this.commandClaude.program) : undefined,
-      tokenCommand: tokenCommand(a.name, { packaged: PACKAGED, appDir: appDir(), dataDir: data ? path.resolve(data) : undefined, platform: process.platform }),
+      ...a, signInKind: shownSignIn(this.signIns.get(a.name)), plan: this.signIns.get(a.name)?.plan ?? null, loginCommand: program ? signInCommand(a.configDir, program) : undefined,
+      ...(program ? { loginSteps: loginHelp(a.configDir, program) } : {}),
+      tokenCommand: token, tokenSteps: tokenHelp(token, program),
     };
   }
 
@@ -2741,7 +2754,7 @@ export class SessionManager {
     const out = places.filter((_, i) => found[i]!.state === 'out');
     const state: SignIn['state'] = out.length ? 'out' : found.some((f) => f.state === 'unknown') ? 'unknown' : 'in';
     const combined = { state, method: found.find((f) => f.method)?.method ?? null, kind: found.find((f) => f.kind)?.kind ?? null, plan: found.find((f) => f.plan)?.plan ?? null, detail: found.find((f) => f.detail)?.detail ?? null, checkedAt: Date.now() };
-    this.signIns.set(name, { ...combined, help: out.map((p) => this.placeHelp(name, p)).join(' ') });
+    this.signIns.set(name, { ...combined, help: out.map((p) => this.placeHelp(name, p)).join('\n') });
     return combined;
   }
 

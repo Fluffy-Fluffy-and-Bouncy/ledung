@@ -2140,7 +2140,7 @@ export class LedungServer {
       case 'POST accounts/:id/open-terminal': {
         if (this.guard.isPublic(req) || !fromThisComputer(req)) throw new HttpError(403, 'A terminal is opened from the computer Ledung runs on.');
         await this.requirePage(req, url);
-        const command = manager.signInCommandFor(decodeURIComponent(id));
+        const command = manager.signInTerminalFor(decodeURIComponent(id));
         if (!command) throw new UserError('There is no Claude Code here for a terminal to start: install it first, as Settings → Claude & usage → Accounts says.');
         let opened: { name: string; note?: string };
         try {

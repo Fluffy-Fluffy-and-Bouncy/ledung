@@ -7,7 +7,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { checkContainerSignIn, checkSignIn, claudeCall, commandClaude, containerSignInHelp, readAuthStatus, sdkClaudeBinary, shQuote, psQuote, signInCommand, signInHelp, type RunCommand, type SignIn, type SignInContext } from '../src/accounts/signin.ts';
+import { checkContainerSignIn, checkSignIn, claudeCall, commandClaude, containerSignInHelp, readAuthStatus, sdkClaudeBinary, shQuote, psQuote, signInCommand, signInHelp, signInTerminalCommand, type RunCommand, type SignIn, type SignInContext } from '../src/accounts/signin.ts';
+import { firstLine, hasSteps, readSteps, stepsText } from '../src/shared/setup-steps.ts';
 import { parseConfig } from '../src/config.ts';
 import { SessionManager } from '../src/sessions/manager.ts';
 import { openDatabase } from '../src/store/database.ts';
@@ -87,28 +88,71 @@ test("the SDK's own Claude Code answers: an empty login folder is signed out, a 
   assert.equal((await checkSignIn(env, { where: { cwd: base } })).state, 'out', 'elsewhere, without them, it is not');
 });
 
-test('the help says how to sign in for each kind of account', () => {
+/** The commands of a help text's steps, in order, and its steps' words (#550: each command on a line of its own). */
+function commandsOf(help: string): string[] {
+  return readSteps(help).flatMap((p) => ('steps' in p ? p.steps.flatMap((s) => s.commands) : 'command' in p ? [p.command] : []));
+}
+function wordsOf(help: string): string[] {
+  return readSteps(help).flatMap((p) => ('steps' in p ? p.steps.map((s) => s.text) : 'text' in p ? [p.text] : []));
+}
+
+test('the help says how to sign in for each kind of account, as numbered steps with each command on its own line (#550)', () => {
   const mac = { program: '/Users/you/.local/bin/claude', app: false };
   const win = { program: 'C:\\Users\\you\\.local\\bin\\claude.exe', app: false };
-  // Claude Code by its full path: ~/.local/bin is often not on a terminal's PATH (#550).
-  assert.match(signInHelp({ name: 'default', kind: 'default' }, mac, 'darwin'), /`'\/Users\/you\/\.local\/bin\/claude'`.*`\/login`.*`ANTHROPIC_API_KEY`/);
-  assert.match(signInHelp({ name: 'default', kind: 'default' }, win, 'win32'), /PowerShell.*`& 'C:\\Users\\you\\\.local\\bin\\claude\.exe'`.*`\/login`/);
-  // A sign-in folder's sign-in is a command to paste, in the shell's own way of setting the sign-in folder (#342).
-  assert.match(signInHelp({ name: 'home', kind: 'folder', configDir: 'C:\\logins\\home' }, win, 'win32'), /"home".*PowerShell.*`\$env:CLAUDE_SECURESTORAGE_CONFIG_DIR='C:\\logins\\home'; & 'C:\\Users\\you\\\.local\\bin\\claude\.exe'`.*`\/login`/);
-  assert.match(signInHelp({ name: 'home', kind: 'folder', configDir: '/logins/home' }, mac, 'darwin'), /"home".*`CLAUDE_SECURESTORAGE_CONFIG_DIR='\/logins\/home' '\/Users\/you\/\.local\/bin\/claude'`.*`\/login`/);
+  // Claude Code by its full path: ~/.local/bin is often not on a terminal's PATH (#550). First into a folder whose trust
+  // is harmless (Claude Code asks, with "No, exit" chosen: board thread 38), then Claude Code, then /login on its own.
+  const own = signInHelp({ name: 'default', kind: 'default' }, mac, 'darwin');
+  assert.deepEqual(commandsOf(own), ['cd ~/.claude', "'/Users/you/.local/bin/claude'", '/login'], own);
+  assert.match(wordsOf(own).join('\n'), /trust the folder, choose Yes[\s\S]*In Claude Code, type:[\s\S]*ANTHROPIC_API_KEY/);
+  assert.match(own, /^Claude Code is not signed in on this computer\. To sign in:\n1\. Open a terminal and go to/);
+  assert.deepEqual(commandsOf(signInHelp({ name: 'default', kind: 'default' }, win, 'win32')), ['cd ~\\.claude', "& 'C:\\Users\\you\\.local\\bin\\claude.exe'", '/login']);
+  // A sign-in folder's sign-in starts in that folder, in the shell's own way of setting the sign-in folder (#342).
+  const home = signInHelp({ name: 'home', kind: 'folder', configDir: 'C:\\logins\\home' }, win, 'win32');
+  assert.match(home, /"home".*\n1\. Open PowerShell/);
+  assert.deepEqual(commandsOf(home), ["cd 'C:\\logins\\home'", "$env:CLAUDE_SECURESTORAGE_CONFIG_DIR='C:\\logins\\home'; & 'C:\\Users\\you\\.local\\bin\\claude.exe'", '/login']);
+  assert.deepEqual(commandsOf(signInHelp({ name: 'home', kind: 'folder', configDir: '/logins/home' }, mac, 'darwin')), ["cd '/logins/home'", "CLAUDE_SECURESTORAGE_CONFIG_DIR='/logins/home' '/Users/you/.local/bin/claude'", '/login']);
+  // No command inside a sentence, and no /login in a shell command.
+  for (const help of [own, home]) {
+    assert.ok(wordsOf(help).every((w) => !w.includes('`') && !w.includes('claude.exe') && !w.includes("'/")), help);
+    assert.ok(commandsOf(help).filter((c) => c !== '/login').every((c) => !c.includes('/login')));
+  }
   // No other way in: Ledung never points at a token, not even one of the user's own (#342).
   assert.ok(!signInHelp({ name: 'home', kind: 'folder', configDir: '/logins/home' }, mac, 'linux').includes('CLAUDE_CODE_OAUTH_TOKEN'));
   // With only the desktop app's copy, or none: how to install, and no command that would not find Claude Code (#550).
   const app = signInHelp({ name: 'home', kind: 'folder', configDir: '/logins/home' }, { program: null, app: true }, 'darwin');
-  assert.match(app, /desktop app's own copy.*`curl -fsSL https:\/\/claude\.ai\/install\.sh \| bash`.*Check again.*~\/\.zshrc/);
+  assert.match(app, /desktop app's own copy/);
+  assert.deepEqual(commandsOf(app), ['curl -fsSL https://claude.ai/install.sh | bash', `echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.zshrc`]);
+  assert.match(wordsOf(app).at(-1)!, /Check again/);
   assert.ok(!app.includes('CLAUDE_SECURESTORAGE_CONFIG_DIR') && !app.includes('/login'));
   const none = signInHelp({ name: 'default', kind: 'default' }, { program: null, app: false }, 'win32');
-  assert.match(none, /not installed.*PowerShell.*`irm https:\/\/claude\.ai\/install\.ps1 \| iex`/);
+  assert.match(none, /not installed.*\n1\. Open PowerShell and run the installer:/);
+  assert.deepEqual(commandsOf(none), ['irm https://claude.ai/install.ps1 | iex']);
   assert.ok(!none.includes('zshrc'));
   // In a container: Claude Code's /login there, in the account's folder in the container user's home.
   const inBox = containerSignInHelp('work', { container: 'devbox', user: 'dev' }, '~/.ledung-accounts/work');
-  assert.match(inBox, /"work".*inside the container "devbox".*`docker exec -it -u dev devbox sh -c 'CLAUDE_SECURESTORAGE_CONFIG_DIR=\$HOME\/\.ledung-accounts\/work exec claude'`.*`\/login`/);
+  assert.match(inBox, /"work".*inside the container "devbox"/);
+  assert.deepEqual(commandsOf(inBox), ["docker exec -it -u dev devbox sh -c 'CLAUDE_SECURESTORAGE_CONFIG_DIR=$HOME/.ledung-accounts/work exec claude'", '/login']);
   assert.ok(!inBox.includes('"$HOME'), 'no double quotes in the command: PowerShell 5.1 drops them');
+  // Two places' help joined are two lists of steps, each from 1.
+  assert.equal(readSteps(`${home}\n${inBox}`).filter((p) => 'steps' in p).length, 2);
+});
+
+test('"Open a terminal for me" goes to the folder first, then starts Claude Code; a missing folder does not stop it (#550)', () => {
+  assert.equal(signInTerminalCommand(null, '/Users/you/.local/bin/claude', 'darwin'), "cd ~/.claude; '/Users/you/.local/bin/claude'");
+  assert.equal(signInTerminalCommand('C:\\it\'s', 'C:\\c.exe', 'win32'), "cd 'C:\\it''s'; $env:CLAUDE_SECURESTORAGE_CONFIG_DIR='C:\\it''s'; & 'C:\\c.exe'");
+});
+
+test('the steps read back as written: sentences, steps and their commands, a text without steps as it is (#550)', () => {
+  const text = stepsText('Intro.', [{ text: 'Do this:', command: 'run it' }, { text: 'Then type:', command: '/login' }, { text: 'Done.' }], 'After.');
+  assert.equal(text, 'Intro.\n1. Do this:\n    run it\n2. Then type:\n    /login\n3. Done.\nAfter.');
+  assert.deepEqual(readSteps(text), [
+    { text: 'Intro.' },
+    { steps: [{ text: 'Do this:', commands: ['run it'] }, { text: 'Then type:', commands: ['/login'] }, { text: 'Done.', commands: [] }] },
+    { text: 'After.' },
+  ]);
+  assert.ok(hasSteps(text));
+  assert.ok(!hasSteps('Could not start: there is no Claude Code. Install it from x.'));
+  assert.deepEqual(readSteps('Could not start: The account "w" is not signed in.\n1. Go:\n    cd x'), [{ text: 'Could not start: The account "w" is not signed in.' }, { steps: [{ text: 'Go:', commands: ['cd x'] }] }]);
 });
 
 /** A stand-in Claude Code, so the texts don't depend on whether this computer (or CI's) has one installed. */
@@ -141,13 +185,14 @@ test('signed out: the banner says how, and a session start explains it instead o
   assert.deepEqual(manager.accountsEvent().signedOut?.map((s) => s.account), ['default']);
   // The Claude Code found, by its full path (#550).
   assert.ok(manager.signedOut()[0]!.help.includes(STAND_IN), manager.signedOut()[0]!.help);
-  assert.match(manager.signedOut()[0]!.help, /run `[^`]*claude[^`]*` and type `\/login`/);
+  assert.deepEqual(commandsOf(manager.signedOut()[0]!.help).slice(1), [process.platform === 'win32' ? `& '${STAND_IN}'` : `'${STAND_IN}'`, '/login']);
   assert.ok(seen.every((env) => !Object.keys(env).some((k) => k.startsWith('LEDUNG_'))), "Ledung's own settings never reach the check");
 
   const session = await manager.start('p');
   const ended = manager.sessions().find((s) => s.id === session.id)!;
   assert.equal(ended.status, 'ended');
-  assert.match(ended.endReason ?? '', /not signed in.*`\/login`/);
+  assert.match(ended.endReason ?? '', /not signed in/);
+  assert.ok(commandsOf(ended.endReason ?? '').includes('/login'), 'the refused start says how, as steps');
   assert.equal(places.at(-1)?.cwd, folder, "the start's check is asked in the session's folder");
   assert.deepEqual(places.at(-1)?.settings, {}, 'with the settings it gets: none here');
 
@@ -165,14 +210,15 @@ test('signed out with no Claude Code installed: the banner and a refused start s
   answer('out');
   await manager.checkSignIns();
   const help = manager.signedOut()[0]!.help;
-  assert.match(help, /not signed in.*not installed.*Install Claude Code/, help);
+  assert.match(help, /^Claude Code is not signed in on this computer\.\nClaude Code is not installed on this computer\. To install it:\n1\. /, help);
+  assert.ok(commandsOf(help)[0]!.includes('https://claude.ai/install'), help);
   assert.ok(!help.includes('/login'), 'no command to run: there is no Claude Code to start');
   assert.equal(manager.signedOut()[0]!.terminal, undefined);
   assert.equal(manager.accountsEvent().signInCommands?.defaultCommand, null);
   const session = await manager.start('p');
   const ended = manager.sessions().find((s) => s.id === session.id)!;
   assert.equal(ended.status, 'ended');
-  assert.match(ended.endReason ?? '', /Install Claude Code/);
+  assert.match(ended.endReason ?? '', /not installed[\s\S]*run the installer/);
 });
 
 test("a start that would work is not refused: the project's own settings sign it in (review of #333, point 3)", async () => {
@@ -212,7 +258,8 @@ test("an added account is checked with its own login; the computer's own only wh
   assert.equal(seen.at(-1)?.CLAUDE_SECURESTORAGE_CONFIG_DIR, added.configDir, 'checked when added, with its own sign-in folder');
   assert.equal(seen.at(-1)?.CLAUDE_CODE_OAUTH_TOKEN, undefined, 'with no token');
   assert.deepEqual(manager.signedOut().map((s) => s.account), ['work']);
-  assert.match(manager.signedOut()[0]!.help, /"work".*`\/login`/);
+  assert.match(manager.signedOut()[0]!.help, /"work" is not signed in/);
+  assert.deepEqual(commandsOf(manager.signedOut()[0]!.help).at(-1), '/login');
 
   await manager.checkSignIns();
   assert.deepEqual(manager.signedOut().map((s) => s.account), ['default', 'work']);
@@ -287,4 +334,10 @@ test("the first start's check and the banner: the desktop app's copy is not 'fou
   assert.equal(real.terminal, here ? 'default' : null);
   assert.equal(manager.signedOut()[0]!.terminal, here ? true : undefined);
   assert.ok(manager.accountsEvent().signInCommands!.defaultCommand!.includes(program));
+});
+
+test("a one-line place shows the help's first sentence, without the lead-in to its steps (#550)", () => {
+  assert.equal(firstLine('Claude Code is not signed in on this computer. To sign in:\n1. Open a terminal:\n    cd x'), 'Claude Code is not signed in on this computer.');
+  assert.equal(firstLine('exited with code 1'), 'exited with code 1');
+  assert.equal(firstLine('Stopped: see Settings → Config file: here.'), 'Stopped: see Settings → Config file: here.');
 });

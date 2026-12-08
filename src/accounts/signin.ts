@@ -6,7 +6,8 @@
 // is present counts as signed in, and a bad one still fails at the session's first turn.
 import { execFile } from 'node:child_process';
 import path from 'node:path';
-import { commandFor, installCommand, sdkClaudeBinary } from '../runners/claude-program.ts';
+import { commandFor, installSteps, sdkClaudeBinary } from '../runners/claude-program.ts';
+import { stepsText, type SetupStep } from '../shared/setup-steps.ts';
 import type { ClaudeCodeView, ShownSignIn, SignInInfo, SignInKind } from '../shared/protocol.ts';
 
 export type SignIn = Omit<SignInInfo, 'account'>;
@@ -185,26 +186,61 @@ function shellName(platform: string): string {
 }
 
 /**
- * How to install Claude Code when there is none a terminal should start (#550): the native installer's command and,
- * on macOS and Linux, the line that puts it on the shell's PATH, so `claude` works when typed too.
+ * How to install Claude Code when there is none a terminal should start (#550), as numbered steps: the native
+ * installer's command and, on macOS and Linux, the line that puts it on the shell's PATH, so `claude` works when typed too.
  */
-export function installHelp(claude: CommandClaude, platform: string = process.platform): string {
+export function installHelp(claude: CommandClaude, platform: string = process.platform, before: string | null = null): string {
   const why = claude.app
-    ? "The only Claude Code Ledung found is the Claude desktop app's own copy, which the app keeps for itself and isn't for starting from a terminal."
-    : 'Claude Code is not installed on this computer.';
-  const onPath = platform === 'win32'
-    ? ''
-    : " To type `claude` yourself too, add its folder to your shell's PATH: `echo 'export PATH=\"$HOME/.local/bin:$PATH\"' >> ~/.zshrc` (`~/.bashrc` for bash), and open a new terminal.";
-  return `${why} Install Claude Code: in ${shellName(platform)}, run \`${installCommand(platform as NodeJS.Platform)}\`, then press Check again.${onPath}`;
+    ? "The only Claude Code Ledung found is the Claude desktop app's own copy, which the app keeps for itself and isn't for starting from a terminal. Install Claude Code:"
+    : 'Claude Code is not installed on this computer. To install it:';
+  return stepsText(before ? `${before}\n${why}` : why, installSteps(platform, { path: true }));
 }
 
-/** How to sign in, for the page's banner, a refused session start and the first start's check. What to type is between backticks. */
+/**
+ * Where a sign-in terminal starts (#550, Martin's manager, board thread 38): Claude Code asks whether to trust the folder
+ * it starts in, with "No, exit" chosen, so in the home folder Enter quits. In the account's own sign-in folder (the
+ * computer's own login: Claude Code's ~/.claude, which its installer makes), trusting it opens nothing else to it.
+ */
+export function signInFolderCommand(dir: string | null, platform: string = process.platform): string {
+  if (dir === null) return platform === 'win32' ? 'cd ~\\.claude' : 'cd ~/.claude';
+  return `cd ${platform === 'win32' ? psQuote(dir) : shQuote(dir)}`;
+}
+
+/**
+ * What "Open a terminal for me" runs (#550): into the account's folder, then Claude Code on its sign-in. A folder that
+ * isn't there leaves the terminal where it opened, and Claude Code still starts (`;`, not `&&`).
+ */
+export function signInTerminalCommand(dir: string | null, program: string, platform: string = process.platform): string {
+  return `${signInFolderCommand(dir, platform)}; ${signInCommand(dir, program, platform)}`;
+}
+
+/**
+ * Signing in with Claude Code's /login as numbered steps (#550, Simon's review, question #2999): each command on its own
+ * line, what to type inside Claude Code a step of its own. Steps 1 and 2 are what "Open a terminal for me" does.
+ */
+export function loginSteps(dir: string | null, program: string, platform: string = process.platform): SetupStep[] {
+  const own = dir === null;
+  return [
+    { text: `Open ${shellName(platform)} and go to ${own ? "Claude Code's own folder" : "the account's sign-in folder"}:`, command: signInFolderCommand(dir, platform) },
+    { text: own ? 'Start Claude Code:' : 'Start Claude Code on this account:', command: signInCommand(dir, program, platform) },
+    { text: 'If Claude Code asks whether to trust the folder, choose Yes.' },
+    { text: 'In Claude Code, type:', command: '/login' },
+    { text: 'Sign in in the browser that opens, then press Check again.' },
+  ];
+}
+
+/** How to sign in, for the page's banner, a refused session start and the first start's check: numbered steps. */
 export function signInHelp(account: { name: string; kind: 'default' | 'folder'; configDir?: string | null }, claude: CommandClaude, platform: string = process.platform): string {
   const who = account.kind === 'default' ? 'Claude Code is not signed in on this computer.' : `The account "${account.name}" is not signed in.`;
-  if (!claude.program) return `${who} ${installHelp(claude, platform)}`;
-  const run = signInCommand(account.kind === 'default' ? null : account.configDir ?? '', claude.program, platform);
-  const key = account.kind === 'default' ? ', or give Ledung an API key in `ANTHROPIC_API_KEY`' : '';
-  return `${who} In ${shellName(platform)}, run \`${run}\` and type \`/login\`${key}; then press Check again.`;
+  if (!claude.program) return installHelp(claude, platform, who);
+  const dir = account.kind === 'default' ? null : account.configDir ?? '';
+  const key = account.kind === 'default' ? 'Or give Ledung an API key in ANTHROPIC_API_KEY instead.' : null;
+  return stepsText(`${who} To sign in:`, loginSteps(dir, claude.program, platform), key);
+}
+
+/** The steps for signing in in the Settings (#550): the same, without the sentence that says it is signed out. */
+export function loginHelp(dir: string | null, program: string, platform: string = process.platform): string {
+  return stepsText(null, loginSteps(dir, program, platform));
 }
 
 /**
@@ -238,8 +274,21 @@ export function containerSignInCommand(place: ContainerPlace, folder: string): s
   return `docker ${dockerExecArgs(place, '-it').join(' ')} sh -c 'CLAUDE_SECURESTORAGE_CONFIG_DIR=${dir} exec claude'`;
 }
 
-/** How to sign in to an account's login folder inside a container (issue #342). */
-export function containerSignInHelp(name: string, place: ContainerPlace, folder: string): string {
-  const run = containerSignInCommand(place, folder);
-  return `The account "${name}" is not signed in inside the container "${place.container}". On this computer, run \`${run}\` and type \`/login\`; then press Check again.`;
+/** How to sign in to an account's login folder inside a container (issue #342), as numbered steps (#550). */
+export function containerSignInHelp(name: string, place: ContainerPlace, folder: string, platform: string = process.platform): string {
+  return stepsText(`The account "${name}" is not signed in inside the container "${place.container}". To sign in:`, [
+    { text: `On this computer, open ${shellName(platform)} and start Claude Code in the container on this account:`, command: containerSignInCommand(place, folder) },
+    { text: 'If Claude Code asks whether to trust the folder, choose Yes.' },
+    { text: 'In Claude Code, type:', command: '/login' },
+    { text: 'Sign in in the browser that opens, then press Check again.' },
+  ]);
+}
+
+/** Putting a long-lived token into an account's sign-in (#85), as numbered steps (#550): get one, then run Ledung's command. */
+export function tokenHelp(command: string, program: string | null, platform: string = process.platform): string {
+  return stepsText(null, [
+    { text: `Open ${shellName(platform)} and get a long-lived token (it is printed at the end):`, command: `${program ? claudeCall(program, platform) : 'claude'} setup-token` },
+    { text: "Put it into this account's sign-in: run this and paste the token when asked. It goes straight into Claude Code's sign-in; Ledung never receives it.", command },
+    { text: 'Press Check again.' },
+  ]);
 }

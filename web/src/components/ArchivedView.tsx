@@ -4,6 +4,7 @@ import type { Overview, SessionInfo } from '../../../src/shared/protocol.ts';
 import { api } from '../api.ts';
 import { formatTokens } from '../usage/charts.tsx';
 import { formatTime } from './MessageList.tsx';
+import { firstLine } from '../../../src/shared/setup-steps.ts';
 
 export function ArchivedView(props: {
   title: string;
@@ -30,7 +31,7 @@ export function ArchivedView(props: {
                 <button className="link" onClick={() => props.onOpenSession(s.id)}>{s.title}</button>
                 <div className="muted">
                   {s.endedAt ? `ended ${formatTime(s.endedAt)}` : 'ended'}
-                  {s.endReason ? ` · ${s.endReason}` : ''}
+                  {s.endReason ? ` · ${firstLine(s.endReason)}` : ''}
                   {tokens ? ` · ${formatTokens(tokens)}` : ''}
                 </div>
               </div>

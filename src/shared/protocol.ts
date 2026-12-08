@@ -593,8 +593,12 @@ export interface AccountInfoView {
   plan?: string | null;
   /** The command that starts Claude Code on its sign-in folder here, for /login. */
   loginCommand?: string;
+  /** Signing in with /login as numbered steps (#550), the command above among them; read with readSteps. */
+  loginSteps?: string;
   /** The command that puts a long-lived token into its sign-in here, run in the user's own terminal (issue #85). */
   tokenCommand?: string;
+  /** Putting a long-lived token in, as numbered steps (#550). */
+  tokenSteps?: string;
 }
 
 /**
@@ -653,6 +657,8 @@ export interface ClaudeCodeView {
 export interface SignInCommands {
   /** The command that starts Claude Code on the computer's own login; null: none a terminal should start (see installHelp). */
   defaultCommand: string | null;
+  /** Signing in the computer's own login as numbered steps (#550); null with defaultCommand. */
+  defaultSteps: string | null;
   /** How to install Claude Code, when there is none a terminal should start; null: there is one. */
   installHelp: string | null;
   /** The only Claude Code found is the Claude desktop app's own copy. */

@@ -23,6 +23,7 @@ import type { RepoDirectory } from '../src/board/repos.ts';
 import { BoardError } from '../src/board/types.ts';
 import { Updater } from '../src/update/updater.ts';
 import { CHATS, HELPER } from '../src/shared/protocol.ts';
+import { readSteps } from '../src/shared/setup-steps.ts';
 import { FakePasskey } from './fake-passkey.ts';
 import { RelayAdmin } from '../src/remote/admin.ts';
 import { RemoteLink } from '../src/remote/link.ts';
@@ -2397,11 +2398,15 @@ test("'Open a terminal for me' runs only the sign-in command Ledung makes, only 
     const ok = await change(p, { command: 'calc' }, { 'x-ledung-page': page.key });
     assert.equal(ok.status, 200, ok.body);
     assert.equal(JSON.parse(ok.body).opened, 'Test terminal', 'the page says which terminal opened');
-    const shown = paneManager.accountsEvent().accounts.find((a) => a.name === 'term')!.loginCommand!;
-    assert.deepEqual(openedTerminals, [shown]);
-    assert.ok(shown.includes(program) && shown.includes(folder));
+    // Steps 1 and 2 as the page shows them (#550): into the account's folder, then Claude Code on its sign-in.
+    const stepCommands = (steps: string) => readSteps(steps).flatMap((part) => ('steps' in part ? part.steps.flatMap((s) => s.commands) : []));
+    const shown = stepCommands(paneManager.accountsEvent().accounts.find((a) => a.name === 'term')!.loginSteps!);
+    assert.deepEqual(openedTerminals, [`${shown[0]}; ${shown[1]}`]);
+    assert.equal(shown[1], paneManager.accountsEvent().accounts.find((a) => a.name === 'term')!.loginCommand);
+    assert.ok(shown[0]!.startsWith('cd ') && shown[0]!.includes(folder) && shown[1]!.includes(program) && shown[1]!.includes(folder));
     assert.equal((await change('/api/accounts/default/open-terminal', {}, { 'x-ledung-page': page.key })).status, 200);
-    assert.equal(openedTerminals[1], paneManager.accountsEvent().signInCommands?.defaultCommand);
+    const own = stepCommands(paneManager.accountsEvent().signInCommands!.defaultSteps!);
+    assert.equal(openedTerminals[1], `${own[0]}; ${paneManager.accountsEvent().signInCommands?.defaultCommand}`);
     assert.equal((await change('/api/accounts/nobody/open-terminal', {}, { 'x-ledung-page': page.key })).status, 400);
     assert.equal(openedTerminals.length, 2);
   } finally {

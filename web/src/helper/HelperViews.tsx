@@ -9,7 +9,8 @@ import { SETUP_STEPS, stepLine, type HelperInfo, type SetupStepId } from '../../
 import { api, type ClaudeCheck } from '../api.ts';
 import { OpenTerminalButton } from '../projects/AccountsView.tsx';
 import { FolderBrowser } from '../projects/ProjectViews.tsx';
-import { ProblemText, LookedList } from '../components/ClaudeCodeSettings.tsx';
+import { LookedList } from '../components/ClaudeCodeSettings.tsx';
+import { SetupText } from '../components/SetupText.tsx';
 import { CheckInNotice } from '../components/CheckIn.tsx';
 import { ShortcutNotice } from '../components/Shortcuts.tsx';
 import { useShortcuts } from '../useShortcuts.ts';
@@ -79,9 +80,9 @@ export function SetupScreens({ helper, run, here = false }: { helper: HelperInfo
           <li className={check ? (check.problem || (check.app && check.signIn !== 'in') ? 'bad' : check.app ? '' : 'good') : ''}>
             <b>Claude Code installed</b>
             {!check ? <span className="muted"> · checking…</span> : check.problem
-              ? <div className="setup-help"><ProblemText text={check.problem} />{check.looked.length > 0 && <LookedList looked={check.looked} />}</div>
+              ? <div className="setup-help"><SetupText text={check.problem} />{check.looked.length > 0 && <LookedList looked={check.looked} />}</div>
               : check.app
-                ? <><span className="muted"> · only the Claude desktop app's own copy</span>{check.installHelp && <div className="setup-help"><ProblemText text={check.installHelp} /></div>}</>
+                ? <><span className="muted"> · only the Claude desktop app's own copy</span>{check.installHelp && <div className="setup-help"><SetupText text={check.installHelp} /></div>}</>
                 : <span className="muted"> · found</span>}
           </li>
           <li className={check && !check.problem && !(check.app && check.signIn !== 'in') ? (check.signIn === 'in' ? 'good' : 'bad') : ''}>
@@ -89,10 +90,9 @@ export function SetupScreens({ helper, run, here = false }: { helper: HelperInfo
             {!check || check.problem || (check.app && check.signIn !== 'in') ? <span className="muted"> · {check ? 'after Claude Code is installed' : 'checking…'}</span> : check.signIn === 'in'
               ? <span className="muted"> · yes</span>
               : <div className="setup-help">
-                  {check.help ? <ProblemText text={check.help} /> : 'Ledung could not tell whether Claude Code is signed in. Press Check again.'}
-                  {check.terminal && here && (
-                    <div><OpenTerminalButton account={check.terminal} /></div>
-                  )}
+                  {check.help
+                    ? <SetupText text={check.help} first={check.terminal && here ? <OpenTerminalButton account={check.terminal} /> : undefined} />
+                    : 'Ledung could not tell whether Claude Code is signed in. Press Check again.'}
                 </div>}
           </li>
         </ul>
