@@ -230,6 +230,33 @@ test('a jump to a far message loads back to it in one redraw, a page before it w
   assert.equal(ranges.length, 3);
 });
 
+test('loads of earlier messages that overlap (a second hit, Load earlier) show every message once (self-check of #446)', async () => {
+  const all = Array.from({ length: 3000 }, (_, i) => stored(i + 1));
+  // Every read answers a little later, so all three loads are asked before any answer is back.
+  const slow = <T>(v: T) => new Promise<T>((r) => setTimeout(() => r(v), 5));
+  const views: number[][] = [];
+  const open = new OpenSession({
+    send: () => {},
+    messages: async () => all.slice(-PAGE),
+    messagesBefore: (_s, before) => slow(all.filter((m) => m.id < before).slice(-PAGE)),
+    messagesFrom: (_s, before, from) => slow(all.filter((m) => m.id >= from && m.id < before).slice(-5000)),
+    messagesAfter: async () => [],
+    waitingLines: async () => [],
+    changed: (v) => views.push(v.messages.map((m) => m.id)),
+  });
+  open.open('s');
+  await new Promise((r) => setTimeout(r, 0));
+  // Two far jumps and a Load earlier, all asked before any answer is back.
+  await Promise.all([open.loadBackTo(1500), open.loadEarlier(), open.loadBackTo(1200)]);
+  const shown = views.at(-1)!;
+  assert.equal(new Set(shown).size, shown.length, 'no message twice');
+  assert.deepEqual(shown, [...shown].sort((a, b) => a - b), 'in order');
+  assert.equal(shown.at(-1), 3000);
+  // Back past the last target with a page before it: 1200 − 500 = 700 at the latest.
+  assert.ok(shown[0]! <= 700, `starts at ${shown[0]}`);
+  assert.deepEqual(shown, Array.from({ length: 3001 - shown[0]! }, (_, i) => i + shown[0]!), 'one unbroken stretch');
+});
+
 test('a new term drops the old answers, even one still on its way; the run asks on with next by itself', async () => {
   const waiting: Array<() => void> = [];
   const asked: string[] = [];

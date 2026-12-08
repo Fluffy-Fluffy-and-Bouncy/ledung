@@ -46,15 +46,20 @@ export function ChatSearch(props: {
     return () => clearTimeout(timer);
   }, [term, tools, run]);
 
+  /** The latest click: an older click's load that ends later doesn't jump or clear the newer one's line. */
+  const clicks = useRef(0);
   const loadThenJump = async (hit: SearchHit, count: number) => {
+    const click = clicks.current;
     setLoad({ hit, count, asking: false });
     const ok = await props.loadBackTo(hit.messageId);
+    if (click !== clicks.current) return;
     setLoad(null);
     if (ok) props.onJump(hit);
     else setProblem('The earlier messages could not be loaded. Try again.');
   };
 
   const jump = async (hit: SearchHit) => {
+    const click = ++clicks.current;
     setProblem(null);
     setLoad(null);
     const first = props.firstLoaded;
@@ -64,6 +69,7 @@ export function ChatSearch(props: {
     }
     try {
       const { count } = await api.messagesBetween(props.sessionId, hit.messageId, first);
+      if (click !== clicks.current) return;
       if (count > BIG_LOAD) setLoad({ hit, count, asking: true });
       else await loadThenJump(hit, count);
     } catch (e) {
