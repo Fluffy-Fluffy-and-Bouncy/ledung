@@ -224,7 +224,6 @@ export function resumedState(info: SessionInfo): {
 let exercised425 = false;
 let exercised96 = false;
 let exercised160 = false;
-let exercised514 = false;
 
 /** How long the sidebar's read of which projects have a flow waits for one project (a container's docker exec). */
 const WORKFLOWS_READ_MS = 5000;
@@ -4178,10 +4177,7 @@ export class SessionManager {
       // The one it replaced never got going (issue #514): out of the sidebar by itself once ended (issue #515).
       if (existing && this.store.getSession(existing.id)?.status === 'ended') {
         // What waited for it goes to the new one (issue #514): start_manager's message to a manager that ended at once.
-        if (this.store.moveInbox(existing.id, info.id) && !exercised514) {
-          exercised514 = true;
-          exercisedLine('EXERCISED #514 a fresh manager took the waiting messages of one that never got going');
-        }
+        this.store.moveInbox(existing.id, info.id);
         if (!existing.archivedAt) this.archive(existing.id, 'Ledung (a new manager replaced it)');
       }
     }
