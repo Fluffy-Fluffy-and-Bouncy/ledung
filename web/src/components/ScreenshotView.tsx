@@ -12,6 +12,7 @@ import { carriedFrom, emptyDraft, fillGaps, shotDrafts as drafts, verdictCount, 
 import { Markdown } from './Markdown.tsx';
 import { formatTime } from './MessageList.tsx';
 import { imageUrl, ProjectImage } from './ProjectImage.tsx';
+import { ZoomOverlay } from './ZoomImage.tsx';
 import { usePlainTyping } from '../usePlainTyping.ts';
 import { pinsShotTop } from '../shotPin.ts';
 import { coarsePointer } from '../coarsePointer.ts';
@@ -92,6 +93,8 @@ export function ScreenshotView(props: {
     return 'to' in first ? first.to : 0;
   });
   const [noteFocus, setNoteFocus] = useState(0);
+  // The shot opened large and zoomable (issue #552); ‹ › and the verdict keys still work under it.
+  const [zoomed, setZoomed] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   /** When Send showed the shots still without a verdict (issue #138); a later send sends them as "no verdict". */
@@ -273,7 +276,7 @@ export function ScreenshotView(props: {
         {/* On a narrow screen the image and a verdict bar under it stay at the top while the slip scrolls (issue #177). */}
         <div className="shot-top" ref={top}>
           <div className="stage">
-            <ProjectImage key={`${q.id}:${index}`} sessionId={q.sessionId} path={shot.path} alt={`${shot.group} ${shownFile(shot.path)}`} />
+            <ProjectImage key={`${q.id}:${index}`} sessionId={q.sessionId} path={shot.path} alt={`${shot.group} ${shownFile(shot.path)}`} onClick={() => setZoomed(true)} />
             {order.length > 1 && (
               <>
                 <button className="nav l" onClick={() => go(k - 1)} aria-label="Previous screenshot">‹</button>
@@ -281,6 +284,14 @@ export function ScreenshotView(props: {
               </>
             )}
           </div>
+          {zoomed && (
+            <ZoomOverlay
+              src={imageUrl(q.sessionId, shot.path)}
+              alt={`${shot.group} ${shownFile(shot.path)}`}
+              caption={<>{shot.group} · {shownFile(shot.path)} <span className="muted">· {k + 1} / {order.length} · wheel or pinch to zoom, drag to move</span></>}
+              onClose={() => setZoomed(false)}
+            />
+          )}
           {open && <div className="shot-vbar" role="group" aria-label="Your verdict">{verdicts}</div>}
         </div>
         <nav className="strip" aria-label="Screenshots">

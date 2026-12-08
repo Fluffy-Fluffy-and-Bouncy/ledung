@@ -773,7 +773,7 @@ export type QuestionStatus = 'open' | 'answered' | 'withdrawn';
 /** A verdict on a screenshot: the Shot Judge's right, off and can't tell (issue #60). */
 export type ShotVerdict = 'pass' | 'fail' | 'unsure';
 
-/** A screenshot attached to a question (issue #60): a PNG or JPEG inside the asking session's project folder. */
+/** A screenshot attached to a question (issue #60): a PNG or JPEG, or since issue #552 a GIF or WebP, inside the asking session's project folder. */
 export interface QuestionShot {
   /** Relative to the project folder, with forward slashes; checked when asked. */
   path: string;

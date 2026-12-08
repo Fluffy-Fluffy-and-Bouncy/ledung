@@ -1782,7 +1782,7 @@ test("a review's evidence takes a board attachment from a manager's own project'
   fs.writeFileSync(path.join(boardCache, 'org', 'board', 'outbox', '0123456789ab-1.txt'), 'held');
   assert.throws(() => ev('m1', 'board:org/board/outbox/0123456789ab-1.txt'), /Only a file received with a board post/);
   assert.throws(() => ev('s1', '../ledung-secret.png'), /Evidence 1 \(\.\.\/ledung-secret\.png\) can't be attached: Only files inside the project folder/);
-  assert.throws(() => ev('s1', 'a.svg'), /only PNG and JPEG images and \.txt, \.log or \.md text files/);
+  assert.throws(() => ev('s1', 'a.svg'), /only PNG, JPEG, GIF and WebP images and \.txt, \.log or \.md text files/);
 });
 
 // Issue #160, docs/steps/relay.md steps 3-5: the public name a relay delivers to 127.0.0.1. Only a live paired
@@ -3877,7 +3877,7 @@ test("a container project's files: signed in, inside its folder, the approved ty
     const [shot, notes] = await keep('ct1', [{ file: 'shot.png', as: 'shot' }, { file: 'notes.md', as: 'evidence' }]);
     assert.match(shot!, /^container:[0-9a-f]{32}\/shot\.png$/);
     assert.match(notes!, /^container:[0-9a-f]{32}\/notes\.md$/);
-    await assert.rejects(keep('ct1', [{ file: 'notes.md', as: 'shot' }]), /Screenshot 1 \(notes\.md\) can't be attached: notes\.md is not a PNG or JPEG image\. Nothing was asked\./);
+    await assert.rejects(keep('ct1', [{ file: 'notes.md', as: 'shot' }]), /Screenshot 1 \(notes\.md\) can't be attached: notes\.md is not a PNG, JPEG, GIF or WebP image\. Nothing was asked\./);
     await assert.rejects(keep('ct1', [{ file: 'locked/plan.md', as: 'evidence' }]), /locked project/);
     fs.writeFileSync(path.join(app, 'shot.png'), 'changed since');
     assert.equal((await get(`/api/sessions/ct1/image?path=${encodeURIComponent(shot!)}`)).status, 200, 'the copy, not the file now');
