@@ -459,15 +459,48 @@ export class Store {
    * The newest `limit` messages of a session, oldest first; with `beforeId`, the ones before it; with `afterId`,
    * the first `limit` after it, so a page that reconnects adds what it missed instead of reloading (issue #178).
    */
-  listMessages(sessionId: string, opts: { beforeId?: number; afterId?: number; limit?: number } = {}): StoredMessage[] {
+  listMessages(sessionId: string, opts: { beforeId?: number; afterId?: number; fromId?: number; limit?: number } = {}): StoredMessage[] {
     const limit = Math.min(opts.limit ?? 500, 5000);
     if (opts.afterId) {
       return this.db.prepare('SELECT * FROM messages WHERE session_id = ? AND id > ? ORDER BY id ASC LIMIT ?').all(sessionId, opts.afterId, limit).map(toMessage);
+    }
+    // From `fromId` up to before `beforeId`, the newest `limit` of them: a search hit's jump loads back to it in one go
+    // instead of one page and one redraw per 500 (issue #446).
+    if (opts.fromId && opts.beforeId) {
+      return this.db.prepare('SELECT * FROM messages WHERE session_id = ? AND id >= ? AND id < ? ORDER BY id DESC LIMIT ?')
+        .all(sessionId, opts.fromId, opts.beforeId, limit).map(toMessage).reverse();
     }
     const rows = opts.beforeId
       ? this.db.prepare('SELECT * FROM messages WHERE session_id = ? AND id < ? ORDER BY id DESC LIMIT ?').all(sessionId, opts.beforeId, limit)
       : this.db.prepare('SELECT * FROM messages WHERE session_id = ? ORDER BY id DESC LIMIT ?').all(sessionId, limit);
     return rows.map(toMessage).reverse();
+  }
+
+  /** How many of a session's messages there are, or from `fromId` up to before `beforeId` (issue #446). */
+  countMessages(sessionId: string, opts: { fromId?: number; beforeId?: number } = {}): number {
+    const r = this.db.prepare('SELECT COUNT(*) AS n FROM messages WHERE session_id = ? AND id >= ? AND id < ?')
+      .get(sessionId, opts.fromId ?? 0, opts.beforeId ?? Number.MAX_SAFE_INTEGER) as { n: number };
+    return Number(r.n);
+  }
+
+  /**
+   * One slice of a session's messages for the conversation search (issue #446): the `size` newest before `beforeId`
+   * (`low`, the oldest id of it, and `count` how many), and of those the rows whose stored JSON holds `needle` once
+   * lower-cased, newest first. SQLite's lower() folds ASCII only; a null needle returns every row of the slice.
+   * `cutCheck`: also say whether a tool result of the slice was stored cut (src/store/trim.ts).
+   */
+  searchSlice(sessionId: string, beforeId: number, size: number, needle: string | null, cutCheck = false): { low: number; count: number; rows: StoredMessage[]; cut: boolean } {
+    const slice = this.db.prepare('SELECT MIN(id) AS low, COUNT(*) AS n FROM (SELECT id FROM messages WHERE session_id = ? AND id < ? ORDER BY id DESC LIMIT ?)')
+      .get(sessionId, beforeId, size) as { low: number | null; n: number };
+    const count = Number(slice.n);
+    if (!count) return { low: 0, count: 0, rows: [], cut: false };
+    const low = Number(slice.low);
+    const cut = cutCheck && !!this.db.prepare(`SELECT 1 AS x FROM messages WHERE session_id = ? AND id >= ? AND id < ? AND kind = 'sdk' AND instr(data, '"ledung_cut":') > 0 LIMIT 1`)
+      .get(sessionId, low, beforeId);
+    const rows = needle === null
+      ? this.db.prepare('SELECT * FROM messages WHERE session_id = ? AND id >= ? AND id < ? ORDER BY id DESC').all(sessionId, low, beforeId)
+      : this.db.prepare('SELECT * FROM messages WHERE session_id = ? AND id >= ? AND id < ? AND instr(lower(data), ?) > 0 ORDER BY id DESC').all(sessionId, low, beforeId, needle);
+    return { low, count, rows: rows.map(toMessage), cut };
   }
 
   /**

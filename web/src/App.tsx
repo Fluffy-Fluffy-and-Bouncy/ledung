@@ -64,7 +64,9 @@ import { useDraft } from './useDraft.ts';
 import { readDraft, writeDraft } from './drafts.ts';
 import { dropProblem, dropToken, insertAt, splitDropped } from './drops.ts';
 import { useStableCallback } from './useStableCallback.ts';
-import { canInterrupt, escapeClosesMenu, isToolCallsKey, MCP_STATUS_LABEL, sessionControls, showsMcp, TOOL_CALLS_KEY } from './sessionMenu.ts';
+import { canInterrupt, escapeClosesMenu, isSearchKey, isToolCallsKey, MCP_STATUS_LABEL, SEARCH_KEY, sessionControls, showsMcp, TOOL_CALLS_KEY } from './sessionMenu.ts';
+import { ChatSearch } from './components/ChatSearch.tsx';
+import type { SearchHit } from '../../src/shared/message-text.ts';
 import { formatTokens, LimitMeters, pct, prLabel } from './usage/charts.tsx';
 import { contextShare } from './usage/SessionsTab.tsx';
 import { SessionUsagePanel } from './usage/SessionUsage.tsx';
@@ -783,6 +785,7 @@ export function App() {
               run={run}
               focusQuestion={conversationFromHash(hash)?.questionId ?? null}
               focusMessage={messageFromHash(hash)?.messageId ?? null}
+              focusTool={!!messageFromHash(hash)?.tool}
               cameFrom={deskState().ledungFrom ?? null}
               onOpenQuestion={(id) => open(`q:${id}`)}
               onOpenWaitingFor={openWaitingFor}
@@ -1342,8 +1345,10 @@ export function SessionView(props: {
   run: (action: () => Promise<unknown>) => Promise<void>;
   /** The question to scroll to and highlight (issue #61), or null. */
   focusQuestion: number | null;
-  /** The message to scroll to and highlight, an attached reply's (issue #369), or null. */
+  /** The message to scroll to and highlight, an attached reply's (issue #369) or a search hit's (issue #446), or null. */
   focusMessage?: number | null;
+  /** The search hit was in a tool call or its output (issue #446). */
+  focusTool?: boolean;
   /** Opened from Waiting for you with Go to conversation: where Back returns. */
   cameFrom: CameFrom | null;
   onOpenQuestion: (id: number) => void;
@@ -1444,6 +1449,40 @@ export function SessionView(props: {
   const openWaitingFor = useStableCallback((id: string, inChat?: boolean) => props.onOpenWaitingFor?.(id, inChat));
   const boardRepo = ledung.board?.projects[session.project]?.repo;
   const openBoardThread = useStableCallback((id: string) => props.onOpenBoardThread(boardRepo!, id));
+
+  /** Shows tool calls, remembered like the switch: a search hit in one is jumped to (issue #446). */
+  const showTools = useStableCallback(() => {
+    if (showTechnical) return;
+    try {
+      localStorage.setItem(`ledung.technical.${session.id}`, '1');
+    } catch {
+      // Not remembered; fine.
+    }
+    setShowTechnical(true);
+  });
+  /** The conversation search (issue #446): open, hidden on a phone after a jump (kept with its results), or closed. */
+  const [search, setSearch] = useState<'open' | 'hidden' | null>(null);
+  useEffect(() => setSearch(null), [session.id]);
+  const loadBackTo = useCallback((id: number) => ledung.loadBackTo(id), [ledung.loadBackTo]);
+  const loadBackInChat = useCallback((id: number) => void ledung.loadBackTo(id), [ledung.loadBackTo]);
+  const jumpToHit = (hit: SearchHit) => {
+    if (hit.technical) showTools();
+    const to = messageHash(session.id, hit.messageId, hit.technical);
+    // The same hit again: the address doesn't change, so the chat is scrolled to it here.
+    if (location.hash === to) document.querySelector('.mc-focus > *')?.scrollIntoView({ block: 'center' });
+    // In place of the address, not a new history entry per hit.
+    else location.replace(to);
+    if (typeof matchMedia === 'function' && matchMedia(NARROW_QUERY).matches) setSearch('hidden');
+  };
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || !isSearchKey(e)) return;
+      e.preventDefault();
+      setSearch('open');
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
 
   const toggleTechnical = () => {
     setShowTechnical((v) => {
@@ -1554,6 +1593,7 @@ export function SessionView(props: {
         <SessionMenu
           before={<>
             {hasWorkflow && <button className={`small files-toggle${flowPane && hasWorkflow ? ' on' : ''}`} aria-pressed={flowPane && hasWorkflow} title={`${session.project}'s workflow and its runs${session.runBlock ? `, this session's marked` : ''}`} onClick={toggleFlowPane}>Workflow</button>}
+            <button className={`small files-toggle${search === 'open' ? ' on' : ''}`} aria-pressed={search === 'open'} title={`Search this whole conversation, also what is not loaded (${SEARCH_KEY})`} onClick={() => setSearch((v) => (v === 'open' ? null : 'open'))}>Search</button>
             <button className={`small files-toggle${pane ? ' on' : ''}`} aria-pressed={pane} title="This session's files and what it changed (a test feature)" onClick={togglePane}>Files</button>
           </>}
           session={session}
@@ -1626,6 +1666,9 @@ export function SessionView(props: {
             sessionId={session.id}
             focusQuestion={props.focusQuestion}
             focusMessage={props.focusMessage ?? null}
+            focusTool={props.focusTool}
+            onLoadBackTo={loadBackInChat}
+            onReveal={showTools}
             onOpenQuestion={openQuestion}
             onOpenWaitingFor={openWaitingFor}
             onOpenBoardThread={boardRepo ? openBoardThread : undefined}
@@ -1647,6 +1690,20 @@ export function SessionView(props: {
               ]} />} />
           <Composer session={session} tint={tint} run={run} quoteInto={quoteInto} actionsInto={composerActions} bangShell={ledung.bangShell} />
         </div>
+        {search && (
+          <ChatSearch
+            key={session.id}
+            sessionId={session.id}
+            showTechnical={showTechnical}
+            userName={isHelper && ledung.userName === 'the user' ? 'You' : ledung.userName}
+            assistantName={isHelper ? 'Ledung Helper' : 'Claude'}
+            firstLoaded={ledung.messages[0]?.id ?? null}
+            hidden={search === 'hidden'}
+            loadBackTo={loadBackTo}
+            onJump={jumpToHit}
+            onClose={() => setSearch(null)}
+          />
+        )}
         {showUsage && <SessionUsagePanel sessionId={session.id} onClose={() => setShowUsage(false)} />}
         {files.length > 0 && (
           <FileViewer

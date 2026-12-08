@@ -20,6 +20,9 @@
   --warn-border: light-dark(#e7b84a, #a37a1f);
   --danger: light-dark(#b3261e, #f28b82);
   --ok: light-dark(#2e7d32, #81c995);
+  /* The term in a conversation search hit (issue #446): amber on dark, designed; a plain highlighter on light. */
+  --search-mark-bg: light-dark(#ffe28a, #6b5414);
+  --search-mark-text: light-dark(#1c1f26, #fff2c2);
   --dot-running: light-dark(#3b63c4, #7aa2f7);
   --dot-waiting: light-dark(#d08a00, #f2b84b);
   --dot-idle: light-dark(#2e7d32, #81c995);
@@ -444,9 +447,11 @@ button.link { background: none; border: none; padding: 0; color: var(--accent); 
 .card.question-done { background: var(--panel); border-color: var(--border); }
 .card.question-done.withdrawn { opacity: 0.7; }
 /* Go to conversation (issue #61): the question you came for, highlighted with a short pulse; the way back to Waiting for you. */
-.card.focus, .msg.assistant.focus { outline: 3px solid var(--accent); outline-offset: 2px; animation: focus-pulse 1.2s ease-out 2; }
+/* A jump to a message marks whichever item it landed on (issues #369, #446); the mark itself adds no box. */
+.mc-focus { display: contents; }
+.card.focus, .mc-focus > * { outline: 3px solid var(--accent); outline-offset: 2px; animation: focus-pulse 1.2s ease-out 2; }
 @keyframes focus-pulse { 0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--accent) 55%, transparent); } 100% { box-shadow: 0 0 0 14px transparent; } }
-@media (prefers-reduced-motion: reduce) { .card.focus, .msg.assistant.focus { animation: none; } }
+@media (prefers-reduced-motion: reduce) { .card.focus, .mc-focus > * { animation: none; } }
 .chat-thumbs { display: flex; gap: 0.3rem; flex-wrap: wrap; margin: 0.3rem 0; }
 .chat-thumbs img { width: 96px; height: 60px; object-fit: cover; border-radius: 5px; border: 1px solid var(--border); }
 .came-from { display: flex; align-items: center; gap: 0.6rem; padding: 0.35rem 1rem; background: var(--user-bg); border-bottom: 1px solid var(--border); font-size: 0.85em; }
@@ -487,6 +492,26 @@ button.conv svg, .conv-row svg { width: 16px; height: 16px; }
 /* Chat beside the file panel */
 .session-body { flex: 1; display: flex; min-height: 0; }
 .chat-column { flex: 1; display: flex; flex-direction: column; min-width: 0; }
+/* The conversation search (issue #446): a narrow panel at the chat's right edge; a sheet over the chat on a phone. */
+.chat-search-panel { width: min(26rem, 40%); flex-shrink: 0; display: flex; flex-direction: column; min-height: 0; border-left: 1px solid var(--border); background: var(--panel); }
+.chat-search-panel.hidden { display: none; }
+.chat-search-head { display: flex; align-items: center; gap: 0.4rem; padding: 0.5rem 0.6rem 0.3rem; }
+.chat-search-box { flex: 1; min-width: 0; padding: 0.4rem 0.55rem; font: inherit; color: var(--text); background: var(--bg); border: 1px solid var(--border); border-radius: 6px; }
+.chat-search-box:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
+.chat-search-tools { padding: 0 0.75rem 0.45rem; font-size: 0.85em; border-bottom: 1px solid var(--border); }
+.chat-search-body { flex: 1; overflow-y: auto; padding: 0.5rem 0.6rem 1rem; display: flex; flex-direction: column; gap: 0.45rem; }
+.chat-search-hint, .chat-search-cut { margin: 0.2rem 0.15rem; font-size: 0.85em; }
+.chat-search-progress { font-size: 0.82em; padding: 0 0.15rem; }
+.chat-search-load { padding: 0.45rem 0.6rem; border-radius: 6px; background: var(--panel-2); border: 1px solid var(--border); font-size: 0.88em; }
+.chat-search-load.asking { background: var(--warn-bg); border-color: var(--warn-border); }
+.chat-search-problem { padding: 0.45rem 0.6rem; border-radius: 6px; border: 1px solid var(--danger); color: var(--danger); font-size: 0.88em; }
+.chat-search-hits { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 0.3rem; }
+.chat-search-hit { display: grid; grid-template-columns: minmax(0, 1fr); justify-items: stretch; gap: 0.15rem; width: 100%; text-align: left; padding: 0.4rem 0.55rem; font: inherit; color: var(--text); background: var(--panel-2); border: 1px solid transparent; border-radius: 6px; cursor: pointer; }
+.chat-search-hit:hover, .chat-search-hit:focus-visible { border-color: var(--accent); }
+.chat-search-hit-meta { display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: baseline; font-size: 0.78em; color: var(--muted); }
+.chat-search-hit-text { font-size: 0.88em; line-height: 1.35; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+.chat-search-hit mark { background: var(--search-mark-bg); color: var(--search-mark-text); border-radius: 2px; padding: 0 1px; }
+.chat-search-further { align-self: center; }
 .file-panel { width: var(--chat-pane-w, min(50%, 760px)); position: relative; flex-shrink: 0; display: flex; flex-direction: column; border-left: 1px solid var(--border); background: var(--panel); }
 .file-head { display: flex; align-items: center; gap: 0.5rem; padding: 0.5rem 0.75rem; border-bottom: 1px solid var(--border); }
 .file-head .copy-button { position: static; opacity: 1; }
@@ -713,6 +738,7 @@ a.file-link { text-decoration-style: dotted; }
 .session-head .phone-back { display: none; }
 @media (max-width: 760px) {
   .file-panel { position: fixed; inset: 0; width: 100%; z-index: 10; border-left: none; padding-top: env(safe-area-inset-top, 0px); }
+  .chat-search-panel { position: fixed; inset: 0; width: 100%; z-index: 10; border-left: none; padding-top: env(safe-area-inset-top, 0px); }
   .app { flex-direction: column; }
   /* In the column a flex item is at least as tall as its content, so without this .main grew to the whole chat and
      the page scrolled instead of the message list, Waiting for you and Settings (issue #169). */

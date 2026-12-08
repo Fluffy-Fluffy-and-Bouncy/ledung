@@ -24,15 +24,18 @@ export function conversationFromHash(hash: string): { sessionId: string; questio
   return m ? { sessionId: m[1]!, questionId: m[2] ? Number(m[2]) : null } : null;
 }
 
-/** A session's conversation scrolled to one of its messages: an attached reply's link (issue #369). */
-export function messageHash(sessionId: string, messageId: number): string {
-  return `#/s/${sessionId}/m/${messageId}`;
+/**
+ * A session's conversation scrolled to one of its messages: an attached reply's link (issue #369), or a search hit
+ * (issue #446), whose `tool` says it was in a tool call or its output, so the jump lands on the call.
+ */
+export function messageHash(sessionId: string, messageId: number, tool = false): string {
+  return `#/s/${sessionId}/m/${messageId}${tool ? '/t' : ''}`;
 }
 
 /** The session and the message to scroll to, from an address made by messageHash; null for any other address. */
-export function messageFromHash(hash: string): { sessionId: string; messageId: number } | null {
-  const m = hash.match(/^#\/s\/([\w-]+)\/m\/(\d+)$/);
-  return m ? { sessionId: m[1]!, messageId: Number(m[2]) } : null;
+export function messageFromHash(hash: string): { sessionId: string; messageId: number; tool?: true } | null {
+  const m = hash.match(/^#\/s\/([\w-]+)\/m\/(\d+)(\/t)?$/);
+  return m ? { sessionId: m[1]!, messageId: Number(m[2]), ...(m[3] ? { tool: true as const } : {}) } : null;
 }
 
 /**
@@ -78,4 +81,21 @@ export function lastOwnMessage<T extends { type: string; byLedung?: boolean }>(i
     if (it.type === 'user' && !it.byLedung) return it;
   }
   return null;
+}
+
+/**
+ * The item a jump to message `id` lands on (issue #446): of the items made from it, a tool call when the hit was in
+ * one (`tool`), else the first that is drawn, else the first. -1: none is loaded.
+ */
+export function focusedItem<T extends { mids?: number[] }>(
+  items: readonly T[], id: number, tool: boolean, isToolItem: (it: T) => boolean, shows: (i: number) => boolean,
+): number {
+  const of: number[] = [];
+  items.forEach((it, i) => { if (it.mids?.includes(id)) of.push(i); });
+  if (!of.length) return -1;
+  if (tool) {
+    const t = of.find((i) => isToolItem(items[i]!));
+    if (t !== undefined) return t;
+  }
+  return of.find(shows) ?? of[0]!;
 }

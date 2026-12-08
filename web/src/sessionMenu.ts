@@ -80,3 +80,15 @@ export const isToolCallsKey = (e: Key): boolean =>
  */
 export const escapeClosesMenu = (e: { key: string; defaultPrevented: boolean; isComposing: boolean }): boolean =>
   e.key === 'Escape' && !e.defaultPrevented && !e.isComposing;
+
+/** What the search button's title shows for the conversation search's key (issue #446). */
+export const SEARCH_KEY = 'Ctrl+Shift+F';
+
+/**
+ * Ctrl+Shift+F opens the conversation search (issue #446), Ctrl on a Mac too, like Ctrl+O. Ctrl+F and ⌘F stay the
+ * browser's and the desktop app's find bar (desktop/keys.ts takes them without Shift only). By the letter typed, and
+ * by the physical key where it types no Latin letter, as Ctrl+O.
+ */
+export const isSearchKey = (e: Key): boolean =>
+  e.ctrlKey && e.shiftKey && !e.metaKey && !e.altKey && !e.isComposing &&
+  (/^[a-z]$/i.test(e.key) ? e.key.toLowerCase() === 'f' : e.code === 'KeyF');

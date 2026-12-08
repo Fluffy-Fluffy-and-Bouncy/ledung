@@ -26,6 +26,11 @@ export type OpenSessionDeps = {
   messages(sessionId: string): Promise<StoredMessage[]>;
   /** The page before `beforeId`. */
   messagesBefore(sessionId: string, beforeId: number): Promise<StoredMessage[]>;
+  /**
+   * The messages from `fromId` up to before `beforeId`, oldest first, the newest 5000 of them at most (#446). Left out,
+   * a load back goes a page at a time.
+   */
+  messagesFrom?(sessionId: string, beforeId: number, fromId: number): Promise<StoredMessage[]>;
   /** The messages after `afterId`, oldest first, a page at most. */
   messagesAfter(sessionId: string, afterId: number): Promise<StoredMessage[]>;
   /** The session's "Waiting for you" lines from message `fromId` on, as stored now. */
@@ -151,6 +156,35 @@ export class OpenSession {
     if (this.id !== sessionId) return;
     this.hasEarlier = list.length >= PAGE;
     this.set([...list, ...this.shown]);
+  }
+
+  /**
+   * Loads every earlier message back to message `targetId` and a page before it, in one go and one redraw rather than
+   * a page and a redraw per 500: a search hit's jump (issue #446). The page still holds one unbroken stretch. False:
+   * the session changed meanwhile.
+   */
+  async loadBackTo(targetId: number): Promise<boolean> {
+    const sessionId = this.id;
+    const first = this.shown[0];
+    if (!sessionId || !first) return false;
+    if (targetId >= first.id) return true;
+    const got: StoredMessage[][] = [];
+    // At most 5000 an answer, newest first: ask again before the oldest one got until the target is in.
+    for (let before = first.id; before > targetId; ) {
+      const list = await (this.deps.messagesFrom?.(sessionId, before, targetId) ?? this.deps.messagesBefore(sessionId, before));
+      if (this.id !== sessionId) return false;
+      if (!list.length) break;
+      got.unshift(list);
+      before = list[0]!.id;
+    }
+    // A page before the target, so it isn't the very first message drawn and "Load earlier" still knows there is more.
+    const oldest = got[0]?.[0]?.id ?? first.id;
+    const context = await this.deps.messagesBefore(sessionId, oldest);
+    if (this.id !== sessionId) return false;
+    this.hasEarlier = context.length >= PAGE;
+    // Live messages may have come meanwhile: what is shown now stays, after what was loaded.
+    this.set([...context, ...got.flat(), ...this.shown]);
+    return true;
   }
 
   private async load(sessionId: string): Promise<void> {
