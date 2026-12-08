@@ -9,6 +9,15 @@ together, are in [CHANGELOG.md](CHANGELOG.md). Online: https://projectledung.com
 ([docs/changes/README.md](docs/changes/README.md)); `npm run publish:dev` and `npm run publish:public` fold them in
 here under the version they publish, and push the result to main.
 
+## v5.10 — 2026-12-08 19:45 CET
+- In the Files pane, a picture or video opened from the tree has ‹ › with its place in the folder, and the Right and Left arrow keys go to the next and previous picture or video there, wrapping round (#558)
+- A workflow outcome can name a check: when a session reports it, Ledung runs the project's command for that check (project → Workflow → Outcome checks) and refuses the step if it says no (#497)
+- The Runs list shows a refused step with what the check printed, and **Take "…" anyway** takes it with your name; your own answers are never checked (#497)
+- The builder's outcome panel edits an outcome's check: its name, the line that passes it and the outcome to report instead (#497)
+- A chat's header has Search (Ctrl+Shift+F): it finds text anywhere in the session's conversation, also what the page has not loaded, and a hit jumps there, loading the earlier messages up to it. (#446)
+- Tool calls and their output are searched with "Also tool calls and output" ticked; a jump to one switches Show tool calls on. (#446)
+- A jump to a message now lands on any kind of item (your message, an event, a tool call), not only a reply. (#446)
+
 ## v5.9 — 2026-12-08 13:55 CET
 - A question's screenshots and a review's evidence can be animated GIF or WebP, kept as they are and played on the question page (#552)
 - Click a screenshot to open it large; zoom with the wheel or a pinch, sharp pixels from 100 %, drag to move, Esc to close, on the phone too (#552)
