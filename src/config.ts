@@ -111,6 +111,26 @@ const DevShipSetting = z.string().min(1).refine((p) => {
   }
 }, 'is not a valid regular expression').optional();
 
+/** How long an outcome check may run (#497) when the setting names no time: a minute, within 5 s to 5 min. */
+export const FLOW_CHECK_SECONDS = 60;
+/**
+ * The commands for the outcome checks its flows name (#497, Martin 2026-12-08, Ledung question #2076 "b"), by the
+ * check's name: run by Ledung itself, in the run's folder, when a session reports a checked outcome, so a new or changed
+ * one is the person's alone, as the worktree setup command is (src/projects/gate.ts). None: no outcome is checked.
+ */
+const FlowChecksSetting = z.record(
+  z.string(),
+  z.object({
+    command: z.string().trim().min(1, 'Give the command the check runs.').max(2000),
+    timeoutSeconds: z.number().int().min(5, 'A check may run 5 to 300 seconds.').max(300, 'A check may run 5 to 300 seconds.').optional(),
+  }).strict(),
+).superRefine((checks, ctx) => {
+  // Said in words here: a key rule on the record itself reads only "Invalid key in record".
+  for (const name of Object.keys(checks)) {
+    if (!/^[a-z0-9][a-z0-9-]{0,47}$/.test(name)) ctx.addIssue({ code: 'custom', path: [name], message: `A check's name is lower case letters, digits and "-" (at most 48), as the flow names it; "${name}" is not.` });
+  }
+}).optional();
+
 /**
  * The message board between managers (docs/steps/message-board.md): the limits, the same for every
  * board. Which repo a project uses, its allowlist and the front desk are per project, set in the page
@@ -313,6 +333,7 @@ const LocalProject = z.object({
   followFlow: z.boolean().optional(),
   /** Run in a run's new worktree (workflow part 3f), as a "!" command would: copying caches, installing; none: nothing. */
   worktreeSetup: z.string().min(1).max(2000).optional(),
+  flowChecks: FlowChecksSetting,
   /** The Claude account its manager and sessions use; none: whatever Claude Code is logged in as. */
   account: z.string().min(1).optional(),
   /** The session profile its manager and its sessions start with (#20); none: the config's default. */
@@ -363,6 +384,7 @@ const DockerProject = z.object({
   followFlow: z.boolean().optional(),
   /** Run in a run's new worktree (workflow part 3f), as a "!" command would: copying caches, installing; none: nothing. */
   worktreeSetup: z.string().min(1).max(2000).optional(),
+  flowChecks: FlowChecksSetting,
   account: z.string().min(1).optional(),
   profiles: RoleProfilesSetting.optional(),
   skills: SkillChoicesSetting.optional(),

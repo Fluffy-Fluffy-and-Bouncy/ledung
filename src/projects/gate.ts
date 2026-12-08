@@ -1,6 +1,6 @@
 // Project settings that loosen what reaches the user (issue #107). A change that removes a sensitive
 // pattern, gives the manager a new grant, lets its project tools run unasked, lets it change projects' settings (#306) or sets a new dev ship
-// command or worktree setup command (part 3f) lets through what used to reach the user, so the server asks for the open page's key, like a
+// command, worktree setup command (part 3f) or outcome check command (#497) lets through what used to reach the user, so the server asks for the open page's key, like a
 // sensitive decision (#104). Every other setting, and every tightening, still needs only the cookie
 // (issue #107's Done bullet: "Other settings changes still work with the cookie").
 import type { ProjectConfig } from '../config.ts';
@@ -26,7 +26,23 @@ export function loosensGate(before: ProjectConfig | null, after: Record<string, 
   // The worktree setup command (part 3f) is run by Ledung itself at each run's start, past every prompt and pattern
   // (final review of part 3, finding 1): a new or changed one is the user's alone, as a grant is.
   return newText(after.managerGrant, before?.managerGrant) || newText(after.devShipCommand, before?.devShipCommand)
-    || newText(after.worktreeSetup, before?.worktreeSetup);
+    || newText(after.worktreeSetup, before?.worktreeSetup) || newCheckCommand(after.flowChecks, before?.flowChecks);
+}
+
+/**
+ * An outcome check's command (#497) is run by Ledung itself when a session reports a checked outcome, past every prompt,
+ * as the worktree setup command is: a new one, or a changed command, is the user's alone. A changed time limit or a
+ * removed check runs nothing new. Anything sent that isn't a map of checks counts as loosening, so a malformed body is
+ * never harmless.
+ */
+function newCheckCommand(sent: unknown, had: Record<string, { command: string }> | undefined): boolean {
+  if (sent === undefined || sent === null) return false;
+  if (typeof sent !== 'object' || Array.isArray(sent)) return true;
+  return Object.entries(sent as Record<string, unknown>).some(([name, check]) => {
+    const command = record(check).command;
+    if (typeof command !== 'string') return true;
+    return !had || !Object.hasOwn(had, name) || had[name]!.command !== command;
+  });
 }
 
 function newText(sent: unknown, had: string | undefined): boolean {

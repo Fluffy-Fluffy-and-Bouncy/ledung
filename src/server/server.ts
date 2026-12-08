@@ -2201,6 +2201,12 @@ export class LedungServer {
         await manager.stopRunFromPage(decodeURIComponent(id), decodeURIComponent(parts[3] ?? ''));
         return;
       }
+      // A step an outcome check refused, taken anyway (#497): the person's alone, from the open page; no session tool does it.
+      case 'POST projects/:id/runs/:id/take': {
+        this.requireOpenPage(req);
+        await manager.takeRunAnyway(decodeURIComponent(id), decodeURIComponent(parts[3] ?? ''));
+        return;
+      }
       // A queued run started past its limit (part 3f): the person's alone, from the open page, as it starts sessions.
       case 'POST projects/:id/runs/:id/start': {
         this.requireOpenPage(req);

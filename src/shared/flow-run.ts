@@ -28,6 +28,34 @@ export interface RunStep {
   note?: string;
   /** For a step of a fork's branch (#193): the branch, by the fork outcome's word ("Code", "Tests"). */
   branch?: string;
+  /**
+   * The outcome's check (#497), when it has one: it passed; it was not run, since the project has no command for it;
+   * or it said no and the person took the step anyway.
+   */
+  check?: { name: string; result: 'passed' | 'unchecked' | 'anyway' };
+}
+
+/**
+ * A session's step Ledung refused because the outcome's check said no (#497). Kept on the run, not in its history,
+ * which holds only the steps taken; the latest only, and gone once the run moves on from that block. The person's
+ * Take anyway applies it.
+ */
+export interface RunRefusal {
+  block: string;
+  /** The outcome's word as reported. */
+  word: string;
+  /** What the session handed on with it, shortened, for Take anyway. */
+  note?: string;
+  branch?: string;
+  check: string;
+  /** failed: the check said no; timeout: it ran out of time; start: its command could not start. */
+  why: 'failed' | 'timeout' | 'start';
+  /** What it printed, at most six lines. */
+  lines: string[];
+  /** The outcome the flow says to report instead; none: it names none. */
+  instead?: string;
+  by: string;
+  at: number;
 }
 
 /**
@@ -94,6 +122,8 @@ export interface FlowRun {
    * coordinator resumed since stays as it is.
    */
   retired: string[];
+  /** The latest step a check refused (#497), while the run is still at that block; null: none. */
+  refused?: RunRefusal | null;
   startedAt: number;
   updatedAt: number;
 }

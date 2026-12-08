@@ -7,7 +7,7 @@
 // Comment frames (#446) are rectangles round blocks: moving one moves the blocks inside it. A project may have several
 // flows (#447): the builder edits them together as a workspace, one draft each, sharing the rules and texts, so one
 // undo history and one save cover them all.
-import { BLOCK_KINDS, DEFAULT_FLOW, FLOW_FILE, flowFileOf, FLOW_IN_FOLDER, linkedTexts, MANAGER_FILE, RULES_FILE, WRITABLE_FLOW_FILE, type BlockKind, type Flow, type FlowBlock, type FlowFileWrite, type FlowFrame, type FlowOrigin, type FlowOutcome, type FlowOverlay, type FlowProblem, type FlowSubstep, type FlowTidy, type FlowView, type FlowWorktree } from '../../src/shared/flow.ts';
+import { BLOCK_KINDS, DEFAULT_FLOW, FLOW_FILE, flowFileOf, FLOW_IN_FOLDER, linkedTexts, MANAGER_FILE, RULES_FILE, WRITABLE_FLOW_FILE, type BlockKind, type Flow, type FlowBlock, type FlowFileWrite, type FlowFrame, type FlowOrigin, type FlowOutcome, type FlowOutcomeCheck, type FlowOverlay, type FlowProblem, type FlowSubstep, type FlowTidy, type FlowView, type FlowWorktree } from '../../src/shared/flow.ts';
 import { checkFlow, checkFlowCalls, machinePathIn, parseFlow, personGatedFlows } from '../../src/shared/flow-check.ts';
 import { ownCredit } from '../../src/shared/flow-origin.ts';
 import { blockSize, layoutFlow } from './flowLayout.ts';
@@ -190,10 +190,10 @@ export function flowOf(draft: Draft): Flow {
 const TOP_FIELDS = ['version', 'title', 'author', 'release', 'origin', 'start', 'manager', 'worktree', 'limit', 'tidy', 'oneRunPerRef'];
 const BLOCK_FIELDS = ['id', 'kind', 'title', 'flow', 'session', 'runs', 'continues', 'context', 'model', 'profile', 'brief', 'ask', 'person', 'timer', 'guard', 'parallel', 'limit', 'substeps', 'outcomes', 'at'];
 const SUBSTEP_FIELDS = ['id', 'kind', 'title', 'brief', 'model', 'when', 'outcomes'];
-const OUTCOME_FIELDS = ['word', 'to', 'times', 'end'];
+const OUTCOME_FIELDS = ['word', 'to', 'times', 'end', 'check'];
 const OVERLAY_FIELDS = ['id', 'title', 'file', 'blocks'];
 const FRAME_FIELDS = ['id', 'title', 'colour', 'at', 'size'];
-const NESTED: Record<string, string[]> = { at: ['x', 'y'], timer: ['every', 'of', 'clock'], guard: ['$comment', 'minHours', 'when'], size: ['width', 'height'] };
+const NESTED: Record<string, string[]> = { check: ['name', 'pass', 'else'], at: ['x', 'y'], timer: ['every', 'of', 'clock'], guard: ['$comment', 'minHours', 'when'], size: ['width', 'height'] };
 /** Lists of parts with fields of their own, merged one by one by place when the list is as long as it was. */
 const NESTED_LISTS: Record<string, string[]> = { outcomes: OUTCOME_FIELDS };
 
@@ -576,9 +576,24 @@ export function setOutcome(draft: Draft, key: string, index: number, patch: Part
     if (o.times === undefined) delete o.times;
     if (o.to === undefined) delete o.to;
     if (o.end === undefined) delete o.end;
+    if (o.check === undefined) delete o.check;
     outs[index] = o;
     return [outs, keys];
   });
+}
+
+/**
+ * Sets an outcome's check (#497): its name, the line that passes it, the outcome to report instead. An empty pass or
+ * instead is taken out; with all three empty the check goes. Fields of the check this Ledung doesn't know stay, as
+ * the write-back keeps a part's unknown fields.
+ */
+export function setOutcomeCheck(draft: Draft, key: string, index: number, patch: Partial<FlowOutcomeCheck>): Draft {
+  const was = draft.blocks.find((b) => b.key === key)?.block.outcomes?.[index];
+  if (!was) return draft;
+  const next: Partial<FlowOutcomeCheck> = { ...(was.check ?? { name: '' }), ...patch };
+  for (const f of ['pass', 'else'] as const) if (!next[f]?.trim()) delete next[f];
+  if (!next.name?.trim() && next.pass === undefined && next.else === undefined) return setOutcome(draft, key, index, { check: undefined });
+  return setOutcome(draft, key, index, { check: { ...next, name: next.name ?? '' } });
 }
 
 /** Takes an outcome out; the canvas keeps every block where it is. */

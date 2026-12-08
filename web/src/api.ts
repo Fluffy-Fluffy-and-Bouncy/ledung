@@ -466,6 +466,8 @@ export const api = {
   dismissOrigin: (project: string) => call<FlowView>('POST', `/api/projects/${encodeURIComponent(project)}/flow/dismiss-origin`),
   /** The person stops a run from the Runs list. */
   stopRun: (project: string, run: string) => call<void>('POST', `/api/projects/${encodeURIComponent(project)}/runs/${encodeURIComponent(run)}/stop`),
+  /** Takes a step an outcome check refused, anyway (#497): the person's word. */
+  takeRun: (project: string, run: string) => call<void>('POST', `/api/projects/${encodeURIComponent(project)}/runs/${encodeURIComponent(run)}/take`),
   /** Starts a queued run past its limit (part 3f). */
   startRun: (project: string, run: string) => call<void>('POST', `/api/projects/${encodeURIComponent(project)}/runs/${encodeURIComponent(run)}/start`),
   /** A manager's proposed workflow change (part 3e), for its review page. */

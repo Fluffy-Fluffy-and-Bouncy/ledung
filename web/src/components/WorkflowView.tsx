@@ -328,8 +328,9 @@ export function WorkflowView({ project, profiles, onSettings, shownFlow, onShowF
   // "Start anyway" for a queued run (part 3f); the live connection brings the change.
   const startRun = (id: string) => api.startRun(project, id).then(() => null, (e: Error) => e.message);
   const stopRun = (id: string) => api.stopRun(project, id).then(() => null, (e: Error) => e.message);
+  const takeRun = (id: string) => api.takeRun(project, id).then(() => null, (e: Error) => e.message);
   const follow = followLine(flow);
-  const runsPanel = <RunsPanel runs={runs} chosen={chosenRun} onChoose={chooseRun} flowTitle={flowNameTitle} error={runsError} follow={follow} onStart={startRun} onStop={stopRun} sessions={sessions} blockTitle={(f, id) => flows.find((x) => x.name === f)?.flow?.blocks.find((b) => b.id === id)?.title ?? id} />;
+  const runsPanel = <RunsPanel runs={runs} chosen={chosenRun} onChoose={chooseRun} flowTitle={flowNameTitle} error={runsError} follow={follow} onStart={startRun} onStop={stopRun} onTake={takeRun} sessions={sessions} blockTitle={(f, id) => flows.find((x) => x.name === f)?.flow?.blocks.find((b) => b.id === id)?.title ?? id} />;
   const managerShown = manager && !!view?.flow?.manager;
   const showDiagram = !narrow || diagramOnPhone;
   const source = view?.source;
@@ -454,7 +455,7 @@ export function WorkflowView({ project, profiles, onSettings, shownFlow, onShowF
             {narrow && runs.length > 0 && (
               <details className="flow-runs-fold" open={runs.some(openRun)}>
                 <summary>Runs ({runs.filter(openRun).length} under way)</summary>
-                <RunsPanel runs={runs} chosen={chosenRun} onChoose={chooseRun} flowTitle={flowNameTitle} error={runsError} heading={false} follow={follow} onStart={startRun} onStop={stopRun} sessions={sessions} blockTitle={(f, id) => flows.find((x) => x.name === f)?.flow?.blocks.find((b) => b.id === id)?.title ?? id} />
+                <RunsPanel runs={runs} chosen={chosenRun} onChoose={chooseRun} flowTitle={flowNameTitle} error={runsError} heading={false} follow={follow} onStart={startRun} onStop={stopRun} onTake={takeRun} sessions={sessions} blockTitle={(f, id) => flows.find((x) => x.name === f)?.flow?.blocks.find((b) => b.id === id)?.title ?? id} />
               </details>
             )}
             {narrow && (

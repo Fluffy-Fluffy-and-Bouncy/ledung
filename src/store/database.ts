@@ -970,6 +970,12 @@ const MIGRATIONS: Migration[] = [
     const columns = db.prepare('PRAGMA table_info(sessions)').all() as { name: string }[];
     if (!columns.some((c) => c.name === 'refused_calls')) db.exec('ALTER TABLE sessions ADD COLUMN refused_calls INTEGER NOT NULL DEFAULT 0');
   },
+  // A run's latest step an outcome check refused (issue #497), as JSON (RunRefusal): kept apart from its history,
+  // which code reads as the steps taken. Null: none. Only when missing, as the entry above.
+  (db) => {
+    const columns = db.prepare('PRAGMA table_info(flow_runs)').all() as { name: string }[];
+    if (!columns.some((c) => c.name === 'refused')) db.exec('ALTER TABLE flow_runs ADD COLUMN refused TEXT');
+  },
 ];
 
 const UNPRICED_DAILY = `

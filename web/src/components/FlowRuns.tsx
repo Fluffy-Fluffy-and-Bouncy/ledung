@@ -2,7 +2,7 @@
 // it, a counted pin's progress ("Failed 2 of 3"), and the Runs list beside the rules, each run's flow, block, state and
 // history; choosing one marks its path through the diagram.
 import { useEffect, useState } from 'react';
-import type { FlowRun } from '../../../src/shared/flow-run.ts';
+import type { FlowRun, RunRefusal, RunStep } from '../../../src/shared/flow-run.ts';
 import { openRun as open, placeInLine, runSessions } from '../flowRuns.ts';
 import type { SessionInfo } from '../../../src/shared/protocol.ts';
 import { conversationHash } from '../conversation.ts';
@@ -29,8 +29,13 @@ function stateLine(r: FlowRun, blockTitle: (flow: string, id: string) => string,
   return r.state === 'waiting' ? `waiting at ${at} for ${since(r.atSince)}` : `at ${at}`;
 }
 
+/** Why a step was refused (#497), as the Runs list says it before the check's name. */
+const REFUSED_WHY: Record<RunRefusal['why'], string> = { failed: 'refused by its check', timeout: 'refused: no answer in time from its check', start: 'refused: could not start its check' };
+/** What a step's check did (#497), after the step in the history. */
+const STEP_CHECK: Record<NonNullable<RunStep['check']>['result'], string> = { passed: 'passed its check', unchecked: 'not checked: no command for its check', anyway: 'taken anyway past its check' };
+
 /** The Runs list (part 3c): open ones first, then the latest ended; a run chosen shows its history and marks its path. */
-export function RunsPanel({ runs, chosen, onChoose, flowTitle, blockTitle, error, heading = true, follow, onStart, onStop, sessions }: {
+export function RunsPanel({ runs, chosen, onChoose, flowTitle, blockTitle, error, heading = true, follow, onStart, onStop, onTake, sessions }: {
   runs: readonly FlowRun[]; chosen: string | null; onChoose: (id: string | null) => void;
   flowTitle: (name: string) => string; blockTitle: (flow: string, id: string) => string;
   /** The runs could not be read: said, rather than shown as none. */
@@ -43,10 +48,13 @@ export function RunsPanel({ runs, chosen, onChoose, flowTitle, blockTitle, error
   onStart?: (id: string) => Promise<string | null>;
   /** Stop for a run under way (final review of part 3): the error, if it couldn't. */
   onStop?: (id: string) => Promise<string | null>;
+  /** "Take … anyway" for a step an outcome check refused (#497): the error, if it couldn't. */
+  onTake?: (id: string) => Promise<string | null>;
   /** Every session the page knows, archived ones too: the chosen run's are linked under its history (#402). */
   sessions?: readonly SessionInfo[];
 }) {
   const [starting, setStarting] = useState<string | null>(null);
+  const [taking, setTaking] = useState<string | null>(null);
   const [startError, setStartError] = useState<{ id: string; text: string } | null>(null);
   /** The run whose Stop is being confirmed, or being sent. */
   const [stopping, setStopping] = useState<{ id: string; sent: boolean } | null>(null);
@@ -87,6 +95,23 @@ export function RunsPanel({ runs, chosen, onChoose, flowTitle, blockTitle, error
               <span className="flow-run-title"><span className="mono">{r.id}</span> {r.title}{r.ref ? <span className="chip">{r.ref}</span> : null}</span>
               <span className="muted">{flowTitle(r.flow)} · {stateLine(r, blockTitle, runs)}{r.parent ? ` · for ${r.parent.run}` : ''}</span>
             </button>
+            {open(r) && r.refused && (
+              // A session's step its outcome's check refused (#497): on the run, with the person's Take anyway.
+              <div className="flow-run-refused">
+                <span><strong>Refused</strong> {formatTime(r.refused.at)} {blockTitle(r.flow, r.refused.block)}{r.refused.branch ? ` ("${r.refused.branch}" branch)` : ''}: <strong>{r.refused.word}</strong> <span className="muted">by {r.refused.by}</span>, {REFUSED_WHY[r.refused.why]} "{r.refused.check}"{r.refused.instead ? <>; the flow says report <strong>{r.refused.instead}</strong> instead</> : ''}.</span>
+                {r.refused.lines.length > 0 && <pre className="flow-run-refused-lines">{r.refused.lines.join('\n')}</pre>}
+                {onTake && (
+                  <span className="flow-run-actions">
+                    <button className="small" disabled={taking === r.id} title="Your word is never checked: the step is taken as reported, with your name in the history" onClick={async () => {
+                      setTaking(r.id);
+                      const problem = await onTake(r.id);
+                      setTaking(null);
+                      setStartError(problem ? { id: r.id, text: problem } : null);
+                    }}>{taking === r.id ? 'Taking…' : `Take "${r.refused.word}" anyway`}</button>
+                  </span>
+                )}
+              </div>
+            )}
             {open(r) && ((r.state === 'queued' && onStart) || (onStop && r.id === chosen)) && (
               <div className="flow-run-actions">
                 {r.state === 'queued' && onStart && (
@@ -120,6 +145,7 @@ export function RunsPanel({ runs, chosen, onChoose, flowTitle, blockTitle, error
                   {r.history.map((h, i) => (
                     <li key={i}>
                       <span className="muted">{formatTime(h.at)}</span> {blockTitle(r.flow, h.block)}: <strong>{h.word}</strong>{h.n > 1 ? ` (${h.n}×)` : ''} <span className="muted">by {h.by}</span> → {h.to === null ? 'end' : blockTitle(r.flow, h.to)}
+                      {h.check && <span className="muted"> · {STEP_CHECK[h.check.result]} "{h.check.name}"</span>}
                       {h.note && <div className="muted flow-run-note">{h.note}</div>}
                     </li>
                   ))}
