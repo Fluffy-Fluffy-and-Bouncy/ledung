@@ -1495,7 +1495,7 @@ export class SessionManager {
       // Not signed in: the start says how to sign in instead of failing on the first turn (issue #333). In a
       // container without an account it is the container's own login, which Ledung doesn't look at.
       signInRefusal: project.runner === 'local'
-        ? (where: SignInContext) => this.noteSignIn(info.id, project.account ?? null, this.switchRefusal(info.id, project.account ?? DEFAULT_ACCOUNT, this.signInRefusal(project.account ?? DEFAULT_ACCOUNT, where)))
+        ? (where: SignInContext) => this.noteSignIn(info.id, project.account && project.account !== DEFAULT_ACCOUNT ? project.account : null, this.switchRefusal(info.id, project.account ?? DEFAULT_ACCOUNT, this.signInRefusal(project.account ?? DEFAULT_ACCOUNT, where)))
         : project.account ? () => this.noteSignIn(info.id, project.account!, this.switchRefusal(info.id, project.account!, this.containerSignInRefusal(project.account!, { container: project.container, user: project.user || undefined }))) : undefined,
       runner: this.runnerFor(project, info), store: this.store, publish: this.publish, model: info.requestedModel ?? undefined, defaultModel: defaultModelFor(project, info.role),
       // Read from the stored session on every start, resume and reattach, so it is kept as the model is (issue #202).
