@@ -146,8 +146,28 @@ test('the staged package pins every dependency to the lockfile, through its pack
     ? spawnSync(process.execPath, [npmCli, 'pack', '--dry-run', '--json'], { cwd: stage, encoding: 'utf8' })
     : spawnSync(process.platform === 'win32' ? 'npm.cmd' : 'npm', ['pack', '--dry-run', '--json'], { cwd: stage, encoding: 'utf8', shell: process.platform === 'win32' });
   assert.equal(packed.status, 0, packed.stderr);
-  const files = (JSON.parse(packed.stdout)[0].files as { path: string }[]).map((f) => f.path);
+  const files = packedFiles(packed.stdout);
   assert.ok(files.includes('npm-shrinkwrap.json'), files.join(', '));
+});
+
+type Packed = { files: { path: string }[] };
+/**
+ * The files `npm pack --dry-run --json` lists for the one package packed. npm 11 prints a list with one entry per
+ * package; npm 12 an object keyed by package name (issue #461, found on npm 12.2.2).
+ */
+function packedFiles(stdout: string): string[] {
+  const out = JSON.parse(stdout) as Packed[] | Record<string, Packed>;
+  const entries = Array.isArray(out) ? out : Object.values(out);
+  assert.equal(entries.length, 1, `one package packed: ${stdout.slice(0, 200)}`);
+  return entries[0]!.files.map((f) => f.path);
+}
+
+test("the npm pack listing is read in npm 11's list form and npm 12's form keyed by name (issue #461)", () => {
+  // Trimmed from what `npm pack --dry-run --json` printed for a one-file package under npm 11.20.0 and npm 12.2.3.
+  const entry = { id: 'x-pkg@1.0.0', name: 'x-pkg', version: '1.0.0', filename: 'x-pkg-1.0.0.tgz', files: [{ path: 'a.txt', size: 3, mode: 420 }, { path: 'package.json', size: 53, mode: 420 }] };
+  assert.deepEqual(packedFiles(JSON.stringify([entry])), ['a.txt', 'package.json']);
+  assert.deepEqual(packedFiles(JSON.stringify({ 'x-pkg': entry })), ['a.txt', 'package.json']);
+  assert.throws(() => packedFiles('[]'), /one package packed/);
 });
 
 test('a production dependency for some platforms only, other than the Agent SDK\'s copies, stops the build instead of going missing (review of PR #441)', () => {
