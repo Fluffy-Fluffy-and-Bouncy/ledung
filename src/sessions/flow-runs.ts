@@ -4,9 +4,11 @@
 // counts it, takes the counted outcome on its Nth time and the plain one otherwise, moves the run and says what to do
 // at the next block. Ledung never picks the outcome from text (#1184), and the workflow guides: no locks (#1183).
 import type { QuestionInfo, RunBlock, SessionInfo, StoredMessage } from '../shared/protocol.ts';
-import { DEFAULT_FLOW, DEFAULT_TIDY, endingKey, flowFileOf, ordinal, STOPPED_ENDING, type Flow, type FlowBlock } from '../shared/flow.ts';
+import { DEFAULT_FLOW, DEFAULT_TIDY, endingKey, flowFileOf, ordinal, STOPPED_ENDING, type Flow, type FlowBlock, type FlowOutcomeCheck } from '../shared/flow.ts';
 import { makeWorktree, removeWorktree, type WorktreeHost } from './run-worktrees.ts';
-import { decideStep, OPEN_STATES, outcomeList, runLabel, startBlock, type FlowRun, type RunBranch, type RunFork, type RunStep } from '../shared/flow-run.ts';
+import { checkSaid, runCheck, type CheckCommand, type CheckResult } from './outcome-check.ts';
+import { FLOW_CHECK_SECONDS } from '../config.ts';
+import { decideStep, OPEN_STATES, outcomeList, runLabel, startBlock, type FlowRun, type RunBranch, type RunFork, type RunRefusal, type RunStep } from '../shared/flow-run.ts';
 import { inFolder, sessionOf } from '../shared/flow-check.ts';
 import { exercisedLine } from '../platform/exercised.ts';
 import { ACCEPTED, CHANGES_NEEDED, optionAnswer, ownDecision, questionText, stepTier, type QuestionDetails, type QuestionOption, type QuestionRun } from '../shared/questions.ts';
@@ -84,6 +86,11 @@ export interface FlowRunsPorts {
   worktreeHost(project: string): WorktreeHost | null;
   /** The project's setup command for a new worktree (its settings); none: nothing is run. */
   worktreeSetup(project: string): string | undefined;
+  /**
+   * The project's command for an outcome check, by the check's name (#497): run through `worktreeHost`'s shell when a
+   * session reports that outcome. None (or no port): the outcome is taken unchecked, and the reply says so.
+   */
+  flowCheck?(project: string, name: string): CheckCommand | undefined;
   /** Sessions not ended that work in this folder (review of 3f): a worktree is never removed under them. */
   workingIn(project: string, folder: string): string[];
   /** Every session a run's blocks started, a block's earlier ones too (a new session on each visit). */
@@ -115,6 +122,30 @@ function briefPlace(folder: string, brief: string): string {
 
 /** EXERCISED #142 is logged once per run of Ledung, not per step. */
 let exercised142 = false;
+/** EXERCISED #497 the same: once an outcome check has run. */
+let exercised497 = false;
+
+/** A check's name as the flow format allows it (#497): any other names no command. */
+const ID_NAME = /^[a-z0-9][a-z0-9-]{0,47}$/;
+
+/** What a step records of its outcome's check (#497). */
+type StepCheck = NonNullable<RunStep['check']>;
+
+/** A session's step waiting for its outcome's check (#497): what to run, and what to take or refuse after. */
+interface PendingCheck {
+  run: string;
+  block: string;
+  /** The word as reported, and the outcome's own word it matched. */
+  word: string;
+  said: string;
+  note?: string;
+  by: string;
+  branch?: string;
+  check: FlowOutcomeCheck;
+  command: CheckCommand;
+  /** The run's history length when it was asked: any step since means the run moved. */
+  steps: number;
+}
 
 /** How long a person block waits for its coordinator's write-up before Ledung asks its own card (#291; kept at 10, Simon 2026-11-17, #2032). */
 export const WRITE_UP_MINUTES = 10;
@@ -281,7 +312,12 @@ export class FlowRuns {
   step(callerId: string, args: { run: string; outcome: string; note?: string; block?: string; stop?: boolean }): Promise<string> {
     const caller = this.p.getSession(callerId);
     if (!caller) return Promise.reject(new FlowRunError('Your session is not known to Ledung.'));
-    return this.one(caller.project, async () => {
+    // A checked outcome (#497) comes back to be checked outside the project's queue, so a slow check holds no other run.
+    return this.stepIn(callerId, caller.project, args).then((r) => (typeof r === 'string' ? r : this.checkedStep(caller.project, r)));
+  }
+
+  private stepIn(callerId: string, project: string, args: { run: string; outcome: string; note?: string; block?: string; stop?: boolean }): Promise<string | PendingCheck> {
+    return this.one(project, async () => {
       const run = this.ownRun(callerId, args.run);
       if (run.state === 'ended' || run.state === 'stopped') throw new FlowRunError(`${runLabel(run)} has ${run.state === 'ended' ? `ended (${run.ending})` : 'been stopped'}; start a new run for more work.`);
       if (args.stop) {
@@ -297,7 +333,9 @@ export class FlowRuns {
         const branch = this.pickBranch(run, flow, args.block);
         const at = flow.blocks.find((b) => b.id === branch.at);
         if (!at) throw new FlowRunError(`The "${branch.word}" branch of ${runLabel(run)} is at "${branch.at}", which is no block of the flow any more. Stop it with stop: true, and start it again.`);
-        return this.applyStep(flows, flow, run, at, args.outcome, this.who(callerId), args.note, branch.word);
+        const pending = this.checkOf(flow, run, at, args, this.who(callerId), branch.word);
+        if (pending && 'command' in pending) return pending;
+        return this.applyStep(flows, flow, run, at, args.outcome, this.who(callerId), args.note, branch.word, pending?.unchecked);
       }
       // Only for one position: a run in a fork goes by its branches' blocks, whatever became of the fork's (self-check, 4).
       const block = flow.blocks.find((b) => b.id === run.at);
@@ -305,7 +343,104 @@ export class FlowRuns {
       if (args.block?.trim() && args.block.trim().toLowerCase() !== block.id && args.block.trim().toLowerCase() !== block.title.toLowerCase()) {
         throw new FlowRunError(`${runLabel(run)} is at "${block.title}" (${block.id}), not "${args.block.trim()}": nothing was recorded. flow_status shows its history.`);
       }
-      return this.applyStep(flows, flow, run, block, args.outcome, this.who(callerId), args.note);
+      const pending = this.checkOf(flow, run, block, args, this.who(callerId));
+      if (pending && 'command' in pending) return pending;
+      return this.applyStep(flows, flow, run, block, args.outcome, this.who(callerId), args.note, undefined, pending?.unchecked);
+    });
+  }
+
+  // --- outcome checks (#497) -------------------------------------------------------------------------
+
+  /**
+   * The check a session's step must pass first (#497): the outcome it would take names one and the project has a
+   * command for it (a check to run); names one with no command (taken unchecked, and said so); or none (null). A word
+   * that is no outcome of the block is left for applyStep to refuse in its own words.
+   */
+  private checkOf(flow: Flow, run: FlowRun, block: FlowBlock, args: { outcome: string; note?: string }, by: string, branch?: string): PendingCheck | { unchecked: StepCheck } | null {
+    let decision;
+    try {
+      decision = decideStep(flow, block.id, args.outcome, run.counts[block.id]);
+    } catch {
+      return null;
+    }
+    const check = decision.outcome?.check;
+    if (!check) return null;
+    const command = ID_NAME.test(check.name) ? this.p.flowCheck?.(run.project, check.name) : undefined;
+    if (!command) return { unchecked: { name: check.name, result: 'unchecked' } };
+    return {
+      run: run.id, block: block.id, word: args.outcome, said: decision.kind === 'end' ? decision.word : decision.outcome!.word, note: args.note, by,
+      ...(branch ? { branch } : {}), check, command, steps: run.history.length,
+    };
+  }
+
+  /**
+   * Runs a step's check outside the project's queue (#497), then, back in it, takes the step when it passed or records
+   * the refusal when not. A run that moved meanwhile (another step, a person's answer, a stop) has nothing recorded.
+   */
+  private async checkedStep(project: string, p: PendingCheck): Promise<string> {
+    const before = this.p.runs.get(p.run);
+    const seconds = p.command.timeoutSeconds ?? FLOW_CHECK_SECONDS;
+    const host = this.p.worktreeHost(project);
+    const env: Record<string, string> = {
+      FLOW_RUN: p.run, FLOW_REF: before?.ref ?? '', FLOW_TITLE: before?.title ?? '', FLOW_NAME: before?.flow ?? '', FLOW_BLOCK: p.block,
+      FLOW_OUTCOME: p.said, FLOW_BRANCH: before?.worktree?.branch ?? '', FLOW_NOTE: p.note?.trim() ?? '',
+    };
+    const result: CheckResult = host
+      ? await runCheck(host, p.command, before?.worktree?.path ?? host.root, env, p.check.pass)
+      : { passed: false, why: 'start', lines: ['the project is not there for Ledung to run it in.'], exitCode: null };
+    if (!exercised497) {
+      exercised497 = true;
+      exercisedLine(`EXERCISED #497 outcome check "${p.check.name}" ran for a session's "${p.said}" (${result.why})`);
+    }
+    return this.one(project, async () => {
+      const run = this.p.runs.get(p.run);
+      const flows = await this.flowsOf(project);
+      const flow = run && this.flowOf(flows, run);
+      const block = flow?.blocks.find((b) => b.id === p.block);
+      const there = run && (p.branch ? run.fork?.branches.some((b) => b.word === p.branch && b.at === p.block && !b.joined) : !run.fork && run.at === p.block);
+      if (!run || !flow || !block || !there || run.history.length !== p.steps || run.state === 'ended' || run.state === 'stopped' || run.state === 'queued') {
+        throw new FlowRunError(`${run ? runLabel(run) : p.run} moved on while the check "${p.check.name}" of "${p.said}" ran (${run ? this.stateLine(run, (b) => flow?.blocks.find((x) => x.id === b)?.title ?? b ?? '') : 'it is gone'}): nothing was recorded. flow_status shows its history.`);
+      }
+      if (result.passed) {
+        const text = await this.applyStep(flows, flow, run, block, p.word, p.by, p.note, p.branch, { name: p.check.name, result: 'passed' });
+        return `Its check "${p.check.name}" passed${result.lines[0] ? ` (${result.lines[0].trim()})` : ''}. ${text}`;
+      }
+      const instead = p.check.else === undefined ? undefined : (block.outcomes ?? []).find((o) => endingKey(o.word) === endingKey(p.check.else!))?.word ?? p.check.else;
+      const refusal: RunRefusal = {
+        block: block.id, word: p.said, ...(p.note?.trim() ? { note: short(p.note.trim(), NOTE_KEPT) } : {}), ...(p.branch ? { branch: p.branch } : {}),
+        check: p.check.name, why: result.why === 'passed' ? 'failed' : result.why, lines: result.lines, ...(instead ? { instead } : {}), by: p.by, at: this.now(),
+      };
+      this.p.runs.update(run.id, { refused: refusal }, this.now());
+      this.p.changed(project);
+      throw new FlowRunError(`Ledung did not take "${p.said}" for "${block.title}" of ${runLabel(run)}: its check "${p.check.name}" ${checkSaid(result, seconds)}\n\n` +
+        `Nothing was recorded; the run stays at "${block.title}". ${instead ? `Report "${instead}" instead` : 'Report another outcome'}, or ask ${this.p.userName}, who can take "${p.said}" anyway from the Runs list.`);
+    });
+  }
+
+  /**
+   * The person's Take anyway in the Runs list (#497): the step a check refused is applied as the session reported it,
+   * with the person as who took it. The person's word is never checked (Martin, 2026-12-08, question #2076). No session
+   * tool does this.
+   */
+  takeAnyway(project: string, id: string, by: string): Promise<string> {
+    return this.one(project, async () => {
+      const run = this.p.runs.get(id);
+      if (!run || run.project !== project) throw new FlowRunError(`There is no run "${id}" in ${project}.`);
+      const r = run.refused;
+      if (!r || !OPEN_STATES.includes(run.state)) throw new FlowRunError(`${runLabel(run)} has no refused step to take.`);
+      const there = r.branch ? run.fork?.branches.some((b) => b.word === r.branch && b.at === r.block && !b.joined) : !run.fork && run.at === r.block;
+      if (!there || run.state === 'queued') {
+        this.p.runs.update(run.id, { refused: null }, this.now());
+        this.p.changed(project);
+        throw new FlowRunError(`${runLabel(run)} has moved on from where "${r.word}" was refused, so there is nothing to take.`);
+      }
+      const flows = await this.flowsOf(project);
+      const flow = this.flowOf(flows, run);
+      const block = flow.blocks.find((b) => b.id === r.block);
+      if (!block) throw new FlowRunError(`"${r.block}" is no block of ${runLabel(run)}'s flow any more.`);
+      const text = await this.applyStep(flows, flow, run, block, r.word, by, r.note, r.branch, { name: r.check, result: 'anyway' });
+      this.tellCoordinator(run, `Ledung: ${by} took "${r.word}" for "${block.title}" of ${runLabel(run)} anyway, past its check "${r.check}". ${text}`);
+      return text;
     });
   }
 
@@ -398,13 +533,23 @@ export class FlowRuns {
    * Records a step and moves the run on; what the coordinator does next. A run a Run flow block started hands its
    * ending to that block (part 3b), which then moves its own run.
    */
-  private async applyStep(flows: ProjectFlows, flow: Flow, run: FlowRun, block: FlowBlock, word: string, by: string, note: string | undefined, branch?: string): Promise<string> {
+  private async applyStep(flows: ProjectFlows, flow: Flow, run: FlowRun, block: FlowBlock, word: string, by: string, note: string | undefined, branch?: string, check?: StepCheck): Promise<string> {
+    const text = await this.takeStep(flows, flow, run, block, word, by, note, branch, check);
+    // Said first, so a lost or never-made setting is not missed under the next block's brief (#497).
+    return check?.result === 'unchecked'
+      ? `Not checked: the outcome names the check "${check.name}", and ${run.project} has no command for it (project → Workflow → Outcome checks). ${text}`
+      : text;
+  }
+
+  private async takeStep(flows: ProjectFlows, flow: Flow, run: FlowRun, block: FlowBlock, word: string, by: string, note: string | undefined, branch: string | undefined, check: StepCheck | undefined): Promise<string> {
     let decision;
     try {
       decision = decideStep(flow, block.id, word, run.counts[block.id]);
     } catch (e) {
       throw new FlowRunError(`${(e as Error).message} Nothing was recorded.`);
     }
+    // A refusal at this block (#497) is over once a step is taken there.
+    if (run.refused && run.refused.block === block.id && (run.refused.branch ?? null) === (branch ?? null)) this.p.runs.update(run.id, { refused: null }, this.now());
     // After the last counted outcome of its word the count starts again, so "two rounds, then a person" holds every
     // time round (#318, review of part 3a: a count that never reset let the 4th, 5th... time take the plain outcome).
     const key = endingKey(word);
@@ -415,6 +560,7 @@ export class FlowRuns {
       block: block.id, word: said, n: decision.n, to: decision.kind === 'move' ? decision.to : null, by, at: this.now(),
       ...(note?.trim() ? { note: short(note.trim(), NOTE_KEPT) } : {}),
       ...(branch ? { branch } : {}),
+      ...(check ? { check } : {}),
     };
     const history = [...run.history, step];
     // Reported without the person's answer (the coordinator's word goes, the workflow guides): the question goes.

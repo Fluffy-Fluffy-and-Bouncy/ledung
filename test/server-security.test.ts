@@ -3803,6 +3803,49 @@ test('start anyway, stop, back to shared and dismissing the origin offer need th
   }
 });
 
+// #497: taking a step an outcome check refused is the person's alone, from the open page, as Start anyway is; the
+// sign-in cookie and Origin alone are refused before anything happens.
+test('#497: Take anyway needs the open page', async () => {
+  const p = '/api/projects/p/runs/run-1/take';
+  assert.equal((await request({ method: 'POST', path: p, headers: { origin: ORIGIN } })).status, 401);
+  const refused = await change(p, {});
+  assert.equal(refused.status, 403);
+  assert.match(errorOf(refused), /Only Ledung's open page can do this/);
+  // With the page's key it gets to the run, which isn't there: the route is the person's, not a missing one.
+  const page = await livePage();
+  try {
+    const res = await change(p, {}, { 'x-ledung-page': page.key });
+    assert.equal(res.status, 400, res.body);
+    assert.match(errorOf(res), /There is no run "run-1" in p\./);
+  } finally {
+    page.close();
+  }
+});
+
+// #497: an outcome check's command is run by Ledung itself when a session reports that outcome: a new or changed one
+// needs the open page's key, as the worktree setup command does; a changed time limit or a removed check the cookie.
+test('#497: a new or changed outcome check command needs the open page; its time limit or removing it needs only the cookie', async () => {
+  const bare = await bareP();
+  await setP(plainSettings());
+  try {
+    const checks = (c: unknown) => plainSettings({ flowChecks: c });
+    const added = await change('/api/projects/p', checks({ 'play-check': { command: 'npm run play-check' } }));
+    assert.equal(added.status, 403, added.body);
+    assert.match(errorOf(added), /open page/);
+    assert.deepEqual((await projectP()).flowChecks, {}, 'nothing saved');
+    await setP(checks({ 'play-check': { command: 'npm run play-check' } }));
+    assert.deepEqual((await projectP()).flowChecks, { 'play-check': { command: 'npm run play-check' } }, 'saved with the key');
+    const changed = await change('/api/projects/p', checks({ 'play-check': { command: 'npm run other' } }));
+    assert.equal(changed.status, 403, 'a changed command');
+    assert.equal((await change('/api/projects/p', checks({ 'play-check': { command: 'npm run play-check', timeoutSeconds: 120 } }))).status, 200, 'its time limit');
+    assert.deepEqual((await projectP()).flowChecks, { 'play-check': { command: 'npm run play-check', timeoutSeconds: 120 } });
+    assert.equal((await change('/api/projects/p', plainSettings())).status, 200, 'removed');
+    assert.deepEqual((await projectP()).flowChecks, {});
+  } finally {
+    await setP(bare);
+  }
+});
+
 // The sidebar's Workflow row (2026-11-04; final review of part 3, finding 7): which projects have a flow is read behind
 // the sign-in and the Host check, like every other read.
 test('GET /api/workflows needs the sign-in and a known Host', async () => {

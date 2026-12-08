@@ -99,6 +99,7 @@ Simon: "The plan is that it should be able to help me with all settings if I ask
 | project.projectToolsUnasked, project.projectSettingsTools | project → Manager's powers | b when switched on |
 | project.lockdown | project → Manager's powers | a to tighten; loosening is refused (only the person, in the page) |
 | project.worktreeSetup | project → Workflow | b when new or changed |
+| project.flowChecks | project → Workflow | b when a command is new or changed (#497) |
 | project.followFlow | project → Workflow | b when switched off; a when on |
 | project.name (rename) | project | a |
 

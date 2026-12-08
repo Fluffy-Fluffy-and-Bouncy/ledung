@@ -13,7 +13,7 @@ import { BLOCK_KINDS, DEFAULT_BRANCH, DEFAULT_FLOW, DEFAULT_TIDY, STOPPED_ENDING
 import { NAME_COLOURS, type NameColour } from '../../../src/shared/name-colours.ts';
 import { inFolder } from '../../../src/shared/flow-check.ts';
 import { actorLine, BLOCK_HEIGHT, BLOCK_WIDTH, blockSize, flowLine, KIND_LABEL, layoutFlow, outcomeHandles, substepText, substepToText, type PlacedKind, type Point } from '../flowLayout.ts';
-import { addBlock, addEndings, addFlow, addFrame, addOutcome, addOverlay, addSubstep, amendedBy, arrange, boxRound, connect, deleteBlocks, deleteFlow, deleteFrame, deleteOutcome, deleteOverlay, deleteSubstep, flowNameProblem, flowOf, frameMembers, framesInside, moveBlock, moveFrame, moveSubstep, newBrief, newManagerFile, newOverlayFile, newSubstepBrief, outcomeKeys, PALETTE, pinned, renameFlow, setBlock, setCredit, setFollow, setFlowTitle, setFrame, setManager, setOutcome, setOverlay, setSubstep, substepKeys, toggleAmends, wireOutcome, withDraft, withOrigin, workspaceBlocksSaving, workspaceProblems, workspaceWrites, type Draft, type DraftFlow, type Workspace } from '../flowEdit.ts';
+import { addBlock, addEndings, addFlow, addFrame, addOutcome, addOverlay, addSubstep, amendedBy, arrange, boxRound, connect, deleteBlocks, deleteFlow, deleteFrame, deleteOutcome, deleteOverlay, deleteSubstep, flowNameProblem, flowOf, frameMembers, framesInside, moveBlock, moveFrame, moveSubstep, newBrief, newManagerFile, newOverlayFile, newSubstepBrief, outcomeKeys, PALETTE, pinned, renameFlow, setBlock, setCredit, setFollow, setFlowTitle, setFrame, setManager, setOutcome, setOutcomeCheck, setOverlay, setSubstep, substepKeys, toggleAmends, wireOutcome, withDraft, withOrigin, workspaceBlocksSaving, workspaceProblems, workspaceWrites, type Draft, type DraftFlow, type Workspace } from '../flowEdit.ts';
 import { setLeaveGuard } from '../flowNav.ts';
 import { originName, withoutRepo } from '../../../src/shared/flow-origin.ts';
 import { OriginLine } from './OriginLine.tsx';
@@ -1027,6 +1027,29 @@ function Outcomes({ draft, entry, focus, naming, commit, onFocus }: { draft: Dra
           </select>
           <button className="small deny" onClick={() => { commit(deleteOutcome(draft, key, j)); if (focus !== undefined) onFocus(undefined); }} aria-label={`Remove the outcome ${outcomeName(o)}`} title="Remove this outcome">×</button>
           {o.times && o.word.trim() && <span className="flow-outcome-name">Shown as "{outcomeName(o)}"</span>}
+          {/* #497: a check Ledung runs before it takes this outcome from a session; its command is the project's setting. */}
+          {o.check
+            ? (
+              <div className="flow-outcome-check">
+                <span className="muted">Checked by</span>
+                <input {...typing} className="mono" value={o.check.name} placeholder="check name, e.g. play-check" aria-label={`The check on ${outcomeName(o)}`} aria-invalid={!/^[a-z0-9][a-z0-9-]{0,47}$/.test(o.check.name)}
+                  onChange={(e) => commit(setOutcomeCheck(draft, key, j, { name: e.target.value }), `out-check-name:${key}:${keys[j]}`)} />
+                <input {...typing} value={o.check.pass ?? ''} placeholder="passes when a line starts with… (none: exit code 0)" aria-label="The line that passes the check"
+                  onChange={(e) => commit(setOutcomeCheck(draft, key, j, { pass: e.target.value }), `out-check-pass:${key}:${keys[j]}`)} />
+                <select value={o.check.else ?? ''} aria-label="The outcome to report when the check says no"
+                  onChange={(e) => commit(setOutcomeCheck(draft, key, j, { else: e.target.value }))}>
+                  <option value="">else: no outcome named</option>
+                  {outs.filter((x, k) => k !== j && x.word.trim() && !x.times).map((x, k) => <option key={k} value={x.word}>else: report "{x.word}"</option>)}
+                  {o.check.else && !outs.some((x, k) => k !== j && x.word === o.check!.else) && <option value={o.check.else}>else: "{o.check.else}" (no outcome)</option>}
+                </select>
+                <button className="small deny" onClick={() => commit(setOutcome(draft, key, j, { check: undefined }))} aria-label={`Remove the check on ${outcomeName(o)}`} title="Remove this check">×</button>
+              </div>
+            )
+            : (
+              <div className="flow-outcome-check">
+                <button className="small" title="Ledung runs the project's command for the check when a session reports this outcome, and refuses it on a no. The command is set in the project's settings, Workflow." onClick={() => commit(setOutcome(draft, key, j, { check: { name: '' } }))}>+ check</button>
+              </div>
+            )}
         </div>
       ))}
       <div className={`flow-field-row flow-new-brief${naming ? ' naming' : ''}`}>

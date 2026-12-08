@@ -91,7 +91,7 @@ const SETTING_WORDS: Record<string, string> = {
   skillDefaults: 'the skills sessions get', accountChoices: 'the account for chats and new projects', chatsSensitive: "the chats' sensitive list",
   chatsColour: "the chats' colour", helperModel: "the helper's model", updateChannel: 'the update channel', checkIn: 'the usage count',
   relayAddress: 'the relay address', 'project.extraFolders': 'its extra folders', 'project.projectToolsUnasked': "its manager's project tools",
-  'project.projectSettingsTools': "its manager's settings tools", 'project.lockdown': 'its lockdown', 'project.worktreeSetup': 'its worktree command',
+  'project.projectSettingsTools': "its manager's settings tools", 'project.lockdown': 'its lockdown', 'project.worktreeSetup': 'its worktree command', 'project.flowChecks': 'its outcome check commands',
   'project.followFlow': 'whether Ledung follows its workflow', 'project.chatColours': 'colours in its messages', 'project.name': 'its name',
 };
 

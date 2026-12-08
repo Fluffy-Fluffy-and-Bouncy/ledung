@@ -311,3 +311,25 @@ test('locked projects, its own included, are refused outright, and nothing outsi
   // It may still change projects that aren't locked (level A reaches out).
   assert.equal((await change(id, { project: 'other', questionTiers: ['Now'] })).decision, 'allow');
 });
+
+// #497: an outcome check's command is run by Ledung itself, past every prompt, as the worktree setup command is.
+test("#497: a new or changed outcome check command loosens the gate; a changed time limit or a removed check doesn't", () => {
+  const checks = (c: unknown) => ({ ...base(), flowChecks: c });
+  const had = base({ flowChecks: { 'play-check': { command: 'python3 check.py', timeoutSeconds: 60 } } });
+  assert.equal(loosensGate(base(), checks({ 'play-check': { command: 'python3 check.py' } })), true, 'a new one');
+  assert.equal(loosensGate(null, { name: 'q', flowChecks: { 'play-check': { command: 'x' } } }), true, 'a new project with one');
+  assert.equal(loosensGate(had, checks({ 'play-check': { command: 'python3 other.py', timeoutSeconds: 60 } })), true, 'its command changed');
+  assert.equal(loosensGate(had, checks({ 'play-check': { command: 'python3 check.py' }, ci: { command: 'python3 check.py' } })), true, 'the same command under a new name');
+  assert.equal(loosensGate(had, checks({ 'play-check': { command: 'python3 check.py', timeoutSeconds: 120 } })), false, 'only its time limit');
+  assert.equal(loosensGate(had, checks({})), false, 'removed');
+  assert.equal(loosensGate(had, { ...base() }), false, 'left out: removed');
+  assert.equal(loosensGate(had, checks({ 'play-check': { command: 'python3 check.py' } })), false, 'kept as it was');
+  // Anything that isn't a map of checks counts as loosening, so a malformed body is never harmless.
+  assert.equal(loosensGate(had, checks('python3 check.py')), true);
+  assert.equal(loosensGate(had, checks({ 'play-check': 'python3 check.py' })), true);
+  // The config takes it by name, with a time limit of 5 to 300 seconds.
+  assert.deepEqual(had.flowChecks, { 'play-check': { command: 'python3 check.py', timeoutSeconds: 60 } });
+  assert.throws(() => base({ flowChecks: { 'Play Check': { command: 'x' } } }), /A check's name is lower case/);
+  assert.throws(() => base({ flowChecks: { c: { command: 'x', timeoutSeconds: 1 } } }), /5 to 300 seconds/);
+  assert.throws(() => base({ flowChecks: { c: { command: '  ' } } }), /Give the command/);
+});

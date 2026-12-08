@@ -128,6 +128,7 @@ import { cleanStaleRuntime, metaPlaceBook, SessionSecrets, type PlaceBook } from
 import { DockerSecretRuntime, LocalSecretRuntime } from '../secrets/runtime.ts';
 import type { SecretInfo, SecretLifetime } from '../shared/secrets.ts';
 import { FlowRunError, FlowRuns, lastReplyOf } from './flow-runs.ts';
+import { uncheckedHints } from '../shared/flow-check.ts';
 import { dockerWorktreeHost, localWorktreeHost } from './run-worktrees.ts';
 import { RunStore } from './run-store.ts';
 import type { FlowRun } from '../shared/flow-run.ts';
@@ -508,12 +509,17 @@ export class SessionManager {
         const config = this.projectStore.get(name)?.config;
         if (!config) return null;
         const env = () => Object.fromEntries(Object.entries(process.env).filter((e): e is [string, string] => e[1] !== undefined));
+        // An outcome check's FLOW_* values (#497) go in by name: into a container as `-e NAME`, as its locked secrets do.
         return config.runner === 'local'
-          ? localWorktreeHost(config.path, (command, cwd) => new LocalRunner(config, cwd, this.config.claudeExecutable).shell(command, this.config.windowsShell, env()))
+          ? localWorktreeHost(config.path, (command, cwd, extra = {}) => new LocalRunner(config, cwd, this.config.claudeExecutable).shell(command, this.config.windowsShell, { ...env(), ...extra }))
           // Its own tag per setup, the run's folder in it, so two setups in one container never stop each other (final review, 6).
-          : dockerWorktreeHost(config, (command, cwd) => new DockerRunner(config, `worktree-${path.posix.basename(cwd)}-${randomUUID().slice(0, 8)}`, cwd).shell(command, null, env()));
+          : dockerWorktreeHost(config, (command, cwd, extra = {}) => new DockerRunner(config, `worktree-${path.posix.basename(cwd)}-${randomUUID().slice(0, 8)}`, cwd).shell(command, null, { ...env(), ...extra }, Object.keys(extra)));
       },
       worktreeSetup: (name) => this.projectStore.get(name)?.config.worktreeSetup,
+      flowCheck: (name, check) => {
+        const checks = this.projectStore.get(name)?.config.flowChecks;
+        return checks && Object.hasOwn(checks, check) ? checks[check] : undefined;
+      },
       sessionsOf: (name, run) => this.store.listSessions().filter((s) => s.project === name && s.runBlock?.run === run).map((s) => s.id),
       // Real paths on both sides: a session's folder is its real path, a worktree's is under the configured one, which may
       // go through a link (final review of part 3, finding 4).
@@ -2258,6 +2264,16 @@ export class SessionManager {
     }
   }
 
+  /** The person takes a step an outcome check refused (#497): their word is never checked. */
+  async takeRunAnyway(name: string, run: string): Promise<void> {
+    if (!this.projectStore.get(name)) throw new UserError(`There is no project named "${name}".`);
+    try {
+      await this.flowRuns.takeAnyway(name, run, this.config.userName);
+    } catch (e) {
+      throw e instanceof FlowRunError ? new UserError(e.message) : e;
+    }
+  }
+
   /** The person starts a queued run past its limit (part 3f). */
   async startRunAnyway(name: string, run: string): Promise<void> {
     if (!this.projectStore.get(name)) throw new UserError(`There is no project named "${name}".`);
@@ -2316,7 +2332,14 @@ export class SessionManager {
     // from". Each part fails on its own (originInfo), so a split-off never loses its origin to another part's error.
     const workflows = workflowsOf(this.config).map((w) => ({ name: w.name, folder: w.folder, place: workflowPlace(w) }));
     const origin = await originInfo(view, places, workflows, { dismissed: this.store.getMeta(`${ORIGIN_DISMISSED}${project.name}`) !== null });
-    return { ...view, ...origin };
+    // #497: a check the flow names that this computer's settings have no command for is taken unchecked; said here as a
+    // hint, since the command is the project's on each computer, not the flow's.
+    const commands = new Set(Object.keys(project.flowChecks ?? {}));
+    return {
+      ...view, ...origin,
+      problems: [...view.problems, ...(view.flow ? uncheckedHints(view.flow, commands) : [])],
+      flows: view.flows.map((f) => (f.flow ? { ...f, problems: [...f.problems, ...uncheckedHints(f.flow, commands)] } : f)),
+    };
   }
 
   /** The flow as read, with its checks, and none of the origin parts: for a proposal and its Accept (review of part b). */
@@ -5251,6 +5274,7 @@ function projectInfo(p: StoredProject): ProjectInfo {
     workflow: c.workflow ?? null,
     followFlow: c.followFlow !== false,
     worktreeSetup: c.worktreeSetup ?? null,
+    flowChecks: c.flowChecks ?? {},
     managerId: p.managerId,
     createdAt: p.createdAt,
     colours: p.colours,

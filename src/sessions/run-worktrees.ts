@@ -28,8 +28,8 @@ export interface WorktreeHost {
   git(args: string[], cwd: string): Promise<string>;
   /** Adds a line to the repository's own exclude file (never .gitignore, which is the project's), once. */
   exclude(line: string): Promise<void>;
-  /** The project's setup command, as a person's "!" command would run in `cwd`. */
-  shell(command: string, cwd: string): ShellSpawn;
+  /** A command of the project's (its worktree setup, an outcome check, #497), as a person's "!" command would run in `cwd`, with `env` added. */
+  shell(command: string, cwd: string, env?: Record<string, string>): ShellSpawn;
 }
 
 /**
@@ -51,7 +51,7 @@ const said = (e: unknown) => {
 };
 
 /** A local project's host: git on this computer. */
-export function localWorktreeHost(root: string, shell: (command: string, cwd: string) => ShellSpawn): WorktreeHost {
+export function localWorktreeHost(root: string, shell: (command: string, cwd: string, env?: Record<string, string>) => ShellSpawn): WorktreeHost {
   return {
     root,
     join: (...parts) => path.join(...parts),
@@ -74,7 +74,7 @@ export function localWorktreeHost(root: string, shell: (command: string, cwd: st
 }
 
 /** A container project's host: git inside its container. */
-export function dockerWorktreeHost(project: DockerProjectConfig, shell: (command: string, cwd: string) => ShellSpawn): WorktreeHost {
+export function dockerWorktreeHost(project: DockerProjectConfig, shell: (command: string, cwd: string, env?: Record<string, string>) => ShellSpawn): WorktreeHost {
   const user = project.user ? ['-u', project.user] : [];
   const exec = async (script: string, args: string[]) => {
     try {
