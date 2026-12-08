@@ -146,13 +146,13 @@ import { NOTICE_KEY as CHECKIN_NOTICE_KEY } from '../update/checkin.ts';
 
 /** Ledung's own plugin with the Ledung Helper's "ledung-help" skill (docs/steps/ledung-helper.md). */
 export const HELP_PLUGIN = () => path.join(appDir(), 'plugins', 'ledung-help');
-/** The setup's state, the name given in it and the helper's model (docs/steps/ledung-helper.md); in meta, so no migration. */
 /** The images a question's shots and a review's evidence take: GIF and WebP too, kept as they came (issue #552). */
 const QUESTION_IMAGE_KINDS: CopyKind[] = ['png', 'jpeg', 'gif', 'webp'];
 /** A read image's kind by its type, which came from its first bytes. */
 const imageKind = (type: ProjectImage['type']): 'png' | 'jpeg' | 'gif' | 'webp' =>
   type === 'image/png' ? 'png' : type === 'image/gif' ? 'gif' : type === 'image/webp' ? 'webp' : 'jpeg';
 
+/** The setup's state, the name given in it and the helper's model (docs/steps/ledung-helper.md); in meta, so no migration. */
 const SETUP_KEY = 'setup';
 const USER_NAME_KEY = 'user-name';
 const HELPER_MODEL_KEY = 'helper-model';

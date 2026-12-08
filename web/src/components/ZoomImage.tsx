@@ -17,7 +17,8 @@ export function ZoomImage(props: { src: string; alt: string; onOutside?: () => v
   const touched = useRef(false);
   const pointers = useRef(new Map<number, Point>());
   const travel = useRef(0);
-  const pressedOnImage = useRef(false);
+  /** Where the last press began: on the image, on the stage beside it, or elsewhere (the zoom bar). */
+  const pressedOn = useRef<'image' | 'beside' | 'other'>('other');
 
   const box = () => {
     const r = stage.current?.getBoundingClientRect();
@@ -63,11 +64,17 @@ export function ZoomImage(props: { src: string; alt: string; onOutside?: () => v
     return { x: e.clientX - (b?.left ?? 0), y: e.clientY - (b?.top ?? 0) };
   };
   const onPointerDown = (e: ReactPointerEvent) => {
-    if ((e.target as HTMLElement).closest('button')) return;
+    const target = e.target as HTMLElement;
+    // The zoom bar (its buttons, its label, the room between them) is neither the image nor beside it; nor is a
+    // right or middle press.
+    if (target.closest('.zoom-tools') || e.button !== 0) {
+      if (pointers.current.size === 0) pressedOn.current = 'other';
+      return;
+    }
     // Captured, the release and the click come from the stage: where it was pressed is kept now.
     if (pointers.current.size === 0) {
       travel.current = 0;
-      pressedOnImage.current = (e.target as HTMLElement).tagName === 'IMG';
+      pressedOn.current = target.tagName === 'IMG' ? 'image' : target === e.currentTarget ? 'beside' : 'other';
     }
     e.currentTarget.setPointerCapture(e.pointerId);
     pointers.current.set(e.pointerId, at(e));
@@ -89,7 +96,7 @@ export function ZoomImage(props: { src: string; alt: string; onOutside?: () => v
   };
   const onPointerUp = (e: ReactPointerEvent) => {
     if (!pointers.current.delete(e.pointerId)) return;
-    if (pointers.current.size === 0 && travel.current < CLICK_SLOP && !pressedOnImage.current) props.onOutside?.();
+    if (pointers.current.size === 0 && travel.current < CLICK_SLOP && pressedOn.current === 'beside') props.onOutside?.();
   };
   const step = (factor: number) => {
     const b = box();
@@ -124,9 +131,9 @@ export function ZoomImage(props: { src: string; alt: string; onOutside?: () => v
       onPointerDown={onPointerDown}
       onPointerMove={onPointerMove}
       onPointerUp={onPointerUp}
-      onPointerCancel={onPointerUp}
+      onPointerCancel={(e) => { pointers.current.delete(e.pointerId); }}
       onDoubleClick={(e) => {
-        if (!pressedOnImage.current) return;
+        if (pressedOn.current !== 'image') return;
         if (touched.current) return fit();
         const p = at(e);
         touched.current = true;
