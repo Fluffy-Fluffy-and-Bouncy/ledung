@@ -308,6 +308,17 @@ export function RequestPage({ ctx, item, list, onAnswered }: { ctx: DeskContext;
     : `Manager "${titleOf(q.answeredBy ?? '')}", under its standing grant`;
   const sent = q.answerParts ?? null;
   const shots = q.shots ?? [];
+  // The screenshot judge opened large takes the focus, as the evidence's large view does (issue #558 play check): a click
+  // on a thumbnail leaves it there, and the thumbnails' arrow keys would move it behind the view, never reaching the
+  // judge's ← / →. Closing puts it back where it was, so the arrows don't go on to another request.
+  const judging = shotsAt !== null && shots.length > 0;
+  const shotsView = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!judging) return;
+    const from = document.activeElement as HTMLElement | null;
+    shotsView.current?.focus({ preventScroll: true });
+    return () => { if (from?.isConnected && from !== document.body) from.focus({ preventScroll: true }); };
+  }, [judging]);
   const review = q.details?.review ?? null;
   const evidenceFiles = review?.evidence ?? [];
   const kinds = requestKinds(q);
@@ -552,8 +563,8 @@ Note: `))?.key ?? null
           {err && <span className="status" role="status">{err}</span>}
         </div>
       )}
-      {shotsAt !== null && shots.length > 0 && (
-        <div className="req-large" role="dialog" aria-modal="true" aria-label="Screenshots">
+      {judging && (
+        <div ref={shotsView} className="req-large" role="dialog" aria-modal="true" aria-label="Screenshots" tabIndex={-1}>
           <ScreenshotView
             key={shotsAt}
             startAt={shotsAt}

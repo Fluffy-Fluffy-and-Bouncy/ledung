@@ -268,6 +268,37 @@ test("the screenshot judge's zoomed view: Right and Left change the zoomed shot,
   }
 });
 
+test("a request's screenshot opened large with the mouse: Right and Left step the judge, not the thumbnails behind it (#558 play check)", () => {
+  const q = question(32, {
+    title: 'Judge the cart', tier: 'Blocks a finished PR', review: { solving: 'VAT per rate', done: 'Shown per rate' },
+  }, [shot('shots/a.png'), shot('shots/b.gif'), shot('shots/c.png')]);
+  const { container, done } = draw(waiting([q], 32));
+  try {
+    const thumbs = [...container.querySelectorAll<HTMLElement>('.req-shot-thumbs .thumb')];
+    assert.equal(thumbs.length, 3, 'the request shows its three screenshots as thumbnails');
+    // A real mouse click focuses the button before it fires (Chrome, Edge); happy-dom's click() doesn't, so focus first.
+    page.act(() => thumbs[1]!.focus());
+    click(thumbs[1]);
+    assert.equal(stageFile(container), 'shots/b.gif', 'the second shot opens large');
+    // Compared as true/false: a failing assert.equal on two happy-dom elements prints their whole object graph and hangs.
+    assert.ok(document.activeElement === container.querySelector('.req-large'), 'and the large view has taken the focus');
+    press('ArrowRight');
+    assert.equal(stageFile(container), 'shots/c.png', 'Right: the judge shows the next shot');
+    assert.ok(!document.activeElement?.closest('.req-shot-thumbs'), 'and the focus is not on a thumbnail behind the view');
+    press('ArrowRight');
+    assert.equal(stageFile(container), 'shots/a.png', 'Right from the last wraps to the first');
+    press('ArrowLeft');
+    assert.equal(stageFile(container), 'shots/c.png', 'Left from the first wraps to the last');
+    press('Escape');
+    assert.equal(container.querySelector('.req-large'), null, 'Escape closes the large view');
+    assert.ok(document.activeElement === thumbs[1], 'and the focus is back on the thumbnail it was opened from');
+    press('ArrowRight');
+    assert.ok(document.activeElement === thumbs[2], 'where the arrows move among the thumbnails again');
+  } finally {
+    done();
+  }
+});
+
 // ---- The Files pane ----
 
 test('the Files pane takes the pictures and videos of a folder, in its order, and leaves out folders and other files', () => {
