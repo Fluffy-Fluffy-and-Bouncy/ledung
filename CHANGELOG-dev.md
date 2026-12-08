@@ -9,6 +9,9 @@ together, are in [CHANGELOG.md](CHANGELOG.md). Online: https://projectledung.com
 ([docs/changes/README.md](docs/changes/README.md)); `npm run publish:dev` and `npm run publish:public` fold them in
 here under the version they publish, and push the result to main.
 
+## v5.13 — 2026-12-08 23:19 CET
+- Stopping a paused session no longer lets the tool call it was holding run; the held call is refused (#217)
+
 ## v5.12 — 2026-12-08 22:31 CET
 - A manager that ends before it gets going no longer answers "never got far enough to be resumed": start_manager says why it ended, and for an account that isn't signed in names it and points to Settings → Claude & usage → Accounts (#514)
 - The message start_manager sent to such a manager is kept and reaches the fresh manager the next start_manager starts (#514)
