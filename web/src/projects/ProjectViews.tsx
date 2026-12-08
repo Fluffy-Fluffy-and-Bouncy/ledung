@@ -23,7 +23,7 @@ import { PROJECT_GROUPS, tabGroupOf, tabGroupView, tabView } from '../settingsGr
 import { useEdited } from '../useEdited.ts';
 import { EFFORT_LABEL } from '../sidebarMenu.ts';
 import {
-  FIELD_GROUP, MANAGER_IDLE_DEFAULT_MINUTES, RESET, changedFields, chooseWorkflow, emptySettings, followsWorkflow, inherit, profileDefaults, settingsOf, tierLines, toApi, type Settings,
+  FIELD_GROUP, MANAGER_IDLE_DEFAULT_MINUTES, RESET, changedFields, chooseWorkflow, emptySettings, followsWorkflow, inherit, profileDefaults, settingsOf, tierLines, toApi, type FlowCheckRow, type Settings,
 } from './projectSettings.ts';
 
 type Run = (action: () => Promise<unknown>) => Promise<void>;
@@ -201,6 +201,32 @@ function WorktreeSetupField(f: FieldProps) {
       <input {...typing} className="mono" value={f.value.worktreeSetup} placeholder="none" onChange={(e) => f.onChange({ ...f.value, worktreeSetup: e.target.value })} />
       <span className="muted">Run in each run's new worktree when the flow gives runs one, as a "!" command would (installing, copying caches). It belongs to this project, not the workflow, which stays shareable.</span>
     </label>
+  );
+}
+
+/**
+ * The commands for the outcome checks the project's flows name (#497): a flow says "Merged" is checked by
+ * "play-check", and this list says what play-check runs on this computer. Ledung runs it itself when a session
+ * reports that outcome, so a new or changed command asks for the open page's key, as the worktree setup command does.
+ */
+function FlowChecksField(f: FieldProps) {
+  const typing = usePlainTyping();
+  const rows = f.value.flowChecks;
+  const set = (i: number, patch: Partial<FlowCheckRow>) => f.onChange({ ...f.value, flowChecks: rows.map((r, j) => (j === i ? { ...r, ...patch } : r)) });
+  return (
+    <div className="field">
+      <span className="field-name">Outcome checks</span>
+      <span className="muted">Commands for the checks the workflow names on an outcome. When a session reports that outcome, Ledung runs the command in the run's folder, with the run's values as FLOW_RUN, FLOW_REF, FLOW_TITLE, FLOW_NAME, FLOW_BLOCK, FLOW_OUTCOME, FLOW_BRANCH and FLOW_NOTE, and takes the step only if it passes. Your own answers are never checked, and you can take a refused step anyway from the Runs list. A check the workflow names with no command here is not checked. The check is as honest as its command: a script inside the repository can be changed by a session.</span>
+      {rows.map((r, i) => (
+        <div key={i} className="flow-check-row">
+          <input {...typing} className="mono" value={r.name} placeholder="name, e.g. play-check" aria-label="The check's name, as the workflow names it" onChange={(e) => set(i, { name: e.target.value })} />
+          <input {...typing} className="mono" value={r.command} placeholder="the command it runs" aria-label="The command the check runs" onChange={(e) => set(i, { command: e.target.value })} />
+          <input {...typing} type="number" min={5} max={300} value={r.timeout} placeholder="60" aria-label="Its time limit in seconds (5 to 300)" title="Its time limit in seconds, 5 to 300; empty: 60" onChange={(e) => set(i, { timeout: e.target.value })} />
+          <button className="small deny" onClick={() => f.onChange({ ...f.value, flowChecks: rows.filter((_, j) => j !== i) })} aria-label={`Remove the check ${r.name}`} title="Remove this check">×</button>
+        </div>
+      ))}
+      <div><button className="small" onClick={() => f.onChange({ ...f.value, flowChecks: [...rows, { name: '', command: '', timeout: '' }] })}>+ check</button></div>
+    </div>
   );
 }
 
@@ -914,7 +940,7 @@ export function ProjectSettingsView({ view, project, projects, run, onOpen, onRe
         <section>
           <h3>Workflow</h3>
           <p><button className="small" title="The project's process as a diagram, to see and edit (issue #310)" onClick={onWorkflow}>Show the drawn workflow</button></p>
-          <div className="form"><FollowFlowField {...f} /><WorktreeSetupField {...f} /></div>
+          <div className="form"><FollowFlowField {...f} /><WorktreeSetupField {...f} /><FlowChecksField {...f} /></div>
           {workflow?.workflows.length
             ? <div className="form"><WorkflowFields {...f} workflow={workflow} container={container} /></div>
             : <p><span className="field-name">Workflow</span>: <span className="muted">{workflow ? 'none is configured in Ledung\'s config ("workflow" or "workflows").' : 'looking…'}</span></p>}

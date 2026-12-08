@@ -3,6 +3,7 @@ import type { Macro } from '../../src/shared/macros.ts';
 import type { AnswerParts } from '../../src/shared/requests.ts';
 import type { JobActionResult, JobReach } from '../../src/shared/job-notes.ts';
 import type { RefusedCallInfo } from '../../src/shared/protocol.ts';
+import type { SearchAnswer } from '../../src/shared/message-text.ts';
 import type {
   AwayInfo, AwayKind, BoardOwnersView, BoardPeopleView, BoardRepoChoicesView, BoardStatus, BoardThreadsView, BoardThreadView, ProjectBoardView,
   AccountChoices, AccountInfoView, ChatsInfo, ContainerInfoView, EffortLevel, FolderListingView, MachineInfo, McpServerInfo, ModelChoice, OutboxView, Overview, ProjectInfo, PermissionDecision, PermissionMode, Priority, ProjectFileView, TurnResource, TypicalCost, QuestionInfo, SessionInfo, SessionUsage, StoredMessage, UpdateView, UsageFilter, UsageReport, WorkflowCheckView,
@@ -286,6 +287,15 @@ async function call<T>(method: string, path: string, body?: unknown, raw?: Blob)
 export const api = {
   messages: (sessionId: string, beforeId?: number) =>
     call<StoredMessage[]>('GET', `/api/sessions/${sessionId}/messages?limit=500${beforeId ? `&before=${beforeId}` : ''}`),
+  /** The messages from `fromId` up to before `beforeId`, oldest first, the newest 5000 of them: a search hit's jump (#446). */
+  messagesFrom: (sessionId: string, beforeId: number, fromId: number) =>
+    call<StoredMessage[]>('GET', `/api/sessions/${sessionId}/messages?limit=5000&before=${beforeId}&from=${fromId}`),
+  /** How many messages lie from `fromId` up to before `beforeId` (#446). */
+  messagesBetween: (sessionId: string, fromId: number, beforeId: number) =>
+    call<{ count: number }>('GET', `/api/sessions/${sessionId}/messages?kind=count&from=${fromId}&before=${beforeId}`),
+  /** Searches the session's whole stored conversation (#446), newest first, going on from `before`. */
+  search: (sessionId: string, q: string, tools: boolean, before: number | null) =>
+    call<SearchAnswer>('GET', `/api/sessions/${sessionId}/search?q=${encodeURIComponent(q)}&tools=${tools ? 1 : 0}${before ? `&before=${before}` : ''}`),
   /** The messages after `afterId`, oldest first, at most 500: what a reconnecting page missed. */
   messagesAfter: (sessionId: string, afterId: number) =>
     call<StoredMessage[]>('GET', `/api/sessions/${sessionId}/messages?limit=500&after=${afterId}`),
@@ -468,6 +478,8 @@ export const api = {
   dismissOrigin: (project: string) => call<FlowView>('POST', `/api/projects/${encodeURIComponent(project)}/flow/dismiss-origin`),
   /** The person stops a run from the Runs list. */
   stopRun: (project: string, run: string) => call<void>('POST', `/api/projects/${encodeURIComponent(project)}/runs/${encodeURIComponent(run)}/stop`),
+  /** Takes a step an outcome check refused, anyway (#497): the person's word. */
+  takeRun: (project: string, run: string) => call<void>('POST', `/api/projects/${encodeURIComponent(project)}/runs/${encodeURIComponent(run)}/take`),
   /** Starts a queued run past its limit (part 3f). */
   startRun: (project: string, run: string) => call<void>('POST', `/api/projects/${encodeURIComponent(project)}/runs/${encodeURIComponent(run)}/start`),
   /** A manager's proposed workflow change (part 3e), for its review page. */

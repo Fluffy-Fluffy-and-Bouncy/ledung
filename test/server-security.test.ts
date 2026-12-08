@@ -3863,6 +3863,49 @@ test('start anyway, stop, back to shared and dismissing the origin offer need th
   }
 });
 
+// #497: taking a step an outcome check refused is the person's alone, from the open page, as Start anyway is; the
+// sign-in cookie and Origin alone are refused before anything happens.
+test('#497: Take anyway needs the open page', async () => {
+  const p = '/api/projects/p/runs/run-1/take';
+  assert.equal((await request({ method: 'POST', path: p, headers: { origin: ORIGIN } })).status, 401);
+  const refused = await change(p, {});
+  assert.equal(refused.status, 403);
+  assert.match(errorOf(refused), /Only Ledung's open page can do this/);
+  // With the page's key it gets to the run, which isn't there: the route is the person's, not a missing one.
+  const page = await livePage();
+  try {
+    const res = await change(p, {}, { 'x-ledung-page': page.key });
+    assert.equal(res.status, 400, res.body);
+    assert.match(errorOf(res), /There is no run "run-1" in p\./);
+  } finally {
+    page.close();
+  }
+});
+
+// #497: an outcome check's command is run by Ledung itself when a session reports that outcome: a new or changed one
+// needs the open page's key, as the worktree setup command does; a changed time limit or a removed check the cookie.
+test('#497: a new or changed outcome check command needs the open page; its time limit or removing it needs only the cookie', async () => {
+  const bare = await bareP();
+  await setP(plainSettings());
+  try {
+    const checks = (c: unknown) => plainSettings({ flowChecks: c });
+    const added = await change('/api/projects/p', checks({ 'play-check': { command: 'npm run play-check' } }));
+    assert.equal(added.status, 403, added.body);
+    assert.match(errorOf(added), /open page/);
+    assert.deepEqual((await projectP()).flowChecks, {}, 'nothing saved');
+    await setP(checks({ 'play-check': { command: 'npm run play-check' } }));
+    assert.deepEqual((await projectP()).flowChecks, { 'play-check': { command: 'npm run play-check' } }, 'saved with the key');
+    const changed = await change('/api/projects/p', checks({ 'play-check': { command: 'npm run other' } }));
+    assert.equal(changed.status, 403, 'a changed command');
+    assert.equal((await change('/api/projects/p', checks({ 'play-check': { command: 'npm run play-check', timeoutSeconds: 120 } }))).status, 200, 'its time limit');
+    assert.deepEqual((await projectP()).flowChecks, { 'play-check': { command: 'npm run play-check', timeoutSeconds: 120 } });
+    assert.equal((await change('/api/projects/p', plainSettings())).status, 200, 'removed');
+    assert.deepEqual((await projectP()).flowChecks, {});
+  } finally {
+    await setP(bare);
+  }
+});
+
 // The sidebar's Workflow row (2026-11-04; final review of part 3, finding 7): which projects have a flow is read behind
 // the sign-in and the Host check, like every other read.
 test('GET /api/workflows needs the sign-in and a known Host', async () => {
@@ -4117,4 +4160,64 @@ test('hello carries recent and named archived sessions, counts the older ones, a
     paneStore.withdrawQuestion(q.id, 'test');
     paneStore.setOrderStatus(order.id, 'dropped', 'test', Date.now(), ['open']);
   }
+});
+
+test('the conversation search (#446) needs the sign-in, answers from the session in the path only, bounds the term and logs none of it', async (t) => {
+  paneStore.createSession({ id: 'srch446a', project: 'p', runner: 'local', title: 'a', parentId: null, permissionMode: 'default', role: 'session' });
+  paneStore.createSession({ id: 'srch446b', project: 'p', runner: 'local', title: 'b', parentId: null, permissionMode: 'default', role: 'session' });
+  const mine = paneStore.addMessage('srch446a', 'user', { text: 'the word zorblaxian is mine' });
+  paneStore.addMessage('srch446b', 'user', { text: 'zorblaxian said elsewhere' });
+  const logs: string[] = [];
+  for (const k of ['log', 'warn', 'error', 'info'] as const) t.mock.method(console, k, (...a: unknown[]) => { logs.push(a.map(String).join(' ')); });
+  const search = (id: string, q: string) => `/api/sessions/${id}/search?q=${encodeURIComponent(q)}&tools=0`;
+  // The sign-in first, and the Host check, like every /api route.
+  assert.equal((await request({ path: search('srch446a', 'zorblaxian') })).status, 401);
+  assert.equal((await request({ path: search('srch446a', 'zorblaxian'), headers: { host: 'evil.example:80', cookie: COOKIE } })).status, 403);
+  const res = await request({ path: search('srch446a', 'zorblaxian'), headers: { cookie: COOKIE } });
+  assert.equal(res.status, 200);
+  const answer = JSON.parse(res.body);
+  // One hit, from the session in the path; the other session's message with the same word is not in it.
+  assert.deepEqual(answer.hits.map((h: { messageId: number }) => h.messageId), [mine.id]);
+  assert.equal(answer.of, 1);
+  // Under 2 or over 200 characters is refused with the reason; 200 is answered.
+  for (const q of ['z', ' z ', 'x'.repeat(201)]) {
+    const bad = await request({ path: search('srch446a', q), headers: { cookie: COOKIE } });
+    assert.equal(bad.status, 400, q.slice(0, 20));
+    assert.match(JSON.parse(bad.body).error, /at least 2|at most 200/);
+  }
+  const term = `srchterm446-${'k'.repeat(188)}`;
+  assert.equal(term.length, 200);
+  assert.equal((await request({ path: search('srch446a', term), headers: { cookie: COOKIE } })).status, 200);
+  // A plain read on purpose: it reads the store only.
+  const { PLAIN_READS } = await import('../src/server/server.ts');
+  assert.ok(PLAIN_READS.has('GET sessions/:id/search'));
+  // The term is in no log line and no stored row; the same probe finds a word that is stored (twice, above).
+  const db = paneStore.database;
+  const storedIn = (needle: string) => {
+    let n = 0;
+    for (const { name } of db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'").all() as { name: string }[]) {
+      for (const c of db.prepare(`PRAGMA table_info("${name}")`).all() as { name: string }[]) {
+        n += Number((db.prepare(`SELECT COUNT(*) AS n FROM "${name}" WHERE instr(CAST("${c.name}" AS TEXT), ?) > 0`).get(needle) as { n: number }).n);
+      }
+    }
+    return n;
+  };
+  assert.equal(storedIn('zorblaxian'), 2, 'the probe sees stored text');
+  assert.equal(storedIn('srchterm446'), 0, 'the term searched is stored nowhere');
+  // The log capture catches what is logged: a line of the test's own is in it.
+  console.log('probe 446');
+  assert.ok(logs.includes('probe 446'));
+  assert.ok(!logs.some((l) => l.includes('srchterm446') || l.includes('zorblaxian')), logs.join('\n'));
+});
+
+test('the messages route loads back from a message and counts what a jump loads (#446)', async () => {
+  paneStore.createSession({ id: 'srch446c', project: 'p', runner: 'local', title: 'c', parentId: null, permissionMode: 'default', role: 'session' });
+  const ids = Array.from({ length: 12 }, (_, i) => paneStore.addMessage('srch446c', 'event', { text: `e${i}` }).id);
+  const get = async (id: string, q: string) => JSON.parse((await request({ path: `/api/sessions/${id}/messages?${q}`, headers: { cookie: COOKIE } })).body);
+  // From the 3rd up to before the 10th: seven, oldest first.
+  assert.deepEqual((await get('srch446c', `limit=5000&before=${ids[9]}&from=${ids[2]}`)).map((m: { id: number }) => m.id), ids.slice(2, 9));
+  assert.deepEqual(await get('srch446c', `kind=count&from=${ids[2]}&before=${ids[9]}`), { count: 7 });
+  // Counted in the session in the path only.
+  assert.deepEqual(await get('srch446c', `kind=count&from=${ids[0]}&before=${ids[11]! + 1}`), { count: 12 });
+  assert.deepEqual(await get('srch446a', `kind=count&from=${ids[0]}&before=${ids[11]! + 1}`), { count: 0 });
 });

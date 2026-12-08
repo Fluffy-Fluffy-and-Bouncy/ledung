@@ -95,6 +95,7 @@ const PROJECT_SETTINGS: SettingDef[] = [
   { id: 'project.projectSettingsTools', label: "Its manager reads and changes projects' workflow settings", kind: 'project', where: "project → Manager's powers", value: 'true or false' },
   { id: 'project.lockdown', label: 'Lockdown', kind: 'project', where: "project → Manager's powers", value: '"A" or "B" (only tightening; off is the person\'s own, in the page)' },
   { id: 'project.worktreeSetup', label: "Command run in a run's new worktree", kind: 'project', where: 'project → Workflow', value: 'a command, or null' },
+  { id: 'project.flowChecks', label: "Commands for its workflow's outcome checks", kind: 'project', where: 'project → Workflow', value: '{ "<check name>": { command, timeoutSeconds? } }, the whole map, or null' },
   { id: 'project.followFlow', label: 'Ledung follows its drawn workflow', kind: 'project', where: 'project → Workflow', value: 'true or false' },
   { id: 'project.chatColours', label: "Colours in its sessions' messages (they are taught the notation)", kind: 'project', where: 'project → Tickets & questions', value: 'true or false' },
   { id: 'project.name', label: 'Its name', kind: 'project', where: 'project → General', value: 'the new name' },
@@ -563,7 +564,9 @@ function projectPlan(ctx: SettingsCtx, id: string, value: unknown, projectName: 
     risk = 'Its reviews and your own review blocks are then only what its manager chooses to do.';
   } else if (loosensGate(before, next)) {
     opens.push(`${projectName}'s ${def.label.toLowerCase()} ${show((before as Record<string, unknown>)[field])} → ${show(value)}`);
-    risk = field === 'worktreeSetup' ? 'Ledung runs that command itself at each run\'s start, past every prompt.' : 'Its manager then does that without asking you.';
+    risk = field === 'worktreeSetup' ? 'Ledung runs that command itself at each run\'s start, past every prompt.'
+      : field === 'flowChecks' ? 'Ledung runs those commands itself when a session reports a checked outcome, past every prompt.'
+      : 'Its manager then does that without asking you.';
   }
   return {
     label: def.label, changes: [`${projectName}: ${def.label} ${show((before as Record<string, unknown>)[field])} → ${show(value)}`], opens, risk, restart: false,

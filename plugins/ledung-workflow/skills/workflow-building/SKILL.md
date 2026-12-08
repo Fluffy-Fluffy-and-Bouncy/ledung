@@ -92,6 +92,7 @@ Each block's `outcomes` are `[{ "word", "to" }]`: the word names a result ("Appr
 - **A count limits a loop.** `{ "word": "Failed", "times": 3, "to": "person" }` beside `{ "word": "Failed", "to": "fix" }`: the 1st and 2nd Failed go to Fix, the 3rd to the person, and then the count starts again. A count that leads where the plain word does limits nothing.
 - **Every loop must be limited**: by a count leading out of it, or a person block in it (a person decides each round). The checks refuse a loop that can go round for ever.
 - No two outcomes of one block with the same word and count.
+- **A check Ledung runs before it takes an outcome from a session.** `{ "word": "Merged", "end": true, "check": { "name": "play-check", "pass": "play check: not needed", "else": "Needs a play check" } }`: when a session reports "Merged" with `flow_step`, Ledung runs the project's command for `play-check` in the run's folder and takes the step only if it passes; otherwise nothing moves and the reply quotes what the command printed and names the `else` outcome. `name` is lower case, digits and "-"; `pass`, optional, passes it when a line of the output starts with that text (none: exit code 0); `else`, optional, is another outcome word of the same block. **The command is never in the flow**: it is a project setting on each computer (project → Workflow → Outcome checks); a project with no command for the name takes the step unchecked and says so. The person's own answer is never checked, and the person can take a refused step anyway from the Runs list.
 
 ## Sub-steps
 

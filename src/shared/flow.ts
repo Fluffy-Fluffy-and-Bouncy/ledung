@@ -47,6 +47,23 @@ export interface FlowOutcome {
   times?: number;
   /** It ends the flow, with its word as how the flow ended (#447), instead of leading to a block. */
   end?: true;
+  /** A check Ledung runs before it takes this outcome from a session (#497); none: not checked. */
+  check?: FlowOutcomeCheck;
+}
+
+/**
+ * A check on an outcome (#497, Martin 2026-12-08, Ledung question #2076 "b"): the flow names it, and the command for
+ * that name is a project setting on each computer (`flowChecks`), so no file in the workflow folder holds a command.
+ * When a session reports the outcome, Ledung runs the project's command; a no leaves the run where it is. The person's
+ * own word is never checked.
+ */
+export interface FlowOutcomeCheck {
+  /** The check's name, as the project's settings name its command: lower case, digits and "-". */
+  name: string;
+  /** It passes when a line of the command's output starts with this text; none: when the command exits with 0. */
+  pass?: string;
+  /** The outcome the refusal names instead: another outcome of the same block. */
+  else?: string;
 }
 
 export const SUBSTEP_KINDS = ['work', 'check'] as const;

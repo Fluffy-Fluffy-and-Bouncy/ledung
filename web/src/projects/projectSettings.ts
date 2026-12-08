@@ -57,6 +57,8 @@ export interface Settings {
   followFlow: boolean;
   /** Run in each run's new worktree (part 3f); empty: nothing. */
   worktreeSetup: string;
+  /** The commands for its flows' outcome checks (#497), one row each; a row with no name and no command is left out. */
+  flowChecks: FlowCheckRow[];
   /** Lockdown (issue #109): off unless set; the board and Remote Control only if let in. */
   lockdownLevel: 'off' | 'A' | 'B';
   lockdownBoard: boolean;
@@ -74,7 +76,7 @@ export interface Settings {
 }
 
 export const emptySettings = (name = ''): Settings => ({
-  name, account: '', model: '', managerModel: '', effort: '', managerEffort: '', managerIdleStopMinutes: '', permissionMode: '', managerGrant: '', projectToolsUnasked: false, projectSettingsTools: false, publishUsageName: false, usageRepo: '', managerProfile: '', sessionProfile: '', skills: {}, ...withSuggestions({ commandPatterns: [], pathPatterns: [] }), devShipCommand: '', ticketPattern: '', ticketUrl: '', questionTiers: DEFAULT_TIERS.join('\n'), chatColours: true, extraFolders: '', workflowUse: null, workflowName: '', workflowConfig: '', followFlow: true, worktreeSetup: '',
+  name, account: '', model: '', managerModel: '', effort: '', managerEffort: '', managerIdleStopMinutes: '', permissionMode: '', managerGrant: '', projectToolsUnasked: false, projectSettingsTools: false, publishUsageName: false, usageRepo: '', managerProfile: '', sessionProfile: '', skills: {}, ...withSuggestions({ commandPatterns: [], pathPatterns: [] }), devShipCommand: '', ticketPattern: '', ticketUrl: '', questionTiers: DEFAULT_TIERS.join('\n'), chatColours: true, extraFolders: '', workflowUse: null, workflowName: '', workflowConfig: '', followFlow: true, worktreeSetup: '', flowChecks: [],
   lockdownLevel: 'off', lockdownBoard: false, lockdownRemoteControl: false, lockdownNetwork: '', lockdownDockerNetwork: '',
   signatureOff: false, signature: { ...LEDUNG_DEFAULT_SIGNATURE }, recordPosts: true,
 });
@@ -98,6 +100,7 @@ export function settingsOf(p: ProjectInfo): Settings {
     workflowUse: p.workflow?.use ?? null, workflowName: p.workflow?.name ?? '', workflowConfig: p.workflow?.projectConfig ?? '',
     followFlow: p.followFlow !== false,
     worktreeSetup: p.worktreeSetup ?? '',
+    flowChecks: Object.entries(p.flowChecks ?? {}).map(([name, c]) => ({ name, command: c.command, timeout: c.timeoutSeconds === undefined ? '' : String(c.timeoutSeconds) })),
     lockdownLevel: p.lockdown.level, lockdownBoard: p.lockdown.board, lockdownRemoteControl: p.lockdown.remoteControl,
     lockdownNetwork: (p.lockdown.network ?? []).join('\n'), lockdownDockerNetwork: p.lockdown.dockerNetwork ?? '',
     signatureOff: p.signature?.off === true, signature: signatureTexts(p.signature), recordPosts: p.recordPosts !== false,
@@ -144,6 +147,7 @@ export function toApi(s: Settings, keep: ProjectInfo | null): Record<string, unk
     // Stored only when switched off: on is the default (Simon, 2026-11-03).
     ...(s.followFlow ? {} : { followFlow: false }),
     ...(s.worktreeSetup.trim() ? { worktreeSetup: s.worktreeSetup.trim() } : {}),
+    ...withFlowChecks(s.flowChecks),
     // Left out when off, so an unlocked project's settings stay as they were (issue #109).
     ...(s.lockdownLevel !== 'off'
       ? {
@@ -160,6 +164,24 @@ export function toApi(s: Settings, keep: ProjectInfo | null): Record<string, unk
     ...(s.recordPosts ? {} : { recordPosts: false }),
   };
 }
+
+/** One outcome check's command (#497) as the Workflow group edits it: its name, command and time limit in seconds as typed. */
+export interface FlowCheckRow {
+  name: string;
+  command: string;
+  /** Empty: the default minute. */
+  timeout: string;
+}
+
+/**
+ * The outcome checks as the API takes them (#497), by name; an empty row is left out, and none leaves the field out.
+ * Anything else goes as typed, so the server's check names what is wrong (a missing command, a time out of range).
+ */
+const withFlowChecks = (rows: FlowCheckRow[]) => {
+  const kept = rows.filter((r) => r.name.trim() || r.command.trim());
+  if (!kept.length) return {};
+  return { flowChecks: Object.fromEntries(kept.map((r) => [r.name.trim(), { command: r.command.trim(), ...(r.timeout.trim() ? { timeoutSeconds: Number(r.timeout.trim()) } : {}) }])) };
+};
 
 const withSignature = (s: Settings) => {
   const signature = signatureSettingOf(s.signatureOff, s.signature);
@@ -196,7 +218,7 @@ export const FIELD_GROUP: Record<keyof Settings, string> = {
   managerGrant: 'powers', projectToolsUnasked: 'powers', projectSettingsTools: 'powers', devShipCommand: 'powers',
   lockdownLevel: 'powers', lockdownBoard: 'powers', lockdownRemoteControl: 'powers', lockdownNetwork: 'powers', lockdownDockerNetwork: 'powers',
   skills: 'skills', managerProfile: 'skills', sessionProfile: 'skills',
-  workflowUse: 'workflow', workflowName: 'workflow', workflowConfig: 'workflow', followFlow: 'workflow', worktreeSetup: 'workflow',
+  workflowUse: 'workflow', workflowName: 'workflow', workflowConfig: 'workflow', followFlow: 'workflow', worktreeSetup: 'workflow', flowChecks: 'workflow',
   ticketPattern: 'tickets', ticketUrl: 'tickets', questionTiers: 'tickets', chatColours: 'tickets',
   signatureOff: 'signature', signature: 'signature', recordPosts: 'signature',
 };

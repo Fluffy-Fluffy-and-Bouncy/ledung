@@ -8,7 +8,7 @@ import path from 'node:path';
 import { parseFlow } from '../src/shared/flow-check.ts';
 import { textVersion } from '../src/sessions/flow-files.ts';
 import type { FlowView } from '../src/shared/flow.ts';
-import { addBlock, addFrame, addOutcome, addOverlay, addSubstep, amendedBy, arrange, blocksSaving, connect, deleteBlocks, deleteOutcome, deleteOverlay, deleteSubstep, draftFromView, draftProblems, flowText, flowWrites, formatJson, moveBlock, moveSubstep, newBrief, newDraft, newManagerFile, newOverlayFile, newSubstepBrief, setBlock, setFrame, setManager, setOutcome, setOverlay, setSubstep, toggleAmends, wireOutcome, frameMembers, type Draft } from '../web/src/flowEdit.ts';
+import { addBlock, addFrame, addOutcome, addOverlay, addSubstep, amendedBy, arrange, blocksSaving, connect, deleteBlocks, deleteOutcome, deleteOverlay, deleteSubstep, draftFromView, draftProblems, flowText, flowWrites, formatJson, moveBlock, moveSubstep, newBrief, newDraft, newManagerFile, newOverlayFile, newSubstepBrief, setBlock, setFrame, setManager, setOutcome, setOutcomeCheck, setOverlay, setSubstep, toggleAmends, wireOutcome, frameMembers, type Draft } from '../web/src/flowEdit.ts';
 import type { FlowProblem } from '../src/shared/flow.ts';
 import { layoutFlow } from '../web/src/flowLayout.ts';
 
@@ -497,4 +497,37 @@ test('#114 review: a timer guard set, changed or emptied in the builder is writt
   const work = flowText(base, setBlock(draft, t, { kind: 'work', timer: undefined, guard: undefined }));
   assert.equal(guardOf(work, 't'), undefined);
   assert.equal(parseFlow(work).problems.some((p) => /guard/.test(p.at)), false);
+});
+
+// #497: an outcome's check, edited in the block's panel: its three fields written back, a check not changed kept as
+// written (a field of it this Ledung doesn't know too), and one taken out when all three are emptied.
+test("#497: the builder edits an outcome's check and writes it back, keeping a check it did not change", () => {
+  const raw = JSON.stringify({
+    version: 1,
+    blocks: [
+      { id: 'merge', kind: 'work', title: 'Merge', runs: 'manager', outcomes: [
+        { word: 'Merged', end: true, check: { name: 'play-check', pass: 'play check: not needed', else: 'Needs a play check', note: 'kept' } },
+        { word: 'Needs a play check', to: 'play' },
+      ] },
+      { id: 'play', kind: 'work', title: 'Play', runs: 'manager', outcomes: [{ word: 'Held', end: true }] },
+    ],
+  }, null, 2);
+  const { base, draft } = draftFromView(viewOf(raw))!;
+  // Another field changed: the check, untouched, stays exactly as written, its unknown "note" with it.
+  const retitled = JSON.parse(flowText(base, setBlock(draft, 'b0', { title: 'Merge it' })));
+  assert.deepEqual(retitled.blocks[0].outcomes[0].check, { name: 'play-check', pass: 'play check: not needed', else: 'Needs a play check', note: 'kept' });
+  // Its fields changed one by one: written back, "note" still kept.
+  const edited = setOutcomeCheck(setOutcomeCheck(draft, 'b0', 0, { name: 'ci-check' }), 'b0', 0, { pass: 'all green' });
+  assert.deepEqual(JSON.parse(flowText(base, edited)).blocks[0].outcomes[0].check, { name: 'ci-check', pass: 'all green', else: 'Needs a play check', note: 'kept' });
+  // An empty pass or instead is taken out; all three empty takes the check out.
+  const noElse = setOutcomeCheck(draft, 'b0', 0, { else: '' });
+  assert.deepEqual(JSON.parse(flowText(base, noElse)).blocks[0].outcomes[0].check, { name: 'play-check', pass: 'play check: not needed', note: 'kept' });
+  const gone = setOutcomeCheck(setOutcomeCheck(noElse, 'b0', 0, { pass: '' }), 'b0', 0, { name: '' });
+  assert.equal('check' in JSON.parse(flowText(base, gone)).blocks[0].outcomes[0], false);
+  // A new check on another outcome, written in the format's order; the live checks are part 1's.
+  const added = setOutcomeCheck(draft, 'b1', 0, { name: 'Bad Name' });
+  assert.deepEqual(JSON.parse(flowText(base, added)).blocks[1].outcomes[0], { word: 'Held', end: true, check: { name: 'Bad Name' } });
+  assert.ok(draftProblems(base, added).some((p) => p.at === 'blocks.play.outcomes.1.check.name' && !p.hint));
+  // The flow as read has none but the unknown "note", which the builder says it keeps.
+  assert.deepEqual(draftProblems(base, draft).filter((p) => /check/.test(p.at) && !p.hint).map((p) => [p.at, p.message]), [['blocks.merge.outcomes.1.check.note', 'is not a field this Ledung knows (a typo, or written by a newer Ledung); the builder keeps it as it is.']]);
 });

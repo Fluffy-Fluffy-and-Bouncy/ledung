@@ -92,6 +92,7 @@ const LINKED_HERE = 'Computers are linked and unlinked';
 import type { CertificateStatus, LinkPairingInfo, NewComputerInfo, SourceOffer } from '../shared/protocol.ts';
 import { MAX_CHAT_IMAGE_BYTES } from '../sessions/chat-images.ts';
 import { DROP_TOO_LARGE, MAX_DROP_BYTES } from '../sessions/drops.ts';
+import { checkTerm, searchSession } from '../sessions/search.ts';
 import { computerFrames, computerList, editComputer, knownComputers, readComputerEdits, withEdits, type ComputerInfo, type ComputerSetting } from '../shared/computers.ts';
 
 const MAX_BODY = 1024 * 1024;
@@ -173,6 +174,8 @@ export const PLAIN_READS = new Set([
   'GET sessions/:id/folders', 'GET questions/:id', 'GET question-history', 'GET questions/:id/evidence/:id', 'GET chats', 'GET sessions/:id/shell-check',
   'GET sessions/:id/secrets', 'GET update', 'GET checkin', 'GET remote-link', 'GET relay-admin',
   'GET sessions/:id/sent-images/:id', 'GET board-attachment', 'GET outbox', 'GET sessions/:id/refused-calls',
+  // The conversation search (issue #446) reads the store only: one session's own messages.
+  'GET sessions/:id/search',
 ]);
 /**
  * Work reads asked only the browser's Sec-Fetch-Site label, not the Origin: a project's workflow view goes through
@@ -2057,7 +2060,21 @@ export class LedungServer {
         const limit = Number(url.searchParams.get('limit')) || undefined;
         // The chat's Waiting for you lines as they are now, for a page that reconnects (#350).
         if (url.searchParams.get('kind') === 'waiting') return store.waitingLinesIn(id, Number(url.searchParams.get('from')) || 0);
-        return store.listMessages(id, { beforeId: before, afterId: after, limit });
+        const from = Number(url.searchParams.get('from')) || undefined;
+        // How many a search hit's jump would load (issue #446): the panel warns before a big one.
+        if (url.searchParams.get('kind') === 'count') return { count: store.countMessages(id, { fromId: from, beforeId: before }) };
+        return store.listMessages(id, { beforeId: before, afterId: after, fromId: from, limit });
+      }
+      // Search the session's whole stored conversation (issue #446). The term is not stored or logged.
+      case 'GET sessions/:id/search': {
+        const p = url.searchParams;
+        let term: string;
+        try {
+          term = checkTerm(p.get('q'));
+        } catch (e) {
+          throw new HttpError(400, (e as Error).message);
+        }
+        return searchSession(store, id, term, { tools: p.get('tools') === '1', before: Number(p.get('before')) || null });
       }
       case 'GET usage': {
         if (!this.opts.usage) throw new HttpError(404, 'Usage is not available.');
@@ -2221,6 +2238,12 @@ export class LedungServer {
       case 'POST projects/:id/runs/:id/stop': {
         this.requireOpenPage(req);
         await manager.stopRunFromPage(decodeURIComponent(id), decodeURIComponent(parts[3] ?? ''));
+        return;
+      }
+      // A step an outcome check refused, taken anyway (#497): the person's alone, from the open page; no session tool does it.
+      case 'POST projects/:id/runs/:id/take': {
+        this.requireOpenPage(req);
+        await manager.takeRunAnyway(decodeURIComponent(id), decodeURIComponent(parts[3] ?? ''));
         return;
       }
       // A queued run started past its limit (part 3f): the person's alone, from the open page, as it starts sessions.

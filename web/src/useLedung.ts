@@ -94,6 +94,7 @@ export function useLedung(openSessionId: string | null) {
     },
     messages: (id) => api.messages(id),
     messagesBefore: (id, before) => api.messages(id, before),
+    messagesFrom: (id, before, from) => api.messagesFrom(id, before, from),
     messagesAfter: (id, after) => api.messagesAfter(id, after),
     waitingLines: (id, from) => api.waitingLines(id, from),
     changed: setView,
@@ -117,6 +118,8 @@ export function useLedung(openSessionId: string | null) {
   }, []);
 
   const loadEarlier = useCallback(() => open.loadEarlier().catch(() => {}), [open]);
+  /** Loads the open chat back to a message in one go (issue #446); false: it changed or failed. */
+  const loadBackTo = useCallback((id: number) => open.loadBackTo(id).catch(() => false), [open]);
 
   useEffect(() => {
     open.open(openSessionId);
@@ -366,5 +369,5 @@ export function useLedung(openSessionId: string | null) {
     };
   }, []);
 
-  return { runs, workflows, connection, loaded, canRestart, hellos, updated, desktopApp, desktopAppHere, onThisComputer, signInCommands, userName, source, questions, limits, usageStops, macros, signedOut, claudeProblem, claudeLooked, claudeWarning, claudeCanUpdate, claudeUpdate, accountProblems, overview, machine, away, orders, accounts, accountChoices, defaultIdentity, board, github, remote, computers, newComputers, linkPairings, throughPublicName, configStatus, chats, helper, profiles, lockdownB, bangShell, sessions, olderArchived, loadArchived, loadHistory, projects, permissions, messages, hasEarlier, loadEarlier };
+  return { runs, workflows, connection, loaded, canRestart, hellos, updated, desktopApp, desktopAppHere, onThisComputer, signInCommands, userName, source, questions, limits, usageStops, macros, signedOut, claudeProblem, claudeLooked, claudeWarning, claudeCanUpdate, claudeUpdate, accountProblems, overview, machine, away, orders, accounts, accountChoices, defaultIdentity, board, github, remote, computers, newComputers, linkPairings, throughPublicName, configStatus, chats, helper, profiles, lockdownB, bangShell, sessions, olderArchived, loadArchived, loadHistory, projects, permissions, messages, hasEarlier, loadEarlier, loadBackTo };
 }

@@ -442,6 +442,8 @@ export interface ProjectInfo {
   followFlow?: boolean;
   /** Run in a run's new worktree (workflow part 3f); null: nothing. */
   worktreeSetup?: string | null;
+  /** The commands for its flows' outcome checks, by the check's name (#497); none: no outcome is checked. */
+  flowChecks?: Record<string, { command: string; timeoutSeconds?: number }>;
   /** Its one manager, once started. */
   managerId: string | null;
   createdAt: number;
