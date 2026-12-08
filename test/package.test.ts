@@ -151,7 +151,7 @@ test('the staged package pins every dependency to the lockfile, through its pack
   assert.ok(files.includes('package.json') && files.includes('dist/cli.js'), files.join(', '));
   // npm 12 never packs or reads npm-shrinkwrap.json (its own docs, "no longer read or written by npm"), so there the
   // check can't hold; CI's npm 11 still runs it. How the package pins for npm 12 is its own issue (Martin,
-  // 2026-12-08, Ledung question #2158: "a — Check under npm 11 only, plus a new issue"; issue #461).
+  // 2026-12-08, Ledung question #2159: "a — Check under npm 11 only, plus a new issue"; issue #461).
   const version = runNpm(['--version']);
   assert.equal(version.status, 0, version.stderr);
   const npmMajor = Number(version.stdout.trim().split('.')[0]);
