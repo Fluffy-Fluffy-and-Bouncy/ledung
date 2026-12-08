@@ -2320,6 +2320,8 @@ button.link-button:hover:not(:disabled) { border: none; }
 .req-bar, .req-phone-note, .req-phone-only { display: none; }
 /* The large view of the request's screenshots: today's screenshot view over the page; Esc comes back to the same place. */
 .req-large { position: fixed; inset: 0; z-index: 40; display: flex; flex-direction: column; background: var(--bg); }
+/* It takes the focus when it opens (#558), only so the keys reach the judge: no ring around the whole view. */
+.req-large:focus { outline: none; }
 @media (max-width: 760px) {
   .req { grid-template-columns: minmax(0, 1fr); padding: 0.75rem 0.6rem 2rem; }
   .req-rail { display: none; }
