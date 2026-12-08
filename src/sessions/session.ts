@@ -78,6 +78,8 @@ import { onToolServerConnected, STALE_TOOLS_NOTE, toolSchemaHash } from './tool-
 let staleToolsExercised = false;
 /** The EXERCISED line of issue #369, once per run. */
 let sourcesExercised = false;
+/** The EXERCISED line of issue #217, once per run. */
+let exercised217 = false;
 /** The EXERCISED line of issue #405, once per run. */
 let nudgesExercised = false;
 /** The EXERCISED line of issues #143 and #144, once per run. */
@@ -1645,6 +1647,15 @@ export class Session {
           await this.whileHeld();
           // A pause or a usage stop is no work: work_history leaves the span out (issue #254, review of PR #260, finding 1).
           if (Date.now() - waitFrom >= 1000) this.turnWaits.push([waitFrom, Date.now()]);
+          // A stop releases the waits above so the turn can end, but the call they held must not run: the pause promised
+          // it waits, and Claude Code is still alive for up to the host's grace while it stops (issue #217).
+          if (this.stopping) {
+            if (!exercised217) {
+              exercised217 = true;
+              exercisedLine('EXERCISED #217 a tool call reached while the session stops was refused');
+            }
+            return { hookSpecificOutput: { hookEventName: 'PreToolUse' as const, permissionDecision: 'deny' as const, permissionDecisionReason: 'The session is stopping.' } };
+          }
           const i = input as { tool_name?: string; tool_input?: unknown };
           const toolName = i.tool_name ?? '';
           // Its locked secrets' files, written again if something removed them, before the command sources them (#337).
