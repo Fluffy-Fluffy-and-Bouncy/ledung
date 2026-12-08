@@ -1683,6 +1683,7 @@ export function SessionView(props: {
             folder={paneFile.folder}
             backToPane
             onOpen={(path) => setPaneFile((f) => f && { ...f, stack: [...f.stack, path] })}
+            onSwap={(path) => setPaneFile((f) => f && { ...f, stack: [...f.stack.slice(0, -1), path] })}
             onBack={() => setPaneFile((f) => (f && f.stack.length > 1 ? { ...f, stack: f.stack.slice(0, -1) } : null))}
             onClose={() => { setPaneFile(null); setPane(false); }}
           />

@@ -490,6 +490,8 @@ button.conv svg, .conv-row svg { width: 16px; height: 16px; }
 .file-panel { width: var(--chat-pane-w, min(50%, 760px)); position: relative; flex-shrink: 0; display: flex; flex-direction: column; border-left: 1px solid var(--border); background: var(--panel); }
 .file-head { display: flex; align-items: center; gap: 0.5rem; padding: 0.5rem 0.75rem; border-bottom: 1px solid var(--border); }
 .file-head .copy-button { position: static; opacity: 1; }
+/* ‹ n / m › in the Files pane's viewer, for a folder's pictures and videos (issue #558). */
+.file-step { display: inline-flex; align-items: center; gap: 0.35rem; white-space: nowrap; }
 .file-path { flex: 1; min-width: 0; font-family: ui-monospace, Consolas, monospace; font-size: 0.85em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; direction: rtl; text-align: left; }
 .file-body { flex: 1; overflow: auto; padding: 0.75rem 1rem; }
 .file-text { margin: 0; white-space: pre; font-size: 0.85em; }
