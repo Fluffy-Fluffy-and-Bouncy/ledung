@@ -9,6 +9,10 @@ together, are in [CHANGELOG.md](CHANGELOG.md). Online: https://projectledung.com
 ([docs/changes/README.md](docs/changes/README.md)); `npm run publish:dev` and `npm run publish:public` fold them in
 here under the version they publish, and push the result to main.
 
+## v5.12 — 2026-12-08 22:31 CET
+- A manager that ends before it gets going no longer answers "never got far enough to be resumed": start_manager says why it ended, and for an account that isn't signed in names it and points to Settings → Claude & usage → Accounts (#514)
+- The message start_manager sent to such a manager is kept and reaches the fresh manager the next start_manager starts (#514)
+
 ## v5.11 — 2026-12-08 21:15 CET
 - In a request, after a screenshot is opened large with the mouse, the Right and Left arrow keys step through the shots in the judge, instead of moving between the thumbnails behind it; closing it puts you back on the thumbnail (#558)
 
