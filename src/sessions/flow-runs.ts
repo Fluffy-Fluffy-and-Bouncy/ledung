@@ -122,8 +122,6 @@ function briefPlace(folder: string, brief: string): string {
 
 /** EXERCISED #142 is logged once per run of Ledung, not per step. */
 let exercised142 = false;
-/** EXERCISED #497 the same: once an outcome check has run. */
-let exercised497 = false;
 
 /** A check's name as the flow format allows it (#497): any other names no command. */
 const ID_NAME = /^[a-z0-9][a-z0-9-]{0,47}$/;
@@ -394,10 +392,6 @@ export class FlowRuns {
     const result: CheckResult = host
       ? await runCheck(host, p.command, before?.worktree?.path ?? host.root, env, p.check.pass?.trim() ? p.check.pass : undefined)
       : { passed: false, why: 'start', lines: ['the project is not there for Ledung to run it in.'], exitCode: null };
-    if (!exercised497) {
-      exercised497 = true;
-      exercisedLine(`EXERCISED #497 outcome check "${p.check.name}" ran for a session's "${p.said}" (${result.why})`);
-    }
     return this.one(project, async () => {
       const run = this.p.runs.get(p.run);
       const flows = await this.flowsOf(project);
