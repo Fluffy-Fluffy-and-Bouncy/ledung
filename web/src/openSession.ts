@@ -26,6 +26,11 @@ export type OpenSessionDeps = {
   messages(sessionId: string): Promise<StoredMessage[]>;
   /** The page before `beforeId`. */
   messagesBefore(sessionId: string, beforeId: number): Promise<StoredMessage[]>;
+  /**
+   * The messages from `fromId` up to before `beforeId`, oldest first, the newest 5000 of them at most (#446). Left out,
+   * a load back goes a page at a time.
+   */
+  messagesFrom?(sessionId: string, beforeId: number, fromId: number): Promise<StoredMessage[]>;
   /** The messages after `afterId`, oldest first, a page at most. */
   messagesAfter(sessionId: string, afterId: number): Promise<StoredMessage[]>;
   /** The session's "Waiting for you" lines from message `fromId` on, as stored now. */
@@ -143,14 +148,69 @@ export class OpenSession {
     return true;
   }
 
-  async loadEarlier(): Promise<void> {
+  /**
+   * Loads of earlier messages run one after another (self-check of #446): two at once both started from the same first
+   * message and put the same messages in front twice.
+   */
+  private earlier: Promise<unknown> = Promise.resolve();
+
+  private queued<T>(sessionId: string | null, load: () => Promise<T>, none: T): Promise<T> {
+    const run = this.earlier.then(() => (this.id === sessionId ? load() : none));
+    this.earlier = run.catch(() => {});
+    return run;
+  }
+
+  /** Puts earlier messages in front of those shown, each once: only those older than the first shown. */
+  private putInFront(earlier: StoredMessage[]): void {
+    const top = this.shown[0]?.id ?? Infinity;
+    this.set([...earlier.filter((m) => m.id < top), ...this.shown]);
+  }
+
+  loadEarlier(): Promise<void> {
+    return this.queued(this.id, () => this.readEarlier(), undefined);
+  }
+
+  private async readEarlier(): Promise<void> {
     const sessionId = this.id;
     const first = this.shown[0];
     if (!sessionId || !first) return;
     const list = await this.deps.messagesBefore(sessionId, first.id);
     if (this.id !== sessionId) return;
     this.hasEarlier = list.length >= PAGE;
-    this.set([...list, ...this.shown]);
+    this.putInFront(list);
+  }
+
+  /**
+   * Loads every earlier message back to message `targetId` and a page before it, in one go and one redraw rather than
+   * a page and a redraw per 500: a search hit's jump (issue #446). The page still holds one unbroken stretch. False:
+   * the session changed meanwhile.
+   */
+  loadBackTo(targetId: number): Promise<boolean> {
+    return this.queued(this.id, () => this.readBackTo(targetId), false);
+  }
+
+  private async readBackTo(targetId: number): Promise<boolean> {
+    const sessionId = this.id;
+    const first = this.shown[0];
+    if (!sessionId || !first) return false;
+    if (targetId >= first.id) return true;
+    const got: StoredMessage[][] = [];
+    // At most 5000 an answer, newest first: ask again before the oldest one got until the target is in.
+    for (let before = first.id; before > targetId; ) {
+      const list = await (this.deps.messagesFrom?.(sessionId, before, targetId) ?? this.deps.messagesBefore(sessionId, before));
+      if (this.id !== sessionId) return false;
+      if (!list.length) break;
+      got.unshift(list);
+      before = list[0]!.id;
+    }
+    // A page before the target, so it isn't the very first message drawn and "Load earlier" still knows there is more.
+    const oldest = got[0]?.[0]?.id ?? first.id;
+    const context = await this.deps.messagesBefore(sessionId, oldest);
+    if (this.id !== sessionId) return false;
+    this.hasEarlier = context.length >= PAGE;
+    // Live messages may have come meanwhile: what is shown now stays, after what was loaded.
+    this.putInFront([...context, ...got.flat()]);
+    return true;
   }
 
   private async load(sessionId: string): Promise<void> {

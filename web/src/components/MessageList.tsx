@@ -18,7 +18,7 @@ import { QuestionCard } from './QuestionCard.tsx';
 import { toolSummary } from './ToolPreview.tsx';
 import { distanceFromBottom, isStuck, restoredScrollTop } from '../scrollAnchor.ts';
 import { dropReturnPlace, keepReturnPlace, peekReturnPlace, returnScrollTop } from '../returnPlace.ts';
-import { insertByTime, lastOwnMessage, shownWoven, wovenQuestions } from '../conversation.ts';
+import { focusedItem, insertByTime, lastOwnMessage, shownWoven, wovenQuestions } from '../conversation.ts';
 import { SENT_IMAGE_PREFIX, sentImageUrl } from '../chatImages.ts';
 import { NEAR_TOP, stepUp, tailStart, windowStart } from '../messageWindow.ts';
 import { lineHead, lineLead, lineOutcome, permissionLine, questionLine, type WaitingLine } from '../../../src/shared/waiting-line.ts';
@@ -26,10 +26,13 @@ import { lineHead, lineLead, lineOutcome, permissionLine, questionLine, type Wai
 /** The drawn part's first key when it starts at the very first item, whatever is loaded above later. */
 const FROM_TOP = '\u0000top';
 
-type Item =
+/** The stored messages an item was made from (issue #446): a search hit's jump lands on the item of its message. */
+type Mids = { mids?: number[] };
+
+type Item = Mids & (
   | { key: string; at: number; type: 'user'; text: string; byLedung: boolean; context: string | null; images: string[] }
   | { key: string; at: number; type: 'question'; questionId: number }
-  | { key: string; at: number; type: 'assistant'; text: string; sub: boolean; quiet?: boolean; anchor?: number; apiError?: boolean }
+  | { key: string; at: number; type: 'assistant'; text: string; sub: boolean; quiet?: boolean; apiError?: boolean }
   | { key: string; at: number; type: 'event'; text: string }
   | { key: string; at: number; type: 'shell'; block: ShellBlock }
   | { key: string; at: number; type: 'divider'; text: string }
@@ -41,7 +44,7 @@ type Item =
   /** A card in the Ledung Helper's chat (docs/steps/ledung-helper.md); answered once the person wrote after it. */
   | { key: string; at: number; type: 'card'; card: HelperCard; answered: boolean }
   /** The Ledung Helper's one message of a turn, with its card (src/sessions/helper-tools.ts, reply). */
-  | { key: string; at: number; type: 'reply'; text: string; card: HelperCard | null; answered: boolean; messageId: number };
+  | { key: string; at: number; type: 'reply'; text: string; card: HelperCard | null; answered: boolean; messageId: number });
 
 interface ToolResult {
   text: string;
@@ -76,7 +79,7 @@ function toItems(messages: StoredMessage[]): Item[] {
   const items: Item[] = [];
   const tools = new Map<string, Extract<Item, { type: 'tool' }>>();
   for (const m of messages) {
-    const base = { at: m.at };
+    const base = { at: m.at, mids: [m.id] };
     if (m.kind === 'user') {
       // The person's images sent with it (issue #128), by Ledung's names for them.
       const images = Array.isArray(m.data.images) ? (m.data.images as unknown[]).filter((n): n is string => typeof n === 'string') : [];
@@ -94,12 +97,9 @@ function toItems(messages: StoredMessage[]): Item[] {
       const s = m.data;
       const sub = s.parent_tool_use_id != null;
       if (s.type === 'assistant') {
-        let anchored = false;
         (s.message?.content ?? []).forEach((b: any, i: number) => {
           if (b.type === 'text' && b.text.trim()) {
-            // The message's first text is where an attached reply's link lands (issue #369).
-            items.push({ ...base, key: `${m.id}.${i}`, type: 'assistant', text: b.text, sub, ...(anchored ? {} : { anchor: m.id }), ...(s.error ? { apiError: true } : {}) });
-            anchored = true;
+            items.push({ ...base, key: `${m.id}.${i}`, type: 'assistant', text: b.text, sub, ...(s.error ? { apiError: true } : {}) });
           }
           if (b.type === 'tool_use') {
             const item = { ...base, key: `${m.id}.${i}`, type: 'tool' as const, name: b.name, input: b.input ?? {}, result: null, sub };
@@ -110,7 +110,11 @@ function toItems(messages: StoredMessage[]): Item[] {
       } else if (s.type === 'user' && Array.isArray(s.message?.content)) {
         for (const b of s.message.content) {
           const tool = b.type === 'tool_result' ? tools.get(b.tool_use_id) : undefined;
-          if (tool) tool.result = { text: resultText(b.content), isError: !!b.is_error, cut: cutChars(b) };
+          if (tool) {
+            tool.result = { text: resultText(b.content), isError: !!b.is_error, cut: cutChars(b) };
+            // A search hit in the output lands on its call (issue #446).
+            tool.mids = [...(tool.mids ?? []), m.id];
+          }
         }
       } else if (s.type === 'system' && s.subtype === 'init') {
         items.push({ ...base, key: `${m.id}`, type: 'note', technical: true, text: `Claude Code ${s.claude_code_version} · ${s.model} · ${s.cwd}` });
@@ -199,8 +203,14 @@ export const MessageList = memo(function MessageList(props: {
   sessionId?: string;
   /** A question to scroll to and highlight, from Go to conversation (issue #61). */
   focusQuestion?: number | null;
-  /** A message to scroll to and highlight, from an attached reply's link (issue #369). */
+  /** A message to scroll to and highlight, from an attached reply's link (issue #369) or a search hit (issue #446). */
   focusMessage?: number | null;
+  /** The search hit was in a tool call or its output: land on the call (issue #446). */
+  focusTool?: boolean;
+  /** Loads the conversation back to a message in one go, for a jump to one not loaded (issue #446). */
+  onLoadBackTo?: (messageId: number) => void;
+  /** The message jumped to is drawn only with tool calls shown: switch them on (issue #446). */
+  onReveal?: () => void;
   /** Opens a question in Waiting for you. */
   onOpenQuestion?: (id: number) => void;
   /** Opens Waiting for you on what a session asked: a permission prompt's line (issue #350). */
@@ -266,7 +276,9 @@ export const MessageList = memo(function MessageList(props: {
   /** The question already scrolled to, so later messages don't pull the view away again or back to it. */
   const focused = useRef<string | null>(null);
   const focusMessage = props.focusMessage ?? null;
-  const target = focus !== null ? `#qc-${focus}` : focusMessage !== null ? `#mc-${focusMessage}` : null;
+  const focusTool = !!props.focusTool;
+  /** What is jumped to, by name: the question, or the message (and whether at its tool call). */
+  const target = focus !== null ? `q:${focus}` : focusMessage !== null ? `m:${focusMessage}${focusTool ? ':t' : ''}` : null;
   /** The first message "Load earlier" was asked from while looking for the question, so it is asked once per batch. */
   const loadingFrom = useRef<number | null>(null);
 
@@ -281,23 +293,27 @@ export const MessageList = memo(function MessageList(props: {
   // A chat left by a waiting line's Open comes back at that line (issue #350, acceptance round 1 point 2).
   const returnPlace = sessionId && focus === null && focusMessage === null ? peekReturnPlace(sessionId) : undefined;
   // The question or reply it was opened at is always drawn, and so is everything after it; so is the line returned to.
-  const mustShow = focus !== null
-    ? items.findIndex((it) => it.type === 'question' && it.questionId === focus)
-    : focusMessage !== null ? items.findIndex((it) => it.type === 'assistant' && it.anchor === focusMessage)
-    : returnPlace ? indexOfKey.get(returnPlace.key) ?? -1 : -1;
-  // FROM_TOP: drawn from the very first item, so messages "Load earlier" adds above it are drawn too (self-check 2).
-  const keyed = firstKey === null ? undefined : firstKey === FROM_TOP ? 0 : indexOfKey.get(firstKey);
   // Counted in messages that show (issue #329): a tool-heavy chat's hidden calls don't use up the window.
-  const shows = (i: number) => {
+  const showsWith = (i: number, technical: boolean) => {
     const it = items[i]!;
     return draws(it, {
-      showTechnical,
+      showTechnical: technical,
       question: it.type === 'question' ? props.questions[it.questionId] : undefined,
       live: it.type === 'permission' ? permissions[it.permissionId] : undefined,
       decision: it.type === 'permission' ? decisions.get(it.permissionId) : undefined,
       renderCard: props.renderCard,
     });
   };
+  const shows = (i: number) => showsWith(i, showTechnical);
+  // The item a message jump lands on: any item made from the message, not only a reply's first text (issue #446).
+  const focusAt = focusMessage === null ? -1
+    : focusedItem(items, focusMessage, focusTool, (it) => it.type === 'tool' || it.type === 'permission' || (it.type === 'assistant' && it.sub), shows);
+  const mustShow = focus !== null
+    ? items.findIndex((it) => it.type === 'question' && it.questionId === focus)
+    : focusMessage !== null ? focusAt
+    : returnPlace ? indexOfKey.get(returnPlace.key) ?? -1 : -1;
+  // FROM_TOP: drawn from the very first item, so messages "Load earlier" adds above it are drawn too (self-check 2).
+  const keyed = firstKey === null ? undefined : firstKey === FROM_TOP ? 0 : indexOfKey.get(firstKey);
   const start = windowStart(keyed ?? tailStart(items.length, shows), items.length, mustShow);
   const keyAt = (i: number) => (i === 0 ? FROM_TOP : items[i]!.key);
   const ownAt = own ? items.indexOf(own) : -1;
@@ -344,18 +360,24 @@ export const MessageList = memo(function MessageList(props: {
     }
     // Only once the history is in: before that the cards of other sessions are all there is, and the place would be lost.
     if (target !== null && focused.current !== target && messages.length > 0) {
-      const card = el.querySelector(target);
+      // Loaded, but drawn only with tool calls shown: they are switched on, and the next round finds it drawn.
+      if (focusAt >= 0 && !shows(focusAt) && !showTechnical && showsWith(focusAt, true) && props.onReveal) {
+        props.onReveal();
+        return;
+      }
+      const card = el.querySelector(focus !== null ? `#qc-${focus}` : '.mc-focus > *');
       if (card) {
         focused.current = target;
         stick.current = false;
         card.scrollIntoView({ block: 'center' });
         return;
       }
-      // Not loaded yet: load earlier messages until it is, or there are none left.
+      // Not loaded yet: load earlier messages until it is, or there are none left; a message in one go (issue #446).
       const first = messages[0]?.id ?? null;
-      if (first !== null && hasEarlier && loadingFrom.current !== first) {
+      if (first !== null && hasEarlier && loadingFrom.current !== first && focusAt < 0) {
         loadingFrom.current = first;
-        props.onLoadEarlier();
+        if (focusMessage !== null && focusMessage < first && props.onLoadBackTo) props.onLoadBackTo(focusMessage);
+        else props.onLoadEarlier();
       }
     }
     if (stick.current) el.scrollTop = el.scrollHeight;
@@ -433,13 +455,14 @@ export const MessageList = memo(function MessageList(props: {
           }} />
         </div>
       )}
-      {items.slice(start).map((item) => (
+      {items.slice(start).map((item, n) => (
         <Fragment key={item.key}>
           {item === own && (
             <div className="pin-spot" ref={pinSpot}>
               {pinned && !props.noPin && <PinnedMessage text={own.text} at={own.at} userName={props.userName} onShowWhole={showWhole} />}
             </div>
           )}
+          <FocusMark on={start + n === focusAt}>
           <MessageItem
             item={item}
             showTechnical={showTechnical}
@@ -454,19 +477,28 @@ export const MessageList = memo(function MessageList(props: {
             titleOf={item.type === 'question' || item.type === 'permission' || item.type === 'waiting' ? props.titleOf : undefined}
             question={item.type === 'question' ? props.questions[item.questionId]
               : item.type === 'waiting' && item.line.item === 'question' ? props.questions[Number(item.line.ref)] : undefined}
-            focused={item.type === 'question' ? item.questionId === focus : item.type === 'assistant' && item.anchor !== undefined && item.anchor === focusMessage}
+            focused={item.type === 'question' && item.questionId === focus}
             live={item.type === 'permission' ? permissions[item.permissionId]
               : item.type === 'waiting' && item.line.item === 'permission' ? permissions[item.line.ref] : undefined}
             decision={item.type === 'permission' ? decisions.get(item.permissionId) : undefined}
             renderCard={item.type === 'card' || item.type === 'reply' || item.type === 'permission' ? props.renderCard : undefined}
             assistantName={props.assistantName}
           />
+          </FocusMark>
         </Fragment>
       ))}
       {props.footer}
     </div>
   );
 });
+
+/**
+ * The message a jump landed on (issues #369, #446), marked and scrolled to: a box of its own that adds no box to the
+ * list's layout (display: contents), so any kind of item can be marked without each drawing its own mark.
+ */
+function FocusMark({ on, children }: { on: boolean; children: ReactNode }) {
+  return on ? <div className="mc-focus">{children}</div> : <>{children}</>;
+}
 
 /** The person's latest message while it sticks: cut to a few lines with a fade when longer; a click shows it whole. */
 function PinnedMessage(props: { text: string; at: number; userName: string; onShowWhole: () => void }) {
@@ -542,7 +574,7 @@ function sameFields(a: object | undefined, b: object | undefined): boolean {
   const keys = Object.keys(x);
   return keys.length === Object.keys(y).length
     && keys.every((k) => x[k] === y[k] || (k === 'result' && sameFields(x[k] as object | undefined, y[k] as object | undefined))
-      || (k === 'images' && String(x[k]) === String(y[k])));
+      || ((k === 'images' || k === 'mids') && String(x[k]) === String(y[k])));
 }
 
 /**
@@ -615,8 +647,7 @@ const MessageItem = memo(function MessageItem(props: ItemProps) {
     case 'assistant':
       return (
         <div
-          id={item.anchor !== undefined ? `mc-${item.anchor}` : undefined}
-          className={`msg assistant${item.sub ? ' sub' : ''}${props.tint ? ' tinted' : ''}${props.focused ? ' focus' : ''}`}
+          className={`msg assistant${item.sub ? ' sub' : ''}${props.tint ? ' tinted' : ''}`}
           style={props.tint}
         >
           <div className="msg-meta">
