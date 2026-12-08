@@ -144,7 +144,7 @@ test('through the real chain: evidence files are checked when asked, a bad one s
   const ask = await askTool(session);
   for (const [file, reason] of [
     ['../outside.log', /Only files inside the project folder/],
-    ['.env', /only PNG and JPEG images and \.txt, \.log or \.md text files/],
+    ['.env', /only PNG, JPEG, GIF and WebP images and \.txt, \.log or \.md text files/],
     ['missing.png', /There is no file/],
   ] as const) {
     const bad = await ask.handler({ ...REVIEW, review: { ...REVIEW.review, evidence: [REVIEW.review.evidence[0], { file, caption: 'x' }] } }, {});

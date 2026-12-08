@@ -183,7 +183,7 @@ export interface ManagementContext {
   handoffProblem(sessionId: string, file: string): string | null;
   /**
    * A screenshot's path relative to the session's project folder, after the file viewer's checks (inside
-   * the folder, a real PNG or JPEG); throws with the reason otherwise (issue #60).
+   * the folder, a real PNG or JPEG, or GIF or WebP since issue #552); throws with the reason otherwise (issue #60).
    */
   shotPath(sessionId: string, file: string): string;
   /**

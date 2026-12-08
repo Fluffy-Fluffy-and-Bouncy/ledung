@@ -9,6 +9,10 @@ together, are in [CHANGELOG.md](CHANGELOG.md). Online: https://projectledung.com
 ([docs/changes/README.md](docs/changes/README.md)); `npm run publish:dev` and `npm run publish:public` fold them in
 here under the version they publish, and push the result to main.
 
+## v5.9 — 2026-12-08 13:55 CET
+- A question's screenshots and a review's evidence can be animated GIF or WebP, kept as they are and played on the question page (#552)
+- Click a screenshot to open it large; zoom with the wheel or a pinch, sharp pixels from 100 %, drag to move, Esc to close, on the phone too (#552)
+
 ## v5.8 — 2026-12-06 13:08 CET
 - A call auto mode refuses no longer goes straight to Waiting for you: the session shows "N refused calls" with the list (time, call, the classifier's reason, what became of it), and you are asked only when the session needs the call (#548)
 - A session that needs a refused call asks for it with a one-line reason (the new `need_refused_call`), and you get the permission question with the exact call and that reason (#548)

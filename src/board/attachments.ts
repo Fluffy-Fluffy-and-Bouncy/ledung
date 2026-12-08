@@ -9,7 +9,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { readProjectBytes, readProjectImage, FileError } from '../sessions/files.ts';
+import { motionKind, MOTION_NAME, readProjectBytes, readProjectImage, FileError, type MotionKind } from '../sessions/files.ts';
 
 export type AttachmentKind = 'png' | 'jpeg' | 'text';
 
@@ -147,6 +147,38 @@ export function readEvidence(root: string, link: string): { path: string; kind: 
   const kind = kindOrThrow(f.bytes, f.path);
   if (kind === 'text' && f.bytes.length > MAX_TEXT_BYTES) throw new FileError(`${f.path} is too large (${Math.round(f.bytes.length / 1024)} KB; a text file is at most 512 KB).`);
   return { path: f.path, kind, bytes: f.bytes };
+}
+
+/** A review's evidence kind: an attachment's, or a GIF or WebP (issue #552). */
+export type EvidenceKind = AttachmentKind | MotionKind;
+
+/**
+ * A review's evidence file from a project folder: readEvidence's kinds and limits, and a GIF or WebP too (issue #552),
+ * by its first bytes and name, at most an image's size. Board posts still take only readEvidence's kinds.
+ */
+export function readQuestionEvidence(root: string, link: string): { path: string; kind: EvidenceKind; bytes: Buffer } {
+  const f = readProjectBytes(root, link, MAX_IMAGE_BYTES);
+  return { path: f.path, kind: evidenceKindOrThrow(f.bytes, f.path), bytes: f.bytes };
+}
+
+/**
+ * A review's evidence kind by its first bytes and name, or the reason it is none (issue #552); text over its limit is
+ * refused here too. Shared by a project folder's file and a container's.
+ */
+export function evidenceKindOrThrow(bytes: Buffer, name: string): EvidenceKind {
+  if (MOTION_NAME.test(name)) {
+    const kind = motionKind(bytes, name);
+    if (!kind) throw new FileError(`${name} is not really a ${/\.gif$/i.test(name) ? 'GIF' : 'WebP'} image.`);
+    return kind;
+  }
+  const kind = bytesKind(bytes, name);
+  if (!kind) {
+    const named = /\.png$/i.test(name) ? 'PNG' : /\.jpe?g$/i.test(name) ? 'JPEG' : null;
+    if (named) throw new FileError(`${name} is not really a ${named} image.`);
+    throw new FileError(TEXT_FILE.test(name) ? `${name} is not a text file.` : `${name} can't be attached: only PNG, JPEG, GIF and WebP images and .txt, .log or .md text files.`);
+  }
+  if (kind === 'text' && bytes.length > MAX_TEXT_BYTES) throw new FileError(`${name} is too large (${Math.round(bytes.length / 1024)} KB; a text file is at most 512 KB).`);
+  return kind;
 }
 
 /**
