@@ -4,7 +4,7 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { hiddenProblem, openProjectVideo, readProjectBytes, readProjectFile, readProjectImage } from '../src/sessions/files.ts';
+import { hiddenProblem, openProjectAudio, openProjectVideo, readProjectBytes, readProjectFile, readProjectImage } from '../src/sessions/files.ts';
 import { readCachedImage, readEvidence } from '../src/board/attachments.ts';
 import { removeTemp } from './temp.ts';
 import { parseConfig } from '../src/config.ts';
@@ -1066,4 +1066,133 @@ test("video through a session (issue #520): the viewer's rules on top, Ledung's 
   assert.throws(() => manager.openVideo('s', 'ledung-data/kept.mp4'), /Ledung's data folder/);
   assert.throws(() => manager.openVideo('s', '../outside.mp4'), /inside the project/);
   assert.throws(() => manager.openVideo('d', 'demo.mp4'), /container project's files is not available yet/);
+});
+
+// Audio for the page's player (issue #569), by the video's rules. A WAV made here: a RIFF chunk of form "WAVE", its
+// "fmt " chunk (PCM, mono, 8000 Hz, 8 bits) and a tenth of a second of silence, as the WAVE format lays it out.
+function wav(samples = 800): Buffer {
+  const fmt = Buffer.alloc(16);
+  fmt.writeUInt16LE(1, 0); // PCM
+  fmt.writeUInt16LE(1, 2); // one channel
+  fmt.writeUInt32LE(8000, 4); // samples a second
+  fmt.writeUInt32LE(8000, 8); // bytes a second
+  fmt.writeUInt16LE(1, 12); // bytes a sample
+  fmt.writeUInt16LE(8, 14); // bits a sample
+  const chunk = (id: string, body: Buffer) => {
+    const size = Buffer.alloc(4);
+    size.writeUInt32LE(body.length, 0);
+    return Buffer.concat([Buffer.from(id, 'latin1'), size, body]);
+  };
+  return chunk('RIFF', Buffer.concat([Buffer.from('WAVE', 'latin1'), chunk('fmt ', fmt), chunk('data', Buffer.alloc(samples, 0x80))]));
+}
+// The first bytes of each other kind: an ID3v2 tag ("ID3", version 4.0); an MPEG-1 Layer III frame header (0xFFFB);
+// an ADTS frame header, layer 00 (0xFFF1); "fLaC" and its first metadata block; an MP4 "ftyp" box of brand "M4A "; an
+// Ogg page ("OggS"). Each padded past the twelve bytes read.
+const pad = (b: Buffer) => Buffer.concat([b, Buffer.alloc(16)]);
+const ID3_HEAD = pad(Buffer.from([0x49, 0x44, 0x33, 4, 0, 0, 0, 0, 0, 0]));
+const MP3_FRAME = pad(Buffer.from([0xff, 0xfb, 0x90, 0x64]));
+const ADTS_HEAD = pad(Buffer.from([0xff, 0xf1, 0x50, 0x80, 0x02, 0x1f, 0xfc]));
+const FLAC_HEAD = pad(Buffer.concat([Buffer.from('fLaC', 'latin1'), Buffer.from([0, 0, 0, 0x22])]));
+const M4A_HEAD = pad(Buffer.concat([Buffer.from([0, 0, 0, 0x18]), Buffer.from('ftypM4A ', 'latin1')]));
+const OGG_AUDIO = pad(Buffer.concat([Buffer.from('OggS', 'latin1'), Buffer.from([0, 2, 0, 0, 0, 0])]));
+
+test('audio: .wav, .mp3, .ogg, .oga, .opus, .flac, .m4a and .aac files that really are that kind, each with its type, nothing else', (t) => {
+  const dir = fs.mkdtempSync(path.join(base, 'audio-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const good: Record<string, [Buffer, string]> = {
+    'a.wav': [wav(), 'audio/wav'], 'B.WAV': [wav(), 'audio/wav'], 'c.mp3': [ID3_HEAD, 'audio/mpeg'], 'd.mp3': [MP3_FRAME, 'audio/mpeg'],
+    'e.ogg': [OGG_AUDIO, 'audio/ogg'], 'f.oga': [OGG_AUDIO, 'audio/ogg'], 'g.opus': [OGG_AUDIO, 'audio/ogg'], 'h.flac': [FLAC_HEAD, 'audio/flac'],
+    'tagged.flac': [ID3_HEAD, 'audio/flac'], 'i.m4a': [M4A_HEAD, 'audio/mp4'], 'j.aac': [ADTS_HEAD, 'audio/aac'], 'tagged.aac': [ID3_HEAD, 'audio/aac'],
+  };
+  for (const [name, [bytes]] of Object.entries(good)) fs.writeFileSync(path.join(dir, name), bytes);
+  for (const [name, [bytes, type]] of Object.entries(good)) {
+    const a = openProjectAudio(dir, name);
+    assert.equal(a.type, type, name);
+    assert.equal(a.size, bytes.length, name);
+  }
+  // Another kind's bytes behind an extension: refused by name of the kind the extension claims.
+  const avi = Buffer.from(wav());
+  avi.write('AVI ', 8, 'latin1'); // a RIFF file of another form
+  const bad: Record<string, [Buffer, RegExp]> = {
+    'avi.wav': [avi, /not really a WAV audio file/], 'mp3.wav': [MP3_FRAME, /not really a WAV audio file/],
+    'adts.mp3': [ADTS_HEAD, /not really an MP3 audio file/], 'flac.mp3': [FLAC_HEAD, /not really an MP3 audio file/],
+    'wav.ogg': [wav(), /not really an Ogg audio file/], 'mp3.opus': [ID3_HEAD, /not really an Opus audio file/],
+    'm4a.flac': [M4A_HEAD, /not really a FLAC audio file/], 'ogg.m4a': [OGG_AUDIO, /not really an M4A audio file/],
+    'mp3.aac': [MP3_FRAME, /not really an AAC audio file/], 'png.aac': [Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0]), /not really an AAC audio file/],
+    'short.wav': [wav().subarray(0, 11), /not really a WAV audio file/],
+  };
+  for (const [name, [bytes]] of Object.entries(bad)) fs.writeFileSync(path.join(dir, name), bytes);
+  for (const [name, [, refused]] of Object.entries(bad)) assert.throws(() => openProjectAudio(dir, name), refused, name);
+  // Kinds Ledung doesn't play as audio, a video among them; and the video player doesn't take a sound.
+  for (const name of ['clip.wma', 'clip.mid', 'clip.mp4', 'clip.ogv']) {
+    fs.writeFileSync(path.join(dir, name), M4A_HEAD);
+    assert.throws(() => openProjectAudio(dir, name), /not an audio file Ledung plays/, name);
+  }
+  assert.throws(() => openProjectVideo(dir, 'a.wav'), /not a video Ledung plays/);
+  assert.throws(() => openProjectVideo(dir, 'e.ogg'), /not a video Ledung plays/, 'an .ogg is a sound, an .ogv the video');
+});
+
+test('audio: a long file opens with no size limit, and never from outside the project folder', (t) => {
+  const dir = fs.mkdtempSync(path.join(base, 'audio-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const project = path.join(dir, 'project');
+  fs.mkdirSync(path.join(project, 'sounds'), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'outside.wav'), wav());
+  fs.writeFileSync(path.join(dir, 'outside.mp3'), ID3_HEAD);
+  // Past the image limit (10 MB): it is streamed, so it has none.
+  const long = path.join(project, 'sounds', 'Long.wav');
+  fs.writeFileSync(long, wav());
+  fs.truncateSync(long, 12 * 1024 * 1024);
+  // The premise: the same probe opens a real WAV inside, so each refusal below is the rule and not a probe that finds nothing.
+  const a = openProjectAudio(project, 'sounds%2FLong.wav#t=3');
+  assert.equal(a.path, 'sounds/Long.wav');
+  assert.equal(a.size, 12 * 1024 * 1024);
+  assert.equal(a.real, fs.realpathSync(long));
+  for (const bad of ['../outside.wav', '..%2Foutside.wav', path.join(dir, 'outside.wav'), 'sounds/../../outside.wav', '../outside.mp3']) {
+    assert.throws(() => openProjectAudio(project, bad), /inside the project/, bad);
+  }
+  assert.throws(() => openProjectAudio(project, 'missing.wav'), /no file/);
+  fs.mkdirSync(path.join(project, 'folder.mp3'));
+  assert.throws(() => openProjectAudio(project, 'folder.mp3'), /folder/);
+  try {
+    fs.symlinkSync(path.join(dir, 'outside.wav'), path.join(project, 'link.wav'));
+  } catch {
+    t.diagnostic('this machine does not allow links; the link step did not run');
+    return;
+  }
+  assert.throws(() => openProjectAudio(project, 'link.wav'), /inside the project/, 'a link inside that leads outside');
+});
+
+test("audio through a session (issue #569): the viewer's rules on top, Ledung's data folder shut, a container project refused", (t) => {
+  const top = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'ledung-569-')));
+  const project = path.join(top, 'project');
+  const data = path.join(project, 'ledung-data');
+  fs.mkdirSync(data, { recursive: true });
+  fs.writeFileSync(path.join(project, 'beep.wav'), wav());
+  fs.writeFileSync(path.join(data, 'kept.wav'), wav());
+  fs.writeFileSync(path.join(top, 'outside.wav'), wav());
+  const before = process.env.LEDUNG_DATA_DIR;
+  process.env.LEDUNG_DATA_DIR = data;
+  const manager = refuseRealSignInStores(new SessionManager(parseConfig({
+    projects: [
+      { name: 'p', runner: 'local', path: project },
+      { name: 'box', runner: 'docker', container: 'box', pathInContainer: '/work' },
+    ],
+  }), new Store(openDatabase(':memory:')), () => {}));
+  t.after(() => {
+    manager.detachAll();
+    if (before === undefined) delete process.env.LEDUNG_DATA_DIR;
+    else process.env.LEDUNG_DATA_DIR = before;
+    removeTemp(top);
+  });
+  const store = (manager as unknown as { store: Store }).store;
+  store.createSession({ id: 's', project: 'p', runner: 'local', title: 't', parentId: null, permissionMode: 'default', role: 'session' });
+  store.createSession({ id: 'd', project: 'box', runner: 'docker', title: 'd', parentId: null, permissionMode: 'default', role: 'session' });
+
+  // The premise: a WAV in the project opens, from a chat link and from the Files pane.
+  assert.equal(manager.openAudio('s', 'beep.wav').path, 'beep.wav');
+  assert.equal(manager.openAudio('s', 'beep.wav', 'session').size, wav().length);
+  assert.throws(() => manager.openAudio('s', 'ledung-data/kept.wav'), /Ledung's data folder/);
+  assert.throws(() => manager.openAudio('s', '../outside.wav'), /inside the project/);
+  assert.throws(() => manager.openAudio('d', 'beep.wav'), /container project's files is not available yet/);
 });

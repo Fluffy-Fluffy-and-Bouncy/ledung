@@ -45,6 +45,8 @@ const ORIGIN = `http://127.0.0.1:${PORT}`;
 const COOKIE = `ledung_auth=${TOKEN}`;
 /** A project's video (issue #520): an MP4 is a box of type "ftyp" at bytes 4–8, then any bytes; ASCII here, so a body read as text compares exactly. */
 const MP4 = Buffer.concat([Buffer.from([0, 0, 0, 0x18]), Buffer.from(`ftypisom${'abcdefghijklmnopqrstuvwxyz'.repeat(4)}`, 'latin1')]);
+/** A project's audio file (issue #569): "RIFF", a size, "WAVE", then any bytes; ASCII but the size, so a body compares exactly. */
+const WAV = Buffer.concat([Buffer.from('RIFF', 'latin1'), Buffer.from([0x60, 0, 0, 0]), Buffer.from(`WAVE${'abcdefghijklmnopqrstuvwxyz'.repeat(3)}`, 'latin1')]);
 // The name a relay delivers requests for (issue #160, docs/steps/relay.md step 3); the cases above use 127.0.0.1.
 const PUBLIC = 'ledung.example.test';
 const PUBLIC_ORIGIN = `https://${PUBLIC}`;
@@ -117,6 +119,17 @@ before(async () => {
     fs.symlinkSync(path.join(path.dirname(projectRoot), 'ledung-secret.mp4'), path.join(projectRoot, 'out.mp4'));
   } catch {
     // A file link needs admin rights on Windows; the video test then says its link step did not run.
+  }
+  // Audio (issue #569): a WAV is a RIFF chunk of form "WAVE" (its form at bytes 8–12), then any bytes; an MP3 may start
+  // with an ID3 tag. ASCII again, and the same files beside the project and through a link.
+  fs.writeFileSync(path.join(projectRoot, 'beep.wav'), WAV);
+  fs.writeFileSync(path.join(projectRoot, 'song.mp3'), Buffer.from(`ID3\u0004${'abcdefghijklmnop'.repeat(2)}`, 'latin1'));
+  fs.writeFileSync(path.join(projectRoot, 'fake.wav'), 'not a sound at all, but long enough');
+  fs.writeFileSync(path.join(path.dirname(projectRoot), 'ledung-secret.wav'), WAV);
+  try {
+    fs.symlinkSync(path.join(path.dirname(projectRoot), 'ledung-secret.wav'), path.join(projectRoot, 'out.wav'));
+  } catch {
+    // As out.mp4: the audio test then says its link step did not run.
   }
   const manager = refuseRealSignInStores(new SessionManager(parseConfig({ port: PORT, projects: [{ name: 'p', runner: 'local', path: projectRoot }], board: { repo: 'org/board' }, browseRoots: [os.homedir(), os.tmpdir()] }) /* the temp folder is outside the home on macOS and Linux (#233) */, store, () => {}));
   // Images sent with messages (issue #128), in a temp folder, never the real data folder.
@@ -546,6 +559,57 @@ test('project video (issue #520): the sign-in, this host and the own page, then 
   assert.equal((await request({ path: '/api/sessions/nope/video?path=clip.mp4', headers: { cookie: COOKIE } })).status, 400, 'no such session');
   // A session with its own folder: the project folder around it is outside.
   assert.equal((await request({ path: '/api/sessions/s2/video?path=../clip.mp4', headers: { cookie: COOKIE } })).status, 400, "outside s2's folder");
+});
+
+test('project audio (issue #569): the sign-in, this host and the own page, then streamed whole or by Range, audio files only', async (t) => {
+  const url = '/api/sessions/s1/audio?path=beep.wav';
+  const size = WAV.length;
+  assert.equal((await request({ path: url })).status, 401, 'no cookie');
+  assert.equal((await request({ path: url, headers: { host: 'evil.example:80', cookie: COOKIE } })).status, 403, 'another host');
+  assert.equal((await request({ path: url, headers: { cookie: COOKIE, 'sec-fetch-site': 'cross-site' } })).status, 403, 'from another site');
+
+  const whole = await request({ path: url, headers: { cookie: COOKIE, 'sec-fetch-site': 'same-origin' } });
+  assert.equal(whole.status, 200);
+  assert.equal(whole.headers['content-type'], 'audio/wav');
+  assert.equal(whole.headers['accept-ranges'], 'bytes');
+  assert.equal(whole.headers['content-length'], String(size));
+  assert.equal(whole.headers['x-content-type-options'], 'nosniff');
+  assert.equal(whole.body, WAV.toString('latin1'));
+
+  // A player's first ask, a seek into the middle, and the last bytes: each a 206 with just those bytes, nothing before.
+  for (const [range, start, end] of [['bytes=0-', 0, size - 1], ['bytes=40-', 40, size - 1], ['bytes=20-29', 20, 29], ['bytes=-8', size - 8, size - 1]] as const) {
+    const part = await request({ path: url, headers: { cookie: COOKIE, range } });
+    assert.equal(part.status, 206, range);
+    assert.equal(part.headers['content-type'], 'audio/wav', range);
+    assert.equal(part.headers['content-range'], `bytes ${start}-${end}/${size}`, range);
+    assert.equal(part.headers['content-length'], String(end - start + 1), range);
+    assert.equal(part.body, WAV.subarray(start, end + 1).toString('latin1'), range);
+  }
+  const past = await request({ path: url, headers: { cookie: COOKIE, range: `bytes=${size}-` } });
+  assert.equal(past.status, 416);
+  assert.equal(past.headers['content-range'], `bytes */${size}`);
+  assert.equal((await request({ path: url, headers: { range: 'bytes=0-' } })).status, 401, 'a Range without the cookie');
+
+  const mp3 = await request({ path: '/api/sessions/s1/audio?path=song.mp3', headers: { cookie: COOKIE, range: 'bytes=0-' } });
+  assert.equal(mp3.status, 206);
+  assert.equal(mp3.headers['content-type'], 'audio/mpeg');
+
+  // Outside the folder (beside it, climbed to, absolute, through a link inside), not audio (a picture, a video), not
+  // really a WAV, missing: refused with the reason, no bytes.
+  const linked = fs.existsSync(path.join(projectRoot, 'out.wav'));
+  if (!linked) t.diagnostic('this machine does not allow file links; the link step did not run');
+  for (const bad of ['../ledung-secret.wav', encodeURIComponent('../ledung-secret.wav'), encodeURIComponent(path.join(path.dirname(projectRoot), 'ledung-secret.wav')), ...(linked ? ['out.wav'] : []), 'a.png', 'clip.mp4', 'fake.wav', 'missing.wav']) {
+    const res = await request({ path: `/api/sessions/s1/audio?path=${bad}`, headers: { cookie: COOKIE, range: 'bytes=0-' } });
+    assert.equal(res.status, 400, bad);
+    assert.match(res.headers['content-type'] ?? '', /json/, bad);
+    assert.ok(!res.body.includes('WAVE') && !res.body.includes('ftyp'), bad);
+  }
+  const fake = await request({ path: '/api/sessions/s1/audio?path=fake.wav', headers: { cookie: COOKIE } });
+  assert.equal(JSON.parse(fake.body).error, 'fake.wav is not really a WAV audio file.', 'the plain sentence the page shows');
+  // The video route does not serve a sound, nor the audio route a video.
+  assert.equal((await request({ path: '/api/sessions/s1/video?path=beep.wav', headers: { cookie: COOKIE } })).status, 400, 'a sound from the video route');
+  assert.equal((await request({ path: '/api/sessions/nope/audio?path=beep.wav', headers: { cookie: COOKIE } })).status, 400, 'no such session');
+  assert.equal((await request({ path: '/api/sessions/s2/audio?path=../beep.wav', headers: { cookie: COOKIE } })).status, 400, "outside s2's folder");
 });
 
 test('images for a message (issue #128): uploaded with the sign-in and Ledung\'s own origin, PNG, JPEG, GIF or WebP only, within the size', async () => {
@@ -1017,7 +1081,7 @@ test('API reads that do work need Ledung\'s own page; plain reads are unchanged 
   // Every work route above is outside the plain reads, and the kinds named in the issue stay so.
   for (const route of ['GET board-owners', 'GET board-projects/:id/people', 'GET board-projects/:id/repos', 'GET usage-publish-repos', 'GET usage-shared',
     'GET containers', 'GET browse-container', 'GET skills', 'GET workflows', 'GET claude-code', 'GET sessions/:id/mcp', 'GET sessions/:id/changes',
-    'GET sessions/:id/tree', 'GET sessions/:id/file', 'GET sessions/:id/image', 'GET sessions/:id/video', 'GET relay-computers', 'GET relay-owners', 'GET shortcuts', 'GET tray', 'GET projects/:id/flow']) {
+    'GET sessions/:id/tree', 'GET sessions/:id/file', 'GET sessions/:id/image', 'GET sessions/:id/video', 'GET sessions/:id/audio', 'GET relay-computers', 'GET relay-owners', 'GET shortcuts', 'GET tray', 'GET projects/:id/flow']) {
     assert.equal(PLAIN_READS.has(route), false, `${route} does work`);
   }
 });
