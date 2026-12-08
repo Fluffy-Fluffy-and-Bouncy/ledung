@@ -870,6 +870,11 @@ export class Store {
     for (const id of ids) this.db.prepare('DELETE FROM inbox WHERE id = ? AND delivered_at IS NULL').run(id);
   }
 
+  /** Hands a session's waiting inbox items to another, in their order (issue #514: a fresh manager gets a dead one's). */
+  moveInbox(fromId: string, toId: string): number {
+    return Number(this.db.prepare('UPDATE inbox SET session_id = ? WHERE session_id = ? AND delivered_at IS NULL').run(toId, fromId).changes);
+  }
+
   markInboxDelivered(ids: number[]): void {
     const now = Date.now();
     for (const id of ids) this.db.prepare('UPDATE inbox SET delivered_at = ? WHERE id = ?').run(now, id);

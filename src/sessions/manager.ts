@@ -224,6 +224,7 @@ export function resumedState(info: SessionInfo): {
 let exercised425 = false;
 let exercised96 = false;
 let exercised160 = false;
+let exercised514 = false;
 
 /** How long the sidebar's read of which projects have a flow waits for one project (a container's docker exec). */
 const WORKFLOWS_READ_MS = 5000;
@@ -288,6 +289,8 @@ export class SessionManager {
    * settles when the session runs again, so a message sent meanwhile waits for it (code review of #395, finding 1).
    */
   private readonly switching = new Map<string, Promise<void>>();
+  /** Sessions whose last start the sign-in check refused, with the account (null: the computer's own login), issue #514. */
+  private readonly signInRefused = new Map<string, string | null>();
   /** Away mode (issue #35): one state for the whole Ledung. */
   readonly away: Away;
   /** Orders on record (issue #105): the person's word, allowing one command in a manager and the session it sent it to. */
@@ -1492,8 +1495,8 @@ export class SessionManager {
       // Not signed in: the start says how to sign in instead of failing on the first turn (issue #333). In a
       // container without an account it is the container's own login, which Ledung doesn't look at.
       signInRefusal: project.runner === 'local'
-        ? (where: SignInContext) => this.switchRefusal(info.id, project.account ?? DEFAULT_ACCOUNT, this.signInRefusal(project.account ?? DEFAULT_ACCOUNT, where))
-        : project.account ? () => this.switchRefusal(info.id, project.account!, this.containerSignInRefusal(project.account!, { container: project.container, user: project.user || undefined })) : undefined,
+        ? (where: SignInContext) => this.noteSignIn(info.id, project.account && project.account !== DEFAULT_ACCOUNT ? project.account : null, this.switchRefusal(info.id, project.account ?? DEFAULT_ACCOUNT, this.signInRefusal(project.account ?? DEFAULT_ACCOUNT, where)))
+        : project.account ? () => this.noteSignIn(info.id, project.account!, this.switchRefusal(info.id, project.account!, this.containerSignInRefusal(project.account!, { container: project.container, user: project.user || undefined }))) : undefined,
       runner: this.runnerFor(project, info), store: this.store, publish: this.publish, model: info.requestedModel ?? undefined, defaultModel: defaultModelFor(project, info.role),
       // Read from the stored session on every start, resume and reattach, so it is kept as the model is (issue #202).
       effort: info.requestedEffort ?? undefined, defaultEffort: defaultEffortFor(project, info.role),
@@ -1674,6 +1677,17 @@ export class SessionManager {
     if (!this.signedOut().some((s) => s.account === name)) return r;
     const who = name === DEFAULT_ACCOUNT ? "The computer's own login" : `The account "${name}"`;
     return { refuse: `${who} is not signed in; the notice at the top of the page says how to sign in.` };
+  }
+
+  /**
+   * Keeps whether a session's start was refused for sign-in, so a manager's start_manager that finds it ended can name
+   * the account instead of the bare refusal (issue #514). A later start that passes forgets it.
+   */
+  private async noteSignIn(id: string, account: string | null, found: Promise<{ refuse: string } | { warn: string } | null>): Promise<{ refuse: string } | { warn: string } | null> {
+    const r = await found;
+    if (r && 'refuse' in r) this.signInRefused.set(id, account);
+    else this.signInRefused.delete(id);
+    return r;
   }
 
   /** Whether this session waits to switch accounts (a failed switch doesn't wait). */
@@ -4162,7 +4176,14 @@ export class SessionManager {
       this.projectStore.setManager(project.name, info.id);
       this.publishProjects();
       // The one it replaced never got going (issue #514): out of the sidebar by itself once ended (issue #515).
-      if (existing && this.store.getSession(existing.id)?.status === 'ended' && !existing.archivedAt) this.archive(existing.id, 'Ledung (a new manager replaced it)');
+      if (existing && this.store.getSession(existing.id)?.status === 'ended') {
+        // What waited for it goes to the new one (issue #514): start_manager's message to a manager that ended at once.
+        if (this.store.moveInbox(existing.id, info.id) && !exercised514) {
+          exercised514 = true;
+          exercisedLine('EXERCISED #514 a fresh manager took the waiting messages of one that never got going');
+        }
+        if (!existing.archivedAt) this.archive(existing.id, 'Ledung (a new manager replaced it)');
+      }
     }
     const session = new Session({ info, ...this.sessionOptions(project, info) });
     this.noteLaunch(project, info);
@@ -4280,7 +4301,7 @@ ${firstMessage}`);
     const info = this.store.getSession(id);
     if (!info) throw new UserError('No such session.');
     if (this.live.has(id) && info.status !== 'ended') throw new UserError('The session is still running.');
-    if (!info.claudeSessionId) throw new UserError('This session never got far enough to be resumed.');
+    if (!info.claudeSessionId) throw new UserError(this.endedEarly(info));
     // An account switch's own (issue #395); a chat keeps the account it started with, unless it waits to switch:
     // then it takes the new one now. A project's sessions get the project's account in any case.
     const pending = info.accountSwitch && !info.accountSwitch.failed ? info.accountSwitch.to : undefined;
@@ -4313,6 +4334,23 @@ ${firstMessage}`);
     // on resume that used to trigger this (spike finding 7; idle stop live test).
     session.deliver();
     return session.info;
+  }
+
+  /**
+   * Why a session that ended before Claude Code gave it a session id can't be resumed (issue #514), in place of "never
+   * got far enough": an account not signed in by name, with the sign-in step, else its end reason. start_manager's answer
+   * carries it. A manager is started afresh by the next start of its project's manager, which gets what waited for it.
+   */
+  private endedEarly(info: SessionInfo): string {
+    const reason = info.endReason?.trim() || 'no reason was given.';
+    const account = accountLabel(this.signInRefused.get(info.id) ?? null);
+    const why = this.signInRefused.has(info.id)
+      ? `${account.charAt(0).toUpperCase()}${account.slice(1)} is not signed in here. Sign it in under Settings → Claude & usage → Accounts, or give the project an account that is signed in. (${reason})`
+      : `it ended with: ${reason}`;
+    const next = info.role === 'manager' && info.project !== CHATS && info.project !== HELPER
+      ? ` Once that is fixed, start_manager for "${info.project}" starts a fresh manager, which gets what waits for this one.`
+      : '';
+    return `It ended before it got going, so there is nothing to resume: ${why}${next}`;
   }
 
   /**
