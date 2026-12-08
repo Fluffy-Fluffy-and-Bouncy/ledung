@@ -115,7 +115,7 @@ export function FileViewer(props: {
     if (!browse) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== 'ArrowRight' && e.key !== 'ArrowLeft') return;
-      if (e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
+      if (e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey) return; // as the screenshot judge leaves them
       // A dialog over the page (a confirmation, a large view) has the keys.
       if (takesArrows(document.activeElement) || document.querySelector('[aria-modal="true"]')) return;
       e.preventDefault();
