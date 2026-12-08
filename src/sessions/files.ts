@@ -95,7 +95,7 @@ export function readProjectFile(root: string, link: string): ProjectFile {
 
 export interface ProjectImage {
   path: string;
-  type: 'image/png' | 'image/jpeg' | 'image/webp';
+  type: 'image/png' | 'image/jpeg' | 'image/gif' | 'image/webp';
   bytes: Buffer;
 }
 
@@ -105,19 +105,43 @@ const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0
 const JPEG_SIGNATURE = Buffer.from([0xff, 0xd8, 0xff]);
 
 /**
+ * GIF and WebP, which a question's screenshots and a review's evidence also take (issue #552), so a person can judge
+ * an animation: kept and shown as they came, never flattened to a still. The file viewer stays PNG and JPEG
+ * (decision 2026-10-14). Like those, never a kind a browser could run as a page.
+ */
+export type MotionKind = 'gif' | 'webp';
+export const MOTION_NAME = /\.(gif|webp)$/i;
+
+/** A GIF or WebP by its first bytes, named as one; null: neither, or named as the other. */
+export function motionKind(bytes: Buffer, name: string): MotionKind | null {
+  if (/\.gif$/i.test(name)) return /^GIF8[79]a$/.test(bytes.toString('latin1', 0, 6)) ? 'gif' : null;
+  if (/\.webp$/i.test(name)) return bytes.length >= 12 && bytes.toString('latin1', 0, 4) === 'RIFF' && bytes.toString('latin1', 8, 12) === 'WEBP' ? 'webp' : null;
+  return null;
+}
+
+/** "PNG or JPEG", or with a question's moving kinds "PNG, JPEG, GIF or WebP". */
+export const imageKindsWords = (motion: boolean): string => (motion ? 'PNG, JPEG, GIF or WebP' : 'PNG or JPEG');
+
+/**
  * Reads a PNG or JPEG from the project folder with the same path rules as readProjectFile. The type
  * comes from the file's first bytes, which must agree with its extension, so a renamed file of
- * another kind is never served as an image.
+ * another kind is never served as an image. `motion`: a GIF or WebP too, for a question's shot (issue #552).
  */
-export function readProjectImage(root: string, link: string): ProjectImage {
+export function readProjectImage(root: string, link: string, motion = false): ProjectImage {
   const { real, inside } = resolveInside(root, link);
   const wantPng = /\.png$/i.test(inside);
-  if (!wantPng && !/\.jpe?g$/i.test(inside)) throw new FileError(`${inside} is not a PNG or JPEG image.`);
+  const wantMotion = motion && MOTION_NAME.test(inside);
+  if (!wantPng && !wantMotion && !/\.jpe?g$/i.test(inside)) throw new FileError(`${inside} is not a ${imageKindsWords(motion)} image.`);
   const size = fs.statSync(real).size;
   if (size > MAX_IMAGE_BYTES) {
     throw new FileError(`${inside} is too large to show (${(size / 1048576).toFixed(1)} MB; the limit is 10 MB).`);
   }
   const bytes = fs.readFileSync(real);
+  if (wantMotion) {
+    const kind = motionKind(bytes, inside);
+    if (!kind) throw new FileError(`${inside} is not really a ${/\.gif$/i.test(inside) ? 'GIF' : 'WebP'} image.`);
+    return { path: inside, type: kind === 'gif' ? 'image/gif' : 'image/webp', bytes };
+  }
   const isPng = bytes.subarray(0, 8).equals(PNG_SIGNATURE);
   const isJpeg = bytes.subarray(0, 3).equals(JPEG_SIGNATURE);
   if (wantPng ? !isPng : !isJpeg) throw new FileError(`${inside} is not really a ${wantPng ? 'PNG' : 'JPEG'} image.`);

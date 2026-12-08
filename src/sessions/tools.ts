@@ -670,8 +670,8 @@ export function ledungToolServer(h: ToolHandlers, describe?: DescribeTools): Mcp
         refs: z.array(z.string().min(1)).max(10).optional().describe('Tickets and pull requests it is about, e.g. "#198" or "PR #212".'),
         screenshots: z.array(z.object({
           file: z.string().min(1).describe(h.role === 'manager' && h.board && !h.airgap
-            ? 'A PNG or JPEG inside your project folder, relative to it, or a "board:" file from a board post you received.'
-            : 'A PNG or JPEG inside your project folder, relative to it.'),
+            ? 'A PNG, JPEG, GIF or WebP inside your project folder, relative to it (an animated GIF or WebP plays on the page, kept as it is), or a "board:" file from a board post you received.'
+            : 'A PNG, JPEG, GIF or WebP inside your project folder, relative to it (an animated GIF or WebP plays on the page, kept as it is).'),
           group: z.string().optional().describe('The issue or group it belongs to, e.g. "#198 Cart shows VAT per rate"; shots are grouped by it.'),
           look_for: z.string().min(1).describe('What to look for in it.'),
           done_when: z.string().optional().describe('The done-condition it is judged against, if any.'),
@@ -690,8 +690,8 @@ export function ledungToolServer(h: ToolHandlers, describe?: DescribeTools): Mcp
           notes: z.string().min(1).optional().describe("Optional notes: the code review's verdict, what was not tested, anything worth a look. Markdown."),
           evidence: z.array(z.object({
             file: z.string().min(1).describe(h.role === 'manager' && h.board && !h.airgap
-              ? 'A PNG or JPEG screenshot, or a .txt, .log or .md text file such as a log or test output, inside your project folder and relative to it, or a "board:" file from a board post you received.'
-              : 'A PNG or JPEG screenshot, or a .txt, .log or .md text file such as a log or test output, inside your project folder and relative to it.'),
+              ? 'A PNG, JPEG, GIF or WebP image (an animated GIF or WebP plays), or a .txt, .log or .md text file such as a log or test output, inside your project folder and relative to it, or a "board:" file from a board post you received.'
+              : 'A PNG, JPEG, GIF or WebP image (an animated GIF or WebP plays), or a .txt, .log or .md text file such as a log or test output, inside your project folder and relative to it.'),
             caption: z.string().min(1).max(300).describe('What it shows, in one line.'),
           })).min(1).max(MAX_REVIEW_EVIDENCE).optional().describe('Files that demonstrate the change, images up to 5 MB, text up to 512 KB; each is checked when you ask. No verdict per file.'),
         }).optional().describe(

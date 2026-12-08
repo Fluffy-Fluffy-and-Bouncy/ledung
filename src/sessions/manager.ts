@@ -101,7 +101,10 @@ import { validateSensitive } from './sensitive.ts';
 import { idleReason, idleStopBlocker, quiet, type IdleState } from './idle.ts';
 import { chooseProfile, FULL_PROFILE, pluginIdsIn, profileByName, profileNames, type Profile } from './profiles.ts';
 import { Boards } from '../board/boards.ts';
-import { BOARD_FILE_PREFIX, bytesKind, MAX_IMAGE_BYTES as EVIDENCE_IMAGE_MAX_BYTES, MAX_TEXT_BYTES as EVIDENCE_TEXT_MAX_BYTES, readEvidence, readLinkOutgoing, type AttachmentKind, type OutgoingFile } from '../board/attachments.ts';
+import {
+  BOARD_FILE_PREFIX, evidenceKindOrThrow, MAX_IMAGE_BYTES as EVIDENCE_IMAGE_MAX_BYTES, MAX_TEXT_BYTES as EVIDENCE_TEXT_MAX_BYTES, readLinkOutgoing, readQuestionEvidence,
+  type AttachmentKind, type EvidenceKind, type OutgoingFile,
+} from '../board/attachments.ts';
 import { outgoingFinding } from '../board/outgoing.ts';
 import { LinkedFileError, LinkedFiles, LINKED_FILE_PREFIX, parseFileMeta, type ByteTotals } from '../remote/linked-files.ts';
 import { LinkedOutbox, type StreamOffer } from '../remote/linked-outbox.ts';
@@ -144,6 +147,12 @@ import { NOTICE_KEY as CHECKIN_NOTICE_KEY } from '../update/checkin.ts';
 /** Ledung's own plugin with the Ledung Helper's "ledung-help" skill (docs/steps/ledung-helper.md). */
 export const HELP_PLUGIN = () => path.join(appDir(), 'plugins', 'ledung-help');
 /** The setup's state, the name given in it and the helper's model (docs/steps/ledung-helper.md); in meta, so no migration. */
+/** The images a question's shots and a review's evidence take: GIF and WebP too, kept as they came (issue #552). */
+const QUESTION_IMAGE_KINDS: CopyKind[] = ['png', 'jpeg', 'gif', 'webp'];
+/** A read image's kind by its type, which came from its first bytes. */
+const imageKind = (type: ProjectImage['type']): 'png' | 'jpeg' | 'gif' | 'webp' =>
+  type === 'image/png' ? 'png' : type === 'image/gif' ? 'gif' : type === 'image/webp' ? 'webp' : 'jpeg';
+
 const SETUP_KEY = 'setup';
 const USER_NAME_KEY = 'user-name';
 const HELPER_MODEL_KEY = 'helper-model';
@@ -426,7 +435,7 @@ export class SessionManager {
       // the copy kept in the data folder (issue #158); asked about, it is kept as a question's copy too.
       shotPath: (id, file) => file.startsWith(BOARD_FILE_PREFIX) ? this.readBoardShot(id, file)
         : file.startsWith(LINKED_FILE_PREFIX) ? (this.readLinkedCopy(id, file, ['png', 'jpeg']), file)
-        : isCopyRef(file) ? (this.readContainerCopy(id, file, ['png', 'jpeg']), file) : this.readImageHere(id, file).path,
+        : isCopyRef(file) ? (this.readContainerCopy(id, file, QUESTION_IMAGE_KINDS), file) : this.readImageHere(id, file, undefined, true).path,
       keepContainerFiles: (id, files) => this.keepContainerFiles(id, files),
       evidenceFile: (id, file) => {
         const ev = this.readEvidenceFile(id, file, true);
@@ -838,12 +847,12 @@ export class SessionManager {
       return { file, kind: copy.kind, bytes: copy.bytes };
     }
     if (isCopyRef(file)) {
-      const copy = this.readContainerCopy(sessionId, file, ['png', 'jpeg', 'text']);
+      const copy = this.readContainerCopy(sessionId, file, [...QUESTION_IMAGE_KINDS, 'text']);
       if (copy.kind === 'text' && copy.bytes.length > EVIDENCE_TEXT_MAX_BYTES) throw new UserError(`${copy.path} is too large.`);
       return { file, kind: copy.kind, bytes: copy.bytes };
     }
     if (!file.startsWith(BOARD_FILE_PREFIX)) {
-      const ev = this.readFrom(sessionId, file, readEvidence);
+      const ev = this.readFrom(sessionId, file, readQuestionEvidence);
       return { file: ev.path, kind: ev.kind, bytes: ev.bytes };
     }
     const info = this.store.getSession(sessionId);
@@ -4345,16 +4354,19 @@ ${firstMessage}`);
       return { path: copy.path, type: copy.kind === 'png' ? 'image/png' : 'image/jpeg', bytes: copy.bytes };
     }
     if (isCopyRef(link)) {
-      const copy = this.readContainerCopy(sessionId, link, ['png', 'jpeg']);
-      return { path: copy.path, type: copy.kind === 'webp' ? 'image/webp' : copy.kind === 'png' ? 'image/png' : 'image/jpeg', bytes: copy.bytes };
+      // Only Ledung writes copies, for questions: a question's GIF or WebP is shown as it came (issue #552).
+      const copy = this.readContainerCopy(sessionId, link, QUESTION_IMAGE_KINDS);
+      const type = copy.kind === 'webp' ? 'image/webp' : copy.kind === 'gif' ? 'image/gif' : copy.kind === 'png' ? 'image/png' : 'image/jpeg';
+      return { path: copy.path, type, bytes: copy.bytes };
     }
     const { project, root } = this.paneRoot(sessionId, folder);
     if (project.runner === 'docker') return this.fromContainer(() => readContainerImage(this.containerAccess(project), root, link));
     return this.readImageHere(sessionId, link, folder);
   }
 
-  private readImageHere(sessionId: string, link: string, folder?: PaneFolderKey): ProjectImage {
-    return this.readFrom(sessionId, link, readProjectImage, folder);
+  /** `motion`: a GIF or WebP too, for a question's shot (issue #552); the file viewer stays PNG and JPEG. */
+  private readImageHere(sessionId: string, link: string, folder?: PaneFolderKey, motion = false): ProjectImage {
+    return this.readFrom(sessionId, link, (root, l) => readProjectImage(root, l, motion), folder);
   }
 
   /**
@@ -4552,7 +4564,7 @@ ${firstMessage}`);
   }
 
   /** A copy kept for one of the session's project's questions, by the name the question stores. */
-  private readContainerCopy(sessionId: string, ref: string, kinds: readonly ('png' | 'jpeg' | 'text')[]): { path: string; kind: CopyKind; bytes: Buffer } {
+  private readContainerCopy(sessionId: string, ref: string, kinds: readonly CopyKind[]): { path: string; kind: CopyKind; bytes: Buffer } {
     const info = this.store.getSession(sessionId);
     if (!info) throw new UserError('No such session.');
     try {
@@ -4613,11 +4625,12 @@ ${firstMessage}`);
    */
   private async keepContainerFile(sessionId: string, box: { access: ContainerAccess; root: string } | null, project: string, f: { file: string; as: 'shot' | 'evidence' }): Promise<string> {
     if (f.file.startsWith(BOARD_FILE_PREFIX) || isCopyRef(f.file)) return f.file;
+    // A linked computer sends PNG, JPEG and text only (src/board/attachments.ts); a GIF or WebP comes from a project (issue #552).
     const kinds: AttachmentKind[] = f.as === 'shot' ? ['png', 'jpeg'] : ['png', 'jpeg', 'text'];
     if (f.file.startsWith(LINKED_FILE_PREFIX) || !box) {
-      const read: { path: string; kind: AttachmentKind; bytes: Buffer } = f.file.startsWith(LINKED_FILE_PREFIX) ? this.readLinkedCopy(sessionId, f.file, kinds)
-        : f.as === 'evidence' ? this.readFrom(sessionId, f.file, readEvidence)
-        : (({ path: p, type, bytes }) => ({ path: p, kind: type === 'image/png' ? 'png' as const : 'jpeg' as const, bytes }))(this.readImageHere(sessionId, f.file));
+      const read: { path: string; kind: EvidenceKind; bytes: Buffer } = f.file.startsWith(LINKED_FILE_PREFIX) ? this.readLinkedCopy(sessionId, f.file, kinds)
+        : f.as === 'evidence' ? this.readFrom(sessionId, f.file, readQuestionEvidence)
+        : (({ path: p, type, bytes }) => ({ path: p, kind: imageKind(type), bytes }))(this.readImageHere(sessionId, f.file, undefined, true));
       const kept = await this.keptBytes(read.bytes, read.kind, read.path);
       // A linked computer's file keeps its mark on the question page, "linked: shot.png" (issue #158; Martin, 23:02,
       // Ledung question #2148: "a — Keep the mark"): kept under that name, which shownFile shows as it is.
@@ -4627,25 +4640,24 @@ ${firstMessage}`);
     }
     const { access, root } = box;
     if (f.as === 'shot') {
-      const image = await readContainerImage(access, root, f.file, CONTAINER_IMAGE_MAX_BYTES);
-      return keepCopy(this.containerCopiesDir(), project, image.path, await this.keptBytes(image.bytes, image.type === 'image/png' ? 'png' : 'jpeg', image.path));
+      const image = await readContainerImage(access, root, f.file, CONTAINER_IMAGE_MAX_BYTES, true);
+      return keepCopy(this.containerCopiesDir(), project, image.path, await this.keptBytes(image.bytes, imageKind(image.type), image.path));
     }
-    // Evidence: the kinds and limits of an attachment (src/board/attachments.ts), by the real file's name and first bytes;
-    // a text file named as one is read only up to its own limit.
+    // Evidence: the kinds and limits of an attachment (src/board/attachments.ts) and a GIF or WebP (issue #552), by the
+    // real file's name and first bytes; a text file named as one is read only up to its own limit.
     const max = /\.(md|txt|log)$/i.test(f.file) ? EVIDENCE_TEXT_MAX_BYTES : EVIDENCE_IMAGE_MAX_BYTES;
-    const ev = await readContainerBytes(access, root, f.file, max, (inside) => (/\.(png|jpe?g|md|txt|log)$/i.test(inside) ? null : `${inside} is not a PNG or JPEG image or a .txt, .log or .md text file.`));
-    const kind = bytesKind(ev.bytes, ev.path);
-    if (!kind) throw new FileError(/\.(png|jpe?g)$/i.test(ev.path) ? `${ev.path} is not really a ${/\.png$/i.test(ev.path) ? 'PNG' : 'JPEG'} image.` : `${ev.path} is not a text file.`);
-    if (kind === 'text' && ev.bytes.length > EVIDENCE_TEXT_MAX_BYTES) throw new FileError(`${ev.path} is too large (${Math.round(ev.bytes.length / 1024)} KB; a text file is at most 512 KB).`);
+    const ev = await readContainerBytes(access, root, f.file, max, (inside) => (/\.(png|jpe?g|gif|webp|md|txt|log)$/i.test(inside) ? null : `${inside} is not a PNG, JPEG, GIF or WebP image or a .txt, .log or .md text file.`));
+    const kind = evidenceKindOrThrow(ev.bytes, ev.path);
     return keepCopy(this.containerCopiesDir(), project, ev.path, await this.keptBytes(ev.bytes, kind, ev.path));
   }
 
   /**
    * What is kept of a file (issue #306): a PNG or JPEG as WebP, text as it is. A conversion that fails keeps the image
-   * as it came, said in Ledung's log, so a question is never refused for it.
+   * as it came, said in Ledung's log, so a question is never refused for it. A GIF or WebP is kept as it came (issue
+   * #552): the converter decodes one frame, so a clip would be flattened to a still.
    */
-  private async keptBytes(bytes: Buffer, kind: AttachmentKind, name: string): Promise<Buffer> {
-    if (kind === 'text') return bytes;
+  private async keptBytes(bytes: Buffer, kind: EvidenceKind, name: string): Promise<Buffer> {
+    if (kind === 'text' || kind === 'gif' || kind === 'webp') return bytes;
     try {
       return await toWebp(bytes, kind);
     } catch (e) {

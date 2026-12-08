@@ -1239,7 +1239,8 @@ table.calls td { white-space: nowrap; }
 .desk.locked { overflow: hidden; }
 .rev-thumb .rev-thumb-problem { display: grid; place-items: center; aspect-ratio: 16 / 10; padding: 0.4rem; font-size: 0.8em; color: var(--danger); }
 /* Clear of a notch or rounded corners wherever the page reaches under them (phone audit, finding 8). */
-.rev-large { position: fixed; inset: 0; z-index: 50; background: rgba(10, 12, 16, 0.92); display: flex; flex-direction: column;
+/* Opaque since it zooms (issue #552): a page showing through beside a zoomed shot read as part of the image. */
+.rev-large { position: fixed; inset: 0; z-index: 50; background: #0a0c10; display: flex; flex-direction: column;
   padding: env(safe-area-inset-top, 0px) env(safe-area-inset-right, 0px) env(safe-area-inset-bottom, 0px) env(safe-area-inset-left, 0px); }
 .rev-large-bar { display: flex; align-items: center; gap: 0.6rem; padding: 0.5rem 0.75rem; color: #e8eaed; }
 .rev-large-caption { flex: 1; min-width: 0; overflow-wrap: anywhere; }
@@ -1252,6 +1253,16 @@ table.calls td { white-space: nowrap; }
 .rev-large-stage .nav:hover { background: rgba(255, 255, 255, 0.28); }
 .rev-large-stage .nav.l { left: 0.5rem; }
 .rev-large-stage .nav.r { right: 0.5rem; }
+/* A shot opened large and zoomable (issue #552): the stage takes every gesture (no page zoom or scroll on a phone);
+   the image is placed and sized by the zoom, and drawn nearest-neighbour from 100 % up ("crisp"). */
+.zoom-stage { position: relative; flex: 1; align-self: stretch; min-width: 0; overflow: hidden; touch-action: none; user-select: none; cursor: grab; }
+.zoom-stage:active { cursor: grabbing; }
+.zoom-stage > img.zoom-img { position: absolute; left: 0; top: 0; max-width: none; max-height: none; object-fit: fill; }
+.zoom-stage > img.zoom-img.crisp { image-rendering: pixelated; }
+.zoom-stage > .error { padding: 1rem; }
+.zoom-tools { position: absolute; left: 50%; bottom: 0.5rem; transform: translateX(-50%); display: flex; align-items: center; gap: 0.35rem; padding: 0.25rem 0.4rem;
+  border-radius: 8px; background: rgba(15, 17, 21, 0.85); color: #e8eaed; cursor: default; }
+.zoom-level { min-width: 3.6rem; text-align: center; font-size: 0.85em; font-variant-numeric: tabular-nums; }
 a.button-link { align-self: center; padding: 0.3rem 0.7rem; border-radius: 6px; background: var(--accent); color: var(--accent-text); text-decoration: none; }
 @media (max-width: 900px) {
   .shots { grid-template-columns: minmax(0, 1fr); grid-auto-rows: max-content; overflow-y: auto; }

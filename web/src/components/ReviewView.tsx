@@ -7,7 +7,8 @@ import { ACCEPTED, CHANGES_NEEDED, reviewAnswer, shownFile, type ReviewDetails, 
 import { api } from '../api.ts';
 import { Markdown } from './Markdown.tsx';
 import { formatTime } from './MessageList.tsx';
-import { imageUrl, ProjectImage } from './ProjectImage.tsx';
+import { imageUrl } from './ProjectImage.tsx';
+import { ZoomImage } from './ZoomImage.tsx';
 import { usePlainTyping } from '../usePlainTyping.ts';
 import { coarsePointer } from '../coarsePointer.ts';
 import { Withdraw } from './Withdraw.tsx';
@@ -80,13 +81,14 @@ function ImageLarge(props: { q: QuestionInfo; images: ReviewEvidence[]; at: numb
   return (
     <div className="rev-large" role="dialog" aria-modal="true" aria-label={e.caption} onClick={(ev) => { if (ev.target === ev.currentTarget) props.onShow(null); }}>
       <div className="rev-large-bar">
-        <span className="rev-large-caption">{e.caption} <span className="muted">· {at + 1} / {images.length}</span></span>
+        <span className="rev-large-caption">{e.caption} <span className="muted">· {at + 1} / {images.length} · wheel or pinch to zoom, drag to move</span></span>
         <button ref={close} className="icon" aria-label="Close: back to the review" title="Close (Esc)" onClick={() => props.onShow(null)}>
           <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" aria-hidden="true"><path d="M3.5 3.5l9 9M12.5 3.5l-9 9" /></svg>
         </button>
       </div>
       <div className="rev-large-stage">
-        <ProjectImage key={e.file} sessionId={props.q.sessionId} path={e.file} alt={e.caption} />
+        {/* Zoomable (issue #552): a click beside the image closes it, as a click on the backdrop does. */}
+        <ZoomImage key={e.file} src={imageUrl(props.q.sessionId, e.file)} alt={e.caption} onOutside={() => props.onShow(null)} />
         {images.length > 1 && (
           <>
             <button className="nav l" onClick={() => go(-1)} aria-label="Previous screenshot">‹</button>
