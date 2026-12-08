@@ -4,7 +4,6 @@
 // The database is read synchronously on the server's one thread, so the scan lets other work through between slices
 // and stops after about TIME_BUDGET_MS or MAX_HITS, handing back where to go on from. The term is never stored or logged.
 import type { StoredMessage } from '../shared/protocol.ts';
-import { exercisedLine } from '../platform/exercised.ts';
 import { asciiOnly, findFolded, jsonNeedle, messageText, snippetOf, type SearchAnswer, type SearchHit } from '../shared/message-text.ts';
 
 export type { SearchAnswer, SearchHit };
@@ -34,9 +33,6 @@ export function checkTerm(q: string | null): string {
   return term;
 }
 
-/** The EXERCISED line of #446, once per run; it never carries the term. */
-let traced = false;
-
 const yieldToOthers = () => new Promise<void>((resolve) => setImmediate(resolve));
 
 /** The hits of one message, one per part the term is in, at its first place there. */
@@ -58,10 +54,6 @@ export function hitsIn(m: StoredMessage, term: string, tools: boolean): SearchHi
 export async function searchSession(
   store: SearchStore, sessionId: string, term: string, opts: { tools: boolean; before?: number | null; now?: () => number },
 ): Promise<SearchAnswer> {
-  if (!traced) {
-    traced = true;
-    exercisedLine('EXERCISED #446 searched a whole conversation on the server');
-  }
   const now = opts.now ?? (() => performance.now());
   const needle = asciiOnly(term) ? jsonNeedle(term) : null;
   const size = needle === null ? SLICE_UNFILTERED : SLICE;
