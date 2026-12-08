@@ -280,18 +280,20 @@ test("a request's screenshot opened large with the mouse: Right and Left step th
     page.act(() => thumbs[1]!.focus());
     click(thumbs[1]);
     assert.equal(stageFile(container), 'shots/b.gif', 'the second shot opens large');
+    // Compared as true/false: a failing assert.equal on two happy-dom elements prints their whole object graph and hangs.
+    assert.ok(document.activeElement === container.querySelector('.req-large'), 'and the large view has taken the focus');
     press('ArrowRight');
     assert.equal(stageFile(container), 'shots/c.png', 'Right: the judge shows the next shot');
-    assert.equal(document.activeElement?.closest('.req-shot-thumbs'), null, 'and the focus is not on a thumbnail behind the view');
+    assert.ok(!document.activeElement?.closest('.req-shot-thumbs'), 'and the focus is not on a thumbnail behind the view');
     press('ArrowRight');
     assert.equal(stageFile(container), 'shots/a.png', 'Right from the last wraps to the first');
     press('ArrowLeft');
     assert.equal(stageFile(container), 'shots/c.png', 'Left from the first wraps to the last');
     press('Escape');
     assert.equal(container.querySelector('.req-large'), null, 'Escape closes the large view');
-    assert.equal(document.activeElement, thumbs[1], 'and the focus is back on the thumbnail it was opened from');
+    assert.ok(document.activeElement === thumbs[1], 'and the focus is back on the thumbnail it was opened from');
     press('ArrowRight');
-    assert.equal(document.activeElement, thumbs[2], 'where the arrows move among the thumbnails again');
+    assert.ok(document.activeElement === thumbs[2], 'where the arrows move among the thumbnails again');
   } finally {
     done();
   }
