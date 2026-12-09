@@ -86,8 +86,6 @@ const WAITING_PUSH_MS = 1000;
 let exercised463 = false;
 /** Logged once, the first time a video goes out by Range (#520). */
 let exercised520 = false;
-/** Logged once, the first time an audio file goes out by Range (#569). */
-let exercised569 = false;
 
 /** Why linking refuses through the public name (#245 step 1: on the computer itself only). */
 const LINKED_HERE = 'Computers are linked and unlinked';
@@ -3048,10 +3046,6 @@ export class LedungServer {
     if (range !== 'whole' && !audio && !exercised520) {
       exercised520 = true;
       exercisedLine('EXERCISED #520 project video streamed by Range (206)');
-    }
-    if (range !== 'whole' && audio && !exercised569) {
-      exercised569 = true;
-      exercisedLine('EXERCISED #569 project audio streamed by Range (206)');
     }
     // A failed read after the head went out can only cut the answer short; pipeline ends both sides either way.
     await pipeline(fs.createReadStream(media.real, { start, end, highWaterMark: 64 * 1024 }), res).catch(() => {});
