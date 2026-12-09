@@ -6,6 +6,7 @@ import { toolSummary } from './ToolPreview.tsx';
 import { formatTime } from './MessageList.tsx';
 import { SailingShip, shipMode } from './SailingShip.tsx';
 import { elevates, UAC_HINT } from '../../../src/shared/elevation.ts';
+import { firstLine } from '../../../src/shared/setup-steps.ts';
 
 /**
  * When the current turn started, and what the session is doing right now. uac: its elevated commands raise
@@ -112,7 +113,7 @@ export function WorkingIndicator({ session, children, messages, extra, waitingTo
     const at = session.endedAt ? ` at ${formatTime(session.endedAt)}` : '';
     content = (
       <span className="working-label">
-        {error ? `Ended with an error${at}` : `Ended${at}${session.endReason ? ` · ${session.endReason.split('\n')[0]}` : ''}`}
+        {error ? `Ended with an error${at}` : `Ended${at}${session.endReason ? ` · ${firstLine(session.endReason)}` : ''}`}
       </span>
     );
   } else {

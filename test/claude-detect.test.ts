@@ -59,7 +59,7 @@ test("a desktop app copy older than Ledung needs: the banner names it, its versi
   const c = await chooseClaude('installed', computer({ platform: 'win32', files: [copy], versions: { [copy]: '2.1.49 (Claude Code)' } }));
   assert.equal(c.program, null);
   assert.deepEqual(c.installed, { kind: 'installed', path: copy, version: '2.1.49', app: true });
-  assert.equal(c.problem, `Ledung runs your Claude Code, and the only one on this computer is the Claude desktop app's own copy, 2.1.49 at ${copy}; Ledung needs 2.1.295 or newer. The app keeps that copy for itself: install Claude Code (\`irm https://claude.ai/install.ps1 | iex\`, or see ${INSTALL_LINK}), then press Check again.`);
+  assert.equal(c.problem, `Ledung runs your Claude Code, and the only one on this computer is the Claude desktop app's own copy, 2.1.49 at ${copy}; Ledung needs 2.1.295 or newer. The app keeps that copy for itself, so install Claude Code:\n1. Open PowerShell and run the installer:\n    irm https://claude.ai/install.ps1 | iex\n2. Press Check again.\nOther ways to install it: ${INSTALL_LINK}`);
   assert.doesNotMatch(c.problem!, /isn't installed/);
   assert.equal(installCommand('darwin'), 'curl -fsSL https://claude.ai/install.sh | bash');
 });

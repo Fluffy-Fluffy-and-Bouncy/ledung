@@ -5,9 +5,10 @@
 // and settings are shared by every session whatever its account. Ledung takes no tokens (issue #342): a long-lived
 // token goes in through a command the user runs in their own terminal, and the page only shows that command (#85).
 import { Fragment, useState } from 'react';
-import type { AccountChoices, AccountInfoView, DefaultAccountView, ProjectInfo } from '../../../src/shared/protocol.ts';
+import type { AccountChoices, AccountInfoView, DefaultAccountView, ProjectInfo, SignInCommands } from '../../../src/shared/protocol.ts';
 import { api } from '../api.ts';
-import { CopyButton } from '../components/Markdown.tsx';
+import { SetupText } from '../components/SetupText.tsx';
+import { stepsText } from '../../../src/shared/setup-steps.ts';
 import { usePlainTyping } from '../usePlainTyping.ts';
 import { signedInWith } from './signedInWith.ts';
 
@@ -19,21 +20,75 @@ function SignedIn({ a }: { a: { signInKind?: AccountInfoView['signInKind']; plan
   return <>{signedInWith(a?.signInKind)}{a?.signInKind && a.plan ? <div className="muted">plan: {a.plan}</div> : null}</>;
 }
 
-function CommandLine({ text }: { text: string }) {
-  return <div className="sign-in-command"><code className="remote-record">{text}</code> <CopyButton text={text} /></div>;
-}
-
-/** The command for a long-lived token (#85), with what it does. */
-function TokenCommand({ command }: { command: string }) {
+/**
+ * "Open a terminal for me" (#550), with what came of the click beside it: which terminal opened, or why none did.
+ * Its own feedback rather than the page's error banner, so the person sees it where they clicked.
+ */
+export function OpenTerminalButton({ account, disabled, title }: { account: string; disabled?: boolean; title?: string }) {
+  const [state, setState] = useState<{ busy: true } | { opened: string; note?: string } | { error: string } | null>(null);
+  const open = async () => {
+    setState({ busy: true });
+    try {
+      const { opened, note } = await api.openSignInTerminal(account);
+      setState({ opened, note });
+    } catch (e) {
+      setState({ error: (e as Error).message });
+    }
+  };
   return (
     <>
-      <p className="muted">With a long-lived token: get one with <span className="mono">claude setup-token</span>, then run this in your own terminal on this computer and paste it. It goes straight into Claude Code's sign-in; Ledung never receives it.</p>
-      <CommandLine text={command} />
+      <button className="small" disabled={disabled || (!!state && 'busy' in state)} title={title ?? 'Does steps 1 and 2 for you: opens a terminal in the folder and starts Claude Code'}
+        onClick={() => void open()}>{state && 'busy' in state ? 'Opening a terminal…' : 'Open a terminal for me'}</button>
+      {state && 'opened' in state && <span role="status"> Opened {state.opened} in the folder, with Claude Code started: carry on from step 3.{state.note && <span className="muted"> {state.note}</span>}</span>}
+      {state && 'error' in state && <span role="alert" className="error"> {state.error}</span>}
     </>
   );
 }
 
-export function AccountsSettings(props: { accounts: AccountInfoView[]; choices: AccountChoices; defaultIdentity: DefaultIdentity; configFileProblems: string[]; projects: ProjectInfo[]; run: Run; remote?: boolean }) {
+/**
+ * Signing in with /login (#550), as numbered steps (Simon's review, question #2999): the commands that go to the folder
+ * and start Claude Code by its full path, each on a line of its own, with "Open a terminal for me" next to step 1 where
+ * Ledung opens one (macOS, Windows) and the page is on that computer's screen; or, when there is no Claude Code a
+ * terminal should start (none, or only the desktop app's own copy), how to install it.
+ */
+export function LoginCommand({ account, steps, commands, here }: { account: string; steps: string | null | undefined; commands: SignInCommands | null; here: boolean }) {
+  if (!steps) return commands?.installHelp ? <div className="muted"><SetupText text={commands.installHelp} /></div> : null;
+  const button = commands?.openTerminal
+    ? <>
+        <OpenTerminalButton account={account} disabled={!here} title={here ? 'Does steps 1 and 2 for you: opens a terminal in the folder and starts Claude Code' : 'Only on the computer Ledung runs on'} />
+        {!here && <span className="muted"> from the computer Ledung runs on</span>}
+      </>
+    : undefined;
+  return (
+    <>
+      <p className="muted">With Claude Code's own /login, in a terminal on this computer:</p>
+      <SetupText text={steps} first={button} />
+    </>
+  );
+}
+
+/** Putting in a long-lived token (#85), as numbered steps. */
+function TokenCommand({ steps }: { steps: string }) {
+  return (
+    <>
+      <p className="muted">Or with a long-lived token, in your own terminal on this computer:</p>
+      <SetupText text={steps} />
+    </>
+  );
+}
+
+/** Signing an added account in inside a container (#342), as numbered steps (#550): the container's name is the person's to put in. */
+function containerSteps(name: string, containerDir: string | null | undefined): string {
+  const dir = (containerDir ?? `~/.ledung-accounts/${name}`).replace(/^~\//, '$HOME/');
+  return stepsText('For a project in a container, sign in inside the container instead:', [
+    { text: "On this computer, start Claude Code in the container on this account (put your container's name in place of <container>):", command: `docker exec -it <container> sh -c 'CLAUDE_SECURESTORAGE_CONFIG_DIR=${dir} exec claude'` },
+    { text: 'If Claude Code asks whether to trust the folder, choose Yes.' },
+    { text: 'In Claude Code, type:', command: '/login' },
+    { text: 'Finish signing in with the browser that opens, then press Check again.' },
+  ]);
+}
+
+export function AccountsSettings(props: { accounts: AccountInfoView[]; choices: AccountChoices; defaultIdentity: DefaultIdentity; configFileProblems: string[]; projects: ProjectInfo[]; run: Run; remote?: boolean; signInCommands?: SignInCommands | null; onThisComputer?: boolean }) {
   const typing = usePlainTyping();
   const [name, setName] = useState('');
   const [containerDir, setContainerDir] = useState('');
@@ -61,6 +116,16 @@ export function AccountsSettings(props: { accounts: AccountInfoView[]; choices: 
               <td data-label="Used by">{usedBy(null)}</td>
               <td />
             </tr>
+            {props.signInCommands && (
+              <tr>
+                <td colSpan={4}>
+                  <details>
+                    <summary className="muted">Sign in, or change how it is signed in</summary>
+                    <LoginCommand account="default" steps={props.signInCommands.defaultSteps} commands={props.signInCommands} here={!!props.onThisComputer} />
+                  </details>
+                </td>
+              </tr>
+            )}
             {props.accounts.map((a) => (
               <Fragment key={a.name}>
               <tr>
@@ -84,12 +149,9 @@ export function AccountsSettings(props: { accounts: AccountInfoView[]; choices: 
                 <td colSpan={4}>
                   <details>
                     <summary className="muted">Sign in, or change how it is signed in</summary>
-                    {a.loginCommand && <>
-                      <p className="muted">With Claude Code's own <span className="mono">/login</span>: run this in a terminal on this computer, then type <span className="mono">/login</span>.</p>
-                      <CommandLine text={a.loginCommand} />
-                    </>}
-                    {a.tokenCommand && <TokenCommand command={a.tokenCommand} />}
-                    <p className="muted">Either one replaces the sign-in that is there. For a project in a container, sign in inside the container with <span className="mono">/login</span>.</p>
+                    <LoginCommand account={a.name} steps={a.loginSteps} commands={props.signInCommands ?? null} here={!!props.onThisComputer} />
+                    {a.tokenSteps && <TokenCommand steps={a.tokenSteps} />}
+                    {a.tokenSteps && <p className="muted">Either one replaces the sign-in that is there. For a project in a container, sign in inside the container with /login.</p>}
                   </details>
                 </td>
               </tr>
@@ -137,11 +199,10 @@ export function AccountsSettings(props: { accounts: AccountInfoView[]; choices: 
         {added && (
           <div className="banner">
             Added <strong>{added.name}</strong>. Choose it in a project's settings (⚙ next to the project), or above for chats and new projects.
-            {' '}Now sign in once. With Claude Code's own <span className="mono">/login</span>: run this in a terminal on this computer, then type <span className="mono">/login</span> and sign in with this account.
-            {added.loginCommand && <CommandLine text={added.loginCommand} />}
-            For a container project, the same inside the container:
-            <pre className="mono">{`docker exec -it <container> sh -c 'CLAUDE_SECURESTORAGE_CONFIG_DIR=${(added.containerDir ?? `~/.ledung-accounts/${added.name}`).replace(/^~\//, '$HOME/')} exec claude'`}</pre>
-            {added.tokenCommand && <TokenCommand command={added.tokenCommand} />}
+            {' '}Now sign in once, with this account.
+            <LoginCommand account={added.name} steps={added.loginSteps ?? props.accounts.find((a) => a.name === added.name)?.loginSteps} commands={props.signInCommands ?? null} here={!!props.onThisComputer} />
+            <SetupText text={containerSteps(added.name, added.containerDir)} />
+            {added.tokenSteps && <TokenCommand steps={added.tokenSteps} />}
           </div>
         )}
       </div>

@@ -89,8 +89,8 @@ import { findTickets } from '../usage/links.ts';
 import { claudeEnvironment, Session, type SessionOptions, type TurnGate } from './session.ts';
 import { ManagerTools } from './manager-tools.ts';
 import {
-  checkContainerSignIn, checkSignIn, containerSignInHelp, dockerExecArgs, runCommand, sdkClaudeBinary, shellFolder, shownSignIn, signInCommand, signInHelp, tokenCommand,
-  type ContainerPlace, type LoginPlace, type SignIn, type SignInContext,
+  checkContainerSignIn, checkSignIn, commandClaude, containerSignInHelp, dockerExecArgs, installHelp, runCommand, sdkClaudeBinary, shellFolder, loginHelp, shownSignIn, signInCommand, signInHelp, signInTerminalCommand, tokenCommand, tokenHelp,
+  type CommandClaude, type ContainerPlace, type LoginPlace, type SignIn, type SignInContext,
 } from '../accounts/signin.ts';
 import { McpError } from './mcp.ts';
 import { appDir, envSetting, PACKAGED, runningVersion, userDataDir } from '../platform/paths.ts';
@@ -119,7 +119,8 @@ import { PullRequestPoller } from './pr-poll.ts';
 import { macrosProblem, type Macro } from '../shared/macros.ts';
 import { MacroList } from './macro-list.ts';
 import { holdingStop, liftKey, nextReset, stopStates, validStop, windowName, type LiftedStops, type UsageStops } from '../usage/stops.ts';
-import type { ClaudeCodeView, ClaudeUpdateStatus, ConfigStatus, ProfilesView, SkillListView, UsageStopInfo } from '../shared/protocol.ts';
+import type { ClaudeCheckView, ClaudeCodeView, ClaudeUpdateStatus, ConfigStatus, ProfilesView, SignInCommands, SkillListView, UsageStopInfo } from '../shared/protocol.ts';
+import { canOpenTerminal } from '../platform/open-terminal.ts';
 import { effectiveProfiles, readWorkflowProfiles, type EffectiveProfiles } from './workflow-profiles.ts';
 import { SkillChoicesSetting, skillsFromFiles, type SkillChoices } from './skills.ts';
 import { exercisedLine } from '../platform/exercised.ts';
@@ -2478,7 +2479,48 @@ export class SessionManager {
     const view: ClaudeCodeView = await this.chooseClaudeWith(this.config.claudeExecutable).catch((e: Error) => ({
       setting: this.config.claudeExecutable, required: null, program: null, installed: null, bundled: null, problem: `Ledung could not look for Claude Code: ${e.message}`,
     }));
+    this.noteCommandClaude(commandClaude(view));
     return { ...view, update: this.claudeUpdate };
+  }
+
+  /** The Claude Code the shown sign-in commands start by its full path (#550), from the last look for it. */
+  private commandClaude: CommandClaude = { program: null, app: false };
+
+  /** Takes the Claude Code for commands; when it changed, the note in each sign-in folder is written again. */
+  private noteCommandClaude(c: CommandClaude): void {
+    if (c.program === this.commandClaude.program && c.app === this.commandClaude.app) return;
+    this.commandClaude = c;
+    this.accounts.claudeProgram = c.program;
+    for (const a of this.accounts.list()) this.accounts.writeAbout(a.name, this.config.claudeAccounts[a.name]?.whatItIsFor);
+  }
+
+  /**
+   * The command that signs an account in on this computer (DEFAULT_ACCOUNT: the computer's own login), as the page
+   * shows it; null when there is no Claude Code a terminal should start (#550).
+   */
+  signInCommandFor(name: string): string | null {
+    const program = this.commandClaude.program;
+    if (!program) return null;
+    if (name === DEFAULT_ACCOUNT) return signInCommand(null, program);
+    const account = this.accounts.get(name);
+    if (!account) throw new UserError(`There is no account named "${name}".`);
+    return signInCommand(account.configDir, program);
+  }
+
+  /** What "Open a terminal for me" runs for an account (#550): into its folder, then its sign-in command; null: no Claude Code to start. */
+  signInTerminalFor(name: string): string | null {
+    const program = this.commandClaude.program;
+    if (!program) return null;
+    if (name === DEFAULT_ACCOUNT) return signInTerminalCommand(null, program);
+    const account = this.accounts.get(name);
+    if (!account) throw new UserError(`There is no account named "${name}".`);
+    return signInTerminalCommand(account.configDir, program);
+  }
+
+  /** What the page shows for signing in from a terminal (#550): the computer's own login's command, or how to install Claude Code first. */
+  signInCommands(): SignInCommands {
+    const program = this.commandClaude.program;
+    return { defaultCommand: this.signInCommandFor(DEFAULT_ACCOUNT), defaultSteps: program ? loginHelp(null, program) : null, installHelp: program ? null : installHelp(this.commandClaude), app: this.commandClaude.app, openTerminal: canOpenTerminal() };
   }
 
   /** Which Claude Code new sessions run; the tests give their own computer. */
@@ -2620,15 +2662,19 @@ export class SessionManager {
       choices: this.accountChoices(), signedOut: this.signedOut(),
       claudeProblem: this.claudeProblem, claudeLooked: this.claudeProblem ? this.claudeLooked : [], configFileProblems: this.accountFileProblems,
       claudeWarning: this.claudeWarning, claudeCanUpdate: this.claudeCanUpdate, claudeUpdate: this.claudeUpdate,
+      signInCommands: this.signInCommands(),
     };
   }
 
   /** An account as the page shows it: how it is signed in (from the last check) and the commands to sign it in (#85). */
   private accountView(a: AccountInfoView): AccountInfoView {
     const data = envSetting('DATA_DIR');
+    const program = this.commandClaude.program;
+    const token = tokenCommand(a.name, { packaged: PACKAGED, appDir: appDir(), dataDir: data ? path.resolve(data) : undefined, platform: process.platform });
     return {
-      ...a, signInKind: shownSignIn(this.signIns.get(a.name)), plan: this.signIns.get(a.name)?.plan ?? null, loginCommand: signInCommand(a.configDir),
-      tokenCommand: tokenCommand(a.name, { packaged: PACKAGED, appDir: appDir(), dataDir: data ? path.resolve(data) : undefined, platform: process.platform }),
+      ...a, signInKind: shownSignIn(this.signIns.get(a.name)), plan: this.signIns.get(a.name)?.plan ?? null, loginCommand: program ? signInCommand(a.configDir, program) : undefined,
+      ...(program ? { loginSteps: loginHelp(a.configDir, program), tokenSteps: tokenHelp(token, program) } : {}),
+      tokenCommand: token,
     };
   }
 
@@ -2695,8 +2741,10 @@ export class SessionManager {
    */
   async checkSignIns(names?: string[]): Promise<void> {
     const all = names ?? [DEFAULT_ACCOUNT, ...this.accounts.list().map((a) => a.name)];
-    // Check again also looks for Claude Code again (issue #341): its banner has the same button.
-    const [claude] = await Promise.all([this.claudeCodeView(), ...all.map((n) => this.checkSignInOf(n))]);
+    // Check again also looks for Claude Code again (issue #341): its banner has the same button. First, since the
+    // how-to-sign-in each check keeps names the Claude Code found (#550).
+    const claude = await this.claudeCodeView();
+    await Promise.all(all.map((n) => this.checkSignInOf(n)));
     this.claudeProblem = claude.problem;
     this.claudeWarning = claude.warning ?? null;
     this.claudeCanUpdate = !!claude.canUpdate;
@@ -2751,12 +2799,12 @@ export class SessionManager {
     const out = places.filter((_, i) => found[i]!.state === 'out');
     const state: SignIn['state'] = out.length ? 'out' : found.some((f) => f.state === 'unknown') ? 'unknown' : 'in';
     const combined = { state, method: found.find((f) => f.method)?.method ?? null, kind: found.find((f) => f.kind)?.kind ?? null, plan: found.find((f) => f.plan)?.plan ?? null, detail: found.find((f) => f.detail)?.detail ?? null, checkedAt: Date.now() };
-    this.signIns.set(name, { ...combined, help: out.map((p) => this.placeHelp(name, p)).join(' ') });
+    this.signIns.set(name, { ...combined, help: out.map((p) => this.placeHelp(name, p)).join('\n') });
     return combined;
   }
 
   private placeHelp(name: string, place: LoginPlace): string {
-    return place.kind === 'local' ? signInHelp({ name, kind: 'folder', configDir: place.folder }) : containerSignInHelp(name, place, place.folder);
+    return place.kind === 'local' ? signInHelp({ name, kind: 'folder', configDir: place.folder }, this.commandClaude) : containerSignInHelp(name, place, place.folder);
   }
 
   /** What Claude Code says for this account, with a session's folder and settings when given. Never throws. */
@@ -2804,7 +2852,7 @@ export class SessionManager {
     const help = this.signIns.get(name)?.help;
     if (help) return help;
     const account = name === DEFAULT_ACCOUNT ? undefined : this.accounts.get(name);
-    return signInHelp(account ? { name, kind: 'folder', configDir: account.configDir } : { name, kind: 'default' });
+    return signInHelp(account ? { name, kind: 'folder', configDir: account.configDir } : { name, kind: 'default' }, this.commandClaude);
   }
 
   /**
@@ -2818,7 +2866,12 @@ export class SessionManager {
       || this.projectStore.list().some((p) => p.config.runner === 'local' && !p.config.account)
       || [...this.live.values()].some((s) => s.info.project === CHATS && !s.info.account && s.info.status !== 'ended');
     const names = [...(defaultUsed ? [DEFAULT_ACCOUNT] : []), ...this.accounts.list().map((a) => a.name)];
-    return names.filter((n) => this.signIns.get(n)?.state === 'out').map((n) => ({ account: n, help: this.signInHelpFor(n) }));
+    const terminal = canOpenTerminal() && !!this.commandClaude.program;
+    return names.filter((n) => this.signIns.get(n)?.state === 'out').map((n) => ({
+      account: n, help: this.signInHelpFor(n),
+      // Signed in on this computer with a command (#550); in a container it is docker's, typed there.
+      ...(terminal && (n === DEFAULT_ACCOUNT || this.accountPlaces(n).some((p) => p.kind === 'local')) ? { terminal: true as const } : {}),
+    }));
   }
 
   /** The accounts chosen for chats and for new projects (issue #283); null: the computer's own login. */
@@ -3593,13 +3646,18 @@ export class SessionManager {
   }
 
   /** Whether Claude Code is there and signed in on this computer's own login: the first start's gate. */
-  async claudeCheck(): Promise<{ problem: string | null; looked: string[]; signIn: 'in' | 'out' | 'unknown'; help: string | null }> {
+  async claudeCheck(): Promise<ClaudeCheckView> {
     await this.checkSignIns([DEFAULT_ACCOUNT]);
     const account = this.accountChoices().chats ?? DEFAULT_ACCOUNT;
     if (account !== DEFAULT_ACCOUNT) await this.checkSignIns([account]);
     const found = this.signIns.get(account);
     const state = found?.state === 'in' || found?.state === 'out' ? found.state : 'unknown';
-    return { problem: this.claudeProblem, looked: this.claudeProblem ? this.claudeLooked : [], signIn: state, help: state === 'in' ? null : this.signInHelpFor(account) };
+    // The desktop app's copy runs sessions, but the shown commands don't start it: the check says so, not "found" (#550).
+    return {
+      problem: this.claudeProblem, looked: this.claudeProblem ? this.claudeLooked : [], signIn: state, help: state === 'in' ? null : this.signInHelpFor(account),
+      app: this.commandClaude.app, installHelp: this.commandClaude.program ? null : installHelp(this.commandClaude),
+      terminal: state !== 'out' || !canOpenTerminal() || !this.commandClaude.program ? null : account,
+    };
   }
 
   /**

@@ -233,9 +233,12 @@ test('the credentials file: made whole, readable only by the user, replacing the
 
 test('the command the page shows: ledung from the package, the copy\'s own cli.ts otherwise, and a data folder of its own', () => {
   assert.equal(tokenCommand('work', { packaged: true, appDir: '/app' }), 'ledung account token work');
-  assert.equal(tokenCommand('work', { packaged: false, appDir: path.join(path.sep, 'app') }), `node "${path.join(path.sep, 'app', 'src', 'cli.ts')}" account token work`);
-  assert.equal(tokenCommand('work', { packaged: true, appDir: '/app', dataDir: '/d' }), 'LEDUNG_DATA_DIR="/d" ledung account token work');
-  assert.equal(tokenCommand('work', { packaged: true, appDir: '/app', dataDir: 'C:\\d', platform: 'win32' }), '$env:LEDUNG_DATA_DIR="C:\\d"; ledung account token work');
+  // This Node by its full path, quoted for the shell (acceptance round 4 of #550): `node` may not be on a terminal's PATH.
+  assert.equal(tokenCommand('work', { packaged: false, appDir: '/app', node: "/n o/it's/node", platform: 'darwin' }), `'/n o/it'\\''s/node' '${path.join('/app', 'src', 'cli.ts')}' account token work`);
+  assert.equal(tokenCommand('work', { packaged: false, appDir: 'C:\\app', node: "C:\\it's\\node.exe", platform: 'win32' }), `& 'C:\\it''s\\node.exe' '${path.join('C:\\app', 'src', 'cli.ts')}' account token work`);
+  assert.ok(tokenCommand('work', { packaged: false, appDir: '/app' }).includes(process.execPath));
+  assert.equal(tokenCommand('work', { packaged: true, appDir: '/app', dataDir: '/d' }), "LEDUNG_DATA_DIR='/d' ledung account token work");
+  assert.equal(tokenCommand('work', { packaged: true, appDir: '/app', dataDir: "C:\\it's", platform: 'win32' }), "$env:LEDUNG_DATA_DIR='C:\\it''s'; ledung account token work");
 });
 
 test('the page gets, with each account, how it is signed in and the commands; adding one answers with them too', async () => {
@@ -243,9 +246,18 @@ test('the page gets, with each account, how it is signed in and the commands; ad
   const manager = refuseRealSignInStores(new SessionManager(parseConfig({ port: 4397 }), store, () => {}));
   made.push(manager);
   manager.checkSignInWith = async () => TOKEN_SIGN_IN;
+  const program = path.join(path.sep, 'opt', 'claude code', 'claude');
+  manager.chooseClaudeWith = async (setting) => ({ setting, required: '2.1.300', bundled: null, installed: { kind: 'installed', path: program, version: '2.1.300' }, program: { kind: 'installed', path: program, version: '2.1.300' }, problem: null, warning: null, canUpdate: true });
   const added = manager.addAccount({ name: 'work' });
   assert.match(added.tokenCommand!, /account token work$/);
-  assert.ok(added.loginCommand!.includes(added.configDir));
+  assert.equal(added.loginCommand, undefined, 'no command before Claude Code is found (#550)');
+  assert.equal(added.tokenSteps, undefined, 'no setup-token step before Claude Code is found: a bare claude may not run (#550, acceptance round 4)');
+  await manager.claudeCodeView();
+  const login = manager.accountsEvent().accounts[0]!.loginCommand!;
+  assert.ok(login.includes(added.configDir));
+  assert.ok(login.includes(program), 'Claude Code by its full path (#550)');
+  assert.ok(manager.accountsEvent().accounts[0]!.tokenSteps!.includes(`${program}' setup-token`), 'setup-token by its full path too');
+  assert.equal(manager.accountsEvent().signInCommands?.installHelp, null);
   await manager.checkSignIns();
   const event = manager.accountsEvent();
   assert.equal(event.accounts[0]!.signInKind, 'token');

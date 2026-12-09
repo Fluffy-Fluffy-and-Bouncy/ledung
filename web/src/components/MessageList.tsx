@@ -13,6 +13,8 @@ import { withoutContextSentence } from '../../../src/shared/delivery.ts';
 import { boardPostMark, isBoardPostTool, deliveryParts } from '../boardMarks.ts';
 import { BoardPostCard } from './BoardViews.tsx';
 import { Markdown } from './Markdown.tsx';
+import { SetupText } from './SetupText.tsx';
+import { hasSteps } from '../../../src/shared/setup-steps.ts';
 import { PermissionCard } from './PermissionCard.tsx';
 import { QuestionCard } from './QuestionCard.tsx';
 import { toolSummary } from './ToolPreview.tsx';
@@ -659,6 +661,8 @@ const MessageItem = memo(function MessageItem(props: ItemProps) {
         </div>
       );
     case 'event':
+      // A refused start's how-to (#550): numbered steps, each command in a block of its own with Copy.
+      if (hasSteps(item.text)) return <div className="event steps"><SetupText text={item.text} /> {time}</div>;
       return <div className={item.text.includes('\n') ? 'event lines' : 'event'}>{item.text} {time}</div>;
     case 'waiting':
       return <WaitingLineRow {...props} line={item.line} time={time} />;

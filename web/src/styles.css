@@ -1329,6 +1329,20 @@ a.button-link { align-self: center; padding: 0.3rem 0.7rem; border-radius: 6px; 
 .remote-record { word-break: break-all; }
 .sign-in-command { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; margin: 0.25rem 0 0.5rem; }
 .sign-in-command .copy-button { position: static; flex: none; opacity: 1; }
+/* Set-up steps (#550, Simon's review): numbered, each command in a block of its own with Copy, apart from the words. */
+.setup-text { min-width: 0; overflow-wrap: anywhere; line-height: 1.5; }
+.setup-text > p { margin: 0.2rem 0; }
+.setup-howto { margin: 0.3rem 0; padding-left: 1.6rem; }
+.setup-howto > li { margin: 0.4rem 0; }
+.setup-text .sign-in-command { margin: 0.25rem 0 0.2rem; }
+.setup-text .sign-in-command code { flex: 1 1 auto; min-width: 0; display: block; background: var(--code-bg); border: 1px solid var(--border); border-radius: 4px; padding: 0.3rem 0.5rem; color: var(--text); }
+.setup-first { margin: 0.3rem 0 0.2rem; }
+.banner-steps { flex: 1 1 30rem; min-width: 0; }
+.banner-steps-head { overflow-wrap: anywhere; }
+.banner-steps-head > button { margin-left: 0.25rem; }
+/* Unfolded, its buttons at the foot of the steps, by "press Check again", not halfway down them. */
+.banner.signin:has(.banner-steps.open) { align-items: flex-end; }
+.event.steps { text-align: left; max-width: 52rem; margin: 0 auto; }
 /* Join with a code, Settings → Relay and the Approve card (issue #237). */
 .relay-row { display: flex; align-items: center; gap: 0.4rem; flex-wrap: wrap; margin: 0.35rem 0; }
 .relay-row input { flex: 1 1 14rem; min-width: 0; }
@@ -2166,11 +2180,11 @@ button.link-button:hover:not(:disabled) { border: none; }
 .setup-steps { font-size: 0.85em; }
 .setup-actions { display: flex; gap: 1rem; align-items: center; flex-wrap: wrap; margin-top: 1.2rem; }
 .setup-checklist { list-style: none; padding: 0; margin: 1rem 0 0; display: grid; gap: 0.6rem; }
-.setup-checklist li { border: 1px solid var(--border); border-radius: 8px; padding: 0.6rem 0.8rem 0.6rem 2rem; position: relative; }
-.setup-checklist li::before { content: '…'; position: absolute; left: 0.7rem; top: 0.55rem; color: var(--muted); }
-.setup-checklist li.good::before { content: '✓'; color: var(--ok); }
-.setup-checklist li.bad { border-color: var(--warn-border); background: var(--warn-bg); }
-.setup-checklist li.bad::before { content: '!'; color: var(--danger); font-weight: bold; }
+.setup-checklist > li { border: 1px solid var(--border); border-radius: 8px; padding: 0.6rem 0.8rem 0.6rem 2rem; position: relative; }
+.setup-checklist > li::before { content: '…'; position: absolute; left: 0.7rem; top: 0.55rem; color: var(--muted); }
+.setup-checklist > li.good::before { content: '✓'; color: var(--ok); }
+.setup-checklist > li.bad { border-color: var(--warn-border); background: var(--warn-bg); }
+.setup-checklist > li.bad::before { content: '!'; color: var(--danger); font-weight: bold; }
 .setup-help { margin-top: 0.4rem; line-height: 1.5; overflow-wrap: anywhere; }
 .setup-help code { background: var(--code-bg); padding: 0.05rem 0.3rem; border-radius: 4px; }
 

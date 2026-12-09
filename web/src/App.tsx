@@ -8,6 +8,7 @@ import type { HelperCard } from '../../src/shared/helper-cards.ts';
 import { helperHasSpoken } from './helper/cardOrder.ts';
 import { backToSetupMarked, clearBackToSetup, helperToolWords, markBackToSetup } from './helper/helperNav.ts';
 import { api } from './api.ts';
+import { OpenTerminalButton } from './projects/AccountsView.tsx';
 import { dataUrl, imageFiles, MAX_CHAT_IMAGES, prepareImage, SECRETS_HINT } from './chatImages.ts';
 import { MessageList, formatTime } from './components/MessageList.tsx';
 import { WorkingIndicator } from './components/WorkingIndicator.tsx';
@@ -27,7 +28,9 @@ import { awayBannerShown } from './awayBanner.ts';
 import { SettingsView } from './components/SettingsView.tsx';
 import { SettingsFrame, type UpdateState } from './components/SettingsFrame.tsx';
 import { bannerView, tabGroupView, tabOf, tabView } from './settingsGroups.ts';
-import { ClaudeUpdateButton, ClaudeUpdateResult, LookedList, ProblemText } from './components/ClaudeCodeSettings.tsx';
+import { ClaudeUpdateButton, ClaudeUpdateResult, LookedList } from './components/ClaudeCodeSettings.tsx';
+import { BannerSteps } from './components/SetupText.tsx';
+import { firstLine } from '../../src/shared/setup-steps.ts';
 import { CheckAgain } from './components/CheckAgain.tsx';
 import { usageStopLine } from './components/UsageStopsSettings.tsx';
 import { BoardChip } from './components/BoardViews.tsx';
@@ -484,7 +487,7 @@ export function App() {
   const settingsBody: ((update: UpdateState) => ReactNode) | null =
     settingsTab === 'ledung' ? (update) => (
       <SettingsView view={openId!} update={update} run={run} board={ledung.board} remote={ledung.remote} throughPublicName={ledung.throughPublicName} newComputers={ledung.newComputers} projects={ledung.projects} computers={ledung.computers} sessions={ledung.sessions}
-        accounts={ledung.accounts} accountChoices={ledung.accountChoices} defaultIdentity={ledung.defaultIdentity} accountProblems={ledung.accountProblems} claudeUpdate={ledung.claudeUpdate} usageStops={ledung.usageStops} macros={ledung.macros} canRestart={ledung.canRestart} source={ledung.source} config={ledung.configStatus} hellos={ledung.hellos} notify={notify} onOpen={open} helper={ledung.helper} />
+        accounts={ledung.accounts} accountChoices={ledung.accountChoices} defaultIdentity={ledung.defaultIdentity} accountProblems={ledung.accountProblems} signInCommands={ledung.signInCommands} onThisComputer={ledung.onThisComputer} claudeUpdate={ledung.claudeUpdate} usageStops={ledung.usageStops} macros={ledung.macros} canRestart={ledung.canRestart} source={ledung.source} config={ledung.configStatus} hellos={ledung.hellos} notify={notify} onOpen={open} helper={ledung.helper} />
     ) : settingsTab === 'add' ? () => (
       <>
         <p className="helper-offer">✦ <button className="link-button" onClick={() => void newProject()}>Let the Ledung Helper set it up with you</button> <span className="muted">, or fill in the form below.</span></p>
@@ -580,7 +583,7 @@ export function App() {
       {/* Claude Code missing or too old (issue #341): how to install or update it, and Check again once done. */}
       {ledung.claudeProblem && (
         <div className="banner updated signin" role="alert">
-          <span><ProblemText text={ledung.claudeProblem} /></span>
+          <BannerSteps text={ledung.claudeProblem} />
           {ledung.claudeCanUpdate && <ClaudeUpdateButton update={ledung.claudeUpdate} primary />}
           <CheckAgain primary={!ledung.claudeCanUpdate} check={async () => !!(await api.checkSignIn()).claudeProblem} />
           <button className="small" onClick={() => open(bannerView('claudeProblem'))}>Settings</button>
@@ -592,7 +595,7 @@ export function App() {
       {/* Claude Code behind the version Ledung was built with (#540): sessions start; one press updates it. */}
       {!ledung.claudeProblem && ledung.claudeWarning && (
         <div className="banner updated" role="status">
-          <span><ProblemText text={ledung.claudeWarning} /></span>
+          <BannerSteps text={ledung.claudeWarning} />
           {ledung.claudeCanUpdate && <ClaudeUpdateButton update={ledung.claudeUpdate} primary />}
           <button className="small" onClick={() => open(bannerView('claudeProblem'))}>Settings</button>
           <ClaudeUpdateResult update={ledung.claudeUpdate} />
@@ -614,8 +617,8 @@ export function App() {
       {/* Claude Code not signed in for an account in use (issue #333): how to, and Check again once done. */}
       {ledung.signedOut.map((s) => (
         <div key={`signin:${s.account}`} className="banner updated signin">
-          {/* What to type is between backticks in the help: shown as code. */}
-          <span>{s.help.split('`').map((part, i) => (i % 2 ? <code key={i}>{part}</code> : part))}</span>
+          {/* Numbered steps, each command on a line of its own, folded to one line; "Open a terminal for me" beside step 1's (#550). */}
+          <BannerSteps text={s.help} first={s.terminal && ledung.onThisComputer ? <OpenTerminalButton account={s.account} /> : undefined} />
           <CheckAgain check={async () => !!(await api.checkSignIn()).signedOut?.some((o) => o.account === s.account)} />
           {s.account !== 'default' && <button className="small" onClick={() => open('settings:claude')}>Accounts</button>}
         </div>
@@ -643,7 +646,7 @@ export function App() {
     return (
       <div className="page setup-page">
         {error && <div className="banner error" onClick={() => setError(null)}>{error} <span className="muted">(click to dismiss)</span></div>}
-        <SetupScreens helper={helper} run={run} />
+        <SetupScreens helper={helper} run={run} here={ledung.onThisComputer} />
       </div>
     );
   }
@@ -1570,7 +1573,7 @@ export function SessionView(props: {
             {waitingForReservation(ledung.machine, session) ? <span title={waitingForReservation(ledung.machine, session)!}> · Waiting for its reservation</span> : null}
             {session.priority !== 'normal' ? <> · <span className={`chip prio-${session.priority}`} title={session.priorityNote ?? undefined}>{PRIORITY_LABEL[session.priority]}</span></> : null}
             {ledung.machine?.sessions[session.id] && !ended ? ` · ${formatCores(ledung.machine.sessions[session.id]!.cores)} · ${formatBytes(ledung.machine.sessions[session.id]!.memBytes)}` : ''}
-            {session.status === 'ended' && session.endReason ? ` · ${session.endReason}` : ''}
+            {session.status === 'ended' && session.endReason ? ` · ${firstLine(session.endReason)}` : ''}
             {' · '}{session.project === CHATS ? 'Chat' : session.project}
             {lock ? <> · <span className={`chip lock ${lock.toLowerCase()}`} title={LOCK_HINT[lock]}>Lockdown {lock}</span></> : null}
             {session.workDir

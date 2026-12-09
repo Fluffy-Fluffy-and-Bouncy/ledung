@@ -16,6 +16,8 @@ export interface AboutAccount {
   containerDir: string;
   /** The config file's whatItIsFor, if any. */
   whatItIsFor?: string | null;
+  /** The Claude Code the sign-in command starts, by its full path (#550); null or left out: none a terminal should start. */
+  program?: string | null;
 }
 
 /** The file's text, for this computer's platform; lines end as that platform's editors expect. */
@@ -30,9 +32,14 @@ export function aboutText(a: AboutAccount, platform = process.platform): string 
     `Claude Code keeps this account's sign-in ${where}. Ledung never reads it, and nothing in this text file is secret.`,
     'Conversations, memory, skills and settings are not here: every account shares them.',
     '',
-    `To sign in, or to sign in as someone else, run this in ${platform === 'win32' ? 'PowerShell' : 'a terminal'}:`,
-    `  ${signInCommand(a.configDir, platform)}`,
-    'then type /login. Then press Check again in Ledung (Settings → Claude & usage → Accounts).',
+    ...(a.program ? [
+      `To sign in, or to sign in as someone else, run this in ${platform === 'win32' ? 'PowerShell' : 'a terminal'}:`,
+      `  ${signInCommand(a.configDir, a.program, platform)}`,
+      'then type /login. Then press Check again in Ledung (Settings → Claude & usage → Accounts).',
+    ] : [
+      'To sign in, or to sign in as someone else, Ledung shows the command to run, and how to install Claude Code first',
+      'if it is needed, in Settings → Claude & usage → Accounts.',
+    ]),
     '',
     `For a project in a container, the sign-in is kept inside the container, in ${a.containerDir}. Run this on this computer, with the container's name:`,
     `  ${containerSignInCommand({ container: '<container>' }, a.containerDir)}`,

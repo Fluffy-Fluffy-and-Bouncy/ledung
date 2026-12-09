@@ -595,8 +595,12 @@ export interface AccountInfoView {
   plan?: string | null;
   /** The command that starts Claude Code on its sign-in folder here, for /login. */
   loginCommand?: string;
+  /** Signing in with /login as numbered steps (#550), the command above among them; read with readSteps. */
+  loginSteps?: string;
   /** The command that puts a long-lived token into its sign-in here, run in the user's own terminal (issue #85). */
   tokenCommand?: string;
+  /** Putting a long-lived token in, as numbered steps (#550). */
+  tokenSteps?: string;
 }
 
 /**
@@ -651,6 +655,34 @@ export interface ClaudeCodeView {
   looked?: string[];
 }
 
+/** Signing in from a terminal (#550), for the Accounts settings: the commands start Claude Code by its full path. */
+export interface SignInCommands {
+  /** The command that starts Claude Code on the computer's own login; null: none a terminal should start (see installHelp). */
+  defaultCommand: string | null;
+  /** Signing in the computer's own login as numbered steps (#550); null with defaultCommand. */
+  defaultSteps: string | null;
+  /** How to install Claude Code, when there is none a terminal should start; null: there is one. */
+  installHelp: string | null;
+  /** The only Claude Code found is the Claude desktop app's own copy. */
+  app: boolean;
+  /** Ledung can open a terminal running a sign-in command here (macOS and Windows), from this computer's own page. */
+  openTerminal: boolean;
+}
+
+/** The first start's Claude check (manager's claudeCheck). */
+export interface ClaudeCheckView {
+  problem: string | null;
+  looked: string[];
+  signIn: 'in' | 'out' | 'unknown';
+  help: string | null;
+  /** The only Claude Code found is the Claude desktop app's own copy, which the shown commands don't start (#550). */
+  app?: boolean;
+  /** How to install Claude Code then; null: not needed. */
+  installHelp?: string | null;
+  /** The account whose sign-in command "Open a terminal for me" runs; null: no such button. */
+  terminal?: string | null;
+}
+
 /** How an account is signed in (issue #85): a long-lived token, Claude Code's /login, or an API key. */
 export type SignInKind = 'token' | 'login' | 'key';
 
@@ -677,6 +709,8 @@ export interface SignInInfo {
 export interface SignInProblem {
   account: string;
   help: string;
+  /** "Open a terminal for me" can run its sign-in command on this computer (#550); left out: no. */
+  terminal?: true;
 }
 
 /** Older name. */
@@ -1667,6 +1701,8 @@ export type ServerEvent =
        * computer on the network or through the public name.
        */
       desktopAppHere?: true;
+      /** This page is on the screen of the computer Ledung runs on (not another one on the network, not through the public name): "Open a terminal for me" works from it (#550). */
+      onThisComputer?: true;
       /** The chats' settings (issue #211). */
       chats?: ChatsInfo;
       /** The Ledung Helper and the setup (docs/steps/ledung-helper.md). */
@@ -1727,4 +1763,6 @@ export type ServerEvent =
       claudeUpdate?: ClaudeUpdateStatus | null;
       /** Accounts in the config file's "claudeAccounts" that couldn't be added or changed (issue #425), in words; empty or left out: none. */
       configFileProblems?: string[];
+      /** Signing in from a terminal (#550); left out: an older Ledung. */
+      signInCommands?: SignInCommands;
     };

@@ -83,6 +83,9 @@ export class AccountStore {
   /** Ledung's own accounts folder: the default login folders. */
   readonly dir: string;
 
+  /** The Claude Code the note's sign-in command starts, by its full path (#550); the manager sets it when it finds one. */
+  claudeProgram: string | null = null;
+
   constructor(db: DatabaseSync, dir = path.join(userDataDir(), 'accounts')) {
     this.db = db;
     this.dir = dir;
@@ -203,7 +206,7 @@ export class AccountStore {
   /** Writes the note in the account's sign-in folder on this computer, if the folder is there (issue #425). */
   writeAbout(name: string, whatItIsFor?: string | null): boolean {
     const a = this.get(name);
-    return !!a && writeAboutFile({ name, configDir: a.configDir, containerDir: this.folderFor(a, 'docker'), whatItIsFor });
+    return !!a && writeAboutFile({ name, configDir: a.configDir, containerDir: this.folderFor(a, 'docker'), whatItIsFor, program: this.claudeProgram });
   }
 
   /** Forgets the account. Its folders stay: they are the user's, with their own Claude Code settings and history. */
