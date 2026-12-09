@@ -17,14 +17,17 @@ export const NO_PICTURE = "Only the sound can be played: this browser can't show
  * Why a <video> that failed failed: the server's own sentence when it refused the file (outside the folder, not an
  * MP4), otherwise the browser's decoding is the cause. The browser itself says nothing about which.
  */
-export async function videoProblem(src: string): Promise<string> {
+export const videoProblem = (src: string): Promise<string> => mediaProblem(src, CANT_PLAY, 'The video could not be played.');
+
+/** videoProblem for any player (an <audio> too, issue #569): `cantPlay` when the file came, `failed` when nothing did. */
+export async function mediaProblem(src: string, cantPlay: string, failed: string): Promise<string> {
   try {
     const r = await fetch(src, { credentials: 'same-origin', headers: { Range: 'bytes=0-0' } });
-    if (r.ok) return CANT_PLAY;
+    if (r.ok) return cantPlay;
     const d = (await r.json()) as { error?: string };
-    return d.error ?? 'The video could not be played.';
+    return d.error ?? failed;
   } catch {
-    return 'The video could not be played.';
+    return failed;
   }
 }
 

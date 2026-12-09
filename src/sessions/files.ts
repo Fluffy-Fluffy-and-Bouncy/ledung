@@ -176,15 +176,22 @@ export function openProjectFile(root: string, link: string, headBytes: number): 
   }
 }
 
-export interface ProjectVideo {
+/** A video or an audio file opened for the page's player: streamed in parts (Range), never read here whole. */
+export interface ProjectMedia<T extends string = VideoType | AudioType> {
   path: string;
   /** The file's real path, streamed from in parts (Range) rather than read here. */
   real: string;
   size: number;
-  type: VideoType;
+  type: T;
 }
+export type ProjectVideo = ProjectMedia<VideoType>;
+export type ProjectAudio = ProjectMedia<AudioType>;
 
 type VideoType = 'video/mp4' | 'video/quicktime' | 'video/webm' | 'video/ogg';
+type AudioType = 'audio/wav' | 'audio/mpeg' | 'audio/ogg' | 'audio/flac' | 'audio/mp4' | 'audio/aac';
+
+/** One kind of media file: its extensions, its name in a refusal, its type and the first bytes its files start with. */
+interface MediaKind<T> { ext: RegExp; name: string; type: T; starts: (head: Buffer) => boolean }
 
 /** An MP4-family file's first box type, at bytes 4–8 (ISO/IEC 14496-12 §4.2). */
 const boxType = (head: Buffer): string => head.toString('latin1', 4, 8);
@@ -194,7 +201,7 @@ const boxType = (head: Buffer): string => head.toString('latin1', 4, 8);
  * than "ftyp" (QuickTime File Format, "Atoms"). A .mov whose codec the browser can't decode (HEVC, ProRes) is still
  * served, and the page says it can't be played.
  */
-const VIDEO_KINDS: { ext: RegExp; name: string; type: VideoType; starts: (head: Buffer) => boolean }[] = [
+const VIDEO_KINDS: MediaKind<VideoType>[] = [
   { ext: /\.(mp4|m4v)$/i, name: 'an MP4', type: 'video/mp4', starts: (h) => boxType(h) === 'ftyp' },
   { ext: /\.mov$/i, name: 'a QuickTime', type: 'video/quicktime', starts: (h) => ['ftyp', 'moov', 'mdat', 'wide', 'free', 'skip', 'pnot'].includes(boxType(h)) },
   // Matroska's EBML header (RFC 8794 §8.1).
@@ -203,25 +210,64 @@ const VIDEO_KINDS: { ext: RegExp; name: string; type: VideoType; starts: (head: 
   { ext: /\.ogv$/i, name: 'an Ogg', type: 'video/ogg', starts: (h) => h.toString('latin1', 0, 4) === 'OggS' },
 ];
 
+/** An ID3v2 tag (ID3v2.4 §3.1), which MP3s, and some AAC and FLAC files, carry before their first frame. */
+const id3 = (h: Buffer): boolean => h.toString('latin1', 0, 3) === 'ID3';
+/** An MPEG audio frame's sync, 11 set bits, with a layer other than 00 (ISO/IEC 11172-3 §2.4.1.3); layer 00 is ADTS's. */
+const mpegFrame = (h: Buffer): boolean => h[0] === 0xff && (h[1]! & 0xe0) === 0xe0 && (h[1]! & 0x06) !== 0;
+/** A raw AAC file: an ADTS frame's sync, 12 set bits and layer 00 (ISO/IEC 13818-7 §6.2), or an ADIF header. */
+const aacStart = (h: Buffer): boolean => (h[0] === 0xff && (h[1]! & 0xf6) === 0xf0) || h.toString('latin1', 0, 4) === 'ADIF';
+/** An Ogg page's capture pattern (RFC 3533 §6). */
+const oggS = (h: Buffer): boolean => h.toString('latin1', 0, 4) === 'OggS';
 /**
- * A video in the project folder for the page's player (issue #520), with readProjectFile's path rules: .mp4, .m4v,
- * .mov, .webm or .ogv. Only the first bytes are read, and they must be those of its extension's kind, so another kind
- * of file renamed is never served as video. No size limit, since it is streamed in parts and never held.
+ * The audio kinds Chromium plays (issue #569; Martin, 2026-12-09 00:36, Ledung question #2208: "a — Audio files,
+ * Ready"), each with the first bytes its files start with, as VIDEO_KINDS. An .opus file is Ogg (RFC 7845 §3). A FLAC
+ * may carry an ID3 tag before "fLaC"; refusing those would refuse real files, so a renamed MP3 there gets the page's
+ * "can't play" sentence instead.
  */
-export function openProjectVideo(root: string, link: string): ProjectVideo {
+const AUDIO_KINDS: MediaKind<AudioType>[] = [
+  // A RIFF chunk of form type "WAVE".
+  { ext: /\.wav$/i, name: 'a WAV', type: 'audio/wav', starts: (h) => h.toString('latin1', 0, 4) === 'RIFF' && h.toString('latin1', 8, 12) === 'WAVE' },
+  { ext: /\.mp3$/i, name: 'an MP3', type: 'audio/mpeg', starts: (h) => id3(h) || mpegFrame(h) },
+  { ext: /\.(ogg|oga)$/i, name: 'an Ogg', type: 'audio/ogg', starts: oggS },
+  { ext: /\.opus$/i, name: 'an Opus', type: 'audio/ogg', starts: oggS },
+  // "fLaC" (RFC 9639 §6).
+  { ext: /\.flac$/i, name: 'a FLAC', type: 'audio/flac', starts: (h) => h.toString('latin1', 0, 4) === 'fLaC' || id3(h) },
+  { ext: /\.m4a$/i, name: 'an M4A', type: 'audio/mp4', starts: (h) => boxType(h) === 'ftyp' },
+  { ext: /\.aac$/i, name: 'an AAC', type: 'audio/aac', starts: (h) => aacStart(h) || id3(h) },
+];
+
+/**
+ * A media file in the project folder for the page's player, with readProjectFile's path rules. Only the first `need`
+ * bytes are read, and they must be those of its extension's kind, so another kind of file renamed is never served as
+ * media. No size limit, since it is streamed in parts and never held.
+ */
+function openProjectMedia<T extends string>(root: string, link: string, kinds: MediaKind<T>[], need: number, unknown: string, noun: string): ProjectMedia<T> {
   const { real, inside } = resolveInside(root, link);
-  const kind = VIDEO_KINDS.find((k) => k.ext.test(inside));
-  if (!kind) throw new FileError(`${inside} is not a video Ledung plays (MP4, M4V, MOV, WebM or OGV).`);
+  const kind = kinds.find((k) => k.ext.test(inside));
+  if (!kind) throw new FileError(`${inside} ${unknown}`);
   const fd = fs.openSync(real, 'r');
   try {
     const size = fs.fstatSync(fd).size;
-    const head = Buffer.alloc(8);
-    const read = fs.readSync(fd, head, 0, 8, 0);
-    if (read < 8 || !kind.starts(head)) throw new FileError(`${inside} is not really ${kind.name} video.`);
+    const head = Buffer.alloc(need);
+    const read = fs.readSync(fd, head, 0, need, 0);
+    if (read < need || !kind.starts(head)) throw new FileError(`${inside} is not really ${kind.name} ${noun}.`);
     return { path: inside, real, size, type: kind.type };
   } finally {
     fs.closeSync(fd);
   }
+}
+
+/** A video for the page's player (issue #520): .mp4, .m4v, .mov, .webm or .ogv, by openProjectMedia's rules. */
+export function openProjectVideo(root: string, link: string): ProjectVideo {
+  return openProjectMedia(root, link, VIDEO_KINDS, 8, 'is not a video Ledung plays (MP4, M4V, MOV, WebM or OGV).', 'video');
+}
+
+/**
+ * An audio file for the page's player (issue #569): .wav, .mp3, .ogg, .oga, .opus, .flac, .m4a or .aac, by
+ * openProjectMedia's rules. Twelve bytes, for a WAV's form type at bytes 8–12; any real audio file is longer.
+ */
+export function openProjectAudio(root: string, link: string): ProjectAudio {
+  return openProjectMedia(root, link, AUDIO_KINDS, 12, 'is not an audio file Ledung plays (WAV, MP3, Ogg, Opus, FLAC, M4A or AAC).', 'audio file');
 }
 
 /** A handoff must be fresh, so an old file can't stand in for one (clear_self, docs/steps/clear-and-compact.md). */

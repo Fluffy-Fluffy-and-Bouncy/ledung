@@ -8,6 +8,7 @@ import { api } from '../api.ts';
 import { CopyButton, Markdown } from './Markdown.tsx';
 import { isImagePath, ProjectImage } from './ProjectImage.tsx';
 import { isVideoPath, ProjectVideo } from './ProjectVideo.tsx';
+import { isAudioPath, ProjectAudio } from './ProjectAudio.tsx';
 import { SENT_IMAGE_PREFIX } from '../chatImages.ts';
 import { usePaneWidth } from './PaneResizer.tsx';
 
@@ -70,14 +71,16 @@ export function FileViewer(props: {
   const image = isImagePath(link);
   // A video (issue #520) is streamed by the <video> itself, like an image by the <img>; neither is read as text.
   const video = !image && isVideoPath(link);
-  const media = image || video;
+  // An audio file (issue #569) too, by the <audio>; it is not one of the pictures and videos ‹ › go through.
+  const audio = !image && !video && isAudioPath(link);
+  const media = image || video || audio;
   const [siblings, setSiblings] = useState<string[] | null>(null);
   const folderPath = dirOf(link);
-  const browse = media && !!props.folder && !!props.onSwap;
+  const browse = (image || video) && !!props.folder && !!props.onSwap;
 
   useEffect(() => {
     setFull(false);
-    if (media) return; // An image is loaded by the <img> itself, a video by the <video>.
+    if (media) return; // An image is loaded by the <img> itself, a video by the <video>, a sound by the <audio>.
     let current = true;
     setFile(null);
     setError(null);
@@ -146,6 +149,7 @@ export function FileViewer(props: {
         {!media && error && <p className="error">{error}</p>}
         {image && <ProjectImage key={link} sessionId={props.sessionId} path={link} folder={props.folder} full={full} onClick={() => setFull(!full)} />}
         {video && <ProjectVideo key={link} sessionId={props.sessionId} path={link} folder={props.folder} />}
+        {audio && <ProjectAudio key={link} sessionId={props.sessionId} path={link} folder={props.folder} />}
         {!media && !file && !error && <p className="muted">Loading…</p>}
         {!media && file?.kind === 'markdown' && <Markdown text={file.content} baseDir={dirOf(file.path)} onOpenFile={props.onOpen} sessionId={props.sessionId} />}
         {!media && file?.kind === 'text' && <NumberedText text={file.content} path={file.path} />}

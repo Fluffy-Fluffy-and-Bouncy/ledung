@@ -525,6 +525,8 @@ button.conv svg, .conv-row svg { width: 16px; height: 16px; }
 .project-image.full { max-width: none; cursor: zoom-out; }
 /* The browser's own player (issue #520), fitted to the panel; full screen is its own button. */
 .project-video { display: block; width: 100%; max-height: 80vh; background: #000; }
+/* An audio file's player (issue #569): the browser's own, as wide as the panel. */
+.project-audio { display: block; width: 100%; }
 .image-note { color: var(--muted); font-style: italic; }
 a.file-link { text-decoration-style: dotted; }
 
