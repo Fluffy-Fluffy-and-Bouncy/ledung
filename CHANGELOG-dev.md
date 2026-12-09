@@ -9,6 +9,9 @@ together, are in [CHANGELOG.md](CHANGELOG.md). Online: https://projectledung.com
 ([docs/changes/README.md](docs/changes/README.md)); `npm run publish:dev` and `npm run publish:public` fold them in
 here under the version they publish, and push the result to main.
 
+## v6 — 2026-12-09 17:07 CET
+The public release. Everything since v5: v5.1, v5.2, v5.3, v5.4, v5.5, v5.6, v5.7, v5.8, v5.9, v5.10, v5.11, v5.12, v5.13, v5.14.
+
 ## v5.14 — 2026-12-09 08:35 CET
 - Audio files in a session's folder (WAV, MP3, Ogg, Opus, FLAC, M4A, AAC) play in the page, from the Files pane and from links in the chat, with play, pause and seeking (#569)
 - Sign-in commands start Claude Code by its full path, quoted, so they work pasted into a fresh terminal even when `claude` isn't on its PATH (as on a Mac after the installer) (#550)
