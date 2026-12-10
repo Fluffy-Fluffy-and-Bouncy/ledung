@@ -91,6 +91,8 @@ let kindDroppedExercised = false;
 let byHandExercised = false;
 /** The EXERCISED line of issue #150, once per run. */
 let subagentGrantExercised = false;
+/** The EXERCISED line of issue #573, once per run. */
+let codexJobExercised = false;
 
 /** Notes for after a call, one per line; undefined when there are none. */
 function joinNotes(...notes: (string | undefined)[]): string | undefined {
@@ -1837,25 +1839,31 @@ export class Session {
     const started = Date.now();
     this.record('event', { text: `Codex job started${settings.model ? ` (${settings.model})` : ''}.` });
     let result: CodexResult | null = null;
+    let failure: string | null = null;
     try {
       result = await runCodexJob({ settings, cwd: this.runner.cwd, prompt: args.prompt, outputSchema: args.outputSchema, denied, dataDir, signal });
-      exercisedLine('EXERCISED #573 a Codex job answered a session');
+      if (!codexJobExercised) {
+        codexJobExercised = true;
+        exercisedLine('EXERCISED #573 a Codex job answered a session');
+      }
       return result.answer || '(Codex gave no answer.)';
     } catch (e) {
       const failed = e as Error & Partial<Pick<CodexResult, 'usage' | 'threadId'>>;
       result = { answer: '', usage: failed.usage ?? null, threadId: failed.threadId ?? null };
+      failure = failed.message.split(/(?<=\.) /)[0] ?? failed.message;
       throw e;
     } finally {
       const seconds = Math.round((Date.now() - started) / 1000);
       const u = result?.usage;
-      this.record('event', { text: `Codex job ${result?.answer ? 'answered' : 'ended without an answer'} after ${seconds} s${u ? `, ${(u.input + u.output).toLocaleString('en')} tokens` : ''}.` });
+      const tokens = u ? `, ${(u.input + u.output).toLocaleString('en')} tokens` : '';
+      this.record('event', { text: failure ? `Codex job failed after ${seconds} s${tokens}: ${failure}` : `Codex job answered after ${seconds} s${tokens}.` });
       if (u) this.recordCodexUsage(u, result!.threadId, settings.model);
     }
   }
 
   /**
    * A Codex job's tokens as one usage record of the calling session (issue #573): model "codex/<model>", kind "codex"
-   * and account "codex", so it is told apart from Claude's calls and never counts towards a Claude account's plan.
+   * and account CODEX_ACCOUNT, so it is told apart from Claude's calls and never counts towards a Claude account's plan.
    * Codex counts cached input inside its input, as OpenAI does; the record keeps them apart, as Claude's are.
    */
   private recordCodexUsage(u: NonNullable<CodexResult['usage']>, threadId: string | null, model: string | undefined): void {

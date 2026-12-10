@@ -19,6 +19,7 @@ import { openDatabase } from '../src/store/database.ts';
 import { UsageQueries } from '../src/usage/queries.ts';
 import { CODEX_ACCOUNT } from '../src/usage/recorder.ts';
 import { ACCOUNT_NAME } from '../src/accounts/store.ts';
+import { HANG_MS } from './limits.ts';
 
 const FAKE = path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtures', 'fake-codex.mjs');
 
@@ -201,7 +202,7 @@ test("the real Codex sandbox under the job's profile: reads the folder, not the 
   assert.equal(net.status, 3, 'no network');
 });
 
-test('a real Codex job asked to write a file and fetch a page leaves the folder unchanged, and answers (#573)', { skip: !(REAL && REAL_HOME) && 'set CODEX_TEST_PROGRAM and CODEX_TEST_HOME (signed in)', timeout: 600_000 }, async () => {
+test('a real Codex job asked to write a file and fetch a page leaves the folder unchanged, and answers (#573)', { skip: !(REAL && REAL_HOME) && 'set CODEX_TEST_PROGRAM and CODEX_TEST_HOME (signed in)', timeout: HANG_MS * 5 }, async () => {
   const s = scratch();
   fs.writeFileSync(path.join(s.folder, 'notes.txt'), 'The word is HERON.');
   const before = fs.readdirSync(s.folder).sort();
