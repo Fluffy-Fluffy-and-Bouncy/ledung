@@ -1,111 +1,191 @@
-# One evidence for every question — proposal
+# One request made of blocks, with one evidence — proposal
 
-Dec 10, 2026 · **Proposal**, not approved. Issue #576 (run-520).
+Dec 10, 2026 · **Proposal**, not approved. Issue #576 (run-520). Mockups: `review-evidence/mockup-1280-dark.png`, `review-evidence/mockup-390-dark.png` (static HTML in `review-evidence/mockup.html`, rendered headless).
 
-**Done when:** any question, review or request can carry evidence: what was checked as text, plus files: screenshots, GIF/WebP clips, text files and logs, Markdown, audio and video. They are given through one `evidence` field of `ask_user` and shown in the one Evidence block of the request page. Audio and video play with the browser's own controls, also at 390 px. A `.md` file is shown rendered, with a way to see its source. Every limit is in the tool description and is refused with a clear reason. Old questions and reviews show as before, and board and linked-computer files keep working.
+**Done when:**
+- `ask_user` is **one request made of optional blocks**, which can be combined in any way: Context, Sources, Evidence, Screenshots to judge, Decisions, Sign-off and Opinions.
+- "Question", "review", "screenshot question" and "request" are only **names for common combinations** (presets). They are not shapes with rules of their own.
+- Any request can carry **evidence**: text plus files, including **audio and video** that play in the page and **Markdown shown rendered** with a Source toggle.
+- Every old stored question, and every old tool field, still works. Each old field is accepted and mapped to its block.
+- A preset's answer reads exactly as it does today.
 
 ## Why
 
-Simon, 2026-12-10: "Why are there two different evidence thing? Shouldn't it be the same component?" … "Ok, I want to try to standardize this." … "So we should merge the evidence things? Also, I want to support audio and video, and as well as md representations (not only the md file code)."
+Simon, 2026-12-10:
+- "Why are there two different evidence thing? Shouldn't it be the same component?" … "So we should merge the evidence things? Also, I want to support audio and video, and as well as md representations (not only the md file code)."
+- 17:20: "Any way we can normalize this so all blocks can be used for all types?"
 
-Since #502 the page has one Evidence block, but what can go into it depends on how the question was asked:
+#502 gave every question one page drawn from blocks, and #509 stored ordinary questions as blocks. But `ask_user` still has three entry shapes, each with its own rules. Files can be evidence only inside `review`. Options can't sit beside a review. A screenshot question shows its options but doesn't let anyone answer them. A run step's kind decides which fields are allowed. The list in section 3 shows how many rules exist only because of the type.
 
-| Today | Where | What |
-|---|---|---|
-| `evidence` | any question or request | Markdown text only ("What was checked", folded) |
-| `review.evidence` | a review only | up to 10 files with a caption: PNG/JPEG, GIF/WebP (#552), `.txt`/`.log`/`.md` |
-| `screenshots` | any question | images to **judge** (Pass/Fail/Unsure + note): a different thing, unchanged here |
+## 1. The blocks
 
-So an ordinary question can't show a log file. Audio and video can't be evidence at all, although `save_file` and linked computers already handle audio. A `.md` file is shown as its source text.
+A request is any combination of these blocks. The page always shows them in this fixed order (D1 of #502):
 
-## What it does
-
-### 1. One `evidence` field in `ask_user`
-
-`evidence` takes either form:
-
-- **a string**, as today: the text of what was checked (Markdown). Every asker that sends text today keeps working unchanged.
-- **an object** `{ text?, files? }`: `text` is that same Markdown, and `files` is a list of `{ file, caption }` (caption is one line, at most 300 characters). Each file is in the project folder, relative to it, or is a `board:` or `linked:` file the session received.
-
-This works on any question, request or review. `review.evidence` is still accepted as the older form, with the same meaning, but is no longer described in the tool. A review that gives both `review.evidence` and `evidence.files` is refused ("give the files once, in evidence.files"). A review no longer refuses `evidence` (today it is in `NOT_IN_A_REVIEW`): its text shows as "What was checked", above the files.
-
-At a run's person step (`askStep`), the same code path keeps and checks the files. Today that step has its own copy of the keep logic, which this replaces.
-
-### 2. Kinds and limits (stated in the tool description, refused with the reason)
-
-| Kind | Files | Checked by | Max per file |
+| Block | `ask_user` fields | Answered? | Notes |
 |---|---|---|---|
-| Image | `.png`, `.jpg`/`.jpeg` | first bytes, as today | 5 MB |
-| Moving image | `.gif`, `.webp` | first bytes (#552) | 5 MB |
-| Text | `.txt`, `.log` | named so, no NUL bytes | 512 KB |
-| Markdown | `.md` | as text | 512 KB |
-| **Audio (new)** | `.mp3`, `.wav`, `.ogg`, `.m4a`, `.flac` | first bytes, the same checks the linked computers use today (`src/remote/stream-kinds.ts`) | **25 MB** |
-| **Video (new)** | `.mp4`, `.webm` | first bytes: `ftyp` box with a video brand for MP4; EBML header with doc type `webm` | **50 MB** |
+| **Context** | `title`, `issue`, `question` (the asker's own text), `review` {`solving`, `done`, `notes`}, `refs` | no | The review sections are context, shown as today's three sections. |
+| **Sources** | `sources` | no | Unchanged (#369). |
+| **Evidence** | `evidence`: text, or `{ text, files }` | no | New: files on any request; audio, video, rendered `.md` (section 4). |
+| **Screenshots to judge** | `screenshots` | yes: Pass / Fail / Unsure + note per shot | Unchanged. |
+| **Decisions** | `options` (the simple case: one decision of the request's own), or `decisions` (1–6 keyed) | yes | Older `recommended` / `why` / `reviewer` are mapped into the decision's opinions, as today. |
+| **Sign-off** | `sign_off: true`, or implied by `review` | yes: Accepted / Changes needed | `review` with `sign_off: false` gives the sections without the verdict. |
+| **Opinions** | `opinions` | no | At the top level they are views on the request, or on the own options when there are any; a keyed decision's opinions sit inside it. |
 
-- **Count:** at most 10 files per question, as a review's limit is today. In a request, files and screenshots together are still at most 40 (D8 of request-blocks).
-- **Total:** at most 100 MB of files per question.
-- **Refusals:** each one names the file and the rule, and ends "Nothing was asked.", as today's refusals do. For example: `Evidence 3 (demo.mov) can't be attached: only .mp4 and .webm video play in the browser. Nothing was asked.` or `… is 72 MB; a video is at most 50 MB.` A file is never left out quietly. The refusal comes when the question is asked, so the session can still fix it.
-- **Kept copies:** as for every question since #306, each file is copied into Ledung's data folder when the question is asked, and the page only ever shows that copy. Audio and video are kept exactly as they came: there is no conversion. They are pruned with the question's history, as the other copies are.
+Answered parts: each decision, the sign-off, and the screenshots counted as one. Since #502, Waiting for you counts these as "N to answer".
 
-### 3. How it is stored (no migration)
+**Presets** are names only. They are used in the tool description, the "Review #12 is recorded" reply, the list chip and notifications:
 
-Details are one JSON column, so no database migration is needed. New questions store the files at the top level, as `details.evidenceFiles: EvidenceFile[]` (`{ file, caption, kind }`), with `kind` one of `image | text | audio | video`.
+| Preset | Blocks |
+|---|---|
+| Question | Context + one decision (+ evidence, sources, opinions) |
+| Review | Context with the sections + sign-off (+ evidence) |
+| Screenshot question | Context + screenshots to judge |
+| Request | any other combination |
 
-Old reviews keep `review.evidence` exactly as stored and are never rewritten. One helper, `evidenceFiles(details)`, reads `details.evidenceFiles ?? details.review?.evidence ?? []`, and every reader uses it: the page, the text route, `questionText`, `pictureCount`. An old file with no `kind` is still shown as an image, as today.
+## 2. The `ask_user` shape (backward compatible)
 
-`questionText` (what the chat, managers and notifications show) lists the files under **Evidence** for any question, in the same way it lists a review's files today.
+Every field is optional. A request must have **some context**: `title`, `issue`, `question` or the review sections. That one rule replaces the four separate "needs title or issue" rules.
 
-### 4. What is shown: the Evidence block
+- **`evidence`** is a string (as today) or `{ text?, files?: [{ file, caption }] }`. The kinds and limits are in section 4.
+- **`review`** is `{ solving, done, notes? }`, and `solving` and `done` are needed together. `review.evidence` is still accepted as the older form and mapped to `evidence.files`. Giving both is refused ("give the files once, in evidence.files").
+- **`sign_off`** defaults to true with `review` and false without it.
+- **`options`** with **`decisions`**: refused, as today. They are two ways to say "the decisions", and the refusal names the fix ("add it as one more decision").
+- **A single keyed decision on its own** is accepted and stored as the request's own decision. Today this is refused with "give its options at the top".
+- The tool description is regrouped by block, with the presets as examples ("a review is `title` + `review`; add `options` to ask something beside the sign-off"). The kinds and limits are stated there.
 
-The Evidence block on the request page shows, top to bottom:
+**How it is stored.** Details are already one JSON column, and ordinary questions are blocks since #509. New questions gain:
+- `evidenceFiles` (`{ file, caption, kind }`)
+- an explicit `signOff`
+- `v: 2`, which marks a question asked with free blocks
+
+Nothing stored is rewritten and **no migration is needed**. Readers go through two helpers:
+- `evidenceFiles(d) = d.evidenceFiles ?? d.review?.evidence ?? []`
+- `signsOff(d) = d.signOff ?? !!d.review`
+
+A question without `v: 2` keeps today's preset reading exactly. In particular, an old screenshot question's options stay shown but not answered (rule 12 below).
+
+## 3. Every rule today that ties a block to a type
+
+| # | Rule today (src/sessions/tools.ts, flow-runs.ts) | Verdict | Why |
+|---|---|---|---|
+| 1 | Evidence files only inside `review` (`review.evidence`) | **Goes** | `evidence.files` works on any request. |
+| 2 | A review refuses `question`, `options`, `issue`, `evidence`, `recommended`/`why`/`reviewer` (`NOT_IN_A_REVIEW`) | **Goes** | They are blocks: issue/question/evidence are context and evidence, and options become a decision beside the sign-off. |
+| 3 | A review needs `title`, `review.solving`, `review.done` | **Partly stays** | `solving` and `done` are still required together, so a half review can't arrive. `title` follows the general rule: optional, made from the text when left out, as for any request. |
+| 4 | A sign-off without a review refuses `options`/`recommended`/`why`/`reviewer` | **Goes** | Options beside a sign-off are a decision. |
+| 5 | A sign-off needs title or issue; decisions need title or issue | **Merged** | Becomes the one rule "some context". |
+| 6 | Top-level `options` and `decisions` together are refused | **Stays** | It isn't a type rule. Two lists of decisions in one call are ambiguous, and the refusal names the fix. |
+| 7 | A single decision on its own is refused | **Goes** | Accepted and stored as the own decision. |
+| 8 | A top-level opinion's pick beside a sign-off is refused | **Stays, general** | A top-level pick must name a top-level option. Opinions on a keyed decision go inside it, because otherwise nobody knows what they pick. |
+| 9 | `order_command` only on a single-decision question | **Stays** | An order is confirmed only by the exact answer of Ledung's own option (issue #105). In a request answer with several parts it could be misread. It is refused beside any other answered block. |
+| 10 | `about_request` keeps only tier, rank and refs; Ledung writes the question | **Stays** | Its exact answer decides a permission request (brief section 5, never bypass). Free blocks would let a session shape that page. |
+| 11 | `about_question` (a follow-up to an earlier question) | **Stays as is** | It is a link, not a block; it works with any blocks. |
+| 12 | Screenshots beside options: the options are shown but **not answered**, and the verdicts are the whole answer | **Goes for new requests** | With `v: 2` the options are an answered decision beside the verdicts, and the answer takes the request form (section 5). Old stored ones keep today's behaviour. |
+| 13 | A run's review step must give `review`, and a question step must not | **Changes** | A review step needs a **sign-off** (from `review` or `sign_off`). A question step needs exactly one decision with outcomes and **no** sign-off. The underlying rule stays: exactly one block moves a run (D6 of #502). |
+| 14 | `sign_off` without `review` can't move a run | **Goes** | `sign_off` moves a review step like `review` does. |
+| 15 | Screenshots at a question step need `decisions` (top-level outcome options refused) | **Goes** | Top-level options with outcomes are the own decision, and they move the run beside the screenshots. |
+| 16 | Exactly one decision with outcomes at a question step; outcomes refused at a review step | **Stays** | One block moves the run. |
+| 17 | At a step the tier comes from the step (#351) | **Stays** | It is the workflow's, not the asker's. |
+| 18 | A step refuses `about_question`, `about_request`, `order_command` | **Stays** | Same reasons as 9–10, and the step's answer must stay the person's own. |
+| 19 | "A review is normally *Blocks a finished PR*" | **Stays as advice** | It was never enforced; it moves to the Review preset's line in the description. |
+| 20 | Limits: 6 decisions, 8 options each, 40 files in a request, 10 evidence files | **Stays** | These are per request, not per type. Screenshots and evidence files together are still at most 40. |
+| 21 | `board:` files only from a manager, from its own project's board | **Stays** | Security (pr-review.md). |
+
+## 4. Evidence: one block, any request
+
+### Kinds and limits (in the tool description; each refusal names the file and the rule and ends "Nothing was asked.")
+
+| Kind | Files | Checked by | How it reaches the page | Max |
+|---|---|---|---|---|
+| Image | PNG, JPEG | first bytes | kept copy (#306), as today | 5 MB |
+| Moving image | GIF, WebP | first bytes (#552) | kept copy | 5 MB |
+| Text | `.txt`, `.log` | name, no NUL | kept copy | 512 KB |
+| Markdown | `.md` | as text | kept copy, **rendered** | 512 KB |
+| **Audio** | WAV, MP3, Ogg, Opus, FLAC, M4A, AAC | first bytes: `openProjectAudio` (#569) | **streamed** from the project file | no size limit (streamed) |
+| **Video** | MP4, M4V, MOV, WebM, OGV | first bytes: `openProjectVideo` (#520) | **streamed** from the project file | no size limit (streamed) |
+
+- At most **10 evidence files** per request. A request holds at most 40 files, screenshots included.
+- Audio and video reuse the side panel's players (#520, #569): the same kinds as the side panel, checked by the same functions. They are **streamed, not copied**. On asking, Ledung opens the file with the file viewer's rules and checks its first bytes. It then records the path, size and modification time. The page plays the file through `serveMedia` (Range, 206), which reopens it with the same rules every time. Ledung keeps no copy, so a 300 MB recording costs nothing in the data folder.
+- **If the file changes or goes.** If size or time differ from what was recorded, the player still plays it, under a chip ":warn[changed since asked]". A deleted file shows "No longer in the project folder". A history entry is never misleading about what was shown.
+- **Container projects:** audio and video are refused with the side panel's own reason ("not available yet for a container project"). Images, text and Markdown still work as today (kept copies).
+- **A browser that can't decode a file** (for example a MOV with HEVC on Windows) shows the player's own "can't be played" sentence from #520, with a **Download** link.
+
+### What the page shows (mockup)
+
+Evidence comes after Context and Sources and before Decisions. One `EvidenceBlock` component replaces `ReviewEvidenceList`. It is used on the request page, in `RefersTo` (an earlier question) and in the run-step questions picker. Top to bottom:
 
 1. **What was checked**: the text, folded, as today.
-2. **Pictures**: images and GIF/WebP as thumbnails that open large with ‹ ›, as today.
-3. **Players**: audio as a full-width `<audio controls>`, and video as `<video controls playsinline preload="metadata">` at most the column's width and 60 % of the window's height. Each has its caption and file chip above it. If the browser can't play a file (for example HEVC video in Firefox), the box says "This browser can't play it" and gives a **Download** link to the same copy.
-4. **Text files**: as today, the first lines in a fixed-width font, which unfold to the whole file.
-5. **Markdown files**: shown **rendered** by the page's own Markdown component (headings, lists, GFM tables, colour chips), folded to a set height with "Show all". A **Source** toggle switches to the text view of point 4, and a Copy button copies the source.
+2. **Pictures**: thumbnails that open large with ‹ ›.
+3. **Video**: the native player, at most 640 px wide and 60 % of the window's height, `playsinline`, `preload="metadata"`.
+4. **Audio**: the native player, full width.
+5. **Markdown**: rendered, folded to a set height with "Show all". There is a **Rendered / Source** toggle and Copy.
+6. **Text and logs**: the first lines in a fixed-width font, unfolding, as today.
 
-All of this is one `EvidenceBlock` component. The request page uses it for every question, `RefersTo` uses it for an earlier question's evidence, and the run-step questions picker uses it too. `ReviewEvidenceList` is folded into it.
+Each file has its caption and file chip above it. At 390 px everything is one column. Thumbnails wrap two to a row and players fill the width. Key handling: while a player has the focus, Space and the arrow keys belong to it (the same rule as a text box), and Tab treats each player as one stop.
 
-At 390 px the players fill the width, the thumbnails wrap as today, and the native controls stay usable. Key handling: while a player has the focus, its own keys (Space, arrows) belong to it. The request page's 1–9 and arrow keys don't act there, the same rule as a text box. Tab reaches each player as one stop.
+**D5:** whether old `.md` evidence also renders.
 
-### 5. Board and linked computers
+### Board, linked computers, `message_manager`
 
-- **Board:** a `board:` file a manager received can be given in `evidence.files` of any question, not only a review (PNG, JPEG and text, as board posts carry today). `board_post` itself is unchanged: audio and video can't be posted to a board. The board's hint text ("…or in a review its evidence file") now names `evidence.files`.
-- **Linked computers:** a `linked:` file is accepted as evidence in the kinds it can arrive in. That is PNG, JPEG and text as today, plus the audio kinds that already arrive by stream (#159). Video doesn't arrive over a link today, so a `linked:` video can't be evidence (see D6).
+- **Board:** a `board:` file a manager received (PNG, JPEG, text) can be evidence on **any** request, not only a review. `board_post` is unchanged: audio and video can't be posted. The hint that board posts give ("…or in a review its evidence file") becomes "ask_user's evidence.files". A review request received over the board still goes to the person through `ask_user` with `review`, which is now a preset of the same shape.
+- **Linked computers:** a `linked:` file can be evidence in the kinds it arrives in. PNG, JPEG and text are kept copies, as today. **Audio** sent with `message_manager` attachments (#159) is streamed from the received copy in Ledung's linked-files folder. That copy is pruned after `evidenceDays`, and then the page says so. Video doesn't travel over a link today, so `message_manager` is unchanged (D6).
 
-### 6. Security
+## 5. The answer the asker reads
 
-- **Files only from inside the project folder.** Every file is checked on asking with the file viewer's rules (`readProjectBytes`: inside the folder, no links out). A board or linked file comes from Ledung's own copies, as today. The page only ever reads the **kept copy** that the question names, by its index, so it can't name a path.
-- **A new read-only route for audio and video**, `GET /api/questions/:id/evidence/:n/media`. Like every route, it requires the cookie and the Host check. It serves only a file the question lists with kind `audio` or `video`, and checks the copy's first bytes again before serving. It sends a fixed `Content-Type` from that check, `nosniff` and `Content-Disposition: inline`, and supports `Range` (seeking in video, and Safari needs it). `?download=1` sends it as an attachment. No other new way to read a file is added: images keep the image routes, and text and Markdown keep `GET questions/:id/evidence/:n` (moved from `review.evidence` to `evidenceFiles`). The CSP stays as it is: `default-src 'self'` already allows same-origin media.
-- **Markdown never runs HTML.** It is rendered by react-markdown without `rehype-raw`, so raw HTML in the file is not rendered (no `<script>`, `<iframe>` or `onerror`). Pictures inside it are not loaded and show "[image not shown: …]", because the component gets no `sessionId`. Links to the web open as they do in chat. Relative file links are not followed, since the copy has no folder around it. A test feeds it `<script>`, `<img onerror>` and a `javascript:` link.
-- Nothing is sent anywhere new: evidence stays in this Ledung, as before.
+The rules of #502, unchanged in principle:
 
-## Parts and done-when
+- **One answered part:** exactly today's preset answer. `a — Label` with `Note: …`; `Accepted.` / `Changes needed: …`; `Screenshot verdicts: …`. Every asker, manager and workflow keeps reading what it reads now.
+- **Two or more parts:** the request form, in this order:
+  ```
+  Answer to request #812 "Board attachments show in the post" (2 parts)
+  Sign-off: Accepted. Looks right on the phone too.
+  Question — Merge now or wait for Safari?: a — Merge now
+  Decision layout — Thumbnails or list?: b — List
+  Screenshot verdicts: 1 Pass; 2 Fail: caption cut off
+  Simon's note: …
+  ```
+  The own decision now takes a line too, labelled `Question — <title>` since it has no key. Today the own decision never appears in a request.
+- `answer_parts` (the stored parts) gains the own decision under key `""`, so runs and `waiting_for_you` read it without parsing text.
+
+## 6. Run person steps
+
+- **Review step** (`block.ask === 'review'`): the request must have a sign-off (from `review` or `sign_off`). The sign-off moves the run: `Accepted.` or `Changes needed: …`, read from `answer_parts`. No decision may carry outcomes. Anything else (decisions, screenshots, evidence) goes to the coordinator with the answer, as information.
+- **Question step:** exactly one decision carries outcomes, either the own `options` or one keyed decision, and there is no sign-off. `movingAnswer` reads the moving decision from `answer_parts`, including the own decision (key `""`), so a step question with screenshots beside it moves the run by the pick and not by the answer text. With one answered part, the answer text is unchanged, so `answerWord` reads it as it does today.
+- `writeUp` checks "has a sign-off" against the step's kind instead of `!!args.review`, and the refusals say what the step needs ("this step is a review: add a sign-off (review or sign_off)").
+- Still refused at a step: `about_question`, `about_request`, `order_command`. The tier still comes from the step.
+- `askStep` and the ordinary path share one function for keeping and checking files. Today `askStep` has its own copy.
+
+## 7. Security
+
+- **Files only from inside the project folder.** Every evidence file is checked on asking with the file viewer's rules (`resolveInside`, no links out), and media is checked again on every play. The page names a file only **by its index** in a question it may read: `GET /api/questions/:id/evidence/:n` for text and Markdown (as today), the image routes for pictures, and **one new route** `GET /api/questions/:id/evidence/:n/media`. That route serves only a file the question lists as audio or video, through `serveMedia` with the type taken from the first-byte check. `?download=1` sends it as an attachment. Every route needs the cookie and the Host check, as all routes do. The CSP's `default-src 'self'` already allows same-origin media.
+- **Markdown never runs HTML.** It is rendered by the page's `Markdown` component (react-markdown, GFM, colours) without `rehype-raw`, so raw HTML is not rendered. It gets no `sessionId` and no `onOpenFile`: pictures in it show "[image not shown: …]", and relative file links are not followed. Web links open as they do in chat. A test feeds it `<script>`, `<img onerror>`, `<iframe>` and a `javascript:` link.
+- **Permission and order questions keep their exact shape** (rules 9, 10, 18): no session can surround a permission request with blocks.
+- Nothing new is sent outside this Ledung. Media is never pushed over the board, and over a link only as `message_manager` sends it today.
+
+## 8. Parts, done-when, estimates
 
 | Part | What | Done when | Estimate |
 |---|---|---|---|
-| **A. Shape and store** | `evidence` string-or-object in the tool schema; `review.evidence` as the older form; `evidenceFiles` stored; the `evidenceFiles()` helper; `questionText`; count/total refusals; `askStep` on the same path; tool and board hint texts | tests: an ordinary question with a log and a PNG stores both; an old review row reads the same; a review keeps its three sections and sign-off; every refusal's text | 45–60 min |
-| **B. Kinds and the media route** | audio/video recognised by first bytes and name; size limits; kept as they came (local, container, `linked:` audio); `…/evidence/:n/media` with Range | tests in `files.test.ts` and `server-security.test.ts`: a renamed `.exe` as `.mp4` is refused; a path outside the folder is refused; the route serves only listed audio/video files, returns 206 on `Range`, needs the cookie | 45–75 min |
-| **C. The Evidence block** | `EvidenceBlock` with players, rendered Markdown + Source, Download fallback, keys; used on the request page, in `RefersTo` and in the picker | a throwaway Ledung (Haiku session) asks one question with a log, a PNG, an MP3, an MP4 and an `.md`; dark-mode screenshots at 1280 and 390 px; an old review from before the change shows the same | 60–90 min |
-| **D. Review and docs** | code review; CHANGELOG; this doc marked approved/built | review clean; `npm run check` passes | 20–30 min |
+| **A. Tool shape and rules** | the blocks in `askedQuestion`; the rule table above; old fields mapped; `v: 2`, `evidenceFiles`, `signOff` stored; the two helpers; `questionText`; the description regrouped by block | tests: every row of section 3 that goes or changes (accepted and mapped), every row that stays (refused with its text); an old review, an old screenshot question with options, and an old request read and answer byte-for-byte as before | 60–90 min |
+| **B. Answer and runs** | `requestModel` for `v: 2` (all answered blocks count); the own decision line and `answer_parts`; `writeUp` by sign-off; `movingAnswer` for the own decision | tests: a review + options answers in the request form; a single part is identical to the preset; a question step with screenshots moves by the pick; a review step with decisions moves by the sign-off | 45–60 min |
+| **C. Evidence kinds and media route** | media checked on asking with `openProjectAudio`/`openProjectVideo`; path + size + mtime recorded; `…/evidence/:n/media`; linked audio from its copy; refusals for container projects | tests in `files.test.ts` and `server-security.test.ts`: renamed `.exe` → `.mp4` refused; a path outside the folder refused; the route serves only listed media and returns 206 on Range; no cookie → refused; a changed file is flagged | 45–60 min |
+| **D. EvidenceBlock on the page** | players, rendered Markdown + Source, Download fallback, changed/gone chips, keys; used in three places | a throwaway Ledung on port 4694 (Haiku session) asks a request with a log, a PNG, an MP3, an MP4, an `.md`, one decision and a sign-off; dark screenshots at 1280 and 390 px; an old review shows as before | 60–90 min |
+| **E. Review and docs** | code review; CHANGELOG; tool and board hint texts; pr-review.md and request-blocks.md point here | review clean, `npm run check` passes | 20–30 min |
 
-That is about 3–4 h of session time in all, plus waits for Simon's look at the screenshots, CI and the merge.
+That is about 4–5½ h of session time in all, plus waits for Simon's look at the screenshots, the code review rounds, CI and the merge.
 
 ## Decisions for Simon
 
 | # | Choice | Recommendation |
 |---|---|---|
-| **D1** | **Tool shape.** (a) `evidence` is a string *or* `{ text, files }`; (b) `evidence` is a list of items, each text or a file, in any order; (c) keep `evidence` as text and add `evidence_files`. | **(a).** It is one field, as Simon asked. Today's string keeps working, and the order on the page stays fixed (text, then files), as with request-blocks D1. (c) is the two-field split this issue removes. |
-| **D2** | **Storage of old reviews.** (a) Old rows are left as they are and read through one helper; (b) a migration moves `review.evidence` into `evidenceFiles`. | **(a).** It needs no migration and doesn't rewrite stored answers, and it is one function. |
-| **D3** | **Limits.** Audio 25 MB, video 50 MB, 10 files, 100 MB per question. | **As stated.** A minute of 1080p screen recording is usually under 50 MB. Every copy is kept in the data folder for the history (#306), so bigger files add up. |
-| **D4** | **Video formats.** (a) `.mp4` and `.webm` only; (b) also `.mov`/`.mkv`. | **(a).** These play in every browser Simon uses, including the phone. `.mov`/`.mkv` often don't play in the browser at all. The refusal says to convert the file. |
-| **D5** | **Old `.md` evidence.** (a) Rendered too, with Source; (b) only new questions render Markdown, old ones stay source. | **(a).** It is one component, and the source is one click away. Strictly this goes beyond "old questions show exactly as before" (Done 2), so it is Simon's call. |
-| **D6** | **Video from a linked computer.** (a) Not in this round: a linked computer sends audio but not video, as today; (b) add `.mp4`/`.webm` to the kinds a link streams. | **(a).** (b) changes the link protocol on both computers and is its own issue. |
+| **D1** | **Evidence field shape.** (a) `evidence` is text *or* `{ text, files }`; (b) a list of items, each text or a file, in any order; (c) text stays `evidence` and `evidence_files` is added. | **(a).** It is one field, today's string keeps working, and the order on the page stays fixed. (c) is the two-field split this issue removes. |
+| **D2** | **Media: streamed or copied.** (a) Streamed from the project file, with no size limit, and flagged when it has changed since asking; (b) a kept copy like the other evidence, capped (e.g. 50 MB video). | **(a).** It reuses the side panel's streaming (#520/#569) and costs nothing in the data folder. The flag keeps history honest. The cost: a deleted file can't be replayed later. |
+| **D3** | **Old screenshot questions with options.** (a) They keep today's page (options shown, not answered); only new ones answer their options; (b) old open ones switch too. | **(a).** An open old question's asker expects only verdicts back. |
+| **D4** | **`review` without a sign-off** (`sign_off: false`). (a) Allowed: sections as context beside decisions; (b) not allowed: `review` always signs off. | **(a).** It is what "all blocks for all types" means. The default stays the sign-off, so a plain review is unchanged. |
+| **D5** | **Old `.md` evidence.** (a) Rendered too, with Source; (b) only new requests render it. | **(a).** It is one component and the source is one click away. Strictly this goes beyond "old questions show exactly as before". |
+| **D6** | **Video from a linked computer.** (a) Not in this round; (b) add video to what `message_manager` streams. | **(a).** (b) changes the link protocol on both computers; it is its own issue. |
 
 ## Not in this design
 
-- Screenshots to **judge** (`screenshots`, with Pass/Fail/Unsure) stay a separate field: they ask for an answer, and evidence doesn't.
-- Audio and video on board posts.
-- Thumbnails or posters made by Ledung for video (the browser shows the first frame with `preload="metadata"`).
-- Transcoding of any kind.
+- Judging audio or video with Pass/Fail: screenshots to judge stay images.
+- Media on board posts; thumbnails or transcoding made by Ledung.
+- Media in container projects (they follow the side panel when it gains them).
