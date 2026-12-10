@@ -1,6 +1,6 @@
-# One request made of blocks, with one evidence — proposal
+# One request made of blocks, with one evidence
 
-Dec 10, 2026 · **Proposal**, not approved. Issue #576 (run-520). Mockups: `review-evidence/mockup-1280-dark.png`, `review-evidence/mockup-390-dark.png` (static HTML in `review-evidence/mockup.html`, rendered headless).
+Dec 10, 2026 · **Approved** by Simon on 2026-12-10 (Ledung question #3304: "a — Approved, but I want to test this and see it before we merge the pr"), with every recommended choice, D1–D6 (a). Issue #576 (run-520). Mockups: `review-evidence/mockup-1280-dark.png`, `review-evidence/mockup-390-dark.png` (static HTML in `review-evidence/mockup.html`, rendered headless).
 
 **Done when:**
 - `ask_user` is **one request made of optional blocks**, which can be combined in any way: Context, Sources, Evidence, Screenshots to judge, Decisions, Sign-off and Opinions.

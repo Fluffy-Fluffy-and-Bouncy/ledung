@@ -108,7 +108,7 @@ test("a GIF and an animated WebP are taken as screenshots and as review evidence
   assert.ok(!kept(pngRef).equals(PNG));
 
   // Evidence: the same files, with their image kind, kept the same way (the same bytes, so the same copy).
-  const evidence = second!.details!.review!.evidence!;
+  const evidence = second!.details!.evidenceFiles!;
   assert.deepEqual(evidence.map((e) => e.kind), ['image', 'image']);
   assert.equal(evidence[0]!.file, gifRef);
   assert.equal(evidence[1]!.file, webpRef);
@@ -158,7 +158,8 @@ test("the tool's words name GIF and WebP for screenshots and evidence", async ()
   const { session: s } = chain(project('words'));
   const schema = JSON.stringify(z.toJSONSchema((await askTool(s)).inputSchema));
   const files = [...schema.matchAll(/"file":\{[^}]*"description":"([^"]*)"/g)].map((m) => m[1]!);
-  assert.equal(files.length, 2, 'a screenshot file and an evidence file');
+  // A screenshot file, and an evidence file in evidence.files and in review.evidence, its older form (#576).
+  assert.equal(files.length, 3, 'a screenshot file and an evidence file, twice');
   for (const d of files) assert.match(d, /PNG, JPEG, GIF or WebP/);
 });
 
@@ -215,7 +216,7 @@ test("a container project's GIF and WebP are kept as they came, for a shot and f
   const kept = (ref: string) => fs.readFileSync(path.join(copies, folderOf('ct'), hashOf(ref)));
   assert.ok(kept(gifRef).equals(GIF));
   assert.ok(kept(webpRef).equals(WEBP));
-  assert.equal(second!.details!.review!.evidence![0]!.file, webpRef, 'the evidence is the same copy');
+  assert.equal(second!.details!.evidenceFiles![0]!.file, webpRef, 'the evidence is the same copy');
   assert.equal((await manager.readImage('c', gifRef)).type, 'image/gif');
   // Refused in the container as on the disk.
   fs.writeFileSync(path.join(root, 'clips', 'fake.gif'), PNG);

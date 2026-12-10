@@ -1225,7 +1225,7 @@ export class FlowRuns {
    * the block's outcomes, before anything is stored. The tag goes on the question; the options come back with each
    * outcome in the flow's own spelling. Refused with the valid runs, blocks or words listed.
    */
-  async writeUp(callerId: string, args: { run: string; block: string; review: boolean; options?: (string | QuestionOption)[] }): Promise<{ tag: QuestionRun; tier: string; options?: (string | QuestionOption)[] }> {
+  async writeUp(callerId: string, args: { run: string; block: string; signOff: boolean; options?: (string | QuestionOption)[] }): Promise<{ tag: QuestionRun; tier: string; options?: (string | QuestionOption)[] }> {
     const caller = this.p.getSession(callerId);
     if (!caller) throw new FlowRunError('Your session is not known to Ledung.');
     const waiting = () => {
@@ -1251,10 +1251,12 @@ export class FlowRuns {
     }
     if (run.question !== null) throw new FlowRunError(`"${block.title}" of ${runLabel(run)} is already asked, as question #${run.question}; its answer moves the run. Nothing was asked.`);
     const review = block.ask === 'review';
-    if (review !== args.review) {
+    // A review step is moved by a sign-off, from review or sign_off; a question step by one decision, with no sign-off
+    // beside it (issue #576, rule 13: the step's kind asks for a block, not for a type of question).
+    if (review !== args.signOff) {
       throw new FlowRunError(review
-        ? `"${block.title}" is a review: give review (solving, done, notes, evidence), not a question. "${ACCEPTED}" takes ${FlowRuns.mapped(block, ACCEPTED)}, "${CHANGES_NEEDED}" takes ${FlowRuns.mapped(block, `${CHANGES_NEEDED} x`)}. Nothing was asked.`
-        : `"${block.title}" is a question, not a review: give issue, evidence, options (each with its outcome) and opinions. Nothing was asked.`);
+        ? `"${block.title}" is a review step: add a sign-off (review, with what we were solving and what was done, or sign_off: true); its answer moves the run. "${ACCEPTED}" takes ${FlowRuns.mapped(block, ACCEPTED)}, "${CHANGES_NEEDED}" takes ${FlowRuns.mapped(block, `${CHANGES_NEEDED} x`)}. Nothing was asked.`
+        : `"${block.title}" is a question step: one decision moves the run, so leave out the sign-off (sign_off, or review without sign_off: false) and give options, each with its outcome. Nothing was asked.`);
     }
     const tag: QuestionRun = { run: run.id, block: block.id, runTitle: run.title, blockTitle: block.title, flow: run.flow, ...(block.person ? { person: block.person } : {}), writeUp: true };
     const words = FlowRuns.words(block);

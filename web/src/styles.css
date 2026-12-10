@@ -1260,6 +1260,20 @@ table.calls td { white-space: nowrap; }
 .rev-text-body { margin: 0; padding: 0.45rem 0.6rem; border-radius: 6px; background: var(--bg); border: 1px solid var(--border); font-family: ui-monospace, Consolas, Menlo, monospace; font-size: 0.82em; line-height: 1.45; white-space: pre; overflow-x: auto; }
 .rev-text-body.open { max-height: 60vh; overflow: auto; }
 .rev-text-toggle { align-self: flex-start; }
+/* Evidence audio and video (issue #576): the browser's own players, a video at most 640 px wide and 60 % of the window
+   high, audio the full width; at 390 px both fill the width. */
+.ev-files { display: flex; flex-direction: column; gap: 0.6rem; }
+.ev-video { display: block; width: 100%; max-width: 640px; max-height: 60vh; border-radius: 6px; background: #000; }
+.ev-audio { display: block; width: 100%; }
+/* Markdown evidence: rendered, folded to a set height until Show all; Rendered / Source and Copy beside its name. */
+.ev-md-tools { display: inline-flex; align-items: center; gap: 0.4rem; margin-left: auto; }
+.ev-toggle { display: inline-flex; border: 1px solid var(--border); border-radius: 6px; overflow: hidden; }
+.ev-toggle button { border: 0; border-radius: 0; background: transparent; }
+.ev-toggle button.on { background: var(--bg); color: var(--text); font-weight: 600; }
+.ev-md-body { max-height: 16rem; overflow: hidden; padding: 0.2rem 0.6rem; border-radius: 6px; background: var(--bg); border: 1px solid var(--border); position: relative; }
+.ev-md-body.open { max-height: 70vh; overflow: auto; }
+.ev-md-body:not(.open)::after { content: ''; position: absolute; left: 0; right: 0; bottom: 0; height: 2.5rem; background: linear-gradient(transparent, var(--bg)); pointer-events: none; }
+.file-link-off { text-decoration: underline dotted; color: var(--muted); }
 .rev-box-label { font-size: 0.85em; }
 .rev-verdict { border-radius: 8px; padding: 0.55rem 0.8rem; display: flex; flex-direction: column; gap: 0.2rem; border-left: 4px solid var(--ok); background: var(--add-bg); }
 .rev-verdict.changes { border-left-color: var(--danger); background: var(--warn-bg); }

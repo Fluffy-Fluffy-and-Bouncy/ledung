@@ -64,7 +64,7 @@ test('a review keeps its screenshots beside its evidence files and decisions, an
   const [q] = store.listQuestions();
   assert.equal(q!.shots?.length, 3, 'the screenshots are kept with the review');
   assert.deepEqual(q!.shots!.map((s) => s.path.replace(/^kept:[0-9a-f]{32}\//, '')), ['shots/cart-1280.png', 'shots/cart-390.png', 'shots/checkout.png']);
-  assert.equal(q!.details!.review!.evidence!.length, 2, 'and so are the evidence files');
+  assert.equal(q!.details!.evidenceFiles!.length, 2, 'and so are the evidence files');
   assert.ok(isRequest(q!));
   assert.deepEqual(requestKinds(q!), ['review', '2 decisions', '3 screenshots']);
   assert.match(r.content[0]!.text, new RegExp(`^Request #${q!.id} \\(review, 2 decisions, 3 screenshots\\) is recorded`));

@@ -5,7 +5,7 @@
 // so every asker, manager and workflow that reads answers today keeps working.
 import type { QuestionInfo, QuestionShot, ShotVerdict } from './protocol.ts';
 import {
-  ACCEPTED, CHANGES_NEEDED, decisionOpinions, deskOption, deskQuestion, optionAnswer, ownDecision, reviewAnswer,
+  ACCEPTED, CHANGES_NEEDED, decisionOpinions, deskOption, deskQuestion, keepsItsShape, optionAnswer, ownDecision, reviewAnswer, signsOff,
   type Decision, type DeskOpinion, type DeskOption, type QuestionDetails, type QuestionOption,
 } from './questions.ts';
 import { oneLine, shotAnswer, VERDICTS } from './shots.ts';
@@ -67,9 +67,19 @@ type Asked = Pick<QuestionInfo, 'id' | 'question' | 'options' | 'details' | 'sho
  * Whether a stored question is a request: it has decisions or a sign-off of its own, or a review that also has screenshots
  * to judge. Everything else is a preset and answers as before.
  */
-export function isRequest(q: Pick<QuestionInfo, 'details' | 'shots'>): boolean {
+export function isRequest(q: Pick<QuestionInfo, 'details' | 'shots'> & { aboutRequest?: string | null }): boolean {
   const d = q.details;
-  return !!(keyedDecisions(d).length || d?.signOff || (d?.review && q.shots?.length));
+  return !!(keyedDecisions(d).length || d?.signOff || (d?.review && signsOff(d) && q.shots?.length) || answeredOwn(q));
+}
+
+/**
+ * The question's own decision when it is answered beside other parts (issue #576): only in a question asked with free
+ * blocks (v 2), beside its sign-off or screenshots. An older screenshot question's options stay shown, not answered (D3).
+ */
+function answeredOwn(q: Pick<QuestionInfo, 'details' | 'shots'> & { aboutRequest?: string | null }): Decision | undefined {
+  const d = q.details;
+  if (d?.v !== 2 || keepsItsShape({ details: d, aboutRequest: q.aboutRequest })) return undefined;
+  return signsOff(d) || q.shots?.length || keyedDecisions(d).length ? ownDecision(d) : undefined;
 }
 
 /** A request's own decisions, each with its key; an ordinary question's one decision (key "") is not among them (#509). */
@@ -94,11 +104,13 @@ export function requestModel(q: Asked): RequestModel {
   const d = q.details;
   const shots = q.shots?.length ?? 0;
   if (isRequest(q)) {
-    const decisions = keyedDecisions(d).map(requestDecision);
-    const signOff = !!(d!.review || d!.signOff);
+    const own = answeredOwn(q);
+    // The own decision first, titled as the question (it has no key); "Question — <title>" in the answer (issue #576).
+    const decisions = [...(own ? [{ ...requestDecision(own), issue: '' }] : []), ...keyedDecisions(d).map(requestDecision)];
+    const signOff = signsOff(d);
     return { preset: 'request', decisions, signOff, shots, parts: decisions.length + (signOff ? 1 : 0) + (shots ? 1 : 0) };
   }
-  if (d?.review) return { preset: 'review', decisions: [], signOff: true, shots: 0, parts: 1 };
+  if (d?.review && signsOff(d)) return { preset: 'review', decisions: [], signOff: true, shots: 0, parts: 1 };
   if (shots) return { preset: 'shots', decisions: [], signOff: false, shots, parts: 1 };
   const v = deskQuestion(q);
   const one: RequestDecision = {
@@ -113,7 +125,7 @@ export function requestKinds(q: Asked): string[] {
   const m = requestModel(q);
   const d = q.details;
   const out: string[] = [];
-  if (d?.review) out.push('review');
+  if (d?.review && m.signOff) out.push('review');
   else if (m.signOff) out.push('sign-off');
   if (m.preset === 'request' && m.decisions.length) out.push(`${m.decisions.length} decision${m.decisions.length === 1 ? '' : 's'}`);
   if (m.shots) out.push(`${m.shots} screenshot${m.shots === 1 ? '' : 's'}`);
@@ -183,7 +195,8 @@ export function requestAnswer(q: Asked, parts: AnswerParts, userName: string): {
     const other = a?.other?.trim() ?? '';
     if (!option && !other) return { problem: `Answer ${m.preset === 'question' ? 'the question' : `decision "${oneLine(x.title)}"`} first: pick an option, or write your own answer.` };
     decisions.push(option ? { key: x.key, pick: option.key } : { key: x.key, other });
-    lines.push(`Decision ${oneLine(x.key)} — ${oneLine(x.title)}: ${option ? oneLine(option.answer) : `Other: ${kept(other)}`}`);
+    // The question's own decision has no key: "Question — <title>" (issue #576).
+    lines.push(`${x.key ? `Decision ${oneLine(x.key)}` : 'Question'} — ${oneLine(x.title)}: ${option ? oneLine(option.answer) : `Other: ${kept(other)}`}`);
   }
   let signOff: AnswerParts['signOff'];
   let signOffText = '';
@@ -242,14 +255,16 @@ export function movingAnswer(q: Pick<QuestionInfo, 'details' | 'answerParts'>): 
   const p = q.answerParts;
   const d = q.details;
   if (!p || !d) return null;
-  // Only a review step is moved by the sign-off; at a question step the decision with outcomes moves it, even beside a
-  // sign-off asked before the step refused one (code review of PR #504, finding 1).
-  if (d.review && p.signOff) {
+  // A question's own decision moves its run by the answer's text, as it always has (#509): only a request's are read
+  // here, and a question's own one when it was answered beside other parts (v 2, issue #576).
+  const own = d.v === 2 ? ownDecision(d) : undefined;
+  const moving = movingDecisions(d)[0] ?? (own?.options.some((o) => o.outcome !== undefined) ? own : undefined);
+  // Only a review step is moved by the sign-off: a decision with outcomes moves a question step, even beside a sign-off
+  // asked before the step refused one (code review of PR #504, finding 1). A review step's decisions carry none.
+  if (!moving) {
+    if (!signsOff(d) || !p.signOff) return null;
     return { answer: p.signOff.verdict === 'accept' ? ACCEPTED : `${CHANGES_NEEDED} ${p.signOff.note ?? ''}`.trim() };
   }
-  // A question's own decision moves its run by the answer's text, as it always has (#509): only a request's are read here.
-  const moving = movingDecisions(d)[0];
-  if (!moving) return null;
   const a = p.decisions?.find((x) => x.key === moving.key);
   const option = a?.pick !== undefined ? moving.options.find((o) => o.key === a.pick) : undefined;
   return { answer: option ? optionAnswer(option) : a?.other ?? '', options: moving.options };

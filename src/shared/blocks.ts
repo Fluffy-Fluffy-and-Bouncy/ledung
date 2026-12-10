@@ -3,7 +3,7 @@
 // this turns the fields ask_user takes (options, opinions, recommended, why, reviewer, and a plain question's labels)
 // into those blocks once, when the question is stored, and once for every question stored before (migration 64 in
 // src/store/database.ts). What the page showed, and every answer's words, stay exactly as they were.
-import { keepsItsShape, legacyDesk, ownDecision, ownText, type Opinion, type QuestionDetails, type QuestionOption } from './questions.ts';
+import { deskOpinions, keepsItsShape, legacyDesk, ownDecision, ownText, type Opinion, type QuestionDetails, type QuestionOption } from './questions.ts';
 
 /** A question as it is stored: what toBlocks reads. */
 export interface StoredAsk {
@@ -25,7 +25,19 @@ export interface StoredAsk {
 export function toBlocks(q: StoredAsk): QuestionDetails | null {
   if (keepsItsShape(q)) return null;
   const d = q.details ?? {};
-  if (d.review || ownDecision(d)) return null;
+  if (ownDecision(d)) return null;
+  // Options beside a review or a sign-off (issue #576): the question's own decision, answered beside the sign-off.
+  if (d.options?.length && (d.review || d.signOff !== undefined)) {
+    const title = d.title || legacyDesk(q).title;
+    const opinions: Opinion[] = deskOpinions(d, null).map((o) => ({ who: o.who ?? '', ...(o.pick !== null ? { pick: o.pick } : {}), ...(o.why ? { why: o.why } : {}) }));
+    const own = d.review ? '' : ownText(q.question, d).trim();
+    const { options, opinions: _p, recommended: _r, why: _w, reviewer: _v, ...rest } = d;
+    return {
+      ...rest, title, ...(own && !(d.issue ?? '').includes(own) ? { issue: [d.issue, own].filter(Boolean).join('\n\n') } : {}),
+      decisions: [{ key: '', title, options, ...(opinions.length ? { opinions } : {}) }, ...(d.decisions ?? [])],
+    };
+  }
+  if (d.review) return null;
   if (d.decisions?.length || d.signOff) {
     const own = ownText(q.question, d).trim();
     const addOwn = !!own && !(d.issue ?? '').includes(own);

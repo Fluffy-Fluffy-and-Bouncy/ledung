@@ -1060,6 +1060,14 @@ export class LedungServer {
         await this.serveMedia(req, res, this.opts.manager.openAudio(decodeURIComponent(audio[1]!), url.searchParams.get('path') ?? '', paneFolder(url)));
         return;
       }
+      // A question's audio or video evidence (issue #576): only a file the question lists as one, opened again now, and
+      // streamed as the side panel's players are; ?download=1 sends it as a file, for a browser that can't play it.
+      const evidenceMedia = req.method === 'GET' ? /^\/api\/questions\/(\d+)\/evidence\/(\d+)\/media$/.exec(url.pathname) : null;
+      if (evidenceMedia) {
+        const media = this.opts.manager.openEvidenceMedia(Number(evidenceMedia[1]), Number(evidenceMedia[2]));
+        await this.serveMedia(req, res, media, url.searchParams.get('download') === '1');
+        return;
+      }
       const result = await this.api(req.method ?? 'GET', url, req);
       await this.json(res, 200, result ?? { ok: true });
       return;
@@ -3024,9 +3032,12 @@ export class LedungServer {
    * <video> or <audio> starts with "bytes=0-" and asks again from wherever the person seeks, so a large file starts at
    * once and a seek reads only from there. A request the player drops (it does on every seek) stops the read.
    */
-  private async serveMedia(req: IncomingMessage, res: ServerResponse, media: ProjectMedia): Promise<void> {
+  private async serveMedia(req: IncomingMessage, res: ServerResponse, media: ProjectMedia, download = false): Promise<void> {
     const range = byteRange(req.headers.range, media.size);
-    const base = { ...this.headersFor(res), 'Content-Type': media.type, 'Accept-Ranges': 'bytes' };
+    // A download keeps the file's own name, written so no character of it can end the header (RFC 6266, RFC 5987).
+    const name = path.basename(media.path);
+    const disposition = download ? { 'Content-Disposition': `attachment; filename="${name.replace(/[^\x20-\x7e]|["\\]/g, '_')}"; filename*=UTF-8''${encodeURIComponent(name).replace(/['()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`)}` } : {};
+    const base = { ...this.headersFor(res), 'Content-Type': media.type, 'Accept-Ranges': 'bytes', ...disposition };
     if (range === 'unsatisfiable') {
       res.writeHead(416, { ...base, 'Content-Range': `bytes */${media.size}`, 'Content-Length': '0' });
       res.end();

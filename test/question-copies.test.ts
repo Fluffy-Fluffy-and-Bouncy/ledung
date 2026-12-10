@@ -122,7 +122,7 @@ test("a local project's screenshot and evidence are kept when asked, and still s
   assert.equal(review.isError, undefined, review.content[0]!.text);
   const [first, second] = store.listQuestions();
   const shotRef = first!.shots![0]!.path;
-  const logRef = second!.details!.review!.evidence![0]!.file;
+  const logRef = second!.details!.evidenceFiles![0]!.file;
   assert.match(shotRef, /^kept:[0-9a-f]{32}\/\.claude\/worktrees\/fix-1\/shots\/menu\.png$/);
   assert.match(logRef, /^kept:[0-9a-f]{32}\/\.claude\/worktrees\/fix-1\/run\.log$/);
   assert.equal(shownFile(shotRef), '.claude/worktrees/fix-1/shots/menu.png', 'the page shows the path in the project');
@@ -169,7 +169,7 @@ test("a container project's screenshot and image evidence are kept as WebP and s
   assert.equal(review.isError, undefined, review.content[0]!.text);
   const [first, second] = store.listQuestions();
   const shotRef = first!.shots![0]!.path;
-  const evidenceRef = second!.details!.review!.evidence![0]!.file;
+  const evidenceRef = second!.details!.evidenceFiles![0]!.file;
   assert.match(shotRef, /^container:[0-9a-f]{32}\/shots\/menu\.png$/);
   const kept = fs.readFileSync(path.join(copies, folderOf('ct'), hashOf(shotRef)));
   assert.equal(isWebp(kept), true, 'stored as WebP');

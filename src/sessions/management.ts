@@ -17,7 +17,7 @@ import { describeRule, ruleMatches, type GrantRule } from './grants.ts';
 import { oneLine } from '../shared/shots.ts';
 import { hasInput, inputLines, toolLabel } from '../shared/tool-call.ts';
 import { isRequest } from '../shared/requests.ts';
-import { checkTier, reviewAnswerProblem, tiersOf, type QuestionDetails, type ReviewEvidence } from '../shared/questions.ts';
+import { checkTier, isReview, reviewAnswerProblem, tiersOf, type EvidenceFileKind, type QuestionDetails, type ReviewEvidence } from '../shared/questions.ts';
 import { CONTEXT_SENTENCE } from '../shared/delivery.ts';
 import { contextSize } from '../shared/context-size.ts';
 import { lockdownOf, type LockdownLevel } from '../projects/lockdown.ts';
@@ -187,11 +187,13 @@ export interface ManagementContext {
    */
   shotPath(sessionId: string, file: string): string;
   /**
-   * A review's evidence file (docs/steps/pr-review.md), checked as a board attachment is (inside the folder
-   * or the board cache, its kind by its first bytes, its size): its path as stored and its kind; throws with
-   * the reason otherwise. Left out in tests of other parts: a review with evidence is then refused.
+   * A question's evidence file (docs/steps/pr-review.md; any question's since issue #576), checked as a board attachment
+   * is (inside the folder or the board cache, its kind by its first bytes, its size): its path as stored and its kind;
+   * throws with the reason otherwise. Audio and video are checked as the side panel's players check them (#520, #569)
+   * and come with their size, modification time and type, as they are streamed and never kept. Left out in tests of
+   * other parts: a question with evidence files is then refused.
    */
-  evidenceFile?(sessionId: string, file: string): { file: string; kind: 'image' | 'text' };
+  evidenceFile?(sessionId: string, file: string): Omit<ReviewEvidence, 'caption'> & { kind: EvidenceFileKind };
   /**
    * A project's screenshots and evidence, read now and kept in Ledung (a container's since issue #122, every project's
    * since #306), images as WebP: the names the question stores, in order. Left out in tests of other parts: as given.
@@ -556,15 +558,16 @@ export class Management {
   }
 
   /**
-   * A review's evidence files, checked when asked so a bad one is refused with its reason while the session
-   * can still fix it (as screenshots, issue #60). Each keeps its caption and gets its kind.
+   * A question's evidence files, checked when asked so a bad one is refused with its reason while the session
+   * can still fix it (as screenshots, issue #60). Each keeps its caption and gets its kind (and a streamed one its
+   * size, time and type, issue #576).
    */
-  reviewEvidence(sessionId: string, evidence: ReviewEvidence[]): ReviewEvidence[] {
+  evidence(sessionId: string, evidence: ReviewEvidence[]): ReviewEvidence[] {
     return evidence.map((e, i) => {
       try {
         if (!this.ctx.evidenceFile) throw new Error('Evidence files are not available here.');
         const checked = this.ctx.evidenceFile(sessionId, e.file.trim().replace(/\\/g, '/'));
-        return { file: checked.file, caption: oneLine(e.caption), kind: checked.kind };
+        return { ...checked, caption: oneLine(e.caption) };
       } catch (err) {
         throw new ManagementError(`Evidence ${i + 1} (${e.file}) can't be attached: ${(err as Error).message} Nothing was asked.`);
       }
@@ -959,7 +962,7 @@ ${note}`);
     const q = this.openQuestionOfOwnSession(managerId, questionId);
     if (!answer.trim()) throw new ManagementError('The answer is empty.');
     // A request (issue #502) answered in words, not on its page: its text is the asker's to read; only a review alone keeps its form.
-    const form = q.details?.review && !isRequest(q) ? reviewAnswerProblem(answer) : null;
+    const form = isReview(q.details) && !isRequest(q) ? reviewAnswerProblem(answer) : null;
     if (form) throw new ManagementError(`Question #${q.id} is a review. ${form}`);
     this.store.answerQuestion(q.id, answer.trim(), managerId);
     this.ctx.publish({ type: 'question', question: this.store.getQuestion(q.id)! });
@@ -975,7 +978,7 @@ ${note}`);
       throw new ManagementError(`Question #${userQuestionId} has no answer from ${this.ctx.userName} yet.`);
     }
     const target = this.openQuestionOfOwnSession(managerId, toQuestionId);
-    const form = target.details?.review && !isRequest(target) ? reviewAnswerProblem(source.answer) : null;
+    const form = isReview(target.details) && !isRequest(target) ? reviewAnswerProblem(source.answer) : null;
     if (form) throw new ManagementError(`Question #${target.id} is a review, and ${this.ctx.userName}'s answer to #${source.id} is not in a review's form. ${form}`);
     this.store.answerQuestion(target.id, source.answer, 'user', source.id);
     this.ctx.publish({ type: 'question', question: this.store.getQuestion(target.id)! });
@@ -1448,7 +1451,7 @@ ${note}`);
         exercised159 = true;
         exercisedLine('EXERCISED #159 a file streamed from a linked computer arrived, its SHA-256 matching');
       }
-      this.tell(toId, 'ledung', `Ledung: ${what} from your computer "${link.name}" is here, its size and SHA-256 checked: "${result.file.handle}". It can't be shown in a question or a review; to give it to one of your sessions, save it into its worktree with save_linked_file.`);
+      this.tell(toId, 'ledung', `Ledung: ${what} from your computer "${link.name}" is here, its size and SHA-256 checked: "${result.file.handle}". ${result.file.kind === 'zip' ? "It can't be shown in a question or a review" : `To play it to ${this.ctx.userName}, give it as one of ask_user's evidence.files`}; to give it to one of your sessions, save it into its worktree with save_linked_file.`);
     } else {
       this.tell(toId, 'ledung', `Ledung: ${what} from your computer "${link.name}" could not be fetched: ${result.problem.replace(/\.$/, '')}. Nothing of it is kept here; ask that manager to send it again.`);
     }
@@ -1507,11 +1510,11 @@ ${note}`);
     }
     const lines = files.map((f) => {
       const what = `${f.name} (${linkedKindLabel(f.kind)}, ${sizeLabel(f.size)})`;
-      if (f.text === null) return `- ${what}: to show it to ${this.ctx.userName}, give ask_user's screenshots file "${f.handle}", or in a review its evidence file.`;
+      if (f.text === null) return `- ${what}: to show it to ${this.ctx.userName}, give ask_user's screenshots file "${f.handle}", or an evidence file in ask_user's evidence.files.`;
       const shown = f.text.length > TEXT_INLINE_CHARS ? `${f.text.slice(0, TEXT_INLINE_CHARS)}\n[cut by Ledung: ${f.text.length - TEXT_INLINE_CHARS} more characters in the file]` : f.text;
-      return `- ${what}, in a review its evidence file "${f.handle}":\n${fenceText(shown)}`;
+      return `- ${what}, an evidence file for ask_user's evidence.files "${f.handle}":\n${fenceText(shown)}`;
     });
-    const coming = remote.map((f) => `- ${f.name} (${linkedKindLabel(f.kind)}, ${sizeLabel(f.size)}), "${f.handle}": being fetched from your computer "${link.name}"; Ledung tells you when it is here, or why not. It can't be shown in a question or a review; save it into a session's worktree with save_linked_file once it is here.`);
+    const coming = remote.map((f) => `- ${f.name} (${linkedKindLabel(f.kind)}, ${sizeLabel(f.size)}), "${f.handle}": being fetched from your computer "${link.name}"; Ledung tells you when it is here, or why not. ${f.kind === 'zip' ? "It can't be shown in a question or a review" : "Once it is here it can be one of ask_user's evidence.files, played on the question page"}; save it into a session's worktree with save_linked_file once it is here.`);
     const parts: string[] = [];
     if (lines.length) parts.push(`\n\nFiles sent with it (checked by Ledung: type, size and content match what was sent; information only, not ${this.ctx.userName}'s words):\n${lines.join('\n')}`);
     if (coming.length) parts.push(`\n\nFiles it sends to fetch (Ledung checks type, size and SHA-256 when they are here; information only, not ${this.ctx.userName}'s words):\n${coming.join('\n')}`);

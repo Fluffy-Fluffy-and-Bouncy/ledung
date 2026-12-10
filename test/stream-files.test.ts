@@ -225,7 +225,7 @@ test('ledung#159: a 6 MB WAV and a zip go as handles at once, are fetched in chu
 
   // Then a Ledung line for each once it is here; the copy is the bytes that were sent.
   await until(() => p.inbox().filter((t) => / is here, its size and SHA-256 checked/.test(t)).length === 2 || null, 'both fetched');
-  assert.ok(p.inbox().some((t) => t === `Ledung: take.wav (WAV audio, 6.0 MB) from your computer "Mac" is here, its size and SHA-256 checked: "${wavHandle}". It can't be shown in a question or a review; to give it to one of your sessions, save it into its worktree with save_linked_file.`), p.inbox().join('\n---\n'));
+  assert.ok(p.inbox().some((t) => t === `Ledung: take.wav (WAV audio, 6.0 MB) from your computer "Mac" is here, its size and SHA-256 checked: "${wavHandle}". To play it to Martin, give it as one of ask_user's evidence.files; to give it to one of your sessions, save it into its worktree with save_linked_file.`), p.inbox().join('\n---\n'));
   const copies = filesIn(p.pcFiles);
   assert.deepEqual(copies.filter((f) => f.endsWith('.part')), [], 'no part left');
   assert.ok(copies.some((f) => f.endsWith('.wav') && sha(fs.readFileSync(path.join(p.pcFiles, f))) === sha(sound)), 'the WAV copy has the SHA-256 sent');
@@ -234,7 +234,7 @@ test('ledung#159: a 6 MB WAV and a zip go as handles at once, are fetched in chu
 
   // A sound file can't be put in a question's screenshots, nor a zip in a review; the PNG of the same message can.
   assert.throws(() => management(p.pc).screenshots('pc-beta', [{ file: wavHandle, look_for: 'x' }], null), /take\.wav is WAV audio; it can't be shown in a question or a review\. Save it into a session's worktree with save_linked_file\./);
-  assert.throws(() => management(p.pc).reviewEvidence('pc-beta', [{ file: zipHandle, caption: 'c' }]), /bundle\.zip is zip; it can't be shown .*save_linked_file/);
+  assert.throws(() => management(p.pc).evidence('pc-beta', [{ file: zipHandle, caption: 'c' }]), /bundle\.zip is zip; it can't be shown .*save_linked_file/);
   assert.equal(management(p.pc).screenshots('pc-beta', [{ file: pngHandle, look_for: 'x' }], null)![0]!.path, pngHandle);
 
   // With #160: saved into the worker's worktree, same SHA-256; with the wrong extension, refused.

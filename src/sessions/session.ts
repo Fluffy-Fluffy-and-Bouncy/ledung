@@ -1557,7 +1557,7 @@ export class Session {
     const tools: ToolHandlers = {
       ...(await this.instructionFacts((flow) => flow.catch(() => null))),
       tiers: () => this.management.questionTiers(this.id),
-      ask: (question, options, about, aboutRequest, details, shots, sources) => this.ask(question, options, about, aboutRequest, details, shots, sources),
+      ask: (question, options, about, aboutRequest, details, shots, sources, written) => this.ask(question, options, about, aboutRequest, details, shots, sources, written),
       attach: (sources) => attachSources(sources, this.sourceContext()),
       keepFiles: (files) => this.management.keepFiles(this.id, files),
       withdraw: (id, reason) => this.withdraw(id, reason),
@@ -2360,7 +2360,7 @@ export class Session {
    */
   private ask(
     question: string, options: string[] | null, aboutQuestion: number | null, aboutRequest: string | null = null, details: QuestionDetails | null = null, shotInput?: ShotInput[],
-    sources: AttachedSource[] | null = null,
+    sources: AttachedSource[] | null = null, written = false,
   ) {
     // Checked first, so a question without a valid tier is refused before anything else happens (issue #96).
     details = this.management.withTier(this.id, details);
@@ -2371,11 +2371,12 @@ export class Session {
       ({ question, options } = this.management.requestQuestion(this.id, aboutRequest, question));
       details = { tier, ...(rank !== undefined ? { rank } : {}), ...(refs?.length ? { refs } : {}) };
     }
-    // A review's evidence files are checked like screenshots, and its text names them as stored (docs/steps/pr-review.md).
-    const review = aboutRequest ? undefined : details.review;
-    if (review?.evidence) {
-      details = { ...details, review: { ...review, evidence: this.management.reviewEvidence(this.id, review.evidence) } };
-      question = questionText(undefined, details);
+    // Evidence files are checked like screenshots (docs/steps/pr-review.md; any question's since issue #576), and a text
+    // Ledung wrote from the fields names them as stored. An older stored shape (review.evidence) never comes here.
+    const files = aboutRequest ? [] : details.evidenceFiles ?? [];
+    if (files.length) {
+      details = { ...details, evidenceFiles: this.management.evidence(this.id, files) };
+      if (written) question = questionText(undefined, details);
     }
     // A review keeps its screenshots: since #502 the two make one request (acceptance round 1 found them dropped here).
     const shots = aboutRequest ? null : this.management.screenshots(this.id, shotInput, aboutQuestion);
