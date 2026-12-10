@@ -21,6 +21,7 @@ import { CODEX_ACCOUNT } from '../src/usage/recorder.ts';
 import { ACCOUNT_NAME } from '../src/accounts/store.ts';
 import { HANG_MS } from './limits.ts';
 import { Session } from '../src/sessions/session.ts';
+import { userDataDir } from '../src/platform/paths.ts';
 import { localSecretsDir, oldLocalSecretsDir } from '../src/secrets/runtime.ts';
 
 const FAKE = path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtures', 'fake-codex.mjs');
@@ -264,6 +265,13 @@ test('through a real Session: refused in lockdown level B and in a container pro
   assert.equal(local.isError, undefined);
   assert.equal(local.content[0]!.text, 'ANSWER');
   assert.deepEqual(calls(s.log).map((c) => c.args[0]), ['login', 'sandbox', 'exec']);
+  // The deny list the session hands Codex: its data folder and the files of locked secrets, in the sandbox check and
+  // the job alike (test review round 2: without this, a session denying the data folder alone passed).
+  const dataDir = userDataDir();
+  for (const c of calls(s.log).filter((x) => x.args[0] !== 'login')) {
+    const profile = c.args.find((a) => a.startsWith('permissions.ledung_job.filesystem='))!;
+    for (const d of [dataDir, localSecretsDir(dataDir), oldLocalSecretsDir(dataDir)]) assert.ok(profile.includes(`${JSON.stringify(d)}="deny"`), `${c.args[0]} denies ${d}`);
+  }
 });
 
 // --- The real Codex: its sandbox (no sign-in needed) and a real job (signed in) ---------------------------------
