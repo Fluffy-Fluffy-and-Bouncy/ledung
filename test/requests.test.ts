@@ -47,11 +47,22 @@ const SHOTS = [{ file: 'shots/1280.png', look_for: 'the rail', group: 'Request p
 test("every ask_user call accepted before #502 stores the same question, options and details as main's code did", () => {
   const today = JSON.parse(fs.readFileSync(path.join(import.meta.dirname, 'fixtures', 'ask-user-today.json'), 'utf8'));
   assert.equal(today.length, TODAY_CALLS.length);
-  TODAY_CALLS.forEach((c, i) => assert.deepEqual(JSON.parse(JSON.stringify(askedQuestion(c))), today[i], JSON.stringify(c)));
-  // None of them is a request: each still opens on the page it opened on.
+  // Two on purpose since #576 (docs/steps/one-evidence.md); their text is the same as main's.
+  const CHANGED_BY_576: Record<number, (main: { question: string; options: string[] | null; details: QuestionDetails }) => unknown> = {
+    // Rule 12: a screenshot question's options are answered beside the verdicts (v 2), so the chat gets no buttons.
+    5: (m) => ({ ...m, options: null, details: { ...m.details, v: 2 } }),
+    // Rule 1: a review's files are the question's evidence files.
+    7: (m) => {
+      const { evidence, ...review } = m.details.review!;
+      return { ...m, details: { ...m.details, review, evidenceFiles: evidence } };
+    },
+  };
+  TODAY_CALLS.forEach((c, i) => assert.deepEqual(JSON.parse(JSON.stringify(askedQuestion(c))), CHANGED_BY_576[i]?.(today[i]) ?? today[i], JSON.stringify(c)));
+  // None of them is a request but screenshots with options, whose options are answered beside the verdicts since #576.
   for (const c of TODAY_CALLS) {
-    const a = askedQuestion(c);
-    assert.equal(isRequest({ details: a.details, shots: (c.screenshots as unknown[] | undefined)?.length ? [{}] as QuestionShot[] : null }), false, JSON.stringify(c));
+    const a = inBlocks(askedQuestion(c));
+    const both = !!(c.screenshots && c.options);
+    assert.equal(isRequest({ details: a.details, shots: (c.screenshots as unknown[] | undefined)?.length ? [{}] as QuestionShot[] : null }), both, JSON.stringify(c));
   }
 });
 
@@ -89,18 +100,16 @@ test('bad mixes are refused, saying what to do instead', async () => {
     assert.match(r.text, re);
     assert.match(r.text, /Nothing was asked\.$/);
   };
-  await refused({ ...base, decisions: [D1, D2], options: ['Yes', 'No'] }, /With decisions, give options inside each decision instead/);
+  await refused({ ...base, decisions: [D1, D2], options: ['Yes', 'No'] }, /Give options or decisions, not both.*Add the question's own options as one more decision/);
   await refused({ ...base, decisions: [D1, D2], opinions: [{ who: 'M', pick: 'a' }] }, /With decisions, give opinions inside each decision/);
-  await refused({ ...base, decisions: [D1] }, /One decision alone is an ordinary question/);
   await refused({ ...base, decisions: [D1, { ...D2, key: 'layout' }] }, /Each decision needs its own key/);
   await refused({ ...base, decisions: [D1, { ...D2, key: 'Side Chat' }] }, /Decision key "Side Chat" is not a short key/);
   await refused({ ...base, decisions: [D1, { ...D2, opinions: [{ who: 'R', pick: 'z' }] }] }, /Decision "side-chat": opinions\[0\]\.pick is "z", which is not one of the option keys/);
   await refused({ ...base, decisions: Array.from({ length: 7 }, (_, i) => ({ ...D1, key: `d${i}` })) }, /at most 6 decisions; this has 7/);
-  await refused({ tier: 'Process', decisions: [D1, D2] }, /needs title or issue/);
-  await refused({ ...base, sign_off: true, options: ['Yes', 'No'] }, /A sign-off takes no options: put any question beside it in decisions/);
-  await refused({ tier: 'Process', sign_off: true }, /A sign-off needs title or issue/);
+  await refused({ tier: 'Process', decisions: [D1, D2] }, /A request needs some context: title, issue, question or review/);
+  await refused({ tier: 'Process', sign_off: true }, /A request needs some context/);
   await refused({ ...base, sign_off: true, opinions: [{ who: 'M', pick: 'a' }] }, /Opinions beside a sign-off are views on the whole request and pick no option/);
-  await refused({ ...REVIEW, issue: 'x', decisions: [D1] }, /A review takes title, review, tier, rank and refs .* not issue/);
+  await refused({ ...REVIEW, review: { solving: 'S' } }, /A review needs review.solving and review.done together/);
   await refused({ ...base, screenshots: Array.from({ length: 41 }, () => SHOTS[0]) }, /at most 40 files.*this has 41/);
   await refused({ ...base, decisions: [D1, { ...D2, options: [{ key: 'a', text: 'A', outcome: 'Go' }, { key: 'b', text: 'B' }] }] }, /An option's outcome goes with run and block/);
   // The schema refuses an outcome where ask_user takes no run, and more than 6 decisions.

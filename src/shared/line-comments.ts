@@ -3,7 +3,7 @@
 // a review round. Each keeps the line's own text and the commit it was made on, so it can still be placed after
 // the worker's next push (research notes for #225: "how each comment is sent, so that it survives").
 import type { QuestionInfo } from './protocol.ts';
-import { ACCEPTED, CHANGES_NEEDED } from './questions.ts';
+import { ACCEPTED, CHANGES_NEEDED, isReview } from './questions.ts';
 
 export interface LineComment {
   path: string;
@@ -87,7 +87,7 @@ export function lineCommentsMessage(userName: string, text: string, comments: st
 export function openReviewFor(sessionId: string, questions: readonly QuestionInfo[]): QuestionInfo | null {
   const byId = new Map(questions.map((q) => [q.id, q]));
   // A proposed workflow change (part 3e) is never answered by comments on code: its Accepted writes the workflow.
-  const mine = questions.filter((q) => q.status === 'open' && q.addressedTo === 'user' && q.details?.review && q.details.flowProposal === undefined
+  const mine = questions.filter((q) => q.status === 'open' && q.addressedTo === 'user' && isReview(q.details) && q.details!.flowProposal === undefined
     && (q.sessionId === sessionId || (q.aboutQuestion !== null && byId.get(q.aboutQuestion)?.sessionId === sessionId)));
   return mine.sort((a, b) => b.askedAt - a.askedAt)[0] ?? null;
 }

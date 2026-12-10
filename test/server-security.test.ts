@@ -1835,9 +1835,71 @@ test("a review's text files need the sign-in and this host, and come only as the
   assert.notEqual((await request({ method: 'POST', path: url(1), headers: { cookie: COOKIE, origin: ORIGIN } })).status, 200);
 });
 
+test("a question's audio and video evidence (issue #576): the sign-in and this host, only a file the question lists as one, checked again, streamed by Range", async () => {
+  const store = (sessions as unknown as { store: Store }).store;
+  const clip = fs.statSync(path.join(projectRoot, 'clip.mp4'));
+  fs.writeFileSync(path.join(projectRoot, 'later.mp4'), MP4);
+  // Stored as asked, plus entries no check would have let in, as if the database were changed behind Ledung's back.
+  const q = store.createQuestion({
+    sessionId: 's1', question: 'look', options: null, addressedTo: 'user',
+    details: {
+      title: 'T', tier: 'Process',
+      evidenceFiles: [
+        { file: 'clip.mp4', caption: 'the clip', kind: 'video', size: clip.size, mtime: Math.floor(clip.mtimeMs), type: 'video/mp4' },
+        { file: 'beep.wav', caption: 'the beep', kind: 'audio' },
+        { file: 'a.png', caption: 'a picture', kind: 'image' },
+        { file: 'fake.mp4', caption: 'not really a video', kind: 'video' },
+        { file: '../ledung-secret.mp4', caption: 'outside', kind: 'video' },
+        { file: 'a.png', caption: 'a picture called a video', kind: 'video' },
+        { file: 'later.mp4', caption: 'changed after asking', kind: 'video', size: MP4.length, mtime: 1 },
+      ],
+    },
+  });
+  const url = (n: string | number, query = '') => `/api/questions/${q.id}/evidence/${n}/media${query}`;
+  assert.equal((await request({ path: url(0) })).status, 401, 'no cookie');
+  assert.equal((await request({ path: url(0), headers: { range: 'bytes=0-' } })).status, 401, 'a Range without the cookie');
+  assert.equal((await request({ path: url(0), headers: { host: 'evil.example:80', cookie: COOKIE } })).status, 403, 'another host');
+
+  const part = await request({ path: url(0), headers: { cookie: COOKIE, range: 'bytes=4-11' } });
+  assert.equal(part.status, 206);
+  assert.equal(part.headers['content-type'], 'video/mp4');
+  assert.equal(part.headers['content-range'], `bytes 4-11/${MP4.length}`);
+  assert.equal(part.body, MP4.subarray(4, 12).toString('latin1'));
+  assert.equal(part.headers['x-content-type-options'], 'nosniff');
+  assert.equal(part.headers['content-disposition'], undefined, 'played, not downloaded');
+  const audio = await request({ path: url(1), headers: { cookie: COOKIE, range: 'bytes=0-' } });
+  assert.equal(audio.status, 206);
+  assert.equal(audio.headers['content-type'], 'audio/wav');
+  // The fallback for a browser that can't play it: the same file as a download, its name safe in the header.
+  const download = await request({ path: url(0, '?download=1'), headers: { cookie: COOKIE } });
+  assert.equal(download.status, 200);
+  assert.equal(download.headers['content-disposition'], `attachment; filename="clip.mp4"; filename*=UTF-8''clip.mp4`);
+
+  // A picture, a renamed file, one outside the folder, an image the database calls a video, no such entry: refused, no bytes.
+  for (const bad of [2, 3, 4, 5, 99, 'x', -1]) {
+    const res = await request({ path: url(bad), headers: { cookie: COOKIE, range: 'bytes=0-' } });
+    assert.notEqual(res.status, 200, String(bad));
+    assert.notEqual(res.status, 206, String(bad));
+    assert.ok(!res.body.includes('ftyp'), String(bad));
+  }
+  // An ordinary question has no evidence files.
+  assert.equal((await request({ path: `/api/questions/${managerQuestion}/evidence/0/media`, headers: { cookie: COOKIE } })).status, 400);
+
+  // The page asks whether a file has changed since it was asked, or is gone; the player still plays a changed one.
+  const state = async (n: number) => JSON.parse((await request({ path: `/api/questions/${q.id}/evidence/${n}`, headers: { cookie: COOKIE } })).body);
+  assert.deepEqual(await state(0), { file: 'clip.mp4', content: '', media: { changed: false } });
+  assert.deepEqual((await state(6)).media, { changed: true });
+  assert.equal((await request({ path: url(6), headers: { cookie: COOKIE, range: 'bytes=0-' } })).status, 206);
+  fs.rmSync(path.join(projectRoot, 'later.mp4'));
+  assert.equal((await state(6)).media.gone, 'No longer in the project folder.');
+  assert.equal((await request({ path: url(6), headers: { cookie: COOKIE } })).status, 400, 'gone: nothing to play');
+  // Read-only: no other method.
+  assert.notEqual((await request({ method: 'POST', path: url(0), headers: { cookie: COOKIE, origin: ORIGIN } })).status, 206);
+});
+
 test("a review's evidence takes a board attachment from a manager's own project's board, text too, and from nobody else", () => {
-  const ev = (id: string, file: string) => (sessions as unknown as { management: { reviewEvidence(id: string, e: { file: string; caption: string }[]): { file: string; kind?: string }[] } })
-    .management.reviewEvidence(id, [{ file, caption: 'x' }]);
+  const ev = (id: string, file: string) => (sessions as unknown as { management: { evidence(id: string, e: { file: string; caption: string }[]): { file: string; kind?: string }[] } })
+    .management.evidence(id, [{ file, caption: 'x' }]);
   assert.deepEqual(ev('m1', 'board:org/board/7/dddddddddddd-2.txt')[0], { file: 'board:org/board/7/dddddddddddd-2.txt', caption: 'x', kind: 'text' });
   fs.copyFileSync(path.join(projectRoot, 'a.png'), path.join(boardCache, 'org', 'board', '7', 'eeeeeeeeeeee-1.png'));
   assert.equal(ev('m1', 'board:org/board/7/eeeeeeeeeeee-1.png')[0]!.kind, 'image');
@@ -1852,7 +1914,7 @@ test("a review's evidence takes a board attachment from a manager's own project'
   fs.writeFileSync(path.join(boardCache, 'org', 'board', 'outbox', '0123456789ab-1.txt'), 'held');
   assert.throws(() => ev('m1', 'board:org/board/outbox/0123456789ab-1.txt'), /Only a file received with a board post/);
   assert.throws(() => ev('s1', '../ledung-secret.png'), /Evidence 1 \(\.\.\/ledung-secret\.png\) can't be attached: Only files inside the project folder/);
-  assert.throws(() => ev('s1', 'a.svg'), /only PNG, JPEG, GIF and WebP images and \.txt, \.log or \.md text files/);
+  assert.throws(() => ev('s1', 'a.svg'), /is none of the kinds evidence takes: a PNG, JPEG, GIF or WebP image; a \.txt, \.log or \.md text file; audio \(WAV, MP3, Ogg, Opus, FLAC, M4A, AAC\); or video \(MP4, M4V, MOV, WebM, OGV\)\./);
 });
 
 // Issue #160, docs/steps/relay.md steps 3-5: the public name a relay delivers to 127.0.0.1. Only a live paired

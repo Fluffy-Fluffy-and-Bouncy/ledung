@@ -4,7 +4,7 @@
 // which the person may decide too), get one line in the manager's chat with Open; the line says how it ended once decided. Shared: Ledung stores the line's state with it (it survives a
 // restart, Done looks like 7) and the page draws it from the live item when it has one. Plain text only (Done 5).
 import type { PermissionInfo, QuestionInfo } from './protocol.ts';
-import { ACCEPTED, CHANGES_NEEDED, deskQuestion } from './questions.ts';
+import { ACCEPTED, CHANGES_NEEDED, deskQuestion, isReview } from './questions.ts';
 import { isRequest, requestModel } from './requests.ts';
 import { callLine } from './tool-call.ts';
 
@@ -56,7 +56,7 @@ function whoName(by: string | null, userName: string, titleOf: (id: string) => s
 
 export function questionLine(q: QuestionInfo, userName: string, titleOf: (id: string) => string | undefined): WaitingLine {
   const request = isRequest(q);
-  const review = !!q.details?.review && !request;
+  const review = isReview(q.details) && !request;
   const base = {
     item: 'question' as const, ref: String(q.id), sessionId: q.sessionId, label: request ? 'Request' as const : review ? 'Review' as const : 'Question' as const,
     number: q.id, title: cut(deskQuestion(q).title, MAX_TITLE),

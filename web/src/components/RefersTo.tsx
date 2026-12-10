@@ -3,9 +3,10 @@
 // Ledung questions 313 and 320; mockups passed on question 332). The original question a manager's question is
 // about, the sources the asker attached (issue #369), and, when it attached none, its conversation just before it
 // asked. Each item is one entry in `items` below.
-import type { CSSProperties, ReactNode } from 'react';
+import { useState, type CSSProperties, type ReactNode } from 'react';
 import type { AttachedSource, ConversationLine, FailedSource, OriginalQuestion, QuestionInfo } from '../../../src/shared/protocol.ts';
-import { deskQuestion } from '../../../src/shared/questions.ts';
+import { deskQuestion, evidenceFiles } from '../../../src/shared/questions.ts';
+import { EvidenceBlock } from './EvidenceBlock.tsx';
 import { plainColours } from '../../../src/shared/chat-colours.ts';
 import { Markdown } from './Markdown.tsx';
 import { formatTime } from './MessageList.tsx';
@@ -81,6 +82,7 @@ function QuestionBody({ o, nav, children }: { o: OriginalQuestion; nav: SourceNa
   const asker = nameOf(o.sessionId);
   const whoOf = (who: string | null) => who ?? asker;
   const md = (text: string) => <Markdown text={text} sessionId={o.sessionId} />;
+  const [shown, setShown] = useState<number | null>(null);
   return (
     <div className="ref-body">
       <h5 className="ref-title">{plainColours(v.title)}</h5>
@@ -118,6 +120,8 @@ function QuestionBody({ o, nav, children }: { o: OriginalQuestion; nav: SourceNa
         </>
       )}
       {v.evidence && <details className="ev"><summary>Evidence</summary><div className="prose">{md(v.evidence)}</div></details>}
+      {/* The earlier question's files (issue #576), from that question by their place in it. */}
+      {evidenceFiles(o.details).length > 0 && <EvidenceBlock q={o} files={evidenceFiles(o.details)} shown={shown} onShow={setShown} />}
       {o.sources?.length ? <><h6>What it refers to</h6>{o.sources.map((src, i) => <SourceBox key={i} src={src} askedAt={o.askedAt} {...nav} />)}</> : null}
       {children}
     </div>

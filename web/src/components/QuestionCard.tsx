@@ -2,7 +2,7 @@
 // Shown in the chat and in the "Waiting for you" list; both stay in sync through the live connection.
 import { useState } from 'react';
 import { projectLabel, type QuestionInfo } from '../../../src/shared/protocol.ts';
-import { deskQuestion, shownFile } from '../../../src/shared/questions.ts';
+import { deskQuestion, isReview, shownFile } from '../../../src/shared/questions.ts';
 import { isRequest, requestKinds } from '../../../src/shared/requests.ts';
 import { plainColours } from '../../../src/shared/chat-colours.ts';
 import { api } from '../api.ts';
@@ -50,7 +50,7 @@ export function QuestionCard(props: {
   // of its own there (docs/steps/pr-review.md): the card shows its title and a way to open it.
   // A request (issue #502) opens on its page in Waiting for you like a review: the card shows its title and parts.
   const request = isRequest(q) ? requestKinds(q) : null;
-  const review = q.details?.review || request ? q.details : null;
+  const review = isReview(q.details) || request ? q.details : null;
   const shots = review ? null : shotCount(q);
   const judgeText = request ? (q.status === 'open' ? 'Open the request' : 'Show the request')
     : review ? (q.status === 'open' ? 'Open the review' : 'Show the review') : q.status === 'open' ? 'Judge in the screenshot view' : 'Show the screenshots';

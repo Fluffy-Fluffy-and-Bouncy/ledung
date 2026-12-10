@@ -5,7 +5,7 @@
 // take the same path as the chat's question card.
 import { Fragment, lazy, Suspense, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { CHATS, projectLabel, type ChatsInfo, type LinkPairingInfo, type NewComputerInfo, type PermissionInfo, type ProjectInfo, type QuestionInfo, type SessionInfo } from '../../../src/shared/protocol.ts';
-import { disagree, mergeTiers } from '../../../src/shared/questions.ts';
+import { disagree, evidenceFiles, mergeTiers } from '../../../src/shared/questions.ts';
 import { findTickets } from '../../../src/shared/tickets.ts';
 import { api } from '../api.ts';
 import { conversationOf } from '../conversation.ts';
@@ -17,7 +17,8 @@ import { Markdown } from './Markdown.tsx';
 import { formatTime } from './MessageList.tsx';
 import { PermissionCard } from './PermissionCard.tsx';
 import { RefersTo } from './RefersTo.tsx';
-import { ReviewAnswer, ReviewEvidenceList, ReviewSections } from './ReviewView.tsx';
+import { ReviewAnswer, ReviewSections } from './ReviewView.tsx';
+import { EvidenceBlock, MEDIA_OR_LOG, evidenceImages } from './EvidenceBlock.tsx';
 import { OptionsDesk } from './OptionsDesk.tsx';
 import { RequestPage, toAnswerChip } from './RequestPage.tsx';
 import { isRequest } from '../../../src/shared/requests.ts';
@@ -548,8 +549,8 @@ function ReviewPage({ ctx, item, list, onAnswered }: { ctx: DeskContext; item: I
   const { props, nameOf, titleOf, tintOf, settingsOf, header } = ctx;
   const { q, v, project, tier } = item;
   const review = v.review!;
-  const evidence = review.evidence ?? [];
-  const images = evidence.filter((e) => e.kind !== 'text');
+  const evidence = evidenceFiles(q.details);
+  const images = evidenceImages(evidence);
   const [shown, setShown] = useState<number | null>(null);
   const [noteFocus, setNoteFocus] = useState(0);
   const idx = list.findIndex((i) => i.q.id === q.id);
@@ -577,7 +578,7 @@ function ReviewPage({ ctx, item, list, onAnswered }: { ctx: DeskContext; item: I
       return;
     }
     // An unfolded text file scrolls with the arrow keys: they move in it, not to another question (review finding 1).
-    const inLog = !!(document.activeElement as HTMLElement | null)?.closest('.rev-text-body');
+    const inLog = !!(document.activeElement as HTMLElement | null)?.closest(MEDIA_OR_LOG);
     if (e.key === 'Escape') {
       if (inText || inLog) (document.activeElement as HTMLElement).blur(); else props.onOpenQuestion(null);
       return;
@@ -638,7 +639,7 @@ function ReviewPage({ ctx, item, list, onAnswered }: { ctx: DeskContext; item: I
             // A proposed workflow change (part 3e): its flows before and after, loaded only for such a review.
             <Suspense fallback={<p className="muted">Loading the diagrams…</p>}><FlowProposalView project={q.details.flowProject ?? project} id={q.details.flowProposal} /></Suspense>
           )}
-          {evidence.length > 0 && <ReviewEvidenceList q={q} evidence={evidence} shown={shown} onShow={show} />}
+          {evidence.length > 0 && <EvidenceBlock q={q} files={evidence} shown={shown} onShow={show} />}
           <ReviewAnswer q={q} answeredBy={answeredBy} noteFocus={noteFocus} onAnswered={() => onAnswered(q.id)} />
           <div className="keys">
             {q.status === 'open' && <span><kbd>N</kbd> note</span>}
@@ -657,6 +658,7 @@ function QuestionPage({ ctx, item, list, onAnswered }: { ctx: DeskContext; item:
   const open = q.status === 'open';
   const [sel, setSel] = useState<string | null>(null);
   const [other, setOther] = useState('');
+  const [evShown, setEvShown] = useState<number | null>(null);
   const [note, setNote] = useState('');
   const [err, setErr] = useState('');
   const [busy, setBusy] = useState(false);
@@ -701,7 +703,8 @@ function QuestionPage({ ctx, item, list, onAnswered }: { ctx: DeskContext; item:
       if (inText) (document.activeElement as HTMLElement).blur(); else props.onOpenQuestion(null);
       return;
     }
-    if (inText || e.ctrlKey || e.metaKey || e.altKey) return;
+    // A player or an unfolded file keeps its own keys (issue #576).
+    if (inText || e.ctrlKey || e.metaKey || e.altKey || (document.activeElement as HTMLElement | null)?.closest(MEDIA_OR_LOG)) return;
     const k = e.key.toLowerCase();
     if (k === 's') props.onToggleSidebar();
     else if (e.key === 'ArrowRight') step(1);
@@ -780,6 +783,7 @@ function QuestionPage({ ctx, item, list, onAnswered }: { ctx: DeskContext; item:
             </section>
           )}
           {v.evidence && <section className="block"><details className="ev"><summary>Evidence</summary><div className="prose">{mdText(v.evidence)}</div></details></section>}
+          {evidenceFiles(q.details).length > 0 && <EvidenceBlock q={q} files={evidenceFiles(q.details)} shown={evShown} onShow={setEvShown} />}
 
           {q.status === 'answered' && (
             <section className="block">

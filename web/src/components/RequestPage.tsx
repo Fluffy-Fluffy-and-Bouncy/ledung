@@ -26,7 +26,9 @@ import { OptionsDesk } from './OptionsDesk.tsx';
 import { formatTime } from './MessageList.tsx';
 import { imageUrl } from './ProjectImage.tsx';
 import { RefersTo } from './RefersTo.tsx';
-import { ReviewEvidenceList, ReviewSections } from './ReviewView.tsx';
+import { ReviewSections } from './ReviewView.tsx';
+import { EvidenceBlock, MEDIA_OR_LOG, evidenceImages as imagesOf } from './EvidenceBlock.tsx';
+import { evidenceFiles as filesOf, signsOff } from '../../../src/shared/questions.ts';
 import { ScreenshotView } from './ScreenshotView.tsx';
 import { Withdraw } from './Withdraw.tsx';
 import type { DeskContext } from './WaitingView.tsx';
@@ -223,12 +225,12 @@ export function RequestPage({ ctx, item, list, onAnswered }: { ctx: DeskContext;
     setEvidenceShown(i);
     if (i === null && was !== null) setTimeout(() => document.querySelectorAll<HTMLElement>('.rev-thumb')[was]?.focus());
   };
-  const evidenceImages = (q.details?.review?.evidence ?? []).filter((x) => x.kind !== 'text').length;
+  const evidenceImages = imagesOf(filesOf(q.details)).length;
 
   useKeys((e, inText) => {
     const active = document.activeElement as HTMLElement | null;
     // An unfolded text file scrolls with the arrow keys: they move in it, not to another request.
-    const inLog = !!active?.closest('.rev-text-body');
+    const inLog = !!active?.closest(MEDIA_OR_LOG);
     const a = requestKey({
       key: e.key, ctrl: e.ctrlKey, meta: e.metaKey, alt: e.altKey, shift: e.shiftKey, repeat: e.repeat,
       inText: inText || inLog,
@@ -320,9 +322,10 @@ export function RequestPage({ ctx, item, list, onAnswered }: { ctx: DeskContext;
     return () => { if (from?.isConnected && from !== document.body) from.focus({ preventScroll: true }); };
   }, [judging]);
   const review = q.details?.review ?? null;
-  const evidenceFiles = review?.evidence ?? [];
+  // Any question's files since #576; an older review's in review.evidence.
+  const evidenceFiles = filesOf(q.details);
   const kinds = requestKinds(q);
-  const signOffOpinions = (q.details?.review || q.details?.signOff ? q.details?.opinions ?? [] : []);
+  const signOffOpinions = signsOff(q.details) ? q.details?.opinions ?? [] : [];
 
   // The shots' large view works on a screenshot draft; its verdicts are the request's (judged by the shot's place).
   const shotDraft: ShotDraft = { ...emptyShotDraft(shots, project), judged: draft.judged };
@@ -342,7 +345,7 @@ export function RequestPage({ ctx, item, list, onAnswered }: { ctx: DeskContext;
         </div>
         <h3>{plainColours(v.title)}</h3>
         <div className="refs">
-          {review && <span className="chip review-chip">Review</span>}
+          {review && m.signOff && <span className="chip review-chip">Review</span>}
           {open && m.parts > 1 && left.length > 0 && <span className="chip to-answer-chip">{left.length} to answer</span>}
           {shots.length > 0 && <span className="chip shot-chip">{open ? `${judged} of ${shots.length} judged` : `${shots.length} screenshot${shots.length === 1 ? '' : 's'}`}</span>}
           {v.refs.map((r) => { const url = refLink(r); return url ? <a key={r} className="chip" href={url} target="_blank" rel="noreferrer noopener">{r}</a> : <span key={r} className="chip">{r}</span>; })}
@@ -353,7 +356,9 @@ export function RequestPage({ ctx, item, list, onAnswered }: { ctx: DeskContext;
         <div className="handled">Manager "{titleOf(q.addressedTo)}" is handling this. Answer it here yourself and the manager is told.</div>
       )}
       <RefersTo q={q} userName={props.userName} nameOf={nameOf} tintOf={tintOf} onOpenConversation={(s, id) => props.onGoToConversation(id, s)} onOpenMessage={props.onGoToMessage} onOpenQuestion={(id) => props.questions.some((x) => x.id === id) ? () => props.onOpenQuestion(id) : null} />
-      {review ? <ReviewSections review={review} sessionId={q.sessionId} /> : v.issue && <section className="block"><h4>The issue</h4><div className="issue prose">{md(v.issue)}</div></section>}
+      {/* Since #576 a review may carry an issue too: the issue first, then the review's sections. */}
+      {v.issue && <section className="block"><h4>The issue</h4><div className="issue prose">{md(v.issue)}</div></section>}
+      {review && <ReviewSections review={review} sessionId={q.sessionId} />}
       {/* A screenshot question's options are shown, not answered: its verdicts are the answer, as on its own page. */}
       {m.preset === 'shots' && v.options.length > 0 && (
         <section className="block">
@@ -368,7 +373,7 @@ export function RequestPage({ ctx, item, list, onAnswered }: { ctx: DeskContext;
     <section className="req-block">
       <h4 className="req-head">Evidence</h4>
       {v.evidence && <details className="ev"><summary>What was checked</summary><div className="prose">{md(v.evidence)}</div></details>}
-      {evidenceFiles.length > 0 && <ReviewEvidenceList q={q} evidence={evidenceFiles} shown={evidenceShown} onShow={showEvidence} heading={false} />}
+      {evidenceFiles.length > 0 && <EvidenceBlock q={q} files={evidenceFiles} shown={evidenceShown} onShow={showEvidence} heading={false} />}
       {shots.length > 0 && (
         <div className="req-shots-row">
           <div className="req-shot-thumbs" role="toolbar" aria-label="Screenshots to judge" {...shotRove.group}>

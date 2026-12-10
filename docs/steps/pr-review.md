@@ -2,6 +2,8 @@
 
 Oct 16, 2026 · Approved by Simon on 2026-10-16 (question #421), all four parts.
 
+**Since issue #576** ([one-evidence.md](one-evidence.md)) a review is a preset of one request made of blocks: its files go in `evidence.files` on any question (`review.evidence` is still taken, as the older form), options may sit beside its sign-off, and `sign_off: false` keeps its sections as context only. Evidence may also be audio, video and rendered Markdown.
+
 **Done when:** a manager sends Simon a review of a finished PR; "Waiting for you" opens it on one page with what was solved, what was done, the notes and the evidence (screenshots or logs); Simon answers Accept or Changes needed; and the same review, sent over the board, opens as the same page in another person's Ledung.
 
 ## Why

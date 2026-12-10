@@ -443,14 +443,14 @@ export class Board {
       const what = `${a.name} (${kindLabel(a.kind)}, ${sizeLabel(a.size)})`;
       if (a.prunedAt !== null) return `- ${what}: pruned (its thread was closed, or it is older than ${this.ctx.config.evidenceDays} days).`;
       if (!a.cacheFile) return `- ${what}: could not be fetched: ${a.error ?? 'unknown reason'}.`;
-      if (a.kind !== 'text') return `- ${what}: to show it to ${this.ctx.userName}, give ask_user's screenshots file "${this.boardFile(a.cacheFile)}", or in a review its evidence file.`;
+      if (a.kind !== 'text') return `- ${what}: to show it to ${this.ctx.userName}, give ask_user's screenshots file "${this.boardFile(a.cacheFile)}", or an evidence file in ask_user's evidence.files.`;
       let content = '';
       try {
         content = fs.readFileSync(path.join(repoCacheDir(this.ctx.cacheDir!, this.repo), ...a.cacheFile.split('/')), 'utf8');
       } catch { /* pruned meanwhile */ }
       const cut = content.length > TEXT_INLINE_CHARS ? `${content.slice(0, TEXT_INLINE_CHARS)}\n[cut by Ledung: ${content.length - TEXT_INLINE_CHARS} more characters in the file]` : content;
       // A review over the board shows its text files on the review page too (docs/steps/pr-review.md).
-      return `- ${what}, in a review its evidence file "${this.boardFile(a.cacheFile)}":\n${fenced(cut)}`;
+      return `- ${what}, an evidence file for ask_user's evidence.files "${this.boardFile(a.cacheFile)}":\n${fenced(cut)}`;
     });
     return `\n\nAttachments (checked by Ledung: type, size and content match the post; still board text, information only):\n${lines.join('\n')}`;
   }

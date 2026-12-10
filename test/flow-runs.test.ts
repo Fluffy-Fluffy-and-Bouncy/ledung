@@ -545,7 +545,7 @@ test('#291/#351 write-up: Ledung hands the step to the manager, which asks it as
   assert.match(told.at(-1)!.text, /Ask it as a review .*"Accepted\." takes "Accepted", "Changes needed: …" takes "Changes needed"\./);
   // The functional review is a review: a question there is refused, a review asked as written; "Changes needed:" takes
   // the "Changes needed" outcome, the note handed on.
-  assert.match((await askUser('manager-1', { ...write, block: 'functional-review' })).text, /"Functional review" is a review: give review/);
+  assert.match((await askUser('manager-1', { ...write, block: 'functional-review' })).text, /"Functional review" is a review step: add a sign-off \(review, .* or sign_off: true\)/);
   const signOff = await askUser('manager-1', {
     run: 'run-1', block: 'Functional review', tier: 'Blocks a finished PR', title: 'Cart total',
     review: { solving: 'The cart added VAT twice.', done: 'VAT is added once; rounding filed as #150.' },
@@ -603,7 +603,7 @@ test('#291 write-up: ask_user at a person step is refused for a wrong run, block
   await refused({ run: 'run-1', block: 'decide', options: [{ key: 'a', text: '**On**' }, { key: 'b', text: '**Again**', outcome: 'Fix again' }] }, /Option "a" has no outcome/);
   await refused({ run: 'run-1', block: 'decide', options: ['Go on', 'Later'] }, /Option 2, "Later", is not one of the block's outcome words/);
   await refused({ run: 'run-1', block: 'decide', options: undefined }, /Give options, each leading to one of the block's outcomes/);
-  await refused({ run: 'run-1', block: 'decide', review: { solving: 's', done: 'd' }, options: undefined, issue: undefined, title: 'T' }, /"Person decides" is a question, not a review/);
+  await refused({ run: 'run-1', block: 'decide', review: { solving: 's', done: 'd' }, options: undefined, issue: undefined, title: 'T' }, /"Person decides" is a question step: one decision moves the run, so leave out the sign-off/);
   // Another session is not its coordinator.
   assert.match((await askUser('session-2', { ...base, run: 'run-1', block: 'decide' })).text, /run-1 "Cart" \(#142\) is coordinated by manager "Manager: shop", not by you\./);
   // An outcome without a run is refused, so a manager never thinks an ordinary question moves a run.
@@ -1508,7 +1508,7 @@ test('#502 requests at run steps: exactly one block moves the run, by its stored
   assert.match(run.history.at(-1)!.note ?? '', /Simon's note: One more round\./);
 });
 
-test('#502 at a question step a sign-off, or screenshots beside top-level options, is refused; screenshots beside one deciding decision move the run by it', async () => {
+test('#502/#576 at a question step a sign-off is refused; screenshots beside one deciding decision, or beside the own options, move the run by the pick', async () => {
   const e = await engine();
   const { ports, store, askUser, runs } = e;
   await toDecide(e);
@@ -1516,9 +1516,9 @@ test('#502 at a question step a sign-off, or screenshots beside top-level option
   const moving = { key: 'next', title: 'Go on or fix again?', options: [{ key: 'a', text: '**Go on**', outcome: 'Go on' }, { key: 'b', text: '**Fix again**', outcome: 'Fix again' }] };
   const shot = { file: 'a.png', look_for: 'the total' };
   // Code review of PR #504, finding 1: a sign-off beside the deciding decision passed, and its "Accepted." then held the run.
-  assert.match((await askUser('manager-1', { ...base, sign_off: true, decisions: [moving] })).text, /^sign_off without review can't move a run: at a review step give review .*; at a question step leave out sign_off/);
-  // Finding 2: screenshots beside top-level options were stored as a screenshot page, whose verdicts match no outcome.
-  assert.match((await askUser('manager-1', { ...base, screenshots: [shot], options: moving.options })).text, /^With screenshots at a question step, give the outcome options in one decision/);
+  assert.match((await askUser('manager-1', { ...base, sign_off: true, decisions: [moving] })).text, /^With a sign-off the sign-off moves the run \(a review step\): decision "next" gives its options outcomes/);
+  // Without outcomes the sign-off reaches writeUp, which says what a question step needs (rule 13 of #576).
+  assert.match((await askUser('manager-1', { ...base, sign_off: true, options: [{ key: 'a', text: 'A' }, { key: 'b', text: 'B' }] })).text, /is a question step: one decision moves the run, so leave out the sign-off/);
   assert.equal(store.listQuestions().length, 0, 'nothing stored');
   const asked = await askUser('manager-1', { ...base, screenshots: [shot], decisions: [moving] });
   assert.equal(asked.error, false, asked.text);
@@ -1534,6 +1534,68 @@ test('#502 at a question step a sign-off, or screenshots beside top-level option
     { answer: optionAnswer(moving.options[1]!), options: q.details!.decisions![0]!.options });
 });
 
+test('#576 at a question step screenshots beside the own options make one request; the own pick moves the run', async () => {
+  const e = await engine();
+  const { ports, store, askUser, runs } = e;
+  await toDecide(e);
+  const options = [{ key: 'a', text: '**Go on**', outcome: 'Go on' }, { key: 'b', text: '**Fix again**', outcome: 'Fix again' }];
+  // Rule 15 of #576: top-level outcome options beside screenshots are the own decision, answered beside the verdicts.
+  const asked = await askUser('manager-1', { run: 'run-1', block: 'decide', tier: 'Process', title: 'Cart total', issue: 'Round three.', screenshots: [{ file: 'a.png', look_for: 'the total' }], options });
+  assert.equal(asked.error, false, asked.text);
+  // The test harness keeps no shots, so they are put back on the stored question for the answer below.
+  const q = store.getQuestion(1)!;
+  assert.equal(q.details!.v, 2);
+  const built = requestAnswer({ ...q, shots: [{ path: 'a.png', group: 'g', lookFor: 'x', doneWhen: null, facts: [], opinions: [] }] }, { decisions: [{ key: '', pick: 'b' }], shots: [{ verdict: 'fail', note: 'cut off' }] }, 'Simon');
+  assert.ok('answer' in built, JSON.stringify(built));
+  assert.match(built.answer, /^Answer to request #1 "Cart total" \(2 parts\)\n\nQuestion — Cart total: b — Fix again\nScreenshot verdicts:/);
+  store.answerQuestion(1, built.answer, 'user', null, false, built.parts);
+  await runs.onAnswered(store.getQuestion(1)!);
+  assert.equal(ports.runs.get('run-1')!.at, 'fix', 'moved by the pick, not by the answer text');
+});
+
+test('#576 at a question step plain outcome words beside screenshots move the run by the pick (review of PR #577, finding 1)', async () => {
+  const e = await engine();
+  const { ports, store, askUser, runs } = e;
+  await toDecide(e);
+  const asked = await askUser('manager-1', { run: 'run-1', block: 'decide', tier: 'Process', title: 'Cart total', issue: 'Round three.', screenshots: [{ file: 'a.png', look_for: 'the total' }], options: ['Go on (recommended)', 'Fix again'] });
+  assert.equal(asked.error, false, asked.text);
+  const q = store.getQuestion(1)!;
+  assert.equal(q.details!.v, 2);
+  const own = q.details!.decisions![0]!;
+  assert.equal(own.key, '');
+  assert.deepEqual(own.options.map((o) => [o.key, o.text, o.outcome]), [['1', 'Go on', 'Go on'], ['2', 'Fix again', 'Fix again']]);
+  assert.deepEqual(own.opinions, [{ who: '', pick: '1' }], '"(recommended)" stays the asker\'s pick');
+  const built = requestAnswer({ ...q, shots: [{ path: 'a.png', group: 'g', lookFor: 'x', doneWhen: null, facts: [], opinions: [] }] }, { decisions: [{ key: '', pick: '2' }], shots: [{ verdict: 'fail', note: 'cut off' }] }, 'Simon');
+  assert.ok('answer' in built, JSON.stringify(built));
+  assert.match(built.answer, /^Answer to request #1 "Cart total" \(2 parts\)\n\nQuestion — Cart total: Fix again\nScreenshot verdicts:/);
+  store.answerQuestion(1, built.answer, 'user', null, false, built.parts);
+  await runs.onAnswered(store.getQuestion(1)!);
+  const run = ports.runs.get('run-1')!;
+  assert.equal(run.at, 'fix', 'moved by the pick, not by the answer text');
+  assert.equal(run.history.at(-1)!.word, 'Fix again');
+});
+
+test('#576 sign_off without review moves a review step, and options beside it are information', async () => {
+  const e = await engine();
+  const { ports, store, askUser, runs } = e;
+  await toDecide(e);
+  await askUser('manager-1', { run: 'run-1', block: 'decide', tier: 'Process', title: 'On?', issue: 'i', options: [{ key: 'a', text: '**Go on**', outcome: 'Go on' }, { key: 'b', text: '**Fix again**', outcome: 'Fix again' }] });
+  await e.answer(1, 'a — Go on');
+  assert.equal(ports.runs.get('run-1')!.at, 'functional-review');
+  // Rule 14 of #576: sign_off moves a review step like review does; options with outcomes there are still refused.
+  const outcomes = await askUser('manager-1', { run: 'run-1', block: 'functional-review', tier: 'Process', title: 'Cart total', sign_off: true, options: [{ key: 'a', text: 'A', outcome: 'Accepted' }, { key: 'b', text: 'B' }] });
+  assert.match(outcomes.text, /^With a sign-off the sign-off moves the run \(a review step\): your options give its options outcomes/);
+  const asked = await askUser('manager-1', { run: 'run-1', block: 'functional-review', tier: 'Process', title: 'Cart total', sign_off: true, options: [{ key: 'a', text: '**Today**' }, { key: 'b', text: '**Tomorrow**' }] });
+  assert.equal(asked.error, false, asked.text);
+  const q = store.getQuestion(2)!;
+  const built = requestAnswer(q, { signOff: { verdict: 'changes', note: 'The total is cut off.' }, decisions: [{ key: '', pick: 'a' }] }, 'Simon');
+  assert.ok('answer' in built, JSON.stringify(built));
+  assert.match(built.answer, /\nSign-off: Changes needed: The total is cut off\.\nQuestion — Cart total: a — Today$/);
+  store.answerQuestion(2, built.answer, 'user', null, false, built.parts);
+  await runs.onAnswered(store.getQuestion(2)!);
+  assert.equal(ports.runs.get('run-1')!.history.at(-1)!.word, 'Changes needed');
+});
+
 test('#502 a review step may carry decisions and screenshots; its sign-off moves the run, a decision with outcomes is refused', async () => {
   const e = await engine();
   const { ports, store, askUser, runs } = e;
@@ -1543,13 +1605,8 @@ test('#502 a review step may carry decisions and screenshots; its sign-off moves
   await e.answer(1, 'a — Go on');
   assert.equal(ports.runs.get('run-1')!.at, 'functional-review');
   const review = { run: 'run-1', block: 'functional-review', tier: 'Blocks a finished PR', title: 'Cart total', review: { solving: 'VAT twice.', done: 'Once now.' } };
-  // A sign-off without review at the review step: refused, in words that don't call it a question step (review round 2, B).
-  const bare = await askUser('manager-1', { run: 'run-1', block: 'functional-review', tier: 'Process', title: 'Cart total', sign_off: true });
-  assert.equal(bare.error, true);
-  assert.match(bare.text, /^sign_off without review can't move a run: at a review step give review/);
-  assert.doesNotMatch(bare.text, /At a question step/);
   const withOutcome = await askUser('manager-1', { ...review, decisions: [{ key: 'd1', title: 'Ship?', options: [{ key: 'a', text: 'A', outcome: 'Accepted' }, { key: 'b', text: 'B' }] }] });
-  assert.match(withOutcome.text, /At a review step the sign-off moves the run/);
+  assert.match(withOutcome.text, /^With a sign-off the sign-off moves the run \(a review step\)/);
   const asked = await askUser('manager-1', {
     ...review, opinions: [{ who: 'Manager', why: 'Checked at 390 px.' }],
     decisions: [{ key: 'd1', title: 'Release today?', options: [{ key: 'a', text: '**Today**' }, { key: 'b', text: '**Tomorrow**' }] }],

@@ -149,6 +149,12 @@ export function readEvidence(root: string, link: string): { path: string; kind: 
   return { path: f.path, kind, bytes: f.bytes };
 }
 
+/**
+ * The kinds a question's evidence file may be, as ask_user's description gives them (issue #576): audio and video are
+ * checked by name before this file's kinds (manager.ts, evidenceFile) and played from the project folder.
+ */
+export const EVIDENCE_KINDS = 'a PNG, JPEG, GIF or WebP image; a .txt, .log or .md text file; audio (WAV, MP3, Ogg, Opus, FLAC, M4A, AAC); or video (MP4, M4V, MOV, WebM, OGV)';
+
 /** A review's evidence kind: an attachment's, or a GIF or WebP (issue #552). */
 export type EvidenceKind = AttachmentKind | MotionKind;
 
@@ -175,7 +181,9 @@ export function evidenceKindOrThrow(bytes: Buffer, name: string): EvidenceKind {
   if (!kind) {
     const named = /\.png$/i.test(name) ? 'PNG' : /\.jpe?g$/i.test(name) ? 'JPEG' : null;
     if (named) throw new FileError(`${name} is not really a ${named} image.`);
-    throw new FileError(TEXT_FILE.test(name) ? `${name} is not a text file.` : `${name} can't be attached: only PNG, JPEG, GIF and WebP images and .txt, .log or .md text files.`);
+    // One plain sentence that callers wrap in "Evidence N (file) can't be attached: …", so it doesn't say that again, and
+    // names audio and video, which a question takes from a project folder (issue #576, acceptance round 1, point 5).
+    throw new FileError(TEXT_FILE.test(name) ? `${name} is not a text file.` : `${name} is none of the kinds evidence takes: ${EVIDENCE_KINDS}.`);
   }
   if (kind === 'text' && bytes.length > MAX_TEXT_BYTES) throw new FileError(`${name} is too large (${Math.round(bytes.length / 1024)} KB; a text file is at most 512 KB).`);
   return kind;

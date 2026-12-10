@@ -87,7 +87,7 @@ test('ask_user refuses fields that do not fit together, as a message the asker c
   assert.match((await call({ issue: 'x', options: [{ key: 'a', text: 'A' }, { key: 'a', text: 'B' }] })).text, /its own key/);
   assert.equal((await call({ title: 'Only a title' })).isError, false, 'a title alone is a question');
   assert.equal(schema.safeParse({}).success, true);
-  assert.match((await askUser().call({})).text, /Give the question, or at least issue/);
+  assert.match((await askUser().call({})).text, /A request needs some context: title, issue, question or review/);
   assert.equal(schema.safeParse({ question: 'q', options: ['only one'] }).success, false, 'labels: still two to five');
   assert.equal(asked.length, 1);
 });
