@@ -1537,6 +1537,8 @@ export class SessionManager {
       trackerAsked: () => this.publishProjects(),
       // Its gh journal into the Outbox at once, before a temp cleaner can take it (issue #513 part 4).
       ended: () => this.outbox.sessionEnded(info.id),
+      // Codex jobs (issue #573), read at each call so a config change counts at once; never for the Ledung Helper.
+      codex: helper ? null : { settings: () => this.config.codex, lockedFolders: () => this.lockedFoldersBesides(project.name) },
     };
   }
 

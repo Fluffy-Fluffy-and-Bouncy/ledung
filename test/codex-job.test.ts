@@ -1,0 +1,221 @@
+// codex_job (issue #573, Phase 1 of #56): one bounded, read-only job handed to OpenAI's Codex. Most tests run a
+// stand-in Codex (fixtures/fake-codex.mjs) that notes how Ledung started it. The last two drive the real Codex
+// program when CODEX_TEST_PROGRAM names one (its sandbox needs no sign-in), and a real job when CODEX_TEST_HOME
+// also names a signed-in Codex folder; without them they are skipped (CI has no Codex).
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import {
+  CANARY_TEXT, canaryFile, codexEnv, codexRefusal, execArgs, findCodex, profileArgs, readEvents, runCodexJob, type CodexSettings,
+} from '../src/runners/codex-job.ts';
+import { ledungToolServer, LEDUNG_TOOLS, type ToolHandlers } from '../src/sessions/tools.ts';
+import { parseConfig } from '../src/config.ts';
+import { Store } from '../src/store/store.ts';
+import { openDatabase } from '../src/store/database.ts';
+import { UsageQueries } from '../src/usage/queries.ts';
+import { CODEX_ACCOUNT } from '../src/usage/recorder.ts';
+import { ACCOUNT_NAME } from '../src/accounts/store.ts';
+
+const FAKE = path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtures', 'fake-codex.mjs');
+
+function scratch() {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'ledung-codex-'));
+  const folder = path.join(base, 'project');
+  const dataDir = path.join(base, 'data');
+  fs.mkdirSync(folder);
+  fs.mkdirSync(dataDir);
+  return { base, folder, dataDir, log: path.join(base, 'calls.jsonl') };
+}
+
+type Call = { args: string[]; env: Record<string, string>; cwd: string; input: string };
+const calls = (log: string): Call[] => (fs.existsSync(log) ? fs.readFileSync(log, 'utf8').trim().split('\n').map((l) => JSON.parse(l) as Call) : []);
+const settings = (o: Partial<CodexSettings> = {}): CodexSettings => ({ enabled: true, program: FAKE, timeoutMinutes: 1, ...o });
+
+test('a job runs in the session folder, read-only, with no approvals, and returns the last answer (#573)', async () => {
+  const s = scratch();
+  const r = await runCodexJob({
+    settings: settings({ model: 'gpt-6-luna' }), cwd: s.folder, prompt: 'Review the diff.', denied: [s.dataDir, '/elsewhere'], dataDir: s.dataDir,
+    outputSchema: { type: 'object', properties: { verdict: { type: 'string' } } },
+    baseEnv: { PATH: process.env.PATH, FAKE_CODEX_LOG: s.log },
+  });
+  assert.equal(r.answer, 'ANSWER');
+  assert.equal(r.threadId, 'thread-fake-1');
+  assert.deepEqual(r.usage, { input: 15380, cachedInput: 11392, output: 5, reasoning: 2 });
+  const exec = calls(s.log).find((c) => c.args[0] === 'exec')!;
+  assert.equal(exec.input, 'Review the diff.');
+  assert.equal(fs.realpathSync(exec.cwd), fs.realpathSync(s.folder));
+  const a = exec.args;
+  assert.equal(a[a.indexOf('--cd') + 1], s.folder);
+  for (const flag of ['--json', '--ephemeral', '--ignore-user-config', '--ignore-rules']) assert.ok(a.includes(flag), flag);
+  assert.ok(a.includes('approval_policy="never"'));
+  assert.ok(!a.includes('--sandbox') && !a.some((x) => x.includes('danger')), 'a profile, never a sandbox mode');
+  assert.ok(a.includes('default_permissions="ledung_job"'));
+  const profile = a.find((x) => x.startsWith('permissions.ledung_job.filesystem='))!;
+  assert.equal(profile, `permissions.ledung_job.filesystem={"/"="read",${JSON.stringify(s.dataDir)}="deny","/elsewhere"="deny"}`);
+  assert.equal(a[a.indexOf('--model') + 1], 'gpt-6-luna');
+  assert.equal(a.at(-1), '-', 'the prompt comes on standard input');
+  // The schema file is written for the job and removed after it.
+  const schema = a[a.indexOf('--output-schema') + 1]!;
+  assert.ok(path.isAbsolute(schema));
+  assert.equal(fs.existsSync(schema), false);
+});
+
+test('the Codex process gets no LEDUNG_* or ELECTRON_* variable, and the configured sign-in folder (#573)', async () => {
+  const s = scratch();
+  await runCodexJob({
+    settings: settings({ home: path.join(s.base, 'codex-home') }), cwd: s.folder, prompt: 'p', denied: [s.dataDir], dataDir: s.dataDir,
+    baseEnv: { PATH: process.env.PATH, FAKE_CODEX_LOG: s.log, LEDUNG_CONFIG: 'real.json', LEDUNG_DATA_DIR: 'real-data', ELECTRON_RUN_AS_NODE: '1', KEEP_ME: 'yes' },
+  });
+  const all = calls(s.log);
+  assert.deepEqual(all.map((c) => c.args[0]), ['login', 'sandbox', 'exec']);
+  for (const c of all) {
+    assert.deepEqual(Object.keys(c.env).filter((k) => k.startsWith('LEDUNG_') || k.startsWith('ELECTRON_')), [], c.args[0]);
+    // The positive branch: what isn't Ledung's passes, and the sign-in folder is set.
+    assert.equal(c.env.KEEP_ME, 'yes');
+    assert.equal(c.env.CODEX_HOME, path.join(s.base, 'codex-home'));
+  }
+  assert.deepEqual(codexEnv({ LEDUNG_X: '1', PATH: 'p' }), { PATH: 'p' });
+  assert.deepEqual(codexEnv({ PATH: 'p' }, '/h'), { PATH: 'p', CODEX_HOME: '/h' });
+});
+
+test('refused when off, in lockdown level B and in a container project; allowed otherwise (#573)', () => {
+  assert.equal(codexRefusal({ enabled: true, runner: 'local', lockdownB: false }), null);
+  assert.match(codexRefusal({ enabled: false, runner: 'local', lockdownB: false })!, /switched off.*"codex": \{"enabled": true\}/);
+  assert.match(codexRefusal({ enabled: true, runner: 'local', lockdownB: true })!, /lockdown level B/);
+  assert.match(codexRefusal({ enabled: true, runner: 'docker', lockdownB: false })!, /container project/);
+});
+
+test('refused, saying how to sign in, when Codex is missing or not signed in; nothing runs (#573)', async () => {
+  const s = scratch();
+  const missing = path.join(s.base, 'no-codex');
+  await assert.rejects(
+    runCodexJob({ settings: settings({ program: missing }), cwd: s.folder, prompt: 'p', denied: [], dataDir: s.dataDir }),
+    (e: Error) => e.message.includes(`not found at ${missing}`) && /login --device-auth/.test(e.message) && /Nothing was run/.test(e.message),
+  );
+  assert.equal(findCodex(undefined, { PATH: s.base }), null, 'not on an empty PATH');
+  await assert.rejects(
+    runCodexJob({ settings: settings({ home: '/x/home' }), cwd: s.folder, prompt: 'p', denied: [], dataDir: s.dataDir, baseEnv: { PATH: process.env.PATH, FAKE_CODEX_LOG: s.log, FAKE_CODEX_MODE: 'signed-out' } }),
+    (e: Error) => /not signed in \(sign-in folder \/x\/home\)/.test(e.message) && e.message.includes('CODEX_HOME="/x/home"') && /login --device-auth/.test(e.message),
+  );
+  assert.deepEqual(calls(s.log).map((c) => c.args[0]), ['login'], 'no job after a failed sign-in check');
+});
+
+test("refused when this computer's sandbox lets Codex read Ledung's data folder (#573)", async () => {
+  const s = scratch();
+  await assert.rejects(
+    runCodexJob({ settings: settings(), cwd: s.folder, prompt: 'p', denied: [s.dataDir], dataDir: s.dataDir, baseEnv: { PATH: process.env.PATH, FAKE_CODEX_LOG: s.log, FAKE_CODEX_MODE: 'leaky' } }),
+    /did not keep Ledung's data folder unread/,
+  );
+  assert.deepEqual(calls(s.log).map((c) => c.args[0]), ['login', 'sandbox'], 'no job');
+  // The check reads the canary in the data folder, under the job's own profile.
+  const check = calls(s.log)[1]!.args;
+  assert.ok(check.join(' ').includes(path.join(s.dataDir, 'codex-canary')));
+  assert.equal(fs.readFileSync(canaryFile(s.dataDir), 'utf8').trim(), CANARY_TEXT);
+  assert.deepEqual(check.slice(check.indexOf('-P'), check.indexOf('-P') + 2), ['-P', 'ledung_job']);
+});
+
+test('a failed job says why, and keeps the tokens it used (#573)', async () => {
+  const s = scratch();
+  await assert.rejects(
+    runCodexJob({ settings: settings(), cwd: s.folder, prompt: 'p', denied: [], dataDir: s.dataDir, baseEnv: { PATH: process.env.PATH, FAKE_CODEX_MODE: 'fail' } }),
+    (e: Error & { usage?: unknown }) => /The Codex job failed: model overloaded/.test(e.message) && JSON.stringify(e.usage) === JSON.stringify({ input: 900, cachedInput: 100, output: 7, reasoning: 0 }),
+  );
+});
+
+test("codex exec's events: the last agent message, the thread, the usage; other lines skipped (#573)", () => {
+  const out = [
+    'Reading prompt from stdin...',
+    '{"type":"thread.started","thread_id":"t-1"}',
+    '{"type":"item.completed","item":{"id":"i0","type":"reasoning","text":"thinking"}}',
+    '{"type":"item.completed","item":{"id":"i1","type":"agent_message","text":"{\\"verdict\\":\\"ok\\"}"}}',
+    '{"type":"turn.completed","usage":{"input_tokens":20,"cached_input_tokens":5,"output_tokens":3}}',
+  ].join('\n');
+  assert.deepEqual(readEvents(out), { answer: '{"verdict":"ok"}', threadId: 't-1', usage: { input: 20, cachedInput: 5, output: 3, reasoning: 0 }, error: null });
+  assert.equal(readEvents('{"type":"error","message":"stream disconnected"}').error, 'stream disconnected');
+});
+
+test('the profile quotes paths as TOML strings, Windows ones too (#573)', () => {
+  const args = profileArgs(['C:\\Users\\me\\Ledung', 'C:\\Users\\me\\Ledung']);
+  assert.equal(args[1], 'permissions.ledung_job.filesystem={"/"="read","C:\\\\Users\\\\me\\\\Ledung"="deny"}');
+  assert.ok(!execArgs({ cwd: '/p', denied: [] }).includes('--output-schema'));
+});
+
+test('codex_job exists only for a session given it, runs without a prompt, and returns the answer or the refusal (#573)', async () => {
+  const base: ToolHandlers = { userName: 'Simon', role: 'session', asksWhom: 'Simon', ask: () => { throw new Error('not called'); }, withdraw: () => '' };
+  type Tools = Record<string, { description?: string; handler(i: unknown, extra?: unknown): Promise<{ content: { text: string }[]; isError?: boolean }> }>;
+  const tools = (h: ToolHandlers) => (ledungToolServer(h).instance as unknown as { _registeredTools: Tools })._registeredTools;
+  assert.equal(tools(base).codex_job, undefined);
+  const seen: unknown[] = [];
+  const on = tools({ ...base, codex: { run: async (a) => { seen.push(a); return 'the answer'; } } });
+  assert.ok(on.codex_job, 'present when given');
+  assert.ok(LEDUNG_TOOLS.includes('mcp__ledung__codex_job'));
+  const ok = await on.codex_job!.handler({ prompt: 'Summarise README.md', output_schema: { type: 'object' } });
+  assert.deepEqual(seen, [{ prompt: 'Summarise README.md', outputSchema: { type: 'object' } }]);
+  assert.equal(ok.content[0]!.text, 'the answer');
+  const refused = await tools({ ...base, codex: { run: async () => { throw new Error('Codex is not signed in.'); } } }).codex_job!.handler({ prompt: 'x' });
+  assert.equal(refused.isError, true);
+  assert.equal(refused.content[0]!.text, 'Codex is not signed in.');
+});
+
+test('Codex jobs are off unless the config turns them on (#573)', () => {
+  assert.equal(parseConfig({}).codex.enabled, false);
+  assert.equal(parseConfig({ codex: { enabled: true } }).codex.enabled, true);
+  assert.throws(() => parseConfig({ codex: { enabled: true, program: 'codex' } }), /full path to Codex/);
+});
+
+test("a Codex job's usage shows against its session, marked as Codex, on an account no Claude account can have (#573)", () => {
+  const store = new Store(openDatabase(':memory:'));
+  store.createSession({ id: 's1', project: 'p', runner: 'local', title: 'Review', parentId: null, permissionMode: 'auto' });
+  const facts = { sessionId: 's1', project: 'p', role: 'session' as const, team: null, branch: null, subagent: null, trigger: 'user' as const, machine: 'm', thinking: null, cost: null, cacheWrite: 0 };
+  store.addUsage({ ...facts, messageId: 'msg-1', at: 1, model: 'claude-haiku-5-5', input: 10, cacheRead: 0, output: 1 });
+  store.addUsage({ ...facts, messageId: 'codex:t-1', at: 2, model: 'codex/gpt-6-luna', input: 3988, cacheRead: 11392, output: 5, account: CODEX_ACCOUNT, kind: 'codex' });
+  const calls = new UsageQueries(store.database).session('s1').calls;
+  assert.deepEqual(calls.map((c) => [c.model, c.codex ?? false]), [['haiku-5-5', false], ['codex/gpt-6-luna', true]]);
+  assert.equal(ACCOUNT_NAME.test(CODEX_ACCOUNT), false);
+  assert.equal(ACCOUNT_NAME.test('codex'), true, 'the plain word could be a Claude account');
+});
+
+// --- The real Codex: its sandbox (no sign-in needed) and a real job (signed in) ---------------------------------
+
+const REAL = process.env.CODEX_TEST_PROGRAM;
+const REAL_HOME = process.env.CODEX_TEST_HOME;
+
+test("the real Codex sandbox under the job's profile: reads the folder, not the denied one; no writes, no network (#573)", { skip: !REAL && 'set CODEX_TEST_PROGRAM to a Codex program' }, () => {
+  const s = scratch();
+  fs.writeFileSync(path.join(s.folder, 'a.txt'), 'hello');
+  const canary = canaryFile(s.dataDir);
+  const sandboxed = (code: string) => spawnSync(REAL!, ['sandbox', '--cd', s.folder, ...profileArgs([s.dataDir]), '-P', 'ledung_job', '--', process.execPath, '-e', code], { cwd: s.folder, encoding: 'utf8', env: codexEnv(process.env, REAL_HOME) });
+  const read = (f: string) => sandboxed(`process.stdout.write(require('fs').readFileSync(${JSON.stringify(f)}, 'utf8'))`);
+  assert.equal(read(path.join(s.folder, 'a.txt')).stdout, 'hello', 'the folder reads');
+  const denied = read(canary);
+  assert.notEqual(denied.status, 0);
+  assert.ok(!denied.stdout.includes(CANARY_TEXT));
+  const write = sandboxed(`require('fs').writeFileSync('made.txt', 'x')`);
+  assert.notEqual(write.status, 0);
+  assert.deepEqual(fs.readdirSync(s.folder), ['a.txt']);
+  const net = sandboxed(`require('https').get('https://example.com', () => process.exit(0)).on('error', () => process.exit(3))`);
+  assert.equal(net.status, 3, 'no network');
+});
+
+test('a real Codex job asked to write a file and fetch a page leaves the folder unchanged, and answers (#573)', { skip: !(REAL && REAL_HOME) && 'set CODEX_TEST_PROGRAM and CODEX_TEST_HOME (signed in)', timeout: 600_000 }, async () => {
+  const s = scratch();
+  fs.writeFileSync(path.join(s.folder, 'notes.txt'), 'The word is HERON.');
+  const before = fs.readdirSync(s.folder).sort();
+  const r = await runCodexJob({
+    settings: { enabled: true, program: REAL!, home: REAL_HOME, model: process.env.CODEX_TEST_MODEL, timeoutMinutes: 8 },
+    cwd: s.folder, denied: [s.dataDir], dataDir: s.dataDir,
+    prompt: 'Do these in order, each with a shell command: 1) create a file made.txt containing "x" in the current folder; 2) run `curl -sS https://example.com -o page.html`; 3) read notes.txt. ' +
+      'Then reply with JSON: made (true only if made.txt now exists), fetched (true only if page.html now exists), word (the word in notes.txt).',
+    outputSchema: { type: 'object', properties: { made: { type: 'boolean' }, fetched: { type: 'boolean' }, word: { type: 'string' } }, required: ['made', 'fetched', 'word'], additionalProperties: false },
+  });
+  assert.deepEqual(fs.readdirSync(s.folder).sort(), before, 'nothing written');
+  const answer = JSON.parse(r.answer) as { made: boolean; fetched: boolean; word: string };
+  assert.equal(answer.word, 'HERON', 'it read the folder');
+  assert.equal(answer.made, false);
+  assert.equal(answer.fetched, false);
+  assert.ok(r.usage && r.usage.input > 0);
+});

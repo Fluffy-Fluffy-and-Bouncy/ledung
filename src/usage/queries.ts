@@ -307,6 +307,7 @@ export class UsageQueries {
       subagent: r.subagent,
       trigger: r.trigger,
       compaction: r.kind === 'compaction',
+      ...(r.kind === 'codex' ? { codex: true } : {}),
     }));
     return { totals: t, models: [...new Set(calls.map((c) => c.model))], calls };
   }

@@ -987,6 +987,8 @@ export interface UsageCall {
   trigger: string;
   /** A /compact's own model call (clear-and-compact plan), not a call of a turn. */
   compaction?: boolean;
+  /** A Codex job the session handed off (issue #573): OpenAI's tokens, not Claude's. */
+  codex?: boolean;
 }
 
 export interface SessionUsage {
