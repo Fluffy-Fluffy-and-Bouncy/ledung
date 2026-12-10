@@ -115,9 +115,10 @@ test("refused when this computer's sandbox lets Codex read Ledung's data folder 
     /did not keep Ledung's data folder unread/,
   );
   assert.deepEqual(calls(s.log).map((c) => c.args[0]), ['login', 'sandbox'], 'no job');
-  // The check reads the canary in the data folder, under the job's own profile.
+  // The check reads the canary in the data folder, under the job's own profile. The path sits in the check's
+  // script as a JS string, so it is matched quoted: on Windows its backslashes are escaped there (CI, #573).
   const check = calls(s.log)[1]!.args;
-  assert.ok(check.join(' ').includes(path.join(s.dataDir, 'codex-canary')));
+  assert.ok(check.join(' ').includes(JSON.stringify(path.join(s.dataDir, 'codex-canary'))));
   assert.equal(fs.readFileSync(canaryFile(s.dataDir), 'utf8').trim(), CANARY_TEXT);
   assert.deepEqual(check.slice(check.indexOf('-P'), check.indexOf('-P') + 2), ['-P', 'ledung_job']);
 });
