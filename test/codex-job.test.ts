@@ -226,6 +226,9 @@ test("the real Codex sandbox under the job's profile: reads the folder, not the 
   const denied = read(canary);
   assert.notEqual(denied.status, 0);
   assert.ok(!denied.stdout.includes(CANARY_TEXT));
+  // A file beside it whose name the glob doesn't match reads, so the glob is what refuses the other (self-check 2).
+  fs.writeFileSync(path.join(s.base, 'other.txt'), 'beside');
+  assert.equal(read(path.join(s.base, 'other.txt')).stdout, 'beside');
   const host = read(hostLike);
   assert.notEqual(host.status, 0, 'the glob is honoured');
   assert.ok(!host.stdout.includes('host-secret'));
