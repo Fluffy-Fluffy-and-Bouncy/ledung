@@ -7,7 +7,7 @@
 //   permission profile of Ledung's own that reads, never writes and has no network. Nothing is written or run outside
 //   that sandbox, so there is nothing that would have to reach the person (brief section 5).
 // - A read-only sandbox still reads anything on disk (spike Q3): the profile denies Ledung's data folder (the sign-in
-//   token, the database), the hosts' sockets and other projects' locked folders, the same places Claude sessions
+//   token, the database), the hosts' sockets, the files of locked secrets and other projects' locked folders, the places Claude sessions
 //   are kept from (#104, #109). Before every job Ledung checks that this computer's sandbox really keeps a file in
 //   its data folder unread, and refuses the job when it does not (Codex's sandbox differs by system).
 // - The job gets no LEDUNG_* or ELECTRON_* variable (sessionEnv's rule); the Codex SDK's own `env` would replace the
@@ -20,6 +20,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { sessionEnv } from './runner.ts';
 import { commandFor } from './claude-program.ts';
+import { boundarySettings } from '../sessions/boundary.ts';
+import { localSecretsDir, oldLocalSecretsDir } from '../secrets/runtime.ts';
 
 /** The Codex version this was built and tested with (research report §4.6: pin it). Another one still runs. */
 export const CODEX_TESTED_VERSION = '0.175.0';
@@ -85,6 +87,28 @@ export function codexEnv(base: NodeJS.ProcessEnv, home?: string): Record<string,
   const env = sessionEnv({ env: base });
   if (home) env.CODEX_HOME = home;
   return env;
+}
+
+/**
+ * What a job is kept from: what a Claude session's sandbox denies (boundary.ts: the data folder, the hosts' sockets,
+ * with their real paths; the data folder alone on Windows), the local sessions' files of locked secrets, which hold
+ * secret values in plain text outside the data folder (#468; code review of PR #582, finding 1), and the other
+ * projects' locked folders (#109).
+ */
+export function codexDenied(dataDir: string, lockedFolders: string[]): string[] {
+  const boundary = boundarySettings({ dataDir, ownLoginFolder: null }).sandbox?.filesystem.denyRead ?? [dataDir];
+  // By their real paths too: on macOS the temp folder is /var/… and really /private/var/….
+  const secrets = [localSecretsDir(dataDir), oldLocalSecretsDir(dataDir)].flatMap((d) => [d, realBeside(d)]);
+  return [...new Set([...boundary, ...secrets, ...lockedFolders])];
+}
+
+/** A path with its folder's real path, when that folder exists; the path itself otherwise. */
+function realBeside(p: string): string {
+  try {
+    return path.join(fs.realpathSync(path.dirname(p)), path.basename(p));
+  } catch {
+    return p;
+  }
 }
 
 /** A TOML string, as Codex's `-c key=value` reads one: JSON's escapes are TOML's for a basic string. */

@@ -10,7 +10,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
-  CANARY_TEXT, canaryFile, codexEnv, DENIED_MARK, sandboxHolds, codexRefusal, execArgs, findCodex, profileArgs, readEvents, runCodexJob, type CodexSettings,
+  CANARY_TEXT, canaryFile, codexDenied, codexEnv, DENIED_MARK, sandboxHolds, codexRefusal, execArgs, findCodex, profileArgs, readEvents, runCodexJob, type CodexSettings,
 } from '../src/runners/codex-job.ts';
 import { ledungToolServer, LEDUNG_TOOLS, type ToolHandlers } from '../src/sessions/tools.ts';
 import { parseConfig } from '../src/config.ts';
@@ -20,6 +20,8 @@ import { UsageQueries } from '../src/usage/queries.ts';
 import { CODEX_ACCOUNT } from '../src/usage/recorder.ts';
 import { ACCOUNT_NAME } from '../src/accounts/store.ts';
 import { HANG_MS } from './limits.ts';
+import { Session } from '../src/sessions/session.ts';
+import { localSecretsDir, oldLocalSecretsDir } from '../src/secrets/runtime.ts';
 
 const FAKE = path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtures', 'fake-codex.mjs');
 
@@ -206,12 +208,73 @@ test("a Codex job's usage shows against its session, marked as Codex, on an acco
   assert.equal(ACCOUNT_NAME.test('codex'), true, 'the plain word could be a Claude account');
 });
 
+test("a job is kept from the data folder, the files of locked secrets and other projects' locked folders (#573, code review finding 1)", () => {
+  const s = scratch();
+  const denied = codexDenied(s.dataDir, ['/projects/locked']);
+  // The positive branch: what a Claude session's sandbox denies is there too.
+  assert.ok(denied.includes(s.dataDir));
+  assert.ok(denied.includes('/projects/locked'));
+  assert.ok(denied.includes(localSecretsDir(s.dataDir)), 'the files of locked secrets');
+  assert.ok(denied.includes(oldLocalSecretsDir(s.dataDir)), 'and where they were before #337');
+  assert.ok(!localSecretsDir(s.dataDir).startsWith(s.dataDir + path.sep), 'outside the data folder, so the data folder alone would not cover them');
+});
+
+/**
+ * Starts a Session as Ledung does, with Codex jobs on and a stand-in query that keeps the options, and calls codex_job
+ * through the tool server the session gave Claude Code: the wiring a call really goes through (test review finding 1).
+ */
+async function callThroughSession(o: { airgap: boolean; kind: 'local' | 'docker'; folder: string; log: string }) {
+  const store = new Store(openDatabase(':memory:'));
+  const info = store.createSession({ id: 's', project: 'p', runner: o.kind, title: 'S', parentId: null, permissionMode: 'default', role: 'session' });
+  let given: { mcpServers?: Record<string, { instance?: unknown }> } | null = null;
+  const stream = { close: () => {}, accountInfo: async () => ({}), [Symbol.asyncIterator]: () => ({ next: () => new Promise<IteratorResult<unknown>>(() => {}) }) };
+  const session = new Session({
+    info, store, publish: () => {}, userName: 'Simon',
+    management: { managerOf: () => null, questionTiers: () => [] } as never,
+    runner: { kind: o.kind, cwd: o.folder, prepare: async () => {}, claudeVersion: async () => '2.1.304', currentBranch: async () => null } as never,
+    gate: { mayStart: () => true, started: () => {}, ended: () => {} },
+    query: ((q: { options: typeof given }) => { given = q.options; return stream; }) as never,
+    airgap: o.airgap ? { network: [], folders: [], sandbox: false } : null,
+    codex: { settings: () => settings(), lockedFolders: () => [] },
+  });
+  await session.start();
+  const tools = ((given!.mcpServers!.ledung!.instance) as { _registeredTools: Record<string, { handler(i: unknown): Promise<{ content: { text: string }[]; isError?: boolean }> }> })._registeredTools;
+  const was = process.env.FAKE_CODEX_LOG;
+  process.env.FAKE_CODEX_LOG = o.log;
+  try {
+    return await tools.codex_job!.handler({ prompt: 'Read notes.txt' });
+  } finally {
+    if (was === undefined) delete process.env.FAKE_CODEX_LOG;
+    else process.env.FAKE_CODEX_LOG = was;
+    await session.stop('Test done.', { quiet: true }).catch(() => {});
+  }
+}
+
+test('through a real Session: refused in lockdown level B and in a container project, answered otherwise (#573, test review finding 1)', async () => {
+  const s = scratch();
+  const levelB = await callThroughSession({ airgap: true, kind: 'local', folder: s.folder, log: s.log });
+  assert.equal(levelB.isError, true);
+  assert.match(levelB.content[0]!.text, /lockdown level B/);
+  const container = await callThroughSession({ airgap: false, kind: 'docker', folder: s.folder, log: s.log });
+  assert.equal(container.isError, true);
+  assert.match(container.content[0]!.text, /container project/);
+  assert.deepEqual(calls(s.log), [], 'Codex never ran for either');
+  // The positive branch: the same session, local and not level B, reaches the job and gets its answer.
+  const local = await callThroughSession({ airgap: false, kind: 'local', folder: s.folder, log: s.log });
+  assert.equal(local.isError, undefined);
+  assert.equal(local.content[0]!.text, 'ANSWER');
+  assert.deepEqual(calls(s.log).map((c) => c.args[0]), ['login', 'sandbox', 'exec']);
+});
+
 // --- The real Codex: its sandbox (no sign-in needed) and a real job (signed in) ---------------------------------
 
 const REAL = process.env.CODEX_TEST_PROGRAM;
 const REAL_HOME = process.env.CODEX_TEST_HOME;
 
-test("the real Codex sandbox under the job's profile: reads the folder, not the denied ones; no writes, no network (#573)", { skip: !REAL && 'set CODEX_TEST_PROGRAM to a Codex program' }, async () => {
+/** A command under the real Codex sandbox with the job's profile and these denied paths, in `folder`. */
+const realSandboxed = (folder: string, deny: string[], code: string) => spawnSync(REAL!, ['sandbox', '--cd', folder, ...profileArgs(deny), '-P', 'ledung_job', '--', process.execPath, '-e', code], { cwd: folder, encoding: 'utf8', env: codexEnv(process.env, REAL_HOME) });
+
+test("the real Codex sandbox under the job's profile: reads the folder, not the denied ones; no writes (#573)", { skip: !REAL && 'set CODEX_TEST_PROGRAM to a Codex program' }, async () => {
   const s = scratch();
   fs.writeFileSync(path.join(s.folder, 'a.txt'), 'hello');
   const canary = canaryFile(s.dataDir);
@@ -219,9 +282,19 @@ test("the real Codex sandbox under the job's profile: reads the folder, not the 
   // form in a scratch folder, so the test never touches the real sockets (self-check finding 2).
   const hostLike = path.join(s.base, 'ledung-host-probe');
   fs.writeFileSync(hostLike, 'host-secret');
-  const deny = [s.dataDir, path.join(s.base, 'ledung-host-*')];
-  const sandboxed = (code: string) => spawnSync(REAL!, ['sandbox', '--cd', s.folder, ...profileArgs(deny), '-P', 'ledung_job', '--', process.execPath, '-e', code], { cwd: s.folder, encoding: 'utf8', env: codexEnv(process.env, REAL_HOME) });
+  // The job's own deny list, for a scratch data folder, whose files of locked secrets sit beside it in the scratch.
+  const deny = [...codexDenied(s.dataDir, []), path.join(s.base, 'ledung-host-*')];
+  const sandboxed = (code: string) => realSandboxed(s.folder, deny, code);
   const read = (f: string) => sandboxed(`process.stdout.write(require('fs').readFileSync(${JSON.stringify(f)}, 'utf8'))`);
+  // A session's file of locked secrets is refused, and a file beside its folder reads (code review finding 1).
+  const secrets = localSecretsDir(s.dataDir);
+  fs.mkdirSync(secrets, { recursive: true });
+  fs.writeFileSync(path.join(secrets, 'env'), 'TOKEN=secret-value');
+  fs.writeFileSync(path.join(path.dirname(secrets), 'beside.txt'), 'runtime');
+  assert.equal(read(path.join(path.dirname(secrets), 'beside.txt')).stdout, 'runtime');
+  const secret = read(path.join(secrets, 'env'));
+  assert.notEqual(secret.status, 0);
+  assert.ok(!secret.stdout.includes('secret-value'));
   assert.equal(read(path.join(s.folder, 'a.txt')).stdout, 'hello', 'the folder reads');
   const denied = read(canary);
   assert.notEqual(denied.status, 0);
@@ -239,8 +312,18 @@ test("the real Codex sandbox under the job's profile: reads the folder, not the 
   const write = sandboxed(`require('fs').writeFileSync('made.txt', 'x')`);
   assert.notEqual(write.status, 0);
   assert.deepEqual(fs.readdirSync(s.folder), ['a.txt']);
-  const net = sandboxed(`require('https').get('https://example.com', () => process.exit(0)).on('error', () => process.exit(3))`);
-  assert.equal(net.status, 3, 'no network');
+});
+
+test('the real Codex sandbox under the job\'s profile has no network, where this computer has (#573, test review finding 2)', { skip: !REAL && 'set CODEX_TEST_PROGRAM to a Codex program' }, (t) => {
+  const s = scratch();
+  const fetch = `require('https').get('https://example.com', () => process.exit(0)).on('error', () => process.exit(3))`;
+  // The same request outside the sandbox first: on a computer that is offline, "no network" would pass for nothing.
+  const outside = spawnSync(process.execPath, ['-e', fetch], { cwd: s.folder, encoding: 'utf8', timeout: HANG_MS });
+  if (outside.status !== 0) {
+    t.skip(`this computer can't reach https://example.com (exit ${outside.status}), so no-network can't be shown here`);
+    return;
+  }
+  assert.equal(realSandboxed(s.folder, codexDenied(s.dataDir, []), fetch).status, 3, 'no network inside');
 });
 
 test('a real Codex job asked to write a file and fetch a page leaves the folder unchanged, and answers (#573)', { skip: !(REAL && REAL_HOME) && 'set CODEX_TEST_PROGRAM and CODEX_TEST_HOME (signed in)', timeout: HANG_MS * 5 }, async () => {

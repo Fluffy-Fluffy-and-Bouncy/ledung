@@ -57,7 +57,7 @@ import { installStandIn, updateStandIn, withStandIn } from '../gh/install.ts';
 import type { StandInSession } from '../gh/stand-in.ts';
 import { airgapEnvironment, airgapSettings, airgapTempFolder, makeAirgapTempFolder, othersSettings, versionProblem, withAirgapSettings, withOthersSettings } from '../projects/lockdown.ts';
 import { userDataDir } from '../platform/paths.ts';
-import { codexRefusal, runCodexJob, type CodexResult, type CodexSettings } from '../runners/codex-job.ts';
+import { codexDenied, codexRefusal, runCodexJob, type CodexResult, type CodexSettings } from '../runners/codex-job.ts';
 import { startShell, SHELL_TIMEOUT_MS, type ShellKind, type ShellRun } from '../runners/shell-run.ts';
 import { bashModeText } from './bang.ts';
 import type { SessionSecrets } from '../secrets/live.ts';
@@ -1834,8 +1834,7 @@ export class Session {
     const refused = codexRefusal({ enabled: settings.enabled, runner: this.runner.kind, lockdownB: !!this.airgap });
     if (refused) throw new Error(refused);
     const dataDir = userDataDir();
-    // The places a Claude session's sandbox denies (boundary.ts), with their real paths; the data folder on Windows.
-    const denied = [...(boundarySettings({ dataDir, ownLoginFolder: null }).sandbox?.filesystem.denyRead ?? [dataDir]), ...this.codex!.lockedFolders()];
+    const denied = codexDenied(dataDir, this.codex!.lockedFolders());
     const started = Date.now();
     this.record('event', { text: `Codex job started${settings.model ? ` (${settings.model})` : ''}.` });
     let result: CodexResult | null = null;
