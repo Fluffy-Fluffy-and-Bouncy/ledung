@@ -1,0 +1,60 @@
+# Ask about this: a side chat on a question — proposal
+
+Dec 10, 2026 · **Proposal, not approved.** Issue #575 (run-519). Nothing is built until Simon's go-ahead.
+
+**Done when:** the ten checks in #575 hold. In short: every open question and review in Waiting for you has an **Ask about this** box; Simon's first message there forks the session that wrote the question and that fork answers with its context; it can't change anything; the asking session never sees it except one note Simon chooses to send; answering the question ends it.
+
+## Why
+
+Simon, 2026-12-09: "If there's something for me in 'waiting for you', and I feel like I don't understand the question, I want to be able to chat with a claude instance from there that has the proper context. I think that would mean I want to fork wherever it came from and ask that chat, without it flooding the main context."
+
+Today the only way to ask back is to answer with a question, or to write in the session's own chat. Both put the back-and-forth into the asker's conversation (its context fills, and it may act on a half-formed reply), and with a manager in between the asker is two hops away.
+
+## What it does
+
+1. **The box.** Under every open question and review in Waiting for you, and on the question's own page, a one-line field "Ask about this…" with a Send button. It grows as Simon types. Opening or reading a question starts nothing.
+2. **Who is asked.** Ledung finds the session that wrote the question: the question's own session; if the question is about another one (`about_question`, a manager passing on a session's question), it follows that link to the original question's session, up to 5 hops. A manager's question about its own work forks the manager, since it wrote it.
+3. **The fork.** On Simon's first message Ledung starts Claude Code with the Agent SDK's `resume: <asker's Claude session id>, forkSession: true`, in the asker's folder, on its runner (local or container), account, model and lockdown. The fork starts as a copy of the asker's conversation and goes its own way; the asker's transcript is never written to. The first turn carries the question's text and Simon's message: "Simon is reading your question #N in Waiting for you and asks: …".
+4. **Following messages** go to the same fork (`resume: <fork's id>`, no new fork). One side chat per question, ever (#575 check 10); while a reply is streaming the box waits, and the server refuses a second send.
+5. **Streaming.** Replies stream into the box like a chat (partial messages over the live connection). A read shows as one quiet line ("Read src/server/server.ts"). An error shows in the box in plain words, e.g. "The asking session's conversation can't be found, so there is nothing to fork." with **Try again**.
+6. **Send to asker.** Under the side chat, a note field and **Send to asker**; each reply has a small **Use this** that copies it into the note for Simon to edit. The note goes to the asking session through its inbox like any message from Simon, marked "From Simon, after a side chat about your question #N:". Only the note reaches it. Several notes may be sent, one at a time.
+7. **The end.** When the question is answered or withdrawn, a running reply is stopped and the side chat is closed. Its messages stay readable, folded, on the answered question ("Side chat, 6 messages").
+
+**Not a session.** A side chat has no row in `sessions`: it is not in the sidebar or session list, not one of a manager's sessions, wakes nobody, and has no permission prompts or questions (#575 check 6, 10).
+
+## What it may do
+
+Read only, enforced by Ledung, not asked of the model:
+
+- **Built-in tools:** `Read`, `Grep`, `Glob` only (`tools` option). No Bash, Edit, Write, WebFetch, Agent, Skill.
+- **No MCP servers** (not Ledung's, not the person's), **no plugins, no hooks**: the profile is the Ledung Helper's (`mcpServers: 'none'`, `plugins: 'none'`, `userSettings: false`).
+- **`canUseTool`** allows those three only, and only inside the asker's project folder (the same check as `src/sessions/files.ts`); anything else is denied with a reason, never put to Simon.
+- The asker's **boundary settings** (Ledung's data folder, secrets folder denied) and **lockdown / airgap** apply unchanged. No locked secrets are written for it.
+- A short appended system note: it is a side chat for Simon about question #N, it can't change anything or reach the session, and Simon can send a note to the asker if he wants something done.
+
+## Security
+
+- New API routes sit behind the existing Host check, sign-in cookie and Origin check: `POST questions/:id/side-chat` (send a message), `POST questions/:id/side-chat/note` (send to asker), `GET questions/:id/side-chat`. All refuse unless the question is open and addressed to the person; reading is allowed on answered ones.
+- Questions shown from a linked computer get no box: the fork would have to run there (later, if wanted).
+- At most 3 side chats reply at once on this computer; a fourth waits with "Waiting for another side chat to finish".
+
+## Data
+
+A new migration with two tables: `side_chats` (question id as key, asker session id, fork's Claude session id, status `open | ended | failed`, error, created and ended times) and `side_chat_messages` (question id, time, `simon | claude | note | error`, text). Text only; tool lines kept as their one-line summary.
+
+## Parts
+
+| Part | What | Done when |
+|---|---|---|
+| 0. Spike | A throwaway Ledung, Haiku: fork a session that asked and is waiting; fork one mid-turn; fork in a throwaway container; fork on a second account. Fork with a different tool set and no MCP servers while the history holds `mcp__ledung__*` calls. | Findings written below: fork works with the cut-down tools, the asker's transcript is byte-for-byte unchanged, mid-turn forks behave, cost of the first turn (a cache miss on the whole context) measured. |
+| 1. Server | Store, the side-chat runner (through a session host with the runner's launch spec, but no reattach), asker lookup, the routes, live events, ending on answer/withdraw. | Tests: read-only enforcement (Edit, Bash, an MCP tool, a read outside the folder all denied, no prompt or question made); asker found through a manager; one fork per question; second send while busy refused; answer stops it; no `sessions` row. |
+| 2. Page | The box, streaming, error and Try again, folded history on answered questions, Send to asker with Use this. | Works at desktop width and 390 px (dark screenshots of both). |
+| 3. Acceptance | #575's ten checks on a throwaway Ledung with Haiku sessions and a throwaway manager. | Each check passed with evidence; `read_session` of the asker shows nothing but the sent note. |
+
+## Open choices
+
+1. **Tools: Read, Grep, Glob only** (recommended) — or also read-only git (`git log`, `git diff`, `git show`) through an allow list on Bash. Git would help "what did you change?", but a Bash allow list is easier to get wrong; the asker can be asked through a note instead.
+2. **Model: the asker's own** (recommended) — or a cheaper one (Sonnet/Haiku). The fork carries the asker's whole context, which a smaller-window model may not hold, and the question is best explained by the same model.
+3. **After a Ledung restart: resume on the next message** (recommended). The fork's conversation is on disk, so the next message carries on; a reply streaming during the restart is shown as cut off. The alternative, reattaching like sessions do, costs host work for little gain.
+4. **Usage: counted with the asking session**, marked as a side chat (recommended) — or not recorded. It is real plan use and belongs to that question.
+5. **Where the box shows: Waiting for you and the question's page** (recommended), not inside the asker's own chat view, so it is never mistaken for talking to the session itself.
