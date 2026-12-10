@@ -10,7 +10,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
-  CANARY_TEXT, canaryFile, codexEnv, codexRefusal, execArgs, findCodex, profileArgs, readEvents, runCodexJob, type CodexSettings,
+  CANARY_TEXT, canaryFile, codexEnv, DENIED_MARK, sandboxHolds, codexRefusal, execArgs, findCodex, profileArgs, readEvents, runCodexJob, type CodexSettings,
 } from '../src/runners/codex-job.ts';
 import { ledungToolServer, LEDUNG_TOOLS, type ToolHandlers } from '../src/sessions/tools.ts';
 import { parseConfig } from '../src/config.ts';
@@ -119,6 +119,32 @@ test("refused when this computer's sandbox lets Codex read Ledung's data folder 
   assert.deepEqual(check.slice(check.indexOf('-P'), check.indexOf('-P') + 2), ['-P', 'ledung_job']);
 });
 
+test("refused when Codex's sandbox ran nothing, e.g. a Codex that takes other arguments (#573, self-check finding 1)", async () => {
+  const s = scratch();
+  await assert.rejects(
+    runCodexJob({ settings: settings(), cwd: s.folder, prompt: 'p', denied: [s.dataDir], dataDir: s.dataDir, baseEnv: { PATH: process.env.PATH, FAKE_CODEX_LOG: s.log, FAKE_CODEX_MODE: 'broken' } }),
+    /did not keep Ledung's data folder unread/,
+  );
+  assert.deepEqual(calls(s.log).map((c) => c.args[0]), ['login', 'sandbox'], 'no job');
+  // Only a permission refusal counts: another error code, or none, does not.
+  assert.ok(DENIED_MARK.test('denied:EPERM\n') && DENIED_MARK.test('denied:EACCES\n'));
+  assert.ok(!DENIED_MARK.test('denied:ENOENT\n') && !DENIED_MARK.test("error: unexpected argument '-P' found\n"));
+});
+
+test('a call stopped before Codex starts never starts the job (#573, self-check finding 3)', async () => {
+  const s = scratch();
+  const stop = new AbortController();
+  stop.abort();
+  await assert.rejects(
+    runCodexJob({ settings: settings(), cwd: s.folder, prompt: 'p', denied: [s.dataDir], dataDir: s.dataDir, signal: stop.signal, baseEnv: { PATH: process.env.PATH, FAKE_CODEX_LOG: s.log } }),
+    /stopped before it started/,
+  );
+  assert.ok(!calls(s.log).some((c) => c.args[0] === 'exec'), 'no job');
+  // The positive branch: the same call, not stopped, runs the job.
+  await runCodexJob({ settings: settings(), cwd: s.folder, prompt: 'p', denied: [s.dataDir], dataDir: s.dataDir, baseEnv: { PATH: process.env.PATH, FAKE_CODEX_LOG: s.log } });
+  assert.ok(calls(s.log).some((c) => c.args[0] === 'exec'));
+});
+
 test('a failed job says why, and keeps the tokens it used (#573)', async () => {
   const s = scratch();
   await assert.rejects(
@@ -185,16 +211,28 @@ test("a Codex job's usage shows against its session, marked as Codex, on an acco
 const REAL = process.env.CODEX_TEST_PROGRAM;
 const REAL_HOME = process.env.CODEX_TEST_HOME;
 
-test("the real Codex sandbox under the job's profile: reads the folder, not the denied one; no writes, no network (#573)", { skip: !REAL && 'set CODEX_TEST_PROGRAM to a Codex program' }, () => {
+test("the real Codex sandbox under the job's profile: reads the folder, not the denied ones; no writes, no network (#573)", { skip: !REAL && 'set CODEX_TEST_PROGRAM to a Codex program' }, async () => {
   const s = scratch();
   fs.writeFileSync(path.join(s.folder, 'a.txt'), 'hello');
   const canary = canaryFile(s.dataDir);
-  const sandboxed = (code: string) => spawnSync(REAL!, ['sandbox', '--cd', s.folder, ...profileArgs([s.dataDir]), '-P', 'ledung_job', '--', process.execPath, '-e', code], { cwd: s.folder, encoding: 'utf8', env: codexEnv(process.env, REAL_HOME) });
+  // The hosts' sockets are denied by a glob, as boundary.ts writes them (`<socket folder>/ledung-host-*`): the same
+  // form in a scratch folder, so the test never touches the real sockets (self-check finding 2).
+  const hostLike = path.join(s.base, 'ledung-host-probe');
+  fs.writeFileSync(hostLike, 'host-secret');
+  const deny = [s.dataDir, path.join(s.base, 'ledung-host-*')];
+  const sandboxed = (code: string) => spawnSync(REAL!, ['sandbox', '--cd', s.folder, ...profileArgs(deny), '-P', 'ledung_job', '--', process.execPath, '-e', code], { cwd: s.folder, encoding: 'utf8', env: codexEnv(process.env, REAL_HOME) });
   const read = (f: string) => sandboxed(`process.stdout.write(require('fs').readFileSync(${JSON.stringify(f)}, 'utf8'))`);
   assert.equal(read(path.join(s.folder, 'a.txt')).stdout, 'hello', 'the folder reads');
   const denied = read(canary);
   assert.notEqual(denied.status, 0);
   assert.ok(!denied.stdout.includes(CANARY_TEXT));
+  const host = read(hostLike);
+  assert.notEqual(host.status, 0, 'the glob is honoured');
+  assert.ok(!host.stdout.includes('host-secret'));
+  // Ledung's own check says the same of this sandbox, and the opposite of a profile without the deny.
+  const env = codexEnv(process.env, REAL_HOME);
+  assert.equal(await sandboxHolds(REAL!, env, s.folder, deny, canary), true);
+  assert.equal(await sandboxHolds(REAL!, env, s.folder, [], canary), false);
   const write = sandboxed(`require('fs').writeFileSync('made.txt', 'x')`);
   assert.notEqual(write.status, 0);
   assert.deepEqual(fs.readdirSync(s.folder), ['a.txt']);

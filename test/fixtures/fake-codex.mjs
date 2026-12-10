@@ -3,6 +3,7 @@
 //   ok (default)  signed in; `sandbox` refuses the read; `exec` answers with ANSWER and usage
 //   signed-out    `login status` fails, as Codex's does when not signed in
 //   leaky         `sandbox` runs the command unsandboxed, as a sandbox that doesn't hold would
+//   broken        `sandbox` refuses its arguments, as a Codex that takes other ones would, running nothing
 //   fail          `exec` reports a failed turn after using tokens
 // The events are the shapes `codex exec --json` 0.175.0 printed in a real job (test/codex-job.test.ts).
 import { spawnSync } from 'node:child_process';
@@ -23,8 +24,13 @@ if (args[0] === 'login') {
 if (args[0] === 'sandbox') {
   const command = args.slice(args.indexOf('--') + 1);
   if (mode === 'leaky') process.exit(spawnSync(command[0], command.slice(1), { stdio: 'inherit' }).status ?? 1);
-  process.stderr.write('Operation not permitted\n');
-  process.exit(1);
+  if (mode === 'broken') {
+    process.stderr.write("error: unexpected argument '-P' found\n");
+    process.exit(2);
+  }
+  // What the check's script prints when the system refuses its read.
+  process.stdout.write('denied:EPERM\n');
+  process.exit(0);
 }
 if (args[0] === 'exec') {
   say({ type: 'thread.started', thread_id: 'thread-fake-1' });

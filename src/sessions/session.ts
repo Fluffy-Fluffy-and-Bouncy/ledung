@@ -340,7 +340,7 @@ export interface SessionOptions {
   ended?: (() => void) | null;
   /**
    * Codex jobs (issue #573): the config's settings as they are now, and the other projects' locked folders a job is
-   * kept from; both read at each call. None: no codex_job tool (a chat, the Helper).
+   * kept from; both read at each call. None: no codex_job tool (the Ledung Helper).
    */
   codex?: { settings: () => CodexSettings; lockedFolders: () => string[] } | null;
 }

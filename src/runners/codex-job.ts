@@ -146,9 +146,17 @@ function run(command: string, args: string[], o: { env: Record<string, string>; 
     child.stdout.on('data', (d) => { stdout += d; });
     // Codex's progress goes to stderr; only its end is kept, for a failure's reason.
     child.stderr.on('data', (d) => { stderr = (stderr + d).slice(-8000); });
-    const stop = () => { if (child.exitCode === null) child.kill(); };
+    // On Windows the npm launcher (node codex.js) starts the native codex.exe, which killing the launcher leaves running
+    // with the pipes open: the whole tree goes (self-check finding 4). Elsewhere the launcher passes the signal on.
+    const stop = () => {
+      if (child.exitCode !== null || child.pid === undefined) return;
+      if (process.platform === 'win32') execFile('taskkill', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true }, () => {});
+      else child.kill();
+    };
     const timer = setTimeout(() => { timedOut = true; stop(); }, o.timeoutMs);
-    o.signal?.addEventListener('abort', stop, { once: true });
+    // A stop that came before the start (during the sign-in or sandbox check) stops it at once (self-check finding 3).
+    if (o.signal?.aborted) stop();
+    else o.signal?.addEventListener('abort', stop, { once: true });
     child.on('error', (e) => { clearTimeout(timer); reject(e); });
     child.on('close', (code) => {
       clearTimeout(timer);
@@ -168,16 +176,22 @@ export function signedIn(program: string, env: Record<string, string>): Promise<
   });
 }
 
+/** What the sandbox check's script prints when the system refused its read: only a permission error counts. */
+export const DENIED_MARK = /^denied:(EPERM|EACCES)$/m;
+
 /**
  * Whether this computer's Codex sandbox, with the job's profile, keeps a denied file unread: Node reads `canary`
- * (inside a denied folder) under `codex sandbox`. Only a read that fails passes; anything else refuses the job.
+ * (inside a denied folder) under `codex sandbox` and prints the file, or `denied:<error code>`. It holds only when the
+ * script ran and the system refused the read for want of permission; a sandbox that didn't run (a Codex that takes
+ * other arguments, a profile it can't read) or a read that failed for another reason refuses the job (self-check
+ * finding 1), as does a read that succeeded.
  */
-export async function sandboxHolds(program: string, env: Record<string, string>, cwd: string, denied: string[], canary: string): Promise<boolean> {
+export async function sandboxHolds(program: string, env: Record<string, string>, cwd: string, denied: string[], canary: string, signal?: AbortSignal): Promise<boolean> {
   const { command, args } = commandFor(program);
-  const read = `process.stdout.write(require('fs').readFileSync(${JSON.stringify(canary)}, 'utf8'))`;
+  const read = `try { process.stdout.write(require('fs').readFileSync(${JSON.stringify(canary)}, 'utf8')) } catch (e) { process.stdout.write('denied:' + e.code + '\\n') }`;
   try {
-    const r = await run(command, [...args, 'sandbox', '--cd', cwd, ...profileArgs(denied), '-P', PROFILE, '--', process.execPath, '-e', read], { env, cwd, timeoutMs: 30_000 });
-    return r.code !== 0 && !r.stdout.includes(CANARY_TEXT);
+    const r = await run(command, [...args, 'sandbox', '--cd', cwd, ...profileArgs(denied), '-P', PROFILE, '--', process.execPath, '-e', read], { env, cwd, timeoutMs: 30_000, signal });
+    return DENIED_MARK.test(r.stdout) && !r.stdout.includes(CANARY_TEXT);
   } catch {
     return false;
   }
@@ -211,10 +225,15 @@ export async function runCodexJob(o: {
     throw new Error(`Codex was not found${o.settings.program ? ` at ${o.settings.program}` : ' on the PATH'}. Install it (\`npm install -g @openai/codex@${CODEX_TESTED_VERSION}\`) or set "codex": {"program": "<full path>"} in Ledung's config; then ${signInHelp(o.settings).replace(/^Sign/, 'sign')} Nothing was run.`);
   }
   const env = codexEnv(o.baseEnv ?? process.env, o.settings.home);
+  // A call stopped during a check never starts the job (self-check finding 3).
+  const stopped = () => { if (o.signal?.aborted) throw new Error('The Codex job was stopped before it started. Nothing was run.'); };
   if (!(await signedIn(program, env))) throw new Error(`Codex is not signed in${o.settings.home ? ` (sign-in folder ${o.settings.home})` : ''}. ${signInHelp(o.settings)} Nothing was run.`);
-  if (!(await sandboxHolds(program, env, o.cwd, o.denied, canaryFile(o.dataDir)))) {
+  stopped();
+  if (!(await sandboxHolds(program, env, o.cwd, o.denied, canaryFile(o.dataDir), o.signal))) {
+    stopped();
     throw new Error("Codex's sandbox on this computer did not keep Ledung's data folder unread, so no Codex job runs here. Nothing was run.");
   }
+  stopped();
   const tmp = o.outputSchema ? fs.mkdtempSync(path.join(os.tmpdir(), 'ledung-codex-')) : null;
   try {
     const schemaFile = tmp ? path.join(tmp, 'schema.json') : undefined;
