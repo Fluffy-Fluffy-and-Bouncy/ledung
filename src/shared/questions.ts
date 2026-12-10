@@ -77,8 +77,36 @@ export interface Opinion {
 export interface ReviewEvidence {
   file: string;
   caption: string;
-  kind?: 'image' | 'text';
+  kind?: EvidenceFileKind;
+  /**
+   * Audio and video (issue #576) are streamed from the project file, never copied: its size and modification time when
+   * asked, so the page can say when it has changed since, and its type by the first-byte check.
+   */
+  size?: number;
+  mtime?: number;
+  type?: string;
 }
+
+/** What an evidence file is, as Ledung checked it on asking: a kept picture or text, or streamed audio or video (#576). */
+export type EvidenceFileKind = 'image' | 'text' | 'audio' | 'video';
+
+/** Audio and video by their names (issue #576): the side panel's kinds (#520, #569), streamed, never kept as copies. */
+export const AUDIO_FILE = /\.(wav|mp3|ogg|oga|opus|flac|m4a|aac)$/i;
+export const VIDEO_FILE = /\.(mp4|m4v|mov|webm|ogv)$/i;
+export const mediaKindOf = (file: string): 'audio' | 'video' | null => (AUDIO_FILE.test(file) ? 'audio' : VIDEO_FILE.test(file) ? 'video' : null);
+
+/** A question's evidence files (issue #576): a request's own, or an older review's (review.evidence), as stored. */
+export function evidenceFiles(d: Pick<QuestionDetails, 'evidenceFiles' | 'review'> | null | undefined): ReviewEvidence[] {
+  return d?.evidenceFiles ?? d?.review?.evidence ?? [];
+}
+
+/** Whether a question asks for Accepted / Changes needed (issue #576): as stored, else a review implies it. */
+export function signsOff(d: Pick<QuestionDetails, 'signOff' | 'review'> | null | undefined): boolean {
+  return !!d && (d.signOff ?? !!d.review);
+}
+
+/** A question that is a review to sign off: its sections and the sign-off (a review with sign_off false is context only). */
+export const isReview = (d: Pick<QuestionDetails, 'signOff' | 'review'> | null | undefined): boolean => !!d?.review && signsOff(d);
 
 /** One decision of a request (issue #502): its own title, short issue, options (with outcomes at a run step) and opinions. */
 export interface Decision {
@@ -142,8 +170,9 @@ export function lightQuestion(q: QuestionInfo): QuestionInfo {
   };
 }
 
-/** At most this many evidence files per review. */
-export const MAX_REVIEW_EVIDENCE = 10;
+/** At most this many evidence files per request (a review's included). */
+export const MAX_EVIDENCE_FILES = 10;
+export const MAX_REVIEW_EVIDENCE = MAX_EVIDENCE_FILES;
 
 /** The answer to a review is always one of two forms, so an asker or a workflow can act on it without interpreting it. */
 export const ACCEPTED = 'Accepted.';
@@ -195,8 +224,18 @@ export interface QuestionDetails {
    * With them the top-level options and opinions are not given: they belong inside a decision.
    */
   decisions?: Decision[];
-  /** A request asks for Accepted / Changes needed without a review's sections (issue #502); a review implies it. */
+  /**
+   * A request asks for Accepted / Changes needed without a review's sections (issue #502); a review implies it. False
+   * beside a review (issue #576): its sections are context only. Read it through signsOff.
+   */
   signOff?: boolean;
+  /** Evidence files on any question (issue #576); an older review keeps them in review.evidence. Read through evidenceFiles. */
+  evidenceFiles?: ReviewEvidence[];
+  /**
+   * Asked with free blocks (issue #576): the question's own decision is answered beside its sign-off or screenshots.
+   * Without it, an older screenshot question's options stay shown but not answered (D3).
+   */
+  v?: 2;
   /** Asked with text and option labels only, no structured fields (#509): the page marks it "plain", as it always has. */
   plain?: boolean;
   /** A person block of a run asked it (workflow part 3b): the answer moves the run; shown with the question. */
@@ -396,39 +435,52 @@ export function hasDetails(d: QuestionDetails): boolean {
 export function questionText(question: string | undefined, d: QuestionDetails): string {
   if (question?.trim()) return question;
   const parts: string[] = [];
+  const signs = signsOff(d);
+  // The question's own options and the views on them (issue #576: beside a review or a sign-off too).
+  const ownOptions = () => {
+    if (d.options?.length) parts.push(d.options.map((o) => `- ${o.key}) ${o.text}${o.cost ? ` Cost: ${o.cost}` : ''}`).join('\n'));
+    if (d.recommended) parts.push(`Recommended: ${d.recommended}${d.why ? `. ${d.why}` : ''}`);
+    if (d.reviewer) parts.push(`${d.reviewer.who || 'Reviewer'}: ${d.reviewer.pick ?? 'no pick among the options'}${d.reviewer.why ? `. ${d.reviewer.why}` : ''}`);
+    for (const o of d.opinions ?? []) parts.push(`${o.who}: ${o.pick ?? 'no pick among the options'}${o.why ? `. ${o.why}` : ''}`);
+  };
+  // What was checked and the files, one Evidence section on any question (issue #576).
+  const evidence = () => {
+    const files = evidenceFiles(d);
+    const list = files.map((e) => `- ${e.caption} (\`${shownFile(e.file).replace(/`/g, "'")}\`)`).join('\n');
+    if (d.evidence || list) parts.push(`**Evidence**\n\n${[d.evidence, list].filter(Boolean).join('\n\n')}`);
+  };
   // A request (issue #502): its decisions and sign-off follow the context, so the chat and the manager read every part.
   const requestTail = () => {
+    if (d.options?.length) ownOptions();
     for (const x of d.decisions ?? []) {
       parts.push(`**Decision ${x.key}: ${x.title}**${x.issue ? `\n\n${x.issue}` : ''}`);
       parts.push(x.options.map((o) => `- ${o.key}) ${o.text}${o.cost ? ` Cost: ${o.cost}` : ''}`).join('\n'));
       for (const o of x.opinions ?? []) parts.push(`${o.who}: ${o.pick ?? 'no pick among the options'}${o.why ? `. ${o.why}` : ''}`);
     }
-    if (!d.review && !d.signOff) return;
-    for (const o of d.opinions ?? []) parts.push(`${o.who}: ${o.why ?? ''}`);
-    parts.push(d.decisions?.length
+    if (!signs) return;
+    if (!d.options?.length) for (const o of d.opinions ?? []) parts.push(`${o.who}: ${o.why ?? ''}`);
+    parts.push(d.decisions?.length || d.options?.length
       ? `Answered on the request page: each decision, and "${ACCEPTED}" or "${CHANGES_NEEDED} …" as the sign-off.`
       : `Answered "${ACCEPTED}" or "${CHANGES_NEEDED} …" on the review page.`);
   };
   if (d.review) {
     const r = d.review;
     if (d.title) parts.push(`**Review: ${d.title}**`);
+    if (d.issue) parts.push(d.issue);
     parts.push(`**What we were solving**\n\n${r.solving}`, `**What was done**\n\n${r.done}`);
     if (r.notes) parts.push(`**Notes**\n\n${r.notes}`);
-    if (r.evidence?.length) parts.push(`**Evidence**\n\n${r.evidence.map((e) => `- ${e.caption} (\`${shownFile(e.file).replace(/`/g, "'")}\`)`).join('\n')}`);
+    evidence();
     requestTail();
     return parts.join('\n\n');
   }
   if (d.title) parts.push(`**${d.title}**`);
   if (d.issue) parts.push(d.issue);
-  if (d.evidence) parts.push(`**Evidence**\n\n${d.evidence}`);
-  if (d.decisions?.length || d.signOff) {
+  evidence();
+  if (d.decisions?.length || signs) {
     requestTail();
     return parts.join('\n\n');
   }
-  if (d.options?.length) parts.push(d.options.map((o) => `- ${o.key}) ${o.text}${o.cost ? ` Cost: ${o.cost}` : ''}`).join('\n'));
-  if (d.recommended) parts.push(`Recommended: ${d.recommended}${d.why ? `. ${d.why}` : ''}`);
-  if (d.reviewer) parts.push(`${d.reviewer.who || 'Reviewer'}: ${d.reviewer.pick ?? 'no pick among the options'}${d.reviewer.why ? `. ${d.reviewer.why}` : ''}`);
-  for (const o of d.opinions ?? []) parts.push(`${o.who}: ${o.pick ?? 'no pick among the options'}${o.why ? `. ${o.why}` : ''}`);
+  ownOptions();
   return parts.join('\n\n');
 }
 
@@ -445,7 +497,8 @@ export function deskQuestion(q: Stored): DeskQuestion {
   return {
     structured: !d.plain,
     title: d.title || titleFrom(d.review?.solving ?? q.question),
-    issue: d.review ? '' : d.issue ?? '',
+    // A review may carry an issue beside its sections since #576; an older one never has one.
+    issue: d.issue ?? '',
     evidence: d.evidence ?? '',
     options: (own?.options ?? []).map(deskOption),
     opinions: decisionOpinions(own?.opinions),

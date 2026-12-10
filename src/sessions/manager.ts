@@ -24,7 +24,7 @@ import { matchSensitive } from './sensitive.ts';
 import { AIRGAP_PROFILE, isLocked, levelProblem, lockdownOf, opensUp, othersSettings, overlapProblem, projectFolders, within } from '../projects/lockdown.ts';
 import { LATER_SUGGESTIONS, withLaterBatch, withSuggestions } from '../shared/sensitive-suggestions.ts';
 import { isNameColour, parseNameColour } from '../shared/name-colours.ts';
-import { ACCEPTED, HISTORY_DAYS, HISTORY_PER_PROJECT, ledungTier, LINKED_MARK, questionText, reviewAnswerProblem, tiersOf, type QuestionDetails } from '../shared/questions.ts';
+import { ACCEPTED, evidenceFiles, HISTORY_DAYS, isReview, HISTORY_PER_PROJECT, ledungTier, LINKED_MARK, mediaKindOf, questionText, reviewAnswerProblem, shownFile, tiersOf, type QuestionDetails } from '../shared/questions.ts';
 import { isRequest, requestAnswer, type AnswerParts } from '../shared/requests.ts';
 import {
   BrowseError, createProjectFolder, defaultProjectsFolder, defaultRoots, isInside, listContainer, listContainers, listLocal,
@@ -74,7 +74,7 @@ import {
 import { resolveWorkFolder, WorkFolderError } from './work-folder.ts';
 import { saveIntoWorktree, type Saved } from './save-file.ts';
 import { saveDrop, type Dropped } from './drops.ts';
-import { FileError, handoffProblem, hiddenProblem, openProjectAudio, openProjectVideo, readProjectFile, readProjectImage, type ProjectAudio, type ProjectFile, type ProjectImage, type ProjectVideo } from './files.ts';
+import { FileError, handoffProblem, hiddenProblem, openProjectAudio, openProjectVideo, readProjectFile, readProjectImage, type ProjectAudio, type ProjectFile, type ProjectImage, type ProjectMedia, type ProjectVideo } from './files.ts';
 import { listTree, type TreeListing } from './tree.ts';
 import type { PaneFolderKey, PaneFolders } from '../shared/files-pane.ts';
 import { sessionChanges, type SessionChanges } from './changes.ts';
@@ -230,6 +230,9 @@ let exercised160 = false;
 const WORKFLOWS_READ_MS = 5000;
 /** How long one answer to it is shared by every page that asks. */
 const WORKFLOWS_FRESH_MS = 3000;
+
+/** The audio a linked computer streams (issue #159) as a player plays it (issue #576). */
+const LINKED_AUDIO_TYPE = { wav: 'audio/wav', mp3: 'audio/mpeg', flac: 'audio/flac', ogg: 'audio/ogg', m4a: 'audio/mp4' } as const;
 
 export class SessionManager {
   private readonly live = new Map<string, Session>();
@@ -442,6 +445,12 @@ export class SessionManager {
         : isCopyRef(file) ? (this.readContainerCopy(id, file, QUESTION_IMAGE_KINDS), file) : this.readImageHere(id, file, undefined, true).path,
       keepContainerFiles: (id, files) => this.keepContainerFiles(id, files),
       evidenceFile: (id, file) => {
+        // Audio and video (issue #576): checked as the side panel's players check them, and never copied.
+        const media = mediaKindOf(file);
+        if (media) {
+          const m = this.evidenceMedia(id, file, media);
+          return { file: file.startsWith(LINKED_FILE_PREFIX) ? file : m.path, kind: media, size: m.size, mtime: m.mtime, type: m.type };
+        }
         const ev = this.readEvidenceFile(id, file, true);
         return { file: ev.file, kind: ev.kind === 'text' ? 'text' : 'image' };
       },
@@ -874,16 +883,62 @@ export class SessionManager {
   }
 
   /**
-   * A review's text file for the page (GET /api/questions/:id/evidence/:n): only one the review names, and
-   * checked again now. Its images go through the image routes, which check them as the file viewer does.
+   * A question's text file for the page (GET /api/questions/:id/evidence/:n): only one the question names, and
+   * checked again now. Its images go through the image routes, which check them as the file viewer does. For audio
+   * or video (issue #576) no content, but whether the file has changed since it was asked, or why it can't be played.
    */
-  readEvidenceText(questionId: number, n: number): { file: string; content: string } {
+  readEvidenceText(questionId: number, n: number): { file: string; content: string; media?: { changed: boolean; gone?: string } } {
     const q = this.store.getQuestion(questionId);
-    const ev = Number.isInteger(n) ? q?.details?.review?.evidence?.[n] : undefined;
-    if (!q || !ev || ev.kind !== 'text') throw new UserError('That review has no such text file.');
+    const ev = Number.isInteger(n) ? evidenceFiles(q?.details)[n] : undefined;
+    if (q && ev && (ev.kind === 'audio' || ev.kind === 'video')) {
+      try {
+        const m = this.evidenceMedia(q.sessionId, ev.file, ev.kind);
+        return { file: shownFile(ev.file), content: '', media: { changed: m.size !== ev.size || (ev.mtime !== undefined && m.mtime !== ev.mtime) } };
+      } catch (e) {
+        if (!(e instanceof UserError) && !(e instanceof FileError)) throw e;
+        const missing = !ev.file.startsWith(LINKED_FILE_PREFIX) && /^There is no file /.test((e as Error).message);
+        return { file: shownFile(ev.file), content: '', media: { changed: false, gone: missing ? 'No longer in the project folder.' : (e as Error).message } };
+      }
+    }
+    if (!q || !ev || ev.kind !== 'text') throw new UserError('That question has no such text file.');
     const f = this.readEvidenceFile(q.sessionId, ev.file, false);
     if (f.kind !== 'text') throw new UserError(`${ev.file} is no longer a text file.`);
     return { file: f.file, content: f.bytes.toString('utf8') };
+  }
+
+  /**
+   * A question's audio or video evidence for the page's player (GET /api/questions/:id/evidence/:n/media, issue #576):
+   * only a file the question lists as audio or video, opened again now with the side panel's rules, and streamed.
+   */
+  openEvidenceMedia(questionId: number, n: number): ProjectMedia {
+    const q = this.store.getQuestion(questionId);
+    const ev = Number.isInteger(n) ? evidenceFiles(q?.details)[n] : undefined;
+    if (!q || !ev || (ev.kind !== 'audio' && ev.kind !== 'video')) throw new UserError('That question has no such audio or video file.');
+    return this.evidenceMedia(q.sessionId, ev.file, ev.kind);
+  }
+
+  /**
+   * An audio or video evidence file (issue #576), opened as the side panel opens one (#520, #569): from the session's
+   * folder with the file viewer's rules and its first bytes checked, or audio a linked computer sent this session
+   * (#159), from Ledung's received copy. Never a copy Ledung kept or a board file: those are pictures and text.
+   */
+  private evidenceMedia(sessionId: string, file: string, kind: 'audio' | 'video'): ProjectMedia & { mtime: number } {
+    if (file.startsWith(LINKED_FILE_PREFIX)) {
+      if (kind === 'video') throw new UserError('Video does not come from a linked computer; only audio does.');
+      let src: ReturnType<LinkedFiles['source']>;
+      try {
+        src = this.linkedFiles.source(sessionId, file);
+      } catch (e) {
+        throw e instanceof FileError ? new UserError(e.message) : e;
+      }
+      const type = 'file' in src ? LINKED_AUDIO_TYPE[src.kind as keyof typeof LINKED_AUDIO_TYPE] : undefined;
+      if (!('file' in src) || !type) throw new UserError(`${src.name} is not audio.`);
+      const stat = fs.statSync(src.file);
+      return { path: src.name, real: src.file, size: stat.size, type, mtime: Math.floor(stat.mtimeMs) };
+    }
+    if (isCopyRef(file) || file.startsWith(BOARD_FILE_PREFIX)) throw new UserError(`${shownFile(file)} is not played: audio and video come from the project folder.`);
+    const m = kind === 'audio' ? this.openAudio(sessionId, file) : this.openVideo(sessionId, file);
+    return { ...m, mtime: Math.floor(fs.statSync(m.real).mtimeMs) };
   }
 
   /** A board attachment's image for the page (GET /api/board-attachment). */
@@ -2020,7 +2075,7 @@ export class SessionManager {
       stored = built.parts;
     }
     if (!answer.trim()) throw new UserError('The answer is empty.');
-    const form = !stored && asked?.details?.review && !isRequest(asked) ? reviewAnswerProblem(answer) : null;
+    const form = !stored && isReview(asked?.details) && !isRequest(asked!) ? reviewAnswerProblem(answer) : null;
     if (form) throw new UserError(form);
     if (!this.store.answerQuestion(id, answer.trim(), 'user', null, here, stored)) throw new UserError('This question is no longer open.');
     const q = this.store.getQuestion(id)!;

@@ -407,7 +407,8 @@ export const api = {
   /** Waiting for you history, light, and the sessions it names (issue #306): read when the view opens. */
   questionHistory: () => call<{ questions: QuestionInfo[]; sessions: SessionInfo[] }>('GET', '/api/question-history'),
   /** A review's n-th evidence file, when it is text (docs/steps/pr-review.md). */
-  evidenceText: (id: number, n: number) => call<{ file: string; content: string }>('GET', `/api/questions/${id}/evidence/${n}`),
+  /** A question's text file; for audio or video (issue #576) whether it changed since asked, or why it can't be played. */
+  evidenceText: (id: number, n: number) => call<{ file: string; content: string; media?: { changed: boolean; gone?: string } }>('GET', `/api/questions/${id}/evidence/${n}`),
   /** `folder`: which of the session's folders the Files pane means (issue #225); left out, as a chat link resolves. */
   file: (sessionId: string, path: string, folder?: PaneFolderKey) =>
     call<ProjectFileView>('GET', `/api/sessions/${sessionId}/file?path=${encodeURIComponent(path)}${folder ? `&in=${folder}` : ''}`),

@@ -1,6 +1,8 @@
 // ask_user calls accepted before issue #502, one of each kind (docs/steps/request-blocks.md, part A: "every call
 // accepted today stores the same question, options and details as before"). ask-user-today.json holds what main's
 // askedQuestion made of each, generated from main at 73d3c00a; test/requests.test.ts checks today's code makes the same.
+// Since issue #576 (docs/steps/one-evidence.md) two are stored differently on purpose, as CHANGED_BY_576 in requests.test.ts
+// says: the JSON stays main's, the rows a database from before holds.
 export const TODAY_CALLS: Record<string, unknown>[] = [
   { question: 'Merge now?', options: ['Yes (recommended)', 'No'], tier: 'Process' },
   { question: 'Plain, no options', tier: 'Process' },

@@ -108,7 +108,7 @@ test("a GIF and an animated WebP are taken as screenshots and as review evidence
   assert.ok(!kept(pngRef).equals(PNG));
 
   // Evidence: the same files, with their image kind, kept the same way (the same bytes, so the same copy).
-  const evidence = second!.details!.review!.evidence!;
+  const evidence = second!.details!.evidenceFiles!;
   assert.deepEqual(evidence.map((e) => e.kind), ['image', 'image']);
   assert.equal(evidence[0]!.file, gifRef);
   assert.equal(evidence[1]!.file, webpRef);
@@ -145,7 +145,8 @@ test('a GIF or WebP that is not one is refused, and the refusals name the kinds 
   const bmpShot = await shot('clips/walk.bmp');
   assert.match(bmpShot.content[0]!.text, /clips\/walk\.bmp is not a PNG, JPEG, GIF or WebP image\./);
   const bmpEvidence = await evidence('clips/walk.bmp');
-  assert.match(bmpEvidence.content[0]!.text, /only PNG, JPEG, GIF and WebP images and \.txt, \.log or \.md text files/);
+  // One plain sentence: "can't be attached" once, and audio and video named (issue #576, acceptance round 1, point 5).
+  assert.match(bmpEvidence.content[0]!.text, /^Evidence 1 \(clips\/walk\.bmp\) can't be attached: clips\/walk\.bmp is none of the kinds evidence takes: a PNG, JPEG, GIF or WebP image; a \.txt, \.log or \.md text file; audio \(WAV, MP3, Ogg, Opus, FLAC, M4A, AAC\); or video \(MP4, M4V, MOV, WebM, OGV\)\. Nothing was asked\.$/);
   assert.equal(store.listQuestions().length, 0, 'nothing was asked');
 
   // Positive branch: the real ones in the same folder are taken.
@@ -158,7 +159,8 @@ test("the tool's words name GIF and WebP for screenshots and evidence", async ()
   const { session: s } = chain(project('words'));
   const schema = JSON.stringify(z.toJSONSchema((await askTool(s)).inputSchema));
   const files = [...schema.matchAll(/"file":\{[^}]*"description":"([^"]*)"/g)].map((m) => m[1]!);
-  assert.equal(files.length, 2, 'a screenshot file and an evidence file');
+  // A screenshot file, and an evidence file in evidence.files and in review.evidence, its older form (#576).
+  assert.equal(files.length, 3, 'a screenshot file and an evidence file, twice');
   for (const d of files) assert.match(d, /PNG, JPEG, GIF or WebP/);
 });
 
@@ -215,7 +217,7 @@ test("a container project's GIF and WebP are kept as they came, for a shot and f
   const kept = (ref: string) => fs.readFileSync(path.join(copies, folderOf('ct'), hashOf(ref)));
   assert.ok(kept(gifRef).equals(GIF));
   assert.ok(kept(webpRef).equals(WEBP));
-  assert.equal(second!.details!.review!.evidence![0]!.file, webpRef, 'the evidence is the same copy');
+  assert.equal(second!.details!.evidenceFiles![0]!.file, webpRef, 'the evidence is the same copy');
   assert.equal((await manager.readImage('c', gifRef)).type, 'image/gif');
   // Refused in the container as on the disk.
   fs.writeFileSync(path.join(root, 'clips', 'fake.gif'), PNG);

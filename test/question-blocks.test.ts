@@ -20,6 +20,9 @@ import type { FlowBlock } from '../src/shared/flow.ts';
 import type { QuestionInfo } from '../src/shared/protocol.ts';
 import { TODAY_CALLS } from './fixtures/ask-user-today.calls.ts';
 
+/** What main stored for each of TODAY_CALLS (test/requests.test.ts checks today's code against it). */
+const MAIN_STORED: Row[] = JSON.parse(fs.readFileSync(path.join(import.meta.dirname, 'fixtures', 'ask-user-today.json'), 'utf8'));
+
 /** The fields ask_user's calls before #509 stored, and Ledung's own questions: old rows, as a database from before has them. */
 type Row = { question: string; options: string[] | null; details: QuestionDetails | null; about_request?: string; shots?: unknown[]; answer?: string };
 const OLD_FIELDS = ['options', 'recommended', 'why', 'reviewer'] as const;
@@ -28,8 +31,7 @@ const SHOT = { path: 'a.png', group: 'G', lookFor: 'x', doneWhen: null, facts: [
 
 const ROWS: Row[] = [
   // ask_user's calls as main stored them (plain, structured, with screenshots, reviews), answered and not.
-  ...TODAY_CALLS.filter((c) => !c.order_command).map((c, i): Row => {
-    const a = askedQuestion(c);
+  ...TODAY_CALLS.flatMap((c, i) => (c.order_command ? [] : [{ c, a: MAIN_STORED[i]! }])).map(({ c, a }, i): Row => {
     return { ...a, ...(c.screenshots ? { shots: [SHOT] } : {}), ...(i % 2 ? { answer: a.options?.[0] ?? 'typed words' } : {}) };
   }),
   // A question from before #96 and #59: no tier, no fields at all.
@@ -53,7 +55,7 @@ const ROWS: Row[] = [
   // Ledung's own permission-carrying questions: never rewritten.
   { question: 'Allow `npm publish`?', options: ['Allow once', 'Deny'], details: { tier: 'Process', refusal: { toolName: 'Bash', input: { command: 'npm publish' }, reason: 'r', toolUseId: 't' } } },
   { question: 'Allow the request?', options: ['Allow', 'Deny (recommended)'], details: { tier: 'Process' }, about_request: 'req-1' },
-  ...TODAY_CALLS.filter((c) => c.order_command).map((c): Row => askedQuestion(c)),
+  ...TODAY_CALLS.flatMap((c, i): Row[] => (c.order_command ? [MAIN_STORED[i]!] : [])),
   { question: 'Keep this order?', options: ['Keep it', 'End it'], details: { tier: 'Process', order: { orderId: 1 } as never } },
   { question: 'Workflow change', options: null, details: { title: 'Change', tier: 'Process', flowProposal: 3, review: { solving: 's', done: 'd' } } },
 ];
