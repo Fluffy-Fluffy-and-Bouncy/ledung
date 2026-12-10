@@ -319,3 +319,38 @@ test("ledung#306: a linked computer's screenshot given to ask_user is kept as Le
   assert.equal(after.headers['content-type'], 'image/webp');
   assert.equal(after.body, before.body);
 });
+
+// Issue #576 (acceptance round 1): a linked computer's log and image given in ask_user's new evidence.files form, through
+// the real chain, are kept as the question's own copies with their "linked:" mark, and the log reads back whole.
+test("ledung#576: a linked computer's log and image work in ask_user's evidence.files", { timeout: HANG_MS }, async () => {
+  const p = await pair('evfiles');
+  fs.writeFileSync(path.join(p.alpha, 'shot.png'), PNG);
+  const log = `${'a'.repeat(4000)}TAIL`;
+  fs.writeFileSync(path.join(p.alpha, 'run.log'), log);
+  await p.toPc('mac-alpha', 'pc-beta', 'Two files.', ['shot.png', 'run.log']);
+  const text = p.pc.store.undeliveredInbox('pc-beta')[0]!.text;
+  const [image, logFile] = [/"(linked:[0-9a-f]{16}\/shot\.png)"/, /"(linked:[0-9a-f]{16}\/run\.log)"/].map((re) => re.exec(text)?.[1]);
+  assert.ok(image && logFile, text);
+  const kept = temp('evfiles-copies');
+  p.pc.manager.containerCopiesDir = () => kept;
+
+  const session = new Session({
+    info: p.pc.store.getSession('pc-beta')!, store: p.pc.store, publish: () => {}, userName: 'Martin', management: management(p.pc),
+    runner: { cwd: p.beta, currentBranch: async () => null } as never,
+    gate: { mayStart: () => true, started: () => {}, ended: () => {} },
+  });
+  const options = await session.claudeOptions({ onLine: () => {}, onStderr: () => {} });
+  const ask = (options.mcpServers![LEDUNG_SERVER] as unknown as {
+    instance: { _registeredTools: Record<string, { handler(a: unknown, extra: unknown): Promise<{ content: { text: string }[]; isError?: boolean }> }> };
+  }).instance._registeredTools.ask_user!;
+  const asked = await ask.handler({
+    title: 'Does the export run?', tier: 'Process', options: ['Yes', 'No'],
+    evidence: { text: 'Run on the Mac.', files: [{ file: logFile, caption: 'the run' }, { file: image, caption: 'the page' }] },
+  }, {});
+  assert.equal(asked.isError, undefined, asked.content[0]!.text);
+  const q = p.pc.store.listQuestions().find((x) => x.sessionId === 'pc-beta')!;
+  const files = q.details!.evidenceFiles!;
+  assert.deepEqual(files.map((f) => [shownFile(f.file), f.kind, f.caption]), [['linked: run.log', 'text', 'the run'], ['linked: shot.png', 'image', 'the page']]);
+  for (const f of files) assert.match(f.file, /^kept:[0-9a-f]{32}\/linked: /, 'kept as the question\'s own copy');
+  assert.equal(p.pc.manager.readEvidenceText(q.id, 0).content, log);
+});

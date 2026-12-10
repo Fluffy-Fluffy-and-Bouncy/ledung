@@ -655,6 +655,8 @@ export function ledungToolServer(h: ToolHandlers, describe?: DescribeTools): Mcp
       `${who}'s answer moves the run by itself, and you are told where it went; don't report it with flow_step. End your turn now; don't wait or poll.`;
   };
   // An evidence file (issue #576): any question's evidence.files, and a review's older review.evidence.
+  // Their arrays have no schema maximum: evidenceOf refuses more than MAX_EVIDENCE_FILES in a plain sentence, where the
+  // SDK's check would answer with its validation dump (issue #576, acceptance round 1, point 5).
   const evidenceFile = z.object({
     file: z.string().min(1).describe(h.role === 'manager' && h.board && !h.airgap
       ? 'A PNG, JPEG, GIF or WebP image, a .txt, .log or .md file, or audio or video, inside your project folder and relative to it (limits under evidence.files), or a "board:" file from a board post you received.'
@@ -691,7 +693,7 @@ export function ledungToolServer(h: ToolHandlers, describe?: DescribeTools): Mcp
           z.string().min(1),
           z.object({
             text: z.string().min(1).optional().describe('What you checked, in Markdown: test results, quotes, links. Shown folded.'),
-            files: z.array(evidenceFile).min(1).max(MAX_EVIDENCE_FILES).optional().describe(`Files that show it, on any question, no verdict per file; at most ${MAX_EVIDENCE_FILES}, and ${MAX_REQUEST_FILES} with the screenshots. ` +
+            files: z.array(evidenceFile).min(1).optional().describe(`Files that show it, on any question, no verdict per file; at most ${MAX_EVIDENCE_FILES}, and ${MAX_REQUEST_FILES} with the screenshots. ` +
               'PNG, JPEG, GIF or WebP up to 5 MB; .txt, .log or .md up to 512 KB (.md is shown rendered); audio (WAV, MP3, Ogg, Opus, FLAC, M4A, AAC) and video (MP4, M4V, MOV, WebM, OGV) of any size, ' +
               'played from your folder and not copied, so leave the file in place; not from a container project. Each is checked when you ask; another kind, or a file outside your folder, is refused.'),
           }),
@@ -732,7 +734,7 @@ export function ledungToolServer(h: ToolHandlers, describe?: DescribeTools): Mcp
           solving: z.string().min(1).describe('Required: what we were trying to solve, in plain terms, two or three sentences, no file names. Markdown.'),
           done: z.string().min(1).describe('Required: what the change does, in the same plain terms. Markdown.'),
           notes: z.string().min(1).optional().describe("Optional notes: the code review's verdict, what was not tested, anything worth a look. Markdown."),
-          evidence: z.array(evidenceFile).min(1).max(MAX_EVIDENCE_FILES).optional().describe('Older form of evidence.files; prefer that. Not both.'),
+          evidence: z.array(evidenceFile).min(1).optional().describe('Older form of evidence.files; prefer that. Not both.'),
         }).optional().describe(
           `A review's sections, for ${who}'s functional sign-off on a finished change: give title and review (normally tier "Blocks a finished PR"), and refs. ` +
             `It signs off unless sign_off is false (then its sections are context only). The answer is "Accepted." with an optional note, or "Changes needed:" with what to change. ` +

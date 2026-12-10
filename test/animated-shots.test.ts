@@ -145,7 +145,8 @@ test('a GIF or WebP that is not one is refused, and the refusals name the kinds 
   const bmpShot = await shot('clips/walk.bmp');
   assert.match(bmpShot.content[0]!.text, /clips\/walk\.bmp is not a PNG, JPEG, GIF or WebP image\./);
   const bmpEvidence = await evidence('clips/walk.bmp');
-  assert.match(bmpEvidence.content[0]!.text, /only PNG, JPEG, GIF and WebP images and \.txt, \.log or \.md text files/);
+  // One plain sentence: "can't be attached" once, and audio and video named (issue #576, acceptance round 1, point 5).
+  assert.match(bmpEvidence.content[0]!.text, /^Evidence 1 \(clips\/walk\.bmp\) can't be attached: clips\/walk\.bmp is none of the kinds evidence takes: a PNG, JPEG, GIF or WebP image; a \.txt, \.log or \.md text file; audio \(WAV, MP3, Ogg, Opus, FLAC, M4A, AAC\); or video \(MP4, M4V, MOV, WebM, OGV\)\. Nothing was asked\.$/);
   assert.equal(store.listQuestions().length, 0, 'nothing was asked');
 
   // Positive branch: the real ones in the same folder are taken.

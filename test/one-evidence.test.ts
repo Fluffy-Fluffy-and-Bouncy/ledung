@@ -49,12 +49,12 @@ function askUser() {
     },
     withdraw: () => '',
   };
-  const tool = (ledungToolServer(h).instance as unknown as { _registeredTools: Record<string, { handler(a: unknown): Promise<{ content: { text: string }[]; isError?: boolean }> }> })._registeredTools['ask_user']!;
+  const tool = (ledungToolServer(h).instance as unknown as { _registeredTools: Record<string, { inputSchema: { safeParse(a: unknown): { success: boolean } }; handler(a: unknown): Promise<{ content: { text: string }[]; isError?: boolean }> }> })._registeredTools['ask_user']!;
   const call = async (args: Record<string, unknown>) => {
     const r = await tool.handler(args);
     return { text: r.content[0]!.text, isError: !!r.isError };
   };
-  return { asked, call };
+  return { asked, call, schema: tool.inputSchema };
 }
 
 const SHOT: QuestionShot = { path: 'a.png', group: 'G', lookFor: 'x', doneWhen: null, facts: [], opinions: [] };
@@ -132,6 +132,12 @@ test('rules that stay: some context, files once, options or decisions, a pick na
   await refused({ ...REVIEW, review: { ...REVIEW.review, done: ' ' } }, /^A review needs review\.solving and review\.done together/);
   await refused({ ...REVIEW, review: { ...REVIEW.review, evidence: [{ file: 'a.png', caption: 'a' }] }, evidence: { files: [{ file: 'b.png', caption: 'b' }] } }, /^Give the files once, in evidence\.files/);
   await refused({ title: 'T', tier: 'Process', evidence: { files: Array.from({ length: 11 }, (_, i) => ({ file: `f${i}.png`, caption: 'x' })) } }, /at most 10 evidence files; this has 11\. Split it into two requests\. Nothing was asked\.$/);
+  // Eleven pass the tool's schema, in either form, so they reach that sentence rather than the SDK's validation dump
+  // (acceptance round 1, point 5); the older review.evidence is refused in the same words.
+  const eleven = Array.from({ length: 11 }, (_, i) => ({ file: `f${i}.png`, caption: 'x' }));
+  assert.equal(askUser().schema.safeParse({ title: 'T', tier: 'Process', evidence: { files: eleven } }).success, true);
+  assert.equal(askUser().schema.safeParse({ ...REVIEW, review: { ...REVIEW.review, evidence: eleven } }).success, true);
+  await refused({ ...REVIEW, review: { ...REVIEW.review, evidence: eleven } }, /^A request holds at most 10 evidence files; this has 11\. Split it into two requests\. Nothing was asked\.$/);
   await refused({ title: 'T', tier: 'Process', screenshots: Array.from({ length: 35 }, () => ({ file: 'a.png', look_for: 'x' })), evidence: { files: Array.from({ length: 6 }, () => ({ file: 'b.png', caption: 'x' })) } }, /at most 40 files, screenshots and evidence files together; this has 41/);
   await refused({ title: 'T', tier: 'Process', options: OPTIONS, decisions: [{ key: 'd1', title: 'D', options: OPTIONS }, { key: 'd2', title: 'E', options: OPTIONS }] }, /^Give options or decisions, not both/);
   await refused({ title: 'T', tier: 'Process', sign_off: true, opinions: [{ who: 'M', pick: 'a' }] }, /^Opinions beside a sign-off are views on the whole request and pick no option/);

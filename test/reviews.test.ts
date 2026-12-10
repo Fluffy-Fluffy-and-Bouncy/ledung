@@ -88,7 +88,8 @@ test('a review without its sections is refused; any other block may go beside it
   assert.match((await call({ ...REVIEW, about_request: 'req-12345678' })).text, /^review go with a request of your own, not with about_request/);
   const picked = await call({ ...REVIEW, opinions: [{ who: 'R', pick: 'a' }] });
   assert.match(picked.text, /^Opinions beside a review are views on the whole request and pick no option/);
-  assert.equal(schema.safeParse({ ...REVIEW, review: { ...REVIEW.review, evidence: Array.from({ length: 11 }, () => REVIEW.review.evidence[0]) } }).success, false, 'at most 10 files');
+  // More than 10 files pass the schema and are refused by the handler in a plain sentence (#576, acceptance round 1).
+  assert.match((await call({ ...REVIEW, review: { ...REVIEW.review, evidence: Array.from({ length: 11 }, () => REVIEW.review.evidence[0]) } })).text, /^A request holds at most 10 evidence files; this has 11\./);
   assert.equal(schema.safeParse({ ...REVIEW, review: { ...REVIEW.review, evidence: [{ file: 'a.png' }] } }).success, false, 'each with a caption');
   assert.equal(asked.length, 0, 'nothing was asked');
 });
@@ -144,7 +145,7 @@ test('through the real chain: evidence files are checked when asked, a bad one s
   const ask = await askTool(session);
   for (const [file, reason] of [
     ['../outside.log', /Only files inside the project folder/],
-    ['.env', /only PNG, JPEG, GIF and WebP images and \.txt, \.log or \.md text files/],
+    ['.env', /is none of the kinds evidence takes: a PNG, JPEG, GIF or WebP image; a \.txt, \.log or \.md text file; audio \(WAV, MP3, Ogg, Opus, FLAC, M4A, AAC\); or video \(MP4, M4V, MOV, WebM, OGV\)\./],
     ['missing.png', /There is no file/],
   ] as const) {
     const bad = await ask.handler({ ...REVIEW, review: { ...REVIEW.review, evidence: [REVIEW.review.evidence[0], { file, caption: 'x' }] } }, {});
