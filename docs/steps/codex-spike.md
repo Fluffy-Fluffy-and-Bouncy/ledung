@@ -21,11 +21,11 @@ are in [codex-spike/](codex-spike/).
   question says otherwise, then one-line `turn/start` prompts.
 - **Model:** `model/list` offered `gpt-6.2-sol` (default), `gpt-6.2-astra`, `gpt-6.1-terra`, `gpt-6.1-sol`,
   `gpt-6-astra`, `gpt-6-sol`, `gpt-6-luna` ("Fast and affordable model for easier tasks") and
-  `gpt-5.6-luna`. All runs used `gpt-6-luna` at `low` effort, except two Q3 runs on `gpt-6.2-sol` (below).
+  `gpt-5.6-luna`. All runs used `gpt-6-luna` (four Q3 runs used `gpt-6.2-sol`, below). Only Q1 set an effort (`low`); the others sent none, so the model's default applied (`medium` for `gpt-6-luna`).
 - 26 runs, 25 turns: the account's 5-hour window went from 0 % to 1 % used.
 - Run it again: `CODEX_BIN=<codex> CODEX_HOME=<sign-in folder> SPIKE_DIR=<scratch> node
   docs/steps/codex-spike/spike.mjs <probe|q1|q2|q3|q4> [--host <host file>] [--variant baseline|profile]
-  [--select field|config] [--model <id>] [--with-profile]`.
+  [--select field|config] [--model <id>] [--with-profile] [--profile-json <config JSON>]`. The last two Q3 rows used `--variant profile --select config --profile-json`, with the JSON given under the Q3 table.
 
 In the exchanges below, ids and timestamps are cut short (`…`), the scratch folder is `<spike>`, and the
 account's own details (e-mail, user and account ids) are left out.
@@ -114,8 +114,12 @@ answered "Operation not permitted" **without running anything**, because Codex t
 | Same profile, the `deny` on an unrelated path | yes | yes | no | yes, exit 0 |
 | A profile that reads only `:minimal` (the file not readable, no `deny`) | yes | no | no | **no** |
 
+The last two rows' `--profile-json`:
+`{"permissions":{"spike":{"filesystem":{"/":"read",":project_roots":{".":"write"},"<spike>/elsewhere.txt":"deny"}}}}`
+and `{"permissions":{"spike":{"filesystem":{":minimal":"read",":project_roots":{".":"write"}}}}}`.
+
 The baseline is the gap the research named (§4.1): **a read-only sandbox reads anything, with no prompt**.
-`gpt-6.2-sol` (two runs before the nonce was added) gave the same outcome: the baseline read the file, the deny run did not.
+`gpt-6.2-sol` (four runs, two baseline and deny pairs, before the nonce was added) gave the same outcome: the baseline read the file, the deny run did not.
 
 **What works:** the profile goes in `thread/start`'s free-form `config`, and `default_permissions` selects it:
 
