@@ -646,8 +646,21 @@ export function ledungToolServer(h: ToolHandlers, describe?: DescribeTools): Mcp
     const decisions = moving.length
       ? args.decisions!.map((x) => (x.key === moving[0]!.key ? { ...x, options: checked.options as QuestionOption[] } : x))
       : args.decisions;
+    // Plain labels beside screenshots are answered on the request's page, so the stored options must carry the outcome
+    // each leads to: writeUp has checked every label is one of the block's words (code review of PR #577, finding 1).
+    let options = checked.options as AskArgs['options'];
+    let opinions = args.opinions;
+    const labels = checked.options;
+    if (!moving.length && !signs && args.screenshots?.length && labels?.length && labels.every((o) => typeof o === 'string')) {
+      options = (labels as string[]).map((l, i) => {
+        const text = l.replace(RECOMMENDED_LABEL, '');
+        return { key: String(i + 1), text, answer: l, outcome: text.replace(/[.!]+$/, '') };
+      });
+      const picked = (labels as string[]).findIndex((l) => RECOMMENDED_LABEL.test(l));
+      if (picked >= 0) opinions = [{ who: '', pick: String(picked + 1) }, ...(opinions ?? [])];
+    }
     // The step says the tier (#351): a review and a question are not all "Blocks a finished PR", whatever is given.
-    const asked = askedQuestion({ ...args, tier: checked.tier, ...(moving.length ? { decisions } : { options: checked.options as AskArgs['options'] }) });
+    const asked = askedQuestion({ ...args, tier: checked.tier, opinions, ...(moving.length ? { decisions } : { options }) });
     const q = await keepAndAsk(args, asked, { ...asked.details, run: checked.tag }, null);
     step.asked(q);
     const kind = presetName(q);

@@ -1553,6 +1553,28 @@ test('#576 at a question step screenshots beside the own options make one reques
   assert.equal(ports.runs.get('run-1')!.at, 'fix', 'moved by the pick, not by the answer text');
 });
 
+test('#576 at a question step plain outcome words beside screenshots move the run by the pick (review of PR #577, finding 1)', async () => {
+  const e = await engine();
+  const { ports, store, askUser, runs } = e;
+  await toDecide(e);
+  const asked = await askUser('manager-1', { run: 'run-1', block: 'decide', tier: 'Process', title: 'Cart total', issue: 'Round three.', screenshots: [{ file: 'a.png', look_for: 'the total' }], options: ['Go on (recommended)', 'Fix again'] });
+  assert.equal(asked.error, false, asked.text);
+  const q = store.getQuestion(1)!;
+  assert.equal(q.details!.v, 2);
+  const own = q.details!.decisions![0]!;
+  assert.equal(own.key, '');
+  assert.deepEqual(own.options.map((o) => [o.key, o.text, o.outcome]), [['1', 'Go on', 'Go on'], ['2', 'Fix again', 'Fix again']]);
+  assert.deepEqual(own.opinions, [{ who: '', pick: '1' }], '"(recommended)" stays the asker\'s pick');
+  const built = requestAnswer({ ...q, shots: [{ path: 'a.png', group: 'g', lookFor: 'x', doneWhen: null, facts: [], opinions: [] }] }, { decisions: [{ key: '', pick: '2' }], shots: [{ verdict: 'fail', note: 'cut off' }] }, 'Simon');
+  assert.ok('answer' in built, JSON.stringify(built));
+  assert.match(built.answer, /^Answer to request #1 "Cart total" \(2 parts\)\n\nQuestion — Cart total: Fix again\nScreenshot verdicts:/);
+  store.answerQuestion(1, built.answer, 'user', null, false, built.parts);
+  await runs.onAnswered(store.getQuestion(1)!);
+  const run = ports.runs.get('run-1')!;
+  assert.equal(run.at, 'fix', 'moved by the pick, not by the answer text');
+  assert.equal(run.history.at(-1)!.word, 'Fix again');
+});
+
 test('#576 sign_off without review moves a review step, and options beside it are information', async () => {
   const e = await engine();
   const { ports, store, askUser, runs } = e;
