@@ -9,6 +9,16 @@ together, are in [CHANGELOG.md](CHANGELOG.md). Online: https://projectledung.com
 ([docs/changes/README.md](docs/changes/README.md)); `npm run publish:dev` and `npm run publish:public` fold them in
 here under the version they publish, and push the result to main.
 
+## v6.1 — 2026-12-11 08:44 CET
+- Any question can carry evidence files now, not only a review: give `evidence` as `{ text, files }` (#576)
+- Audio and video can be evidence: they play on the question page in the browser's own player, streamed from the project file, with a Download link when the browser can't play one and a "changed since asked" chip when the file changed after it was asked (#576)
+- A `.md` evidence file is shown rendered, folded with Show all, with a Rendered / Source switch and Copy; older questions' `.md` files too (#576)
+- A question's blocks combine freely: options beside a review's sign-off, a review without its sign-off (`sign_off: false`), one keyed decision on its own; screenshots asked with options now answer the options beside the verdicts (#576)
+- At a workflow's review step `sign_off` alone moves the run, and at a question step options at the top move it beside screenshots, plain outcome words as well as options with outcomes (#576)
+- A refused evidence file now says in one sentence which kinds evidence takes, audio and video included, and more than 10 evidence files are refused in plain words instead of a validation dump (#576)
+- Sessions can hand one read-only job (a review, a summary, a search) to OpenAI's Codex with the new `codex_job` tool and get its answer back; off unless `"codex": {"enabled": true}` is in the config, and refused in lockdown level B and container projects (#573, #56)
+- A Codex job's tokens show in its session's usage, marked "Codex job (OpenAI)", and are never published with a Claude account's usage (#573)
+
 ## v6 — 2026-12-09 17:07 CET
 The public release. Everything since v5: v5.1, v5.2, v5.3, v5.4, v5.5, v5.6, v5.7, v5.8, v5.9, v5.10, v5.11, v5.12, v5.13, v5.14.
 
