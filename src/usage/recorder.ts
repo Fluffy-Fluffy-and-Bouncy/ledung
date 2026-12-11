@@ -30,8 +30,11 @@ export interface UsageRecord {
   machine: string;
   /** The Claude account ("default": the computer's own login). */
   account?: string;
-  /** 'compaction': a /compact's own model call, from the result's totals; otherwise a call of a turn. */
-  kind?: 'call' | 'compaction';
+  /**
+   * 'compaction': a /compact's own model call, from the result's totals; 'codex': a Codex job the session handed off
+   * (issue #573), on account CODEX_ACCOUNT; otherwise a call of a turn.
+   */
+  kind?: 'call' | 'compaction' | 'codex';
 }
 
 export interface SessionFacts {
@@ -54,6 +57,12 @@ export interface LimitRecord {
 }
 
 const MACHINE = os.hostname();
+
+/**
+ * The account a Codex job's usage is recorded under (issue #573): never a Claude account's, so no Claude plan counts
+ * it; the space and brackets keep it from ever being a Claude account's name (ACCOUNT_NAME).
+ */
+export const CODEX_ACCOUNT = 'Codex (OpenAI)';
 
 export class UsageRecorder {
   /**

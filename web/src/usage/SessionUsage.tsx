@@ -53,7 +53,7 @@ export function SessionUsagePanel({ sessionId, onClose }: { sessionId: string; o
                 short: new Date(c.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
                 values: { [c.model]: c.tokens },
                 textured: !!c.subagent,
-                note: [c.compaction ? 'Compaction' : '', c.subagent ? `Subagent: ${c.subagent}` : '', `Started by: ${TRIGGER_LABEL[c.trigger] ?? c.trigger}`].filter(Boolean).join(' · '),
+                note: [c.compaction ? 'Compaction' : '', c.codex ? 'Codex job (OpenAI)' : '', c.subagent ? `Subagent: ${c.subagent}` : '', `Started by: ${TRIGGER_LABEL[c.trigger] ?? c.trigger}`].filter(Boolean).join(' · '),
               }))}
               series={usage.models.map((m) => ({ key: m, label: m, color: color(m) }))}
               emptyText="No model calls recorded yet."

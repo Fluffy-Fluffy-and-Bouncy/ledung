@@ -477,6 +477,23 @@ const Config = z.object({
    * always one; a remote on any other host is not looked up.
    */
   githubHosts: z.array(z.string().trim().toLowerCase().regex(/^[a-z0-9.-]+$/, 'Give a host name, such as github.example.com.')).max(20).default([]),
+  /**
+   * Codex jobs (issue #573, Phase 1 of #56): codex_job, a session tool that hands one bounded, read-only job to
+   * OpenAI's Codex in the session's folder and returns its answer. Off by default (the issue's Done list); read live,
+   * so a session started after a change gets the tool, and a running one's call is refused once it is off.
+   */
+  codex: z.object({
+    $comment: z.string().optional(),
+    enabled: z.boolean().default(false),
+    /** The Codex program: a full path; default `codex` on the PATH. */
+    program: z.string().min(1).refine((v) => path.isAbsolute(v), 'codex.program is a full path to Codex.').optional(),
+    /** Codex's sign-in folder (CODEX_HOME); default Codex's own (~/.codex). */
+    home: z.string().min(1).refine((v) => path.isAbsolute(v), 'codex.home is a full path to a folder.').optional(),
+    /** The model a job runs on; default Codex's own. */
+    model: z.string().min(1).optional(),
+    /** How long a job may run before it is stopped. */
+    timeoutMinutes: z.number().int().min(1).max(60).default(10),
+  }).default({ enabled: false, timeoutMinutes: 10 }),
   board: BoardSetting,
   remote: RemoteSetting,
   relayJoin: RelayJoinSetting,
@@ -640,6 +657,7 @@ export const SETTING_RELOAD = {
   claudeExecutable: 'live',
   windowsShell: 'live',
   githubHosts: 'live',
+  codex: 'live',
   board: 'restart',
   remote: 'restart',
   relayJoin: 'restart',

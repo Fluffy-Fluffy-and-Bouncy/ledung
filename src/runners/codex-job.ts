@@ -1,0 +1,281 @@
+// A Codex job (issue #573, Phase 1 of #56; brief step 8): one bounded, read-only job that a Claude session hands to
+// OpenAI's Codex through Ledung's codex_job tool. Ledung runs `codex exec --json` itself in the session's folder, the
+// prompt on its standard input, and returns Codex's final answer.
+//
+// What keeps it safe (research report §4.1, §4.2; docs/steps/codex-spike.md Q3):
+// - `codex exec` closes its input, so no approval can be answered: every job runs with approvals "never" under a
+//   permission profile of Ledung's own that reads, never writes and has no network. Nothing is written or run outside
+//   that sandbox, so there is nothing that would have to reach the person (brief section 5).
+// - A read-only sandbox still reads anything on disk (spike Q3): the profile denies Ledung's data folder (the sign-in
+//   token, the database), the hosts' sockets, the files of locked secrets and other projects' locked folders, the places Claude sessions
+//   are kept from (#104, #109). Before every job Ledung checks that this computer's sandbox really keeps a file in
+//   its data folder unread, and refuses the job when it does not (Codex's sandbox differs by system).
+// - The job gets no LEDUNG_* or ELECTRON_* variable (sessionEnv's rule); the Codex SDK's own `env` would replace the
+//   whole environment, and none would pass Ledung's, which is why Ledung starts Codex itself.
+// - The user's own Codex config, hooks, MCP servers and rules are not loaded (--ignore-user-config, --ignore-rules):
+//   they could add tools or allow commands this job must not have. The sign-in in CODEX_HOME is still used.
+import { spawn, execFile } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { sessionEnv } from './runner.ts';
+import { commandFor } from './claude-program.ts';
+import { boundarySettings } from '../sessions/boundary.ts';
+import { localSecretsDir, oldLocalSecretsDir } from '../secrets/runtime.ts';
+
+/** The Codex version this was built and tested with (research report §4.6: pin it). Another one still runs. */
+export const CODEX_TESTED_VERSION = '0.175.0';
+/** The permission profile's name in Codex's config. */
+const PROFILE = 'ledung_job';
+/** A job's answer longer than this is cut, so one job can't flood the session's context. */
+export const MAX_ANSWER = 100_000;
+
+export interface CodexSettings {
+  enabled: boolean;
+  program?: string;
+  home?: string;
+  model?: string;
+  timeoutMinutes: number;
+}
+
+/** What a job's answer reports: its final message, the thread, the model and the tokens. */
+export interface CodexResult {
+  answer: string;
+  threadId: string | null;
+  usage: { input: number; cachedInput: number; output: number; reasoning: number } | null;
+}
+
+/** Why the tool can't run here, or null. The order is the order a person would fix them in. */
+export function codexRefusal(o: { enabled: boolean; runner: 'local' | 'docker'; lockdownB: boolean }): string | null {
+  if (!o.enabled) return 'Codex jobs are switched off in Ledung\'s config ("codex": {"enabled": true} turns them on). Nothing was run.';
+  if (o.lockdownB) return 'Codex jobs are not available in a project in lockdown level B: a job would send the project\'s files to OpenAI. Nothing was run.';
+  if (o.runner === 'docker') return 'Codex jobs are not available in a container project yet: Codex runs on this computer, not in the container. Nothing was run.';
+  return null;
+}
+
+/** How to sign in, for the refusals. */
+export function signInHelp(s: Pick<CodexSettings, 'program' | 'home'>): string {
+  const home = s.home ? `CODEX_HOME="${s.home}" ` : '';
+  return `Sign in on this computer with \`${home}${s.program ?? 'codex'} login --device-auth\` (or \`codex login\`), then call it again.`;
+}
+
+/**
+ * The Codex program to run: the configured one, else the first `codex` on the PATH. On Windows the npm shim
+ * (`codex.cmd`) can't be started without a shell, so the JavaScript file it names runs with Node instead.
+ */
+export function findCodex(program: string | undefined, env: Record<string, string | undefined> = process.env, platform: NodeJS.Platform = process.platform): string | null {
+  const isFile = (f: string) => { try { return fs.statSync(f).isFile(); } catch { return false; } };
+  if (program) return isFile(program) ? program : null;
+  const win = platform === 'win32';
+  const p = win ? path.win32 : path.posix;
+  const names = win ? ['codex.exe', 'codex.cmd'] : ['codex'];
+  for (const dir of (env.PATH ?? env.Path ?? '').split(win ? ';' : ':').filter(Boolean)) {
+    for (const name of names) {
+      const file = p.join(dir, name);
+      if (!isFile(file)) continue;
+      if (!win || name.endsWith('.exe')) return file;
+      // npm's shim names its target relative to its own folder: node_modules\@openai\codex\bin\codex.js.
+      const target = p.join(dir, 'node_modules', '@openai', 'codex', 'bin', 'codex.js');
+      if (isFile(target)) return target;
+    }
+  }
+  return null;
+}
+
+/** The environment Codex runs with: Ledung's, without what no session inherits, and the configured sign-in folder. */
+export function codexEnv(base: NodeJS.ProcessEnv, home?: string): Record<string, string> {
+  const env = sessionEnv({ env: base });
+  if (home) env.CODEX_HOME = home;
+  return env;
+}
+
+/**
+ * What a job is kept from: what a Claude session's sandbox denies (boundary.ts: the data folder, the hosts' sockets,
+ * with their real paths; the data folder alone on Windows), the local sessions' files of locked secrets, which hold
+ * secret values in plain text outside the data folder (#468; code review of PR #582, finding 1), and the other
+ * projects' locked folders (#109).
+ */
+export function codexDenied(dataDir: string, lockedFolders: string[]): string[] {
+  const boundary = boundarySettings({ dataDir, ownLoginFolder: null }).sandbox?.filesystem.denyRead ?? [dataDir];
+  // By their real paths too: on macOS the temp folder is /var/… and really /private/var/….
+  const secrets = [localSecretsDir(dataDir), oldLocalSecretsDir(dataDir)].flatMap((d) => [d, realBeside(d)]);
+  return [...new Set([...boundary, ...secrets, ...lockedFolders])];
+}
+
+/** A path with its folder's real path, when that folder exists; the path itself otherwise. */
+function realBeside(p: string): string {
+  try {
+    return path.join(fs.realpathSync(path.dirname(p)), path.basename(p));
+  } catch {
+    return p;
+  }
+}
+
+/** A TOML string, as Codex's `-c key=value` reads one: JSON's escapes are TOML's for a basic string. */
+const toml = (s: string) => JSON.stringify(s);
+
+/**
+ * The permission profile, as `-c` overrides: everything readable but the denied paths, nothing writable, no network
+ * (a profile without a network entry has none; checked with `codex sandbox`, 2026-12-10). Selected with
+ * default_permissions, never the `sandbox` setting, which can't be combined with a profile (spike Q3).
+ */
+export function profileArgs(denied: string[]): string[] {
+  const entries = [`${toml('/')}=${toml('read')}`, ...[...new Set(denied)].map((d) => `${toml(d)}=${toml('deny')}`)];
+  return ['-c', `permissions.${PROFILE}.filesystem={${entries.join(',')}}`, '-c', `default_permissions=${toml(PROFILE)}`];
+}
+
+/** `codex exec`'s arguments for a job: the prompt comes on standard input ("-"). */
+export function execArgs(o: { cwd: string; denied: string[]; model?: string; schemaFile?: string }): string[] {
+  return [
+    'exec', '--json', '--ephemeral', '--skip-git-repo-check', '--ignore-user-config', '--ignore-rules',
+    '--cd', o.cwd,
+    ...profileArgs(o.denied),
+    '-c', `approval_policy=${toml('never')}`,
+    ...(o.model ? ['--model', o.model] : []),
+    ...(o.schemaFile ? ['--output-schema', o.schemaFile] : []),
+    '-',
+  ];
+}
+
+/**
+ * What `codex exec --json` printed, line by line: the last agent message is the answer; a failed turn or an error
+ * is the reason there is none. Lines that aren't JSON events (a warning) are skipped.
+ */
+export function readEvents(stdout: string): CodexResult & { error: string | null } {
+  let answer = '';
+  let threadId: string | null = null;
+  let usage: CodexResult['usage'] = null;
+  let error: string | null = null;
+  for (const line of stdout.split(/\r?\n/)) {
+    if (!line.trim().startsWith('{')) continue;
+    let e: any;
+    try { e = JSON.parse(line); } catch { continue; }
+    if (e?.type === 'thread.started' && typeof e.thread_id === 'string') threadId = e.thread_id;
+    else if (e?.type === 'item.completed' && e.item?.type === 'agent_message' && typeof e.item.text === 'string') answer = e.item.text;
+    else if (e?.type === 'turn.completed' && e.usage) {
+      const n = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : 0);
+      usage = { input: n(e.usage.input_tokens), cachedInput: n(e.usage.cached_input_tokens), output: n(e.usage.output_tokens), reasoning: n(e.usage.reasoning_output_tokens) };
+    } else if (e?.type === 'turn.failed') error = String(e.error?.message ?? 'the turn failed');
+    else if (e?.type === 'error' && typeof e.message === 'string') error = e.message;
+  }
+  return { answer, threadId, usage, error };
+}
+
+function run(command: string, args: string[], o: { env: Record<string, string>; cwd: string; input?: string; timeoutMs: number; signal?: AbortSignal }): Promise<{ code: number | null; stdout: string; stderr: string; timedOut: boolean }> {
+  return new Promise((resolve, reject) => {
+    const child = spawn(command, args, { cwd: o.cwd, env: o.env, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
+    let stdout = '';
+    let stderr = '';
+    let timedOut = false;
+    child.stdout.on('data', (d) => { stdout += d; });
+    // Codex's progress goes to stderr; only its end is kept, for a failure's reason.
+    child.stderr.on('data', (d) => { stderr = (stderr + d).slice(-8000); });
+    // On Windows the npm launcher (node codex.js) starts the native codex.exe, which killing the launcher leaves running
+    // with the pipes open: the whole tree goes (self-check finding 4). Elsewhere the launcher passes the signal on.
+    const stop = () => {
+      if (child.exitCode !== null || child.pid === undefined) return;
+      if (process.platform === 'win32') execFile('taskkill', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true }, () => {});
+      else child.kill();
+    };
+    const timer = setTimeout(() => { timedOut = true; stop(); }, o.timeoutMs);
+    // A stop that came before the start (during the sign-in or sandbox check) stops it at once (self-check finding 3).
+    if (o.signal?.aborted) stop();
+    else o.signal?.addEventListener('abort', stop, { once: true });
+    child.on('error', (e) => { clearTimeout(timer); reject(e); });
+    child.on('close', (code) => {
+      clearTimeout(timer);
+      o.signal?.removeEventListener('abort', stop);
+      resolve({ code, stdout, stderr, timedOut });
+    });
+    child.stdin.on('error', () => {});
+    child.stdin.end(o.input ?? '');
+  });
+}
+
+/** Whether Codex is signed in, by its own `login status`: Ledung never reads Codex's sign-in file. */
+export function signedIn(program: string, env: Record<string, string>): Promise<boolean> {
+  const { command, args } = commandFor(program);
+  return new Promise((resolve) => {
+    execFile(command, [...args, 'login', 'status'], { env, windowsHide: true, timeout: 20_000 }, (err) => resolve(!err));
+  });
+}
+
+/** What the sandbox check's script prints when the system refused its read: only a permission error counts. */
+export const DENIED_MARK = /^denied:(EPERM|EACCES)$/m;
+
+/**
+ * Whether this computer's Codex sandbox, with the job's profile, keeps a denied file unread: Node reads `canary`
+ * (inside a denied folder) under `codex sandbox` and prints the file, or `denied:<error code>`. It holds only when the
+ * script ran and the system refused the read for want of permission; a sandbox that didn't run (a Codex that takes
+ * other arguments, a profile it can't read) or a read that failed for another reason refuses the job (self-check
+ * finding 1), as does a read that succeeded.
+ */
+export async function sandboxHolds(program: string, env: Record<string, string>, cwd: string, denied: string[], canary: string, signal?: AbortSignal): Promise<boolean> {
+  const { command, args } = commandFor(program);
+  const read = `try { process.stdout.write(require('fs').readFileSync(${JSON.stringify(canary)}, 'utf8')) } catch (e) { process.stdout.write('denied:' + e.code + '\\n') }`;
+  try {
+    const r = await run(command, [...args, 'sandbox', '--cd', cwd, ...profileArgs(denied), '-P', PROFILE, '--', process.execPath, '-e', read], { env, cwd, timeoutMs: 30_000, signal });
+    return DENIED_MARK.test(r.stdout) && !r.stdout.includes(CANARY_TEXT);
+  } catch {
+    return false;
+  }
+}
+
+export const CANARY_TEXT = 'ledung-codex-canary';
+
+/** The canary file in Ledung's data folder, written when missing. */
+export function canaryFile(dataDir: string): string {
+  const file = path.join(dataDir, 'codex-canary');
+  if (!fs.existsSync(file)) fs.writeFileSync(file, `${CANARY_TEXT}\n`);
+  return file;
+}
+
+/**
+ * Runs one job. Throws a readable error: Codex missing or not signed in (with how to sign in), the sandbox not
+ * holding, the job failing or running out of time. `outputSchema`: the final answer's JSON Schema, if any.
+ */
+export async function runCodexJob(o: {
+  settings: CodexSettings;
+  cwd: string;
+  prompt: string;
+  outputSchema?: Record<string, unknown>;
+  denied: string[];
+  dataDir: string;
+  baseEnv?: NodeJS.ProcessEnv;
+  signal?: AbortSignal;
+}): Promise<CodexResult> {
+  const program = findCodex(o.settings.program);
+  if (!program) {
+    throw new Error(`Codex was not found${o.settings.program ? ` at ${o.settings.program}` : ' on the PATH'}. Install it (\`npm install -g @openai/codex@${CODEX_TESTED_VERSION}\`) or set "codex": {"program": "<full path>"} in Ledung's config; then ${signInHelp(o.settings).replace(/^Sign/, 'sign')} Nothing was run.`);
+  }
+  const env = codexEnv(o.baseEnv ?? process.env, o.settings.home);
+  // A call stopped during a check never starts the job (self-check finding 3).
+  const stopped = () => { if (o.signal?.aborted) throw new Error('The Codex job was stopped before it started. Nothing was run.'); };
+  if (!(await signedIn(program, env))) throw new Error(`Codex is not signed in${o.settings.home ? ` (sign-in folder ${o.settings.home})` : ''}. ${signInHelp(o.settings)} Nothing was run.`);
+  stopped();
+  if (!(await sandboxHolds(program, env, o.cwd, o.denied, canaryFile(o.dataDir), o.signal))) {
+    stopped();
+    throw new Error("Codex's sandbox on this computer did not keep Ledung's data folder unread, so no Codex job runs here. Nothing was run.");
+  }
+  stopped();
+  const tmp = o.outputSchema ? fs.mkdtempSync(path.join(os.tmpdir(), 'ledung-codex-')) : null;
+  try {
+    const schemaFile = tmp ? path.join(tmp, 'schema.json') : undefined;
+    if (schemaFile) fs.writeFileSync(schemaFile, JSON.stringify(o.outputSchema));
+    const { command, args } = commandFor(program);
+    const r = await run(command, [...args, ...execArgs({ cwd: o.cwd, denied: o.denied, model: o.settings.model, schemaFile })], {
+      env, cwd: o.cwd, input: o.prompt, timeoutMs: o.settings.timeoutMinutes * 60_000, signal: o.signal,
+    });
+    const out = readEvents(r.stdout);
+    if (r.timedOut) throw new Error(`The Codex job ran out of time after ${o.settings.timeoutMinutes} min and was stopped.`);
+    if (o.signal?.aborted) throw new Error('The Codex job was stopped.');
+    if (out.error || r.code !== 0) {
+      const why = out.error ?? (r.stderr.trim().split(/\r?\n/).at(-1) || `codex exited with ${r.code}`);
+      throw Object.assign(new Error(`The Codex job failed: ${why}`), { usage: out.usage, threadId: out.threadId });
+    }
+    const answer = out.answer.length > MAX_ANSWER ? `${out.answer.slice(0, MAX_ANSWER)}\n… [cut at ${MAX_ANSWER} characters]` : out.answer;
+    return { answer, threadId: out.threadId, usage: out.usage };
+  } finally {
+    if (tmp) fs.rmSync(tmp, { recursive: true, force: true });
+  }
+}

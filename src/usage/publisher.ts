@@ -16,6 +16,7 @@ import { BoardError } from '../board/types.ts';
 import { readPublishedUsage, STALE_AFTER_MS, USAGE_REPO as REPO, type SharedUsageEntry, type SharedUsageView, type UsagePublishChange, type UsagePublishView } from '../shared/published-usage.ts';
 import type { LimitInfo } from '../shared/protocol.ts';
 import { DEFAULT_ACCOUNT } from '../accounts/store.ts';
+import { CODEX_ACCOUNT } from './recorder.ts';
 import { buildPublishedUsage, contentKey, publishRange } from './publish-file.ts';
 import type { UsageSlices } from './publish-source.ts';
 import { parseUsageBranch, usageBranch, UsageRepo } from './publish-github.ts';
@@ -165,6 +166,8 @@ export class UsagePublisher {
   }
 
   private accountOn(s: Setting, account: string): boolean {
+    // Codex jobs' usage (issue #573) is no Claude account's: "all accounts" never starts publishing it.
+    if (account === CODEX_ACCOUNT) return false;
     return s.allAccounts || s.accounts.includes(account);
   }
 

@@ -20,7 +20,8 @@ import { toolDescriptions, type DescribeTools } from './tool-descriptions.ts';
 
 export const LEDUNG_SERVER = 'ledung';
 // The run tools (workflow part 3) only record and report; any session of a project that follows its flow has them.
-const SESSION_TOOLS = ['ask_user', 'withdraw_question', 'need_refused_call', 'compact_self', 'clear_self', 'flow_start', 'flow_step', 'flow_status', 'reserve', 'release'];
+// codex_job (issue #573) only reads and has no network (src/runners/codex-job.ts), and only where the person turned it on.
+const SESSION_TOOLS = ['ask_user', 'withdraw_question', 'need_refused_call', 'compact_self', 'clear_self', 'flow_start', 'flow_step', 'flow_status', 'reserve', 'release', 'codex_job'];
 const MANAGER_TOOLS = [
   'start_session', 'list_sessions', 'read_session', 'send_message', 'stop_session', 'archive_session', 'clear_session', 'compact_session',
   'answer_question', 'forward_answer', 'list_managers', 'message_manager',
@@ -270,6 +271,11 @@ export interface ToolHandlers {
     threads: number;
     gpus: string[];
   };
+  /**
+   * codex_job (issue #573): one bounded, read-only job for OpenAI's Codex in the session's folder. Left out: Codex jobs
+   * are switched off in Ledung's config, and the session has no such tool. Returns Codex's answer; throws why not.
+   */
+  codex?: { run(args: { prompt: string; outputSchema?: Record<string, unknown> }, signal?: AbortSignal): Promise<string> };
 }
 
 const text = (t: string) => ({ content: [{ type: 'text' as const, text: t }] });
@@ -900,6 +906,16 @@ export function ledungToolServer(h: ToolHandlers, describe?: DescribeTools): Mcp
         ...(several ? { gpu_device: z.string().min(1).max(120).optional().describe(`Which GPU: ${res.gpus.join(', ')}; default the first.`) } : {}),
       }, async (a) => safely(() => res.reserve(a as never))) as never,
       tool('release', 'Release your reservation now, when the heavy work is done or dropped.', {}, async () => safely(() => res.release())) as never,
+    );
+  }
+
+  const cx = h.codex;
+  if (cx) {
+    tools.push(
+      tool('codex_job', "Hand one bounded job (a review, a summary, a search) to OpenAI's Codex, a second model, and get its final answer. Codex works in your folder and can read files there but can't change anything, run network commands or ask questions; it doesn't see this conversation, so put everything it needs in the prompt. Takes minutes.", {
+        prompt: z.string().min(1).max(100_000).describe('The whole job for Codex: what to look at, what to answer, and how.'),
+        output_schema: z.record(z.string(), z.unknown()).optional().describe('A JSON Schema the final answer must follow; the answer is then that JSON.'),
+      }, async (a, extra) => safely(() => cx.run({ prompt: a.prompt, outputSchema: a.output_schema }, (extra as { signal?: AbortSignal } | undefined)?.signal))) as never,
     );
   }
 

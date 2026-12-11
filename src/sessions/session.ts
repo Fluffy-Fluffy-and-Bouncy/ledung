@@ -29,7 +29,7 @@ import { settingsAction, wordsFor, type Word } from './word.ts';
 import { promptAwayLine, classify, CLASSIFIER_REFUSED, decide as awayDecide, KIND_NAMES, mergeWithoutReview, FLOOR_TIMEOUT_MS, formatLog, orderedMergeFloors, type Away, type AwayDecision, type Floor, type ViewPr } from './away.ts';
 import type { AwayInfo } from '../shared/protocol.ts';
 import { deskQuestion, questionText, type QuestionDetails, type RefusalDetails } from '../shared/questions.ts';
-import { compactionUsage, contextAfterCompact, UsageRecorder, type SessionFacts } from '../usage/recorder.ts';
+import { CODEX_ACCOUNT, compactionUsage, contextAfterCompact, UsageRecorder, type SessionFacts } from '../usage/recorder.ts';
 import { findTickets } from '../usage/links.ts';
 import { projectRepo, type PullRequestPoller } from './pr-poll.ts';
 import { helperToolServer, type HelperHandlers } from './helper-tools.ts';
@@ -57,6 +57,7 @@ import { installStandIn, updateStandIn, withStandIn } from '../gh/install.ts';
 import type { StandInSession } from '../gh/stand-in.ts';
 import { airgapEnvironment, airgapSettings, airgapTempFolder, makeAirgapTempFolder, othersSettings, versionProblem, withAirgapSettings, withOthersSettings } from '../projects/lockdown.ts';
 import { userDataDir } from '../platform/paths.ts';
+import { codexDenied, codexRefusal, runCodexJob, type CodexResult, type CodexSettings } from '../runners/codex-job.ts';
 import { startShell, SHELL_TIMEOUT_MS, type ShellKind, type ShellRun } from '../runners/shell-run.ts';
 import { bashModeText } from './bang.ts';
 import type { SessionSecrets } from '../secrets/live.ts';
@@ -90,6 +91,8 @@ let kindDroppedExercised = false;
 let byHandExercised = false;
 /** The EXERCISED line of issue #150, once per run. */
 let subagentGrantExercised = false;
+/** The EXERCISED line of issue #573, once per run. */
+let codexJobExercised = false;
 
 /** Notes for after a call, one per line; undefined when there are none. */
 function joinNotes(...notes: (string | undefined)[]): string | undefined {
@@ -335,6 +338,11 @@ export interface SessionOptions {
   trackerAsked?: ((project: string) => void) | null;
   /** It ended (issue #513 part 4): the Outbox reads its stand-in gh's journal and removes its folder. */
   ended?: (() => void) | null;
+  /**
+   * Codex jobs (issue #573): the config's settings as they are now, and the other projects' locked folders a job is
+   * kept from; both read at each call. None: no codex_job tool (the Ledung Helper).
+   */
+  codex?: { settings: () => CodexSettings; lockedFolders: () => string[] } | null;
 }
 
 /** A PreToolUse answer that refuses the call. */
@@ -520,6 +528,7 @@ export class Session {
   /** It started with the stand-in gh on PATH (issue #513 part 2), so a changed signature rewrites its file. */
   private ghStandIn = false;
   private readonly airgap: NonNullable<SessionOptions['airgap']> | null;
+  private readonly codex: NonNullable<SessionOptions['codex']> | null;
   /** Level B on this computer: the session's own temp folder, made at each start (lockdown.ts). */
   private airgapTmp: string | null = null;
   /** The Claude Code program to start, when not the SDK's own copy (issue #341); set at every start and resume. */
@@ -605,6 +614,7 @@ export class Session {
     this.trackerAsked = opts.trackerAsked ?? null;
     this.onEnded = opts.ended ?? null;
     this.airgap = opts.airgap ?? null;
+    this.codex = opts.codex ?? null;
     this.remote = opts.remoteControl
       ? new RemoteControl(opts.remoteControl, () => this.publish({ type: 'session', session: this.info }), (text) => this.record('event', { text }))
       : null;
@@ -1575,6 +1585,8 @@ export class Session {
         release: () => this.gate.release!(this.id),
         ...(this.gate.resourceFacts?.() ?? { threads: 0, gpus: [] }),
       } : undefined,
+      // Only while the config has Codex jobs on (issue #573): off, the session has no such tool.
+      codex: this.codex?.settings().enabled ? { run: (args, signal) => this.codexJob(args, signal) } : undefined,
     };
     const instructionsText = this.helper ? null : instructions(tools);
     this.noteInstructionsLaunched(instructionsText);
@@ -1809,6 +1821,62 @@ export class Session {
   private readForStart(file: string, local: boolean, projectFolder: string): Promise<string | null> {
     if (local) return readInsideProject(projectFolder, file);
     return this.runner.readProjectFile(path.posix.relative(this.runner.cwd, file));
+  }
+
+  /**
+   * codex_job (issue #573): refused when switched off since the session started, in lockdown level B or in a
+   * container; otherwise one read-only job in the session's folder, kept from Ledung's data folder, the hosts' sockets
+   * and other projects' locked folders (as the session itself is, #104 and #109). The job and its tokens go in the
+   * session's history and usage, marked as Codex, whether it answered or failed.
+   */
+  private async codexJob(args: { prompt: string; outputSchema?: Record<string, unknown> }, signal?: AbortSignal): Promise<string> {
+    const settings = this.codex!.settings();
+    const refused = codexRefusal({ enabled: settings.enabled, runner: this.runner.kind, lockdownB: !!this.airgap });
+    if (refused) throw new Error(refused);
+    const dataDir = userDataDir();
+    const denied = codexDenied(dataDir, this.codex!.lockedFolders());
+    const started = Date.now();
+    this.record('event', { text: `Codex job started${settings.model ? ` (${settings.model})` : ''}.` });
+    let result: CodexResult | null = null;
+    let failure: string | null = null;
+    try {
+      result = await runCodexJob({ settings, cwd: this.runner.cwd, prompt: args.prompt, outputSchema: args.outputSchema, denied, dataDir, signal });
+      if (!codexJobExercised) {
+        codexJobExercised = true;
+        exercisedLine('EXERCISED #573 a Codex job answered a session');
+      }
+      return result.answer || '(Codex gave no answer.)';
+    } catch (e) {
+      const failed = e as Error & Partial<Pick<CodexResult, 'usage' | 'threadId'>>;
+      result = { answer: '', usage: failed.usage ?? null, threadId: failed.threadId ?? null };
+      failure = failed.message.split(/(?<=\.) /)[0] ?? failed.message;
+      throw e;
+    } finally {
+      const seconds = Math.round((Date.now() - started) / 1000);
+      const u = result?.usage;
+      const tokens = u ? `, ${(u.input + u.output).toLocaleString('en')} tokens` : '';
+      this.record('event', { text: failure ? `Codex job failed after ${seconds} s${tokens}: ${failure}` : `Codex job answered after ${seconds} s${tokens}.` });
+      if (u) this.recordCodexUsage(u, result!.threadId, settings.model);
+    }
+  }
+
+  /**
+   * A Codex job's tokens as one usage record of the calling session (issue #573): model "codex/<model>", kind "codex"
+   * and account CODEX_ACCOUNT, so it is told apart from Claude's calls and never counts towards a Claude account's plan.
+   * Codex counts cached input inside its input, as OpenAI does; the record keeps them apart, as Claude's are.
+   */
+  private recordCodexUsage(u: NonNullable<CodexResult['usage']>, threadId: string | null, model: string | undefined): void {
+    try {
+      const facts = this.usageFacts();
+      this.store.addUsage({
+        ...facts, account: CODEX_ACCOUNT, kind: 'codex',
+        messageId: `codex:${threadId ?? randomUUID()}`, at: Date.now(), model: `codex/${model ?? 'default'}`,
+        input: Math.max(0, u.input - u.cachedInput), cacheRead: u.cachedInput, cacheWrite: 0, output: u.output,
+        thinking: u.reasoning || null, cost: null, subagent: null, trigger: this.usage.currentTrigger, machine: os.hostname(),
+      });
+    } catch (e) {
+      console.error(`Codex usage for session ${this.id}: ${(e as Error).message}`);
+    }
   }
 
   private usageFacts(): SessionFacts {
