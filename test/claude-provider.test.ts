@@ -73,7 +73,7 @@ test("the session's prompts reach Claude Code as user messages: text, images bef
   const got: SDKUserMessage[] = [];
   for await (const m of claudePrompts(queue)) {
     got.push(m);
-    // Closing ends the stream; what is still queued then is dropped, as before.
+    // Closing ends the stream once the reader has taken everything queued.
     if (got.length === 4) queue.close();
   }
   assert.deepEqual(got, [
