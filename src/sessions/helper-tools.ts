@@ -2,7 +2,9 @@
 // managers' names, so the approvals that already guard them apply unchanged: add_project and create_project are
 // always the person's to approve (USER_APPROVED_TOOLS), set_project_settings and set_project_basics go through the
 // settings hook, which asks the person for a change that loosens what reaches them. No session, manager or board tool.
-import { createSdkMcpServer, tool, type McpSdkServerConfigWithInstance } from '@anthropic-ai/claude-agent-sdk';
+import type { McpSdkServerConfigWithInstance } from '@anthropic-ai/claude-agent-sdk';
+import { claudeToolServer } from '../providers/claude.ts';
+import { tool, type LedungToolSet } from '../providers/tools.ts';
 import { z } from 'zod';
 import { EFFORT_LEVELS, PERMISSION_MODES, type PermissionMode } from '../shared/protocol.ts';
 import { SETTINGS_PATCH, type SettingsPatch } from '../projects/settings-tools.ts';
@@ -62,7 +64,13 @@ function projectArgs(a: ProjectInput): Omit<ProjectArgs, 'folder'> {
   return { name: a.name, model: a.model, effort: a.effort, permissionMode: a.permission_mode, managerGrant: a.manager_grant, account: a.account, lockdown: a.lockdown };
 }
 
+/** The helper's tools as Claude Code's in-process MCP server. */
 export function helperToolServer(who: string, h: HelperHandlers, describe?: DescribeTools): McpSdkServerConfigWithInstance {
+  return claudeToolServer(helperTools(who, h, describe));
+}
+
+/** The helper's tools, defined once for every provider (issue #578). */
+export function helperTools(who: string, h: HelperHandlers, describe?: DescribeTools): LedungToolSet {
   const project = z.string().min(1).describe('The project name, as list_projects shows it.');
   const tools = [
     tool('setup_status', `The setup's steps as Ledung keeps them: which are done or skipped, the current one, and the setup's project.`, {}, async () => safely(() => h.setupStatus())) as never,
@@ -116,5 +124,5 @@ export function helperToolServer(who: string, h: HelperHandlers, describe?: Desc
   ];
   // A refused call to one of these is described to the person by them (issue #399).
   describe?.(toolDescriptions(tools as unknown as { name: string; description?: string }[]));
-  return createSdkMcpServer({ name: LEDUNG_SERVER, version: '1.0.0', alwaysLoad: true, instructions: helperInstructions(who), tools });
+  return { name: LEDUNG_SERVER, instructions: helperInstructions(who), tools };
 }

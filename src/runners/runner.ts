@@ -2,7 +2,6 @@
 // The session host does the starting and stopping (src/host/); the runner only describes it.
 // Everything else in Ledung is the same whichever runner a session uses.
 import { execFile } from 'node:child_process';
-import type { SpawnOptions } from '@anthropic-ai/claude-agent-sdk';
 import type { LaunchSpec } from '../host/protocol.ts';
 import type { GhAnswer, GitState } from '../sessions/pr-poll.ts';
 import type { ShellKind, ShellSpawn } from './shell-run.ts';
@@ -23,10 +22,10 @@ export interface Runner {
    */
   claudeProgram?(): Promise<ClaudeChoice>;
   /**
-   * Turns what the Agent SDK would start into what the host should start, and how to stop it. `secrets`: the
-   * session's locked secrets (issue #468), whose values are in options.env; never put on a command line.
+   * Turns what the session's agent would start into what the host should start, and how to stop it. `secrets`: the
+   * session's locked secrets (issue #468), whose values are in input.env; never put on a command line.
    */
-  launchSpec(options: SpawnOptions, secrets?: LaunchSecrets): LaunchSpec;
+  launchSpec(input: LaunchInput, secrets?: LaunchSecrets): LaunchSpec;
   /** The git branch of the session's folder, or null if it isn't a repository (step 5). */
   currentBranch(): Promise<string | null>;
   /**
@@ -65,6 +64,17 @@ export interface Runner {
 }
 
 /**
+ * What a session's agent asks to start, whichever agent it is (issue #578): the Agent SDK's spawn request for Claude
+ * Code has this shape, and another provider builds one. The environment always goes through sessionEnv.
+ */
+export interface LaunchInput {
+  command: string;
+  args: string[];
+  cwd?: string;
+  env: Record<string, string | undefined>;
+}
+
+/**
  * A session's locked secrets at its launch (issue #468): the variables whose values options.env carries, and the
  * env file Claude Code sources before each Bash command (CLAUDE_ENV_FILE) with its fixed text.
  */
@@ -95,8 +105,8 @@ export const PLUGIN_FILES = { config: ['settings.json', 'plugins/installed_plugi
  */
 const NOT_INHERITED = ['LEDUNG_', 'ELECTRON_'];
 
-/** The environment for Claude Code: what the SDK passes, without the variables NOT_INHERITED names. */
-export function sessionEnv(options: Pick<SpawnOptions, 'env'>): Record<string, string> {
+/** The environment for a session's agent: what its launch passes, without the variables NOT_INHERITED names. */
+export function sessionEnv(options: Pick<LaunchInput, 'env'>): Record<string, string> {
   const kept: Record<string, string> = {};
   for (const [name, value] of Object.entries(options.env)) {
     if (value === undefined) continue;
