@@ -29,6 +29,11 @@ Provider Components:
     @anthropic-ai/claude-agent-sdk and the platform packages it installs
   - Anthropic's Claude Code, however it is installed
 
+OpenAI's Codex CLI (the npm package @openai/codex), which Ledung can
+start as a separate program, is licensed under the Apache License 2.0,
+which is compatible with this License; it needs no additional permission
+and is not a Provider Component.
+
 Each Provider Component remains under its own provider's terms; this
 permission does not license it to you. The copyright holders of Ledung
 may add other providers' software development kits and command-line
