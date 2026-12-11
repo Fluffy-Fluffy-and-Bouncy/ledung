@@ -91,8 +91,6 @@ let kindDroppedExercised = false;
 let byHandExercised = false;
 /** The EXERCISED line of issue #150, once per run. */
 let subagentGrantExercised = false;
-/** The EXERCISED line of issue #573, once per run. */
-let codexJobExercised = false;
 
 /** Notes for after a call, one per line; undefined when there are none. */
 function joinNotes(...notes: (string | undefined)[]): string | undefined {
@@ -1841,10 +1839,6 @@ export class Session {
     let failure: string | null = null;
     try {
       result = await runCodexJob({ settings, cwd: this.runner.cwd, prompt: args.prompt, outputSchema: args.outputSchema, denied, dataDir, signal });
-      if (!codexJobExercised) {
-        codexJobExercised = true;
-        exercisedLine('EXERCISED #573 a Codex job answered a session');
-      }
       return result.answer || '(Codex gave no answer.)';
     } catch (e) {
       const failed = e as Error & Partial<Pick<CodexResult, 'usage' | 'threadId'>>;
