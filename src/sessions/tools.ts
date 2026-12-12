@@ -6,7 +6,8 @@ import type { McpSdkServerConfigWithInstance } from '@anthropic-ai/claude-agent-
 import { claudeToolServer } from '../providers/claude.ts';
 import { tool, type LedungToolSet } from '../providers/tools.ts';
 import { z } from 'zod';
-import { EFFORT_LEVELS, PERMISSION_MODES, type AttachedSource, type PermissionMode, type QuestionInfo, type SessionRole } from '../shared/protocol.ts';
+import { EFFORT_LEVELS, PERMISSION_MODES, type AttachedSource, type PermissionMode, type ProviderId, type QuestionInfo, type SessionRole } from '../shared/protocol.ts';
+import { PROVIDER_IDS } from '../shared/agents.ts';
 import { failedSourcesNote, MAX_SOURCES, type SourceInput } from './sources.ts';
 import {
   ACCEPTED, CHANGES_NEEDED, detailsProblem, evidenceFiles, hasDetails, isReview, MAX_EVIDENCE_FILES, mediaKindOf, optionAnswer, questionText, splitOption, type Decision, type OrderCommandDetails, type Opinion, type QuestionDetails, type QuestionOption, type QuestionRun, type ReviewDetails,
@@ -133,7 +134,7 @@ function orderSpec(o: z.infer<typeof orderSchema> | undefined): OrderSpec | unde
 
 /** The manager's tools, already bound to the manager they belong to. */
 export interface ManagerHandlers {
-  startSession(args: { task: string; title?: string; permissionMode?: PermissionMode; model?: string; effort?: string; profile?: string; cwd?: string; order?: OrderSpec; provider?: 'claude' | 'codex' }): Promise<string>;
+  startSession(args: { task: string; title?: string; permissionMode?: PermissionMode; model?: string; effort?: string; profile?: string; cwd?: string; order?: OrderSpec; provider?: ProviderId }): Promise<string>;
   listSessions(): string;
   readSession(id: string, last?: number): string;
   sendMessage(id: string, text: string, order?: OrderSpec): Promise<string>;
@@ -992,8 +993,8 @@ export function ledungTools(h: ToolHandlers, describe?: DescribeTools): LedungTo
           "The folder the session works in: the project folder (the default), a folder inside it, or one under the project's extra folders (its settings), such as a git worktree. Claude Code treats it as the project folder. Kept when the session is resumed or cleared; the folder must exist (create worktrees yourself).",
         ),
         order: orderSchema.optional(),
-        provider: z.enum(['claude', 'codex']).optional().describe(
-          'The agent it runs: claude (Claude Code, the default) or codex (OpenAI\'s Codex, when Ledung\'s config switches it on; a worker only, with Codex\'s own models, no profiles, permission modes or away mode).',
+        provider: z.enum(PROVIDER_IDS).optional().describe(
+          'The agent it runs: claude (Claude Code) or codex (OpenAI\'s Codex, when Ledung\'s config switches it on; a worker only, with Codex\'s own models, no profiles, permission modes or away mode). Left out: the agent the project\'s workers run on (list_projects shows it; Claude Code unless set).',
         ),
       }, async (a) => safely(() => m.startSession({ task: a.task, title: a.title, permissionMode: a.permission_mode, model: a.model, effort: a.effort, profile: a.profile, cwd: a.cwd, order: orderSpec(a.order), provider: a.provider }))) as never,
       tool('list_sessions', 'List the sessions you started: status and how long they have been in it, and open questions; also the old managers of your own project you replaced, not yet archived.', {}, async () => safely(() => m.listSessions())) as never,

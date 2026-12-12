@@ -132,8 +132,9 @@ export const unknownEffort = (value: unknown) => `Unknown effort ${JSON.stringif
 export type Priority = 'normal' | 'high' | 'critical';
 export const PRIORITIES: readonly Priority[] = ['normal', 'high', 'critical'];
 
-/** The agents a session can run (issue #578): Claude Code, and OpenAI's Codex (#579). */
-export type ProviderId = 'claude' | 'codex';
+/** The agents a session can run (issue #578): Claude Code, and OpenAI's Codex (#579); the list is shared/agents.ts (#598). */
+import type { ProviderId } from './agents.ts';
+export type { ProviderId };
 
 /** A model Codex offers (its model/list, issue #580): the page's model and effort lists for a Codex session. */
 export interface CodexModelInfo {
@@ -449,6 +450,8 @@ export interface ProjectInfo {
   pathInContainer?: string;
   user?: string;
   account: string | null;
+  /** The agent its workers run on when started without one (issue #598); null or absent: Claude Code. */
+  agent?: string | null;
   model: string | null;
   /** Its manager's model; null: the same as its sessions. */
   managerModel: string | null;

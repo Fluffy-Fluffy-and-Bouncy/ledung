@@ -4,7 +4,7 @@
 // whether it needs Restart Ledung, and how it is applied: through the same paths the page uses. Secrets are never
 // handled here, and lockdown is never loosened.
 import path from 'node:path';
-import { SETTING_RELOAD, type LedungConfig, type ProjectConfig, type SettingName } from '../config.ts';
+import { parseConfig, SETTING_RELOAD, type LedungConfig, type ProjectConfig, type SettingName } from '../config.ts';
 import { configWith, savedConfig, writeConfig } from '../config-write.ts';
 import { defaultProjectsFolder, defaultRoots, isInside } from '../projects/browse.ts';
 import { lockdownOf } from '../projects/lockdown.ts';
@@ -12,6 +12,7 @@ import { loosensGate } from '../projects/gate.ts';
 import { PERMISSION_MODES, type PermissionMode } from '../shared/protocol.ts';
 import { framingPages } from '../shared/computers.ts';
 import { APPLY_VALUES } from '../shared/helper-cards.ts';
+import { AGENTS, agentOn, agentValue, type AgentConfigPlace, type AgentDef } from '../shared/agents.ts';
 
 /** What the settings need from Ledung: the running config and its file, and the page's own setters. */
 export interface SettingsCtx {
@@ -40,6 +41,10 @@ export interface SettingsCtx {
   project(name: string): ProjectConfig | null;
   updateProject(name: string, config: ProjectConfig): void;
   renameProject(name: string, to: string): void;
+  /** The agents Ledung can run (shared/agents.ts, issue #598); left out: AGENTS. A test gives a stand-in. */
+  agents?: readonly AgentDef[];
+  /** What Ledung knows of an agent's accounts and sign-in, in a line (never a secret); null: nothing to say. */
+  agentStatus?(id: string): string | null;
 }
 
 /** A setting as the helper may change it. */
@@ -70,7 +75,6 @@ const CONFIG_SETTINGS: SettingDef[] = [
   { id: 'workflow', label: 'Workflow (written process)', kind: 'config', where: 'config file', value: 'the whole block' },
   { id: 'workflows', label: 'Workflows (written processes)', kind: 'config', where: 'config file', value: 'the whole list' },
   { id: 'remoteControl', label: 'Remote Control for managers', kind: 'config', where: 'config file', value: 'true or false' },
-  { id: 'claudeExecutable', label: 'The Claude Code sessions run', kind: 'config', where: 'config file', value: '"installed", "bundled" or a full path' },
   { id: 'chats', label: 'Chats (folder, mode, patterns)', kind: 'config', where: 'config file', value: '{ folder, permissionMode, sensitive }' },
   { id: 'board', label: 'Message board', kind: 'config', where: 'config file (restart)', value: 'the whole block' },
   { id: 'computers', label: 'Computer tabs', kind: 'config', where: 'config file (restart)', value: 'the whole list' },
@@ -110,7 +114,7 @@ export const SECRET_SETTINGS: { id: string; label: string; open: string; where: 
   { id: 'linkCode', label: 'Link codes for linked computers', open: 'linked-computers', where: 'Settings → Remote & devices → Linked computers' },
   { id: 'invite', label: 'Relay invites', open: 'relay', where: 'Settings → Remote & devices → Relay' },
   { id: 'phones', label: 'Phones and passkeys', open: 'phones', where: 'Settings → Remote & devices → Phones' },
-  { id: 'accountSignIn', label: 'Claude account sign-in', open: 'accounts', where: 'Settings → Claude & usage → Accounts' },
+  { id: 'accountSignIn', label: "An agent's account sign-in (Claude, Codex)", open: 'accounts', where: 'Settings → Claude & usage → Accounts' },
   { id: 'remote', label: 'The remote block (relay secrets)', open: 'remote-access', where: 'Settings → Remote & devices → Remote access' },
   { id: 'relayJoin', label: 'Relay join settings', open: 'join-code', where: 'Settings → Remote & devices → Remote access → Join with a code' },
 ];
@@ -577,6 +581,102 @@ function projectPlan(ctx: SettingsCtx, id: string, value: unknown, projectName: 
   };
 }
 
+type AgentPart = 'on' | 'program' | 'home';
+
+/** The settings an agent has, in the order they are listed. */
+function agentParts(agent: AgentDef): AgentPart[] {
+  return (['on', 'program', 'home'] as const).filter((p) => (p === 'on' ? agent.on !== 'always' : agent[p] !== undefined));
+}
+
+/** An agent's value as listed and shown on a card. */
+function agentShown(part: AgentPart, v: unknown): string {
+  if (part === 'on') return v === true ? 'on' : 'off';
+  return v === null || v === undefined || v === '' ? (part === 'program' ? 'its default' : 'none') : String(v);
+}
+
+/**
+ * A change to one of an agent's settings (issue #598). Switching it on, or changing its program or its sign-in folder,
+ * always waits for the person's approval card with the before → after and the risk: another program then runs on this
+ * computer, signed in to another plan. Switching one off loosens nothing and runs at once. The config file is written
+ * by the same writer as every other setting; the value is checked with the config's own schema first.
+ */
+function agentPlan(ctx: SettingsCtx, agent: AgentDef, part: AgentPart, value: unknown): SettingPlan {
+  if (part === 'on' && agent.on === 'always') {
+    throw new SettingRefused(`${agent.name} is always on: Ledung's managers run on it.`);
+  }
+  const place = (part === 'on' ? agent.on : agent[part]) as AgentConfigPlace | undefined;
+  if (!place) throw new SettingRefused(`${agent.name} has no ${part === 'home' ? 'sign-in folder' : part} setting.`);
+  if (part === 'on' && typeof value !== 'boolean') throw new SettingRefused('Give true or false.');
+  if (part !== 'on' && value !== null && (typeof value !== 'string' || !value.trim())) throw new SettingRefused(`Give ${agent[part]!.value}.`);
+  if (!ctx.configFile) throw new SettingRefused('This Ledung has no config file it can write.');
+  const file = ctx.configFile;
+  const saved = savedConfig(file);
+  const next = typeof value === 'string' ? value.trim() : value;
+  // The new top-level value: the block with this one field changed (null takes it out, back to its default).
+  const top = saved.raw[place.key];
+  let nextTop: unknown;
+  if (place.field === undefined) nextTop = next === null ? undefined : next;
+  else {
+    const block = { ...(top && typeof top === 'object' && !Array.isArray(top) ? top as Record<string, unknown> : {}) };
+    if (next === null) delete block[place.field];
+    else block[place.field] = next;
+    nextTop = block;
+  }
+  const raw = { ...saved.raw };
+  if (nextTop === undefined) delete raw[place.key];
+  else raw[place.key] = nextTop;
+  try {
+    parseConfig(raw);
+  } catch (e) {
+    throw new SettingRefused(`That value can't be used: ${(e as Error).message.split('\n').map((l) => l.trim()).filter(Boolean).join('; ')}`);
+  }
+  const before = agentValue(saved.raw, place);
+  const after = agentValue(raw, place);
+  const what = part === 'on' ? '' : part === 'program' ? "'s program" : "'s sign-in folder";
+  const change = `${agent.name}${what} ${agentShown(part, before)} → ${agentShown(part, after)}`;
+  const changed = JSON.stringify(before) !== JSON.stringify(after);
+  const opens: string[] = [];
+  let risk: string | undefined;
+  if (changed && (part !== 'on' || after === true)) {
+    opens.push(change);
+    risk = part === 'on'
+      ? `Managers can then start ${agent.name} sessions: ${agent.maker}'s program runs on this computer, signed in to its own account and plan.`
+      : part === 'program'
+        ? `${agent.name}'s sessions then run that program, with what it can reach on this computer.`
+        : `${agent.name}'s sessions then sign in with that folder: its account, its plan and its own settings.`;
+  }
+  // Projects whose workers run on it, when it goes off: their new workers are refused until it is on again.
+  const users = part === 'on' && after === false ? (ctx.config().projects ?? []).filter((p) => p.agent === agent.id).map((p) => `"${p.name}"`) : [];
+  const restart = SETTING_RELOAD[place.key as SettingName] === 'restart';
+  const label = `${agent.name}${what || ' on or off'}`;
+  return {
+    label, changes: [`${change}${users.length ? ` (its workers' projects: ${users.join(', ')}; their new workers can't start until it is on again)` : ''}`], opens, risk, restart,
+    apply: () => {
+      writeConfig(file, raw);
+      ctx.reloadConfig();
+      return `Saved ${label} in the config file${restart ? '; it applies after Restart Ledung' : ', and it applies now'}.`;
+    },
+  };
+}
+
+/** The agents and their settings, for ledung_settings: on or off, program, sign-in folder, and where they sign in. */
+function agentsList(ctx: SettingsCtx): string[] {
+  const agents: readonly AgentDef[] = ctx.agents ?? AGENTS;
+  const c = ctx.config() as unknown as Record<string, unknown>;
+  return [
+    "Agents Ledung can run (agent.<id>.on / .program / .home; switching one on, or changing its program or sign-in folder, waits for their approval card; sign-in is theirs, on a link card):",
+    ...agents.map((a) => {
+      const parts = agentParts(a).map((p) => {
+        const place = (p === 'on' ? a.on : a[p]) as AgentConfigPlace;
+        return `agent.${a.id}.${p}: ${agentShown(p, agentValue(c, place))}${p === 'on' ? ' (give true or false)' : ` (give ${a[p]!.value})`}`;
+      });
+      const status = ctx.agentStatus?.(a.id);
+      return `- ${a.name} (${a.maker}), id "${a.id}"${agentOn(c, a) ? ', on' : ', off'}${a.on === 'always' ? ' (always: managers run on it)' : ''}${a.workers ? '' : ", doesn't run workers"}${a.containers ? '' : ', not in container projects'}. ${parts.join(' · ')}${parts.length ? ' · ' : ''}accounts and sign-in: a link card to "${a.signIn.link}" (${a.signIn.where}): ${a.signIn.how}.${status ? ` Now: ${status}.` : ''}`;
+    }),
+    "A project's workers run on one of the agents switched on: set_project_basics agent.",
+  ];
+}
+
 /** The plan for a change; throws SettingRefused with the reason, or what to do instead for a secret or browser setting. */
 export function planSetting(ctx: SettingsCtx, id: string, value: unknown, project?: string): SettingPlan {
   const secret = SECRET_SETTINGS.find((s) => s.id === id);
@@ -586,6 +686,17 @@ export function planSetting(ctx: SettingsCtx, id: string, value: unknown, projec
   // The count limit is gone (issue #531); a helper that knows the old names is told why rather than "no such setting".
   if (id === 'maxWorkingSessions' || id === 'workingLimit') throw new SettingRefused('Ledung has no limit on how many sessions work at once: only resource limits (Machine panel) and usage stops (setting "usageStop") hold work back.');
   if (id === 'usageStops') throw new SettingRefused('Usage stops go one at a time: setting "usageStop" with { account, kind, percent }.');
+  // An agent's settings (issue #598): agent.<id>.on, .program, .home, read from the one list of agents.
+  const agents: readonly AgentDef[] = ctx.agents ?? AGENTS;
+  if (id === 'claudeExecutable') return agentPlan(ctx, agents.find((a) => a.id === 'claude')!, 'program', value);
+  const agentSetting = /^agent\.([^.]+)\.(on|program|home)$/.exec(id);
+  if (agentSetting) {
+    const agent = agents.find((a) => a.id === agentSetting[1]);
+    if (!agent) throw new SettingRefused(`There is no agent "${agentSetting[1]}". Agents: ${agents.map((a) => a.id).join(', ')}.`);
+    return agentPlan(ctx, agent, agentSetting[2] as AgentPart, value);
+  }
+  const block = agents.find((a) => [a.on, a.program, a.home].some((p) => p && p !== 'always' && p.field !== undefined && p.key === id));
+  if (block) throw new SettingRefused(`${block.name}'s settings go one at a time: ${agentParts(block).map((p) => `agent.${block.id}.${p}`).join(', ')}.`);
   if (CONFIG_SETTINGS.some((d) => d.id === id)) return configPlan(ctx, id as SettingName, value);
   if (PAGE_SETTINGS.some((d) => d.id === id)) return pagePlan(ctx, id, value);
   if (PROJECT_SETTINGS.some((d) => d.id === id)) return projectPlan(ctx, id, value, project);
@@ -610,12 +721,13 @@ export function settingsList(ctx: SettingsCtx): string {
   const lines = [
     'Config file (change_ledung_setting writes it; "(restart)" ones apply after Restart Ledung). Values shown as "•••" are hidden secrets: give them back exactly as shown and Ledung keeps the saved values.',
     ...CONFIG_SETTINGS.map((d) => `- ${d.id} (${d.label}${SETTING_RELOAD[d.id as SettingName] === 'restart' ? ', restart' : ''}): ${show(d.id === 'browseRoots' ? defaultRoots(ctx.config().browseRoots) : d.id === 'projectsFolder' ? defaultProjectsFolder(ctx.config().projectsFolder) : c[d.id])} · give ${d.value}`),
+    ...agentsList(ctx),
     'In the page:',
     `- usageStop: ${show(ctx.usageStops())} · accountChoices: ${show(ctx.accountChoices())} · helperModel: ${ctx.helperModel()}`,
     `- updateChannel: ${ctx.server?.channel() ?? 'not here'} · checkIn: ${ctx.server ? ctx.server.checkIn() : 'not here'} · relayAddress: ${show(ctx.relayAddress())}`,
     `- macros, skillDefaults, chatsSensitive, chatsColour: as Settings shows them`,
     ...PAGE_SETTINGS.map((d) => `  ${d.id}: give ${d.value}`),
-    "A project's (give project): " + PROJECT_SETTINGS.map((d) => `${d.id} (${d.value})`).join('; ') + '. Model, effort, mode, account, grant, sensitive list, workflow, tiers, tickets: set_project_basics and set_project_settings.',
+    "A project's (give project): " + PROJECT_SETTINGS.map((d) => `${d.id} (${d.value})`).join('; ') + '. Model, effort, mode, account, the agent its workers run on, grant, sensitive list, workflow, tiers, tickets: set_project_basics and set_project_settings.',
     `Their browser's own (an apply card): ${BROWSER_SETTINGS.map((id) => browserValues(id) ? `${id} (${browserValues(id)})` : id).join(', ')}. Notifications and Install as app: a link card to "settings" (the browser asks them itself).`,
     `Secrets, never through you (a link card): ${SECRET_SETTINGS.map((s) => s.label).join(', ')}.`,
   ];

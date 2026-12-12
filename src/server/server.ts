@@ -2551,8 +2551,9 @@ export class LedungServer {
           role: body.role === 'manager' ? 'manager' : 'session',
           // The page's New session choice; left out: the project's (#20).
           profile: typeof body.profile === 'string' && body.profile ? body.profile : undefined,
-          // The agent (issue #579): "codex", or Claude Code.
-          provider: body.provider === 'codex' ? 'codex' : undefined,
+          // The agent (issue #579): the page's own choice, "codex" or Claude Code; never the project's default for
+          // managers' workers (issue #598), so the page's New session stays what it says.
+          provider: body.provider === 'codex' ? 'codex' : 'claude',
           // Typed here: it can name a manager's Settings action (issue #263).
           here: !this.guard.isPublic(req),
         });

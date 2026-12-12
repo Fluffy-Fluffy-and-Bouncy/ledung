@@ -136,13 +136,14 @@ import { RunStore } from './run-store.ts';
 import type { FlowRun } from '../shared/flow-run.ts';
 import type { RunBlock, SessionStatus } from '../shared/protocol.ts';
 import { conversationId, type CodexModelInfo, type CodexStatus, type ProviderId } from '../shared/protocol.ts';
+import { AGENTS, agentOn, PROVIDER_IDS, type AgentDef } from '../shared/agents.ts';
 import { codexEnv, findCodex, signedIn as codexSignedIn } from '../runners/codex-job.ts';
 import { usageAccount } from '../usage/recorder.ts';
 import type { ProposeHandlers, RunHandlers } from './tools.ts';
 import { buildProposal, ProposalStore, proposalSummary, type ProposedChange } from './flow-propose.ts';
 import type { FlowProposal } from '../shared/flow-proposal.ts';
 
-import { helperFolder, HELPER_BUILT_IN_TOOLS, HELPER_DEFAULT_MODEL, HELPER_MODELS, HELPER_PROFILE, setupKickoff, setupPromptLine } from './helper.ts';
+import { helperFolder, HELPER_BUILT_IN_TOOLS, HELPER_DEFAULT_MODEL, HELPER_MODELS, HELPER_PROFILE, agentsSetupLine, setupKickoff, setupPromptLine } from './helper.ts';
 import type { HelperHandlers } from './helper-tools.ts';
 import { planSetting, settingRule, settingsList, type SettingPlan, type SettingsCtx } from './helper-settings.ts';
 import { applyCardProblem, cardLooksLikeApproval, CardSchema, type HelperCard } from '../shared/helper-cards.ts';
@@ -428,6 +429,7 @@ export class SessionManager {
       settings: () => this.settings,
       folderAllowed: (folder) => isInside(path.resolve(folder), this.allowedFolders()),
       projectsFolder: () => defaultProjectsFolder(this.config.projectsFolder),
+      agentsOn: () => this.agentsOn(),
       // The Ledung Helper's every-setting tool (docs/steps/ledung-helper.md, "Every setting").
       helperSettings: {
         rule: (raw) => settingRule(this.ledungSettingPlan(raw)),
@@ -3623,8 +3625,30 @@ export class SessionManager {
     return {
       sessionId: this.helperSession()?.id ?? null, model: this.helperModel(), setup: this.setupView(), userName: this.config.userName, review: this.setupReview(),
       spokeFor: this.helperStepSaid,
+      agents: this.agentsOn().map((a) => ({ id: a.id, name: a.name, maker: a.maker })),
     };
   }
+
+  /** The agents switched on in the running config (shared/agents.ts, issue #598). */
+  private agentsOn(): AgentDef[] {
+    return AGENTS.filter((a) => agentOn(this.config as unknown as Record<string, unknown>, a));
+  }
+
+  /** What Ledung knows of an agent's accounts and sign-in, for the Ledung Helper: never a secret, never an email. */
+  private agentStatus(id: string): string | null {
+    if (id === 'claude') {
+      const n = this.accounts.list().length;
+      return `this computer's own login${n ? `, and ${n} more account${n === 1 ? '' : 's'} added` : ''}`;
+    }
+    if (id === 'codex') {
+      const c = this.codexStatus();
+      if (c.configHome) return `signs in with the folder set in the config, ${c.configHome}`;
+      if (!c.account) return 'no Codex account added yet';
+      return `Codex account added, ${c.signedIn === true ? 'signed in' : c.signedIn === false ? 'not signed in' : 'sign-in not checked yet'}`;
+    }
+    return null;
+  }
+
 
   /** The workflow review the helper put to the person for the setup's project, while it is open; null: none. */
   private setupReview(): number | null {
@@ -3655,7 +3679,7 @@ export class SessionManager {
   private helperPrompted(): string {
     this.saidFor(this.stepKey());
     const info = this.helperSession();
-    return [setupPromptLine(this.setupView()), info ? this.cardState(info.id) : ''].filter(Boolean).join('\n');
+    return [setupPromptLine(this.setupView(), agentsSetupLine(this.agentsOn(), (id) => this.agentStatus(id))), info ? this.cardState(info.id) : ''].filter(Boolean).join('\n');
   }
 
   private onHelperStatus(s: SessionInfo): void {
@@ -3906,6 +3930,7 @@ export class SessionManager {
       project: (name) => this.projectStore.get(name)?.config ?? null,
       updateProject: (name, config) => void this.updateProject(name, config),
       renameProject: (name, to) => void this.renameProject(name, to),
+      agentStatus: (id) => this.agentStatus(id),
     };
   }
 
@@ -4318,7 +4343,11 @@ export class SessionManager {
     } = {},
   ): Promise<SessionInfo> {
     const project = this.project(projectName);
-    const provider = opts.provider ?? 'claude';
+    // A worker started without an agent runs on the project's (issue #598); a manager always on Claude Code, and a
+    // workflow block's session as its block says (workflow runs on other agents are #600).
+    const projectAgent = opts.role !== 'manager' && !opts.runBlock ? project.agent : undefined;
+    if (projectAgent !== undefined && !(PROVIDER_IDS as readonly string[]).includes(projectAgent)) throw new UserError(`The project "${project.name}" runs its workers on "${projectAgent}", an agent this Ledung doesn't know; change it in the Ledung Helper (set_project_basics agent).`);
+    const provider = opts.provider ?? (projectAgent as ProviderId | undefined) ?? 'claude';
     // What a Codex session can't be in v1 (research for #56 §3.3) is refused here, with nothing made; the rest (Codex
     // switched off, not found, not signed in) is the session's own start, which says so in its chat.
     if (provider === 'codex' && opts.role === 'manager') throw new UserError('A manager runs on Claude Code; Codex sessions are workers only for now.');
@@ -5505,6 +5534,7 @@ function projectInfo(p: StoredProject): ProjectInfo {
     where: c.runner === 'local' ? c.path : `${c.container}:${c.pathInContainer}`,
     ...(c.runner === 'local' ? { path: c.path } : { container: c.container, pathInContainer: c.pathInContainer, user: c.user }),
     account: c.account ?? null,
+    agent: c.agent ?? null,
     model: c.model ?? null,
     managerModel: c.managerModel ?? null,
     effort: c.effort ?? null,

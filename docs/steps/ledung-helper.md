@@ -74,7 +74,8 @@ Simon: "The plan is that it should be able to help me with all settings if I ask
 | profiles, defaultProfiles | config (live) | b (what sessions may use) |
 | workflow, workflows | config (live) | b (what managers are told to follow) |
 | remoteControl | config (live) | b when switched on |
-| claudeExecutable | config (live) | b (another program runs the sessions) |
+| claudeExecutable | config (live) | b (another program runs the sessions); listed as `agent.claude.program` since #598, the old id still works |
+| `agent.<id>.on`, `agent.<id>.program`, `agent.<id>.home` (#598) | config (live) | b to switch an agent on or change its program or sign-in folder; a to switch one off. The agents come from one list in the core (`src/shared/agents.ts`): a new agent needs only its entry there. Claude Code can't be switched off. Sign-in stays d (a link card to Accounts) |
 | chats | config (live) | b when it loosens (mode, a sensitive pattern removed, a folder outside the folders Ledung may use); else a |
 | board | config | b (posts leave this computer), c |
 | computers | config | b when any page that may frame Ledung is added (a public name, or a computer's local port), c |
@@ -102,5 +103,6 @@ Simon: "The plan is that it should be able to help me with all settings if I ask
 | project.flowChecks | project → Workflow | b when a command is new or changed (#497) |
 | project.followFlow | project → Workflow | b when switched off; a when on |
 | project.name (rename) | project | a |
+| A project's workers' agent (`set_project_basics` agent, #598) | project | b on any change, as another account; only an agent that is switched on, and in a container project one that runs there |
 
 Nothing bypasses the page's own checks: the config file is written by Ledung's config writer (`src/config-write.ts`: the file's own keys, `$comment`s and unknown keys kept, validated with the same schema before an atomic write, then read back by the watcher); everything else calls the manager methods the page's routes call. When in doubt, a setting is class b (code review round 3). Values shown to the helper or on a card have an MCP server's `env` and `headers`, the values after key, token or secret flags in its `args`, and its `url`'s query masked; a change of a masked value alone is said as such. The helper can't loosen lockdown, can't handle secrets, and can't change who may answer its cards (devices, passkeys, sign-in links are class d).

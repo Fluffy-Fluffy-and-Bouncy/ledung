@@ -9,7 +9,7 @@ import { quiet } from './idle.ts';
 import { dimLabel, formatDim } from '../resources/limits.ts';
 import type { Store } from '../store/store.ts';
 import { effortLevel, HELPER, unknownEffort } from '../shared/protocol.ts';
-import { applyBasics, basicsKey, basicsLoosening, basicsRule, parseBasics, type BasicsPatch } from './helper.ts';
+import { applyBasics, basicsAgentProblem, basicsKey, basicsLoosening, basicsRule, parseBasics, type BasicsPatch } from './helper.ts';
 import type { ProviderId } from '../shared/protocol.ts';
 import type { AttachedSource, AwayInfo, CompactingInfo, MachineInfo, McpServerInfo,PermissionDecision, PermissionInfo, PermissionMode, Priority, ProjectInfo, QuestionInfo, QuestionShot, ServerEvent, ShotVerdict, SessionInfo } from '../shared/protocol.ts';
 import { parseProject, type ProjectConfig, type WorkflowConfig } from '../config.ts';
@@ -40,6 +40,7 @@ import { keepAnswerText, orderPreamble, orderRecorded, type Orders, type OrderSp
 import type { OrderInfo } from '../shared/orders.ts';
 import { formatWorkHistory, workHistory } from '../usage/work-history.ts';
 import { waitingForYou } from './waiting-tool.ts';
+import { agentName, AGENTS, type AgentDef } from '../shared/agents.ts';
 
 /** What managers need of the linked computers (#245): who they are, and one call to one of them. */
 export interface LinkedPort {
@@ -210,6 +211,8 @@ export interface ManagementContext {
   folderAllowed?(folder: string): boolean;
   /** The projects folder, where create_project goes when it names no parent. */
   projectsFolder?(): string;
+  /** The agents switched on in Ledung's config (issue #598), for set_project_basics' agent; left out: Claude Code only. */
+  agentsOn?(): readonly AgentDef[];
 }
 
 /** A screenshot as ask_user takes it (issue #60). */
@@ -1553,7 +1556,7 @@ ${note}`);
       if (this.lockedAgainst(managerId, p.name)) return `- "${p.name}": locked`;
       const mgr = p.managerId ? this.store.getSession(p.managerId) : undefined;
       const manager = mgr ? `manager "${mgr.title}" (${mgr.id}) ${mgr.status}` : 'no manager yet';
-      const settings = [p.model && `model ${p.model}`, p.managerModel && `manager's model ${p.managerModel}`, p.effort && `effort ${p.effort}`, p.managerEffort && `manager's effort ${p.managerEffort}`, p.permissionMode && `mode ${p.permissionMode}`, p.account && `account ${p.account}`].filter(Boolean).join(', ');
+      const settings = [p.model && `model ${p.model}`, p.managerModel && `manager's model ${p.managerModel}`, p.effort && `effort ${p.effort}`, p.managerEffort && `manager's effort ${p.managerEffort}`, p.permissionMode && `mode ${p.permissionMode}`, p.account && `account ${p.account}`, p.agent && `workers run on ${agentName(p.agent)}`].filter(Boolean).join(', ');
       return `- "${p.name}"${p.name === own ? ' (yours)' : ''}: ${p.where}${settings ? `; ${settings}` : ''}; ${manager}`;
     }).join('\n');
   }
@@ -1996,6 +1999,8 @@ ${note}`);
     } catch (e) {
       throw new ManagementError(`These settings can't be saved: ${(e as Error).message}`);
     }
+    const agentProblem = basicsAgentProblem(patch, after, this.ctx.agentsOn?.() ?? AGENTS.filter((a) => a.on === 'always'));
+    if (agentProblem) throw new ManagementError(agentProblem);
     return { port, before, after };
   }
 
@@ -2036,7 +2041,7 @@ ${note}`);
           : `This change lets more through without ${this.ctx.userName} and they did not allow it; nothing was saved.`);
       }
     }
-    const keys = ['model', 'managerModel', 'effort', 'permissionMode', 'account'] as const;
+    const keys = ['model', 'managerModel', 'effort', 'permissionMode', 'account', 'agent'] as const;
     const changed = keys.filter((k) => JSON.stringify(before[k] ?? null) !== JSON.stringify(after[k] ?? null));
     if (!changed.length) return `Nothing to change: "${patch.project}" has these settings already.`;
     try {

@@ -3,6 +3,7 @@
 import type { ProjectInfo } from '../../../src/shared/protocol.ts';
 import type { CardLink } from '../../../src/shared/helper-cards.ts';
 import type { SetupStepId } from '../../../src/shared/setup.ts';
+import { agentName } from '../../../src/shared/agents.ts';
 
 const projectGroup = (project: string, group: string) => `ps:${project}/${group}`;
 
@@ -118,12 +119,15 @@ export function helperDeclinedText(toolName: string, input: Record<string, unkno
     case 'create_project': return `You declined creating the project${name ? ` "${name}"` : ''}.`;
     case 'set_project_basics': {
       const what = [str(input.model) && `model ${str(input.model)}`, str(input.effort) && `effort ${str(input.effort)}`,
-        str(input.permissionMode) && `permission mode ${MODE[str(input.permissionMode)!] ?? str(input.permissionMode)}`, input.account !== undefined && 'its Claude account'].filter(Boolean).join(', ');
+        str(input.permissionMode) && `permission mode ${MODE[str(input.permissionMode)!] ?? str(input.permissionMode)}`, input.account !== undefined && 'its Claude account', input.agent !== undefined && 'the agent its workers run on'].filter(Boolean).join(', ');
       return `You declined changing${name ? ` "${name}"` : ''}${what ? `: ${what}` : ''}.`;
     }
     case 'set_project_settings': return `You declined changing${name ? ` "${name}"'s` : ' the'} settings.`;
     case 'change_ledung_setting': {
       const id = str(input.setting) ?? '';
+      // An agent's setting (issue #598), by the agent's name from the one list.
+      const agent = /^agent\.([^.]+)\.(on|program|home)$/.exec(id);
+      if (agent) return `You declined ${agent[2] === 'on' ? `switching ${agentName(agent[1]!)} ${input.value === false ? 'off' : 'on'}` : `changing ${agentName(agent[1]!)}'s ${agent[2] === 'program' ? 'program' : 'sign-in folder'}`}.`;
       return `You declined changing ${SETTING_WORDS[id] ?? `the setting ${id}`}${name ? ` of "${name}"` : ''}.`;
     }
     case 'usage_publish': return 'You declined publishing usage.';
