@@ -9,6 +9,16 @@ together, are in [CHANGELOG.md](CHANGELOG.md). Online: https://projectledung.com
 ([docs/changes/README.md](docs/changes/README.md)); `npm run publish:dev` and `npm run publish:public` fold them in
 here under the version they publish, and push the result to main.
 
+## v6.8 — 2026-12-12 23:01 CET
+- A Codex session sends every approval to Ledung: its threads name the person as the reviewer, and a thread Codex would review itself ends the session before its first turn (#603)
+- A Codex session is refused while Codex's sign-in folder holds its own `config.toml`, `rules` or `hooks.json`, naming them: they could run commands or add tools Ledung never sees (#603)
+- A Codex session's transcript says once that its approvals come to Ledung, and whether an approved command still can't read what Ledung denies on this system (proven on macOS) (#603)
+
+## v6.7 — 2026-12-12 22:40 CET
+- The Ledung Helper sets up every agent Ledung runs, Claude Code and Codex: it lists each one's settings, switches one on or changes its program or sign-in folder after your approval card, and points you to Accounts to sign in yourself (#598)
+- The Helper can set which agent a project's workers run on, among those switched on; its manager stays on Claude Code, and the change waits for your approval card (#598)
+- The setup's accounts step names each agent switched on, and with more than one, the basics step asks which one the project's workers run on (#598)
+
 ## v6.6 — 2026-12-12 22:05 CET
 - A manager can restart itself to load new Ledung tools, its profile and settings: it keeps its conversation, gets the note it left, and the page shows a countdown with Cancel restart first. Other sessions can't restart themselves (#597)
 
