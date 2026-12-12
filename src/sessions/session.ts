@@ -67,6 +67,7 @@ import {
   approvedReadRefusal, CODEX_UNSEEN_NOTE, codexHoldsNote, codexHomeOf, codexSearchCutNote, codexUserConfig, MAX_ENTRIES, SESSION_PROFILE, sensitiveFiles, sessionDenied,
   sessionProfileArgs, userConfigRefusal,
 } from '../providers/codex-profile.ts';
+import { claudeAgentsAppend, codexDeveloperInstructions, codexInstructionsNote, codexPassedFiles, type PassedFile } from '../providers/agent-instructions.ts';
 import { startShell, SHELL_TIMEOUT_MS, type ShellKind, type ShellRun } from '../runners/shell-run.ts';
 import { bashModeText } from './bang.ts';
 import type { SessionSecrets } from '../secrets/live.ts';
@@ -90,6 +91,8 @@ let staleToolsExercised = false;
 let sourcesExercised = false;
 /** The EXERCISED line of issue #405, once per run. */
 let nudgesExercised = false;
+/** The EXERCISED line of issue #605, once per run. */
+let instructionsExercised = false;
 /** The EXERCISED line of issues #143 and #144, once per run. */
 let pinnedMergeExercised = false;
 /** The EXERCISED line of issue #145, once per run. */
@@ -474,6 +477,8 @@ export class Session {
   private codexHoldsNoted = false;
   /** What this start's Codex thread is refused (codexPreflight, issue #581): its permission profile's deny entries. */
   private codexDenied: string[] | null = null;
+  /** The files Ledung passed the latest Codex thread itself (issue #605), for the transcript's note at its init. */
+  private codexPassed: PassedFile[] = [];
 
   /** The running agent when it is Claude Code: what only Claude Code has (MCP status, Remote Control) needs it. */
   private get claude(): ClaudeConnection | null {
@@ -1715,6 +1720,12 @@ export class Session {
       home: settings?.home,
       ...(this.attachTo ? { reattachThread: this.store.getSession(this.id)?.threadId ?? undefined } : {}),
       promptContext: (text) => this.promptContext(text),
+      // What Codex's loader can't reach, read again for each thread (issue #605): the preamble, Ledung's instructions,
+      // the user's CLAUDE.md and the project's CLAUDE.local.md. Codex reads CLAUDE.md itself (CODEX_FALLBACK_DOCS).
+      instructions: async () => {
+        this.codexPassed = await codexPassedFiles(this.runner.cwd, extra.denied ?? []);
+        return codexDeveloperInstructions(LEDUNG_SERVER, start.tools.instructions, this.codexPassed);
+      },
     };
     if (this.attachTo && !extra.reattachThread) throw new Error('The Codex thread this session ran is not known, so it cannot be reconnected.');
     // A new process gets the list codexPreflight checked (#581). A reattached thread keeps the profile it was opened
@@ -1802,6 +1813,8 @@ export class Session {
     const signed = await this.signatureNow();
     const attribution = signed?.attribution;
     const effort = this.askedEffort();
+    // Not for the Ledung Helper, which reads nothing from its folder.
+    const agentsMd = this.helper ? null : await claudeAgentsAppend((f) => this.projectFileForAgent(f));
     const start: AgentStart = {
       cwd: this.runner.cwd,
       // Claude Code's own option beats the settings file's model, so the project's default is left out when the file names one.
@@ -1826,7 +1839,8 @@ export class Session {
     const options: ClaudeExtra['options'] = {
       ...profile,
       settings: (attribution === undefined ? settings : { ...settings, attribution }) as Options['settings'],
-      systemPrompt: { type: 'preset', preset: 'claude_code' },
+      // A project with only AGENTS.md gets it appended, since Claude Code reads only CLAUDE.md (issue #605).
+      systemPrompt: { type: 'preset', preset: 'claude_code', ...(agentsMd ? { append: agentsMd } : {}) },
       // The Ledung Helper keeps only the built-in tools it needs (Skill): no file, shell, web or agent tools; and no
       // settings, skills, commands or CLAUDE.md from its folder or above it (review of part 1, finding 3).
       ...(this.helper ? { tools: this.helper.builtInTools, settingSources: [] } : {}),
@@ -1992,6 +2006,15 @@ export class Session {
     // SDK's are registered; loopback of #469), so the launch's first prompt carries the list instead.
     const start = this.startReadingPending ? (this.startReadingPending = false, await this.startReadingContext()) : null;
     return [time, start, attached ? `Delivered by Ledung (not from ${this.userName}):\n\n${attached}` : null].filter(Boolean).join('\n\n');
+  }
+
+  /**
+   * A file of the project folder for the agent's instructions (issue #605), by its path from there: on this computer by
+   * its real path, never one a link leads outside the folder to (audit L17); in a container through the runner.
+   */
+  private async projectFileForAgent(relative: string): Promise<string | null> {
+    if (this.runner.kind === 'docker') return this.runner.readProjectFile(relative);
+    return readInsideProject(this.runner.cwd, path.join(this.runner.cwd, relative)).catch(() => null);
   }
 
   /** The start-reading list's text for this session now (#469), its problem's notice at every start, or null: none. Never throws. */
@@ -2232,6 +2255,12 @@ export class Session {
           this.record('event', { text: codexHoldsNote(reviewer) });
         }
         this.codexHoldsNoted = true;
+        // At each thread's start (a start, a resume, a clear): the instruction files it has (issue #605).
+        this.record('event', { text: codexInstructionsNote((m as { instruction_sources?: string[] }).instruction_sources ?? [], this.codexPassed) });
+        if (!instructionsExercised) {
+          instructionsExercised = true;
+          exercisedLine('EXERCISED #605 a Codex thread started with the project\'s instructions and their note');
+        }
       }
       else this.update({ claudeSessionId: m.session_id, model: m.model, claudeVersion: m.claude_code_version, cwd: m.cwd });
       // The model Claude Code runs is known now (an alias or none at the start), or was switched: {model} refilled.
@@ -2266,6 +2295,11 @@ export class Session {
     const sys = m as { type: string; subtype?: string; parent_tool_use_id?: string | null };
     if (sys.type === 'system' && sys.subtype === 'compact_boundary' && !sys.parent_tool_use_id) this.instructionsReloaded(true);
     else if (sys.type === 'conversation_reset') this.instructionsReloaded(false);
+    // A Codex session has no SessionStart hook: its next prompt carries the start-reading list after a clear or a
+    // compact, as a Claude session gets it after each (issue #605).
+    if (this.provider === 'codex' && ((sys.type === 'system' && sys.subtype === 'compact_boundary' && !sys.parent_tool_use_id) || sys.type === 'conversation_reset')) {
+      this.startReadingPending = true;
+    }
     if (m.type === 'result' && m.num_turns === 0 && this.shellResultsToSkip > 0) {
       this.shellResultsToSkip--;
       return;

@@ -26,6 +26,7 @@ import type { CodexModelInfo, PermissionChoices, PermissionMode } from '../share
 import type { AgentConnection, AgentProvider, AgentStart, PermissionAnswer, PermissionHandler, PromptInput } from './provider.ts';
 import type { LedungToolSet } from './tools.ts';
 import { sessionConfig } from './codex-profile.ts';
+import { CODEX_FALLBACK_DOCS } from './agent-instructions.ts';
 
 /** The Codex version this provider speaks (research §4.6: app-server's protocol is per version; pin it). */
 export const CODEX_SESSION_VERSION = '0.175.0';
@@ -81,6 +82,11 @@ export interface CodexExtra {
    * the same one its approvals pass (start.onPermission). A deny's message is the call's answer.
    */
   gateTool?: PermissionHandler;
+  /**
+   * The thread's developer instructions (issue #605), read again at each thread's start, resume and clear, so a changed
+   * file reaches a cleared session as it reaches a cleared Claude one; undefined: the tool set's instructions alone.
+   */
+  instructions?: () => Promise<string>;
 }
 
 /**
@@ -224,6 +230,8 @@ export function codexMessage(m: any, server: string): Record<string, unknown> | 
       ? {
         type: 'system', subtype: 'init', session_id: r.thread.id, model: r.model, cwd: r.cwd ?? r.thread.cwd, provider: 'codex', codex_version: r.thread.cliVersion ?? null,
         approvals_reviewer: r.approvalsReviewer ?? null,
+        // The instruction files Codex's loader read for this thread (issue #605), for the transcript's note.
+        ...(Array.isArray(r.instructionSources) ? { instruction_sources: r.instructionSources.filter((f: unknown) => typeof f === 'string') } : {}),
       }
       : null;
   }
@@ -375,8 +383,8 @@ export class CodexConnection implements AgentConnection {
     await this.request('initialize', { clientInfo: { name: 'ledung', title: 'Ledung', version: '1' }, capabilities: { experimentalApi: true } });
     this.write({ method: 'initialized' });
     const r = this.start.resume
-      ? await this.request('thread/resume', { threadId: this.start.resume, ...this.threadParams(false), excludeTurns: true })
-      : await this.request('thread/start', this.threadParams(true));
+      ? await this.request('thread/resume', { threadId: this.start.resume, ...await this.threadParams(false), excludeTurns: true })
+      : await this.request('thread/start', await this.threadParams(true));
     this.reviewedByPerson(r);
     this.threadId = r.thread.id;
   }
@@ -393,7 +401,7 @@ export class CodexConnection implements AgentConnection {
   }
 
   /** A thread's settings: on start, its tools too (thread/resume takes none). */
-  private threadParams(withTools: boolean): Record<string, unknown> {
+  private async threadParams(withTools: boolean): Promise<Record<string, unknown>> {
     // Fail closed (self-check of #581, finding 1): a thread is never opened without its deny list, which a reattached
     // connection's clear would otherwise have done, reading Ledung's data folder unasked.
     if (!this.extra.denied) throw new Error('Ledung has no deny list for this Codex thread, so it does not open one.');
@@ -405,8 +413,9 @@ export class CodexConnection implements AgentConnection {
       approvalsReviewer: APPROVALS_REVIEWER,
       // Ledung's profile, never `sandbox` (it can't be combined with one) nor the `permissions` field (it broke every
       // turn): reads all but the denied paths, writes nothing unasked (issue #581, spike change 2).
-      config: sessionConfig(this.extra.denied),
-      developerInstructions: this.start.tools.instructions,
+      // And Codex's loader reads CLAUDE.md where a folder has no AGENTS.md (issue #605): one file for both agents.
+      config: { ...sessionConfig(this.extra.denied), project_doc_fallback_filenames: CODEX_FALLBACK_DOCS },
+      developerInstructions: this.extra.instructions ? await this.extra.instructions() : this.start.tools.instructions,
       ...(this.model ? { model: this.model } : {}),
       ...(withTools ? { dynamicTools: codexDynamicTools(this.start.tools) } : {}),
     };
@@ -578,7 +587,7 @@ export class CodexConnection implements AgentConnection {
         }
         // A clear is a new thread for the same session (research §2): its answer is the session's new init.
         if (p.text === '/clear') {
-          const r = await this.request('thread/start', this.threadParams(true));
+          const r = await this.request('thread/start', await this.threadParams(true));
           this.reviewedByPerson(r);
           this.threadId = r.thread.id;
           this.turnId = null;
