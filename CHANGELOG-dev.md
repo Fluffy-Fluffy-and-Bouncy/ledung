@@ -9,6 +9,11 @@ together, are in [CHANGELOG.md](CHANGELOG.md). Online: https://projectledung.com
 ([docs/changes/README.md](docs/changes/README.md)); `npm run publish:dev` and `npm run publish:public` fold them in
 here under the version they publish, and push the result to main.
 
+## v6.4 — 2026-12-12 18:37 CET
+- Start a Codex session from a project's menu (New Codex session), or have a manager start one with start_session's `provider: "codex"`; a Codex session shows a Codex badge, offers Codex's own models and efforts, and hides Remote Control, profiles and MCP servers (#580)
+- A Codex session's tokens are recorded against it as Codex's, and the usage sidebar shows the OpenAI plan's 5-hour and weekly windows while a Codex session is open; a usage stop on the Codex account holds Codex sessions only (#580)
+- Settings → Accounts has a Codex account: Ledung makes its own Codex sign-in folder, you sign in with `codex login` in your own terminal, and Ledung never reads the sign-in (#580)
+
 ## v6.3 — 2026-12-12 13:40 CET
 - A session can run on OpenAI's Codex (0.175.0) instead of Claude Code, with Codex switched on in the config: it streams into the page, its commands and file changes are asked like Claude Code's (sensitive ones only of you), it can use ask_user and the other session tools, and it carries on through a Ledung restart. The page's choice of agent comes later (#579)
 - A Codex approval shows only the buttons Codex offers: no "Allow for this session" where it has none or for a file change, and "Deny and stop the turn" where denying ends Codex's turn (#579)
