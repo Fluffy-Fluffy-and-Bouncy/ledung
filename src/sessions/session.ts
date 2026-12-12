@@ -3105,7 +3105,8 @@ export class Session {
   async setModel(model: string | null, by: string): Promise<void> {
     if (this.stopping) throw new Error('The session is stopping.');
     const fileModel = typeof this.fileSettings?.model === 'string' ? this.fileSettings.model : undefined;
-    const named = model ?? fileModel ?? this.defaultModel;
+    // A Codex session's default is Codex's own (codexStart): the project's default is a Claude Code name.
+    const named = this.provider === 'codex' ? model ?? this.codex?.settings().model : model ?? fileModel ?? this.defaultModel;
     // Still starting, Claude Code isn't there yet: it starts with this.model (claudeOptions). And a default that only
     // the project's own Claude settings name can't be given by name, so it waits for the resume, which reads them.
     const now = !!this.agent && named !== undefined;
@@ -3161,7 +3162,10 @@ export class Session {
    */
   async setEffort(effort: EffortLevel | null, by: string): Promise<void> {
     if (this.stopping) throw new Error('The session is stopping.');
-    const named = effort ?? effortLevel(this.fileSettings?.effortLevel) ?? this.defaultEffort;
+    // A Codex session's default is Codex's own, and a level Codex lacks (max) is not sent: a turn/start Codex refuses
+    // would end the session (self-check finding 3).
+    const named = this.provider === 'codex' ? (effort && CODEX_EFFORTS.has(effort) ? effort : undefined)
+      : effort ?? effortLevel(this.fileSettings?.effortLevel) ?? this.defaultEffort;
     // Still starting: it starts with this.effort (claudeOptions). A default nothing names waits for the resume.
     const now = !!this.agent && named !== undefined;
     if (now) await this.agent!.setEffort(named);

@@ -391,9 +391,15 @@ export class CodexConnection implements AgentConnection {
         return { result: { decision: codexDecision(answer, decisions) } };
       }
       case 'item/fileChange/requestApproval': {
-        // The paths are on the item, which Codex announced before asking: the store has it, the request does not.
-        const { decisions, choices } = approvalChoices(undefined);
-        const answer = await this.start.onPermission(CODEX_PATCH_TOOL, patchInput(await this.patchOf(p.itemId)), {
+        // No "this session" for a file change: Ledung's grant for it would be the whole tool, every later patch on
+        // any file (self-check finding 1); and Codex's acceptForSession is not limited to these files either.
+        const { decisions, choices } = approvalChoices(['accept', 'decline', 'cancel']);
+        // The paths are on the item, which Codex announced before asking. Changes that can't be found are declined,
+        // not asked: with no paths the sensitive check could not see a .env among them (self-check finding 2).
+        const changes = await this.patchOf(p.itemId);
+        const input = changes && patchInput(changes);
+        if (!input || input.file_paths.length !== input.changes.length) return { result: { decision: 'decline' } };
+        const answer = await this.start.onPermission(CODEX_PATCH_TOOL, input, {
           signal, decisionReason: p.reason ?? undefined, requestId: approvalRequestId(p), toolUseID: p.itemId, choices,
         });
         return { result: { decision: codexDecision(answer, decisions) } };
@@ -415,11 +421,14 @@ export class CodexConnection implements AgentConnection {
    * A file change's changes: from its item/started, or, for an approval the host re-sent after a Ledung restart, from
    * the thread, since that line came to the Ledung before.
    */
-  private async patchOf(itemId: string): Promise<unknown> {
-    if (this.patches.has(itemId)) return this.patches.get(itemId);
+  private async patchOf(itemId: string): Promise<unknown[] | null> {
+    const known = this.patches.get(itemId);
+    if (Array.isArray(known) && known.length) return known;
     const r = await this.request('thread/read', { threadId: this.threadId, includeTurns: true }).catch(() => null);
-    for (const t of r?.thread?.turns ?? []) for (const i of t.items ?? []) if (i?.id === itemId && i.type === 'fileChange') return i.changes;
-    return [];
+    for (const t of r?.thread?.turns ?? []) {
+      for (const i of t.items ?? []) if (i?.id === itemId && i.type === 'fileChange' && Array.isArray(i.changes) && i.changes.length) return i.changes;
+    }
+    return null;
   }
 
   private async callTool(p: any, signal: AbortSignal): Promise<{ contentItems: { type: 'inputText'; text: string }[]; success: boolean }> {
@@ -482,8 +491,9 @@ export class CodexConnection implements AgentConnection {
     this.model = model;
   }
 
+  /** Only a level Codex has: a turn/start Codex refuses ends the session. */
   async setEffort(effort: string): Promise<void> {
-    this.effort = effort;
+    if (CODEX_EFFORTS.has(effort)) this.effort = effort;
   }
 
   /** Codex has no Claude Code permission modes; its approvals all come to Ledung. */

@@ -19,6 +19,7 @@ import { tool, type LedungToolSet } from '../src/providers/tools.ts';
 import { LocalRunner } from '../src/runners/local-runner.ts';
 import type { LaunchInput } from '../src/runners/runner.ts';
 import { approvalButtons, conversationId } from '../src/shared/protocol.ts';
+import { exactRule, ruleMatches } from '../src/sessions/grants.ts';
 import { matchSensitive } from '../src/sessions/sensitive.ts';
 import { openDatabase } from '../src/store/database.ts';
 import { Store } from '../src/store/store.ts';
@@ -231,6 +232,60 @@ test('a reattached Codex session starts nothing: no initialize, no thread, and i
   codexSays({ id: stop.id, result: {} });
   await interrupted;
   assert.ok(!sent.some((m) => m.method === 'initialize' || m.method === 'thread/start' || m.method === 'thread/resume'));
+  conn.close();
+});
+
+test('a file change: asked with its paths and no "this session"; one whose files cannot be found is declined, not asked (self-check findings 1, 2)', async () => {
+  const { host, nextSent, codexSays } = fakeHost();
+  const asked: { toolName: string; input: Record<string, unknown>; context: PermissionContext }[] = [];
+  const start: AgentStart = {
+    cwd: '/w', permissionMode: 'default', env: {}, prompts: new PromptQueue(), tools: toolSet([]),
+    launch: () => host, onPermission: async (toolName, input, context) => { asked.push({ toolName, input, context }); return { behavior: 'allow' }; },
+  };
+  const conn = await codexProvider.start(start, { program: '', reattachThread: 'th-9' });
+  codexSays({ method: 'item/started', params: { item: { type: 'fileChange', id: 'fc-1', changes: [{ path: '/w/a.txt', kind: { type: 'add' }, diff: 'x' }] } } });
+  codexSays({ method: 'item/fileChange/requestApproval', id: 5, params: { itemId: 'fc-1', threadId: 'th-9', turnId: 't1' } });
+  assert.deepEqual((await nextSent((m) => m.id === 5 && m.result)).result, { decision: 'accept' });
+  assert.equal(asked[0]!.toolName, 'apply_patch');
+  assert.deepEqual(asked[0]!.input.file_paths, ['/w/a.txt']);
+  assert.deepEqual(asked[0]!.context.choices, { session: false, denyEndsTurn: false });
+  // Re-sent after a restart, and the thread doesn't have the item (yet): with no paths the sensitive check is blind.
+  codexSays({ method: 'item/fileChange/requestApproval', id: 6, params: { itemId: 'fc-2', threadId: 'th-9', turnId: 't1' } });
+  const read = await nextSent((m) => m.method === 'thread/read');
+  codexSays({ id: read.id, result: { thread: { id: 'th-9', turns: [{ id: 't1', items: [] }] } } });
+  assert.deepEqual((await nextSent((m) => m.id === 6 && m.result)).result, { decision: 'decline' });
+  assert.equal(asked.length, 1, 'not asked');
+  conn.close();
+});
+
+test("a grant covers a Codex patch only when it covers every file; Ledung's exact rule names the one file (self-check finding 1)", () => {
+  const one = { file_paths: ['/w/a.txt'], changes: [] };
+  const two = { file_paths: ['/w/a.txt', '/w/.env'], changes: [] };
+  const rule = exactRule('apply_patch', one);
+  assert.deepEqual(rule, { toolName: 'apply_patch', ruleContent: '/w/a.txt' });
+  assert.equal(ruleMatches(rule, 'apply_patch', one), true);
+  assert.equal(ruleMatches(rule, 'apply_patch', two), false);
+  assert.equal(ruleMatches(rule, 'apply_patch', { file_paths: ['/w/b.txt'], changes: [] }), false);
+  assert.equal(ruleMatches({ toolName: 'apply_patch', ruleContent: '/w/*' }, 'apply_patch', { file_paths: [], changes: [] }), false);
+});
+
+test('an effort Codex lacks is not sent: a turn/start Codex refuses would end the session (self-check finding 3)', async () => {
+  const { host, nextSent, codexSays } = fakeHost();
+  const prompts = new PromptQueue();
+  const start: AgentStart = {
+    cwd: '/w', permissionMode: 'default', env: {}, prompts, tools: toolSet([]),
+    launch: () => host, onPermission: async () => ({ behavior: 'allow' }),
+  };
+  const conn = await codexProvider.start(start, { program: '', reattachThread: 'th-9' });
+  await conn.setEffort('max');
+  prompts.push('one');
+  const first = await nextSent((m) => m.method === 'turn/start');
+  assert.equal(first.params.effort, undefined);
+  codexSays({ id: first.id, result: { turn: { id: 't1' } } });
+  await conn.setEffort('high');
+  prompts.push('two');
+  const second = await nextSent((m) => m.method === 'turn/start' && m.id !== first.id);
+  assert.equal(second.params.effort, 'high');
   conn.close();
 });
 
