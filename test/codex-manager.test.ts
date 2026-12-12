@@ -243,7 +243,7 @@ test("a sensitive, always-asked or settings-changing call of a Codex manager nev
   assert.deepEqual(j.seen, [], 'the judge saw none of them');
   // Positive branch: an ordinary command in the same session does reach it.
   assert.equal(await c.approve(zsh('npm test'), 'e2').answer(), 'accept');
-  assert.deepEqual(j.seen.map((r) => r.input.command), ['npm test']);
+  assert.deepEqual((j.seen as JudgeRequest[]).map((r) => r.input.command), ['npm test']);
 });
 
 test("a Codex manager's merge is never judged, even where the project's list leaves merges out", async () => {
