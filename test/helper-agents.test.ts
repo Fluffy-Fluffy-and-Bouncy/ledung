@@ -17,6 +17,8 @@ import { AGENTS, type AgentDef } from '../src/shared/agents.ts';
 import { planSetting, settingRule, settingsList, type SettingsCtx } from '../src/sessions/helper-settings.ts';
 import { agentsSetupLine, basicsAgentProblem, basicsLoosening, setupPromptLine } from '../src/sessions/helper.ts';
 import { setupView } from '../src/shared/setup.ts';
+import { pageStartProvider } from '../src/server/server.ts';
+import { settingsOf, toApi } from '../web/src/projects/projectSettings.ts';
 import { removeTemp } from './temp.ts';
 import { refuseRealSignInStores } from './signin-stores.ts';
 
@@ -204,11 +206,28 @@ test('Codex is switched on only through the approval card, then a project moves 
   assert.equal(claude.provider, 'claude');
   const lead = await manager.start('shop', undefined, { role: 'manager' });
   assert.equal(lead.provider, 'claude');
+  // The page's own New session names Claude Code, so the project's default never takes it over (test review 1a).
+  assert.equal(pageStartProvider({ project: 'shop', role: 'session' }), 'claude');
+  assert.equal(pageStartProvider({ project: 'shop', role: 'session', provider: 'codex' }), 'codex', 'premise: its Codex choice stays');
+  const fromPage = await manager.start('shop', undefined, { provider: pageStartProvider({ project: 'shop', role: 'session' }) });
+  assert.equal(fromPage.provider, 'claude');
+  // A workflow block's session keeps Claude Code until #600 (test review 1c).
+  const block = await manager.start('shop', undefined, { runBlock: { run: 'run-1', block: 'build' } });
+  assert.equal(block.provider, 'claude');
+  // Saving the project form in the page keeps the project's agent (test review 1b).
+  const sent = toApi(settingsOf(manager.projects().find((p) => p.name === 'shop')!), manager.projects().find((p) => p.name === 'shop')!) as { agent?: string };
+  assert.equal(sent.agent, 'codex');
+  assert.equal((toApi(settingsOf({ ...shop, agent: null }), { ...shop, agent: null }) as { agent?: string }).agent, undefined, 'premise: none when it has none');
+  // A Claude-only option on a worker the project made Codex says why it is a Codex session (code review minor 2).
+  await assert.rejects(manager.start('shop', undefined, { permissionMode: 'auto' }), /A Codex session has no permission modes.*\(The project "shop" runs its workers on Codex; give provider "claude" for a Claude Code session\.\)/);
+  await assert.rejects(manager.start('shop', undefined, { permissionMode: 'auto', provider: 'codex' }), (e: Error) => /no permission modes/.test(e.message) && !/runs its workers/.test(e.message), 'premise: an explicit Codex is not explained');
 
   // Switching Codex off again runs at once, and names the project whose workers ran on it.
   const off = await hook('change_ledung_setting', { setting: 'agent.codex.on', value: false });
   assert.equal(off.decision, 'allow', off.reason);
   const offDone = await run('change_ledung_setting', { setting: 'agent.codex.on', value: false });
   assert.equal(offDone.error, false, offDone.text);
+  // The reply names the project whose workers ran on it, so the Helper can tell the person (code review 1).
+  assert.match(offDone.text, /^Saved Codex on or off in the config file, and it applies now\. "shop" runs its workers on Codex: new workers there can't start until it is on again/);
   assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).codex.enabled, false);
 });
