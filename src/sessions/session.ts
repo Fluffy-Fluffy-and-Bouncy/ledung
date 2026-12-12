@@ -62,7 +62,8 @@ import type { StandInSession } from '../gh/stand-in.ts';
 import { airgapEnvironment, airgapSettings, airgapTempFolder, makeAirgapTempFolder, othersSettings, versionProblem, withAirgapSettings, withOthersSettings } from '../projects/lockdown.ts';
 import { userDataDir } from '../platform/paths.ts';
 import { codexMessage } from '../providers/codex.ts';
-import { codexDenied, codexEnv, codexRefusal, findCodex, runCodexJob, signedIn, signInHelp, type CodexResult, type CodexSettings } from '../runners/codex-job.ts';
+import { canaryFile, codexDenied, codexEnv, codexRefusal, findCodex, runCodexJob, sandboxHolds, signedIn, signInHelp, type CodexResult, type CodexSettings } from '../runners/codex-job.ts';
+import { CODEX_UNSEEN_NOTE, MAX_ENTRIES, SESSION_PROFILE, sensitiveFiles, sessionDenied, sessionProfileArgs } from '../providers/codex-profile.ts';
 import { startShell, SHELL_TIMEOUT_MS, type ShellKind, type ShellRun } from '../runners/shell-run.ts';
 import { bashModeText } from './bang.ts';
 import type { SessionSecrets } from '../secrets/live.ts';
@@ -436,6 +437,8 @@ export class Session {
   private readonly provider: ProviderId;
   /** The Codex program this start found (codexPreflight). */
   private codexProgram: string | null = null;
+  /** What this start's Codex thread is refused (codexPreflight, issue #581): its permission profile's deny entries. */
+  private codexDenied: string[] | null = null;
 
   /** The running agent when it is Claude Code: what only Claude Code has (MCP status, Remote Control) needs it. */
   private get claude(): ClaudeConnection | null {
@@ -1605,6 +1608,7 @@ export class Session {
     if (problem) throw new Error(problem);
     if (!(await signedIn(program, env))) throw new Error(`Codex is not signed in${settings.home ? ` (sign-in folder ${settings.home})` : ''}. ${signInHelp(settings).replace(/, then call it again\.$/, ', then resume this session.')}`);
     this.codexProgram = program;
+    this.codexDenied = await this.codexDeny(env, settings.home);
     this.update({ claudeProgram: null, effort: null });
   }
 
@@ -1644,7 +1648,27 @@ export class Session {
       promptContext: (text) => this.promptContext(text),
     };
     if (this.attachTo && !extra.reattachThread) throw new Error('The Codex thread this session ran is not known, so it cannot be reconnected.');
+    // A reattached thread keeps the profile it was opened with; a new process gets the one codexPreflight checked (#581).
+    if (!this.attachTo) extra.denied = this.codexDenied ?? undefined;
     return { start, extra };
+  }
+
+  /**
+   * What a Codex session's commands are refused (issue #581, codex-profile.ts), after checking that this computer's
+   * Codex sandbox, under that profile, keeps a file in Ledung's data folder unread: otherwise the session is refused,
+   * as a Codex job is, since nothing else would stop a command reading the sign-in token.
+   */
+  private async codexDeny(env: Record<string, string>, home: string | undefined): Promise<string[]> {
+    const dataDir = userDataDir();
+    const found = await sensitiveFiles(this.runner.cwd, this.sensitiveRules.pathPatterns ?? []);
+    if (found.cut) console.error(`Codex session ${this.id}: the search for sensitive files stopped after ${MAX_ENTRIES} entries in ${this.runner.cwd}.`);
+    const denied = sessionDenied({ dataDir, lockedFolders: this.codex?.lockedFolders() ?? [], codexHome: home, sensitive: found.paths });
+    if (!(await sandboxHolds(this.codexProgram ?? '', env, this.runner.cwd, denied, canaryFile(dataDir), undefined, { args: sessionProfileArgs(denied), name: SESSION_PROFILE }))) {
+      throw new Error("Codex's sandbox on this computer did not keep Ledung's data folder unread, so Codex sessions can't run here.");
+    }
+    // The page can't show what the sandbox stops (spike change 3): said once, where the session's calls are shown.
+    if (!this.resume) this.record('event', { text: CODEX_UNSEEN_NOTE });
+    return denied;
   }
 
   /** What the provider is given for this start (issue #578): what any agent needs, and what only Claude Code takes. */
