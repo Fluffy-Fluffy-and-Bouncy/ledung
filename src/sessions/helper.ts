@@ -7,7 +7,7 @@ import type { ProjectConfig } from '../config.ts';
 import { EFFORT_LEVELS, PERMISSION_MODES, type EffortLevel, type PermissionMode } from '../shared/protocol.ts';
 import type { Profile } from './profiles.ts';
 import { stepLine, type SetupStepId, type SetupView } from '../shared/setup.ts';
-import { AGENTS, agentName, type AgentDef } from '../shared/agents.ts';
+import { AGENTS, agentName, DEFAULT_AGENT, type AgentDef } from '../shared/agents.ts';
 
 /** Its own folder, in Ledung's data folder: never a project's. */
 export const helperFolder = (dataDir: string) => path.join(dataDir, 'helper');
@@ -66,6 +66,8 @@ export function applyBasics(config: ProjectConfig, patch: BasicsPatch): Record<s
     if (v === null || (typeof v === 'string' && !v.trim())) delete next[key];
     else next[key] = typeof v === 'string' ? v.trim() : v;
   }
+  // The default agent is stored as nothing, so naming it explicitly changes nothing and asks nothing (self-check).
+  if (next.agent === DEFAULT_AGENT) delete next.agent;
   if (patch.permissionMode !== undefined) next.permissionMode = patch.permissionMode;
   return next;
 }

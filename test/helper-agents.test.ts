@@ -180,6 +180,9 @@ test('Codex is switched on only through the approval card, then a project moves 
   assert.equal(folder.decision, 'ask');
   assert.match(folder.reason, /Codex's sign-in folder none → .*codex-home\. Risk: Codex's sessions then sign in with that folder/);
 
+  // Naming Claude Code, the default, changes nothing and asks nothing.
+  assert.equal((await hook('set_project_basics', { project: 'shop', agent: 'claude' })).decision, 'allow');
+  assert.match((await run('set_project_basics', { project: 'shop', agent: 'claude' })).text, /^Nothing to change/);
   // The project's workers: asked like another account, then saved and shown.
   const basics = { project: 'shop', agent: 'codex' };
   const move = await hook('set_project_basics', basics);

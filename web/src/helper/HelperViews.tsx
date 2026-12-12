@@ -371,7 +371,7 @@ export function SetupStepCard({ helper, run, onOpen }: { helper: HelperInfo; run
           <Pick label="Permissions for new sessions" options={MODES} value={basics.mode} onPick={(m) => setBasics({ ...basics, mode: m })} />
           {agents.length > 1 && <Pick label="Its workers run on" options={agents.map((a) => ({ v: a.id, label: a.name, hint: a.id === 'claude' ? 'Its manager always does' : `${a.maker}'s agent` }))} value={workerAgent.id} onPick={(a) => setBasics({ ...basics, agent: a })} />}
           <div className="helper-step-controls">
-            {button('Use these', `Set ${project} to ${MODELS.find((m) => m.v === basics.model)!.label}, ${basics.effort ? `${basics.effort} effort` : "Claude Code's default effort"}, and the ${picked.label} mode${agents.length > 1 ? `, with its workers on ${workerAgent.name}` : ''}.`, undefined, true)}
+            {button('Use these', `Set ${project} to ${MODELS.find((m) => m.v === basics.model)!.label}, ${basics.effort ? `${basics.effort} effort` : "Claude Code's default effort"}, and the ${picked.label} mode${workerAgent.id !== agents[0]!.id ? `, with its workers on ${workerAgent.name}` : ''}.`, undefined, true)}
           </div>
         </>
       ));

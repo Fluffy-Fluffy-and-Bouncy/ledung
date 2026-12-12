@@ -51,6 +51,9 @@ export const AGENTS = [
 export type ProviderId = typeof AGENTS[number]['id'];
 export const PROVIDER_IDS = AGENTS.map((a) => a.id) as [ProviderId, ...ProviderId[]];
 
+/** The agent that is always on, the default for every session (Claude Code): a project that names it stores nothing. */
+export const DEFAULT_AGENT: ProviderId = AGENTS.find((a) => a.on === 'always')!.id;
+
 /** A value at an agent's place in a config (the parsed one or the file's own object); its default when not there. */
 export function agentValue(config: Record<string, unknown>, place: AgentConfigPlace): unknown {
   const top = config[place.key];
