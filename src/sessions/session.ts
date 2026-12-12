@@ -39,7 +39,7 @@ import { projectRepo, type PullRequestPoller } from './pr-poll.ts';
 import { helperTools, type HelperHandlers } from './helper-tools.ts';
 import { helperInstructions, helperSkillAllowed } from './helper.ts';
 import { REFRESH_REQUESTER, instructionsFingerprint } from './instructions-refresh.ts';
-import { CONTEXT_TOOLS, instructions, LEDUNG_SERVER, LEDUNG_TOOLS, ledungTools, MCP_LIMIT_ENV, mcpLimitFor, BASICS_TOOLS, LEDUNG_SETTING_TOOLS, SETTINGS_CHANGE_RULE, SETTINGS_CHANGE_TOOLS, SETTINGS_TOOLS, USAGE_PUBLISH_TOOLS, USER_APPROVED_TOOLS, type BoardHandlers, type ManagerHandlers, type ProposeHandlers, type RunHandlers, type ToolHandlers } from './tools.ts';
+import { CONTEXT_TOOLS, instructions, LEDUNG_SERVER, LEDUNG_TOOLS, ledungTools, MCP_LIMIT_ENV, mcpLimitFor, BASICS_TOOLS, LEDUNG_SETTING_TOOLS, SETTINGS_CHANGE_RULE, SETTINGS_CHANGE_TOOLS, SETTINGS_TOOLS, USAGE_PUBLISH_TOOLS, USER_APPROVED_TOOLS, RUN_START_TOOLS, type BoardHandlers, type ManagerHandlers, type ProposeHandlers, type RunHandlers, type ToolHandlers } from './tools.ts';
 import type { Boards } from '../board/boards.ts';
 import { commandKinds, detaches, heavyKinds } from '../resources/commands.ts';
 import { RESOURCE_SOURCE, type ReserveArgs } from '../resources/book.ts';
@@ -210,6 +210,16 @@ export interface SessionSkills {
   project: SkillChoices | undefined;
 }
 
+/**
+ * The Ledung Helper's start_run hook (#600): refused, asked of the person (a run whose steps start sessions), or let
+ * through; `rule` is what its approval card says, `approved` notes the person's Allow for the tool to check.
+ */
+export interface HelperRunStart {
+  decide(raw: unknown): Promise<{ deny: string } | { ask: string } | { allow: true }>;
+  rule(raw: unknown): string;
+  approved(raw: unknown): void;
+}
+
 export interface SessionOptions {
   info: SessionInfo;
   runner: Runner;
@@ -244,9 +254,10 @@ export interface SessionOptions {
   ledungPlugins?: string[];
   /**
    * The Ledung Helper (docs/steps/ledung-helper.md): its own tools in place of every session and manager tool, Claude
-   * Code's built-in tools cut to `builtInTools`, and a line at each prompt (the setup's step).
+   * Code's built-in tools cut to `builtInTools`, and a line at each prompt (the setup's step). `runStart`: its
+   * start_run's hook (#600).
    */
-  helper?: { handlers: HelperHandlers; builtInTools: string[]; promptLine: () => string } | null;
+  helper?:{ handlers: HelperHandlers; builtInTools: string[]; promptLine: () => string; runStart?: HelperRunStart } | null;
   /** The project's sensitive patterns (the built-in ones always apply too). */
   sensitive?: Partial<SensitiveRules>;
   /** The managers' project tools run unasked instead of always going to the user (issue #37; opt-in of 2026-10-14). */
@@ -1473,6 +1484,25 @@ export class Session {
       : "Allowed by Ledung: a change to a project's settings that loosens nothing.");
   }
 
+  /**
+   * The PreToolUse hook's answer for the Ledung Helper's start_run (#600): a start that can't work is refused before
+   * anyone is asked; one whose run's steps start sessions is asked of the person as a sensitive call; any other runs.
+   */
+  private async runStartHook(raw: unknown): Promise<Record<string, unknown>> {
+    const out = (permissionDecision: 'allow' | 'ask' | 'deny', permissionDecisionReason: string) => ({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision, permissionDecisionReason } });
+    const runStart = this.helper?.runStart;
+    if (!runStart) return out('deny', 'Starting runs is not available here.');
+    let decision: Awaited<ReturnType<HelperRunStart['decide']>>;
+    try {
+      decision = await runStart.decide(raw);
+    } catch (e) {
+      return out('ask', `Ledung could not check this start (${(e as Error).message}), so it asks.`);
+    }
+    if ('deny' in decision) return out('deny', decision.deny);
+    if ('ask' in decision) return out('ask', `Sensitive: ${decision.ask}`);
+    return out('allow', 'Allowed by Ledung: a run whose steps start no session.');
+  }
+
   /** What the settings hook makes of a call: by tool, usage_publish, set_project_basics or set_project_settings. */
   private settingsDecision(toolName: string, raw: unknown, note: boolean): ReturnType<Management['settingsChange']> {
     if (USAGE_PUBLISH_TOOLS.includes(toolName)) return this.management.usagePublishChange(this.id, raw, note);
@@ -1809,6 +1839,8 @@ export class Session {
             const out = this.settingsChangeHook(toolName, i.tool_input);
             return this.settingsOnceOnTap(toolName, i.tool_input, out, toolUseId, (input as { agent_id?: string }).agent_id) ?? out;
           }
+          // The helper's start_run (#600): asked only when the run's steps start sessions, refused when it can't start.
+          if (this.helper && RUN_START_TOOLS.includes(toolName)) return await this.runStartHook(i.tool_input);
           // The helper's project tools are checked before the person is asked: an approval that can't work is never shown.
           const projectProblem = this.helper ? this.management.helperProjectProblem(this.id, toolName, i.tool_input) : null;
           if (projectProblem) return { hookSpecificOutput: { hookEventName: 'PreToolUse' as const, permissionDecision: 'deny' as const, permissionDecisionReason: projectProblem } };
@@ -2313,6 +2345,8 @@ export class Session {
     let route = routePermission(toolName, input, this.sensitiveRules, this.alwaysAsked, () => this.management.grantFor(this.id, toolName, input));
     // A projects' settings change comes here only when the hook asked: the user's alone, never a grant's (issue #306).
     if (SETTINGS_CHANGE_TOOLS.includes(toolName) && !('sensitive' in route)) route = { sensitive: { rule: this.settingsChangeRule(toolName, input) } };
+    // The helper's start_run comes here only when its hook asked: the person's alone, never a grant's or a mode's (#600).
+    if (this.helper?.runStart && RUN_START_TOOLS.includes(toolName) && !('sensitive' in route)) route = { sensitive: { rule: this.helper.runStart.rule(input) } };
     if ('grant' in route) {
       const { grant } = route;
       const who = grant.grantedBy === 'user' ? this.userName : `manager "${this.management.title(grant.grantedBy)}"`;
@@ -2497,6 +2531,8 @@ export class Session {
     if (decision.behavior === 'allow') {
       // What the user allowed, with what its prompt showed, so the tool saves only that (review of #306, M2).
       if (SETTINGS_CHANGE_TOOLS.includes(p.toolName)) this.noteApproved(p.toolName, p.input, this.store.getPermission(permissionId)?.sensitive ?? null);
+      // The start the person allowed, so start_run may start exactly that one (#600).
+      if (RUN_START_TOOLS.includes(p.toolName)) this.helper?.runStart?.approved(p.input);
       const updatedInput = decision.answers ? { ...p.input, answers: decision.answers } : p.input;
       // Not where the agent offers no "this session" (a Codex approval without one, #579): Allow once.
       const scope = decision.scope === 'session' && !p.sensitive && !p.noSession && !decision.answers ? 'session' : 'once';

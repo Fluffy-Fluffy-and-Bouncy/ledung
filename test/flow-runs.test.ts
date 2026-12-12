@@ -1978,3 +1978,95 @@ test('#497: a check that runs a while holds no other run of the project, and a r
     e.done();
   }
 });
+
+// --- #600: the Ledung Helper reads a project's runs and starts one for the person -----------------------
+
+test('#600: a run the Helper starts for the person is coordinated by the manager, which is told what to do there', async () => {
+  const { runs, ports, told } = await engine();
+  const out = await runs.startForPerson('shop', { title: 'Fix the cart total', ref: '#142' });
+  assert.match(out, /^Started run-1 "Fix the cart total" \(#142\) in the flow "Ledung's own process": at "Issue" since [^.]+\. Its manager "Manager: shop" coordinates it and was told what to do there\. It waits on its coordinator, manager "Manager: shop", who does "Issue" or sees it through\.$/);
+  assert.equal(ports.runs.get('run-1')!.coordinator, 'manager-1');
+  // The manager gets what flow_start would have told it: the first block's brief and outcomes.
+  assert.equal(told.length, 1);
+  assert.equal(told[0]!.id, 'manager-1');
+  assert.match(told[0]!.text, /^Ledung: Simon started run-1 "Fix the cart total" \(#142\) through the Ledung Helper, and you coordinate it\. Started run-1 .* At "Issue" \(issue\): your own step\./);
+  assert.match(told[0]!.text, /"Ready" → Build/);
+  // One run per ref holds for it as for flow_start.
+  await assert.rejects(runs.startForPerson('shop', { title: 'Again', ref: '#142' }), /run-1 "Fix the cart total" \(#142\) is already under way for #142/);
+});
+
+test('#600: with no manager to coordinate it, the Helper starts no run', async () => {
+  const e = await engine();
+  e.ports.managerOf = () => null;
+  await assert.rejects(e.runs.startForPerson('shop', { title: 'One' }), /shop has no manager to coordinate a run/);
+  e.ports.managerOf = () => 'manager-1';
+  e.store.updateSession('manager-1', { archivedAt: Date.now() });
+  await assert.rejects(e.runs.startForPerson('shop', { title: 'One' }), /shop has no manager to coordinate a run/);
+  assert.equal(e.ports.runs.list('shop', { limit: 10 }).length, 0);
+});
+
+test('#600: a run whose flow has a session block starts sessions; one with only the manager\'s and the person\'s steps does not', async () => {
+  const { runs } = await engine();
+  assert.equal(await runs.startsSessions('shop'), true, 'the main flow builds in a new session');
+  assert.equal(await runs.startsSessions('shop', 'Asset'), true, 'the asset flow produces in one');
+  const read = await example();
+  const calm = parseFlow(JSON.stringify({ version: 1, title: 'Calm', blocks: [
+    { id: 'plan', kind: 'work', title: 'Plan', runs: 'manager', outcomes: [{ word: 'Ready', to: 'sign' }] },
+    { id: 'sign', kind: 'person', title: 'Sign off', ask: 'question', outcomes: [{ word: 'Yes', end: true }] },
+  ] })).flow!;
+  // A Run flow block counts what the flow it runs starts.
+  const caller = parseFlow(JSON.stringify({ version: 1, title: 'Caller', blocks: [
+    { id: 'go', kind: 'flow', title: 'Go', flow: 'asset', outcomes: [{ word: 'Done', end: true }] },
+  ] })).flow!;
+  const flows = { ...read, flows: new Map([['main', calm], ['caller', caller], ['asset', read.flows.get('asset')!]]), titles: new Map([['main', 'Calm'], ['caller', 'Caller'], ['asset', 'Asset']]) };
+  const e = await engine({ flows });
+  assert.equal(await e.runs.startsSessions('shop'), false);
+  assert.equal(await e.runs.startsSessions('shop', 'Caller'), true);
+  await assert.rejects(e.runs.startsSessions('shop', 'nope'), /There is no flow "nope"/);
+});
+
+test('#600: workflow_runs lists a project\'s runs and says in plain words what one waits on: a session, the person, their answer', async () => {
+  const { runs, store, askUser } = await engine();
+  assert.equal(await runs.statusForPerson('shop'), 'No runs in "shop" yet; start_run starts one.');
+  await runs.startForPerson('shop', { title: 'Fix the cart total', ref: '#142' });
+  await runs.step('manager-1', { run: 'run-1', outcome: 'Ready' });
+  assert.match(await runs.statusForPerson('shop'), /^- run-1 "Fix the cart total" \(#142\), flow "Ledung's own process": at "Build" since /);
+  // The block's session between turns: its report is the manager's to judge.
+  let one = await runs.statusForPerson('shop', 'run-1');
+  assert.match(one, /^run-1 "Fix the cart total" \(#142\) in the flow "Ledung's own process", coordinated by manager "Manager: shop": at "Build" since [^\n]+\.\nIt waits on manager "Manager: shop": session "Build: Fix the cart total" has finished its turn at "Build", and manager "Manager: shop" reports its outcome\.\n/);
+  assert.match(one, /History:\n- .* Issue: "Ready" by manager "Manager: shop" → Build/);
+  // At work.
+  store.updateSession('block-1', { status: 'running' });
+  assert.match(await runs.statusForPerson('shop', 'run-1'), /\nIt waits on session "Build: Fix the cart total", at work on "Build"\.\n/);
+  // Waiting on the person itself (a question or permission of its own).
+  store.updateSession('block-1', { status: 'waiting' });
+  assert.match(await runs.statusForPerson('shop', 'run-1'), /\nIt waits on session "Build: Fix the cart total", which waits on Simon \(a question or a permission of its own\), at "Build"\.\n/);
+  // A person step: the manager writes the question first; once asked, the person's answer moves it.
+  await runs.step('manager-1', { run: 'run-1', outcome: 'PR opened' });
+  await runs.step('manager-1', { run: 'run-1', outcome: 'Approved' });
+  one = await runs.statusForPerson('shop', 'run-1');
+  assert.match(one, /: waiting "Functional review" since [^\n]+\.\nIt waits on Simon's decision at the person step "Functional review": manager "Manager: shop" writes the question first, and Ledung asks its own card after 10 minutes\.\n/);
+  assert.equal((await askUser('manager-1', { run: 'run-1', block: 'functional-review', title: 'Sign off the cart total', review: { solving: 'The total.', done: 'Rounded.' } })).error, false);
+  assert.match(await runs.statusForPerson('shop', 'run-1'), /\nIt waits on Simon's answer to question #1 \(the person step "Functional review"\); the answer moves the run by itself\.\n/);
+  // The manager's own flow_status says it too, and names the run tools the Helper has none of.
+  assert.match(await runs.status('manager-1', 'run-1'), /\nIt waits on Simon's answer to question #1/);
+  // Another project's run is not found under this one's name.
+  await assert.rejects(runs.statusForPerson('other', 'run-1'), /There is no run "run-1" in "other"\./);
+});
+
+test('#600: an ended run waits on nothing, and the Helper\'s view names no tool it lacks', async () => {
+  const { runs, store } = await engine();
+  await runs.startForPerson('shop', { title: 'Asset only', flow: 'Asset' });
+  // An earlier round's session, archived: the manager is pointed at read_session, the Helper is not.
+  store.updateSession('block-1', { archivedAt: Date.now() });
+  store.createSession({ id: 'block-9', project: 'shop', runner: 'local', title: 'Old', parentId: 'manager-1', permissionMode: 'default', role: 'session' });
+  store.updateSession('block-9', { runBlock: { run: 'run-1', block: 'produce' } });
+  const helperView = await runs.statusForPerson('shop', 'run-1');
+  assert.match(helperView, /Earlier rounds' sessions: Produce: block-9\./);
+  assert.doesNotMatch(helperView, /read_session|send_message/);
+  assert.match(await runs.status('manager-1', 'run-1'), /Earlier rounds' sessions: Produce: block-9; read_session reads one, send_message resumes it\./);
+  await runs.step('manager-1', { run: 'run-1', outcome: 'dropped', stop: true });
+  const stopped = await runs.statusForPerson('shop', 'run-1');
+  assert.match(stopped, /: stopped \(dropped\)\./);
+  assert.doesNotMatch(stopped, /It waits on/);
+});

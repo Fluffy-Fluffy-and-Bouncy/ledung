@@ -93,13 +93,16 @@ const helperTools = () => Object.keys((helperToolServer('Simon', anyHelper).inst
 test('the helper has Ledung\'s settings tools only: no session, manager, board or question tool', () => {
   assert.deepEqual(helperTools(), [
     'add_project', 'change_ledung_setting', 'create_project', 'ledung_settings', 'list_projects', 'project_settings', 'propose_workflow', 'reply', 'set_project_basics', 'set_project_settings',
-    'set_user_name', 'setup_status', 'setup_step', 'workflow_files',
+    'set_user_name', 'setup_status', 'setup_step', 'start_run', 'workflow_files', 'workflow_runs',
   ]);
-  // What creates a project or changes settings is never unasked by the tool list.
-  for (const t of ['add_project', 'create_project', 'set_project_settings', 'set_project_basics', 'change_ledung_setting']) {
+  // A project's runs are read and started (#600), never moved: no step, stop or answer tool.
+  for (const t of ['flow_step', 'flow_status', 'flow_start', 'answer_question', 'forward_answer']) assert.ok(!helperTools().includes(t), t);
+  // What creates a project, changes settings or starts a run is never unasked by the tool list.
+  for (const t of ['add_project', 'create_project', 'set_project_settings', 'set_project_basics', 'change_ledung_setting', 'start_run']) {
     assert.ok(!unaskedTool(`mcp__ledung__${t}`, USER_APPROVED_TOOLS), t);
   }
-  for (const t of ['setup_status', 'setup_step', 'set_user_name', 'reply', 'workflow_files', 'propose_workflow']) assert.ok(LEDUNG_TOOLS.includes(`mcp__ledung__${t}`), t);
+  for (const t of ['setup_status', 'setup_step', 'set_user_name', 'reply', 'workflow_files', 'propose_workflow', 'workflow_runs']) assert.ok(LEDUNG_TOOLS.includes(`mcp__ledung__${t}`), t);
+  assert.ok(!LEDUNG_TOOLS.includes('mcp__ledung__start_run'), 'start_run goes through its hook');
 });
 
 // --- In a Ledung ---------------------------------------------------------------------------------------
@@ -272,6 +275,82 @@ test('settings: what loosens is asked, the rest runs without any project\'s togg
   assert.equal(locked.decision, 'deny');
   assert.match(locked.reason, /"vault" is locked/);
   assert.match((await run(id, 'workflow_files', { project: 'vault' })).text, /locked/);
+});
+
+test("runs (#600): the helper reads a project's runs and starts one; one whose steps start sessions only on the person's Allow", async () => {
+  const { manager, store, run, hook, options, helper, at } = ledung({ projects: [{ name: 'shop' }, { name: 'calm' }, { name: 'bare' }, { name: 'vault', lockdown: { level: 'A' } }] });
+  const flowIn = (name: string, flow: object) => {
+    fs.mkdirSync(path.join(at(name), '.ledung', 'workflow'), { recursive: true });
+    fs.writeFileSync(path.join(at(name), '.ledung', 'workflow', 'flow.json'), JSON.stringify(flow));
+  };
+  flowIn('shop', { version: 1, title: 'Small change', blocks: [
+    { id: 'plan', kind: 'work', title: 'Plan', runs: 'manager', outcomes: [{ word: 'Ready', to: 'build' }] },
+    { id: 'build', kind: 'work', title: 'Build', runs: 'new-session', outcomes: [{ word: 'Done', end: true }] },
+  ] });
+  const calmFlow = { version: 1, title: 'Calm', blocks: [{ id: 'plan', kind: 'work', title: 'Plan', runs: 'manager', outcomes: [{ word: 'Done', end: true }] }] };
+  flowIn('calm', calmFlow);
+  flowIn('bare', calmFlow);
+  flowIn('vault', calmFlow);
+  for (const p of ['shop', 'calm', 'vault']) await manager.start(p, undefined, { role: 'manager' }).catch(() => null);
+  const managerOf = (p: string) => manager.sessions().find((s) => s.project === p && s.role === 'manager')!.id;
+  const id = await helper();
+  assert.equal((await run(id, 'workflow_runs', { project: 'shop' })).text, 'No runs in "shop" yet; start_run starts one.');
+
+  // Steps that start sessions: the hook asks, and the tool starts nothing without the person's Allow.
+  const fix = { project: 'shop', title: 'Fix the cart', ref: '#7' };
+  const asked = await hook(id, 'start_run', fix);
+  assert.equal(asked.decision, 'ask');
+  assert.match(asked.reason, /^Sensitive: starting the run "Fix the cart" \(#7\) in shop's workflow, whose steps start sessions$/);
+  const unasked = await run(id, 'start_run', fix);
+  assert.equal(unasked.error, true);
+  assert.match(unasked.text, /This run's steps start sessions, so it waits for .*'s approval card, and they did not allow it; nothing was started/);
+  assert.equal(manager.flowRuns.list('shop').length, 0);
+  // The person's Allow on the card, as the page sends it: then exactly that start runs, once.
+  const o = await options(id);
+  const signal = new AbortController().signal;
+  const pending = o.canUseTool!('mcp__ledung__start_run', fix, { signal, toolUseID: 'tu-600' });
+  let card;
+  for (let i = 0; i < 100 && !card; i++) {
+    await new Promise((r) => setTimeout(r, 10));
+    card = store.pendingPermissions().find((p) => p.sessionId === id && p.toolName === 'mcp__ledung__start_run');
+  }
+  assert.ok(card, 'an approval card in the helper chat');
+  assert.match(String(card.sensitive), /starting the run "Fix the cart" \(#7\) in shop's workflow, whose steps start sessions/);
+  manager.decide(card.id, { behavior: 'allow' });
+  assert.equal((await pending).behavior, 'allow');
+  const started = await run(id, 'start_run', fix);
+  assert.equal(started.error, false, started.text);
+  assert.match(started.text, /^Started run-1 "Fix the cart" \(#7\) in the flow "Small change": at "Plan" since [^.]+\. Its manager "Manager: shop" coordinates it/);
+  const r1 = manager.flowRuns.list('shop')[0]!;
+  assert.equal(r1.coordinator, managerOf('shop'));
+  // Its manager was told what to do, in its inbox; the helper's chat shows the start.
+  assert.ok(store.undeliveredInbox(managerOf('shop')).some((m) => /started run-1 "Fix the cart" \(#7\) through the Ledung Helper, and you coordinate it/.test(m.text)));
+  assert.ok(store.listMessages(id).some((m) => m.kind === 'event' && /Ledung Helper: Started run-1/.test(String(m.data.text))));
+  // The Allow is used up: the same start again is refused (one run per ref aside, with again).
+  const twice = await run(id, 'start_run', { ...fix, again: true });
+  assert.equal(twice.error, true);
+  assert.match(twice.text, /did not allow it/);
+  assert.match((await run(id, 'workflow_runs', { project: 'shop', run: 'run-1' })).text, /\nIt waits on its coordinator, manager "Manager: shop", who does "Plan" or sees it through\.\n/);
+
+  // Steps that start no session: let through, and started at once.
+  assert.equal((await hook(id, 'start_run', { project: 'calm', title: 'Tidy' })).decision, 'allow');
+  const calm = await run(id, 'start_run', { project: 'calm', title: 'Tidy' });
+  assert.equal(calm.error, false, calm.text);
+  assert.match(calm.text, /^Started run-\d+ "Tidy" in the flow "Calm"/);
+  // No manager to coordinate it: refused, nothing started.
+  const bare = await run(id, 'start_run', { project: 'bare', title: 'Tidy' });
+  assert.equal(bare.error, true);
+  assert.match(bare.text, /bare has no manager to coordinate a run/);
+  // A locked project's runs stay hidden, as its workflow files are; starting one is refused before anyone is asked.
+  const hidden = await run(id, 'workflow_runs', { project: 'vault' });
+  assert.equal(hidden.error, true);
+  assert.match(hidden.text, /"vault" is locked/);
+  const lockedStart = await hook(id, 'start_run', { project: 'vault', title: 'Tidy' });
+  assert.equal(lockedStart.decision, 'deny');
+  assert.match(lockedStart.reason, /"vault" is locked/);
+  assert.equal((await run(id, 'start_run', { project: 'vault', title: 'Tidy' })).error, true);
+  assert.equal(manager.flowRuns.list('vault').length, 0);
+  assert.equal((await hook(id, 'start_run', { project: 'nowhere', title: 'x' })).decision, 'deny');
 });
 
 test('basics: a model runs, a looser mode or another account is asked, a locked project is refused, and no manager has it', async () => {

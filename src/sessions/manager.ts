@@ -143,7 +143,7 @@ import type { ProposeHandlers, RunHandlers } from './tools.ts';
 import { buildProposal, ProposalStore, proposalSummary, type ProposedChange } from './flow-propose.ts';
 import type { FlowProposal } from '../shared/flow-proposal.ts';
 
-import { helperFolder, HELPER_BUILT_IN_TOOLS, HELPER_DEFAULT_MODEL, HELPER_MODELS, HELPER_PROFILE, agentsSetupLine, setupKickoff, setupPromptLine } from './helper.ts';
+import { helperFolder, HELPER_BUILT_IN_TOOLS, HELPER_DEFAULT_MODEL, HELPER_MODELS, HELPER_PROFILE, agentsSetupLine, parseStartRun, setupKickoff, setupPromptLine, startRunKey, startRunRule } from './helper.ts';
 import type { HelperHandlers } from './helper-tools.ts';
 import { planSetting, settingRule, settingsList, type SettingPlan, type SettingsCtx } from './helper-settings.ts';
 import { applyCardProblem, cardLooksLikeApproval, CardSchema, type HelperCard } from '../shared/helper-cards.ts';
@@ -252,6 +252,8 @@ export class SessionManager {
   private readonly management: Management;
   /** Runs through the projects' flows (workflow part 3). */
   readonly flowRuns: FlowRuns;
+  /** The Ledung Helper's start_run calls the person allowed, by call, until the tool runs one (#600). */
+  private readonly runStartApprovals = new Map<string, number>();
   /** Managers' proposed workflow changes (part 3e). */
   private readonly proposals: ProposalStore;
   /** The linked computers (#245), set by the server whenever its public name changes. */
@@ -1592,7 +1594,17 @@ export class SessionManager {
       propose: info.role === 'manager' && info.project !== CHATS && project.followFlow !== false ? this.proposeHandlers(project, info.id) : null,
       ledungPlugins: helper ? [HELP_PLUGIN(), WORKFLOW_PLUGIN()]
         : info.role === 'manager' && info.project !== CHATS && project.followFlow !== false && project.runner === 'local' ? [WORKFLOW_PLUGIN()] : [],
-      helper: helper ? { handlers: this.helperHandlers(info.id), builtInTools: HELPER_BUILT_IN_TOOLS, promptLine: () => this.helperPrompted() } : null,
+      helper: helper ? {
+        handlers: this.helperHandlers(info.id), builtInTools: HELPER_BUILT_IN_TOOLS, promptLine: () => this.helperPrompted(),
+        runStart: {
+          decide: (raw: unknown) => this.helperRunStartDecision(raw),
+          rule: (raw: unknown) => {
+            const parsed = parseStartRun(raw);
+            return 'args' in parsed ? startRunRule(parsed.args) : "starting a run in a project's workflow";
+          },
+          approved: (raw: unknown) => this.noteRunStartApproval(info.id, raw),
+        },
+      } : null,
       remoteControl: launch.remoteControl,
       sensitive: {
         commandPatterns: [...this.config.sensitive.commandPatterns, ...project.sensitive.commandPatterns],
@@ -3934,9 +3946,47 @@ export class SessionManager {
     };
   }
 
+  /** A project whose runs the helper may read and start (#600): one that exists and isn't locked, as for its workflow files. */
+  private helperRunsProject(name: string): ProjectConfig {
+    const project = this.projectStore.get(name)?.config;
+    if (!project) throw new Error(`There is no project named "${name}". Use list_projects.`);
+    if (isLocked(project)) throw new Error(`The project "${name}" is locked: only ${this.config.userName} reads it, in the page.`);
+    return project;
+  }
+
+  /** The hook's answer for the helper's start_run (#600): refused when it can't start, asked when its steps start sessions. */
+  private async helperRunStartDecision(raw: unknown): Promise<{ deny: string } | { ask: string } | { allow: true }> {
+    const parsed = parseStartRun(raw);
+    if ('problem' in parsed) return { deny: `start_run: ${parsed.problem}` };
+    try {
+      this.helperRunsProject(parsed.args.project);
+      return await this.flowRuns.startsSessions(parsed.args.project, parsed.args.flow) ? { ask: startRunRule(parsed.args) } : { allow: true };
+    } catch (e) {
+      return { deny: (e as Error).message };
+    }
+  }
+
+  /** The person allowed this start on its card (#600): the tool may start exactly that one, once. */
+  private noteRunStartApproval(helperId: string, raw: unknown): void {
+    const parsed = parseStartRun(raw);
+    if (!('args' in parsed)) return;
+    const key = startRunKey(helperId, parsed.args);
+    this.runStartApprovals.set(key, (this.runStartApprovals.get(key) ?? 0) + 1);
+    // An Allow whose call never reached the tool must not keep its place for ever.
+    if (this.runStartApprovals.size > 50) this.runStartApprovals.delete(this.runStartApprovals.keys().next().value!);
+  }
+
+  /** Whether the person allowed this start, used up. */
+  private takeRunStartApproval(key: string): boolean {
+    const n = this.runStartApprovals.get(key) ?? 0;
+    if (n > 1) this.runStartApprovals.set(key, n - 1);
+    else this.runStartApprovals.delete(key);
+    return n > 0;
+  }
+
   /** A change the helper made, said in its chat as an event, and the tool's answer passed on. */
   private helperNoted(helperId: string, out: string): string {
-    if (/^(Saved|Added|Created|Renamed) /.test(out)) this.publish({ type: 'message', message: this.store.addMessage(helperId, 'event', { text: `Ledung Helper: ${plainFields(out.split('. ')[0]!.replace(/\.$/, ''))}.` }) });
+    if (/^(Saved|Added|Created|Renamed|Started) /.test(out)) this.publish({ type: 'message', message: this.store.addMessage(helperId, 'event', { text: `Ledung Helper: ${plainFields(out.split('. ')[0]!.replace(/\.$/, ''))}.` }) });
     return out;
   }
 
@@ -4085,6 +4135,20 @@ export class SessionManager {
         return Object.keys(files).length ? JSON.stringify(files, null, 2) : `"${name}" has no workflow yet; it would go in ${view.expected}.`;
       },
       proposeWorkflow: (name, changes, why) => this.proposeFlow(id, changes, why, name),
+      workflowRuns: (name, run) => {
+        this.helperRunsProject(name);
+        return this.flowRuns.statusForPerson(name, run);
+      },
+      startRun: async (args) => {
+        this.helperRunsProject(args.project);
+        // Checked again here, not only in the hook: a run whose steps start sessions starts only on the person's Allow.
+        const approved = this.takeRunStartApproval(startRunKey(id, args));
+        if (!approved && await this.flowRuns.startsSessions(args.project, args.flow)) {
+          throw new Error(`This run's steps start sessions, so it waits for ${this.config.userName}'s approval card, and they did not allow it; nothing was started. Call start_run again to ask them.`);
+        }
+        const { project, ...start } = args;
+        return this.helperNoted(id, await this.flowRuns.startForPerson(project, start));
+      },
       reply: (text, card) => this.helperReply(id, text, card),
       ledungSettings: () => settingsList(this.settingsCtx()),
       changeLedungSetting: (input) => this.helperNoted(id, m.changeLedungSetting(id, input)),

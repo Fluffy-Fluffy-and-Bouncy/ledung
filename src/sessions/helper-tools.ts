@@ -2,6 +2,7 @@
 // managers' names, so the approvals that already guard them apply unchanged: add_project and create_project are
 // always the person's to approve (USER_APPROVED_TOOLS), set_project_settings and set_project_basics go through the
 // settings hook, which asks the person for a change that loosens what reaches them. No session, manager or board tool.
+// A project's runs are read and started (#600); start_run is asked of the person when the run's steps start sessions.
 import type { McpSdkServerConfigWithInstance } from '@anthropic-ai/claude-agent-sdk';
 import { claudeToolServer } from '../providers/claude.ts';
 import { tool, type LedungToolSet } from '../providers/tools.ts';
@@ -10,7 +11,7 @@ import { EFFORT_LEVELS, PERMISSION_MODES, type PermissionMode } from '../shared/
 import { SETTINGS_PATCH, type SettingsPatch } from '../projects/settings-tools.ts';
 import { CardSchema, type HelperCard } from '../shared/helper-cards.ts';
 import { SETUP_STEP_IDS, type SetupStepId } from '../shared/setup.ts';
-import { BASICS_PATCH, helperInstructions, type BasicsPatch } from './helper.ts';
+import { BASICS_PATCH, helperInstructions, START_RUN, type BasicsPatch, type StartRunArgs } from './helper.ts';
 import { LEDUNG_SERVER, type NewProjectArgs, type ProjectArgs } from './tools.ts';
 import { toolDescriptions, type DescribeTools } from './tool-descriptions.ts';
 
@@ -27,6 +28,10 @@ export interface HelperHandlers {
   setProjectBasics(patch: BasicsPatch): string;
   workflowFiles(project: string): Promise<string>;
   proposeWorkflow(project: string, changes: { file: string; text?: string; remove?: boolean }[], why: string): Promise<string>;
+  /** A project's workflow runs, or one in full (#600), read only. */
+  workflowRuns(project: string, run?: string): Promise<string>;
+  /** A run the person asked for, coordinated by the project's manager (#600). */
+  startRun(args: StartRunArgs): Promise<string>;
   /** The turn's one message to the person, with its card if any (acceptance round 4: structural, not by instruction). */
   reply(text: string, card: HelperCard | undefined): string;
   /** Every setting, with its value and how to change it (docs/steps/ledung-helper.md, "Every setting"). */
@@ -121,6 +126,14 @@ export function helperTools(who: string, h: HelperHandlers, describe?: DescribeT
       })).min(1).max(300),
       why: z.string().min(1).max(4000).describe(`Why, in plain words, for ${who}'s review.`),
     }, async (a) => safely(() => h.proposeWorkflow(a.project, a.changes, a.why))) as never,
+    // A project's runs (#600): read, and started when the person asks. No step, stop or answer: those stay the
+    // manager's and the person's.
+    tool('workflow_runs', "A project's workflow runs, as its manager's flow_status gives them: where each run is, or one run in full (its steps, its sessions, and what it waits on now).", {
+      project,
+      run: z.string().trim().min(1).max(20).optional().describe('One run, e.g. "run-3".'),
+    }, async (a) => safely(() => h.workflowRuns(a.project, a.run))) as never,
+    tool('start_run', `Start work on something in a project's workflow, when ${who} asks: Ledung starts a run at its flow's first block, and the project's manager coordinates it and is told what to do there. A run whose steps start sessions waits for ${who}'s approval card first.`,
+      START_RUN, async (a) => safely(() => h.startRun(a as StartRunArgs))) as never,
   ];
   // A refused call to one of these is described to the person by them (issue #399).
   describe?.(toolDescriptions(tools as unknown as { name: string; description?: string }[]));
