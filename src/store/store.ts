@@ -88,6 +88,7 @@ function toSession(r: Row): SessionInfo {
     effort: r.effort ?? null,
     profile: r.profile ?? null,
     clearDue: r.clear_due == null ? null : Number(r.clear_due),
+    clearKind: r.clear_kind === 'restart' ? 'restart' : null,
     clearedAt: r.cleared_at == null ? null : Number(r.cleared_at),
     compacting: r.compacting ? JSON.parse(r.compacting) : null,
     archivedAt: r.archived_at == null ? null : Number(r.archived_at),
@@ -250,7 +251,7 @@ export class Store {
     id: string,
     fields: Partial<Pick<SessionInfo,
       'status' | 'title' | 'permissionMode' | 'claudeSessionId' | 'threadId' | 'model' | 'claudeVersion' | 'claudeProgram' | 'cwd' | 'endedAt' | 'endReason' | 'branch' | 'contextTokens' | 'contextWindow' | 'pr'
-      | 'priority' | 'priorityNote' | 'paused' | 'queuedAt' | 'account' | 'archivedAt' | 'clearDue' | 'clearedAt' | 'compacting' | 'runBlock' | 'requestedModel' | 'requestedEffort' | 'effort' | 'accountSwitch' | 'accountChosen' | 'refusedCalls'>>,
+      | 'priority' | 'priorityNote' | 'paused' | 'queuedAt' | 'account' | 'archivedAt' | 'clearDue' | 'clearKind' | 'clearedAt' | 'compacting' | 'runBlock' | 'requestedModel' | 'requestedEffort' | 'effort' | 'accountSwitch' | 'accountChosen' | 'refusedCalls'>>,
   ): void {
     const columns: Record<string, string> = {
       pr: 'pr',
@@ -258,6 +259,7 @@ export class Store {
       account: 'account',
       archivedAt: 'archived_at',
       clearDue: 'clear_due',
+      clearKind: 'clear_kind',
       clearedAt: 'cleared_at',
       compacting: 'compacting',
       runBlock: 'run_block',

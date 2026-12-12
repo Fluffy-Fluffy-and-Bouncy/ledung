@@ -1625,7 +1625,7 @@ export function SessionView(props: {
             {controls.header.includes('startNow') && (
               <button className="primary" title="Start this turn now, above the limit on working sessions" onClick={() => run(() => api.startNow(session.id))}>Start now</button>
             )}
-            {controls.header.includes('clear') && <ClearCountdown due={session.clearDue!} onCancel={() => run(() => api.cancelClear(session.id))} />}
+            {controls.header.includes('clear') && <ClearCountdown due={session.clearDue!} restart={session.clearKind === 'restart'} onCancel={() => run(() => api.cancelClear(session.id))} />}
             {controls.header.includes('resume') && <button className="primary" onClick={() => run(() => api.resume(session.id))}>Resume</button>}
             {controls.header.includes('archive') && (session.archivedAt
               ? <button title="Back into the sidebar, still ended" onClick={() => run(() => api.unarchive(session.id))}>Unarchive</button>
@@ -2295,7 +2295,6 @@ function Composer({ session, tint, run, quoteInto, actionsInto, bangShell }: {
   );
 }
 
-/** A clear (clear_session) counting down: the seconds left and Cancel, which keeps the conversation. */
 /**
  * A session's account switch (issue #395): "Switches to … when this turn ends" with Switch now, which asks first as
  * it stops what the session is doing; or a failed one with its reason and Try again.
@@ -2335,10 +2334,19 @@ function AccountSwitchNotice({ session, run }: { session: SessionInfo; run: (f: 
   );
 }
 
-function ClearCountdown({ due, onCancel }: { due: number; onCancel: () => void }) {
+/** A clear (clear_session) or a manager's own restart (restart_self, issue #597) counting down, with Cancel. */
+function ClearCountdown({ due, restart, onCancel }: { due: number; restart: boolean; onCancel: () => void }) {
   // The page's shared clock (issue #233).
   const now = useNow(500);
   const left = Math.max(0, Math.ceil((due - now) / 1000));
+  if (restart) {
+    return (
+      <span className="clear-countdown" role="status">
+        {left > 0 ? `Restarting the session in ${left} s` : 'Restarting the session…'}{' '}
+        <button className="primary" title="Keep it running as it is; the session is told" onClick={onCancel}>Cancel restart</button>
+      </span>
+    );
+  }
   return (
     <span className="clear-countdown" role="status">
       {left > 0 ? `Clearing the conversation in ${left} s` : 'Clearing the conversation…'}{' '}
