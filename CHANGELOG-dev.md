@@ -9,6 +9,9 @@ together, are in [CHANGELOG.md](CHANGELOG.md). Online: https://projectledung.com
 ([docs/changes/README.md](docs/changes/README.md)); `npm run publish:dev` and `npm run publish:public` fold them in
 here under the version they publish, and push the result to main.
 
+## v6.2 — 2026-12-12 10:31 CET
+Nothing in this release changes what Ledung does.
+
 ## v6.1 — 2026-12-11 08:44 CET
 - Any question can carry evidence files now, not only a review: give `evidence` as `{ text, files }` (#576)
 - Audio and video can be evidence: they play on the question page in the browser's own player, streamed from the project file, with a Download link when the browser can't play one and a "changed since asked" chip when the file changed after it was asked (#576)
