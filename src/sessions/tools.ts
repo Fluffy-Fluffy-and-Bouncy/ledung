@@ -2,7 +2,9 @@
 // the connection Ledung already has (the Agent SDK's in-process servers). One server per session, so a
 // tool call always knows which session it comes from (issue #5), and sessions in containers need no
 // network path back to Ledung (issue #6). Managers (step 3) get extra tools.
-import { createSdkMcpServer, tool, type McpSdkServerConfigWithInstance } from '@anthropic-ai/claude-agent-sdk';
+import type { McpSdkServerConfigWithInstance } from '@anthropic-ai/claude-agent-sdk';
+import { claudeToolServer } from '../providers/claude.ts';
+import { tool, type LedungToolSet } from '../providers/tools.ts';
 import { z } from 'zod';
 import { EFFORT_LEVELS, PERMISSION_MODES, type AttachedSource, type PermissionMode, type QuestionInfo, type SessionRole } from '../shared/protocol.ts';
 import { failedSourcesNote, MAX_SOURCES, type SourceInput } from './sources.ts';
@@ -599,7 +601,13 @@ const OPTION_OBJECT = z.object({
   outcome: z.string().min(1).max(200).optional().describe("With run: the block's outcome word this option's answer leads to."),
 });
 
+/** Ledung's tools for a session as Claude Code's in-process MCP server. */
 export function ledungToolServer(h: ToolHandlers, describe?: DescribeTools): McpSdkServerConfigWithInstance {
+  return claudeToolServer(ledungTools(h, describe));
+}
+
+/** Ledung's tools for a session, manager or worker, defined once for every provider (issue #578). */
+export function ledungTools(h: ToolHandlers, describe?: DescribeTools): LedungToolSet {
   const who = h.userName;
   // ask_user takes a run's person step (#291) only where the run tools are.
   const step = h.runs?.writeUp && h.runs.writeUpAsked ? { writeUp: h.runs.writeUp, asked: h.runs.writeUpAsked } : null;
@@ -1160,5 +1168,5 @@ export function ledungToolServer(h: ToolHandlers, describe?: DescribeTools): Mcp
 
   // A refused call to one of these is described to the person by them (issue #399).
   describe?.(toolDescriptions(tools as unknown as { name: string; description?: string }[]));
-  return createSdkMcpServer({ name: LEDUNG_SERVER, version: '1.0.0', alwaysLoad: true, instructions: instructions(h), tools });
+  return { name: LEDUNG_SERVER, instructions: instructions(h), tools };
 }

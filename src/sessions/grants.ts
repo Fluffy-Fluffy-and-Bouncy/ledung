@@ -1,8 +1,10 @@
 // Grants: "allow this for the rest of the session" (step 4, issue #10), in Claude Code's own rule form
 // ({ toolName, ruleContent }), so the same rule both goes to Claude Code (repeats don't prompt) and is
 // checked by Ledung (grants carried down from a manager to the sessions it starts, want 13).
-import type { PermissionUpdate } from '@anthropic-ai/claude-agent-sdk';
+// The rule is Ledung's own, whichever agent runs the session (issue #578): each provider turns it into its own form
+// (Claude Code's session rules in src/providers/claude.ts).
 
+/** A rule that allows a tool call: the tool's name, and for some tools which calls. */
 export interface GrantRule {
   toolName: string;
   /** Claude Code's rule content: for Bash a command or "prefix:*", for file tools a path or glob. */
@@ -13,11 +15,19 @@ export function describeRule(rule: GrantRule): string {
   return rule.ruleContent ? `${rule.toolName}(${rule.ruleContent})` : rule.toolName;
 }
 
+/** A permission change an agent suggests with a request, as Claude Code shapes it; only its allow rules count here. */
+export interface SuggestedUpdate {
+  type: string;
+  behavior?: string;
+  rules?: readonly GrantRule[];
+  [other: string]: unknown;
+}
+
 /** The allow rules Claude Code suggested for "don't ask again", if any. */
-export function rulesFromSuggestions(suggestions: PermissionUpdate[] | undefined): GrantRule[] {
+export function rulesFromSuggestions(suggestions: readonly SuggestedUpdate[] | undefined): GrantRule[] {
   return (suggestions ?? [])
-    .filter((s): s is Extract<PermissionUpdate, { type: 'addRules' }> => s.type === 'addRules' && s.behavior === 'allow')
-    .flatMap((s) => s.rules.map((r) => ({ toolName: r.toolName, ruleContent: r.ruleContent })));
+    .filter((s) => s.type === 'addRules' && s.behavior === 'allow')
+    .flatMap((s) => (s.rules ?? []).map((r) => ({ toolName: r.toolName, ruleContent: r.ruleContent })));
 }
 
 /** A rule for exactly this request, when Claude Code suggested none. */
@@ -65,11 +75,6 @@ export function ruleMatches(rule: GrantRule, toolName: string, input: Record<str
   const file = ['file_path', 'path', 'notebook_path'].map((k) => input[k]).find((v) => typeof v === 'string') as string | undefined;
   if (!file) return false;
   return globToRegExp(rule.ruleContent).test(file.replace(/\\/g, '/'));
-}
-
-/** As Claude Code session rules, for "allow for this session". */
-export function asSessionUpdate(rules: GrantRule[]): PermissionUpdate[] {
-  return rules.length ? [{ type: 'addRules', rules, behavior: 'allow', destination: 'session' }] : [];
 }
 
 /**

@@ -8,7 +8,7 @@ import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { query, type Options, type PermissionResult, type Query, type SDKMessage, type SDKUserMessage } from '@anthropic-ai/claude-agent-sdk';
+import type { Options, Query, query, SDKMessage } from '@anthropic-ai/claude-agent-sdk';
 import { connectHost, type ConnectionHandlers, type HostConnection } from '../host/client.ts';
 import type { Runner } from '../runners/runner.ts';
 import type { SignInContext } from '../accounts/signin.ts';
@@ -17,8 +17,11 @@ import type { Store, StoredRefusedCall } from '../store/store.ts';
 import type { UsageStopInfo } from '../shared/protocol.ts';
 import { promptUsageLine, windowName } from '../usage/stops.ts';
 import type { AttachedSource, CompactingInfo, McpServerInfo, PermissionDecision, PermissionMode, PullRequestInfo, QuestionInfo, ServerEvent, SessionInfo, StoredMessage } from '../shared/protocol.ts';
-import type { McpSdkServerConfigWithInstance, PermissionUpdate } from '@anthropic-ai/claude-agent-sdk';
-import { AllowedNotes, asSessionUpdate, describeRule, exactRule, rulesFromSuggestions } from './grants.ts';
+import type { McpSdkServerConfigWithInstance } from '@anthropic-ai/claude-agent-sdk';
+import { AllowedNotes, describeRule, exactRule, rulesFromSuggestions, type GrantRule, type SuggestedUpdate } from './grants.ts';
+import { ClaudeConnection, claudeOptions, claudeProvider, type ClaudeExtra } from '../providers/claude.ts';
+import { PromptQueue, type AgentStart, type PermissionAnswer, type PermissionContext } from '../providers/provider.ts';
+import type { LedungToolSet } from '../providers/tools.ts';
 import {
   buildDelivery, CLEAR_NOTE_SOURCE, COMPACT_ALERT_MINUTES, compactCommand, compactRequester, isClear, isCompact, parseClear, promptContextLine,
   type CompactOutcome, type Management, type ShotInput,
@@ -32,10 +35,10 @@ import { deskQuestion, questionText, type QuestionDetails, type RefusalDetails }
 import { CODEX_ACCOUNT, compactionUsage, contextAfterCompact, UsageRecorder, type SessionFacts } from '../usage/recorder.ts';
 import { findTickets } from '../usage/links.ts';
 import { projectRepo, type PullRequestPoller } from './pr-poll.ts';
-import { helperToolServer, type HelperHandlers } from './helper-tools.ts';
+import { helperTools, type HelperHandlers } from './helper-tools.ts';
 import { helperInstructions, helperSkillAllowed } from './helper.ts';
 import { REFRESH_REQUESTER, instructionsFingerprint } from './instructions-refresh.ts';
-import { CONTEXT_TOOLS, instructions, LEDUNG_SERVER, LEDUNG_TOOLS, ledungToolServer, MCP_LIMIT_ENV, mcpLimitFor, BASICS_TOOLS, LEDUNG_SETTING_TOOLS, SETTINGS_CHANGE_RULE, SETTINGS_CHANGE_TOOLS, SETTINGS_TOOLS, USAGE_PUBLISH_TOOLS, USER_APPROVED_TOOLS, type BoardHandlers, type ManagerHandlers, type ProposeHandlers, type RunHandlers, type ToolHandlers } from './tools.ts';
+import { CONTEXT_TOOLS, instructions, LEDUNG_SERVER, LEDUNG_TOOLS, ledungTools, MCP_LIMIT_ENV, mcpLimitFor, BASICS_TOOLS, LEDUNG_SETTING_TOOLS, SETTINGS_CHANGE_RULE, SETTINGS_CHANGE_TOOLS, SETTINGS_TOOLS, USAGE_PUBLISH_TOOLS, USER_APPROVED_TOOLS, type BoardHandlers, type ManagerHandlers, type ProposeHandlers, type RunHandlers, type ToolHandlers } from './tools.ts';
 import type { Boards } from '../board/boards.ts';
 import { commandKinds, detaches, heavyKinds } from '../resources/commands.ts';
 import { RESOURCE_SOURCE, type ReserveArgs } from '../resources/book.ts';
@@ -178,52 +181,15 @@ const NOT_STORED_SYSTEM = new Set(['thinking_tokens']);
 /** Ledung's tool server: in Ledung, never Claude Code's to reconnect (issue #118). */
 const OWN_SERVERS = [LEDUNG_SERVER];
 
-/** Multi-turn input for the SDK: an async iterable fed by push(). */
-class InputQueue implements AsyncIterable<SDKUserMessage> {
-  private readonly queue: SDKUserMessage[] = [];
-  private wake: (() => void) | null = null;
-  private closed = false;
-
-  /** images: the person's, before the text, as the Messages API takes them (issue #128). */
-  push(text: string, opts: { shouldQuery?: false } = {}, images: ImageBlock[] = []): void {
-    const content = images.length ? [...images, ...(text ? [{ type: 'text' as const, text }] : [])] : text;
-    this.queue.push({ type: 'user', message: { role: 'user', content }, parent_tool_use_id: null, ...opts });
-    this.wake?.();
-  }
-
-  close(): void {
-    this.closed = true;
-    this.wake?.();
-  }
-
-  async *[Symbol.asyncIterator](): AsyncIterator<SDKUserMessage> {
-    while (!this.closed) {
-      while (this.queue.length) yield this.queue.shift()!;
-      if (this.closed) return;
-      await new Promise<void>((r) => (this.wake = r));
-      this.wake = null;
-    }
-  }
-}
-
-/** What Claude Code passes with a permission request. */
-interface PermissionOpts {
-  signal: AbortSignal;
-  title?: string;
-  decisionReason?: string;
-  requestId?: string;
-  suggestions?: PermissionUpdate[];
-  toolUseID?: string;
-  /** Set when the call is a subagent's: a held call's Allow once is then the subagent's (issues #146, #262). */
-  agentID?: string;
-}
+/** What comes with a permission request (src/providers/provider.ts). */
+type PermissionOpts = PermissionContext;
 
 interface PendingPermission {
   toolName: string;
   input: Record<string, unknown>;
-  resolve: (result: PermissionResult) => void;
-  /** Claude Code's suggested rules for "don't ask again". */
-  suggestions?: PermissionUpdate[];
+  resolve: (result: PermissionAnswer) => void;
+  /** The agent's suggested rules for "don't ask again". */
+  suggestions?: readonly SuggestedUpdate[];
   /** Sensitive requests are allowed once at most. */
   sensitive: boolean;
   /** The call it is about, so the note after it can say who allowed it. */
@@ -413,7 +379,7 @@ export class Session {
   private readonly pullRequests: SessionOptions['pullRequests'];
   /** Ends a clear's countdown (clear_session). */
   private clearTimer: NodeJS.Timeout | null = null;
-  private readonly input = new InputQueue();
+  private readonly input = new PromptQueue();
   /** The last thing the session said this turn, for its manager's update. */
   private lastReply = '';
   /** It asked a question this turn: the question itself already tells the manager. */
@@ -455,7 +421,19 @@ export class Session {
   private readonly usage = new UsageRecorder();
   private branch: string | null = null;
   private readonly pending = new Map<string, PendingPermission>();
-  private q: Query | null = null;
+  /** The running agent (issue #578): Claude Code's, whose SDK handle serves what only Claude Code has. */
+  private agent: ClaudeConnection | null = null;
+  /**
+   * Claude Code's SDK handle, by the name the session's field had before #578. Tests stand in for a running session by
+   * setting it to a stand-in handle, which then runs behind the same connection as a real one.
+   */
+  private get q(): Query | null {
+    return this.agent?.query ?? null;
+  }
+
+  private set q(handle: Query | null) {
+    this.agent = handle ? new ClaudeConnection(handle) : null;
+  }
   private connection: HostConnection | null = null;
   private stopping = false;
   private detaching = false;
@@ -509,7 +487,7 @@ export class Session {
   /** Tool calls waiting while the session is paused. */
   private pauseWaiters: (() => void)[] = [];
   private readonly remote: RemoteControl | null;
-  private readonly openQuery: typeof query;
+  private readonly openQuery: typeof query | undefined;
   private readonly board: Boards | null;
   private readonly lockdown: ReturnType<typeof othersSettings>;
   private readonly signature: (() => Promise<SignatureLaunch>) | null;
@@ -604,7 +582,7 @@ export class Session {
     this.learnedTools = opts.learnedTools;
     this.skills = opts.skills ?? null;
     this.awaitingResumeResult = !!opts.resume && !opts.attachTo;
-    this.openQuery = opts.query ?? query;
+    this.openQuery = opts.query;
     this.board = opts.board ?? null;
     this.pullRequests = opts.pullRequests ?? null;
     this.lockdown = opts.lockdown ?? null;
@@ -733,14 +711,14 @@ export class Session {
    * differs, Claude Code is told the tools changed (MCP notifications/tools/list_changed). That brings it new tools
    * but not changed ones (src/sessions/tool-schema.ts), so the record stays until the next start or resume.
    */
-  private async watchedToolServer(tools: ToolHandlers): Promise<McpSdkServerConfigWithInstance> {
+  private async watchedToolServer(build: () => McpSdkServerConfigWithInstance): Promise<McpSdkServerConfigWithInstance> {
     // A server of its own for the fingerprint: an MCP server takes one connection, and the SDK's comes later.
-    this.toolsCurrent = await toolSchemaHash(this.toolServer(tools)).catch((e: Error) => {
+    this.toolsCurrent = await toolSchemaHash(build()).catch((e: Error) => {
       console.error(`Tool schema of session ${this.id}: ${e.message}`);
       return null;
     });
     if (this.toolsCurrent && !this.attachTo) this.store.setToolsSchema(this.id, this.toolsCurrent);
-    return onToolServerConnected(this.toolServer(tools), (server) => {
+    return onToolServerConnected(build(), (server) => {
       if (!this.attachTo || !this.toolsStale()) return;
       server.sendToolListChanged();
       if (!staleToolsExercised) {
@@ -750,10 +728,10 @@ export class Session {
     });
   }
 
-  /** Ledung's tool server for this session: the helper's own, or the session's and manager's tools. */
-  private toolServer(tools: ToolHandlers): McpSdkServerConfigWithInstance {
+  /** Ledung's tools for this session: the helper's own, or the session's and manager's tools. */
+  private toolSet(tools: ToolHandlers): LedungToolSet {
     const describe = (d: Map<string, string>) => { this.ownDescriptions = d; };
-    return this.helper ? helperToolServer(this.userName, this.helper.handlers, describe) : ledungToolServer(tools, describe);
+    return this.helper ? helperTools(this.userName, this.helper.handlers, describe) : ledungTools(tools, describe);
   }
 
   /** Whether the session's Claude Code has an older Ledung tool list than this Ledung's; unknown (before #164) counts as older. */
@@ -814,10 +792,11 @@ export class Session {
         this.stderrTail = [...this.stderrTail, text].slice(-20);
       },
     };
-    this.q = this.openQuery({ prompt: this.input, options: await this.claudeOptions(handlers) });
+    const { start, extra } = await this.claudeStart(handlers);
+    this.agent = await claudeProvider.start(start, { ...extra, query: this.openQuery });
     // Only once the query is open: a reattach that throws is reported by the manager, not first called a success (review of PR #441, round 2).
     if (this.attachTo) this.record('event', { text: 'Ledung restarted; reconnected to the running session.' });
-    this.finished = this.readLoop(this.q);
+    this.finished = this.readLoop(this.agent);
     this.refreshBranch();
     this.startRemoteControl();
   }
@@ -1375,9 +1354,9 @@ export class Session {
   /** Asks Claude Code once what another MCP server's tools do, when the session first calls one of them (issue #399). */
   private learnToolDescriptions(toolName: string): void {
     const mcp = mcpParts(toolName);
-    if (!mcp || mcp.server === LEDUNG_SERVER || this.mcpDescribed.has(mcp.server) || !this.q || this.stopping) return;
+    if (!mcp || mcp.server === LEDUNG_SERVER || this.mcpDescribed.has(mcp.server) || !this.agent || this.stopping) return;
     this.mcpDescribed.add(mcp.server);
-    void mcpToolDescriptions(this.q).then((found) => {
+    void mcpToolDescriptions(this.agent.query).then((found) => {
       for (const [name, description] of found) this.mcpDescriptions.set(name, description);
     });
   }
@@ -1476,7 +1455,7 @@ export class Session {
    *  SDK 0.3.295, 2026-10-13: the link at 1.8 s, the first result at 9.6 s). It used to wait for a new
    *  manager's first result (#19's first probe), which kept a manager stuck on a prompt out of the Claude app. */
   private startRemoteControl(): void {
-    if (this.remote && this.q) void this.remote.enable(this.q);
+    if (this.remote && this.agent) void this.remote.enable(this.agent.query);
   }
 
   /**
@@ -1537,6 +1516,12 @@ export class Session {
 
   /** Claude Code's options for this session: its profile's (#20), then Ledung's own, with Ledung's tool server last. */
   async claudeOptions(handlers: ConnectionHandlers): Promise<Options> {
+    const { start, extra } = await this.claudeStart(handlers);
+    return claudeOptions(start, extra);
+  }
+
+  /** What the provider is given for this start (issue #578): what any agent needs, and what only Claude Code takes. */
+  private async claudeStart(handlers: ConnectionHandlers): Promise<{ start: AgentStart; extra: ClaudeExtra }> {
     // The profile's options (#20). Plugins go off one by one, by the ids the session's own settings name;
     // a running process being reattached already has its plugins, so it isn't asked again.
     const limit = this.learnedTools?.limit && !this.attachTo ? this.learnedTools.limit : null;
@@ -1607,42 +1592,39 @@ export class Session {
     // The project's signature in place of Claude Code's lines (issue #513), over the person's own `attribution`.
     const signed = await this.signatureNow();
     const attribution = signed?.attribution;
-    return {
-      ...profile,
-      settings: (attribution === undefined ? settings : { ...settings, attribution }) as Options['settings'],
+    const effort = this.askedEffort();
+    const start: AgentStart = {
       cwd: this.runner.cwd,
       // Claude Code's own option beats the settings file's model, so the project's default is left out when the file names one.
       model: this.model ?? (this.fileSettings?.model === undefined ? this.defaultModel : undefined),
-      // Claude Code's own --effort (issue #202), a launch argument like the model, so nothing changes in the host.
-      // None: left out, and Claude Code takes its own default as before.
-      ...(this.askedEffort() ? { effort: this.askedEffort() } : {}),
+      // None: left out, and Claude Code takes its own default as before (issue #202).
+      ...(effort ? { effort } : {}),
       // Level B keeps only what Claude Code and a shell need of Ledung's environment (issue #109).
       env: this.withGhStandIn({ ...claudeEnvironment(this.airgap ? airgapEnvironment(process.env, tmp) : process.env, this.account?.env, instructionsText ?? helperInstructions(this.userName)), ...launched?.env }, signed?.standIn),
       resume: this.attachTo ? undefined : this.resume,
-      // Always explicit: without it a session may pick a mode from its settings (spike finding 1).
       permissionMode: this.store.getSession(this.id)!.permissionMode,
+      prompts: this.input,
+      tools: this.toolSet(tools),
+      launch: (o) => {
+        this.connection = connectHost(this.id, this.attachTo ? { attachTo: this.attachTo, fromSeq: this.store.hostSeq(this.id) } : { launch: this.runner.launchSpec(o, this.launchSecrets) }, handlers);
+        return this.connection;
+      },
+      onPermission: (toolName, input, opts) =>
+        // Ledung's own tools never need a prompt; the project tools only when the project opted in (2026-10-14).
+        // The Ledung Helper's Skill loads only Ledung's own two skills (review of part 1, finding 3); any other is asked.
+        unaskedTool(toolName, this.alwaysAsked) || (this.helper && toolName === 'Skill' && helperSkillAllowed(input)) ? Promise.resolve({ behavior: 'allow' as const, updatedInput: input }) : this.onPermission(toolName, input, opts),
+    };
+    const options: ClaudeExtra['options'] = {
+      ...profile,
+      settings: (attribution === undefined ? settings : { ...settings, attribution }) as Options['settings'],
       systemPrompt: { type: 'preset', preset: 'claude_code' },
       // The Ledung Helper keeps only the built-in tools it needs (Skill): no file, shell, web or agent tools; and no
       // settings, skills, commands or CLAUDE.md from its folder or above it (review of part 1, finding 3).
       ...(this.helper ? { tools: this.helper.builtInTools, settingSources: [] } : {}),
       // Ledung's own plugins (part 3e, #1577): passed for this session alone, whatever the profile turns off of the user's.
       ...(this.ledungPlugins.length ? { plugins: [...(profile.plugins ?? []), ...this.ledungPlugins.map((p) => ({ type: 'local' as const, path: p }))] } : {}),
-      mcpServers: {
-        ...profile.mcpServers,
-        // Ledung's own server last, so no profile can replace it (validateProfiles refuses the name too).
-        [LEDUNG_SERVER]: await this.watchedToolServer(tools),
-      },
-      canUseTool: (toolName, input, opts) =>
-        // Ledung's own tools never need a prompt; the project tools only when the project opted in (2026-10-14).
-        // The Ledung Helper's Skill loads only Ledung's own two skills (review of part 1, finding 3); any other is asked.
-        unaskedTool(toolName, this.alwaysAsked) || (this.helper && toolName === 'Skill' && helperSkillAllowed(input)) ? Promise.resolve({ behavior: 'allow' as const, updatedInput: input }) : this.onPermission(toolName, input, opts),
       // The user's own Claude Code, or the SDK's copy when the config says "bundled" (issue #341).
       pathToClaudeCodeExecutable: this.programPath(),
-      spawnClaudeCodeProcess: (o) => {
-        this.connection = connectHost(this.id, this.attachTo ? { attachTo: this.attachTo, fromSeq: this.store.hostSeq(this.id) } : { launch: this.runner.launchSpec(o, this.launchSecrets) }, handlers);
-        // Shaped like the process the SDK expects; see HostConnection.
-        return this.connection as never;
-      },
       hooks: {
         // Pause (step 6): the next tool call waits until resumed; the command already running finishes.
         // Then the sensitive check (sensitive-always): Claude Code allows some things itself (Accept edits,
@@ -1795,6 +1777,7 @@ export class Session {
         }] }],
       },
     };
+    return { start, extra: { options, toolServer: (build) => this.watchedToolServer(build) } };
   }
 
   /** The start-reading list's text for this session now (#469), its problem's notice at every start, or null: none. Never throws. */
@@ -1969,10 +1952,10 @@ export class Session {
     if (stored) this.publish({ type: 'message', message: stored });
   }
 
-  private async readLoop(q: Query): Promise<void> {
+  private async readLoop(agent: ClaudeConnection): Promise<void> {
     let error: string | null = null;
     try {
-      for await (const m of q) this.onMessage(m);
+      for await (const m of agent.messages) this.onMessage(m as SDKMessage);
     } catch (e) {
       error = (e as Error).message;
     }
@@ -2159,7 +2142,7 @@ export class Session {
     toolName: string,
     input: Record<string, unknown>,
     opts: PermissionOpts,
-  ): Promise<PermissionResult> {
+  ): Promise<PermissionAnswer> {
     // A manager's own call, not a request the host re-sent after a restart (that one is already a prompt on screen):
     // since issue #308 none of the prompts below may stop its turn and its inbox. Not the Ledung Helper's, whose
     // approvals stay the card it shows; workers' prompts stay their manager's (Martin 2026-11-13, question #2183).
@@ -2249,7 +2232,7 @@ export class Session {
     opts: PermissionOpts,
     sensitive: { rule: string },
     fromSession: { managerId: string; title: string } | null,
-  ): Promise<PermissionResult> {
+  ): Promise<PermissionAnswer> {
     // A merge the PreToolUse hook already decided and recorded (issue #133): not asked of GitHub, nor recorded, twice.
     // Only a held one: one the hook allowed is judged again here, in case Back was pressed since.
     const kept = !fromSession && opts.toolUseID ? this.awayDecided.get(opts.toolUseID) : undefined;
@@ -2282,7 +2265,7 @@ export class Session {
    * Since issue #308 also a manager's own settings change or sensitive non-shell call (`held` 'prompt'), away or
    * present, with the rule its prompt would have shown as the reason.
    */
-  private holdForUser(toolName: string, input: Record<string, unknown>, opts: PermissionOpts, sensitive: { rule: string }, reason: string, held: 'away' | 'prompt' = 'away'): PermissionResult {
+  private holdForUser(toolName: string, input: Record<string, unknown>, opts: PermissionOpts, sensitive: { rule: string }, reason: string, held: 'away' | 'prompt' = 'away'): PermissionAnswer {
     const byAgent = !!opts.agentID;
     // The manager is told what the question is (issue #308: a call that would have been a prompt) or why it was held.
     const told = (id: number, again = false) => (held === 'prompt' ? askedMessage(id, reason, this.userName, again) : heldMessage(id, reason, this.userName, again));
@@ -2319,7 +2302,7 @@ export class Session {
     input: Record<string, unknown>,
     opts: PermissionOpts,
     sensitive: { rule: string } | null,
-  ): Promise<PermissionResult> {
+  ): Promise<PermissionAnswer> {
     // A request the host re-sent after a restart is the one already on screen.
     const existing = opts.requestId ? this.store.pendingPermissionByRequest(this.id, opts.requestId) : undefined;
     const id = existing?.id ?? randomUUID();
@@ -2335,7 +2318,7 @@ export class Session {
       this.management.onPermissionAsked(permission);
     }
     this.update({ status: 'waiting' });
-    return new Promise<PermissionResult>((resolve) => {
+    return new Promise<PermissionAnswer>((resolve) => {
       this.pending.set(id, { toolName, input, resolve, suggestions: opts.suggestions, sensitive: !!sensitive, toolUseID: opts.toolUseID });
       opts.signal.addEventListener('abort', () => {
         // On a restart the request stays waiting: the host re-sends it to the next Ledung.
@@ -2358,12 +2341,12 @@ export class Session {
       if (SETTINGS_CHANGE_TOOLS.includes(p.toolName)) this.noteApproved(p.toolName, p.input, this.store.getPermission(permissionId)?.sensitive ?? null);
       const updatedInput = decision.answers ? { ...p.input, answers: decision.answers } : p.input;
       const scope = decision.scope === 'session' && !p.sensitive && !decision.answers ? 'session' : 'once';
-      let updatedPermissions: PermissionUpdate[] | undefined;
+      let updatedPermissions: GrantRule[] | undefined;
       if (scope === 'session') {
         const suggested = rulesFromSuggestions(p.suggestions);
         const rules = suggested.length ? suggested : [exactRule(p.toolName, p.input)];
         for (const r of rules) this.store.addGrant(this.id, r.toolName, r.ruleContent, by);
-        updatedPermissions = asSessionUpdate(rules);
+        updatedPermissions = rules;
         this.record('event', { text: `Allowed for the rest of this session: ${rules.map(describeRule).join(', ')}` });
       }
       return this.finishPermission(permissionId, 'allowed', by, null, { behavior: 'allow', updatedInput, updatedPermissions }, decision.answers, scope);
@@ -2385,7 +2368,7 @@ export class Session {
     status: 'allowed' | 'denied' | 'cancelled',
     by: string,
     message: string | null,
-    result?: PermissionResult,
+    result?: PermissionAnswer,
     answers?: Record<string, string>,
     scope: 'once' | 'session' | null = null,
   ): boolean {
@@ -2527,7 +2510,7 @@ export class Session {
    * its turn ends (onMessage calls this on every result).
    */
   deliver(force = false): void {
-    if (!this.q || this.stopping || this.detaching || this.pending.size) return;
+    if (!this.agent || this.stopping || this.detaching || this.pending.size) return;
     // 'starting' counts as free: a session that hasn't had its first message yet is waiting for one.
     const info = this.store.getSession(this.id);
     const status = info?.status;
@@ -2693,7 +2676,7 @@ export class Session {
   /** images: names of the person's images uploaded for this message (issue #128), checked by the manager. */
   send(text: string, here = false, images: string[] = []): void {
     // A new session waiting for memory to start holds the person's messages for its start (acceptance test, finding 3).
-    if (this.stopping || (!this.q && !this.waitingToStart)) throw new Error('The session is not running.');
+    if (this.stopping || (!this.agent && !this.waitingToStart)) throw new Error('The session is not running.');
     const info = this.store.getSession(this.id)!;
     // A chat starts as "New chat" (issue #211); either is named after the first message.
     // Claude reads a locked secret's token as its name and variable, never the value (issue #468).
@@ -2721,7 +2704,7 @@ export class Session {
    * during a turn, when that turn ends. Throws at once when it can't start; the promise is its end.
    */
   runShell(command: string, kind: ShellKind, timeoutMs = SHELL_TIMEOUT_MS): Promise<void> {
-    if (!this.q || this.stopping || this.detaching) throw new Error('The session is not running.');
+    if (!this.agent || this.stopping || this.detaching) throw new Error('The session is not running.');
     if (this.shellRun) throw new Error('A "!" command is still running in this session; wait for it or stop it.');
     // A locked secret's token is its variable there, and its value is in the environment (issue #468).
     const powershell = this.runner.kind === 'local' && process.platform === 'win32' && kind === 'powershell';
@@ -2839,8 +2822,8 @@ export class Session {
 
   /** Changes how permission prompts are handled, immediately, even mid-turn. */
   async setPermissionMode(mode: PermissionMode, by: string): Promise<void> {
-    if (!this.q || this.stopping) throw new Error('The session is not running.');
-    await this.q.setPermissionMode(mode);
+    if (!this.agent || this.stopping) throw new Error('The session is not running.');
+    await this.agent.setPermissionMode(mode);
     this.record('event', { text: `Permission mode set to ${PERMISSION_MODE_LABELS[mode]} by ${by === 'user' ? this.userName : by}.` });
     this.update({ permissionMode: mode });
   }
@@ -2878,9 +2861,9 @@ export class Session {
   /** A write tool of another server, by full name; the list is asked again for a tool it didn't name, at most every 30 s. */
   private async trackerWrite(toolName: string): Promise<WriteTool | null> {
     const known = this.trackerWrites.get(toolName);
-    if (known || this.trackerListed.has(toolName) || !this.q || Date.now() - this.trackerListedAt < 30_000) return known ?? null;
+    if (known || this.trackerListed.has(toolName) || !this.agent || Date.now() - this.trackerListedAt < 30_000) return known ?? null;
     this.trackerListedAt = Date.now();
-    const list = await mcpServerList(this.q, 5000) as ListedServer[];
+    const list = await mcpServerList(this.agent.query, 5000) as ListedServer[];
     this.trackerWrites = writeToolsOf(list, [LEDUNG_SERVER]);
     this.trackerListed = new Set(list.flatMap((sv) => (Array.isArray(sv?.tools) ? sv.tools as { name?: unknown }[] : [])
       .map((t) => `mcp__${String(sv.name).replace(/[^a-zA-Z0-9_-]/g, '_')}__${String(t?.name)}`)));
@@ -2950,7 +2933,7 @@ export class Session {
     try {
       const launch = await this.signature();
       const ran = this.store.getSession(this.id)?.model ?? undefined;
-      const name = modelDisplayName(this.q ? ran ?? this.model : this.model ?? this.defaultModel ?? ran);
+      const name = modelDisplayName(this.agent ? ran ?? this.model : this.model ?? this.defaultModel ?? ran);
       const setting = attributionSetting(launch, name);
       this.signatureModel = name;
       const standIn = { texts: standInTexts(launch, name), record: launch.record !== false, run: launch.values.run || null };
@@ -2988,9 +2971,9 @@ export class Session {
    * applyFlagSettings merges top-level keys, so only `attribution` changes (sdk.d.ts); checked live 2026-11-27.
    */
   async refreshSignature(): Promise<void> {
-    if (!this.q || !this.signature || this.stopping) return;
+    if (!this.agent || !this.signature || this.stopping) return;
     const signed = await this.signatureNow();
-    if (signed === undefined || !this.q) return;
+    if (signed === undefined || !this.agent) return;
     // The stand-in gh reads its file at each call: the new texts apply from the next one.
     if (this.ghStandIn) {
       try {
@@ -3000,7 +2983,7 @@ export class Session {
       }
     }
     try {
-      await this.q.applyFlagSettings({ attribution: signed.attribution });
+      await this.agent.query.applyFlagSettings({ attribution: signed.attribution });
     } catch (e) {
       console.error(`Signature for session ${this.id} not updated: ${(e as Error).message}`);
     }
@@ -3017,10 +3000,10 @@ export class Session {
     const named = model ?? fileModel ?? this.defaultModel;
     // Still starting, Claude Code isn't there yet: it starts with this.model (claudeOptions). And a default that only
     // the project's own Claude settings name can't be given by name, so it waits for the resume, which reads them.
-    const now = !!this.q && named !== undefined;
-    if (now) await this.q!.setModel(named);
+    const now = !!this.agent && named !== undefined;
+    if (now) await this.agent!.setModel(named);
     this.model = model ?? undefined;
-    const when = now || !this.q ? 'it applies from the next reply' : 'it applies when the session is resumed';
+    const when = now || !this.agent ? 'it applies from the next reply' : 'it applies when the session is resumed';
     this.record('event', { text: `Model set to ${model ?? "the project's default"} by ${by === 'user' ? this.userName : by}; ${when}.` });
     // Kept for a resume, as start_session's model is.
     this.store.updateSession(this.id, { requestedModel: model });
@@ -3072,11 +3055,11 @@ export class Session {
     if (this.stopping) throw new Error('The session is stopping.');
     const named = effort ?? effortLevel(this.fileSettings?.effortLevel) ?? this.defaultEffort;
     // Still starting: it starts with this.effort (claudeOptions). A default nothing names waits for the resume.
-    const now = !!this.q && named !== undefined;
-    if (now) await this.q!.applyFlagSettings({ effortLevel: named });
+    const now = !!this.agent && named !== undefined;
+    if (now) await this.agent!.setEffort(named);
     this.effort = effort ?? undefined;
     this.effortSaid = undefined;
-    const when = now || !this.q ? 'it applies from the next reply' : 'it applies when the session is resumed';
+    const when = now || !this.agent ? 'it applies from the next reply' : 'it applies when the session is resumed';
     this.record('event', { text: `Effort set to ${effort ?? "the project's default"} by ${by === 'user' ? this.userName : by}; ${when}.` });
     // Kept for a resume, as start_session's effort is.
     this.store.updateSession(this.id, { requestedEffort: effort });
@@ -3084,22 +3067,22 @@ export class Session {
   }
 
   async interrupt(): Promise<void> {
-    if (!this.q) return;
+    if (!this.agent) return;
     for (const id of [...this.pending.keys()]) this.finishPermission(id, 'cancelled', 'ledung', 'Interrupted.');
-    await this.q.interrupt();
+    await this.agent.interrupt();
     this.record('event', { text: 'Interrupted.' });
   }
 
   /** Its MCP servers and their status, from Claude Code (issue #118). */
   async mcpServers(): Promise<McpServerInfo[]> {
-    if (!this.q || this.stopping) throw new McpError('The session is not running.');
-    return mcpServers(this.q, OWN_SERVERS);
+    if (!this.agent || this.stopping) throw new McpError('The session is not running.');
+    return mcpServers(this.agent.query, OWN_SERVERS);
   }
 
   /** Restarts one of its MCP servers in the running Claude Code; the conversation stays (issue #118). */
   async reconnectMcp(name: string, by: string): Promise<McpServerInfo[]> {
-    if (!this.q || this.stopping) throw new McpError('The session is not running.');
-    const after = await reconnectMcp(this.q, name, OWN_SERVERS);
+    if (!this.agent || this.stopping) throw new McpError('The session is not running.');
+    const after = await reconnectMcp(this.agent.query, name, OWN_SERVERS);
     const now = after.find((s) => s.name === name);
     this.record('event', { text: `MCP server "${name}" reconnected by ${by === 'user' ? this.userName : by}${now ? `: ${now.status}` : ''}.` });
     return after;
@@ -3113,7 +3096,7 @@ export class Session {
   /** What the idle check needs to know about this session now. */
   idleState(): IdleState | null {
     const info = this.store.getSession(this.id);
-    if (!info || !this.q || this.stopping || this.detaching) return null;
+    if (!info || !this.agent || this.stopping || this.detaching) return null;
     return {
       info, turnOpen: this.turnOpen, pendingPermissions: this.pending.size,
       openQuestions: this.store.openQuestionCount(this.id),
@@ -3133,7 +3116,7 @@ export class Session {
    * their answers: Ledung closed or restarted, an idle stop (review of PR #549, finding 1).
    */
   async stop(reason = 'Stopped.', opts: { quiet?: boolean; restart?: boolean; endsWork?: boolean } = {}): Promise<void> {
-    if (this.stopping || this.detaching || !this.q) return;
+    if (this.stopping || this.detaching || !this.agent) return;
     this.stopping = true;
     this.pullRequests?.forget(this.id);
     if (this.clearTimer) clearTimeout(this.clearTimer);
@@ -3143,7 +3126,7 @@ export class Session {
     this.endTurn();
     this.update({ status: 'stopping' });
     this.endPermissions('The session is stopping.');
-    if (this.remote) await this.remote.disable(this.q);
+    if (this.remote) await this.remote.disable(this.agent.query);
     const connection = this.connection;
     if (connection && connection.exitCode === null) {
       const exited = new Promise<void>((resolve) => connection.once('exit', () => resolve()));
@@ -3152,7 +3135,7 @@ export class Session {
       await Promise.race([exited, new Promise((r) => setTimeout(r, 20000))]);
     }
     this.input.close();
-    this.q.close();
+    this.agent.close();
     await Promise.race([this.finished, new Promise((r) => setTimeout(r, 3000))]);
     this.endCompact({ kind: 'ended' });
     // After Claude Code is gone: a result that could still come has had its chance.
@@ -3209,7 +3192,7 @@ export class Session {
   /** The secrets this session may use, for the page: never a value. */
   secretList(): SecretInfo[] {
     const status = this.store.getSession(this.id)?.status;
-    return this.secrets?.list(!!this.q && !this.stopping && status !== 'ended') ?? [];
+    return this.secrets?.list(!!this.agent && !this.stopping && status !== 'ended') ?? [];
   }
 
   /** Lets go of the session without stopping it, for a Ledung restart. The host keeps it running. */
@@ -3220,7 +3203,7 @@ export class Session {
     if (this.clearTimer) clearTimeout(this.clearTimer);
     this.connection?.kill();
     this.input.close();
-    this.q?.close();
+    this.agent?.close();
   }
 }
 

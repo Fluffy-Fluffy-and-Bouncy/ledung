@@ -6,10 +6,9 @@
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { promisify } from 'node:util';
-import type { SpawnOptions } from '@anthropic-ai/claude-agent-sdk';
 import type { DockerProjectConfig } from '../config.ts';
 import type { LaunchSpec } from '../host/protocol.ts';
-import { failureReason, ghApiAnswer, PLUGIN_FILES, sessionEnv, type LaunchSecrets, type Runner } from './runner.ts';
+import { failureReason, ghApiAnswer, PLUGIN_FILES, sessionEnv, type LaunchInput, type LaunchSecrets, type Runner } from './runner.ts';
 import { GIT_STATE, type GhAnswer, type GitState } from '../sessions/pr-poll.ts';
 import { containerProblem, lockdownOf } from '../projects/lockdown.ts';
 import { stopInContainer } from '../host/stop.ts';
@@ -272,7 +271,7 @@ export class DockerRunner implements Runner {
     }
   }
 
-  launchSpec(options: SpawnOptions, secrets?: LaunchSecrets): LaunchSpec {
+  launchSpec(options: LaunchInput, secrets?: LaunchSecrets): LaunchSpec {
     // Pass on only what the SDK added or changed; the rest of this machine's environment stays out.
     const env = sessionEnv(options);
     const login = loginFolderPart(env);
