@@ -18,7 +18,6 @@ import crypto from 'node:crypto';
 import readline from 'node:readline';
 import { z } from 'zod';
 import { commandFor } from '../runners/claude-program.ts';
-import { exercisedLine } from '../platform/exercised.ts';
 import type { HostConnection } from '../host/client.ts';
 import type { PermissionChoices, PermissionMode } from '../shared/protocol.ts';
 import type { AgentConnection, AgentProvider, AgentStart, PermissionAnswer, PromptInput } from './provider.ts';
@@ -239,9 +238,6 @@ class Messages implements AsyncIterable<unknown> {
   }
 }
 
-/** The play check's line was logged in this Ledung run (issue #579's Log check): once, not per approval. */
-let approvalAfterRestartExercised = false;
-
 /** JSON-RPC's "method not found", the answer to a request Ledung does not take. */
 const NOT_HANDLED = -32601;
 
@@ -375,11 +371,6 @@ export class CodexConnection implements AgentConnection {
       // Not when Codex settled it itself, nor when Ledung let go (a restart): the host re-sends it to the next Ledung.
       if (!abort.signal.aborted) {
         this.write({ id: m.id, ...('error' in result ? { error: result.error } : { result: result.result }) });
-        // An approval answered by a Ledung that reconnected to the running Codex: the host re-sent it (spike change 1).
-        if (this.extra.reattachThread && m.method.endsWith('/requestApproval') && !approvalAfterRestartExercised) {
-          approvalAfterRestartExercised = true;
-          exercisedLine('EXERCISED #579 a Codex approval answered after a Ledung restart');
-        }
       }
     } catch (e) {
       if (!abort.signal.aborted) this.write({ id: m.id, error: { code: -32603, message: (e as Error).message } });
