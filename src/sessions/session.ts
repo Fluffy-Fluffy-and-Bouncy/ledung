@@ -24,7 +24,7 @@ import { PromptQueue, type AgentConnection, type AgentStart, type PermissionAnsw
 import { CODEX_EFFORTS, CODEX_SESSION_VERSION, codexProvider, codexVersion, codexVersionProblem, readCodexVersion, type CodexExtra } from '../providers/codex.ts';
 import type { LedungToolSet } from '../providers/tools.ts';
 import {
-  buildDelivery, CLEAR_NOTE_SOURCE, COMPACT_ALERT_MINUTES, compactCommand, compactRequester, isClear, isCompact, parseClear, promptContextLine,
+  buildDelivery, CLEAR_NOTE_SOURCE, COMPACT_ALERT_MINUTES, compactCommand, compactRequester, isClear, isCompact, isRestart, parseClear, promptContextLine,
   type CompactOutcome, type Management, type ShotInput,
 } from './management.ts';
 import { matchSensitive, mergeAnswered, pinMergeRepo, routePermission, sensitiveHookOutput, type SensitiveRules } from './sensitive.ts';
@@ -163,6 +163,8 @@ export interface TurnGate {
   resourceFacts?(): { threads: number; gpus: string[] };
   /** A job of this session is over its share: no new turn from others, no new reservation (open choice 1). */
   resourceHeld?(id: string): boolean;
+  /** Stops the session and resumes its conversation in a new process (restart_self, issue #597). */
+  restart?(id: string): void;
   /** A shell call with these kinds starts and ends: for learning what is heavy and how long a kind takes (R4). */
   callStarted?(id: string, callId: string, kinds: string[], background: boolean, detached?: boolean, command?: string): void;
   /** The session's reservation waits in line or has its go unused (round 2): it is never stopped for being idle. */
@@ -366,6 +368,10 @@ export class Session {
   private effortSaid: EffortLevel | null | undefined;
   private readonly resume: string | undefined;
   private readonly attachTo: string | undefined;
+  /** When this session's Claude Code process was launched; 0 when reattached to one launched before (restart_self, #597). */
+  private readonly launchedAt: number;
+  /** The chat was told a restart waits for a "!" command (restart_self, #597). */
+  private restartWaitSaid = false;
   private readonly userName: string;
   private readonly management: Management;
   private readonly grant: string | undefined;
@@ -571,6 +577,7 @@ export class Session {
     this.effortSaid = opts.attachTo && opts.info.effort ? opts.info.effort : undefined;
     this.resume = opts.resume;
     this.attachTo = opts.attachTo;
+    this.launchedAt = opts.attachTo ? 0 : Date.now();
     this.secrets = opts.secrets ?? null;
     this.images = opts.images ?? null;
     if (this.attachTo) this.secrets?.attached();
@@ -639,6 +646,7 @@ export class Session {
       stopSession: (sid) => m.stopSession(id, sid),
       clearSession: (sid, then, seconds) => m.clearSession(id, sid, then, seconds),
       compactSession: (sid, note, then) => m.compactSession(id, sid, note, then),
+      restartSelf: (then, seconds) => m.restartSelf(id, then, seconds),
       archiveSession: (sid) => m.archiveSession(id, sid),
       answerQuestion: (q, answer) => m.answerQuestion(id, q, answer),
       forwardAnswer: (from, to) => m.forwardAnswer(id, from, to),
@@ -768,7 +776,8 @@ export class Session {
   private staleToolsNote(toolName: string | undefined): string | undefined {
     if (this.staleToolsTold || !toolName?.startsWith(`mcp__${LEDUNG_SERVER}__`) || !this.toolsStale()) return undefined;
     this.staleToolsTold = true;
-    return STALE_TOOLS_NOTE;
+    // A manager can do it itself (issue #597).
+    return this.store.getSession(this.id)?.role === 'manager' ? `${STALE_TOOLS_NOTE} As a manager, restart_self does it for you.` : STALE_TOOLS_NOTE;
   }
 
   async start(): Promise<void> {
@@ -2679,8 +2688,10 @@ export class Session {
     // arrives in the fresh conversation.
     const waiting = this.store.undeliveredInbox(this.id);
     // A compact waits in line the same way, with no countdown (decided 2026-10-13).
-    const clearAt = waiting.findIndex((i) => isClear(i.source) || isCompact(i.source));
+    // A restart (restart_self, issue #597) waits in line the same way, with the clear's countdown.
+    const clearAt = waiting.findIndex((i) => isClear(i.source) || isCompact(i.source) || isRestart(i.source));
     const compacting = clearAt === 0 && isCompact(waiting[0]!.source);
+    const restarting = clearAt === 0 && isRestart(waiting[0]!.source);
     const clearing = clearAt === 0 && !compacting;
     const heldEntries = clearAt >= 0 ? [] : this.store.heldMessages(this.id);
     const held = heldEntries.map(heldText);
@@ -2723,6 +2734,10 @@ export class Session {
       this.startCompact(waiting[0]!);
       return;
     }
+    if (restarting && !heldByJob) {
+      this.restartNow(waiting[0]!);
+      return;
+    }
     if (clearing && !heldByJob) {
       this.store.markInboxDelivered([waiting[0]!.id]);
       this.record('event', { text: 'Conversation cleared.' });
@@ -2756,6 +2771,38 @@ export class Session {
     this.update({ status: 'running', queuedAt: null });
     this.beginTurn(trigger);
     for (const a of answers) this.publish({ type: 'question', question: this.store.getQuestion(a.id)! });
+  }
+
+  /**
+   * A restart's countdown is over (restart_self, issue #597): the gate stops this process and resumes the conversation in a
+   * new one, which loads the tool list, profile and settings as they are now; the note after it waits for that one. A
+   * restart asked before this process was launched (the person stopped and resumed it meanwhile) is already done.
+   */
+  private restartNow(item: { id: number; createdAt: number }): void {
+    // A person's "!" command would be ended by the stop: the restart waits for it, as a lockdown restart does (code
+    // review of #395, finding 2; self-check of #597). Its end delivers again.
+    if (this.shellRun) {
+      if (!this.restartWaitSaid) this.record('event', { text: 'The restart waits for the running "!" command to end.' });
+      this.restartWaitSaid = true;
+      return;
+    }
+    this.restartWaitSaid = false;
+    this.store.markInboxDelivered([item.id]);
+    if (this.clearTimer) clearTimeout(this.clearTimer);
+    this.clearTimer = null;
+    this.update({ clearDue: null, clearKind: null });
+    if (item.createdAt < this.launchedAt) {
+      this.record('event', { text: 'Restart not needed: the session was started again since it asked.' });
+      this.deliver();
+      return;
+    }
+    if (!this.gate.restart) {
+      this.record('event', { text: 'Restart not possible here; the session keeps running as it is.' });
+      this.deliver();
+      return;
+    }
+    this.record('event', { text: 'Restarting at its own request; the conversation is kept.' });
+    this.gate.restart(this.id);
   }
 
   /** Pushes /compact (with the note, labelled) as if typed; the note after it waits for the outcome. */
@@ -2799,9 +2846,10 @@ export class Session {
     let due = info.clearDue;
     if (due == null) {
       const { seconds } = parseClear(item.source);
+      const restart = isRestart(item.source);
       due = Date.now() + seconds * 1000;
-      this.update({ clearDue: due });
-      this.record('event', { text: `${item.text} Clearing in ${seconds} s; Cancel keeps the conversation.` });
+      this.update({ clearDue: due, clearKind: restart ? 'restart' : null });
+      this.record('event', { text: restart ? `${item.text} Restarting in ${seconds} s; Cancel keeps it running as it is.` : `${item.text} Clearing in ${seconds} s; Cancel keeps the conversation.` });
     }
     const left = due - Date.now();
     if (left <= 0) return false;
@@ -2810,19 +2858,20 @@ export class Session {
     return true;
   }
 
-  /** Cancels a waiting clear and the note meant for after it; whoever asked is told. False if none waits. */
+  /** Cancels a waiting clear or restart and the note meant for after it; whoever asked is told. False if none waits. */
   cancelClear(by: string): boolean {
     const waiting = this.store.undeliveredInbox(this.id);
-    const at = waiting.findIndex((i) => isClear(i.source));
+    const at = waiting.findIndex((i) => isClear(i.source) || isRestart(i.source));
     if (at < 0) return false;
+    const restart = isRestart(waiting[at]!.source);
     const drop = [waiting[at]!.id];
     if (waiting[at + 1]?.source === CLEAR_NOTE_SOURCE) drop.push(waiting[at + 1]!.id);
     this.store.markInboxDelivered(drop);
     if (this.clearTimer) clearTimeout(this.clearTimer);
     this.clearTimer = null;
-    this.update({ clearDue: null });
-    this.record('event', { text: `Clear cancelled by ${by}; the conversation is kept.` });
-    this.management.onClearCancelled(this.id, parseClear(waiting[at]!.source).requester, by);
+    this.update({ clearDue: null, clearKind: null });
+    this.record('event', { text: restart ? `Restart cancelled by ${by}; the session keeps running as it is.` : `Clear cancelled by ${by}; the conversation is kept.` });
+    this.management.onClearCancelled(this.id, parseClear(waiting[at]!.source).requester, by, restart ? 'restart' : 'clear');
     this.deliver();
     return true;
   }
@@ -2879,6 +2928,8 @@ export class Session {
   private async shellEnded(command: string, shellName: string, run: ShellRun, timeoutMs: number): Promise<void> {
     const r = await run.done;
     this.shellRun = null;
+    // A restart that waited for this command may go now (restart_self, #597).
+    if (this.restartWaitSaid) setImmediate(() => this.deliver());
     const toClaude = r.cut !== 'restart' && !this.stopping && !this.detaching;
     const block: ShellBlock = {
       command, shell: shellName, cwd: this.runner.cwd, stdout: r.stdout, stderr: r.stderr, exitCode: r.exitCode, cut: r.cut,
@@ -3289,7 +3340,7 @@ export class Session {
     this.stopping = true;
     this.pullRequests?.forget(this.id);
     if (this.clearTimer) clearTimeout(this.clearTimer);
-    if (this.store.getSession(this.id)?.clearDue != null) this.update({ clearDue: null });
+    if (this.store.getSession(this.id)?.clearDue != null) this.update({ clearDue: null, clearKind: null });
     for (const w of [...this.pauseWaiters.splice(0), ...this.heldWaiters.splice(0)]) w();
     await this.stopShell('stopped');
     this.endTurn();

@@ -784,8 +784,36 @@ ${note}`);
       : `"${s.title}" is cleared when it is free${note ? ', then gets your message' : ''}. ${after}`;
   }
 
-  /** The user cancelled a clear: whoever asked for it is told (the manager, or the session that asked for its own). */
-  onClearCancelled(sessionId: string, requesterId: string, by: string): void {
+  /**
+   * restart_self (issue #597): a manager restarts itself once this turn ends, so Claude Code is started again with the
+   * tool list, profile and settings as they are now, and the same conversation. Managers only (Martin, Ledung question
+   * #2353: "a — Managers only"); a manager already stops and resumes its own sessions. Like clear_session on itself: what
+   * already waits arrives first, then a countdown the person can cancel, then the note in the resumed conversation.
+   */
+  restartSelf(sessionId: string, then?: string, seconds = CLEAR_SECONDS): string {
+    const s = this.store.getSession(sessionId);
+    if (!s) throw new ManagementError('The session is gone.');
+    if (s.role !== 'manager') {
+      throw new ManagementError(`Refused: only a manager can restart itself. Ask your manager, who can stop and resume you (or ${this.ctx.userName} can).`);
+    }
+    const busy = this.pendingClearOrCompact(sessionId);
+    if (busy) return `A ${busy} of your session is already waiting or under way; only one at a time.`;
+    const wait = Math.round(Math.min(Math.max(seconds, CLEAR_MIN_SECONDS), CLEAR_MAX_SECONDS));
+    this.store.addInbox(sessionId, `${RESTART_SOURCE}:${wait}:${sessionId}`, 'Restart requested by the session itself.');
+    const note = then?.trim();
+    // Always a note, so the resumed manager knows why it was stopped; dropped with the restart if it is cancelled.
+    this.store.addInbox(sessionId, CLEAR_NOTE_SOURCE,
+      'You were restarted at your own request (restart_self): your conversation is kept, and your tools, profile and settings were loaded fresh.' +
+        (note ? `\n\nYour note to yourself:\n\n${note}` : ''));
+    return `You are restarted after this turn ends${note ? ', then your note arrives' : ''}. ${this.ctx.userName} gets ${wait} s to cancel it; you are told if they do. Finish what you are doing and end your turn.`;
+  }
+
+  /** The user cancelled a clear or a restart: whoever asked for it is told (the manager, or the session that asked for its own). */
+  onClearCancelled(sessionId: string, requesterId: string, by: string, what: 'clear' | 'restart' = 'clear'): void {
+    if (what === 'restart') {
+      this.store.addInbox(sessionId, 'ledung', `Ledung: ${by} cancelled the restart you asked for; your session keeps running as it is.`);
+      return;
+    }
     if (requesterId === sessionId) {
       this.store.addInbox(sessionId, 'ledung', `Ledung: ${by} cancelled the clear you asked for; your conversation is kept.`);
       if (this.store.getSession(sessionId)?.role === 'session') {
@@ -798,10 +826,11 @@ ${note}`);
   }
 
   /** "clear" or "compact" if one is waiting, counting down or running for the session (one at a time, decided 2026-10-13). */
-  pendingClearOrCompact(sessionId: string): 'clear' | 'compact' | null {
+  pendingClearOrCompact(sessionId: string): 'clear' | 'compact' | 'restart' | null {
     if (this.store.getSession(sessionId)?.compacting) return 'compact';
     for (const i of this.store.undeliveredInbox(sessionId)) {
       if (isClear(i.source)) return 'clear';
+      if (isRestart(i.source)) return 'restart';
       if (isCompact(i.source)) return 'compact';
     }
     return null;
@@ -2097,6 +2126,12 @@ export const CLEAR_SECONDS = 30;
 export const CLEAR_MIN_SECONDS = 10;
 export const CLEAR_MAX_SECONDS = 600;
 export const isClear = (source: string) => source.startsWith(`${CLEAR_SOURCE}:`);
+/**
+ * A waiting restart (restart_self, issue #597) is an inbox item "restart:<seconds>:<requester>", counted down like a
+ * clear and cancelled the same way; parseClear reads it. Session.deliver hands it to the gate's restart.
+ */
+export const RESTART_SOURCE = 'restart';
+export const isRestart = (source: string) => source.startsWith(`${RESTART_SOURCE}:`);
 export function parseClear(source: string): { seconds: number; requester: string } {
   const [, seconds, ...requester] = source.split(':');
   return { seconds: Number(seconds) || CLEAR_SECONDS, requester: requester.join(':') };

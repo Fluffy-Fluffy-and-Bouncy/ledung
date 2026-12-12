@@ -9,6 +9,9 @@ together, are in [CHANGELOG.md](CHANGELOG.md). Online: https://projectledung.com
 ([docs/changes/README.md](docs/changes/README.md)); `npm run publish:dev` and `npm run publish:public` fold them in
 here under the version they publish, and push the result to main.
 
+## v6.6 — 2026-12-12 22:05 CET
+- A manager can restart itself to load new Ledung tools, its profile and settings: it keeps its conversation, gets the note it left, and the page shows a countdown with Cancel restart first. Other sessions can't restart themselves (#597)
+
 ## v6.5 — 2026-12-12 18:59 CET
 - A Codex session's commands can't read Ledung's data folder, the project's files on its sensitive list, other projects' locked folders or Codex's sign-in; a computer whose Codex sandbox doesn't keep the data folder unread runs no Codex session (#581)
 - A Codex session's transcript says that a command Codex's sandbox refuses is not shown, and the lockdown settings say Codex sessions are kept out too (#581)

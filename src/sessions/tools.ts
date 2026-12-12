@@ -27,6 +27,8 @@ export const LEDUNG_SERVER = 'ledung';
 const SESSION_TOOLS = ['ask_user', 'withdraw_question', 'need_refused_call', 'compact_self', 'clear_self', 'flow_start', 'flow_step', 'flow_status', 'reserve', 'release', 'codex_job'];
 const MANAGER_TOOLS = [
   'start_session', 'list_sessions', 'read_session', 'send_message', 'stop_session', 'archive_session', 'clear_session', 'compact_session',
+  // Restarts the manager itself only, with the person's countdown (issue #597).
+  'restart_self',
   'answer_question', 'forward_answer', 'list_managers', 'message_manager',
   // Writes only into the manager's own session's worktree, with save-file.ts's refusals (issue #160).
   'save_linked_file',
@@ -78,8 +80,8 @@ export const BASICS_TOOLS = fullNames(['set_project_basics']);
 export const USAGE_PUBLISH_TOOLS = fullNames(['usage_publish']);
 /** The rule a set_project_settings prompt names when the hook's own reason is not at hand. */
 export const SETTINGS_CHANGE_RULE = "a change to a project's settings, asked by Ledung";
-/** Tools that compact or clear: only the main session may call them, never a subagent (decided 2026-10-13). */
-export const CONTEXT_TOOLS = fullNames(['compact_self', 'clear_self', 'compact_session', 'clear_session']);
+/** Tools that compact, clear or restart: only the main session may call them, never a subagent (decided 2026-10-13; #597). */
+export const CONTEXT_TOOLS = fullNames(['compact_self', 'clear_self', 'compact_session', 'clear_session', 'restart_self']);
 
 /** A project as a manager adds it: what the page's Add project asks for, for a folder on this computer. */
 export interface ProjectArgs {
@@ -145,6 +147,8 @@ export interface ManagerHandlers {
   clearSession(id: string | undefined, then?: string, seconds?: number): Promise<string>;
   /** id omitted: the manager itself. */
   compactSession(id: string | undefined, instructions?: string, then?: string): Promise<string>;
+  /** The manager itself only (issue #597): stopped and resumed after this turn, with the person's countdown. */
+  restartSelf(then?: string, seconds?: number): string;
   archiveSession(id: string): string;
   answerQuestion(question: number, answer: string): Promise<string>;
   forwardAnswer(userQuestion: number, toQuestion: number): Promise<string>;
@@ -1021,6 +1025,10 @@ export function ledungTools(h: ToolHandlers, describe?: DescribeTools): LedungTo
         instructions: z.string().optional().describe(`Optional extra instructions for the summary: one line, at most 200 characters. The project's CLAUDE.md "Compact Instructions" apply anyway.`),
         then: z.string().min(1).optional().describe('Delivered after the compact, e.g. "Continue with issue 12." It says so if the compact failed.'),
       }, async (a) => safely(() => m.compactSession(a.id, a.instructions, a.then))) as never,
+      tool('restart_self', `Restart yourself, as if ${who} stopped and resumed you, once this turn ends: your conversation is kept, and Claude Code starts again with your tools, profile and settings as they are now. Use it when Ledung says your tools are out of date. Background work and scheduled wake-ups end with the old process. ${who} gets a countdown to cancel it; you are told if they do. Only for yourself, never a session.`, {
+        then: z.string().min(1).optional().describe('Delivered to you after the restart, e.g. "Start the Codex worker for issue 12."'),
+        countdown_seconds: z.number().int().min(10).max(600).optional().describe(`How long ${who} has to cancel it (default 30).`),
+      }, async (a) => safely(() => m.restartSelf(a.then, a.countdown_seconds))) as never,
       tool('archive_session', 'Archive one of your sessions once it has ended: it leaves the sidebar and list_sessions, nothing is deleted. Archive a session when its work is done and reported and you no longer need to follow it; stop it first if it still runs. send_message to an archived session resumes and unarchives it. An ended old manager of your own project (list_sessions names them) can be archived the same way.', { id }, async (a) => safely(() => m.archiveSession(a.id))) as never,
       tool('answer_question', `Answer a question from one of your sessions yourself, under your standing grant. It is marked as your decision, not ${who}'s.`, {
         question: z.number().int().positive(),
