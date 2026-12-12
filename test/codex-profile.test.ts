@@ -288,6 +288,28 @@ test("approved commands and the deny list: refused on a system where the real ch
   assert.match(codexHoldsNote('user', 'win32'), /has not been checked on Windows yet: .* has run on macOS only/);
 });
 
+test('a Codex session start on a system whose real check failed is refused by the start checks, before Codex runs anything else (#603, self-check finding 2)', async () => {
+  const s = scratch();
+  const was = APPROVED_READ[process.platform];
+  APPROVED_READ[process.platform] = 'failed';
+  try {
+    const { store, session } = codexSession({ kind: 'local', airgap: false, project: s.project });
+    await withFake(s.log, 'ok', () => session.start());
+    assert.equal(store.getSession('s')!.status, 'ended');
+    assert.match(store.getSession('s')!.endReason ?? '', /runs a command the person allowed outside Ledung's deny list/);
+    assert.deepEqual(calls(s.log).map((c) => c.args[0]), ['--version', 'login'], 'no sandbox check, no app-server');
+  } finally {
+    if (was === undefined) delete APPROVED_READ[process.platform];
+    else APPROVED_READ[process.platform] = was;
+  }
+  // The positive branch: with the record as it is, the same start runs its checks to the end.
+  fs.rmSync(s.log, { force: true });
+  const ok = codexSession({ kind: 'local', airgap: false, project: s.project });
+  await withFake(s.log, 'ok', () => ok.internal.codexPreflight());
+  assert.deepEqual(calls(s.log).map((c) => c.args[0]), ['--version', 'login', 'sandbox']);
+  removeTemp(s.base);
+});
+
 test("a Codex session's transcript says once that its approvals come to Ledung, at its first thread; not on a resume (#603)", async () => {
   const s = scratch();
   const init = (reviewer: unknown) => ({ type: 'system', subtype: 'init', session_id: 'th-1', model: 'm', cwd: s.project, provider: 'codex', approvals_reviewer: reviewer });

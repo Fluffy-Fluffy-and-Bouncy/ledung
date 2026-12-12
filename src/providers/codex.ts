@@ -539,8 +539,10 @@ export class CodexConnection implements AgentConnection {
         }
         const extra = await this.extra.promptContext?.(p.text).catch(() => '') ?? '';
         const input = [...imageInput(p.images), ...(p.text ? [text(p.text)] : []), ...[...this.context.splice(0), extra].filter(Boolean).map(text)];
+        // The person as reviewer on every turn too (self-check of #603, finding 1): a thread reattached after a Ledung
+        // restart may have been opened before #603, with no reviewer named; turn/start sets it for this turn and the rest.
         await this.request('turn/start', {
-          threadId: this.threadId, input, ...(this.model ? { model: this.model } : {}), ...(this.effort ? { effort: this.effort } : {}),
+          threadId: this.threadId, input, approvalsReviewer: APPROVALS_REVIEWER, ...(this.model ? { model: this.model } : {}), ...(this.effort ? { effort: this.effort } : {}),
         });
       }
     } catch (e) {

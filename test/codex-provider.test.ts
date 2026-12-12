@@ -507,6 +507,21 @@ test("a thread whose answer names Codex's own reviewer ends the session before a
   conn.close();
 });
 
+test('every turn names the person as reviewer, so a thread reattached from before #603 is the person\'s from its next turn (#603, self-check finding 1)', async () => {
+  const { host, nextSent, codexSays } = fakeHost();
+  const prompts = new PromptQueue();
+  const conn = await codexProvider.start({ cwd: '/w', permissionMode: 'default', env: {}, prompts, tools: toolSet([]), launch: () => host, onPermission: async () => ({ behavior: 'allow' }) }, { program: '', reattachThread: 'th-9', denied: ['/ledung-data'] });
+  prompts.push('one');
+  const first = await nextSent((m) => m.method === 'turn/start');
+  assert.equal(first.params.threadId, 'th-9');
+  assert.equal(first.params.approvalsReviewer, 'user');
+  codexSays({ id: first.id, result: { turn: { id: 't1' } } });
+  prompts.push('two');
+  const second = await nextSent((m) => m.method === 'turn/start' && m.id !== first.id);
+  assert.equal(second.params.approvalsReviewer, 'user');
+  conn.close();
+});
+
 async function waitFor(cond: () => boolean): Promise<void> {
   const end = Date.now() + WAIT_MS;
   while (!cond()) {
