@@ -146,3 +146,20 @@ test('restart_self is a manager tool only, never offered to a working session, a
   assert.ok(LEDUNG_TOOLS.includes('mcp__ledung__restart_self'), 'no permission prompt of its own');
   assert.ok(CONTEXT_TOOLS.includes('mcp__ledung__restart_self'), 'the main session only');
 });
+
+test('a "!" command running when the countdown ends: the restart waits for it, then goes', () => {
+  const { store, management, managerSession, restarted, events } = setup();
+  const session = managerSession();
+  management.restartSelf('mgr');
+  const s = session as unknown as { shellRun: unknown };
+  s.shellRun = { command: 'sleep 5', startedAt: Date.now(), run: {} };
+  store.updateSession('mgr', { clearDue: Date.now() - 1 });
+  session.deliver();
+  session.deliver();
+  assert.deepEqual(restarted, [], 'the command is not ended by a restart');
+  assert.equal(events().filter((e) => e === 'The restart waits for the running "!" command to end.').length, 1, 'said once');
+  assert.ok(store.undeliveredInbox('mgr').some((i) => i.source.startsWith('restart:')), 'the restart still waits');
+  s.shellRun = null;
+  session.deliver();
+  assert.deepEqual(restarted, ['mgr'], 'it goes once the command has ended');
+});

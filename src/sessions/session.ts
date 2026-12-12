@@ -370,6 +370,8 @@ export class Session {
   private readonly attachTo: string | undefined;
   /** When this session's Claude Code process was launched; 0 when reattached to one launched before (restart_self, #597). */
   private readonly launchedAt: number;
+  /** The chat was told a restart waits for a "!" command (restart_self, #597). */
+  private restartWaitSaid = false;
   private readonly userName: string;
   private readonly management: Management;
   private readonly grant: string | undefined;
@@ -2777,6 +2779,14 @@ export class Session {
    * restart asked before this process was launched (the person stopped and resumed it meanwhile) is already done.
    */
   private restartNow(item: { id: number; createdAt: number }): void {
+    // A person's "!" command would be ended by the stop: the restart waits for it, as a lockdown restart does (code
+    // review of #395, finding 2; self-check of #597). Its end delivers again.
+    if (this.shellRun) {
+      if (!this.restartWaitSaid) this.record('event', { text: 'The restart waits for the running "!" command to end.' });
+      this.restartWaitSaid = true;
+      return;
+    }
+    this.restartWaitSaid = false;
     this.store.markInboxDelivered([item.id]);
     if (this.clearTimer) clearTimeout(this.clearTimer);
     this.clearTimer = null;
@@ -2918,6 +2928,8 @@ export class Session {
   private async shellEnded(command: string, shellName: string, run: ShellRun, timeoutMs: number): Promise<void> {
     const r = await run.done;
     this.shellRun = null;
+    // A restart that waited for this command may go now (restart_self, #597).
+    if (this.restartWaitSaid) setImmediate(() => this.deliver());
     const toClaude = r.cut !== 'restart' && !this.stopping && !this.detaching;
     const block: ShellBlock = {
       command, shell: shellName, cwd: this.runner.cwd, stdout: r.stdout, stderr: r.stderr, exitCode: r.exitCode, cut: r.cut,
