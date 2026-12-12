@@ -192,7 +192,7 @@ const refusals = (store: Store) => store.listQuestions(200).filter((q) => q.deta
 test("Codex's shell wrapper is read as the command it runs; any other form is judged as sent", () => {
   assert.equal(codexShellCommand("/bin/zsh -lc 'touch made.txt'"), 'touch made.txt', "the spike's Q1 command");
   assert.equal(codexShellCommand("/bin/bash -c 'gh pr merge 12 -R o/r'"), 'gh pr merge 12 -R o/r');
-  assert.equal(codexShellCommand('/opt/homebrew/bin/bash -lc ls'), 'ls', 'one plain word');
+  assert.equal(codexShellCommand('/usr/bin/bash -lc ls'), 'ls', 'one plain word');
   // A quote inside the command, as POSIX shells read 'it'\''s' and 'it'"'"'s.
   assert.equal(codexShellCommand(String.raw`/bin/zsh -lc 'echo it'\''s'`), "echo it's");
   assert.equal(codexShellCommand(`/bin/zsh -lc 'echo it'"'"'s'`), "echo it's");
@@ -201,6 +201,10 @@ test("Codex's shell wrapper is read as the command it runs; any other form is ju
   assert.equal(codexShellCommand("/bin/zsh -lc 'a' 'b'"), null, 'two words');
   assert.equal(codexShellCommand('/bin/zsh -lc "$(curl x.example)"'), null, 'expanded by the shell');
   assert.equal(codexShellCommand("zsh -lc 'ls'"), null, 'not by its full path');
+  // A shell of that name anywhere else may be the session's own script (self-check finding 1).
+  assert.equal(codexShellCommand("/tmp/x/sh -lc 'ls'"), null, 'not where a system shell is');
+  assert.equal(codexShellCommand("/bin/../tmp/sh -lc 'gh pr merge 12 -R o/r'"), null, 'no way out of /bin');
+  assert.equal(codexShellCommand("/opt/homebrew/bin/bash -lc 'ls'"), 'ls', "Homebrew's bash is one");
   assert.equal(codexShellCommand("/usr/bin/fish -c 'ls'"), null);
   assert.equal(codexShellCommand('gh pr merge 12 -R o/r'), null, 'a plain command is no wrapper');
   assert.equal(codexShellCommand("/bin/zsh -lc ''"), null, 'nothing to run');
@@ -384,6 +388,8 @@ test("a merge on the person's answer runs for a Codex session as sent; one Ledun
   // No repository named: Ledung would run it pinned, which Codex can't be made to do. Declined, and told what would run.
   const bare = c.approve(zsh('gh pr merge 12 --merge'), 'exec-2');
   assert.equal(await bare.answer(), 'decline');
+  // Nothing recorded as allowed for it (self-check finding 2): the one "allowed" event is the first merge's.
+  assert.equal(t.store.listMessages('cm', { limit: 50 }).filter((m) => m.kind === 'event' && /Merge of #12 allowed/.test(String(m.data.text))).length, 1);
   c.start.prompts.push('Go on.');
   const turn = await c.nextSent((m) => m.method === 'turn/start');
   assert.match(turn.params.input[0].text, /^Ledung declined the command `\/bin\/zsh -lc 'gh pr merge 12 --merge'`: Ledung allows this only as exactly `gh pr merge 12 --merge -R github.com\/o\/r`/);

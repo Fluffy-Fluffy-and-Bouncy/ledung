@@ -86,11 +86,13 @@ export interface CodexExtra {
 /**
  * The command Codex's shell wrapper runs (issue #604): Codex sends every command as `<shell> -lc '<command>'`, which
  * Ledung's checks for a plain command (a merge on the person's answer, an order, away mode's dev ship) never take.
- * Only that exact form, with a bash, zsh or sh by its full path and one shell word after it, quoted as POSIX shells
- * read it; anything else is null, and the command is judged as sent.
+ * Only that exact form, with a bash, zsh or sh in /bin, /usr/bin, /usr/local/bin or /opt/homebrew/bin and one shell
+ * word after it, quoted as POSIX shells read it; anything else is null, and the command is judged as sent.
  */
 export function codexShellCommand(command: string): string | null {
-  const m = /^\/(?:[^\s'"\\]+\/)*(?:bash|zsh|sh) -l?c (.+)$/s.exec(command);
+  // Only a shell where the system or Homebrew keeps one: a `sh` anywhere else may be a script the session wrote
+  // (self-check finding 1), and what it runs is not the text after it.
+  const m = /^\/(?:bin|usr\/bin|usr\/local\/bin|opt\/homebrew\/bin)\/(?:bash|zsh|sh) -l?c (.+)$/s.exec(command);
   if (!m) return null;
   let out = '';
   // One word: single-quoted parts, backslash escapes, plain characters, and double-quoted parts with nothing the shell
