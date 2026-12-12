@@ -9,6 +9,10 @@ together, are in [CHANGELOG.md](CHANGELOG.md). Online: https://projectledung.com
 ([docs/changes/README.md](docs/changes/README.md)); `npm run publish:dev` and `npm run publish:public` fold them in
 here under the version they publish, and push the result to main.
 
+## v6.5 — 2026-12-12 18:59 CET
+- A Codex session's commands can't read Ledung's data folder, the project's files on its sensitive list, other projects' locked folders or Codex's sign-in; a computer whose Codex sandbox doesn't keep the data folder unread runs no Codex session (#581)
+- A Codex session's transcript says that a command Codex's sandbox refuses is not shown, and the lockdown settings say Codex sessions are kept out too (#581)
+
 ## v6.4 — 2026-12-12 18:37 CET
 - Start a Codex session from a project's menu (New Codex session), or have a manager start one with start_session's `provider: "codex"`; a Codex session shows a Codex badge, offers Codex's own models and efforts, and hides Remote Control, profiles and MCP servers (#580)
 - A Codex session's tokens are recorded against it as Codex's, and the usage sidebar shows the OpenAI plan's 5-hour and weekly windows while a Codex session is open; a usage stop on the Codex account holds Codex sessions only (#580)
