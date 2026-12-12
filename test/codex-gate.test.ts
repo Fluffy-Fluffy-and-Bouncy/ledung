@@ -114,7 +114,7 @@ function setup(opts: Options = {}) {
     }
     const session = new Session({
       info: store.getSession(id)!, store, publish, userName: 'Martin', management, away, orders, devShip: SHIP,
-      sensitive: { commandPatterns: [MERGE_SENSITIVE, SHIP_SENSITIVE, DEPLOY_SENSITIVE], pathPatterns: [String.raw`(^|/)\.env$`] },
+      sensitive: { commandPatterns: [MERGE_SENSITIVE, SHIP_SENSITIVE, DEPLOY_SENSITIVE], pathPatterns: [String.raw`(^|[\\/])\.env$`] },
       runner: {
         cwd: folder, currentBranch: async () => null, launchSpec: () => ({}),
         gitState: async () => ({ head: 'main', config: 'remote.origin.url https://github.com/o/r.git', refs: '' }),
@@ -382,13 +382,22 @@ test("Allow always and an order cover a Codex worker's command as they cover a C
   t.store.answerQuestion(word.id, CONFIRM, 'user', null, true);
   const o = t.orders.record('mgr', 'w', { command: ORDERED, question: word.id }, null);
   assert.ok(!('error' in o), JSON.stringify(o));
+  // The ordered command run in another folder, while the order is open: the order names the session's folder alone,
+  // so it is asked, with its folder (test review of PR #622, finding 2). Allow always is the project's rule for the
+  // command wherever it runs, as for a Claude session, whose hook is given no folder to compare.
+  const other = fs.realpathSync(os.tmpdir());
+  const orderedElsewhere = c.approve(zsh(ORDERED), 'exec-3a', WITH_DECLINE, other);
+  assert.equal(await c.approve(zsh(DEPLOY), 'exec-3b', WITH_DECLINE, other).answer(), 'accept', 'Allow always: any folder');
+  await tick();
+  const asked = t.store.pendingPermissions().filter((p) => p.sessionId === 'w');
+  assert.deepEqual(asked.map((p) => p.input), [{ command: ORDERED, cwd: other }], 'the ordered command elsewhere is asked, with its folder');
+  assert.equal(c.answered(orderedElsewhere.rid), false);
+  assert.equal(t.store.getOrder(o.id)!.runs, 0, 'the order not taken by the other folder');
+  for (const p of asked) worker.decide(p.id, { behavior: 'deny' }, 'user');
+  // The positive branch: the same order covers the command in the session's own folder.
   assert.equal(await c.approve(zsh(ORDERED), 'exec-3').answer(), 'accept', 'the ordered command');
   assert.ok(t.store.listMessages('w', { limit: 50 }).some((m) => m.kind === 'event' && String(m.data.text).startsWith(`Ledung allowed this call under order #${o.id}:`)), 'noted as the order');
   assert.equal(t.store.getOrder(o.id)!.runs, 1, 'a run of the order');
-  // Not the same command run in another folder: what was ordered names none.
-  const elsewhere = c.approve(zsh(ORDERED), 'exec-4', WITH_DECLINE, os.tmpdir());
-  await tick();
-  assert.equal(c.answered(elsewhere.rid), false, 'another folder: asked');
 });
 
 test("a merge on the person's answer runs for a Codex session as sent; one Ledung would pin is refused, saying the command, never run unpinned", async () => {
@@ -595,4 +604,20 @@ test('a Codex request re-sent after a restart is judged as when first asked: the
   const next = await start.onPermission('Bash', asked, { signal, toolUseID: 'exec-2' });
   assert.equal(next.behavior, 'allow');
   assert.equal(t.store.pendingPermissions().filter((p) => p.sessionId === 'w').length, 0);
+});
+
+test("away mode's pinned merge on the prompt's path is declined for a Codex manager, never run unpinned (test review of PR #622, finding 3)", async () => {
+  // No Codex manager runs until #606; the session is made one directly. Away mode allows merges, the floors hold.
+  const t = setup();
+  const manager = t.make('cm', { role: 'manager', parentId: null });
+  const c = await connect(manager);
+  t.away.start(later(), ['merge']);
+  const MERGE = 'gh pr merge 12 -R o/r --merge';
+  // The grants stand down for a Codex request (awayMergeHook is skipped), so away mode judges it on the prompt's path,
+  // which pins it to the PR's link and head (issues #143, #144): Codex would run the unpinned command, so it is declined.
+  assert.equal(await c.approve(zsh(MERGE), 'exec-1').answer(), 'decline');
+  c.start.prompts.push('Go on.');
+  const turn = await c.nextSent((m) => m.method === 'turn/start');
+  assert.match(turn.params.input[0].text, /Ledung allows this only as exactly `gh pr merge https:\/\/github\.com\/o\/r\/pull\/12 --match-head-commit b4d1c0ffee5eed0123456789abcdef0123456789 [^`]*`/);
+  t.away.stop();
 });
