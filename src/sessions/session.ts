@@ -21,7 +21,7 @@ import type { McpSdkServerConfigWithInstance } from '@anthropic-ai/claude-agent-
 import { AllowedNotes, describeRule, exactRule, rulesFromSuggestions, type GrantRule, type SuggestedUpdate } from './grants.ts';
 import { ClaudeConnection, claudeOptions, claudeProvider, type ClaudeExtra } from '../providers/claude.ts';
 import { PromptQueue, type AgentConnection, type AgentStart, type PermissionAnswer, type PermissionContext, type ProviderId } from '../providers/provider.ts';
-import { APPROVALS_REVIEWER, CODEX_EFFORTS, CODEX_SESSION_VERSION, CODEX_PATCH_TOOL, codexProvider, codexShellCommand, codexVersion, codexVersionProblem, readCodexVersion, type CodexExtra } from '../providers/codex.ts';
+import { APPROVALS_REVIEWER, CODEX_EFFORTS, CODEX_SESSION_VERSION, CODEX_PATCH_TOOL, codexProvider, codexToolsFingerprint, codexShellCommand, codexVersion, codexVersionProblem, readCodexVersion, type CodexExtra } from '../providers/codex.ts';
 import type { LedungToolSet } from '../providers/tools.ts';
 import {
   buildDelivery, CLEAR_NOTE_SOURCE, COMPACT_ALERT_MINUTES, compactCommand, compactRequester, isClear, isCompact, isRestart, parseClear, promptContextLine,
@@ -62,11 +62,13 @@ import type { StandInSession } from '../gh/stand-in.ts';
 import { airgapEnvironment, airgapSettings, airgapTempFolder, makeAirgapTempFolder, othersSettings, versionProblem, withAirgapSettings, withOthersSettings } from '../projects/lockdown.ts';
 import { userDataDir } from '../platform/paths.ts';
 import { CODEX_INTERNAL_TYPES, codexMessage } from '../providers/codex.ts';
-import { canaryFile, codexDenied, codexEnv, codexRefusal, findCodex, runCodexJob, sandboxHolds, signedIn, signInHelp, type CodexResult, type CodexSettings } from '../runners/codex-job.ts';
+import { canaryFile, codexDenied, codexEnv, codexRefusal, findCodex, runCodexJob, runCodexJudge, sandboxHolds, signedIn, signInHelp, type CodexResult, type CodexSettings } from '../runners/codex-job.ts';
 import {
-  approvedReadRefusal, CODEX_UNSEEN_NOTE, codexHoldsNote, codexHomeOf, codexSearchCutNote, codexUserConfig, MAX_ENTRIES, SESSION_PROFILE, sensitiveFiles, sessionDenied,
+  approvedReadManagerRefusal, approvedReadRefusal, CODEX_UNSEEN_NOTE, codexHoldsNote, codexHomeOf, codexSearchCutNote, codexUserConfig, MAX_ENTRIES, SESSION_PROFILE, sensitiveFiles, sessionDenied,
   sessionProfileArgs, userConfigRefusal,
 } from '../providers/codex-profile.ts';
+import { MERGE_PATTERN } from '../shared/sensitive-suggestions.ts';
+import { judgedCall, judgePrompt, JUDGE_SCHEMA, parseVerdict, type Judge, type JudgeRequest, type JudgeVerdict } from './judge.ts';
 import { claudeAgentsAppend, codexDeveloperInstructions, codexInstructionsNote, codexPassedFiles, type PassedFile } from '../providers/agent-instructions.ts';
 import { startShell, SHELL_TIMEOUT_MS, type ShellKind, type ShellRun } from '../runners/shell-run.ts';
 import { bashModeText } from './bang.ts';
@@ -105,6 +107,14 @@ let byHandExercised = false;
 let subagentGrantExercised = false;
 /** #604's EXERCISED line, once per run: a Codex request passed the one gate, past its pause and usage-stop waits. */
 let codexGateExercised = false;
+/** A merge by GitHub's CLI (sensitive-suggestions.ts): a Codex manager's is never judged (#606). */
+const MERGE_RE = new RegExp(MERGE_PATTERN);
+/** A Codex manager's away line about merges (#606): the form away mode runs one in, which Codex must send itself. */
+export const CODEX_AWAY_MERGE_LINE = 'Send a merge as `gh pr merge <PR link> --match-head-commit <head sha>`: away mode runs one only pinned to the head its floors were read at, and Ledung tells you the exact command when yours differs.';
+/** #606's other EXERCISED line, once per run: a Codex manager's restart opened a new thread for new tools. */
+let newThreadExercised = false;
+/** #606's EXERCISED line, once per run: a Codex manager's ordinary approval was decided by the judge. */
+let judgeExercised = false;
 
 /** Notes for after a call, one per line; undefined when there are none. */
 function joinNotes(...notes: (string | undefined)[]): string | undefined {
@@ -344,6 +354,11 @@ export interface SessionOptions {
    * kept from; both read at each call. None: no codex_job tool (the Ledung Helper).
    */
   codex?: { settings: () => CodexSettings; lockedFolders: () => string[] } | null;
+  /**
+   * The judge of a Codex manager's ordinary approvals (issue #606, judge.ts); left out: Codex itself, one `codex exec`
+   * per approval (runCodexJudge). Given by tests.
+   */
+  judge?: Judge;
 }
 
 /** A PreToolUse answer that refuses the call. */
@@ -567,6 +582,8 @@ export class Session {
   private ghStandIn = false;
   private readonly airgap: NonNullable<SessionOptions['airgap']> | null;
   private readonly codex: NonNullable<SessionOptions['codex']> | null;
+  /** Who decides a Codex manager's ordinary approvals (issue #606). */
+  private readonly judge: Judge;
   /** Level B on this computer: the session's own temp folder, made at each start (lockdown.ts). */
   private airgapTmp: string | null = null;
   /** The Claude Code program to start, when not the SDK's own copy (issue #341); set at every start and resume. */
@@ -655,6 +672,7 @@ export class Session {
     this.onEnded = opts.ended ?? null;
     this.airgap = opts.airgap ?? null;
     this.codex = opts.codex ?? null;
+    this.judge = opts.judge ?? ((req, signal) => this.codexJudge(req, signal));
     this.remote = opts.remoteControl
       ? new RemoteControl(opts.remoteControl, () => this.publish({ type: 'session', session: this.info }), (text) => this.record('event', { text }))
       : null;
@@ -1070,7 +1088,7 @@ export class Session {
     const away = this.away?.current() ?? null;
     const here = o.sessionId === this.id && o.sessionId !== o.managerId ? ` (run by its session "${this.store.getSession(this.id)?.title ?? this.id}")` : '';
     const log = (allowed: boolean, reason: string, merge: { pr: number | null; repo: string | null; floors: Floor[]; command?: string } = { pr: null, repo: null, floors: [] }) =>
-      this.away?.record(o.managerId, command, { kind: 'ordered', allowed, reason: `${reason}${here}`, ...merge });
+      this.awayRecord(o.managerId, command, { kind: 'ordered', allowed, reason: `${reason}${here}`, ...merge });
     if (away && o.awaySince === away.since && !away.allow.includes('ordered')) {
       const reason = `held for ${this.userName}: order #${o.id} was recorded while ${this.userName} was away, and away mode does not allow ordered commands`;
       log(false, reason);
@@ -1119,11 +1137,11 @@ export class Session {
     const decision = await this.awayDecision(away, input.command, toolUseId);
     if (!decision.allowed) {
       if (!('hookSpecificOutput' in sensitiveHookOutput(toolName, input, this.sensitiveRules, this.alwaysAsked))) return null;
-      this.away?.record(this.id, input.command, decision);
+      this.awayRecord(this.id, input.command, decision);
       this.keepAwayDecision(toolUseId, decision);
       return null;
     }
-    this.away?.record(this.id, input.command, decision);
+    this.awayRecord(this.id, input.command, decision);
     this.keepAwayDecision(toolUseId, decision);
     this.record('event', { text: decision.reason });
     this.allowedBy.away(toolUseId, decision.reason);
@@ -1133,6 +1151,11 @@ export class Session {
       exercisedLine('EXERCISED #143 an away merge run pinned to the PR its floors were read for, at that head (#144)');
     }
     return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'allow', permissionDecisionReason: decision.reason, updatedInput: pinnedInput(input, decision) } };
+  }
+
+  /** An away decision into the record, saying when it was about a Codex session (issue #606). */
+  private awayRecord(managerId: string, command: string, d: AwayDecision): void {
+    this.away?.record(managerId, command, this.provider === 'codex' ? { ...d, reason: `${d.reason} [about a Codex session]` } : d);
   }
 
   private keepAwayDecision(toolUseId: string | undefined, decision: AwayDecision): void {
@@ -1426,7 +1449,7 @@ export class Session {
     }
     const floors = decision.floors.map((f) => f.detail).join(', ');
     const why = `${CLASSIFIER_REFUSED} (${reason}); floors met when refused: PR #${decision.pr} ${floors}. Not asked of ${this.userName}; in the away log for the morning report`;
-    this.away?.record(this.id, command, { ...decision, allowed: false, reason: why });
+    this.awayRecord(this.id, command, { ...decision, allowed: false, reason: why });
     this.record('event', { text: `Away merge ${why}.` });
   }
 
@@ -1636,7 +1659,8 @@ export class Session {
       attach: (sources) => attachSources(sources, this.sourceContext()),
       keepFiles: (files) => this.management.keepFiles(this.id, files),
       withdraw: (id, reason) => this.withdraw(id, reason),
-      needRefusedCall: (why, which) => this.needRefusedCall(why, which),
+      // Claude Code's auto mode refusals only: a Codex session has none in that form (#606).
+      needRefusedCall: this.provider === 'claude' ? (why, which) => this.needRefusedCall(why, which) : undefined,
       manager: role === 'manager' ? this.managerHandlers() : undefined,
       runs: (this.runs ? await this.runs().catch(() => null) : null) ?? undefined,
       propose: role === 'manager' ? this.propose ?? undefined : undefined,
@@ -1657,7 +1681,8 @@ export class Session {
 
   /**
    * Whether a Codex session may start here (issue #579), with how to fix it when not. What v1 leaves out is refused, not
-   * run half-way (research for #56 §3.3): a container, lockdown level B, a manager. Then Codex itself: switched on in
+   * run half-way (research for #56 §3.3): a container, lockdown level B, the Ledung Helper, and a manager where #603's
+   * check has not passed (#606). Then Codex itself: switched on in
    * Ledung's config, found, the version Ledung speaks to, and signed in (by its own `login status`; Ledung never reads
    * its sign-in file).
    */
@@ -1666,7 +1691,9 @@ export class Session {
     if (!settings?.enabled) throw new Error('Codex is switched off in Ledung\'s config ("codex": {"enabled": true} turns it on).');
     if (this.runner.kind === 'docker') throw new Error('Codex sessions do not run in a container project yet.');
     if (this.airgap) throw new Error('Codex sessions are not available in a project in lockdown level B.');
-    if (this.store.getSession(this.id)?.role === 'manager' || this.helper) throw new Error('A manager runs on Claude Code; Codex sessions are workers only for now.');
+    // The Ledung Helper stays on Claude Code (#606, out of scope); a manager may run on Codex since #606.
+    if (this.helper) throw new Error('The Ledung Helper runs on Claude Code.');
+    const manager = this.store.getSession(this.id)?.role === 'manager';
     const program = findCodex(settings.program);
     if (!program) throw new Error(`Codex was not found${settings.program ? ` at ${settings.program}` : ' on the PATH'}. Install it with \`npm install -g @openai/codex@${CODEX_SESSION_VERSION}\`, or set "codex": {"program": "<full path>"} in Ledung's config.`);
     const env = codexEnv(process.env, settings.home);
@@ -1678,7 +1705,8 @@ export class Session {
     const own = codexUserConfig(home);
     if (own.length) throw new Error(userConfigRefusal(home, own));
     // An approved command must keep the deny list: refused where Ledung's real-Codex check showed it doesn't (#603).
-    const approved = approvedReadRefusal();
+    // A manager, with no manager above it reading its commands, only where that check has passed (#606).
+    const approved = manager ? approvedReadManagerRefusal() : approvedReadRefusal();
     if (approved) throw new Error(approved);
     this.codexProgram = program;
     this.codexDenied = await this.codexDeny(env, settings.home);
@@ -1696,15 +1724,18 @@ export class Session {
     for (const [k, v] of Object.entries(process.env)) if (v !== undefined) env[k] = v;
     // The project's model and effort are Claude Code's names: a Codex session takes only its own, else Codex's config.
     const effort = this.effort && CODEX_EFFORTS.has(this.effort) ? this.effort : undefined;
+    const set = this.toolSet(tools);
+    this.toolsCurrent = codexToolsFingerprint(set);
+    const resume = this.attachTo ? undefined : this.codexResume(this.toolsCurrent);
     const start: AgentStart = {
       cwd: this.runner.cwd,
       model: codexModel(this.model) ?? settings?.model,
       ...(effort ? { effort } : {}),
       env,
-      resume: this.attachTo ? undefined : this.resume,
+      resume,
       permissionMode: this.store.getSession(this.id)!.permissionMode,
       prompts: this.input,
-      tools: this.toolSet(tools),
+      tools: set,
       launch: (o) => {
         // Through the runner like every launch, so Codex gets no LEDUNG_* (sessionEnv).
         this.connection = connectHost(this.id, this.attachTo ? { attachTo: this.attachTo, fromSeq: this.store.hostSeq(this.id) } : { launch: this.runner.launchSpec(o) }, handlers);
@@ -1715,6 +1746,9 @@ export class Session {
     };
     const extra: CodexExtra = {
       gateTool: (toolName, input, opts) => this.codexGate(toolName, input, opts),
+      // After a Ledung call while the thread's tools are older than this Ledung's, as a Claude session's (#164, #606).
+      toolNote: (toolName) => this.staleToolsNote(toolName),
+      threadStarted: () => { if (this.toolsCurrent) this.store.setToolsSchema(this.id, this.toolsCurrent); },
       program: this.codexProgram ?? '',
       askedInput: (requestId) => this.store.pendingPermissionByRequest(this.id, requestId)?.input,
       home: settings?.home,
@@ -1732,7 +1766,34 @@ export class Session {
     // with, but a clear opens a new thread, so it gets the list too (self-check finding 1); its sandbox was checked at
     // the start, on this computer.
     extra.denied = this.attachTo ? await this.codexDenyList(settings?.home, false) : this.codexDenied ?? undefined;
+    // A reattached manager's judge runs with the same program and list (#606); its preflight ran at its start.
+    if (this.attachTo) {
+      this.codexDenied = extra.denied ?? null;
+      this.codexProgram ??= settings ? findCodex(settings.program) : null;
+    }
     return { start, extra };
+  }
+
+  /**
+   * The thread a new Codex process resumes, or undefined for a new thread, with the tool list's fingerprint kept as the
+   * thread's (issue #606). Codex takes tools only when a thread starts (thread/resume has no dynamicTools), so a resumed
+   * thread can never get the tools of a Ledung updated since it began. A manager's restart then opens a new thread for
+   * the same session, saying so in the transcript, so restart_self (#597) brings it the new list. A worker keeps its
+   * thread and conversation, and is told its tools are old (STALE_TOOLS_NOTE). Each thread Codex starts (a start, this
+   * new thread, a clear) records the fingerprint as the session's (CodexExtra.threadStarted).
+   */
+  private codexResume(fingerprint: string): string | undefined {
+    const resume = this.resume ?? undefined;
+    const stale = !!resume && this.store.toolsSchema(this.id) !== fingerprint;
+    if (stale && this.store.getSession(this.id)?.role === 'manager') {
+      this.record('event', { text: "Ledung's tools changed since this Codex thread began, and Codex takes tools only when a thread starts, so this restart opened a new Codex thread for the session. The conversation above stays here but is not in the new thread: the manager starts from its instructions and start-reading list." });
+      if (!newThreadExercised) {
+        newThreadExercised = true;
+        exercisedLine("EXERCISED #606 a Codex manager's restart opened a new thread for Ledung's new tool list");
+      }
+      return undefined;
+    }
+    return resume;
   }
 
   /**
@@ -1990,10 +2051,16 @@ export class Session {
     const context = [promptContextLine(info), ...nudges.lines].filter(Boolean).join('\n');
     // A manager sees the plan's windows every turn, so it can plan around them (issue #278).
     const usage = info?.role === 'manager'
-      ? promptUsageLine(this.store.latestLimits(), this.gate.usageStops?.() ?? [], info.account ?? 'default', Date.now())
+      // The account the session's agent spends: a Codex manager's plan is the Codex account's (#606).
+      ? promptUsageLine(this.store.latestLimits(), this.gate.usageStops?.() ?? [], usageAccount(info), Date.now())
       : '';
     // A manager is told every turn while the user is away, next to its context (issue #35).
-    const away = promptAwayLine(info, this.away?.current() ?? null, this.userName);
+    const awayNow = this.away?.current() ?? null;
+    const away = [
+      promptAwayLine(info, awayNow, this.userName),
+      // Codex runs only the command it sent, and away mode runs a merge only pinned (#606): the manager is told the form.
+      info?.role === 'manager' && info.provider === 'codex' && awayNow?.allow.includes('merge') ? CODEX_AWAY_MERGE_LINE : '',
+    ].filter(Boolean).join(' ');
     // How much time has passed, not only what time it is (issue #265).
     const now = new Date();
     // A message with a locked secret carries the rule for it (issue #468).
@@ -2450,8 +2517,8 @@ export class Session {
       return { behavior: 'allow', updatedInput: asked };
     }
     const answer = await this.onPermission(toolName, input, opts);
-    // The same on the prompt's path: away mode pins a manager's merge (awayPermission). Away merges for a Codex manager
-    // are the away-mode card's; until then such an allow is never run unpinned.
+    // The same on the prompt's path, as a second line: awayPermission already refuses a Codex manager's merge that away
+    // mode would pin (#606), so such an allow is never run unpinned.
     const pinned = answer.behavior === 'allow' ? answer.updatedInput?.command : undefined;
     if (typeof pinned === 'string' && typeof input.command === 'string' && pinned !== input.command) {
       return { behavior: 'deny', message: `Ledung allows this only as exactly \`${pinned}\`. Ask for that command, as it is.` };
@@ -2497,6 +2564,10 @@ export class Session {
     if (SETTINGS_CHANGE_TOOLS.includes(toolName) && !('sensitive' in route)) route = { sensitive: { rule: this.settingsChangeRule(toolName, input) } };
     // The helper's start_run comes here only when its hook asked: the person's alone, never a grant's or a mode's (#600).
     if (this.helper?.runStart && RUN_START_TOOLS.includes(toolName) && !('sensitive' in route)) route = { sensitive: { rule: this.helper.runStart.rule(input) } };
+    // A Codex manager's merge is never the judge's, whatever the project's list says (#606): the person's, or away mode's.
+    if (!('sensitive' in route) && ownManager && this.provider === 'codex' && toolName === 'Bash' && typeof input.command === 'string' && MERGE_RE.test(input.command)) {
+      route = { sensitive: { rule: 'a merge is never left to the judge of a Codex manager\'s calls' } };
+    }
     if ('grant' in route) {
       const { grant } = route;
       const who = grant.grantedBy === 'user' ? this.userName : `manager "${this.management.title(grant.grantedBy)}"`;
@@ -2527,7 +2598,7 @@ export class Session {
           kind: 'other', allowed: false, pr: null, repo: null, floors: [],
           reason: `held for ${this.userName}: away mode judges only Bash commands, so a PowerShell command is always held; a merge or dev ship away mode allows goes through only as one plain Bash command`,
         };
-        this.away?.record(this.id, input.command, decision);
+        this.awayRecord(this.id, input.command, decision);
         return Promise.resolve(this.holdForUser(toolName, input, opts, sensitive, decision.reason));
       }
       // A session its manager started: its dev ship too, recorded in the manager's record (issue #408).
@@ -2547,7 +2618,53 @@ export class Session {
       }
       return Promise.resolve(this.holdForUser(toolName, input, opts, sensitive, sensitive.rule, 'prompt'));
     }
+    // A Codex manager's own ordinary call: the judge, never a prompt (issue #606, choice A (b)). Only what is not
+    // sensitive, always asked or a settings change gets here: those took the paths above, and the judge never sees one.
+    if (!sensitive && ownManager && this.provider === 'codex') return this.judged(toolName, input, opts);
     return this.askPermission(toolName, input, opts, sensitive);
+  }
+
+  /**
+   * The judge's verdict on a Codex manager's ordinary approval (issue #606): allowed, or referred to the person as a
+   * question at once, so the manager's turn and inbox go on (#262, #308). Either way logged with the call and the
+   * reason, and shown in the transcript. A judge that fails or is stopped refers the call; the request withdrawn
+   * meanwhile (Codex settled it, the session stopping) asks nothing.
+   */
+  private async judged(toolName: string, input: Record<string, unknown>, opts: PermissionOpts): Promise<PermissionAnswer> {
+    const info = this.store.getSession(this.id)!;
+    const req: JudgeRequest = { toolName, input, cwd: this.runner.cwd, project: info.project, title: info.title };
+    let v: JudgeVerdict;
+    try {
+      v = await this.judge(req, opts.signal);
+    } catch (e) {
+      v = { verdict: 'refer', reason: `the judge could not decide (${(e as Error).message})` };
+    }
+    if (this.stopping) return { behavior: 'deny', message: 'The session is stopping.' };
+    if (opts.signal.aborted) return { behavior: 'deny', message: 'The request was withdrawn.' };
+    const call = judgedCall(toolName, input);
+    console.log(`Judge of Codex manager ${this.id}: ${v.verdict === 'allow' ? 'allowed' : 'referred'} ${call}: ${v.reason}`);
+    if (!judgeExercised) {
+      judgeExercised = true;
+      exercisedLine(`EXERCISED #606 a Codex manager's ordinary approval decided by the judge (${v.verdict})`);
+    }
+    if (v.verdict === 'allow') {
+      this.record('event', { text: `Allowed by the judge: ${call}. ${v.reason}` });
+      return { behavior: 'allow', updatedInput: input };
+    }
+    this.record('event', { text: `Referred by the judge: ${call}. ${v.reason}` });
+    const rule = `the judge of a Codex manager's ordinary calls referred it to ${this.userName}: ${v.reason}`;
+    return this.holdForUser(toolName, input, opts, { rule }, rule, 'prompt');
+  }
+
+  /** Codex as the judge (issue #606): one `codex exec` with the program, sign-in folder and deny list this start checked. */
+  private async codexJudge(req: JudgeRequest, signal: AbortSignal): Promise<JudgeVerdict> {
+    const settings = this.codex?.settings();
+    if (!settings || !this.codexProgram || !this.codexDenied) return { verdict: 'refer', reason: 'the judge is not available in this session' };
+    const answer = await runCodexJudge({
+      program: this.codexProgram, home: settings.home, model: settings.model, cwd: this.runner.cwd, denied: this.codexDenied,
+      prompt: judgePrompt(req), schema: JUDGE_SCHEMA as unknown as Record<string, unknown>, signal,
+    });
+    return parseVerdict(answer);
   }
 
   /**
@@ -2579,10 +2696,21 @@ export class Session {
     // Only a held one: one the hook allowed is judged again here, in case Back was pressed since.
     const kept = !fromSession && opts.toolUseID ? this.awayDecided.get(opts.toolUseID) : undefined;
     const held = kept && !kept.allowed ? kept : undefined;
-    const decision = held ?? await this.awayDecision(away, command, opts.toolUseID);
+    let decision = held ?? await this.awayDecision(away, command, opts.toolUseID);
+    // Codex runs only the command it asked (#604), never the pinned one: an allowed merge runs for a Codex manager only
+    // when it was sent pinned already, to the PR's link and the head its floors were read at; otherwise it is refused,
+    // saying that command, and recorded as held (issue #606, away-mode Done bullets).
+    const pinnedOnlyAs = decision.allowed && this.provider === 'codex' && decision.command && decision.command !== command ? decision.command : null;
+    if (pinnedOnlyAs) {
+      decision = { ...decision, allowed: false, reason: `held for ${this.userName}: away mode runs this merge only pinned, and Codex runs only the command it sent; send exactly \`${pinnedOnlyAs}\`` };
+    }
     if (!held) {
-      if (fromSession) this.away?.record(fromSession.managerId, command, { ...decision, reason: `${decision.reason} (run by its session "${fromSession.title}")` });
-      else this.away?.record(this.id, command, decision);
+      if (fromSession) this.awayRecord(fromSession.managerId, command, { ...decision, reason: `${decision.reason} (run by its session "${fromSession.title}")` });
+      else this.awayRecord(this.id, command, decision);
+    }
+    if (pinnedOnlyAs) {
+      this.record('event', { text: `Away mode would allow this merge only as \`${pinnedOnlyAs}\`, which Codex can't be made to run instead; declined, and the manager told that command.` });
+      return { behavior: 'deny', message: `Ledung allows this only as exactly \`${pinnedOnlyAs}\`. Ask for that command, as it is.` };
     }
     if (decision.allowed) {
       this.record('event', { text: decision.reason });
@@ -3238,7 +3366,8 @@ export class Session {
     if (always) return always;
     const ordered = await this.onOrder(toolName, toolInput, toolUseId, agentId, fixed);
     if (ordered) return ordered;
-    // Away merges for a Codex manager are the away-mode card's: they always run pinned, which Codex can't (#604).
+    // Not for Codex (#604): the hook pins what it allows, which Codex can't run. A Codex manager's merge is decided on the
+    // prompt's path instead (awayPermission, #606), which has no classifier to get ahead of.
     const awayMerge = fixed ? null : await this.awayMergeHook(toolName, toolInput, toolUseId, agentId);
     if (awayMerge) return awayMerge;
     return sensitiveHookOutput(toolName, toolInput, this.sensitiveRules, this.alwaysAsked);

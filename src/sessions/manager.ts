@@ -3460,10 +3460,11 @@ export class SessionManager {
     return this.management.fromComputer(link, m);
   }
 
-  async messageManager(projectName: string, text: string, here = false): Promise<SessionInfo> {
+  /** `provider`: the agent a manager started here runs (#606); left out, Claude Code. A running one keeps its own. */
+  async messageManager(projectName: string, text: string, here = false, provider?: ProviderId): Promise<SessionInfo> {
     if (!text.trim()) throw new UserError('The message is empty.');
     const manager = this.reachableManager(projectName);
-    if (!manager) return this.start(projectName, text, { role: 'manager', here });
+    if (!manager) return this.start(projectName, text, { role: 'manager', here, ...(provider ? { provider } : {}) });
     await this.send(manager.id, text, here);
     return this.live.get(manager.id)?.info ?? this.store.getSession(manager.id)!;
   }
@@ -4443,7 +4444,8 @@ export class SessionManager {
     const why = opts.provider === undefined && projectAgent !== undefined && provider !== 'claude' ? ` (The project "${project.name}" runs its workers on ${agentName(provider)}; give provider "claude" for a Claude Code session.)` : '';
     // What a Codex session can't be in v1 (research for #56 §3.3) is refused here, with nothing made; the rest (Codex
     // switched off, not found, not signed in) is the session's own start, which says so in its chat.
-    if (provider === 'codex' && opts.role === 'manager') throw new UserError('A manager runs on Claude Code; Codex sessions are workers only for now.');
+    // A manager may run on Codex (#606); the Ledung Helper stays on Claude Code.
+    if (provider === 'codex' && project.name === HELPER) throw new UserError('The Ledung Helper runs on Claude Code.');
     if (provider === 'codex' && project.runner === 'docker') throw new UserError(`Codex sessions do not run in a container project yet.${why}`);
     // Profiles, plugins and skills are Claude Code's (issue #580); so are its model names and permission modes.
     if (provider === 'codex' && opts.profile && opts.profile !== 'full') throw new UserError(`Session profiles are Claude Code's; a Codex session runs without one.${why}`);

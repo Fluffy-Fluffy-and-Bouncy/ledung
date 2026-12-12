@@ -1003,7 +1003,7 @@ export function ledungTools(h: ToolHandlers, describe?: DescribeTools): LedungTo
         ),
         order: orderSchema.optional(),
         provider: z.enum(PROVIDER_IDS).optional().describe(
-          'The agent it runs: claude (Claude Code) or codex (OpenAI\'s Codex, when Ledung\'s config switches it on; a worker only, with Codex\'s own models, no profiles, permission modes or away mode). Left out: the agent the project\'s workers run on (list_projects shows it; Claude Code unless set).',
+          'The agent it runs: claude (Claude Code) or codex (OpenAI\'s Codex, when Ledung\'s config switches it on; with Codex\'s own models, no profiles or permission modes). Left out: the agent the project\'s workers run on (list_projects shows it; Claude Code unless set).',
         ),
       }, async (a) => safely(() => m.startSession({ task: a.task, title: a.title, permissionMode: a.permission_mode, model: a.model, effort: a.effort, profile: a.profile, cwd: a.cwd, order: orderSpec(a.order), provider: a.provider }))) as never,
       tool('list_sessions', 'List the sessions you started: status and how long they have been in it, and open questions; also the old managers of your own project you replaced, not yet archived.', {}, async () => safely(() => m.listSessions())) as never,

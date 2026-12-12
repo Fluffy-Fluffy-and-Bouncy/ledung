@@ -262,6 +262,11 @@ test("a manager's start_session can start a Codex session: the provider reaches 
   await assert.rejects(internals.management.startSession('mgr1', { task: 'x', provider: 'codex', model: 'sonnet' }), /is a Claude model/);
 });
 
+test('a project\'s manager can be started on Codex: the refusal of Codex managers is gone (#606)', async () => {
+  // Refused for what only a Codex start refuses, so the manager start got past where it was refused before.
+  await assert.rejects(manager.start('p', 'x', { role: 'manager', provider: 'codex', model: 'sonnet' }), /is a Claude model/);
+});
+
 test('the Codex account in the manager: added, used as CODEX_HOME by sessions and jobs, then forgotten', () => {
   const before = manager.codexStatus();
   assert.equal(before.enabled, true);
