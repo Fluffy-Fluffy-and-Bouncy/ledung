@@ -9,6 +9,11 @@ together, are in [CHANGELOG.md](CHANGELOG.md). Online: https://projectledung.com
 ([docs/changes/README.md](docs/changes/README.md)); `npm run publish:dev` and `npm run publish:public` fold them in
 here under the version they publish, and push the result to main.
 
+## v6.10 — 2026-12-13 00:35 CET
+- A Codex session's approvals and Ledung tool calls pass the same checks as a Claude session's calls: Pause and usage stops hold them, a stop refuses them, the always-asked tools go to you, and Allow once, Allow always, orders and merges on your answer apply (#604)
+- A Codex session is told why Ledung declined a request, with any question number: a command or file change at the start of its next prompt, a Ledung tool call in that call's answer (#604)
+- Pause says what it holds for a Codex session: its next approval or Ledung tool call; commands Codex runs without asking go on (#604)
+
 ## v6.9 — 2026-12-12 23:23 CET
 - The Ledung Helper can tell you where a project's workflow runs are, and for one run its steps so far and what it waits on now, in plain words (#600)
 - Ask the Helper to start work on something in a project's workflow and it starts a run that the project's manager coordinates; a run whose steps start sessions waits for your approval card (#600)
