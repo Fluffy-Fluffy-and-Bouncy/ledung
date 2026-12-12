@@ -23,7 +23,8 @@ export function sessionControls(s: Shown): { menu: MenuControl[]; header: Header
   const helper = s.project === HELPER;
   const menu: MenuControl[] = [
     ...(s.role === 'manager' ? ['away' as const] : []),
-    ...(helper ? [] : ['permissions' as const]),
+    // Not on a Codex session: it has no permission modes, every approval comes to Ledung (#579).
+    ...(helper || s.provider === 'codex' ? [] : ['permissions' as const]),
     ...(s.role === 'session' && !helper ? ['priority' as const] : []),
     'toolCalls',
     'usage',

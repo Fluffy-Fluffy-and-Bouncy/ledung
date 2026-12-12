@@ -5115,6 +5115,9 @@ ${firstMessage}`);
     if (!PERMISSION_MODES.includes(mode as PermissionMode)) throw new UserError(`Unknown permission mode "${mode}".`);
     // The Ledung Helper stays on Ask (review of part 1): what it does is always the person's to see.
     if (this.store.getSession(id)?.project === HELPER) throw new UserError('The Ledung Helper always runs in Ask.');
+    // Codex has no permission modes (its provider's permissionModes: false): every approval comes to Ledung, so a
+    // mode would be recorded and change nothing (code review of #588, finding 2).
+    if (this.store.getSession(id)?.provider === 'codex') throw new UserError('A Codex session has no permission modes: every command and file change it makes is asked.');
     try {
       await this.liveSession(id).setPermissionMode(mode as PermissionMode, 'user');
     } catch (e) {
