@@ -83,8 +83,6 @@ import { onToolServerConnected, STALE_TOOLS_NOTE, toolSchemaHash } from './tool-
 
 /** The EXERCISED line of issue #164, once per run. */
 let staleToolsExercised = false;
-/** The EXERCISED line of issue #581, once per run. */
-let codexProfileExercised = false;
 /** The EXERCISED line of issue #369, once per run. */
 let sourcesExercised = false;
 /** The EXERCISED line of issue #405, once per run. */
@@ -1685,10 +1683,6 @@ export class Session {
     const denied = await this.codexDenyList(home, true);
     if (!(await sandboxHolds(this.codexProgram ?? '', env, this.runner.cwd, denied, canaryFile(dataDir), undefined, { args: sessionProfileArgs(denied), name: SESSION_PROFILE }))) {
       throw new Error("Codex's sandbox on this computer did not keep Ledung's data folder unread, so Codex sessions can't run here.");
-    }
-    if (!codexProfileExercised) {
-      codexProfileExercised = true;
-      exercisedLine("EXERCISED #581 a Codex session started under Ledung's read-deny profile, checked in this computer's sandbox");
     }
     // The page can't show what the sandbox stops (spike change 3): said once, where the session's calls are shown.
     if (!this.resume) this.record('event', { text: CODEX_UNSEEN_NOTE });
