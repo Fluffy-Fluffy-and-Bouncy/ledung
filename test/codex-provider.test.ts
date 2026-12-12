@@ -414,6 +414,35 @@ test("whether a session has started or can resume reads the agent's own id (conv
   assert.equal(conversationId({ claudeSessionId: 'cs-1' }), 'cs-1', "a session from before #579 is Claude Code's");
 });
 
+test('a clear after a reattach opens its thread with the deny list; with no list no thread opens at all (#581, self-check finding 1)', async () => {
+  const reattached = async (denied: string[] | undefined) => {
+    const { host, sent, nextSent, codexSays } = fakeHost();
+    const prompts = new PromptQueue();
+    const start: AgentStart = { cwd: '/w', permissionMode: 'default', env: {}, prompts, tools: toolSet([]), launch: () => host, onPermission: async () => ({ behavior: 'allow' }) };
+    const conn = await codexProvider.start(start, { program: '', reattachThread: 'th-9', ...(denied ? { denied } : {}) });
+    prompts.push('/clear');
+    return { conn, sent, nextSent, codexSays };
+  };
+  // Given the list: the clear's new thread carries it.
+  const ok = await reattached(['/ledung-data']);
+  const fresh = await ok.nextSent((m) => m.method === 'thread/start');
+  assert.equal(fresh.params.config.permissions.ledung_session.filesystem['/ledung-data'], 'deny');
+  assert.equal(fresh.params.sandbox, undefined);
+  ok.conn.close();
+  // Without one: the clear ends the session with the reason, and no thread/start is ever sent.
+  const none = await reattached(undefined);
+  const seen: unknown[] = [];
+  await assert.rejects((async () => { for await (const m of none.conn.messages) seen.push(m); })(), /no deny list for this Codex thread/);
+  assert.ok(!none.sent.some((m) => m.method === 'thread/start'));
+  // A fresh start without a list is refused the same way, before any thread.
+  const { host, sent, nextSent, codexSays } = fakeHost();
+  const conn = await codexProvider.start({ cwd: '/w', permissionMode: 'default', env: {}, prompts: new PromptQueue(), tools: toolSet([]), launch: () => host, onPermission: async () => ({ behavior: 'allow' }) }, { program: '' });
+  const init = await nextSent((m) => m.method === 'initialize');
+  codexSays({ id: init.id, result: {} });
+  await assert.rejects((async () => { for await (const _ of conn.messages) { /* nothing shown */ } })(), /Codex did not start: Ledung has no deny list/);
+  assert.ok(!sent.some((m) => m.method === 'thread/start' || m.method === 'thread/resume'));
+});
+
 async function waitFor(cond: () => boolean): Promise<void> {
   const end = Date.now() + WAIT_MS;
   while (!cond()) {

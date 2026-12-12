@@ -63,6 +63,27 @@ test("the project's files on its sensitive list are found: a matching folder who
   removeTemp(s.base);
 });
 
+test('a link in the project is followed to where it points: a linked folder is searched there, a linked .env denied there too, a loop ends (#581, self-check finding 3)', async () => {
+  const s = scratch();
+  const shared = path.join(s.base, 'shared');
+  write(path.join(shared, '.env'), 'TOKEN=1');
+  write(path.join(shared, 'plain.txt'));
+  const win = process.platform === 'win32';
+  // A junction on Windows, which needs no administrator rights; a plain link elsewhere.
+  fs.symlinkSync(shared, path.join(s.project, 'linkdir'), win ? 'junction' : 'dir');
+  fs.symlinkSync(s.project, path.join(s.project, 'loop'), win ? 'junction' : 'dir');
+  // A link to a file needs rights Windows doesn't give by default: there, the folder link alone.
+  if (!win) fs.symlinkSync(path.join(shared, '.env'), path.join(s.project, 'notes.link'));
+  const real = fs.realpathSync(path.join(shared, '.env'));
+  const found = await sensitiveFiles(s.project, PATH_PATTERNS);
+  assert.equal(found.cut, false, 'the loop ended');
+  assert.ok(found.paths.includes(real), 'the .env behind the linked folder, by its real path');
+  assert.ok(!found.paths.some((p) => p.endsWith('plain.txt')), "the linked folder's other file is not denied");
+  // A link named like nothing sensitive, pointing at a .env: denied by its own path and its target's.
+  if (!win) assert.ok(found.paths.includes(path.join(s.project, 'notes.link')));
+  removeTemp(s.base);
+});
+
 test("a session's commands are kept from its own Codex sign-in file and every other account's folder (#581)", () => {
   const home = path.join(path.sep, 'users', 'me');
   const codexOwn = path.join(home, '.codex');
@@ -102,15 +123,18 @@ test('the profile: everything readable, nothing writable, the denied paths neith
 
 // --- Through a real Session: the start checks -------------------------------------------------------------------
 
-function codexSession(o: { kind: 'local' | 'docker'; airgap: boolean; project: string; mode?: string }) {
+function codexSession(o: { kind: 'local' | 'docker'; airgap: boolean; project: string; resume?: string; attachTo?: string }) {
   const store = new Store(openDatabase(':memory:'));
-  const info = store.createSession({ id: 's', project: 'p', runner: o.kind, title: 'S', parentId: null, permissionMode: 'default', role: 'session', provider: 'codex' });
+  let info = store.createSession({ id: 's', project: 'p', runner: o.kind, title: 'S', parentId: null, permissionMode: 'default', role: 'session', provider: 'codex' });
+  if (o.attachTo) info = store.updateSession('s', { threadId: 'th-9' }) ?? info;
   const session = new Session({
     info, store, publish: () => {}, userName: 'Simon',
     management: { managerOf: () => null, questionTiers: () => [] } as never,
     runner: { kind: o.kind, cwd: o.project, prepare: async () => {}, currentBranch: async () => null, launchSpec: () => ({}) } as never,
     gate: { mayStart: () => true, started: () => {}, ended: () => {} },
     airgap: o.airgap ? { network: [], folders: [], sandbox: false } : null,
+    ...(o.resume ? { resume: o.resume } : {}),
+    ...(o.attachTo ? { attachTo: o.attachTo } : {}),
     sensitive: { pathPatterns: PATH_PATTERNS },
     codex: { settings: () => ({ enabled: true, program: FAKE, timeoutMinutes: 1 }), lockedFolders: () => ['/projects/locked'] },
   });
@@ -165,8 +189,23 @@ test("a Codex session's thread gets the deny list its start checked in the sandb
   // The sandbox check ran with the very same profile, by its name.
   const check = calls(s.log).find((c) => c.args[0] === 'sandbox')!;
   assert.deepEqual(check.args.slice(check.args.indexOf('-c'), check.args.indexOf('-P') + 2), [...sessionProfileArgs(denied), '-P', SESSION_PROFILE]);
-  // The transcript says the page can't show what the sandbox stops (spike change 3).
-  assert.ok(store.listMessages('s').some((m) => m.kind === 'event' && (m.data as { text?: string }).text === CODEX_UNSEEN_NOTE));
+  // The transcript says the page can't show what the sandbox stops (spike change 3), at the first start ...
+  const said = (st: Store) => st.listMessages('s').filter((m) => m.kind === 'event' && (m.data as { text?: string }).text === CODEX_UNSEEN_NOTE).length;
+  assert.equal(said(store), 1);
+  // ... and not again when the session is resumed, which checks and denies the same (self-check finding 6).
+  const resumed = codexSession({ kind: 'local', airgap: false, project: s.project, resume: 'th-old' });
+  await withFake(s.log, 'ok', () => resumed.internal.codexPreflight());
+  assert.equal(said(resumed.store), 0);
+  assert.ok(((await resumed.internal.codexStart({})).extra.denied ?? []).includes(path.join(s.project, '.env')));
+  // Reattached after a Ledung restart: no start checks run again, but its thread gets the list too, for a clear's new
+  // thread (self-check finding 1).
+  const checks = calls(s.log).length;
+  const attached = codexSession({ kind: 'local', airgap: false, project: s.project, attachTo: 'host-1' });
+  const { extra: again } = await withFake(s.log, 'ok', () => attached.internal.codexStart({}));
+  assert.equal(again.reattachThread, 'th-9');
+  for (const d of [userDataDir(), path.join(s.project, '.env')]) assert.ok((again.denied ?? []).includes(d), `the reattached thread denies ${d}`);
+  assert.equal(calls(s.log).length, checks, 'Codex was not asked again');
+  assert.equal(said(attached.store), 0);
   // A sandbox that lets the read through refuses the session, before any thread.
   const leaky = codexSession({ kind: 'local', airgap: false, project: s.project });
   await assert.rejects(withFake(s.log, 'leaky', () => leaky.internal.codexPreflight()), /sandbox on this computer did not keep Ledung's data folder unread/);

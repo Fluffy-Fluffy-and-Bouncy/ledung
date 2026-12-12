@@ -63,7 +63,7 @@ import { airgapEnvironment, airgapSettings, airgapTempFolder, makeAirgapTempFold
 import { userDataDir } from '../platform/paths.ts';
 import { codexMessage } from '../providers/codex.ts';
 import { canaryFile, codexDenied, codexEnv, codexRefusal, findCodex, runCodexJob, sandboxHolds, signedIn, signInHelp, type CodexResult, type CodexSettings } from '../runners/codex-job.ts';
-import { CODEX_UNSEEN_NOTE, MAX_ENTRIES, SESSION_PROFILE, sensitiveFiles, sessionDenied, sessionProfileArgs } from '../providers/codex-profile.ts';
+import { CODEX_UNSEEN_NOTE, codexSearchCutNote, MAX_ENTRIES,SESSION_PROFILE, sensitiveFiles, sessionDenied, sessionProfileArgs } from '../providers/codex-profile.ts';
 import { startShell, SHELL_TIMEOUT_MS, type ShellKind, type ShellRun } from '../runners/shell-run.ts';
 import { bashModeText } from './bang.ts';
 import type { SessionSecrets } from '../secrets/live.ts';
@@ -83,6 +83,8 @@ import { onToolServerConnected, STALE_TOOLS_NOTE, toolSchemaHash } from './tool-
 
 /** The EXERCISED line of issue #164, once per run. */
 let staleToolsExercised = false;
+/** The EXERCISED line of issue #581, once per run. */
+let codexProfileExercised = false;
 /** The EXERCISED line of issue #369, once per run. */
 let sourcesExercised = false;
 /** The EXERCISED line of issue #405, once per run. */
@@ -1648,23 +1650,40 @@ export class Session {
       promptContext: (text) => this.promptContext(text),
     };
     if (this.attachTo && !extra.reattachThread) throw new Error('The Codex thread this session ran is not known, so it cannot be reconnected.');
-    // A reattached thread keeps the profile it was opened with; a new process gets the one codexPreflight checked (#581).
-    if (!this.attachTo) extra.denied = this.codexDenied ?? undefined;
+    // A new process gets the list codexPreflight checked (#581). A reattached thread keeps the profile it was opened
+    // with, but a clear opens a new thread, so it gets the list too (self-check finding 1); its sandbox was checked at
+    // the start, on this computer.
+    extra.denied = this.attachTo ? await this.codexDenyList(settings?.home, false) : this.codexDenied ?? undefined;
     return { start, extra };
   }
 
   /**
-   * What a Codex session's commands are refused (issue #581, codex-profile.ts), after checking that this computer's
-   * Codex sandbox, under that profile, keeps a file in Ledung's data folder unread: otherwise the session is refused,
-   * as a Codex job is, since nothing else would stop a command reading the sign-in token.
+   * What a Codex session's commands are refused (issue #581, codex-profile.ts). The search for sensitive files stops
+   * at MAX_ENTRIES; then the transcript says files past it are not kept from Codex (`tell`; self-check finding 2).
+   */
+  private async codexDenyList(home: string | undefined, tell: boolean): Promise<string[]> {
+    const found = await sensitiveFiles(this.runner.cwd, this.sensitiveRules.pathPatterns ?? []);
+    if (found.cut) {
+      console.error(`Codex session ${this.id}: the search for sensitive files stopped after ${MAX_ENTRIES} entries in ${this.runner.cwd}.`);
+      if (tell) this.record('event', { text: codexSearchCutNote(MAX_ENTRIES) });
+    }
+    return sessionDenied({ dataDir: userDataDir(), lockedFolders: this.codex?.lockedFolders() ?? [], codexHome: home, sensitive: found.paths });
+  }
+
+  /**
+   * codexDenyList, after checking that this computer's Codex sandbox, under that profile, keeps a file in Ledung's data
+   * folder unread: otherwise the session is refused, as a Codex job is, since nothing else would stop a command
+   * reading the sign-in token.
    */
   private async codexDeny(env: Record<string, string>, home: string | undefined): Promise<string[]> {
     const dataDir = userDataDir();
-    const found = await sensitiveFiles(this.runner.cwd, this.sensitiveRules.pathPatterns ?? []);
-    if (found.cut) console.error(`Codex session ${this.id}: the search for sensitive files stopped after ${MAX_ENTRIES} entries in ${this.runner.cwd}.`);
-    const denied = sessionDenied({ dataDir, lockedFolders: this.codex?.lockedFolders() ?? [], codexHome: home, sensitive: found.paths });
+    const denied = await this.codexDenyList(home, true);
     if (!(await sandboxHolds(this.codexProgram ?? '', env, this.runner.cwd, denied, canaryFile(dataDir), undefined, { args: sessionProfileArgs(denied), name: SESSION_PROFILE }))) {
       throw new Error("Codex's sandbox on this computer did not keep Ledung's data folder unread, so Codex sessions can't run here.");
+    }
+    if (!codexProfileExercised) {
+      codexProfileExercised = true;
+      exercisedLine("EXERCISED #581 a Codex session started under Ledung's read-deny profile, checked in this computer's sandbox");
     }
     // The page can't show what the sandbox stops (spike change 3): said once, where the session's calls are shown.
     if (!this.resume) this.record('event', { text: CODEX_UNSEEN_NOTE });

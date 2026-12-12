@@ -24,6 +24,9 @@ import { SECRET_FILE_PATTERN } from '../shared/secrets.ts';
  */
 export const CODEX_UNSEEN_NOTE = "Codex runs its commands in its sandbox, which keeps Ledung's data folder and this project's sensitive files unread. A command the sandbox refuses is not reported by Codex, so it is not shown here: this session's calls are the ones Codex reported, not necessarily all it tried.";
 
+/** What the transcript says when the search for sensitive files stopped early (self-check finding 2): no more is claimed. */
+export const codexSearchCutNote = (max: number) => `This project folder has more than ${max.toLocaleString('en')} entries, so Ledung stopped searching it for the files on its sensitive list: a sensitive file past that point is not kept from this Codex session's commands.`;
+
 /** The profile's name in Codex's config. */
 export const SESSION_PROFILE = 'ledung_session';
 
@@ -35,7 +38,7 @@ export const MAX_ENTRIES = 50_000;
 /**
  * The files and folders under `root` that the sensitive list's path patterns name, as the sensitive check reads a
  * file tool's path (the full path, case-insensitive), and every file Ledung's locked secrets are named like. A folder
- * that matches is denied whole and not searched further. Links are not followed. `cut`: the search stopped at
+ * that matches is denied whole and not searched further. A link is followed to where it points. `cut`: the search stopped at
  * MAX_ENTRIES, so files past it are not denied.
  */
 export async function sensitiveFiles(root: string, pathPatterns: readonly string[], max = MAX_ENTRIES): Promise<{ paths: string[]; cut: boolean }> {
@@ -49,9 +52,16 @@ export async function sensitiveFiles(root: string, pathPatterns: readonly string
   const named = (full: string) => SECRET_FILE_PATTERN.test(full) || patterns.some((re) => re.test(full));
   const paths: string[] = [];
   let seen = 0;
+  const real = async (p: string) => fs.promises.realpath(p).catch(() => null);
+  // Folders by their real path, each searched once: a link to a folder is searched where it points, since Codex's
+  // sandbox checks the real path (self-check finding 3), and a link loop ends.
+  const visited = new Set<string>();
   const dirs = [root];
   while (dirs.length) {
     const dir = dirs.shift()!;
+    const at = await real(dir);
+    if (!at || visited.has(at)) continue;
+    visited.add(at);
     let entries: fs.Dirent[];
     try {
       entries = await fs.promises.readdir(dir, { withFileTypes: true });
@@ -61,8 +71,17 @@ export async function sensitiveFiles(root: string, pathPatterns: readonly string
     for (const e of entries) {
       if (++seen > max) return { paths, cut: true };
       const full = path.join(dir, e.name);
-      if (named(full)) paths.push(full);
-      else if (e.isDirectory() && !SKIPPED.has(e.name)) dirs.push(full);
+      const link = e.isSymbolicLink() ? await real(full) : null;
+      if (named(full) || (link && named(link))) {
+        // A link that matches is denied where it points too.
+        paths.push(full, ...(link && link !== full ? [link] : []));
+      } else if (SKIPPED.has(e.name)) {
+        continue;
+      } else if (e.isDirectory()) {
+        dirs.push(full);
+      } else if (link && (await fs.promises.stat(link).catch(() => null))?.isDirectory()) {
+        dirs.push(link);
+      }
     }
   }
   return { paths, cut: false };

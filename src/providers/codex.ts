@@ -70,7 +70,10 @@ export interface CodexExtra {
   reattachThread?: string;
   /** Ledung's lines for a prompt (the time, the context, a delivery's context), as Claude Code's prompt hook adds them. */
   promptContext?: (text: string) => Promise<string>;
-  /** What the thread's commands are refused (sessionDenied, issue #581): the deny entries of its permission profile. */
+  /**
+   * What the thread's commands are refused (sessionDenied, issue #581): the deny entries of its permission profile.
+   * Without it no thread is started, resumed or cleared.
+   */
   denied?: string[];
 }
 
@@ -319,13 +322,16 @@ export class CodexConnection implements AgentConnection {
 
   /** A thread's settings: on start, its tools too (thread/resume takes none). */
   private threadParams(withTools: boolean): Record<string, unknown> {
+    // Fail closed (self-check of #581, finding 1): a thread is never opened without its deny list, which a reattached
+    // connection's clear would otherwise have done, reading Ledung's data folder unasked.
+    if (!this.extra.denied) throw new Error('Ledung has no deny list for this Codex thread, so it does not open one.');
     return {
       cwd: this.start.cwd,
       // Every write is asked (spike Q1's set-up): what Codex changes reaches Ledung's routing.
       approvalPolicy: 'on-request',
       // Ledung's profile, never `sandbox` (it can't be combined with one) nor the `permissions` field (it broke every
       // turn): reads all but the denied paths, writes nothing unasked (issue #581, spike change 2).
-      config: sessionConfig(this.extra.denied ?? []),
+      config: sessionConfig(this.extra.denied),
       developerInstructions: this.start.tools.instructions,
       ...(this.model ? { model: this.model } : {}),
       ...(withTools ? { dynamicTools: codexDynamicTools(this.start.tools) } : {}),
