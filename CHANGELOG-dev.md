@@ -9,6 +9,11 @@ together, are in [CHANGELOG.md](CHANGELOG.md). Online: https://projectledung.com
 ([docs/changes/README.md](docs/changes/README.md)); `npm run publish:dev` and `npm run publish:public` fold them in
 here under the version they publish, and push the result to main.
 
+## v6.9 — 2026-12-12 23:23 CET
+- The Ledung Helper can tell you where a project's workflow runs are, and for one run its steps so far and what it waits on now, in plain words (#600)
+- Ask the Helper to start work on something in a project's workflow and it starts a run that the project's manager coordinates; a run whose steps start sessions waits for your approval card (#600)
+- A run's full status, the manager's too, now says what the run waits on: a session, your answer, the manager's own step or its place in line (#600)
+
 ## v6.8 — 2026-12-12 23:01 CET
 - A Codex session sends every approval to Ledung: its threads name the person as the reviewer, and a thread Codex would review itself ends the session before its first turn (#603)
 - A Codex session is refused while Codex's sign-in folder holds its own `config.toml`, `rules` or `hooks.json`, naming them: they could run commands or add tools Ledung never sees (#603)
