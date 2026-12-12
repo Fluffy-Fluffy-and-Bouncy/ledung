@@ -31,7 +31,8 @@ export function sessionActions(s: Shown, hasWorkflow: boolean): SessionAction[] 
     'rename',
     ...(s.role === 'manager' && hasWorkflow ? ['workflow' as const] : []),
     // Running: from the next reply; ended: for its resume, so only one that can be resumed.
-    ...(live || (ended && talked) ? ['model' as const] : []),
+    // Not on a Codex session: the menu's models are Claude Code's, which Codex refuses (#579; Codex's own come with card 3).
+    ...(s.provider !== 'codex' && (live || (ended && talked)) ? ['model' as const] : []),
     ...(s.role === 'session' && !ended ? ['priority' as const] : []),
     ...(live ? [s.paused ? 'unpause' as const : 'pause' as const, 'stop' as const] : []),
     ...(ended && talked ? ['resume' as const] : []),

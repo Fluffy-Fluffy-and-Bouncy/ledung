@@ -12,13 +12,14 @@ import { fileURLToPath } from 'node:url';
 import { PassThrough } from 'node:stream';
 import { z } from 'zod';
 import {
-  approvalChoices, CODEX_SESSION_VERSION, codexDecision, codexMessage, codexProvider, codexVersion, codexVersionProblem, type CodexConnection,
+  approvalChoices, CODEX_SESSION_VERSION, patchInput, codexDecision, codexMessage, codexProvider, codexVersion, codexVersionProblem, type CodexConnection,
 } from '../src/providers/codex.ts';
 import { PromptQueue, type AgentStart, type PermissionContext } from '../src/providers/provider.ts';
 import { tool, type LedungToolSet } from '../src/providers/tools.ts';
 import { LocalRunner } from '../src/runners/local-runner.ts';
 import type { LaunchInput } from '../src/runners/runner.ts';
 import { approvalButtons, conversationId } from '../src/shared/protocol.ts';
+import { sessionActions } from '../web/src/sidebarMenu.ts';
 import { exactRule, ruleMatches } from '../src/sessions/grants.ts';
 import { matchSensitive } from '../src/sessions/sensitive.ts';
 import { openDatabase } from '../src/store/database.ts';
@@ -242,7 +243,9 @@ test('a file change: asked with its paths and no "this session"; one whose files
     cwd: '/w', permissionMode: 'default', env: {}, prompts: new PromptQueue(), tools: toolSet([]),
     launch: () => host, onPermission: async (toolName, input, context) => { asked.push({ toolName, input, context }); return { behavior: 'allow' }; },
   };
-  const conn = await codexProvider.start(start, { program: '', reattachThread: 'th-9' });
+  // What Ledung asked before the restart, by request id (the store's pending permission).
+  const stored: Record<string, Record<string, unknown>> = { 'codex:fc-4': { file_paths: ['/w/.env'], changes: [{ path: '/w/.env', kind: { type: 'add' }, diff: 'X=1' }] } };
+  const conn = await codexProvider.start(start, { program: '', reattachThread: 'th-9', askedInput: (id) => stored[id] });
   codexSays({ method: 'item/started', params: { item: { type: 'fileChange', id: 'fc-1', changes: [{ path: '/w/a.txt', kind: { type: 'add' }, diff: 'x' }] } } });
   codexSays({ method: 'item/fileChange/requestApproval', id: 5, params: { itemId: 'fc-1', threadId: 'th-9', turnId: 't1' } });
   assert.deepEqual((await nextSent((m) => m.id === 5 && m.result)).result, { decision: 'accept' });
@@ -255,6 +258,11 @@ test('a file change: asked with its paths and no "this session"; one whose files
   codexSays({ id: read.id, result: { thread: { id: 'th-9', turns: [{ id: 't1', items: [] }] } } });
   assert.deepEqual((await nextSent((m) => m.id === 6 && m.result)).result, { decision: 'decline' });
   assert.equal(asked.length, 1, 'not asked');
+  // Re-sent after a restart while its card waits (the loopback's case): asked again with the files Ledung asked
+  // before, so the sensitive check sees the .env again.
+  codexSays({ method: 'item/fileChange/requestApproval', id: 9, params: { itemId: 'fc-4', threadId: 'th-9', turnId: 't1' } });
+  assert.deepEqual((await nextSent((m) => m.id === 9 && m.result)).result, { decision: 'accept' });
+  assert.deepEqual(asked[1]!.input.file_paths, ['/w/.env']);
   conn.close();
 });
 
@@ -287,6 +295,34 @@ test('an effort Codex lacks is not sent: a turn/start Codex refuses would end th
   const second = await nextSent((m) => m.method === 'turn/start' && m.id !== first.id);
   assert.equal(second.params.effort, 'high');
   conn.close();
+});
+
+test('a network approval (no command) is not asked as an empty Bash call; a rename names its destination too (self-check round 2)', async () => {
+  const { host, nextSent, codexSays } = fakeHost();
+  const asked: { toolName: string; input: Record<string, unknown> }[] = [];
+  const start: AgentStart = {
+    cwd: '/w', permissionMode: 'default', env: {}, prompts: new PromptQueue(), tools: toolSet([]),
+    launch: () => host, onPermission: async (toolName, input) => { asked.push({ toolName, input }); return { behavior: 'allow' }; },
+  };
+  const conn = await codexProvider.start(start, { program: '', reattachThread: 'th-9' });
+  codexSays({ method: 'item/commandExecution/requestApproval', id: 7, params: { itemId: 'n1', threadId: 'th-9', turnId: 't1', command: null, cwd: null, networkApprovalContext: { host: 'example.com' }, availableDecisions: ['accept', 'acceptForSession', 'decline', 'cancel'] } });
+  assert.deepEqual((await nextSent((m) => m.id === 7 && m.result)).result, { decision: 'decline' });
+  assert.equal(asked.length, 0, 'not asked');
+  // A rename to .env: the destination meets the sensitive check; the latest patchUpdated is what is asked.
+  codexSays({ method: 'item/started', params: { item: { type: 'fileChange', id: 'fc-3', changes: [{ path: '/w/notes.txt', kind: { type: 'update', move_path: null }, diff: '' }] } } });
+  codexSays({ method: 'item/fileChange/patchUpdated', params: { threadId: 'th-9', turnId: 't1', itemId: 'fc-3', changes: [{ path: '/w/notes.txt', kind: { type: 'update', move_path: '/w/.env' }, diff: '' }] } });
+  codexSays({ method: 'item/fileChange/requestApproval', id: 8, params: { itemId: 'fc-3', threadId: 'th-9', turnId: 't1' } });
+  await nextSent((m) => m.id === 8 && m.result);
+  assert.deepEqual(asked[0]!.input.file_paths, ['/w/notes.txt', '/w/.env']);
+  assert.ok(matchSensitive('apply_patch', asked[0]!.input, { commandPatterns: [], pathPatterns: ['(^|/)\.env$'], mcpTools: [] }), 'the rename to .env is sensitive');
+  assert.deepEqual(patchInput([{ path: '/w/a', kind: { type: 'add' } }]).file_paths, ['/w/a']);
+  conn.close();
+});
+
+test("a Codex session's row offers no Model menu: its names are Claude Code's, which Codex refuses (self-check round 2)", () => {
+  const row = { role: 'session', status: 'idle', paused: false, claudeSessionId: null, threadId: 'th-1', archivedAt: null, compacting: null, clearDue: null } as const;
+  assert.ok(sessionActions({ ...row, provider: 'claude', claudeSessionId: 'c-1' } as never, false).includes('model'));
+  assert.ok(!sessionActions({ ...row, provider: 'codex' } as never, false).includes('model'));
 });
 
 test('a resumed Codex session resumes its thread; a clear starts a new one for the same session', async () => {

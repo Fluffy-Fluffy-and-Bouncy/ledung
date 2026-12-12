@@ -52,6 +52,11 @@ export function codexVersionProblem(version: string | null): string | null {
 }
 
 export interface CodexExtra {
+  /**
+   * A request's input as Ledung already asked it, by request id: a file-change approval the host re-sent after a
+   * restart names no files, and the thread doesn't have its item while it waits (loopback, self-check round 2).
+   */
+  askedInput?(requestId: string): Record<string, unknown> | undefined;
   /** The Codex program (findCodex): a binary, or npm's codex.js on Windows. */
   program: string;
   /** Codex's sign-in folder (CODEX_HOME); undefined: Codex's own. */
@@ -164,7 +169,9 @@ export const CODEX_PATCH_TOOL = 'apply_patch';
 /** A patch as a call's input: every path in `file_paths`, which the sensitive check reads as it reads a file tool's path. */
 export function patchInput(changes: unknown): { file_paths: string[]; changes: unknown[] } {
   const list = Array.isArray(changes) ? changes : [];
-  return { file_paths: list.map((c) => c?.path).filter((p): p is string => typeof p === 'string'), changes: list };
+  // A rename's destination is a path too (kind.move_path): a rename to .env meets the sensitive check.
+  const paths = list.flatMap((c) => [c?.path, c?.kind?.move_path]).filter((p): p is string => typeof p === 'string');
+  return { file_paths: paths, changes: list };
 }
 
 /**
@@ -341,6 +348,7 @@ export class CodexConnection implements AgentConnection {
     }
     if (m.method === 'turn/started') this.turnId = m.params?.turn?.id ?? null;
     if (m.method === 'item/started' && m.params?.item?.type === 'fileChange') this.patches.set(m.params.item.id, m.params.item.changes);
+    if (m.method === 'item/fileChange/patchUpdated' && m.params?.itemId) this.patches.set(m.params.itemId, m.params.changes);
     // Codex settled a request itself (an interrupted turn): the prompt for it goes.
     if (m.method === 'serverRequest/resolved') this.answering.get(JSON.stringify(m.params?.requestId))?.abort();
     const shown = codexMessage(m, this.start.tools.name);
@@ -384,7 +392,10 @@ export class CodexConnection implements AgentConnection {
     switch (method) {
       case 'item/commandExecution/requestApproval': {
         const { decisions, choices } = approvalChoices(p.availableDecisions);
-        const input = { command: String(p.command ?? ''), ...(p.cwd ? { cwd: p.cwd } : {}) };
+        // A network approval comes with no command (networkApprovalContext instead): not offered by Ledung yet, as
+        // Codex's other grant requests aren't. Asked as Bash "", its session grant would cover every command.
+        if (p.networkApprovalContext || typeof p.command !== 'string' || !p.command.trim()) return { result: { decision: codexDecision({ behavior: 'deny', message: '' }, decisions) } };
+        const input = { command: p.command, ...(p.cwd ? { cwd: p.cwd } : {}) };
         const answer = await this.start.onPermission('Bash', input, {
           signal, decisionReason: p.reason ?? undefined, requestId: approvalRequestId(p), toolUseID: p.itemId, choices,
         });
@@ -396,9 +407,10 @@ export class CodexConnection implements AgentConnection {
         const { decisions, choices } = approvalChoices(['accept', 'decline', 'cancel']);
         // The paths are on the item, which Codex announced before asking. Changes that can't be found are declined,
         // not asked: with no paths the sensitive check could not see a .env among them (self-check finding 2).
-        const changes = await this.patchOf(p.itemId);
+        const asked = this.extra.askedInput?.(approvalRequestId(p));
+        const changes = this.patches.has(p.itemId) || !Array.isArray(asked?.changes) ? await this.patchOf(p.itemId) : asked.changes;
         const input = changes && patchInput(changes);
-        if (!input || input.file_paths.length !== input.changes.length) return { result: { decision: 'decline' } };
+        if (!input || !input.changes.every((c: any) => typeof c?.path === 'string')) return { result: { decision: 'decline' } };
         const answer = await this.start.onPermission(CODEX_PATCH_TOOL, input, {
           signal, decisionReason: p.reason ?? undefined, requestId: approvalRequestId(p), toolUseID: p.itemId, choices,
         });

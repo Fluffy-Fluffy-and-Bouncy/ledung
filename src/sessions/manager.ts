@@ -5064,6 +5064,8 @@ ${firstMessage}`);
     const info = this.store.getSession(id);
     if (!info) throw new UserError('No such session.');
     if (info.status === 'stopping') throw new UserError('The session is stopping; change its model once it has ended.');
+    // Codex refuses Claude Code's model names, and a refused turn ends the session (#579 self-check round 2).
+    if (info.provider === 'codex' && chosen !== null) throw new UserError("A Codex session runs Codex's model (codex.model in the config); choosing one comes with the page's Codex choice.");
     const live = this.live.get(id);
     if (live && info.status !== 'ended') {
       try {

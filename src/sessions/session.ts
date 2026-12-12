@@ -72,7 +72,7 @@ import { SECRET_FOR_CLAUDE_START, SECRET_RULE, type SecretInfo } from '../shared
 import { conversationBefore } from './earlier.ts';
 import { attachSources, type SourceContext } from './sources.ts';
 import type { SessionRole, ShellBlock } from '../shared/protocol.ts';
-import { effortLevel, type EffortLevel } from '../shared/protocol.ts';
+import { effortLevel, MODEL_CHOICES, type EffortLevel } from '../shared/protocol.ts';
 import { exercisedLine } from '../platform/exercised.ts';
 import { alwaysOffer, askedMessage, callText, classifierReason, closeRefusalQuestions, declinedMessage, guardedWrite, heldMessage, MANAGER_DECLINED_TOOLS, ONCE_ACTION, ONCE_GRANT_MS, onceGrant, refusalOf, refusalQuestion, sameCall, saysBlocked } from './refusals.ts';
 import { orderNote, type Orders } from './orders.ts';
@@ -338,6 +338,11 @@ export function claudeEnvironment(
   const env: Record<string, string> = {};
   for (const [k, v] of Object.entries(base)) if (v !== undefined && !(accountEnv && LOGIN_ENV.includes(k))) env[k] = v;
   return { ...env, ...accountEnv, [MCP_LIMIT_ENV]: mcpLimitFor(ledungInstructions, base[MCP_LIMIT_ENV]) };
+}
+
+/** A model asked of a Codex session, without Claude Code's names (opus, sonnet, haiku), which Codex refuses (#579). */
+function codexModel(model: string | null | undefined): string | undefined {
+  return model && !(MODEL_CHOICES as readonly string[]).includes(model) ? model : undefined;
 }
 
 export class Session {
@@ -1616,7 +1621,7 @@ export class Session {
     const effort = this.effort && CODEX_EFFORTS.has(this.effort) ? this.effort : undefined;
     const start: AgentStart = {
       cwd: this.runner.cwd,
-      model: this.model ?? settings?.model,
+      model: codexModel(this.model) ?? settings?.model,
       ...(effort ? { effort } : {}),
       env,
       resume: this.attachTo ? undefined : this.resume,
@@ -1633,6 +1638,7 @@ export class Session {
     };
     const extra: CodexExtra = {
       program: this.codexProgram ?? '',
+      askedInput: (requestId) => this.store.pendingPermissionByRequest(this.id, requestId)?.input,
       home: settings?.home,
       ...(this.attachTo ? { reattachThread: this.store.getSession(this.id)?.threadId ?? undefined } : {}),
       promptContext: (text) => this.promptContext(text),
@@ -3106,7 +3112,7 @@ export class Session {
     if (this.stopping) throw new Error('The session is stopping.');
     const fileModel = typeof this.fileSettings?.model === 'string' ? this.fileSettings.model : undefined;
     // A Codex session's default is Codex's own (codexStart): the project's default is a Claude Code name.
-    const named = this.provider === 'codex' ? model ?? this.codex?.settings().model : model ?? fileModel ?? this.defaultModel;
+    const named = this.provider === 'codex' ? codexModel(model) ?? this.codex?.settings().model : model ?? fileModel ?? this.defaultModel;
     // Still starting, Claude Code isn't there yet: it starts with this.model (claudeOptions). And a default that only
     // the project's own Claude settings name can't be given by name, so it waits for the resume, which reads them.
     const now = !!this.agent && named !== undefined;
