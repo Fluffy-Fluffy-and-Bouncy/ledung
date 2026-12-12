@@ -3197,7 +3197,6 @@ function isStringRecord(v: unknown): v is Record<string, string> {
   return typeof v === 'object' && v !== null && !Array.isArray(v) && Object.values(v).every((x) => typeof x === 'string');
 }
 
-/** A project's settings from the page; checked by the project store. */
 /**
  * The agent of a session started from the page (issue #579): its own choice, "codex" or Claude Code, always named, so a
  * project's default for its managers' workers (issue #598) never turns the page's plain New session into another agent.
@@ -3206,6 +3205,7 @@ export function pageStartProvider(body: Record<string, unknown>): ProviderId {
   return body.provider === 'codex' ? 'codex' : 'claude';
 }
 
+/** A project's settings from the page; checked by the project store. */
 function projectFrom(body: Record<string, unknown>): ProjectConfig {
   return body as unknown as ProjectConfig;
 }
