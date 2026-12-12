@@ -37,6 +37,9 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
   if (m.cmd === 'later') setTimeout(() => out({ type: 'assistant', text: m.text }), 300);
   if (m.cmd === 'ask') out({ type: 'control_request', request_id: m.id, request: { subtype: 'can_use_tool' } });
   if (m.type === 'control_response') out({ type: 'result', answered: m.response.request_id });
+  // Codex's app-server (issue #579): a JSON-RPC request to the client, and its notice once the client answered it.
+  if (m.cmd === 'rpc') out({ method: 'item/commandExecution/requestApproval', id: m.id, params: { command: m.command } });
+  if (m.method === undefined && m.id !== undefined && 'result' in m) out({ method: 'serverRequest/resolved', params: { requestId: m.id } });
 }).on('close', () => process.exit(0));
 `);
 
@@ -146,6 +149,59 @@ test('re-sends a request that was still waiting, and forgets it once answered', 
   const c = await connect(spec.pipe, seqOf(result));
   await new Promise((r) => setTimeout(r, 300));
   assert.equal(c.lines.filter((l) => l.includes('control_request')).length, 0, 'answered requests are not re-sent');
+  c.send('#stop');
+  await c.waitFor((l) => l.startsWith('#exited '), STOP_MS);
+  assert.equal(await exited, 0);
+});
+
+test("re-sends a Codex approval (a JSON-RPC request) after a reattach, and forgets it once answered (#579)", async () => {
+  const { spec, exited } = startTestHost();
+  const a = await connect(spec.pipe, 0);
+  a.send(JSON.stringify({ cmd: 'rpc', id: 0, command: 'touch made.txt' }));
+  const request = await a.waitFor((l) => l.includes('requestApproval'));
+  await a.close(); // Ledung restarts while the approval waits
+
+  const b = await connect(spec.pipe, seqOf(request));
+  const again = await b.waitFor((l) => l.includes('requestApproval'));
+  assert.equal(seqOf(again), seqOf(request), 'the same line, re-sent');
+  assert.deepEqual(jsonOf(again).params, { command: 'touch made.txt' });
+  b.send(JSON.stringify({ jsonrpc: '2.0', id: 0, result: { decision: 'accept' } }));
+  const resolved = await b.waitFor((l) => l.includes('serverRequest/resolved'));
+  await b.close();
+
+  const c = await connect(spec.pipe, seqOf(resolved));
+  await new Promise((r) => setTimeout(r, 300));
+  assert.equal(c.lines.filter((l) => l.includes('requestApproval')).length, 0, 'an answered approval is not re-sent');
+  c.send('#stop');
+  await c.waitFor((l) => l.startsWith('#exited '), STOP_MS);
+  assert.equal(await exited, 0);
+});
+
+test("a JSON-RPC request and a Claude control request with the same id are kept apart (#579)", async () => {
+  const { spec, exited } = startTestHost();
+  const a = await connect(spec.pipe, 0);
+  // Claude Code's request_id "0" and Codex's id 0: one answer must not clear the other.
+  a.send(JSON.stringify({ cmd: 'ask', id: '0' }));
+  a.send(JSON.stringify({ cmd: 'rpc', id: 0, command: 'ls' }));
+  await a.waitFor((l) => l.includes('control_request'));
+  const last = await a.waitFor((l) => l.includes('requestApproval'));
+  a.send(JSON.stringify({ jsonrpc: '2.0', id: 0, result: { decision: 'cancel' } }));
+  const resolved = await a.waitFor((l) => l.includes('serverRequest/resolved'));
+  await a.close();
+
+  const b = await connect(spec.pipe, seqOf(resolved));
+  const again = await b.waitFor((l) => l.includes('control_request'));
+  assert.equal(jsonOf(again).request_id, '0', "Claude's request still waits and is re-sent");
+  await new Promise((r) => setTimeout(r, 300));
+  assert.equal(b.lines.filter((l) => l.includes('requestApproval')).length, 0, "Codex's answered request is not");
+  assert.ok(seqOf(last) > 0);
+  b.send(JSON.stringify({ type: 'control_response', response: { subtype: 'success', request_id: '0', response: {} } }));
+  const result = await b.waitFor((l) => l.includes('"answered"'));
+  await b.close();
+
+  const c = await connect(spec.pipe, seqOf(result));
+  await new Promise((r) => setTimeout(r, 300));
+  assert.equal(c.lines.filter((l) => l.includes('control_request') || l.includes('requestApproval')).length, 0, 'both answered: nothing re-sent');
   c.send('#stop');
   await c.waitFor((l) => l.startsWith('#exited '), STOP_MS);
   assert.equal(await exited, 0);

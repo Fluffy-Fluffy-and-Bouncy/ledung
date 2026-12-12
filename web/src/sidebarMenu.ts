@@ -1,6 +1,7 @@
 // The sidebar's right-click menu (Simon, 2026-11-06): on a chat, session or manager row, and on a project's heading.
 // It offers only what makes sense for that row, each item the action the page already has for it. Shift+right-click
 // keeps the browser's own menu; a long press opens it on a phone, the menu key or Shift+F10 from the keyboard.
+import { conversationId } from '../../src/shared/protocol.ts';
 import { EFFORT_LEVELS, MODEL_CHOICES, type EffortLevel, type ModelChoice, type ProjectInfo, type SessionInfo } from '../../src/shared/protocol.ts';
 
 /** In the order the menu shows them. */
@@ -9,7 +10,7 @@ export type SessionAction =
 /** newProject: with the Ledung Helper (docs/steps/ledung-helper.md), on every project's heading. */
 export type GroupAction = 'newSession' | 'newChat' | 'newProject' | 'account' | 'settings' | 'workflow' | 'collapseAll' | 'expandAll';
 
-type Shown = Pick<SessionInfo, 'role' | 'status' | 'paused' | 'claudeSessionId' | 'archivedAt' | 'compacting' | 'clearDue'> & {
+type Shown = Pick<SessionInfo, 'role' | 'status' | 'paused' | 'claudeSessionId' | 'provider' | 'threadId' | 'archivedAt' | 'compacting' | 'clearDue'> & {
   /** A manager its project no longer uses, as another is its manager now (issue #515): it can be archived once ended. */
   replaced?: boolean;
 };
@@ -24,7 +25,7 @@ export function sessionActions(s: Shown, hasWorkflow: boolean): SessionAction[] 
   const ended = s.status === 'ended';
   const live = !ended && s.status !== 'stopping';
   // Claude Code's session id: a conversation to resume, compact or clear.
-  const talked = !!s.claudeSessionId;
+  const talked = !!conversationId(s);
   const busy = !!s.compacting || s.clearDue != null;
   return [
     'rename',

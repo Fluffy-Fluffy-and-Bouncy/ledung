@@ -4,12 +4,12 @@
 // store, turns, pause and usage stops, questions, and the routing of permission prompts to a person.
 import type { HostConnection } from '../host/client.ts';
 import type { LaunchInput } from '../runners/runner.ts';
-import type { PermissionMode } from '../shared/protocol.ts';
+import type { PermissionChoices, PermissionMode, ProviderId } from '../shared/protocol.ts';
 import type { ImageBlock } from '../sessions/chat-images.ts';
 import type { GrantRule, SuggestedUpdate } from '../sessions/grants.ts';
 import type { LedungToolSet } from './tools.ts';
 
-export type ProviderId = 'claude' | 'codex';
+export type { ProviderId };
 
 /** What a provider's sessions can do beyond the common core; the page and the session leave out what is false. */
 export interface ProviderCapabilities {
@@ -80,6 +80,8 @@ export interface PermissionContext {
   toolUseID?: string;
   /** Set when the call is a subagent's: a held call's Allow once is then the subagent's (issues #146, #262). */
   agentID?: string;
+  /** What the agent lets the person answer, when it is less than the usual three (Codex, issue #579). */
+  choices?: PermissionChoices;
 }
 
 /**

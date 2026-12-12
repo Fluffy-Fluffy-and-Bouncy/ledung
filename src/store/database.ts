@@ -976,6 +976,17 @@ const MIGRATIONS: Migration[] = [
     const columns = db.prepare('PRAGMA table_info(flow_runs)').all() as { name: string }[];
     if (!columns.some((c) => c.name === 'refused')) db.exec('ALTER TABLE flow_runs ADD COLUMN refused TEXT');
   },
+  // Codex sessions (issue #579, card 2 of #56): which agent runs a session, `claude` for every session before, and the
+  // Codex thread it resumes (Claude Code's own id stays in claude_session_id). A permission request's own choices when
+  // the agent offers less than Allow once, Allow for this session and Deny (spike change 4), as JSON
+  // (PermissionChoices); null: those three. Only what is missing, as the entries above.
+  (db) => {
+    const sessions = db.prepare('PRAGMA table_info(sessions)').all() as { name: string }[];
+    if (!sessions.some((c) => c.name === 'provider')) db.exec("ALTER TABLE sessions ADD COLUMN provider TEXT NOT NULL DEFAULT 'claude'");
+    if (!sessions.some((c) => c.name === 'thread_id')) db.exec('ALTER TABLE sessions ADD COLUMN thread_id TEXT');
+    const permissions = db.prepare('PRAGMA table_info(permissions)').all() as { name: string }[];
+    if (!permissions.some((c) => c.name === 'choices')) db.exec('ALTER TABLE permissions ADD COLUMN choices TEXT');
+  },
 ];
 
 const UNPRICED_DAILY = `

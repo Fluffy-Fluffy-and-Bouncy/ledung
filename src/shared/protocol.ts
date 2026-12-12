@@ -132,6 +132,17 @@ export const unknownEffort = (value: unknown) => `Unknown effort ${JSON.stringif
 export type Priority = 'normal' | 'high' | 'critical';
 export const PRIORITIES: readonly Priority[] = ['normal', 'high', 'critical'];
 
+/** The agents a session can run (issue #578): Claude Code, and OpenAI's Codex (#579). */
+export type ProviderId = 'claude' | 'codex';
+
+/**
+ * The agent's own id of a session's conversation, whichever agent it runs: what a resume picks up, and known once it
+ * has started (issue #579). Null: not started yet.
+ */
+export function conversationId(info: Pick<SessionInfo, 'claudeSessionId' | 'provider' | 'threadId'>): string | null {
+  return info.provider === 'codex' ? info.threadId ?? null : info.claudeSessionId;
+}
+
 export interface SessionInfo {
   id: string;
   project: string;
@@ -143,6 +154,10 @@ export interface SessionInfo {
   permissionMode: PermissionMode;
   /** Claude Code's own session id, used to resume. Known after the session's first message. */
   claudeSessionId: string | null;
+  /** The agent it runs (issue #579, card 2 of #56); absent: Claude Code, as every session before. */
+  provider?: ProviderId;
+  /** A Codex session's thread, used to resume as claudeSessionId is for Claude Code (#579). Null or absent: none yet. */
+  threadId?: string | null;
   model: string | null;
   /** The model its manager started it with (start_session); null: the project's model. */
   requestedModel: string | null;
@@ -778,10 +793,31 @@ export interface PermissionInfo {
   scope: 'once' | 'session' | null;
   /** A command that elevates and so raises UAC on this PC's desktop (#213): the card says so. Left out: no. */
   uac?: boolean;
+  /** What the agent lets the person answer, when it is less than the usual three (Codex, #579). Left out: the usual. */
+  choices?: PermissionChoices;
   /** 'user', 'ledung', or the manager session that decided. */
   decidedBy: string | null;
   decidedAt: number | null;
   message: string | null;
+}
+
+/**
+ * A request's own choices (issue #579, spike change 4): a Codex approval may offer no "allow for this session" and no
+ * decline, only cancel, which ends the agent's turn. The card's buttons follow it.
+ */
+export interface PermissionChoices {
+  /** "Allow for this session" is offered. */
+  session: boolean;
+  /** Deny ends the agent's turn (Codex's cancel, when it offers no decline). */
+  denyEndsTurn: boolean;
+}
+
+/**
+ * The approval card's buttons beyond Allow once (issue #579): "Allow for this session" unless the request is sensitive
+ * or the agent offers none, and whether Deny ends the agent's turn.
+ */
+export function approvalButtons(p: Pick<PermissionInfo, 'sensitive' | 'choices'>): { session: boolean; denyEndsTurn: boolean } {
+  return { session: !p.sensitive && p.choices?.session !== false, denyEndsTurn: !!p.choices?.denyEndsTurn };
 }
 
 /** A rule allowed for the rest of a session (step 4). */

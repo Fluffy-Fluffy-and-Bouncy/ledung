@@ -2,13 +2,14 @@
 // where a manager's Away control was. What is urgent or tied to a state stays in the header (lead's
 // call on the issue, 2026-10-14): Start now, the clear and compact notices, Resume and
 // Archive/Unarchive. Interrupt left the header for the stop sign above Send (issue #89).
+import { conversationId } from '../../src/shared/protocol.ts';
 import { HELPER, type SessionInfo } from '../../src/shared/protocol.ts';
 
 /** In the order the menu shows them; a new setting is one more entry here and one block in the menu. */
 export type MenuControl = 'away' | 'permissions' | 'priority' | 'toolCalls' | 'usage' | 'pause' | 'stop' | 'version';
 export type HeaderControl = 'startNow' | 'clear' | 'compacting' | 'resume' | 'archive';
 
-type Shown = Pick<SessionInfo, 'role' | 'status' | 'clearDue' | 'compacting' | 'claudeSessionId' | 'claudeVersion'> & {
+type Shown = Pick<SessionInfo, 'role' | 'status' | 'clearDue' | 'compacting' | 'claudeSessionId' | 'claudeVersion' | 'provider' | 'threadId'> & {
   project?: string;
   /** A manager its project replaced with another (issue #515): Archive, like a session's, once ended. */
   replaced?: boolean;
@@ -34,7 +35,7 @@ export function sessionControls(s: Shown): { menu: MenuControl[]; header: Header
     ...(s.status === 'queued' ? ['startNow' as const] : []),
     ...(s.clearDue != null && !ended ? ['clear' as const] : []),
     ...(s.compacting && !ended ? ['compacting' as const] : []),
-    ...(ended && s.claudeSessionId ? ['resume' as const] : []),
+    ...(ended && conversationId(s) ? ['resume' as const] : []),
     ...(ended && (s.role === 'session' || (s.role === 'manager' && s.replaced)) ? ['archive' as const] : []),
   ];
   return { menu, header };
