@@ -27,6 +27,58 @@ export const CODEX_UNSEEN_NOTE = "Codex runs its commands in its sandbox, which 
 /** What the transcript says when the search for sensitive files stopped early (self-check finding 2): no more is claimed. */
 export const codexSearchCutNote = (max: number) => `This project folder has more than ${max.toLocaleString('en')} entries, so Ledung stopped searching it for the files on its sensitive list: a sensitive file past that point is not kept from this Codex session's commands.`;
 
+/**
+ * What in a Codex sign-in folder would bring the person's own Codex setup into a session (issue #603, design choice D1
+ * (a)): its config (MCP servers, hooks, a reviewer, a sandbox), its hooks and its execpolicy rules (`prefix_rule …
+ * allow` runs a command without asking). A Codex job skips them with `--ignore-user-config --ignore-rules`;
+ * `codex app-server` 0.175.0 takes neither switch (it exits 2 on both), so a session whose folder holds one is refused.
+ */
+export const CODEX_USER_CONFIG = ['config.toml', 'hooks.json', 'rules'];
+
+/** The sign-in folder a Codex started with `env` uses: CODEX_HOME, else Codex's own `~/.codex`. */
+export function codexHomeOf(env: Record<string, string | undefined>, home = os.homedir()): string {
+  return env.CODEX_HOME || path.join(home, '.codex');
+}
+
+/** The files and folders of CODEX_USER_CONFIG that are in `home`, by their full paths. */
+export function codexUserConfig(home: string): string[] {
+  return CODEX_USER_CONFIG.map((f) => path.join(home, f)).filter((f) => fs.existsSync(f));
+}
+
+/** Why a session is refused when its sign-in folder holds the person's own Codex setup (codexUserConfig). */
+export const userConfigRefusal = (home: string, found: readonly string[]) =>
+  `Codex's own setup in its sign-in folder ${home} would apply to this session (${found.map((f) => path.basename(f)).join(', ')}), so Ledung did not start it: `
+  + 'rules there can run commands without asking Ledung, and its config can add hooks, MCP servers or its own approvals reviewer. '
+  + "Move them out of that folder, or give Ledung's Codex a sign-in folder of its own (\"codex\": {\"home\": \"<folder>\"} in Ledung's config, then sign in there), and resume this session.";
+
+/**
+ * Where issue #603's proof ran with a real Codex (test/codex-approved-read.test.ts): a command the person allowed
+ * still could not read a file the profile denies. By system, for the Codex version sessions run (CODEX_SESSION_VERSION
+ * in codex.ts): `held` proven, `failed` an approved command read the denied file. A system with no entry is unproven.
+ */
+export const APPROVED_READ: Partial<Record<NodeJS.Platform, 'held' | 'failed'>> = { darwin: 'held' };
+
+const SYSTEM_NAMES: Partial<Record<NodeJS.Platform, string>> = { darwin: 'macOS', win32: 'Windows', linux: 'Linux' };
+
+/** Why Codex sessions are refused on this system (approved commands read past the deny list), or null. */
+export function approvedReadRefusal(platform: NodeJS.Platform = process.platform, proofs = APPROVED_READ): string | null {
+  return proofs[platform] === 'failed'
+    ? `On ${SYSTEM_NAMES[platform] ?? platform}, Codex runs a command the person allowed outside Ledung's deny list (it read a file the list denies in Ledung's check), so Ledung does not start Codex sessions on this computer.`
+    : null;
+}
+
+/**
+ * What a Codex session's transcript says once, at its start (issue #603): that its approvals come to Ledung, and what
+ * is known of approved commands and the deny list on this system.
+ */
+export function codexHoldsNote(reviewer: string, platform: NodeJS.Platform = process.platform, proofs = APPROVED_READ): string {
+  const system = SYSTEM_NAMES[platform] ?? platform;
+  const read = proofs[platform] === 'held'
+    ? `On ${system} a command allowed here still can't read what the profile denies: Ledung's check with a real Codex showed it.`
+    : `Whether a command allowed here can read what the profile denies has not been checked on ${system} yet: Ledung's check with a real Codex has run on ${Object.keys(proofs).filter((p) => proofs[p as NodeJS.Platform] === 'held').map((p) => SYSTEM_NAMES[p as NodeJS.Platform] ?? p).join(', ') || 'no system'} only.`;
+  return `Codex sends this session's approvals to Ledung (its reviewer is "${reviewer}", the person), never to a reviewer of its own. ${read}`;
+}
+
 /** The profile's name in Codex's config. */
 export const SESSION_PROFILE = 'ledung_session';
 

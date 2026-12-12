@@ -10,7 +10,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
-  CODEX_UNSEEN_NOTE, MAX_ENTRIES, SESSION_PROFILE, codexHomesDenied, codexSearchCutNote, sensitiveFiles, sessionConfig, sessionDenied, sessionProfileArgs,
+  APPROVED_READ, CODEX_UNSEEN_NOTE, MAX_ENTRIES, SESSION_PROFILE, approvedReadRefusal, codexHoldsNote, codexHomeOf, codexHomesDenied, codexSearchCutNote,
+  sensitiveFiles, sessionConfig, sessionDenied, sessionProfileArgs,
 } from '../src/providers/codex-profile.ts';
 import { canaryFile, codexEnv, sandboxHolds } from '../src/runners/codex-job.ts';
 import { commandFor } from '../src/runners/claude-program.ts';
@@ -30,6 +31,10 @@ const PATH_PATTERNS = SUGGESTIONS.filter((s) => s.kind === 'path').map((s) => s.
 // This file's own data folder: the start checks write their canary there, never in a real Ledung's.
 const testData = fs.mkdtempSync(path.join(os.tmpdir(), 'ledung-codex-profile-data-'));
 process.env.LEDUNG_DATA_DIR = testData;
+// And its own Codex sign-in folder, empty: the start checks look there for the person's own Codex setup (#603), never
+// in the computer's ~/.codex.
+process.env.CODEX_HOME = path.join(testData, 'codex-home');
+fs.mkdirSync(process.env.CODEX_HOME);
 
 function scratch() {
   const base = fs.mkdtempSync(path.join(os.tmpdir(), 'ledung-codex-profile-'));
@@ -125,7 +130,7 @@ test('the profile: everything readable, nothing writable, the denied paths neith
 
 // --- Through a real Session: the start checks -------------------------------------------------------------------
 
-function codexSession(o: { kind: 'local' | 'docker'; airgap: boolean; project: string; resume?: string; attachTo?: string }) {
+function codexSession(o: { kind: 'local' | 'docker'; airgap: boolean; project: string; resume?: string; attachTo?: string; home?: string }) {
   const store = new Store(openDatabase(':memory:'));
   let info = store.createSession({ id: 's', project: 'p', runner: o.kind, title: 'S', parentId: null, permissionMode: 'default', role: 'session', provider: 'codex' });
   if (o.attachTo) info = store.updateSession('s', { threadId: 'th-9' }) ?? info;
@@ -138,9 +143,9 @@ function codexSession(o: { kind: 'local' | 'docker'; airgap: boolean; project: s
     ...(o.resume ? { resume: o.resume } : {}),
     ...(o.attachTo ? { attachTo: o.attachTo } : {}),
     sensitive: { pathPatterns: PATH_PATTERNS },
-    codex: { settings: () => ({ enabled: true, program: FAKE, timeoutMinutes: 1 }), lockedFolders: () => ['/projects/locked'] },
+    codex: { settings: () => ({ enabled: true, program: FAKE, timeoutMinutes: 1, ...(o.home ? { home: o.home } : {}) }), lockedFolders: () => ['/projects/locked'] },
   });
-  const internal = session as unknown as { codexPreflight(): Promise<void>; codexStart(h: unknown): Promise<{ extra: CodexExtra }> };
+  const internal = session as unknown as { codexPreflight(): Promise<void>; codexStart(h: unknown): Promise<{ extra: CodexExtra }>; onMessage(m: unknown): void };
   return { store, session, internal };
 }
 
@@ -233,6 +238,95 @@ test("a Codex session whose project is past the search's limit says so in its tr
   assert.equal(notes(big.store), 1, 'the transcript says the search stopped');
   // Still started, and what was found before the cut is still denied.
   assert.ok(((await big.internal.codexStart({})).extra.denied ?? []).includes(path.join(s.project, '.env')));
+  removeTemp(s.base);
+});
+
+test("a Codex session whose sign-in folder holds the person's own Codex setup is refused, naming it; Codex runs nothing (#603, D1 (a))", async () => {
+  const s = scratch();
+  const home = path.join(s.base, 'codex-home');
+  // What Codex keeps there itself (its sign-in, its threads, its own skills and plugins) is not the person's setup.
+  for (const f of ['auth.json', 'sessions/2026/x.jsonl', 'skills/.system/a/SKILL.md', 'plugins/cache/x', 'models_cache.json']) write(path.join(home, f));
+  // The positive branch first: that folder starts.
+  const clean = codexSession({ kind: 'local', airgap: false, project: s.project, home });
+  await withFake(s.log, 'ok', () => clean.internal.codexPreflight());
+  assert.ok(calls(s.log).some((c) => c.args[0] === 'sandbox'), 'the start checks ran to the end');
+  // An allow rule (it runs a command without asking) and an MCP server (it adds tools): refused, both named.
+  write(path.join(home, 'rules', 'default.rules'), 'prefix_rule(pattern = ["cat"], decision = "allow")\n');
+  write(path.join(home, 'config.toml'), '[mcp_servers.extra]\ncommand = "node"\nargs = ["server.js"]\n');
+  fs.rmSync(s.log, { force: true });
+  const { store, session } = codexSession({ kind: 'local', airgap: false, project: s.project, home });
+  await withFake(s.log, 'ok', () => session.start());
+  const ended = store.getSession('s')!;
+  assert.equal(ended.status, 'ended');
+  assert.match(ended.endReason ?? '', /Codex's own setup in its sign-in folder .* would apply to this session \(config\.toml, rules\), so Ledung did not start it/);
+  assert.ok(ended.endReason!.includes(home), 'it names the folder');
+  assert.ok(store.listMessages('s').some((m) => m.kind === 'event' && /config\.toml, rules/.test(`${(m.data as { text?: string }).text}`)), 'the transcript says why');
+  // Codex was asked its version and sign-in only: no sandbox and no app-server, so neither the rule nor the server ran.
+  assert.deepEqual(calls(s.log).map((c) => c.args[0]), ['--version', 'login']);
+  // Hooks alone are refused too.
+  fs.rmSync(path.join(home, 'rules'), { recursive: true });
+  fs.rmSync(path.join(home, 'config.toml'));
+  write(path.join(home, 'hooks.json'), '{}');
+  const hooks = codexSession({ kind: 'local', airgap: false, project: s.project, home });
+  await assert.rejects(withFake(s.log, 'ok', () => hooks.internal.codexPreflight()), /\(hooks\.json\), so Ledung did not start it/);
+  removeTemp(s.base);
+});
+
+test('the sign-in folder checked is the one Codex uses: CODEX_HOME, else ~/.codex (#603)', () => {
+  assert.equal(codexHomeOf({ CODEX_HOME: '/c/home' }, '/u'), '/c/home');
+  assert.equal(codexHomeOf({}, '/u'), path.join('/u', '.codex'));
+  assert.equal(codexHomeOf({ CODEX_HOME: '' }, '/u'), path.join('/u', '.codex'));
+});
+
+test("approved commands and the deny list: refused on a system where the real check failed; the transcript says what is known (#603)", () => {
+  // This card's proof held on macOS (test/codex-approved-read.test.ts), so nothing is refused there.
+  assert.equal(APPROVED_READ.darwin, 'held');
+  assert.equal(approvedReadRefusal('darwin'), null);
+  assert.equal(approvedReadRefusal('win32'), null, 'unproven is not failed: Codex stays on (issue #603, last bullet)');
+  assert.match(approvedReadRefusal('linux', { linux: 'failed' })!, /On Linux, Codex runs a command the person allowed outside Ledung's deny list .* so Ledung does not start Codex sessions on this computer/);
+  assert.match(codexHoldsNote('user', 'darwin'), /reviewer is "user", the person.*On macOS a command allowed here still can't read what the profile denies/);
+  assert.match(codexHoldsNote('user', 'win32'), /has not been checked on Windows yet: .* has run on macOS only/);
+});
+
+test('a Codex session start on a system whose real check failed is refused by the start checks, before Codex runs anything else (#603, self-check finding 2)', async () => {
+  const s = scratch();
+  const was = APPROVED_READ[process.platform];
+  APPROVED_READ[process.platform] = 'failed';
+  try {
+    const { store, session } = codexSession({ kind: 'local', airgap: false, project: s.project });
+    await withFake(s.log, 'ok', () => session.start());
+    assert.equal(store.getSession('s')!.status, 'ended');
+    assert.match(store.getSession('s')!.endReason ?? '', /runs a command the person allowed outside Ledung's deny list/);
+    assert.deepEqual(calls(s.log).map((c) => c.args[0]), ['--version', 'login'], 'no sandbox check, no app-server');
+  } finally {
+    if (was === undefined) delete APPROVED_READ[process.platform];
+    else APPROVED_READ[process.platform] = was;
+  }
+  // The positive branch: with the record as it is, the same start runs its checks to the end.
+  fs.rmSync(s.log, { force: true });
+  const ok = codexSession({ kind: 'local', airgap: false, project: s.project });
+  await withFake(s.log, 'ok', () => ok.internal.codexPreflight());
+  assert.deepEqual(calls(s.log).map((c) => c.args[0]), ['--version', 'login', 'sandbox']);
+  removeTemp(s.base);
+});
+
+test("a Codex session's transcript says once that its approvals come to Ledung, at its first thread; not on a resume (#603)", async () => {
+  const s = scratch();
+  const init = (reviewer: unknown) => ({ type: 'system', subtype: 'init', session_id: 'th-1', model: 'm', cwd: s.project, provider: 'codex', approvals_reviewer: reviewer });
+  const notes = (st: Store) => st.listMessages('s').filter((m) => m.kind === 'event' && /sends this session's approvals to Ledung/.test(`${(m.data as { text?: string }).text}`)).length;
+  const fresh = codexSession({ kind: 'local', airgap: false, project: s.project });
+  fresh.internal.onMessage(init('user'));
+  assert.equal(notes(fresh.store), 1);
+  // A clear's new thread: not again.
+  fresh.internal.onMessage(init('user'));
+  assert.equal(notes(fresh.store), 1);
+  // Another reviewer is never called the person's (the provider ends that session with the reason).
+  const other = codexSession({ kind: 'local', airgap: false, project: s.project });
+  other.internal.onMessage(init('auto_review'));
+  assert.equal(notes(other.store), 0);
+  const resumed = codexSession({ kind: 'local', airgap: false, project: s.project, resume: 'th-old' });
+  resumed.internal.onMessage(init('user'));
+  assert.equal(notes(resumed.store), 0);
   removeTemp(s.base);
 });
 
