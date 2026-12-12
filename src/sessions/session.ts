@@ -21,7 +21,7 @@ import type { McpSdkServerConfigWithInstance } from '@anthropic-ai/claude-agent-
 import { AllowedNotes, describeRule, exactRule, rulesFromSuggestions, type GrantRule, type SuggestedUpdate } from './grants.ts';
 import { ClaudeConnection, claudeOptions, claudeProvider, type ClaudeExtra } from '../providers/claude.ts';
 import { PromptQueue, type AgentConnection, type AgentStart, type PermissionAnswer, type PermissionContext, type ProviderId } from '../providers/provider.ts';
-import { CODEX_EFFORTS, CODEX_SESSION_VERSION, codexProvider, codexVersion, codexVersionProblem, readCodexVersion, type CodexExtra } from '../providers/codex.ts';
+import { APPROVALS_REVIEWER, CODEX_EFFORTS, CODEX_SESSION_VERSION, codexProvider, codexVersion, codexVersionProblem, readCodexVersion, type CodexExtra } from '../providers/codex.ts';
 import type { LedungToolSet } from '../providers/tools.ts';
 import {
   buildDelivery, CLEAR_NOTE_SOURCE, COMPACT_ALERT_MINUTES, compactCommand, compactRequester, isClear, isCompact, isRestart, parseClear, promptContextLine,
@@ -63,7 +63,10 @@ import { airgapEnvironment, airgapSettings, airgapTempFolder, makeAirgapTempFold
 import { userDataDir } from '../platform/paths.ts';
 import { CODEX_INTERNAL_TYPES, codexMessage } from '../providers/codex.ts';
 import { canaryFile, codexDenied, codexEnv, codexRefusal, findCodex, runCodexJob, sandboxHolds, signedIn, signInHelp, type CodexResult, type CodexSettings } from '../runners/codex-job.ts';
-import { CODEX_UNSEEN_NOTE, codexSearchCutNote, MAX_ENTRIES,SESSION_PROFILE, sensitiveFiles, sessionDenied, sessionProfileArgs } from '../providers/codex-profile.ts';
+import {
+  approvedReadRefusal, CODEX_UNSEEN_NOTE, codexHoldsNote, codexHomeOf, codexSearchCutNote, codexUserConfig, MAX_ENTRIES, SESSION_PROFILE, sensitiveFiles, sessionDenied,
+  sessionProfileArgs, userConfigRefusal,
+} from '../providers/codex-profile.ts';
 import { startShell, SHELL_TIMEOUT_MS, type ShellKind, type ShellRun } from '../runners/shell-run.ts';
 import { bashModeText } from './bang.ts';
 import type { SessionSecrets } from '../secrets/live.ts';
@@ -97,6 +100,8 @@ let kindDroppedExercised = false;
 let byHandExercised = false;
 /** The EXERCISED line of issue #150, once per run. */
 let subagentGrantExercised = false;
+/** The EXERCISED line of issue #603, once per run. */
+let codexReviewerExercised = false;
 
 /** Notes for after a call, one per line; undefined when there are none. */
 function joinNotes(...notes: (string | undefined)[]): string | undefined {
@@ -445,6 +450,8 @@ export class Session {
   private readonly provider: ProviderId;
   /** The Codex program this start found (codexPreflight). */
   private codexProgram: string | null = null;
+  /** The transcript has had this session's note on its approvals (codexHoldsNote, issue #603). */
+  private codexHoldsNoted = false;
   /** What this start's Codex thread is refused (codexPreflight, issue #581): its permission profile's deny entries. */
   private codexDenied: string[] | null = null;
 
@@ -1618,6 +1625,13 @@ export class Session {
     const problem = codexVersionProblem(codexVersion(await readCodexVersion(program, env)));
     if (problem) throw new Error(problem);
     if (!(await signedIn(program, env))) throw new Error(`Codex is not signed in${settings.home ? ` (sign-in folder ${settings.home})` : ''}. ${signInHelp(settings).replace(/, then call it again\.$/, ', then resume this session.')}`);
+    // None of the person's own Codex setup, as a Codex job loads none (issue #603, D1 (a)); app-server can't skip it.
+    const home = codexHomeOf(env);
+    const own = codexUserConfig(home);
+    if (own.length) throw new Error(userConfigRefusal(home, own));
+    // An approved command must keep the deny list: refused where Ledung's real-Codex check showed it doesn't (#603).
+    const approved = approvedReadRefusal();
+    if (approved) throw new Error(approved);
     this.codexProgram = program;
     this.codexDenied = await this.codexDeny(env, settings.home);
     this.update({ claudeProgram: null, effort: null });
@@ -2163,7 +2177,20 @@ export class Session {
     if (m.type === 'system' && m.subtype === 'init') {
       this.noteTools(() => this.learnedTools?.noteInit?.(m.mcp_servers));
       // A Codex thread is its own id, kept apart from Claude Code's (issue #579); a clear starts a new one.
-      if (this.provider === 'codex') this.update({ threadId: m.session_id, model: m.model, cwd: m.cwd });
+      if (this.provider === 'codex') {
+        this.update({ threadId: m.session_id, model: m.model, cwd: m.cwd });
+        // Once, at a new session's first thread (issue #603): its approvals come to Ledung. A thread with another
+        // reviewer never gets here as a working session: the provider ends it with the reason.
+        const reviewer = (m as { approvals_reviewer?: unknown }).approvals_reviewer;
+        if (!this.codexHoldsNoted && !this.resume && !this.attachTo && reviewer === APPROVALS_REVIEWER) {
+          this.record('event', { text: codexHoldsNote(reviewer) });
+          if (!codexReviewerExercised) {
+            codexReviewerExercised = true;
+            exercisedLine('EXERCISED #603 a Codex thread opened with the person as its approvals reviewer');
+          }
+        }
+        this.codexHoldsNoted = true;
+      }
       else this.update({ claudeSessionId: m.session_id, model: m.model, claudeVersion: m.claude_code_version, cwd: m.cwd });
       // The model Claude Code runs is known now (an alias or none at the start), or was switched: {model} refilled.
       if (this.signature && modelDisplayName(m.model) !== this.signatureModel) void this.refreshSignature();

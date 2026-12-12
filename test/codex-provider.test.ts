@@ -58,8 +58,8 @@ test("Codex's lines become Claude Code's message shapes", () => {
   const server = 'ledung';
   // thread/start's answer: the session's init, its thread as the id.
   assert.deepEqual(
-    codexMessage({ id: 'ledung-x-1', result: { thread: { id: 'th-1', cliVersion: '0.175.0', cwd: '/w' }, model: 'gpt-6-luna', cwd: '/w' } }, server),
-    { type: 'system', subtype: 'init', session_id: 'th-1', model: 'gpt-6-luna', cwd: '/w', provider: 'codex', codex_version: '0.175.0' },
+    codexMessage({ id: 'ledung-x-1', result: { thread: { id: 'th-1', cliVersion: '0.175.0', cwd: '/w' }, model: 'gpt-6-luna', cwd: '/w', approvalsReviewer: 'user' } }, server),
+    { type: 'system', subtype: 'init', session_id: 'th-1', model: 'gpt-6-luna', cwd: '/w', provider: 'codex', codex_version: '0.175.0', approvals_reviewer: 'user' },
   );
   // thread/read's answer has a thread but no model: not an init.
   assert.equal(codexMessage({ id: 'ledung-x-2', result: { thread: { id: 'th-1' }, readState: null } }, server), null);
@@ -109,7 +109,7 @@ test('only the Codex version Ledung speaks to runs a session (research §4.6)', 
 
 /** A stand-in for the session host's connection: what Ledung writes, and Codex's side to write lines from. */
 function fakeHost(): { host: any; sent: any[]; nextSent: (pred: (m: any) => boolean) => Promise<any>; codexSays: (m: unknown) => void } {
-  const host = Object.assign(new EventEmitter(), { stdin: new PassThrough(), stdout: new PassThrough(), kill: () => true });
+  const host = Object.assign(new EventEmitter(), { stdin: new PassThrough(), stdout: new PassThrough(), kill: () => true, stopped: 0, stop: () => { host.stopped++; } });
   const sent: any[] = [];
   const waiters: (() => void)[] = [];
   readline.createInterface({ input: host.stdin }).on('line', (l) => {
@@ -163,6 +163,7 @@ test('a Codex session: started under Ledung\'s permission profile with Ledung to
   const thread = await nextSent((m) => m.method === 'thread/start');
   assert.ok(sent.some((m) => m.method === 'initialized' && m.id === undefined), 'initialized follows initialize');
   assert.equal(thread.params.approvalPolicy, 'on-request');
+  assert.equal(thread.params.approvalsReviewer, 'user', 'every approval to Ledung, not Codex\'s own reviewer (#603)');
   // Ledung's profile in config, selected by default_permissions; never `sandbox` nor `permissions` (#581, spike Q3).
   assert.equal(thread.params.sandbox, undefined);
   assert.equal(thread.params.permissions, undefined);
@@ -171,7 +172,7 @@ test('a Codex session: started under Ledung\'s permission profile with Ledung to
   assert.equal(thread.params.developerInstructions, 'Ledung instructions.');
   assert.deepEqual(thread.params.dynamicTools.map((t: any) => t.name), ['spike_word']);
   assert.equal(thread.params.dynamicTools[0].inputSchema.type, 'object');
-  codexSays({ id: thread.id, result: { thread: { id: 'th-1', cwd: '/w' }, model: 'gpt-6-luna', cwd: '/w' } });
+  codexSays({ id: thread.id, result: { thread: { id: 'th-1', cwd: '/w' }, model: 'gpt-6-luna', cwd: '/w', approvalsReviewer: 'user' } });
 
   // The person's message: a turn on the thread, with the model.
   prompts.push('Run touch made.txt');
@@ -350,12 +351,14 @@ test('a resumed Codex session resumes its thread; a clear starts a new one for t
   // A resumed thread gets the profile again (#581): thread/resume takes config as thread/start does.
   assert.equal(resume.params.sandbox, undefined);
   assert.equal(resume.params.config.permissions.ledung_session.filesystem['/ledung-data'], 'deny');
-  codexSays({ id: resume.id, result: { thread: { id: 'th-old' }, model: 'm' } });
+  assert.equal(resume.params.approvalsReviewer, 'user', 'a resumed thread too (#603)');
+  codexSays({ id: resume.id, result: { thread: { id: 'th-old' }, model: 'm', approvalsReviewer: 'user' } });
   prompts.push('/clear');
   const fresh = await nextSent((m) => m.method === 'thread/start');
   assert.ok(fresh.params.dynamicTools, 'the new thread has the tools');
   assert.equal(fresh.params.config.permissions.ledung_session.filesystem['/ledung-data'], 'deny', 'and the profile (#581)');
-  codexSays({ id: fresh.id, result: { thread: { id: 'th-new' }, model: 'm' } });
+  assert.equal(fresh.params.approvalsReviewer, 'user', "and the person as its reviewer (#603)");
+  codexSays({ id: fresh.id, result: { thread: { id: 'th-new' }, model: 'm', approvalsReviewer: 'user' } });
   const seen: any[] = [];
   for await (const m of conn.messages) {
     seen.push(m);
@@ -443,6 +446,80 @@ test('a clear after a reattach opens its thread with the deny list; with no list
   codexSays({ id: init.id, result: {} });
   await assert.rejects((async () => { for await (const _ of conn.messages) { /* nothing shown */ } })(), /Codex did not start: Ledung has no deny list/);
   assert.ok(!sent.some((m) => m.method === 'thread/start' || m.method === 'thread/resume'));
+});
+
+test("a thread whose answer names Codex's own reviewer ends the session before a turn: on start, resume and clear (#603)", async () => {
+  // How the thread is opened, and what Codex answers. The start and resume are refused at once; the clear after a
+  // thread that was the person's.
+  const run = async (o: { resume?: string; clear?: boolean; answer: Record<string, unknown> }) => {
+    const { host, sent, nextSent, codexSays } = fakeHost();
+    const prompts = new PromptQueue();
+    const start: AgentStart = {
+      cwd: '/w', permissionMode: 'default', env: {}, prompts, tools: toolSet([]), ...(o.resume ? { resume: o.resume } : {}),
+      launch: () => host, onPermission: async () => ({ behavior: 'allow' }),
+    };
+    const conn = await codexProvider.start(start, { program: '', denied: ['/ledung-data'] });
+    const init = await nextSent((m) => m.method === 'initialize');
+    codexSays({ id: init.id, result: {} });
+    const opened = await nextSent((m) => m.method === (o.resume ? 'thread/resume' : 'thread/start'));
+    const ok = { thread: { id: 'th-1' }, model: 'm', approvalsReviewer: 'user' };
+    codexSays({ id: opened.id, result: o.clear ? ok : { thread: { id: 'th-1' }, model: 'm', ...o.answer } });
+    if (o.clear) {
+      prompts.push('/clear');
+      const fresh = await nextSent((m) => m.method === 'thread/start' && m.id !== opened.id);
+      codexSays({ id: fresh.id, result: { thread: { id: 'th-2' }, model: 'm', ...o.answer } });
+    }
+    // A prompt waiting for the turn: it never becomes one.
+    prompts.push('Run touch made.txt');
+    const seen: any[] = [];
+    let error: Error | null = null;
+    try {
+      for await (const m of conn.messages) seen.push(m);
+    } catch (e) {
+      error = e as Error;
+    }
+    return { error, sent, seen, stopped: host.stopped };
+  };
+  for (const o of [
+    { answer: { approvalsReviewer: 'auto_review' } },
+    { resume: 'th-old', answer: { approvalsReviewer: 'guardian_subagent' } },
+    { clear: true, answer: { approvalsReviewer: 'auto_review' } },
+    // No reviewer named at all is not the person either: refused the same way.
+    { answer: {} },
+  ]) {
+    const r = await run(o);
+    assert.match(r.error?.message ?? '', /Codex would review its own approvals, so Ledung did not start this session/, JSON.stringify(o));
+    assert.ok(!r.sent.some((m) => m.method === 'turn/start'), `no turn is sent: ${JSON.stringify(o)}`);
+    assert.equal(r.stopped, 1, `its Codex is stopped: ${JSON.stringify(o)}`);
+  }
+  // The positive branch: the same start answered with the person as reviewer runs the prompt as a turn.
+  const { host, sent, nextSent, codexSays } = fakeHost();
+  const prompts = new PromptQueue();
+  const conn = await codexProvider.start({ cwd: '/w', permissionMode: 'default', env: {}, prompts, tools: toolSet([]), launch: () => host, onPermission: async () => ({ behavior: 'allow' }) }, { program: '', denied: ['/ledung-data'] });
+  const init = await nextSent((m) => m.method === 'initialize');
+  codexSays({ id: init.id, result: {} });
+  const opened = await nextSent((m) => m.method === 'thread/start');
+  codexSays({ id: opened.id, result: { thread: { id: 'th-1' }, model: 'm', approvalsReviewer: 'user' } });
+  prompts.push('Run touch made.txt');
+  await nextSent((m) => m.method === 'turn/start');
+  assert.equal(host.stopped, 0);
+  assert.ok(sent.some((m) => m.method === 'turn/start'));
+  conn.close();
+});
+
+test('every turn names the person as reviewer, so a thread reattached from before #603 is the person\'s from its next turn (#603, self-check finding 1)', async () => {
+  const { host, nextSent, codexSays } = fakeHost();
+  const prompts = new PromptQueue();
+  const conn = await codexProvider.start({ cwd: '/w', permissionMode: 'default', env: {}, prompts, tools: toolSet([]), launch: () => host, onPermission: async () => ({ behavior: 'allow' }) }, { program: '', reattachThread: 'th-9', denied: ['/ledung-data'] });
+  prompts.push('one');
+  const first = await nextSent((m) => m.method === 'turn/start');
+  assert.equal(first.params.threadId, 'th-9');
+  assert.equal(first.params.approvalsReviewer, 'user');
+  codexSays({ id: first.id, result: { turn: { id: 't1' } } });
+  prompts.push('two');
+  const second = await nextSent((m) => m.method === 'turn/start' && m.id !== first.id);
+  assert.equal(second.params.approvalsReviewer, 'user');
+  conn.close();
 });
 
 async function waitFor(cond: () => boolean): Promise<void> {
