@@ -188,9 +188,6 @@ const NOT_STORED_SYSTEM = new Set(['thinking_tokens']);
 /** Ledung's tool server: in Ledung, never Claude Code's to reconnect (issue #118). */
 const OWN_SERVERS = [LEDUNG_SERVER];
 
-/** A Codex session's call was recorded in this Ledung run (issue #580's EXERCISED line): once, not per call. */
-let codexCallExercised = false;
-
 /** What comes with a permission request (src/providers/provider.ts). */
 type PermissionOpts = PermissionContext;
 
@@ -2052,11 +2049,6 @@ export class Session {
     try {
       const out = this.usage.feed(m, at, this.usageFacts());
       if (out.usage) this.store.addUsage(out.usage);
-      // The play check's line (issue #580's Log check): a Codex session's own call recorded, once per Ledung run.
-      if (out.usage?.kind === 'codex' && this.provider === 'codex' && !codexCallExercised) {
-        codexCallExercised = true;
-        exercisedLine(`EXERCISED #580 a Codex session's call recorded under ${out.usage.account}`);
-      }
       if (out.limits && out.limits.map((l) => this.store.addLimit(l)).some(Boolean)) this.publish({ type: 'limits', limits: this.store.latestLimits() });
       // Right after a compact or clear, not at the next reply, so a "compact above X" rule doesn't fire
       // again on the old figure (decided 2026-10-13). Main session only.
