@@ -15,8 +15,9 @@ import path from 'node:path';
 export const CODEX_FALLBACK_DOCS = ['CLAUDE.md'];
 
 /**
- * The most Ledung passes of one file (bytes): Codex's own cap for the instruction files it reads (project_doc_max_bytes,
- * 32 KiB by default), so a passed file is held to what Codex would have read of it.
+ * The most Ledung passes of one file (bytes): Ledung's own limit, borrowed from Codex's default budget for the
+ * instruction files it reads itself (project_doc_max_bytes, 32 KiB, shared by all of them), so one file Ledung passes
+ * is never larger than everything Codex would read on its own.
  */
 export const INSTRUCTION_MAX_BYTES = 32 * 1024;
 
@@ -26,7 +27,7 @@ export function cutInstructions(text: string, file: string, max = INSTRUCTION_MA
   if (bytes.length <= max) return { text, cut: false };
   // A cut inside a character leaves a replacement character at the end: dropped.
   const kept = new TextDecoder('utf-8').decode(bytes.subarray(0, max)).replace(/�$/, '');
-  return { text: `${kept}\n[… cut by Ledung at ${max} bytes, the most Codex reads of one instruction file: the rest of ${file} is not included]`, cut: true };
+  return { text: `${kept}\n[… cut by Ledung at ${max} bytes, Codex's default limit for its own instruction files: the rest of ${file} is not included]`, cut: true };
 }
 
 /** Claude Code's own tools that instructions may name and a Codex session lacks, with what to do instead. */
@@ -141,11 +142,12 @@ export function codexInstructionsNote(loaded: readonly string[], passed: readonl
 /**
  * What a Claude session's system prompt gets appended (issue #605): a project's AGENTS.md when it has no CLAUDE.md,
  * which Claude Code would otherwise never read; null when it has one, or no AGENTS.md. `read` reads a project file by
- * its path from the project folder, as the session sees it (null: missing).
+ * its path from the project folder, as the session sees it (null: missing); `exists` says whether Claude Code would
+ * find one there, a link out of the folder included, since Claude Code loads a linked CLAUDE.md (self-check finding 1).
  */
-export async function claudeAgentsAppend(read: (relative: string) => Promise<string | null>): Promise<string | null> {
+export async function claudeAgentsAppend(read: (relative: string) => Promise<string | null>, exists: (relative: string) => Promise<boolean>): Promise<string | null> {
   const safe = (f: string) => read(f).catch(() => null);
-  for (const own of ['CLAUDE.md', '.claude/CLAUDE.md']) if ((await safe(own)) !== null) return null;
+  for (const own of ['CLAUDE.md', '.claude/CLAUDE.md']) if (await exists(own).catch(() => false)) return null;
   const text = (await safe('AGENTS.md'))?.trimEnd();
   if (!text) return null;
   return `Instructions from this project's AGENTS.md (the project has no CLAUDE.md, so Ledung adds it here):\n\n${cutInstructions(text, 'AGENTS.md').text}\n\n(end of AGENTS.md)`;

@@ -1813,8 +1813,9 @@ export class Session {
     const signed = await this.signatureNow();
     const attribution = signed?.attribution;
     const effort = this.askedEffort();
-    // Not for the Ledung Helper, which reads nothing from its folder.
-    const agentsMd = this.helper ? null : await claudeAgentsAppend((f) => this.projectFileForAgent(f));
+    // Not for the Ledung Helper, which reads nothing from its folder; nor for a running process being reattached,
+    // which keeps the system prompt it was launched with (and must not wait on file reads: chats.test.ts #226).
+    const agentsMd = this.helper || this.attachTo ? null : await claudeAgentsAppend((f) => this.projectFileForAgent(f), (f) => this.projectFileExists(f));
     const start: AgentStart = {
       cwd: this.runner.cwd,
       // Claude Code's own option beats the settings file's model, so the project's default is left out when the file names one.
@@ -2015,6 +2016,12 @@ export class Session {
   private async projectFileForAgent(relative: string): Promise<string | null> {
     if (this.runner.kind === 'docker') return this.runner.readProjectFile(relative);
     return readInsideProject(this.runner.cwd, path.join(this.runner.cwd, relative)).catch(() => null);
+  }
+
+  /** Whether the project folder has this file as the agent would find it, through a link too (issue #605). */
+  private async projectFileExists(relative: string): Promise<boolean> {
+    if (this.runner.kind === 'docker') return (await this.runner.readProjectFile(relative)) !== null;
+    return fs.promises.access(path.join(this.runner.cwd, relative)).then(() => true, () => false);
   }
 
   /** The start-reading list's text for this session now (#469), its problem's notice at every start, or null: none. Never throws. */
