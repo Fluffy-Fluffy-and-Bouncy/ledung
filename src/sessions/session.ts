@@ -21,7 +21,7 @@ import type { McpSdkServerConfigWithInstance } from '@anthropic-ai/claude-agent-
 import { AllowedNotes, describeRule, exactRule, rulesFromSuggestions, type GrantRule, type SuggestedUpdate } from './grants.ts';
 import { ClaudeConnection, claudeOptions, claudeProvider, type ClaudeExtra } from '../providers/claude.ts';
 import { PromptQueue, type AgentConnection, type AgentStart, type PermissionAnswer, type PermissionContext, type ProviderId } from '../providers/provider.ts';
-import { APPROVALS_REVIEWER, CODEX_EFFORTS, CODEX_SESSION_VERSION, codexProvider, codexVersion, codexVersionProblem, readCodexVersion, type CodexExtra } from '../providers/codex.ts';
+import { APPROVALS_REVIEWER, CODEX_EFFORTS, CODEX_SESSION_VERSION, CODEX_PATCH_TOOL, codexProvider, codexShellCommand, codexVersion, codexVersionProblem, readCodexVersion, type CodexExtra } from '../providers/codex.ts';
 import type { LedungToolSet } from '../providers/tools.ts';
 import {
   buildDelivery, CLEAR_NOTE_SOURCE, COMPACT_ALERT_MINUTES, compactCommand, compactRequester, isClear, isCompact, isRestart, parseClear, promptContextLine,
@@ -102,6 +102,8 @@ let byHandExercised = false;
 let subagentGrantExercised = false;
 /** The EXERCISED line of issue #603, once per run. */
 let codexReviewerExercised = false;
+/** #604's EXERCISED line, once per run: a Codex request passed the one gate, past its pause and usage-stop waits. */
+let codexGateExercised = false;
 
 /** Notes for after a call, one per line; undefined when there are none. */
 function joinNotes(...notes: (string | undefined)[]): string | undefined {
@@ -1662,10 +1664,11 @@ export class Session {
         this.connection = connectHost(this.id, this.attachTo ? { attachTo: this.attachTo, fromSeq: this.store.hostSeq(this.id) } : { launch: this.runner.launchSpec(o) }, handlers);
         return this.connection;
       },
-      onPermission: (toolName, input, opts) =>
-        unaskedTool(toolName, this.alwaysAsked) ? Promise.resolve({ behavior: 'allow' as const, updatedInput: input }) : this.onPermission(toolName, input, opts),
+      // Every approval and every call of a Ledung tool passes one gate, as a Claude session's calls pass its hook (#604).
+      onPermission: (toolName, input, opts) => this.codexGate(toolName, input, opts),
     };
     const extra: CodexExtra = {
+      gateTool: (toolName, input, opts) => this.codexGate(toolName, input, opts),
       program: this.codexProgram ?? '',
       askedInput: (requestId) => this.store.pendingPermissionByRequest(this.id, requestId)?.input,
       home: settings?.home,
@@ -2325,6 +2328,65 @@ export class Session {
     if (!c || c.alerted || now - c.startedAt < COMPACT_ALERT_MINUTES * 60000) return;
     this.update({ compacting: { ...c, alerted: true } });
     this.management.onCompactStuck(this.id, c, Math.round((now - c.startedAt) / 60000));
+  }
+
+  /**
+   * The one gate every Codex request passes (issue #604): an approval, and a call of a Ledung tool. A Codex session has
+   * no PreToolUse hook, so the hook's checks run here, in its order: the pause and the usage stop hold it, a stop
+   * refuses it, Ledung's unasked tools run, a settings change meets the settings check, then the grants on the person's
+   * word (grantChain), and last the prompt (onPermission). A request the host re-sent after a restart is a prompt
+   * already on screen, and goes straight to it.
+   */
+  private async codexGate(toolName: string, asked: Record<string, unknown>, opts: PermissionOpts): Promise<PermissionAnswer> {
+    if (opts.requestId && this.store.pendingPermissionByRequest(this.id, opts.requestId)) return this.onPermission(toolName, asked, opts);
+    const waitFrom = Date.now();
+    await this.whilePaused();
+    await this.whileHeld();
+    if (Date.now() - waitFrom >= 1000) this.turnWaits.push([waitFrom, Date.now()]);
+    // As in the hook (issue #217): a stop releases the waits so the turn can end, but the call they held never runs.
+    if (this.stopping) return { behavior: 'deny', message: 'The session is stopping.' };
+    // Codex settled it itself, or Ledung let go of it while it waited: no prompt for a request nobody waits on.
+    if (opts.signal.aborted) return { behavior: 'deny', message: 'The request was withdrawn.' };
+    if (!codexGateExercised) {
+      codexGateExercised = true;
+      exercisedLine(`EXERCISED #604 a Codex ${toolName === 'Bash' || toolName === CODEX_PATCH_TOOL ? 'approval' : 'call of a Ledung tool'} passed Ledung's one gate`);
+    }
+    if (unaskedTool(toolName, this.alwaysAsked)) return { behavior: 'allow', updatedInput: asked };
+    const { input, cwd } = this.codexJudged(toolName, asked);
+    let out: Record<string, unknown>;
+    if (SETTINGS_CHANGE_TOOLS.includes(toolName)) {
+      const checked = this.settingsChangeHook(toolName, input);
+      out = this.settingsOnceOnTap(toolName, input, checked, opts.toolUseID, opts.agentID) ?? checked;
+    } else {
+      out = await this.grantChain(toolName, input, opts.toolUseID, { ...(cwd ? { cwd } : {}), ...(opts.agentID ? { agent_id: opts.agentID } : {}) });
+    }
+    const hook = (out as { hookSpecificOutput?: { permissionDecision?: string; permissionDecisionReason?: string; updatedInput?: Record<string, unknown> } }).hookSpecificOutput;
+    if (hook?.permissionDecision === 'deny') return { behavior: 'deny', message: hook.permissionDecisionReason || 'Ledung refused this call.' };
+    if (hook?.permissionDecision === 'allow') {
+      // Codex runs what it asked, never an input Ledung changed (a merge pinned to the project's repository or a PR's
+      // head): that is refused, saying what would run, rather than allowed and run unpinned.
+      const run = hook.updatedInput?.command;
+      if (typeof run === 'string' && run !== input.command) {
+        this.record('event', { text: `Ledung would allow this ${toolName} call only as \`${run}\`, which Codex can't be made to run instead; declined.` });
+        return { behavior: 'deny', message: `Ledung allows this only as exactly \`${run}\`. Ask for that command, as it is.` };
+      }
+      return { behavior: 'allow', updatedInput: asked };
+    }
+    return this.onPermission(toolName, input, opts);
+  }
+
+  /**
+   * What the gate judges of a Codex request (issue #604): a command as its shell wrapper runs it (codexShellCommand), and
+   * its folder apart, as Claude Code gives a call's folder beside its input, so an order or Allow once that names the
+   * command covers it. A folder other than the session's own stays in the input, shown and matched: nothing granted
+   * for a command covers it run elsewhere.
+   */
+  private codexJudged(toolName: string, asked: Record<string, unknown>): { input: Record<string, unknown>; cwd: string | undefined } {
+    if (toolName !== 'Bash' || typeof asked.command !== 'string') return { input: asked, cwd: undefined };
+    const cwd = typeof asked.cwd === 'string' ? asked.cwd : undefined;
+    const command = codexShellCommand(asked.command) ?? asked.command;
+    const own = cwd === undefined || path.resolve(cwd) === path.resolve(this.runner.cwd);
+    return { input: own ? { command } : { command, cwd }, cwd };
   }
 
   /**
