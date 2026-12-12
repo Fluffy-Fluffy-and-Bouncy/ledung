@@ -339,6 +339,30 @@ test("the sign-in banner's Check again needs the sign-in and Ledung's own origin
   assert.equal(JSON.parse(ok.body).type, 'accounts');
 });
 
+test("the Codex account's Add, Remove and Check sign-in need the sign-in and Ledung's own origin, like every change (#580)", async () => {
+  for (const p of ['/api/codex-account', '/api/codex-signin-check', '/api/codex-account-remove']) {
+    assert.equal((await request({ method: 'POST', path: p, body: '{}' })).status, 401, p);
+    assert.equal((await request({ method: 'POST', path: p, headers: { cookie: COOKIE }, body: '{}' })).status, 403, p);
+    assert.equal((await request({ method: 'POST', path: p, headers: { cookie: COOKIE, origin: 'https://evil.example' }, body: '{}' })).status, 403, p);
+  }
+  // The cookie and the origin are not enough: only the open page (its live key, #104), as for Claude accounts' changes.
+  assert.equal((await request({ method: 'POST', path: '/api/codex-account', headers: { cookie: COOKIE, origin: ORIGIN }, body: '{}' })).status, 403);
+  // Refused: nothing was made. Then, from the open page, each is done.
+  assert.equal(JSON.parse((await request({ method: 'GET', path: '/api/codex', headers: { cookie: COOKIE } })).body).account, null);
+  const page = await livePage();
+  try {
+    const headers = { cookie: COOKIE, origin: ORIGIN, 'x-ledung-page': page.key };
+    const added = await request({ method: 'POST', path: '/api/codex-account', headers, body: '{}' });
+    assert.equal(added.status, 200);
+    assert.ok(JSON.parse(added.body).account?.folder);
+    const removed = await request({ method: 'POST', path: '/api/codex-account-remove', headers, body: '{}' });
+    assert.equal(removed.status, 200);
+    assert.equal(JSON.parse(removed.body).account, null);
+  } finally {
+    page.close();
+  }
+});
+
 test("Run claude update needs the sign-in, Ledung's own host and origin, like every change (#540)", async () => {
   const p = '/api/claude-update';
   // A fake Claude Code that is behind, and a fake update: the real `claude update` never runs in a test.

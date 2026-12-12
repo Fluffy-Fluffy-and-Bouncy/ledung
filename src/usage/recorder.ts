@@ -46,6 +46,11 @@ export interface SessionFacts {
   team: string | null;
   branch: string | null;
   account?: string;
+  /**
+   * A Codex session's model as Ledung knows it (issue #580, self-check finding 1): the one asked for, else the one
+   * Codex started on. A reattached session's recorder sees no init, and a model change brings none.
+   */
+  codexModel?: string | null;
 }
 
 export interface LimitRecord {
@@ -174,7 +179,7 @@ export class UsageRecorder {
     return {
       usage: {
         sessionId: facts.sessionId, messageId: `codex:${m.threadId}:${total.totalTokens}`, at,
-        model: `codex/${this.initModel ?? 'default'}`, ...t, thinking: n(last.reasoningOutputTokens) || null, cost: null,
+        model: `codex/${facts.codexModel ?? this.initModel ?? 'default'}`, ...t, thinking: n(last.reasoningOutputTokens) || null, cost: null,
         project: facts.project, role: facts.role, team: facts.team, subagent: null, branch: facts.branch,
         account: facts.account ?? CODEX_ACCOUNT, trigger: this.trigger, machine: MACHINE, kind: 'codex',
       },

@@ -185,7 +185,7 @@ export function codexMessage(m: any, server: string): Record<string, unknown> | 
     const r = m.result;
     // The answers Ledung asks for at the start (issue #580): the plan's windows now, and the account's models.
     if (r?.rateLimits && typeof r.rateLimits === 'object') return { type: 'codex_rate_limits', snapshots: r.rateLimitsByLimitId ? Object.values(r.rateLimitsByLimitId) : [r.rateLimits] };
-    if (Array.isArray(r?.data) && r.data.every((x: any) => typeof x?.model === 'string' && Array.isArray(x.supportedReasoningEfforts))) return { type: 'codex_models', models: codexModels(r.data) };
+    if (Array.isArray(r?.data) && r.data.length && r.data.every((x: any) => typeof x?.model === 'string' && Array.isArray(x.supportedReasoningEfforts))) return { type: 'codex_models', models: codexModels(r.data) };
     return r?.thread?.id && typeof r.model === 'string'
       ? { type: 'system', subtype: 'init', session_id: r.thread.id, model: r.model, cwd: r.cwd ?? r.thread.cwd, provider: 'codex', codex_version: r.thread.cliVersion ?? null }
       : null;
@@ -302,7 +302,7 @@ export class CodexConnection implements AgentConnection {
       // The plan's windows and the account's models at once, not only after the first turn (issue #580); their answers
       // reach the session as lines like any other. Neither is needed to run, so a refusal is let go.
       void this.request('account/rateLimits/read', { threadId: this.threadId }).catch(() => {});
-      void this.request('model/list', {}).catch(() => {});
+      void this.request('model/list', { limit: 200 }).catch(() => {});
       return this.readPrompts();
     }, (e: Error) => this.ended(new Error(`Codex did not start: ${e.message}`)));
   }

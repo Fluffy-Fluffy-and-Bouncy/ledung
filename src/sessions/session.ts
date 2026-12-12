@@ -1925,6 +1925,10 @@ export class Session {
     const settings = this.codex!.settings();
     const refused = codexRefusal({ enabled: settings.enabled, runner: this.runner.kind, lockdownB: !!this.airgap });
     if (refused) throw new Error(refused);
+    // A job spends the Codex account's plan, as Codex sessions do: its usage stop holds jobs too (issue #580, self-check
+    // finding 2). Refused, not waited for: the calling session goes on with its own work.
+    const held = (this.gate.usageStops?.() ?? []).find((s) => s.holding && s.account === CODEX_ACCOUNT);
+    if (held) throw new Error(`The Codex account's usage stop holds Codex work (${held.kind.replace(/_/g, ' ')} at ${held.percent}%); nothing was run. It lifts when the window resets, or with Lift in the usage sidebar.`);
     const dataDir = userDataDir();
     const denied = codexDenied(dataDir, this.codex!.lockedFolders());
     const started = Date.now();
@@ -1975,6 +1979,7 @@ export class Session {
       branch: this.branch,
       // A Codex session's calls and limits are the Codex account's, not its project's Claude account's (issue #580).
       account: usageAccount(info),
+      ...(this.provider === 'codex' ? { codexModel: info.requestedModel ?? info.model } : {}),
     };
   }
 

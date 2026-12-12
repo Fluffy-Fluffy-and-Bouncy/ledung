@@ -5171,6 +5171,9 @@ ${firstMessage}`);
     if (info.status === 'stopping') throw new UserError('The session is stopping; change its effort once it has ended.');
     // Codex has no "max" (CODEX_EFFORTS, issue #580): it would be left out, and the session run on another level unsaid.
     if (info.provider === 'codex' && chosen === 'max') throw new UserError('Codex has no "max" effort; choose low, medium, high or xhigh.');
+    // And only one its model takes (self-check finding 3): the list model/list gave, when the model is in it.
+    const codexModel = info.provider === 'codex' ? this.codexAccounts.models().find((m) => m.id === (info.requestedModel ?? info.model)) : undefined;
+    if (codexModel && chosen && codexModel.efforts.length && !codexModel.efforts.includes(chosen)) throw new UserError(`${codexModel.name} takes ${codexModel.efforts.join(', ')}.`);
     const live = this.live.get(id);
     if (live && info.status !== 'ended') {
       try {

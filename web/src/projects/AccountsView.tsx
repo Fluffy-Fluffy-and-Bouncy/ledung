@@ -260,7 +260,7 @@ function CodexAccount({ codex, run }: { codex: CodexStatus; run: Run }) {
                     <p className="muted">Then press Check sign-in.</p>
                   </>
                 )}
-                <p className="muted">Remove takes the account out of Ledung; its folder and the sign-in in it stay.</p>
+                <p className="muted">Remove takes the account out of Ledung; its folder and the sign-in in it stay, and Codex then signs in as it does on its own (its ~/.codex folder).</p>
               </td>
             </tr>
           </tbody>

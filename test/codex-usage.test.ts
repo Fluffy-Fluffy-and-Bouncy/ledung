@@ -61,6 +61,7 @@ test("Codex's usage lines become Ledung's own lines, which are never stored or s
     { id: 'gpt-6.2-sol', name: 'GPT-6.2 Sol', isDefault: true, efforts: ['high', 'xhigh'], defaultEffort: 'high' },
   ] });
   for (const m of [usage, update, models]) assert.ok(CODEX_INTERNAL_TYPES.has(String(m.type)));
+  assert.equal(codexMessage({ id: 'y', result: { nextCursor: null, data: [] } }, 'ledung'), null, 'an empty list keeps the one known (self-check finding 4)');
   // A thread's start is still the session's init, not mistaken for a model list or limits.
   assert.equal(codexMessage({ id: 'z', result: { thread: { id: 'th-1' }, model: 'gpt-6-luna' } }, 'ledung')!.subtype, 'init');
 });
@@ -81,6 +82,10 @@ test("a Codex call is recorded as Codex's, cached input apart, once however ofte
   const second = rec.feed({ type: 'codex_usage', ...next }, 3000, FACTS).usage!;
   assert.equal(second.messageId, 'codex:th-1:30000', 'the next call is another record');
   assert.equal(second.thinking, 40);
+  // After a model change, and in a reattached session that saw no init, the session's model (self-check finding 1).
+  assert.equal(rec.feed({ type: 'codex_usage', ...SPIKE_TOKENS }, 4000, { ...FACTS, codexModel: 'gpt-6.2-sol' }).usage!.model, 'codex/gpt-6.2-sol');
+  assert.equal(new UsageRecorder().feed({ type: 'codex_usage', ...SPIKE_TOKENS }, 4000, { ...FACTS, codexModel: 'gpt-6-luna' }).usage!.model, 'codex/gpt-6-luna');
+  assert.equal(new UsageRecorder().feed({ type: 'codex_usage', ...SPIKE_TOKENS }, 4000, FACTS).usage!.model, 'codex/default');
 });
 
 test('plan windows are named by their length, not by primary or secondary; a sparse update records only what it has', () => {
@@ -182,6 +187,27 @@ test("a Codex session's host lines: its tokens recorded as Codex's against it, i
   assert.deepEqual(manager.codexStatus().models.map((m) => m.id), ['gpt-6-luna']);
 });
 
+test("a reattached Codex session's calls are recorded under the model it runs, with no init line seen", () => {
+  const s = codexSession('r1');
+  store.updateSession('r1', { model: 'gpt-6.2-sol' });
+  (s as unknown as { onHostLine(seq: number, at: number, json: string): void }).onHostLine(7, 2000, JSON.stringify({ method: 'thread/tokenUsage/updated', params: { ...SPIKE_TOKENS, threadId: 'th-r1' } }));
+  const rows = store.database.prepare("SELECT model FROM usage WHERE session_id = 'r1'").all() as { model: string }[];
+  assert.deepEqual(rows.map((r) => r.model), ['codex/gpt-6.2-sol']);
+});
+
+test("a usage stop on the Codex account holds Codex jobs too: refused with what holds them; without it they go on (self-check finding 2)", async () => {
+  const s = codexSession('j1', 'claude');
+  const job = () => (s as unknown as { codexJob(a: { prompt: string }): Promise<string> }).codexJob({ prompt: 'hi' });
+  store.addLimit({ account: CODEX_ACCOUNT, at: Date.now(), kind: 'seven_day', status: 'allowed', utilization: 0.99, resetsAt: Date.now() + 3_600_000, data: {} });
+  manager.setUsageStop(CODEX_ACCOUNT, 'seven_day', 98);
+  await assert.rejects(job(), /usage stop holds Codex work \(seven day at 98%\)/);
+  manager.setUsageStop(CODEX_ACCOUNT, 'seven_day', null);
+  // Without the stop the job gets past it (to Codex itself, which a test never runs: the program can't be found).
+  ((manager as unknown as { config: { codex: { program?: string } } }).config.codex).program = path.join(projectRoot, 'no-such-codex');
+  await assert.rejects(job(), (e: Error) => !/usage stop/.test(e.message));
+  delete ((manager as unknown as { config: { codex: { program?: string } } }).config.codex).program;
+});
+
 test('a usage stop on the Codex account holds Codex sessions and not Claude ones; one on the Claude account the reverse', () => {
   codexSession('h1');
   codexSession('h2', 'claude');
@@ -199,13 +225,15 @@ test('a usage stop on the Codex account holds Codex sessions and not Claude ones
 
 test("a Codex session's model is one of Codex's own; its effort one Codex has; Claude-only choices are refused at the start", async () => {
   codexSession('m1');
-  manager.noteCodexModels([{ id: 'gpt-6-luna', name: 'GPT-6 Luna', isDefault: true, efforts: ['low'], defaultEffort: 'low' }]);
+  manager.noteCodexModels([{ id: 'gpt-6-luna', name: 'GPT-6 Luna', isDefault: true, efforts: ['low', 'high'], defaultEffort: 'low' }]);
   store.updateSession('m1', { status: 'ended' });
   assert.equal((await manager.setModel('m1', 'gpt-6-luna')).requestedModel, 'gpt-6-luna');
   await assert.rejects(manager.setModel('m1', 'gpt-unknown'), (e: Error) => e instanceof UserError && /gpt-6-luna/.test(e.message));
   await assert.rejects(manager.setModel('m1', 'opus'), (e: Error) => e instanceof UserError);
   await assert.rejects(manager.setEffort('m1', 'max'), (e: Error) => e instanceof UserError && /no "max"/.test(e.message));
   assert.equal((await manager.setEffort('m1', 'high')).requestedEffort, 'high');
+  // Only an effort its model takes (self-check finding 3).
+  await assert.rejects(manager.setEffort('m1', 'medium'), (e: Error) => e instanceof UserError && /GPT-6 Luna takes low, high/.test(e.message));
   // At the start: a profile, a Claude model or a permission mode is Claude Code's.
   await assert.rejects(manager.start('p', 'x', { provider: 'codex', profile: 'lean' }), /profiles are Claude Code's/);
   await assert.rejects(manager.start('p', 'x', { provider: 'codex', model: 'sonnet' }), /is a Claude model/);
