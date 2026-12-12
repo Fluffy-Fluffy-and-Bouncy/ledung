@@ -23,7 +23,7 @@ import { z } from 'zod';
 import { commandFor } from '../runners/claude-program.ts';
 import type { HostConnection } from '../host/client.ts';
 import type { CodexModelInfo, PermissionChoices, PermissionMode } from '../shared/protocol.ts';
-import type { AgentConnection, AgentProvider, AgentStart, PermissionAnswer, PromptInput } from './provider.ts';
+import type { AgentConnection, AgentProvider, AgentStart, PermissionAnswer, PermissionHandler, PromptInput } from './provider.ts';
 import type { LedungToolSet } from './tools.ts';
 import { sessionConfig } from './codex-profile.ts';
 
@@ -76,6 +76,32 @@ export interface CodexExtra {
    * Without it no thread is started, resumed or cleared.
    */
   denied?: string[];
+  /**
+   * The gate a call of a Ledung tool passes before it runs (issue #604), under the tool's full name: the session's,
+   * the same one its approvals pass (start.onPermission). A deny's message is the call's answer.
+   */
+  gateTool?: PermissionHandler;
+}
+
+/**
+ * The command Codex's shell wrapper runs (issue #604): Codex sends every command as `<shell> -lc '<command>'`, which
+ * Ledung's checks for a plain command (a merge on the person's answer, an order, away mode's dev ship) never take.
+ * Only that exact form, with a bash, zsh or sh in /bin, /usr/bin, /usr/local/bin or /opt/homebrew/bin and one shell
+ * word after it, quoted as POSIX shells read it; anything else is null, and the command is judged as sent.
+ */
+export function codexShellCommand(command: string): string | null {
+  // Only a shell where the system or Homebrew keeps one: a `sh` anywhere else may be a script the session wrote
+  // (self-check finding 1), and what it runs is not the text after it.
+  const m = /^\/(?:bin|usr\/bin|usr\/local\/bin|opt\/homebrew\/bin)\/(?:bash|zsh|sh) -l?c (.+)$/s.exec(command);
+  if (!m) return null;
+  let out = '';
+  // One word: single-quoted parts, backslash escapes, plain characters, and double-quoted parts with nothing the shell
+  // would expand in them. A space outside quotes, or anything else, ends the reading: not the wrapper's form.
+  for (const part of m[1]!.matchAll(/'([^']*)'|\\([^\n])|"([^"$`\\]*)"|([\w./=:,+@%^-]+)|(.)/gs)) {
+    if (part[5] !== undefined) return null;
+    out += part[1] ?? part[2] ?? part[3] ?? part[4] ?? '';
+  }
+  return out.trim() ? out : null;
 }
 
 /** Codex's decision on an approval (CommandExecutionApprovalDecision, FileChangeApprovalDecision). */
@@ -458,6 +484,7 @@ export class CodexConnection implements AgentConnection {
         const answer = await this.start.onPermission('Bash', input, {
           signal, decisionReason: p.reason ?? undefined, requestId: approvalRequestId(p), toolUseID: p.itemId, choices,
         });
+        this.tellDeclined(answer, `the command \`${p.command}\``, signal);
         return { result: { decision: codexDecision(answer, decisions) } };
       }
       case 'item/fileChange/requestApproval': {
@@ -473,6 +500,7 @@ export class CodexConnection implements AgentConnection {
         const answer = await this.start.onPermission(CODEX_PATCH_TOOL, input, {
           signal, decisionReason: p.reason ?? undefined, requestId: approvalRequestId(p), toolUseID: p.itemId, choices,
         });
+        this.tellDeclined(answer, `the change to ${input.file_paths.join(', ')}`, signal);
         return { result: { decision: codexDecision(answer, decisions) } };
       }
       case 'item/tool/call':
@@ -484,6 +512,20 @@ export class CodexConnection implements AgentConnection {
         return { error: { code: NOT_HANDLED, message: `Ledung does not answer ${method}.` } };
     }
   }
+
+  /**
+   * Why Ledung declined an approval, for the session (issue #604): Codex's answer carries only the decision (0.175.0's
+   * CommandExecutionRequestApprovalResponse and FileChangeRequestApprovalResponse have no reason), so it goes at the
+   * start of the next prompt, as a Claude session reads a refused call's reason in its result. Not an answer that is
+   * never written (Codex settled it, or Ledung let go), nor one with nothing to say.
+   */
+  private tellDeclined(answer: PermissionAnswer, what: string, signal: AbortSignal): void {
+    if (answer.behavior !== 'deny' || !answer.message.trim() || signal.aborted) return;
+    this.told.push(`Ledung declined ${what}: ${answer.message.trim()}`);
+  }
+
+  /** What Ledung declined since the last prompt, and why (tellDeclined): said at the start of the next one. */
+  private told: string[] = [];
 
   /** A file change's changes, by item id, from item/started; its approval comes after it. */
   private readonly patches = new Map<string, unknown>();
@@ -508,6 +550,14 @@ export class CodexConnection implements AgentConnection {
     if (!t || (p.namespace ?? null) !== null) return fail(`There is no Ledung tool ${p.tool}.`);
     const parsed = z.object(t.inputSchema).safeParse(p.arguments ?? {});
     if (!parsed.success) return fail(`Invalid arguments for ${p.tool}: ${parsed.error.message}`);
+    // The session's gate first, as a Claude session's call passes its PreToolUse hook (issue #604): a pause or usage
+    // stop holds it, a stop refuses it, and a tool that is always the person's is asked of them. Its reason is the answer.
+    if (this.extra.gateTool) {
+      const answer = await this.extra.gateTool(ledungToolName(this.start.tools.name, p.tool), parsed.data as Record<string, unknown>, {
+        signal, requestId: `codex-tool:${p.callId}`, toolUseID: p.callId, choices: { session: false, denyEndsTurn: false },
+      });
+      if (answer.behavior === 'deny') return fail(answer.message.trim() || `Ledung did not run ${p.tool}.`);
+    }
     const r = await t.handler(parsed.data as never, { signal });
     return { contentItems: r.content.map((c) => ({ type: 'inputText' as const, text: c.text })), success: !r.isError };
   }
@@ -533,12 +583,14 @@ export class CodexConnection implements AgentConnection {
           this.threadId = r.thread.id;
           this.turnId = null;
           this.context = [];
+          this.told = [];
           this.stream.push({ type: 'conversation_reset' });
           this.stream.push({ type: 'result', subtype: 'success', is_error: false, num_turns: 0, duration_ms: 0, result: '' });
           continue;
         }
         const extra = await this.extra.promptContext?.(p.text).catch(() => '') ?? '';
-        const input = [...imageInput(p.images), ...(p.text ? [text(p.text)] : []), ...[...this.context.splice(0), extra].filter(Boolean).map(text)];
+        // What Ledung declined since the last prompt first (tellDeclined, issue #604), then the prompt itself.
+        const input = [...this.told.splice(0).map(text), ...imageInput(p.images), ...(p.text ? [text(p.text)] : []), ...[...this.context.splice(0), extra].filter(Boolean).map(text)];
         // The person as reviewer on every turn too (self-check of #603, finding 1): a thread reattached after a Ledung
         // restart may have been opened before #603, with no reviewer named; turn/start sets it for this turn and the rest.
         await this.request('turn/start', {
