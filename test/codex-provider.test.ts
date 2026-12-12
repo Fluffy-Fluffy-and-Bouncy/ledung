@@ -138,7 +138,7 @@ function toolSet(calls: unknown[]): LedungToolSet {
   };
 }
 
-test('a Codex session: started on a read-only thread with Ledung tools, prompts as turns, approvals and tool calls answered', async () => {
+test('a Codex session: started under Ledung\'s permission profile with Ledung tools, prompts as turns, approvals and tool calls answered', async () => {
   const { host, sent, nextSent, codexSays } = fakeHost();
   const prompts = new PromptQueue();
   const asked: { toolName: string; input: Record<string, unknown>; context: PermissionContext }[] = [];
@@ -153,7 +153,7 @@ test('a Codex session: started on a read-only thread with Ledung tools, prompts 
       return new Promise((r) => { allow = r; });
     },
   };
-  const conn: CodexConnection = await codexProvider.start(start, { program: '/opt/codex', home: '/h' });
+  const conn: CodexConnection = await codexProvider.start(start, { program: '/opt/codex', home: '/h', denied: ['/ledung-data'] });
   assert.deepEqual(launched!.args, ['app-server']);
   assert.equal(launched!.env.CODEX_HOME, '/h');
 
@@ -163,7 +163,11 @@ test('a Codex session: started on a read-only thread with Ledung tools, prompts 
   const thread = await nextSent((m) => m.method === 'thread/start');
   assert.ok(sent.some((m) => m.method === 'initialized' && m.id === undefined), 'initialized follows initialize');
   assert.equal(thread.params.approvalPolicy, 'on-request');
-  assert.equal(thread.params.sandbox, 'read-only');
+  // Ledung's profile in config, selected by default_permissions; never `sandbox` nor `permissions` (#581, spike Q3).
+  assert.equal(thread.params.sandbox, undefined);
+  assert.equal(thread.params.permissions, undefined);
+  assert.equal(thread.params.config.default_permissions, 'ledung_session');
+  assert.deepEqual(thread.params.config.permissions.ledung_session.filesystem, { '/': 'read', '/ledung-data': 'deny' });
   assert.equal(thread.params.developerInstructions, 'Ledung instructions.');
   assert.deepEqual(thread.params.dynamicTools.map((t: any) => t.name), ['spike_word']);
   assert.equal(thread.params.dynamicTools[0].inputSchema.type, 'object');
@@ -338,16 +342,19 @@ test('a resumed Codex session resumes its thread; a clear starts a new one for t
     cwd: '/w', permissionMode: 'default', env: {}, resume: 'th-old', prompts, tools: toolSet([]),
     launch: () => host, onPermission: async () => ({ behavior: 'allow' }),
   };
-  const conn = await codexProvider.start(start, { program: '/opt/codex' });
+  const conn = await codexProvider.start(start, { program: '/opt/codex', denied: ['/ledung-data'] });
   const init = await nextSent((m) => m.method === 'initialize');
   codexSays({ id: init.id, result: {} });
   const resume = await nextSent((m) => m.method === 'thread/resume');
   assert.equal(resume.params.threadId, 'th-old');
-  assert.equal(resume.params.sandbox, 'read-only');
+  // A resumed thread gets the profile again (#581): thread/resume takes config as thread/start does.
+  assert.equal(resume.params.sandbox, undefined);
+  assert.equal(resume.params.config.permissions.ledung_session.filesystem['/ledung-data'], 'deny');
   codexSays({ id: resume.id, result: { thread: { id: 'th-old' }, model: 'm' } });
   prompts.push('/clear');
   const fresh = await nextSent((m) => m.method === 'thread/start');
   assert.ok(fresh.params.dynamicTools, 'the new thread has the tools');
+  assert.equal(fresh.params.config.permissions.ledung_session.filesystem['/ledung-data'], 'deny', 'and the profile (#581)');
   codexSays({ id: fresh.id, result: { thread: { id: 'th-new' }, model: 'm' } });
   const seen: any[] = [];
   for await (const m of conn.messages) {
@@ -407,6 +414,35 @@ test("whether a session has started or can resume reads the agent's own id (conv
   assert.equal(conversationId({ provider: 'codex', threadId: 'th-1', claudeSessionId: null }), 'th-1');
   assert.equal(conversationId({ provider: 'claude', threadId: null, claudeSessionId: 'cs-1' }), 'cs-1');
   assert.equal(conversationId({ claudeSessionId: 'cs-1' }), 'cs-1', "a session from before #579 is Claude Code's");
+});
+
+test('a clear after a reattach opens its thread with the deny list; with no list no thread opens at all (#581, self-check finding 1)', async () => {
+  const reattached = async (denied: string[] | undefined) => {
+    const { host, sent, nextSent, codexSays } = fakeHost();
+    const prompts = new PromptQueue();
+    const start: AgentStart = { cwd: '/w', permissionMode: 'default', env: {}, prompts, tools: toolSet([]), launch: () => host, onPermission: async () => ({ behavior: 'allow' }) };
+    const conn = await codexProvider.start(start, { program: '', reattachThread: 'th-9', ...(denied ? { denied } : {}) });
+    prompts.push('/clear');
+    return { conn, sent, nextSent, codexSays };
+  };
+  // Given the list: the clear's new thread carries it.
+  const ok = await reattached(['/ledung-data']);
+  const fresh = await ok.nextSent((m) => m.method === 'thread/start');
+  assert.equal(fresh.params.config.permissions.ledung_session.filesystem['/ledung-data'], 'deny');
+  assert.equal(fresh.params.sandbox, undefined);
+  ok.conn.close();
+  // Without one: the clear ends the session with the reason, and no thread/start is ever sent.
+  const none = await reattached(undefined);
+  const seen: unknown[] = [];
+  await assert.rejects((async () => { for await (const m of none.conn.messages) seen.push(m); })(), /no deny list for this Codex thread/);
+  assert.ok(!none.sent.some((m) => m.method === 'thread/start'));
+  // A fresh start without a list is refused the same way, before any thread.
+  const { host, sent, nextSent, codexSays } = fakeHost();
+  const conn = await codexProvider.start({ cwd: '/w', permissionMode: 'default', env: {}, prompts: new PromptQueue(), tools: toolSet([]), launch: () => host, onPermission: async () => ({ behavior: 'allow' }) }, { program: '' });
+  const init = await nextSent((m) => m.method === 'initialize');
+  codexSays({ id: init.id, result: {} });
+  await assert.rejects((async () => { for await (const _ of conn.messages) { /* nothing shown */ } })(), /Codex did not start: Ledung has no deny list/);
+  assert.ok(!sent.some((m) => m.method === 'thread/start' || m.method === 'thread/resume'));
 });
 
 async function waitFor(cond: () => boolean): Promise<void> {

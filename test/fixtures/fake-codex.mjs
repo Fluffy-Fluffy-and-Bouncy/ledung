@@ -17,6 +17,11 @@ if (process.env.FAKE_CODEX_LOG) {
 }
 const say = (e) => process.stdout.write(`${JSON.stringify(e)}\n`);
 
+// The version a Codex session needs (issue #581's session tests run the real start checks).
+if (args[0] === '--version') {
+  process.stdout.write('codex-cli 0.175.0\n');
+  process.exit(0);
+}
 if (args[0] === 'login') {
   process.stdout.write(mode === 'signed-out' ? 'Not logged in\n' : 'Logged in using ChatGPT\n');
   process.exit(mode === 'signed-out' ? 1 : 0);

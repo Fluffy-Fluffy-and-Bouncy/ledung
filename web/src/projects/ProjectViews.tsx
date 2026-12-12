@@ -552,6 +552,7 @@ function LockdownChoice({ value, onChange, levelB, container }: { value: Setting
             Other projects' managers see only its name: they can't message it (except, at level A, to answer each of its messages once), start or stop its manager,
             or use its folders. While a project is locked, every other session on this computer is kept out of its folders: file tools on every system,
             and shell commands run in Claude Code's sandbox on macOS and Linux (not on Windows, where only the file tools are stopped).
+            A Codex session's commands run in Codex's sandbox, which keeps them out too; Codex doesn't report a command its sandbox refuses, so the page can't show one.
             Running sessions take it when Ledung restarts them, which it does as soon as each is free; their conversations are kept.
           </p>
           {b && (

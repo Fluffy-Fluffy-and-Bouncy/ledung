@@ -4,9 +4,10 @@
 // this boundary (codexMessage), so the store, the page and the session read a Codex session as they read any other.
 //
 // What keeps the person in charge (brief section 5):
-// - The thread runs in a read-only sandbox with approvals on request, so every command and every file change is asked
-//   of Ledung, which routes it as it routes Claude Code's prompts: sensitive matches only to the person, grants, the
-//   manager. Reads are not asked (spike Q3); keeping them from Ledung's data folder is card 4 of #56.
+// - The thread runs under Ledung's permission profile (codex-profile.ts, card 4 of #56) with approvals on request: it
+//   reads all but what the profile denies (Ledung's data folder, the project's sensitive files and more), and every
+//   write is asked of Ledung, which routes it as it routes Claude Code's prompts: sensitive matches only to the person,
+//   grants, the manager. Reads are not asked (spike Q3), and a command the sandbox refuses is never seen.
 // - A waiting approval survives a Ledung restart: the host keeps JSON-RPC requests and re-sends them (spike change 1).
 // - The person's answers follow the request (spike change 4): Deny is Codex's decline, or its cancel (which ends the
 //   turn) when no decline is offered; "Allow for this session" only where Codex offers one for this session alone.
@@ -22,6 +23,7 @@ import type { HostConnection } from '../host/client.ts';
 import type { CodexModelInfo, PermissionChoices, PermissionMode } from '../shared/protocol.ts';
 import type { AgentConnection, AgentProvider, AgentStart, PermissionAnswer, PromptInput } from './provider.ts';
 import type { LedungToolSet } from './tools.ts';
+import { sessionConfig } from './codex-profile.ts';
 
 /** The Codex version this provider speaks (research §4.6: app-server's protocol is per version; pin it). */
 export const CODEX_SESSION_VERSION = '0.175.0';
@@ -67,6 +69,11 @@ export interface CodexExtra {
   reattachThread?: string;
   /** Ledung's lines for a prompt (the time, the context, a delivery's context), as Claude Code's prompt hook adds them. */
   promptContext?: (text: string) => Promise<string>;
+  /**
+   * What the thread's commands are refused (sessionDenied, issue #581): the deny entries of its permission profile.
+   * Without it no thread is started, resumed or cleared.
+   */
+  denied?: string[];
 }
 
 /** Codex's decision on an approval (CommandExecutionApprovalDecision, FileChangeApprovalDecision). */
@@ -337,11 +344,16 @@ export class CodexConnection implements AgentConnection {
 
   /** A thread's settings: on start, its tools too (thread/resume takes none). */
   private threadParams(withTools: boolean): Record<string, unknown> {
+    // Fail closed (self-check of #581, finding 1): a thread is never opened without its deny list, which a reattached
+    // connection's clear would otherwise have done, reading Ledung's data folder unasked.
+    if (!this.extra.denied) throw new Error('Ledung has no deny list for this Codex thread, so it does not open one.');
     return {
       cwd: this.start.cwd,
-      // Every command and file change is asked (spike Q1's set-up): what Codex does reaches Ledung's routing.
+      // Every write is asked (spike Q1's set-up): what Codex changes reaches Ledung's routing.
       approvalPolicy: 'on-request',
-      sandbox: 'read-only',
+      // Ledung's profile, never `sandbox` (it can't be combined with one) nor the `permissions` field (it broke every
+      // turn): reads all but the denied paths, writes nothing unasked (issue #581, spike change 2).
+      config: sessionConfig(this.extra.denied),
       developerInstructions: this.start.tools.instructions,
       ...(this.model ? { model: this.model } : {}),
       ...(withTools ? { dynamicTools: codexDynamicTools(this.start.tools) } : {}),

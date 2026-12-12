@@ -210,11 +210,15 @@ export const DENIED_MARK = /^denied:(EPERM|EACCES)$/m;
  * other arguments, a profile it can't read) or a read that failed for another reason refuses the job (self-check
  * finding 1), as does a read that succeeded.
  */
-export async function sandboxHolds(program: string, env: Record<string, string>, cwd: string, denied: string[], canary: string, signal?: AbortSignal): Promise<boolean> {
+export async function sandboxHolds(
+  program: string, env: Record<string, string>, cwd: string, denied: string[], canary: string, signal?: AbortSignal,
+  // Another profile than the job's (a Codex session's, issue #581): its `-c` overrides and its name.
+  profile: { args: string[]; name: string } = { args: profileArgs(denied), name: PROFILE },
+): Promise<boolean> {
   const { command, args } = commandFor(program);
   const read = `try { process.stdout.write(require('fs').readFileSync(${JSON.stringify(canary)}, 'utf8')) } catch (e) { process.stdout.write('denied:' + e.code + '\\n') }`;
   try {
-    const r = await run(command, [...args, 'sandbox', '--cd', cwd, ...profileArgs(denied), '-P', PROFILE, '--', process.execPath, '-e', read], { env, cwd, timeoutMs: 30_000, signal });
+    const r = await run(command, [...args, 'sandbox', '--cd', cwd, ...profile.args, '-P', profile.name, '--', process.execPath, '-e', read], { env, cwd, timeoutMs: 30_000, signal });
     return DENIED_MARK.test(r.stdout) && !r.stdout.includes(CANARY_TEXT);
   } catch {
     return false;

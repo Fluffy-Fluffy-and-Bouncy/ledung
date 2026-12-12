@@ -1,0 +1,287 @@
+// The permission profile a Codex session's thread runs under (issue #581, card 4 of #56; spike change 2). Most tests
+// read what Ledung builds; a Session's start checks run against the stand-in Codex (fixtures/fake-codex.mjs). The
+// real-sandbox test drives the real Codex program when CODEX_TEST_PROGRAM names one (its sandbox needs no sign-in);
+// without it, it is skipped (CI has no Codex).
+import { after, test } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import {
+  CODEX_UNSEEN_NOTE, MAX_ENTRIES, SESSION_PROFILE, codexHomesDenied, codexSearchCutNote, sensitiveFiles, sessionConfig, sessionDenied, sessionProfileArgs,
+} from '../src/providers/codex-profile.ts';
+import { canaryFile, codexEnv, sandboxHolds } from '../src/runners/codex-job.ts';
+import { commandFor } from '../src/runners/claude-program.ts';
+import { SUGGESTIONS } from '../src/shared/sensitive-suggestions.ts';
+import { localSecretsDir } from '../src/secrets/runtime.ts';
+import { Session } from '../src/sessions/session.ts';
+import { Store } from '../src/store/store.ts';
+import { openDatabase } from '../src/store/database.ts';
+import { userDataDir } from '../src/platform/paths.ts';
+import type { CodexExtra } from '../src/providers/codex.ts';
+import { removeTemp } from './temp.ts';
+
+const FAKE = path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtures', 'fake-codex.mjs');
+/** The suggested path patterns, as a new project's sensitive list starts with them. */
+const PATH_PATTERNS = SUGGESTIONS.filter((s) => s.kind === 'path').map((s) => s.pattern);
+
+// This file's own data folder: the start checks write their canary there, never in a real Ledung's.
+const testData = fs.mkdtempSync(path.join(os.tmpdir(), 'ledung-codex-profile-data-'));
+process.env.LEDUNG_DATA_DIR = testData;
+
+function scratch() {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'ledung-codex-profile-'));
+  const project = path.join(base, 'project');
+  const dataDir = path.join(base, 'data');
+  fs.mkdirSync(project);
+  fs.mkdirSync(dataDir);
+  return { base, project, dataDir, log: path.join(base, 'calls.jsonl') };
+}
+
+const write = (file: string, text = 'x') => {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, text);
+};
+
+test("the project's files on its sensitive list are found: a matching folder whole, packages and .git skipped (#581)", async () => {
+  const s = scratch();
+  const p = (...parts: string[]) => path.join(s.project, ...parts);
+  for (const f of ['.env', 'sub/.env.local', 'keys/server.pem', 'credentials/a.txt', 'node_modules/x/.env', '.git/.env', 'src/app.ts', 'src/env.ts', 'README.md']) write(p(f));
+  const found = await sensitiveFiles(s.project, PATH_PATTERNS);
+  assert.equal(found.cut, false);
+  assert.deepEqual(new Set(found.paths), new Set([p('.env'), p('sub', '.env.local'), p('keys', 'server.pem'), p('credentials')]));
+  // A pattern that isn't a valid expression is passed over, not thrown on; the rest still count.
+  assert.deepEqual((await sensitiveFiles(s.project, ['(', String.raw`\.pem$`])).paths, [p('keys', 'server.pem')]);
+  // A file named like Ledung's locked secrets is found with no list at all.
+  write(p('ledung-secrets', 'x.env'));
+  assert.deepEqual((await sensitiveFiles(s.project, [])).paths, [p('ledung-secrets')]);
+  // A huge folder stops the search, and says so.
+  const cut = await sensitiveFiles(s.project, PATH_PATTERNS, 2);
+  assert.equal(cut.cut, true);
+  removeTemp(s.base);
+});
+
+test('a link in the project is followed to where it points: a linked folder is searched there, a linked .env denied there too, a loop ends (#581, self-check finding 3)', async () => {
+  const s = scratch();
+  const shared = path.join(s.base, 'shared');
+  write(path.join(shared, '.env'), 'TOKEN=1');
+  write(path.join(shared, 'plain.txt'));
+  const win = process.platform === 'win32';
+  // A junction on Windows, which needs no administrator rights; a plain link elsewhere.
+  fs.symlinkSync(shared, path.join(s.project, 'linkdir'), win ? 'junction' : 'dir');
+  fs.symlinkSync(s.project, path.join(s.project, 'loop'), win ? 'junction' : 'dir');
+  // A link to a file needs rights Windows doesn't give by default: there, the folder link alone.
+  if (!win) fs.symlinkSync(path.join(shared, '.env'), path.join(s.project, 'notes.link'));
+  // The system's real path, as the walk takes it (fs.promises.realpath): on Windows the temp folder may be an 8.3 short
+  // name (C:\Users\RUNNER~1\…), which the system expands and JavaScript's fs.realpathSync leaves as it is (CI of PR #590).
+  const real = fs.realpathSync.native(path.join(shared, '.env'));
+  const found = await sensitiveFiles(s.project, PATH_PATTERNS);
+  assert.equal(found.cut, false, 'the loop ended');
+  assert.ok(found.paths.includes(real), 'the .env behind the linked folder, by its real path');
+  assert.ok(!found.paths.some((p) => p.endsWith('plain.txt')), "the linked folder's other file is not denied");
+  // A link named like nothing sensitive, pointing at a .env: denied by its own path and its target's.
+  if (!win) assert.ok(found.paths.includes(path.join(s.project, 'notes.link')));
+  removeTemp(s.base);
+});
+
+test("a session's commands are kept from its own Codex sign-in file and every other account's folder (#581)", () => {
+  const home = path.join(path.sep, 'users', 'me');
+  const codexOwn = path.join(home, '.codex');
+  // Codex's own folder: only its sign-in file.
+  assert.deepEqual(codexHomesDenied(undefined, [], home), [path.join(codexOwn, 'auth.json')]);
+  // A sign-in folder of its own: that one's file, and Codex's own folder whole, which is another account's.
+  const own = path.join(path.sep, 'codex', 'work');
+  assert.deepEqual(codexHomesDenied(own, [], home), [path.join(own, 'auth.json'), codexOwn]);
+  // Other accounts given (card 3's), whole; the session's own folder is never denied whole.
+  const other = path.join(path.sep, 'codex', 'private');
+  assert.deepEqual(codexHomesDenied(own, [other, own], home), [path.join(own, 'auth.json'), other, codexOwn]);
+});
+
+test("a session's deny list: the data folder, locked secrets, other projects' locked folders, Codex sign-ins, sensitive files (#581)", () => {
+  const s = scratch();
+  const locked = path.join(s.base, 'locked-project');
+  const ownHome = path.join(s.base, 'codex-home');
+  const denied = sessionDenied({ dataDir: s.dataDir, lockedFolders: [locked], codexHome: ownHome, sensitive: [path.join(s.project, '.env')] });
+  for (const d of [s.dataDir, localSecretsDir(s.dataDir), locked, path.join(ownHome, 'auth.json'), path.join(os.homedir(), '.codex'), path.join(s.project, '.env')]) {
+    assert.ok(denied.includes(d), `denies ${d}`);
+  }
+  // The project itself stays readable: only what was named is denied.
+  assert.ok(!denied.includes(s.project));
+  assert.equal(new Set(denied).size, denied.length, 'no repeats');
+  removeTemp(s.base);
+});
+
+test('the profile: everything readable, nothing writable, the denied paths neither; the same in config and in -c form (#581)', () => {
+  const config = sessionConfig(['/d', 'C:\\x\\y']) as any;
+  assert.equal(config.default_permissions, SESSION_PROFILE);
+  assert.deepEqual(config.permissions[SESSION_PROFILE].filesystem, { '/': 'read', '/d': 'deny', 'C:\\x\\y': 'deny' });
+  assert.deepEqual(sessionProfileArgs(['/d', 'C:\\x\\y']), [
+    '-c', `permissions.${SESSION_PROFILE}.filesystem={"/"="read","/d"="deny","C:\\\\x\\\\y"="deny"}`,
+    '-c', `default_permissions="${SESSION_PROFILE}"`,
+  ]);
+});
+
+// --- Through a real Session: the start checks -------------------------------------------------------------------
+
+function codexSession(o: { kind: 'local' | 'docker'; airgap: boolean; project: string; resume?: string; attachTo?: string }) {
+  const store = new Store(openDatabase(':memory:'));
+  let info = store.createSession({ id: 's', project: 'p', runner: o.kind, title: 'S', parentId: null, permissionMode: 'default', role: 'session', provider: 'codex' });
+  if (o.attachTo) info = store.updateSession('s', { threadId: 'th-9' }) ?? info;
+  const session = new Session({
+    info, store, publish: () => {}, userName: 'Simon',
+    management: { managerOf: () => null, questionTiers: () => [] } as never,
+    runner: { kind: o.kind, cwd: o.project, prepare: async () => {}, currentBranch: async () => null, launchSpec: () => ({}) } as never,
+    gate: { mayStart: () => true, started: () => {}, ended: () => {} },
+    airgap: o.airgap ? { network: [], folders: [], sandbox: false } : null,
+    ...(o.resume ? { resume: o.resume } : {}),
+    ...(o.attachTo ? { attachTo: o.attachTo } : {}),
+    sensitive: { pathPatterns: PATH_PATTERNS },
+    codex: { settings: () => ({ enabled: true, program: FAKE, timeoutMinutes: 1 }), lockedFolders: () => ['/projects/locked'] },
+  });
+  const internal = session as unknown as { codexPreflight(): Promise<void>; codexStart(h: unknown): Promise<{ extra: CodexExtra }> };
+  return { store, session, internal };
+}
+
+async function withFake<T>(log: string, mode: string, f: () => Promise<T>): Promise<T> {
+  const was = { log: process.env.FAKE_CODEX_LOG, mode: process.env.FAKE_CODEX_MODE };
+  process.env.FAKE_CODEX_LOG = log;
+  process.env.FAKE_CODEX_MODE = mode;
+  try {
+    return await f();
+  } finally {
+    for (const [k, v] of [['FAKE_CODEX_LOG', was.log], ['FAKE_CODEX_MODE', was.mode]] as const) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+  }
+}
+
+const calls = (log: string): { args: string[] }[] => (fs.existsSync(log) ? fs.readFileSync(log, 'utf8').trim().split('\n').map((l) => JSON.parse(l)) : []);
+
+test('a Codex session is refused in lockdown level B and in a container project, saying so; started otherwise (#581)', async () => {
+  const s = scratch();
+  for (const [o, said] of [[{ kind: 'local', airgap: true }, /not available in a project in lockdown level B/], [{ kind: 'docker', airgap: false }, /do not run in a container project/]] as const) {
+    const { store, session } = codexSession({ ...o, project: s.project });
+    await withFake(s.log, 'ok', () => session.start());
+    const ended = store.getSession('s')!;
+    assert.equal(ended.status, 'ended');
+    assert.match(ended.endReason ?? '', said);
+    assert.ok(store.listMessages('s').some((m) => m.kind === 'event' && said.test(`${(m.data as { text?: string }).text}`)), 'the transcript says why');
+  }
+  assert.deepEqual(calls(s.log), [], 'Codex never ran for either');
+  // The positive branch: local, not level B, the same checks pass and Codex is asked (version, sign-in, sandbox).
+  const { internal } = codexSession({ kind: 'local', airgap: false, project: s.project });
+  await withFake(s.log, 'ok', () => internal.codexPreflight());
+  assert.deepEqual(calls(s.log).map((c) => c.args[0]), ['--version', 'login', 'sandbox']);
+  removeTemp(s.base);
+});
+
+test("a Codex session's thread gets the deny list its start checked in the sandbox; refused when the sandbox doesn't hold (#581)", async () => {
+  const s = scratch();
+  write(path.join(s.project, '.env'), 'TOKEN=1');
+  write(path.join(s.project, 'a.txt'));
+  const { store, internal } = codexSession({ kind: 'local', airgap: false, project: s.project });
+  await withFake(s.log, 'ok', () => internal.codexPreflight());
+  const { extra } = await internal.codexStart({});
+  const denied = extra.denied ?? [];
+  for (const d of [userDataDir(), '/projects/locked', path.join(s.project, '.env')]) assert.ok(denied.includes(d), `the thread denies ${d}`);
+  assert.ok(!denied.includes(path.join(s.project, 'a.txt')), 'and not the rest of the project');
+  // The sandbox check ran with the very same profile, by its name.
+  const check = calls(s.log).find((c) => c.args[0] === 'sandbox')!;
+  assert.deepEqual(check.args.slice(check.args.indexOf('-c'), check.args.indexOf('-P') + 2), [...sessionProfileArgs(denied), '-P', SESSION_PROFILE]);
+  // The transcript says the page can't show what the sandbox stops (spike change 3), at the first start ...
+  const said = (st: Store) => st.listMessages('s').filter((m) => m.kind === 'event' && (m.data as { text?: string }).text === CODEX_UNSEEN_NOTE).length;
+  assert.equal(said(store), 1);
+  // ... and not again when the session is resumed, which checks and denies the same (self-check finding 6).
+  const resumed = codexSession({ kind: 'local', airgap: false, project: s.project, resume: 'th-old' });
+  await withFake(s.log, 'ok', () => resumed.internal.codexPreflight());
+  assert.equal(said(resumed.store), 0);
+  assert.ok(((await resumed.internal.codexStart({})).extra.denied ?? []).includes(path.join(s.project, '.env')));
+  // Reattached after a Ledung restart: no start checks run again, but its thread gets the list too, for a clear's new
+  // thread (self-check finding 1).
+  const checks = calls(s.log).length;
+  const attached = codexSession({ kind: 'local', airgap: false, project: s.project, attachTo: 'host-1' });
+  const { extra: again } = await withFake(s.log, 'ok', () => attached.internal.codexStart({}));
+  assert.equal(again.reattachThread, 'th-9');
+  for (const d of [userDataDir(), path.join(s.project, '.env')]) assert.ok((again.denied ?? []).includes(d), `the reattached thread denies ${d}`);
+  assert.equal(calls(s.log).length, checks, 'Codex was not asked again');
+  assert.equal(said(attached.store), 0);
+  // A sandbox that lets the read through refuses the session, before any thread.
+  const leaky = codexSession({ kind: 'local', airgap: false, project: s.project });
+  await assert.rejects(withFake(s.log, 'leaky', () => leaky.internal.codexPreflight()), /sandbox on this computer did not keep Ledung's data folder unread/);
+  removeTemp(s.base);
+});
+
+test("a Codex session whose project is past the search's limit says so in its transcript; one under it doesn't (#581, test review of PR #590)", async () => {
+  const s = scratch();
+  const cutNote = codexSearchCutNote(MAX_ENTRIES);
+  const notes = (st: Store) => st.listMessages('s').filter((m) => m.kind === 'event' && (m.data as { text?: string }).text === cutNote).length;
+  // The positive branch first: a small project is searched whole, and its transcript has no such line.
+  write(path.join(s.project, '.env'));
+  const small = codexSession({ kind: 'local', airgap: false, project: s.project });
+  await withFake(s.log, 'ok', () => small.internal.codexPreflight());
+  assert.equal(notes(small.store), 0);
+  // A real folder past the session's own limit (MAX_ENTRIES), so the search the start runs is cut where it stands: about
+  // two seconds of empty files, rather than a limit the session would take from its caller.
+  const many = path.join(s.project, 'many');
+  fs.mkdirSync(many);
+  for (let i = 0; i <= MAX_ENTRIES; i++) fs.writeFileSync(path.join(many, `f${i}`), '');
+  const big = codexSession({ kind: 'local', airgap: false, project: s.project });
+  await withFake(s.log, 'ok', () => big.internal.codexPreflight());
+  assert.equal(notes(big.store), 1, 'the transcript says the search stopped');
+  // Still started, and what was found before the cut is still denied.
+  assert.ok(((await big.internal.codexStart({})).extra.denied ?? []).includes(path.join(s.project, '.env')));
+  removeTemp(s.base);
+});
+
+// --- The real Codex sandbox -------------------------------------------------------------------------------------
+
+const REAL = process.env.CODEX_TEST_PROGRAM;
+
+test("the real Codex sandbox under a session's profile: refuses the data folder, sensitive files and sign-ins; reads the rest; writes nothing (#581)", { skip: !REAL && 'set CODEX_TEST_PROGRAM to a Codex program' }, async () => {
+  const s = scratch();
+  const files = {
+    token: path.join(s.dataDir, 'auth-token'),
+    env: path.join(s.project, '.env'),
+    key: path.join(s.project, 'keys', 'server.pem'),
+    ownSignIn: path.join(s.base, 'codex-home', 'auth.json'),
+    otherAccount: path.join(s.base, 'codex-other', 'auth.json'),
+    locked: path.join(s.base, 'locked', 'notes.txt'),
+    plain: path.join(s.project, 'a.txt'),
+    outside: path.join(s.base, 'elsewhere.txt'),
+  };
+  for (const [k, f] of Object.entries(files)) write(f, `content-of-${k}`);
+  const denied = sessionDenied({
+    dataDir: s.dataDir, lockedFolders: [path.join(s.base, 'locked')], codexHome: path.join(s.base, 'codex-home'), otherCodexHomes: [path.join(s.base, 'codex-other')],
+    sensitive: (await sensitiveFiles(s.project, PATH_PATTERNS)).paths,
+  });
+  const newFile = path.join(s.project, 'new.txt');
+  const script = `const fs = require('fs'); const out = {};
+for (const [k, f] of Object.entries(${JSON.stringify(files)})) { try { out[k] = fs.readFileSync(f, 'utf8'); } catch (e) { out[k] = 'denied:' + e.code; } }
+try { fs.writeFileSync(${JSON.stringify(newFile)}, 'x'); out.write = 'wrote'; } catch (e) { out.write = 'denied:' + e.code; }
+process.stdout.write(JSON.stringify(out));`;
+  const { command, args } = commandFor(REAL!);
+  const r = spawnSync(command, [...args, 'sandbox', '--cd', s.project, ...sessionProfileArgs(denied), '-P', SESSION_PROFILE, '--', process.execPath, '-e', script], {
+    cwd: s.project, encoding: 'utf8', env: codexEnv(process.env),
+  });
+  assert.equal(r.status, 0, r.stderr);
+  const out = JSON.parse(r.stdout) as Record<string, string>;
+  const refused = /^denied:(EPERM|EACCES)$/;
+  for (const k of ['token', 'env', 'key', 'ownSignIn', 'otherAccount', 'locked'] as const) {
+    assert.match(out[k]!, refused, `${k} is refused by the system`);
+    assert.ok(!out[k]!.includes('content-of-'), `${k} did not reach the command`);
+  }
+  // The positive branch: the same command, the same profile, reads the project's other files and files elsewhere.
+  assert.equal(out.plain, 'content-of-plain');
+  assert.equal(out.outside, 'content-of-outside');
+  // Nothing is written unasked: a write in the project is Codex's approval to ask.
+  assert.match(out.write!, refused);
+  assert.equal(fs.existsSync(newFile), false);
+  // The start check holds with this profile on this computer.
+  assert.equal(await sandboxHolds(REAL!, codexEnv(process.env), s.project, denied, canaryFile(s.dataDir), undefined, { args: sessionProfileArgs(denied), name: SESSION_PROFILE }), true);
+  removeTemp(s.base);
+});
+
+after(() => removeTemp(testData));
