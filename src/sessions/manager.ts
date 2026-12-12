@@ -136,7 +136,7 @@ import { RunStore } from './run-store.ts';
 import type { FlowRun } from '../shared/flow-run.ts';
 import type { RunBlock, SessionStatus } from '../shared/protocol.ts';
 import { conversationId, type CodexModelInfo, type CodexStatus, type ProviderId } from '../shared/protocol.ts';
-import { AGENTS, agentOn, PROVIDER_IDS, type AgentDef } from '../shared/agents.ts';
+import { AGENTS, agentName, agentOn, PROVIDER_IDS, type AgentDef } from '../shared/agents.ts';
 import { codexEnv, findCodex, signedIn as codexSignedIn } from '../runners/codex-job.ts';
 import { usageAccount } from '../usage/recorder.ts';
 import type { ProposeHandlers, RunHandlers } from './tools.ts';
@@ -3943,6 +3943,7 @@ export class SessionManager {
       updateProject: (name, config) => void this.updateProject(name, config),
       renameProject: (name, to) => void this.renameProject(name, to),
       agentStatus: (id) => this.agentStatus(id),
+      projects: () => this.projectStore.list().map((p) => p.config),
     };
   }
 
@@ -4412,14 +4413,16 @@ export class SessionManager {
     const projectAgent = opts.role !== 'manager' && !opts.runBlock ? project.agent : undefined;
     if (projectAgent !== undefined && !(PROVIDER_IDS as readonly string[]).includes(projectAgent)) throw new UserError(`The project "${project.name}" runs its workers on "${projectAgent}", an agent this Ledung doesn't know; change it in the Ledung Helper (set_project_basics agent).`);
     const provider = opts.provider ?? (projectAgent as ProviderId | undefined) ?? 'claude';
+    // A refusal below for a session the project made Codex says so (code review minor 2).
+    const why = opts.provider === undefined && projectAgent !== undefined && provider !== 'claude' ? ` (The project "${project.name}" runs its workers on ${agentName(provider)}; give provider "claude" for a Claude Code session.)` : '';
     // What a Codex session can't be in v1 (research for #56 §3.3) is refused here, with nothing made; the rest (Codex
     // switched off, not found, not signed in) is the session's own start, which says so in its chat.
     if (provider === 'codex' && opts.role === 'manager') throw new UserError('A manager runs on Claude Code; Codex sessions are workers only for now.');
-    if (provider === 'codex' && project.runner === 'docker') throw new UserError('Codex sessions do not run in a container project yet.');
+    if (provider === 'codex' && project.runner === 'docker') throw new UserError(`Codex sessions do not run in a container project yet.${why}`);
     // Profiles, plugins and skills are Claude Code's (issue #580); so are its model names and permission modes.
-    if (provider === 'codex' && opts.profile && opts.profile !== 'full') throw new UserError('Session profiles are Claude Code\'s; a Codex session runs without one.');
-    if (provider === 'codex' && opts.model && (MODEL_CHOICES as readonly string[]).includes(opts.model)) throw new UserError(`"${opts.model}" is a Claude model; a Codex session takes one of Codex's models, or none for Codex's default.`);
-    if (provider === 'codex' && opts.permissionMode && opts.permissionMode !== 'default') throw new UserError('A Codex session has no permission modes: every command and file change it makes is asked.');
+    if (provider === 'codex' && opts.profile && opts.profile !== 'full') throw new UserError(`Session profiles are Claude Code's; a Codex session runs without one.${why}`);
+    if (provider === 'codex' && opts.model && (MODEL_CHOICES as readonly string[]).includes(opts.model)) throw new UserError(`"${opts.model}" is a Claude model; a Codex session takes one of Codex's models, or none for Codex's default.${why}`);
+    if (provider === 'codex' && opts.permissionMode && opts.permissionMode !== 'default') throw new UserError(`A Codex session has no permission modes: every command and file change it makes is asked.${why}`);
     const effort = chosenEffort(opts.effort);
     // Managers work in the project folder, so the project keeps one place for its manager.
     if (opts.cwd !== undefined && opts.role === 'manager') throw new UserError('A manager always works in the project folder.');

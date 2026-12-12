@@ -43,6 +43,8 @@ export interface SettingsCtx {
   renameProject(name: string, to: string): void;
   /** The agents Ledung can run (shared/agents.ts, issue #598); left out: AGENTS. A test gives a stand-in. */
   agents?: readonly AgentDef[];
+  /** Every project's settings (the page's too, not only the config file's); left out: the config's. */
+  projects?(): ProjectConfig[];
   /** What Ledung knows of an agent's accounts and sign-in, in a line (never a secret); null: nothing to say. */
   agentStatus?(id: string): string | null;
 }
@@ -646,15 +648,17 @@ function agentPlan(ctx: SettingsCtx, agent: AgentDef, part: AgentPart, value: un
         : `${agent.name}'s sessions then sign in with that folder: its account, its plan and its own settings.`;
   }
   // Projects whose workers run on it, when it goes off: their new workers are refused until it is on again.
-  const users = part === 'on' && after === false ? (ctx.config().projects ?? []).filter((p) => p.agent === agent.id).map((p) => `"${p.name}"`) : [];
+  const users = part === 'on' && after === false ? (ctx.projects?.() ?? ctx.config().projects ?? []).filter((p) => p.agent === agent.id).map((p) => `"${p.name}"`) : [];
   const restart = SETTING_RELOAD[place.key as SettingName] === 'restart';
   const label = `${agent.name}${what || ' on or off'}`;
+  // Said in the tool's answer, which the Helper passes on (code review finding 1): the plan's changes reach no one.
+  const usersNote = users.length ? ` ${users.join(', ')} ${users.length === 1 ? 'runs its' : 'run their'} workers on ${agent.name}: new workers there can't start until it is on again, or until set_project_basics moves them to another agent; tell them so.` : '';
   return {
-    label, changes: [`${change}${users.length ? ` (its workers' projects: ${users.join(', ')}; their new workers can't start until it is on again)` : ''}`], opens, risk, restart,
+    label, changes: [`${change}${users.length ? ` (its workers' projects: ${users.join(', ')})` : ''}`], opens, risk, restart,
     apply: () => {
       writeConfig(file, raw);
       ctx.reloadConfig();
-      return `Saved ${label} in the config file${restart ? '; it applies after Restart Ledung' : ', and it applies now'}.`;
+      return `Saved ${label} in the config file${restart ? '; it applies after Restart Ledung' : ', and it applies now'}.${usersNote}`;
     },
   };
 }

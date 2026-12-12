@@ -27,7 +27,7 @@ import type { TraySwitch } from '../platform/tray.ts';
 import { capTurnCores, typicalCosts } from '../resources/typical.ts';
 import { BoardError } from '../board/types.ts';
 import type { ProjectConfig } from '../config.ts';
-import type { DesktopAppInfo, Overview, Priority, UsageFilter, UsagePeriod } from '../shared/protocol.ts';
+import type { DesktopAppInfo, Overview, Priority, ProviderId, UsageFilter, UsagePeriod } from '../shared/protocol.ts';
 import { isRequest, type AnswerParts } from '../shared/requests.ts';
 import type { SecretLifetime } from '../shared/secrets.ts';
 import { levelProblem, NO_LOCKDOWN } from '../projects/lockdown.ts';
@@ -2551,9 +2551,7 @@ export class LedungServer {
           role: body.role === 'manager' ? 'manager' : 'session',
           // The page's New session choice; left out: the project's (#20).
           profile: typeof body.profile === 'string' && body.profile ? body.profile : undefined,
-          // The agent (issue #579): the page's own choice, "codex" or Claude Code; never the project's default for
-          // managers' workers (issue #598), so the page's New session stays what it says.
-          provider: body.provider === 'codex' ? 'codex' : 'claude',
+          provider: pageStartProvider(body),
           // Typed here: it can name a manager's Settings action (issue #263).
           here: !this.guard.isPublic(req),
         });
@@ -3200,6 +3198,14 @@ function isStringRecord(v: unknown): v is Record<string, string> {
 }
 
 /** A project's settings from the page; checked by the project store. */
+/**
+ * The agent of a session started from the page (issue #579): its own choice, "codex" or Claude Code, always named, so a
+ * project's default for its managers' workers (issue #598) never turns the page's plain New session into another agent.
+ */
+export function pageStartProvider(body: Record<string, unknown>): ProviderId {
+  return body.provider === 'codex' ? 'codex' : 'claude';
+}
+
 function projectFrom(body: Record<string, unknown>): ProjectConfig {
   return body as unknown as ProjectConfig;
 }
