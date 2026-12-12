@@ -308,6 +308,10 @@ test('a network approval (no command) is not asked as an empty Bash call; a rena
   codexSays({ method: 'item/commandExecution/requestApproval', id: 7, params: { itemId: 'n1', threadId: 'th-9', turnId: 't1', command: null, cwd: null, networkApprovalContext: { host: 'example.com' }, availableDecisions: ['accept', 'acceptForSession', 'decline', 'cancel'] } });
   assert.deepEqual((await nextSent((m) => m.id === 7 && m.result)).result, { decision: 'decline' });
   assert.equal(asked.length, 0, 'not asked');
+  // Input for a running terminal: its command is the terminal's, not what is written, so it is not asked as that.
+  codexSays({ method: 'item/commandExecution/requestApproval', id: 10, params: { itemId: 's1', threadId: 'th-9', turnId: 't1', kind: 'writeStdin', command: 'python3', cwd: '/w', availableDecisions: ['accept', 'decline', 'cancel'] } });
+  assert.deepEqual((await nextSent((m) => m.id === 10 && m.result)).result, { decision: 'decline' });
+  assert.equal(asked.length, 0, 'not asked');
   // A rename to .env: the destination meets the sensitive check; the latest patchUpdated is what is asked.
   codexSays({ method: 'item/started', params: { item: { type: 'fileChange', id: 'fc-3', changes: [{ path: '/w/notes.txt', kind: { type: 'update', move_path: null }, diff: '' }] } } });
   codexSays({ method: 'item/fileChange/patchUpdated', params: { threadId: 'th-9', turnId: 't1', itemId: 'fc-3', changes: [{ path: '/w/notes.txt', kind: { type: 'update', move_path: '/w/.env' }, diff: '' }] } });

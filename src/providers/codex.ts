@@ -393,8 +393,11 @@ export class CodexConnection implements AgentConnection {
       case 'item/commandExecution/requestApproval': {
         const { decisions, choices } = approvalChoices(p.availableDecisions);
         // A network approval comes with no command (networkApprovalContext instead): not offered by Ledung yet, as
-        // Codex's other grant requests aren't. Asked as Bash "", its session grant would cover every command.
-        if (p.networkApprovalContext || typeof p.command !== 'string' || !p.command.trim()) return { result: { decision: codexDecision({ behavior: 'deny', message: '' }, decisions) } };
+        // Codex's other grant requests aren't. Asked as Bash "", its session grant would cover every command. Input
+        // for a running terminal (kind writeStdin) doesn't carry the input: asked as its command, a grant or a person
+        // would allow text nobody saw (self-check round 3); declined too, as any kind this version doesn't name.
+        const kind = p.kind ?? 'command';
+        if ((kind !== 'command' && kind !== 'humanCommand') || p.networkApprovalContext || typeof p.command !== 'string' || !p.command.trim()) return { result: { decision: codexDecision({ behavior: 'deny', message: '' }, decisions) } };
         const input = { command: p.command, ...(p.cwd ? { cwd: p.cwd } : {}) };
         const answer = await this.start.onPermission('Bash', input, {
           signal, decisionReason: p.reason ?? undefined, requestId: approvalRequestId(p), toolUseID: p.itemId, choices,
