@@ -336,6 +336,8 @@ const LocalProject = z.object({
   flowChecks: FlowChecksSetting,
   /** The Claude account its manager and sessions use; none: whatever Claude Code is logged in as. */
   account: z.string().min(1).optional(),
+  /** The agent its workers run on when started without one (issue #598), an id of shared/agents.ts; none: Claude Code. */
+  agent: z.string().min(1).optional(),
   /** The session profile its manager and its sessions start with (#20); none: the config's default. */
   profiles: RoleProfilesSetting.optional(),
   /** Which of the user's own skills its manager and sessions get (#300); none: Settings' defaults. */
@@ -386,6 +388,7 @@ const DockerProject = z.object({
   worktreeSetup: z.string().min(1).max(2000).optional(),
   flowChecks: FlowChecksSetting,
   account: z.string().min(1).optional(),
+  agent: z.string().min(1).optional(),
   profiles: RoleProfilesSetting.optional(),
   skills: SkillChoicesSetting.optional(),
   lockdown: LockdownSetting,

@@ -276,7 +276,11 @@ export function SetupStepCard({ helper, run, onOpen }: { helper: HelperInfo; run
   const [text, setText] = useState('');
   const [mode, setMode] = useState<'none' | 'folder' | 'new' | 'own'>('none');
   const [github, setGithub] = useState(false);
-  const [basics, setBasics] = useState({ model: 'sonnet', effort: '', mode: 'default' });
+  const [basics, setBasics] = useState({ model: 'sonnet', effort: '', mode: 'default', agent: '' });
+  // The agents switched on (issue #598): the accounts card names each, and with more than one the basics card asks which
+  // one the project's workers run on. Claude Code is always there.
+  const agents = helper.agents?.length ? helper.agents : [{ id: 'claude', name: 'Claude Code', maker: 'Anthropic' }];
+  const workerAgent = agents.find((a) => a.id === basics.agent) ?? agents[0]!;
   // Pressed once: the card waits for the helper (it is keyed by the step, so the next step's starts fresh); round 1, 14.
   const [pressed, setPressed] = useState(false);
   const box = useRef<HTMLDivElement>(null);
@@ -332,12 +336,15 @@ export function SetupStepCard({ helper, run, onOpen }: { helper: HelperInfo; run
         }
       }), 'Save'));
     case 'accounts':
-      return card('Claude accounts', (
-        <div className="helper-step-controls">
-          {button("This computer's own login is fine", "This computer's own Claude login is fine.", 'done', true)}
-          <button className="small" onClick={() => onOpen('settings:claude')}>Open Accounts</button>
-          {button('I added an account', 'I added an account.', 'done')}
-        </div>
+      return card(agents.length > 1 ? 'Accounts' : 'Claude accounts', (
+        <>
+          {agents.length > 1 && <p className="muted">Each agent signs in with its own account: {agents.map((a) => `${a.name} (${a.maker})`).join(', ')}. You sign in yourself, on the Accounts page.</p>}
+          <div className="helper-step-controls">
+            {button(agents.length > 1 ? 'Fine as it is' : "This computer's own login is fine", agents.length > 1 ? 'The accounts are fine as they are.' : "This computer's own Claude login is fine.", 'done', true)}
+            <button className="small" onClick={() => onOpen('settings:claude')}>Open Accounts</button>
+            {button(agents.length > 1 ? 'I added and signed in' : 'I added an account', agents.length > 1 ? 'I added the accounts and signed in.' : 'I added an account.', 'done')}
+          </div>
+        </>
       ));
     case 'project':
       return card('Your first project', mode === 'folder'
@@ -362,8 +369,9 @@ export function SetupStepCard({ helper, run, onOpen }: { helper: HelperInfo; run
           <Pick label="Model" options={MODELS} value={basics.model} onPick={(m) => setBasics({ ...basics, model: m })} />
           <Pick label="Effort" options={EFFORTS} value={basics.effort} onPick={(e) => setBasics({ ...basics, effort: e })} />
           <Pick label="Permissions for new sessions" options={MODES} value={basics.mode} onPick={(m) => setBasics({ ...basics, mode: m })} />
+          {agents.length > 1 && <Pick label="Its workers run on" options={agents.map((a) => ({ v: a.id, label: a.name, hint: a.id === 'claude' ? 'Its manager always does' : `${a.maker}'s agent` }))} value={workerAgent.id} onPick={(a) => setBasics({ ...basics, agent: a })} />}
           <div className="helper-step-controls">
-            {button('Use these', `Set ${project} to ${MODELS.find((m) => m.v === basics.model)!.label}, ${basics.effort ? `${basics.effort} effort` : "Claude Code's default effort"}, and the ${picked.label} mode.`, undefined, true)}
+            {button('Use these', `Set ${project} to ${MODELS.find((m) => m.v === basics.model)!.label}, ${basics.effort ? `${basics.effort} effort` : "Claude Code's default effort"}, and the ${picked.label} mode${workerAgent.id !== agents[0]!.id ? `, with its workers on ${workerAgent.name}` : ''}.`, undefined, true)}
           </div>
         </>
       ));

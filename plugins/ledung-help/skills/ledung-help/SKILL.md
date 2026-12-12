@@ -48,9 +48,11 @@ Ledung runs several Claude Code sessions on the person's own computer and shows 
 - A workflow is changed only by the person: in the builder on the workflow page, or by **accepting a review** of a proposed change (before and after diagrams); **Changes needed** sends it back.
 - A good first workflow is small: the manager takes the task in, a session builds it, another reviews, the person checks the result.
 
-## Claude accounts
+## Agents and accounts
 
-- An **account** is a Claude sign-in (Settings → Claude & usage → **Accounts**). The computer's own Claude Code login is the default and is enough to start. Add accounts to run some projects on another subscription; each is signed in once with the command the page shows (Claude Code's own `/login`, or a long-lived token). Ledung never sees a sign-in token. A project runs on one account (project tab → General → Claude account).
+- **Agents**: Ledung runs **Claude Code** (Anthropic), always on, since every manager runs on it, and **Codex** (OpenAI), off until switched on. Each has a program (Claude Code: the installed one, the one bundled with Ledung, or a full path; Codex: `codex` on the PATH or a full path) and Codex a sign-in folder (its own Codex account, or a folder set in the config). The Ledung Helper switches an agent on or changes its program or folder; each such change waits for the person's approval card with the before → after and the risk. Installing an agent's program is the person's own.
+- A **project's workers** (the sessions its manager starts) run on one of the agents switched on: Claude Code unless the project says another. Its manager stays on Claude Code. Changing it waits for the person's approval card, like changing its account. A Codex worker doesn't run in a container project yet.
+- An **account** is an agent's sign-in (Settings → Claude & usage → **Accounts**). For Claude Code, the computer's own login is the default and is enough to start; add accounts to run some projects on another subscription, each signed in once with the command the page shows (Claude Code's own `/login`, or a long-lived token). A project runs on one Claude account (project tab → General → Claude account). For Codex, one **Codex account** per computer: **Add Codex account**, then sign in with Codex's own login in a terminal (the page shows the command) and **Check sign-in**. Ledung never sees a sign-in, and the Helper never handles one: it shows a link to Accounts, where the person signs in.
 - **Usage stops** hold new work when a plan window gets this full.
 
 ## Phone and other computers
@@ -73,4 +75,4 @@ Once a day an npm-installed Ledung sends only a random install ID, its version, 
 
 ## What the Ledung Helper can and can't do
 
-It can add and create projects and change their settings (model, effort, permission mode, account, sensitive list, grant, workflow settings), propose a first workflow for the person's review, set the person's name, and show cards for choices, folders, shortcuts, the check-in and phones. Everything that creates a project or loosens what reaches the person waits for the person's approval card. It can't read project files, secrets, or other sessions and chats, can't start sessions, and never touches a locked project.
+It can add and create projects and change their settings (model, effort, permission mode, account, the agent its workers run on, sensitive list, grant, workflow settings), switch an agent on and set its program and sign-in folder, propose a first workflow for the person's review, set the person's name, and show cards for choices, folders, shortcuts, the check-in and phones. Everything that creates a project or loosens what reaches the person waits for the person's approval card. It can't read project files, secrets, or other sessions and chats, can't start sessions, and never touches a locked project.
