@@ -188,7 +188,7 @@ test('Codex is switched on only through the approval card, then a project moves 
   assert.equal((await run('set_project_basics', basics)).error, true, 'not without the person');
   allow('set_project_basics', basics, move.reason);
   const saved = await run('set_project_basics', basics);
-  assert.match(saved.text, /Saved agent for "shop"/);
+  assert.match(saved.text, /^Saved agent for "shop"\. New workers its manager starts run on Codex; sessions already started, resumed ones too, keep their agent\.$/);
   const shop = manager.projects().find((p) => p.name === 'shop')!;
   assert.equal(shop.agent, 'codex');
   assert.match((await run('list_projects', {})).text, /"shop".*workers run on Codex/);

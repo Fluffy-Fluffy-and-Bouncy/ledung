@@ -2049,7 +2049,9 @@ ${note}`);
     } catch (e) {
       throw new ManagementError(`These settings can't be saved: ${(e as Error).message}`);
     }
-    return `Saved ${changed.join(', ')} for "${patch.project}". Its manager and sessions get them when they next start or resume; running ones keep theirs.`;
+    // A session keeps the agent it started on, resumed too (issue #598 loopback: the Helper said otherwise).
+    const agentLine = changed.includes('agent') ? ` New workers its manager starts run on ${agentName(after.agent ?? 'claude')}; sessions already started, resumed ones too, keep their agent.` : '';
+    return `Saved ${changed.join(', ')} for "${patch.project}".${changed.some((k) => k !== 'agent') ? ' Its manager and sessions get them when they next start or resume; running ones keep theirs.' : ''}${agentLine}`;
   }
 
   /** Another project than the manager's own: its own manager is itself, and its own sessions use start_session. */
