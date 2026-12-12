@@ -270,10 +270,9 @@ export class FlowRuns {
    * it; it never reports a step.
    */
   async startForPerson(project: string, args: StartArgs): Promise<string> {
-    const managerId = this.p.managerOf(project);
-    const manager = managerId ? this.p.getSession(managerId) : undefined;
-    // The manager reports every step; a run nobody coordinates would stand at its first block for good.
-    if (!managerId || !manager || manager.archivedAt) throw new FlowRunError(`${project} has no manager to coordinate a run: its manager is started first (the project's Manager page), then the run.`);
+    const problem = this.coordinatorProblem(project);
+    if (problem) throw new FlowRunError(problem);
+    const managerId = this.p.managerOf(project)!;
     const { id, text } = await this.startIn(project, managerId, args);
     const run = this.p.runs.get(id)!;
     this.tellCoordinator(run, `Ledung: ${this.p.userName} started ${runLabel(run)} through the Ledung Helper, and you coordinate it. ${text}`);
@@ -286,6 +285,17 @@ export class FlowRuns {
     const titleOf = (b: string | null) => (b && flows?.flows.get(now.flow)?.blocks.find((x) => x.id === b)?.title) || b || '';
     const waits = this.waitsOn(now, flows);
     return `Started ${runLabel(now)} in the flow "${flows?.titles.get(now.flow) ?? now.flow}": ${this.stateLine(now, titleOf)}. Its ${this.who(managerId)} coordinates it and was told what to do there.${waits ? ` It waits on ${waits}.` : ''}`;
+  }
+
+  /**
+   * Why the project's manager can't coordinate a run the person starts (#600), or null. The manager reports every step,
+   * so a run nobody coordinates would stand at its first block for good. Asked by start_run's hook too, so no approval
+   * card is shown for a start that would then be refused (self-check, finding 2).
+   */
+  coordinatorProblem(project: string): string | null {
+    const managerId = this.p.managerOf(project);
+    const manager = managerId ? this.p.getSession(managerId) : undefined;
+    return !manager || manager.archivedAt ? `${project} has no manager to coordinate a run: its manager is started first (the project's Manager page), then the run.` : null;
   }
 
   /**

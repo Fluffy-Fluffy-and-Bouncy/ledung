@@ -138,7 +138,8 @@ export function startRunKey(helperId: string, args: StartRunArgs): string {
 
 /** What the person's approval card for a start says (#600); the run's own steps then start sessions unasked. */
 export function startRunRule(args: StartRunArgs): string {
-  return `starting the run "${args.title}"${args.ref ? ` (${args.ref})` : ''} in ${args.project}'s workflow${args.flow ? ` (flow "${args.flow}")` : ''}, whose steps start sessions`;
+  // again: said on the card, since it starts a second run on a ref that has one under way (self-check, finding 3).
+  return `starting the run "${args.title}"${args.ref ? ` (${args.ref})` : ''} in ${args.project}'s workflow${args.flow ? ` (flow "${args.flow}")` : ''}, whose steps start sessions${args.again && args.ref ? `, though a run for ${args.ref} may be under way already` : ''}`;
 }
 
 /** The helper's instructions: what it is, what it may do, and how it works with cards and the steps. */

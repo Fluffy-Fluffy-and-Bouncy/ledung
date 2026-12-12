@@ -3990,6 +3990,8 @@ export class SessionManager {
     if ('problem' in parsed) return { deny: `start_run: ${parsed.problem}` };
     try {
       this.helperRunsProject(parsed.args.project);
+      const problem = this.flowRuns.coordinatorProblem(parsed.args.project);
+      if (problem) return { deny: problem };
       return await this.flowRuns.startsSessions(parsed.args.project, parsed.args.flow) ? { ask: startRunRule(parsed.args) } : { allow: true };
     } catch (e) {
       return { deny: (e as Error).message };
@@ -4170,9 +4172,10 @@ export class SessionManager {
         return this.flowRuns.statusForPerson(name, run);
       },
       startRun: async (args) => {
+        // The Allow is used up first, so a refusal below leaves none for a later identical call (self-check, finding 4).
+        const approved = this.takeRunStartApproval(startRunKey(id, args));
         this.helperRunsProject(args.project);
         // Checked again here, not only in the hook: a run whose steps start sessions starts only on the person's Allow.
-        const approved = this.takeRunStartApproval(startRunKey(id, args));
         if (!approved && await this.flowRuns.startsSessions(args.project, args.flow)) {
           throw new Error(`This run's steps start sessions, so it waits for ${this.config.userName}'s approval card, and they did not allow it; nothing was started. Call start_run again to ask them.`);
         }

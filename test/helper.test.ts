@@ -326,10 +326,13 @@ test("runs (#600): the helper reads a project's runs and starts one; one whose s
   // Its manager was told what to do, in its inbox; the helper's chat shows the start.
   assert.ok(store.undeliveredInbox(managerOf('shop')).some((m) => /started run-1 "Fix the cart" \(#7\) through the Ledung Helper, and you coordinate it/.test(m.text)));
   assert.ok(store.listMessages(id).some((m) => m.kind === 'event' && /Ledung Helper: Started run-1/.test(String(m.data.text))));
-  // The Allow is used up: the same start again is refused (one run per ref aside, with again).
-  const twice = await run(id, 'start_run', { ...fix, again: true });
+  // The Allow is used up: exactly the same start again is refused for want of one, before one run per ref is looked at.
+  const twice = await run(id, 'start_run', fix);
   assert.equal(twice.error, true);
-  assert.match(twice.text, /did not allow it/);
+  assert.match(twice.text, /did not allow it; nothing was started/);
+  assert.equal(manager.flowRuns.list('shop').length, 1);
+  // A second run on a ref under way says so on its card.
+  assert.match((await hook(id, 'start_run', { ...fix, again: true })).reason, /whose steps start sessions, though a run for #7 may be under way already$/);
   assert.match((await run(id, 'workflow_runs', { project: 'shop', run: 'run-1' })).text, /\nIt waits on its coordinator, manager "Manager: shop", who does "Plan" or sees it through\.\n/);
 
   // Steps that start no session: let through, and started at once.
@@ -337,7 +340,10 @@ test("runs (#600): the helper reads a project's runs and starts one; one whose s
   const calm = await run(id, 'start_run', { project: 'calm', title: 'Tidy' });
   assert.equal(calm.error, false, calm.text);
   assert.match(calm.text, /^Started run-\d+ "Tidy" in the flow "Calm"/);
-  // No manager to coordinate it: refused, nothing started.
+  // No manager to coordinate it: the hook refuses before any card (it checks this before the flow), and nothing starts.
+  const noManagerHook = await hook(id, 'start_run', { project: 'bare', title: 'Tidy' });
+  assert.equal(noManagerHook.decision, 'deny');
+  assert.match(noManagerHook.reason, /bare has no manager to coordinate a run/);
   const bare = await run(id, 'start_run', { project: 'bare', title: 'Tidy' });
   assert.equal(bare.error, true);
   assert.match(bare.text, /bare has no manager to coordinate a run/);
