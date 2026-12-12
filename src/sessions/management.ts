@@ -10,6 +10,7 @@ import { dimLabel, formatDim } from '../resources/limits.ts';
 import type { Store } from '../store/store.ts';
 import { effortLevel, HELPER, unknownEffort } from '../shared/protocol.ts';
 import { applyBasics, basicsKey, basicsLoosening, basicsRule, parseBasics, type BasicsPatch } from './helper.ts';
+import type { ProviderId } from '../shared/protocol.ts';
 import type { AttachedSource, AwayInfo, CompactingInfo, MachineInfo, McpServerInfo,PermissionDecision, PermissionInfo, PermissionMode, Priority, ProjectInfo, QuestionInfo, QuestionShot, ServerEvent, ShotVerdict, SessionInfo } from '../shared/protocol.ts';
 import { parseProject, type ProjectConfig, type WorkflowConfig } from '../config.ts';
 import type { NewProjectArgs, ProjectArgs } from './tools.ts';
@@ -113,7 +114,7 @@ export interface ManagementContext {
   /** Starts an ended session again; what waits for it is delivered once it is up (idle stop and archive). */
   resume(sessionId: string): Promise<void>;
   /** `before`: what goes before the task's own header, an order's words (issue #105). */
-  startSession(project: string, task: string, opts: { parentId: string; title?: string; permissionMode?: PermissionMode; model?: string; effort?: string; profile?: string; cwd?: string; before?: string }): Promise<SessionInfo>;
+  startSession(project: string, task: string, opts: { parentId: string; title?: string; permissionMode?: PermissionMode; model?: string; effort?: string; profile?: string; cwd?: string; before?: string; provider?: ProviderId }): Promise<SessionInfo>;
   /** A session finished a turn with nothing running: runs through a flow tell their coordinator (workflow part 3b). */
   onRunSessionTurn?(sessionId: string, lastReply: string): void;
   /** Why the project's workflow profiles file can't be used, or null (#298); the start_session reply says so. */
@@ -626,7 +627,7 @@ export class Management {
   }
 
   /** Always in the manager's own project, so its sessions use its account (decided 2026-10-11). */
-  async startSession(managerId: string, args: { task: string; title?: string; permissionMode?: PermissionMode; model?: string; effort?: string; profile?: string; cwd?: string; order?: OrderSpec }): Promise<string> {
+  async startSession(managerId: string, args: { task: string; title?: string; permissionMode?: PermissionMode; model?: string; effort?: string; profile?: string; cwd?: string; order?: OrderSpec; provider?: ProviderId }): Promise<string> {
     const manager = this.store.getSession(managerId)!;
     const project = manager.project;
     if (!this.ctx.projectNames().includes(project)) throw new ManagementError(`Your project "${project}" has been removed.`);
@@ -638,7 +639,7 @@ export class Management {
     try {
       // The words go before the task's header, so the session's task starts with them; the title stays the task's.
       s = await this.ctx.startSession(project, args.task, {
-        parentId: managerId, title: args.title, permissionMode: args.permissionMode, model: args.model, effort: args.effort, profile: args.profile, cwd: args.cwd,
+        parentId: managerId, title: args.title, permissionMode: args.permissionMode, model: args.model, effort: args.effort, profile: args.profile, cwd: args.cwd, provider: args.provider,
         ...(order ? { before: orderPreamble(order, this.ctx.userName) } : {}),
       });
     } catch (e) {

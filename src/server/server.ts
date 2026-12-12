@@ -845,6 +845,7 @@ export class LedungServer {
       projects: manager.projects(),
       limits: store.latestLimits(),
       usageStops: manager.usageStopStates(),
+      codex: manager.codexStatus(),
       macros: manager.macros(),
       away: manager.away.current(),
       orders,
@@ -2432,6 +2433,21 @@ export class LedungServer {
         const body = await readJson(req);
         const percent = body.percent === null || body.percent === undefined || body.percent === '' ? null : Number(body.percent);
         return manager.setUsageStop(String(body.account ?? ''), String(body.kind ?? ''), percent);
+      }
+      // The Codex account (issue #580): from the open page only, as Claude accounts are.
+      case 'GET codex':
+        return manager.codexStatus();
+      case 'POST codex-account': {
+        await this.requirePage(req, url);
+        return manager.addCodexAccount();
+      }
+      case 'POST codex-account-remove': {
+        await this.requirePage(req, url);
+        return manager.removeCodexAccount();
+      }
+      case 'POST codex-signin-check': {
+        await this.requirePage(req, url);
+        return manager.checkCodexSignIn();
       }
       case 'POST usage-lift': {
         await this.requirePage(req, url);

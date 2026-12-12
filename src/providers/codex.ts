@@ -20,7 +20,7 @@ import readline from 'node:readline';
 import { z } from 'zod';
 import { commandFor } from '../runners/claude-program.ts';
 import type { HostConnection } from '../host/client.ts';
-import type { PermissionChoices, PermissionMode } from '../shared/protocol.ts';
+import type { CodexModelInfo, PermissionChoices, PermissionMode } from '../shared/protocol.ts';
 import type { AgentConnection, AgentProvider, AgentStart, PermissionAnswer, PromptInput } from './provider.ts';
 import type { LedungToolSet } from './tools.ts';
 import { sessionConfig } from './codex-profile.ts';
@@ -189,6 +189,9 @@ export function codexMessage(m: any, server: string): Record<string, unknown> | 
   // The answer to thread/start or thread/resume: the session's init, with the thread as its id.
   if (m.method === undefined && m.id !== undefined) {
     const r = m.result;
+    // The answers Ledung asks for at the start (issue #580): the plan's windows now, and the account's models.
+    if (r?.rateLimits && typeof r.rateLimits === 'object') return { type: 'codex_rate_limits', snapshots: r.rateLimitsByLimitId ? Object.values(r.rateLimitsByLimitId) : [r.rateLimits] };
+    if (Array.isArray(r?.data) && r.data.length && r.data.every((x: any) => typeof x?.model === 'string' && Array.isArray(x.supportedReasoningEfforts))) return { type: 'codex_models', models: codexModels(r.data) };
     return r?.thread?.id && typeof r.model === 'string'
       ? { type: 'system', subtype: 'init', session_id: r.thread.id, model: r.model, cwd: r.cwd ?? r.thread.cwd, provider: 'codex', codex_version: r.thread.cliVersion ?? null }
       : null;
@@ -196,6 +199,11 @@ export function codexMessage(m: any, server: string): Record<string, unknown> | 
   if (m.id !== undefined) return null; // a request: the provider answers it, nothing to show
   const p = m.params ?? {};
   switch (m.method) {
+    // Usage (issue #580, spike Q4): read by the usage recorder, never stored or shown as a message.
+    case 'thread/tokenUsage/updated':
+      return { type: 'codex_usage', threadId: p.threadId, turnId: p.turnId, tokenUsage: p.tokenUsage };
+    case 'account/rateLimits/updated':
+      return p.rateLimits ? { type: 'codex_rate_limits', snapshots: [p.rateLimits] } : null;
     case 'item/started':
       return itemStarted(p.item, server);
     case 'item/completed':
@@ -211,6 +219,18 @@ export function codexMessage(m: any, server: string): Record<string, unknown> | 
     default:
       return null;
   }
+}
+
+/** The line types the Codex provider makes for Ledung's own use (issue #580): read, never stored or shown. */
+export const CODEX_INTERNAL_TYPES: ReadonlySet<string> = new Set(['codex_usage', 'codex_rate_limits', 'codex_models']);
+
+/** The models model/list offered, as the page's lists take them: shown ones, each with the efforts it takes. */
+export function codexModels(data: any[]): CodexModelInfo[] {
+  return data.filter((x) => !x.hidden).map((x) => ({
+    id: String(x.model), name: String(x.displayName || x.model), isDefault: !!x.isDefault,
+    efforts: (x.supportedReasoningEfforts as any[]).map((e) => String(e?.reasoningEffort ?? '')).filter((e) => CODEX_EFFORTS.has(e)),
+    defaultEffort: CODEX_EFFORTS.has(String(x.defaultReasoningEffort)) ? String(x.defaultReasoningEffort) : null,
+  }));
 }
 
 /** A message queue the session reads; ends with the connection, or throws its error. */
@@ -281,7 +301,13 @@ export class CodexConnection implements AgentConnection {
     readline.createInterface({ input: host.stdout }).on('line', (line) => this.onLine(line)).on('close', () => this.ended());
     host.on('error', (e: Error) => this.ended(e));
     this.ready = this.open();
-    this.ready.then(() => this.readPrompts(), (e: Error) => this.ended(new Error(`Codex did not start: ${e.message}`)));
+    this.ready.then(() => {
+      // The plan's windows and the account's models at once, not only after the first turn (issue #580); their answers
+      // reach the session as lines like any other. Neither is needed to run, so a refusal is let go.
+      void this.request('account/rateLimits/read', { threadId: this.threadId }).catch(() => {});
+      void this.request('model/list', { limit: 200 }).catch(() => {});
+      return this.readPrompts();
+    }, (e: Error) => this.ended(new Error(`Codex did not start: ${e.message}`)));
   }
 
   get messages(): AsyncIterable<unknown> {
@@ -368,7 +394,8 @@ export class CodexConnection implements AgentConnection {
         shown.num_turns = 0;
       }
     }
-    if (shown) this.stream.push(shown);
+    // Usage, limits and models are the store's (read at the host's line), not the session's stream (issue #580).
+    if (shown && !CODEX_INTERNAL_TYPES.has(String(shown.type))) this.stream.push(shown);
   }
 
   /** A request from Codex: an approval, a call of a Ledung tool, or something Ledung does not take. */

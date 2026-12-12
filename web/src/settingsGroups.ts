@@ -44,7 +44,8 @@ export const LEDUNG_GROUPS: SettingsGroup[] = [
   {
     id: 'claude', label: 'Claude & usage', part: 'ledung',
     settings: [
-      { label: 'Accounts', about: 'The Claude accounts sessions run on', keywords: ['claude', 'login', 'sign in', 'plan', 'subscription'] },
+      // Codex's own account is in the same section (issue #580).
+      { label: 'Accounts', about: 'The Claude accounts sessions run on, and the Codex account', keywords: ['claude', 'login', 'sign in', 'plan', 'subscription', 'codex', 'openai', 'chatgpt'] },
       { label: 'Usage stops', about: 'Hold new turns when a plan window is this full', keywords: ['usage', 'limit', 'quota', 'pause', 'window', 'percent'] },
       { label: 'Claude Code', about: 'The Claude Code program sessions run', keywords: ['cli', 'program', 'version', 'install'] },
       // Per account, with All accounts, and a default repository (#380).

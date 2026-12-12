@@ -14,7 +14,7 @@ import type { Runner } from '../runners/runner.ts';
 import type { SignInContext } from '../accounts/signin.ts';
 import { LOGIN_ENV } from '../accounts/store.ts';
 import type { Store, StoredRefusedCall } from '../store/store.ts';
-import type { UsageStopInfo } from '../shared/protocol.ts';
+import type { CodexModelInfo, UsageStopInfo } from '../shared/protocol.ts';
 import { promptUsageLine, windowName } from '../usage/stops.ts';
 import type { AttachedSource, CompactingInfo, McpServerInfo, PermissionDecision, PermissionMode, PullRequestInfo, QuestionInfo, ServerEvent, SessionInfo, StoredMessage } from '../shared/protocol.ts';
 import type { McpSdkServerConfigWithInstance } from '@anthropic-ai/claude-agent-sdk';
@@ -33,7 +33,7 @@ import { settingsAction, wordsFor, type Word } from './word.ts';
 import { promptAwayLine, classify, CLASSIFIER_REFUSED, decide as awayDecide, KIND_NAMES, mergeWithoutReview, FLOOR_TIMEOUT_MS, formatLog, orderedMergeFloors, type Away, type AwayDecision, type Floor, type ViewPr } from './away.ts';
 import type { AwayInfo } from '../shared/protocol.ts';
 import { deskQuestion, questionText, type QuestionDetails, type RefusalDetails } from '../shared/questions.ts';
-import { CODEX_ACCOUNT, compactionUsage, contextAfterCompact, UsageRecorder, type SessionFacts } from '../usage/recorder.ts';
+import { CODEX_ACCOUNT, compactionUsage, contextAfterCompact, usageAccount, UsageRecorder, type SessionFacts } from '../usage/recorder.ts';
 import { findTickets } from '../usage/links.ts';
 import { projectRepo, type PullRequestPoller } from './pr-poll.ts';
 import { helperTools, type HelperHandlers } from './helper-tools.ts';
@@ -61,7 +61,7 @@ import { installStandIn, updateStandIn, withStandIn } from '../gh/install.ts';
 import type { StandInSession } from '../gh/stand-in.ts';
 import { airgapEnvironment, airgapSettings, airgapTempFolder, makeAirgapTempFolder, othersSettings, versionProblem, withAirgapSettings, withOthersSettings } from '../projects/lockdown.ts';
 import { userDataDir } from '../platform/paths.ts';
-import { codexMessage } from '../providers/codex.ts';
+import { CODEX_INTERNAL_TYPES, codexMessage } from '../providers/codex.ts';
 import { canaryFile, codexDenied, codexEnv, codexRefusal, findCodex, runCodexJob, sandboxHolds, signedIn, signInHelp, type CodexResult, type CodexSettings } from '../runners/codex-job.ts';
 import { CODEX_UNSEEN_NOTE, codexSearchCutNote, MAX_ENTRIES,SESSION_PROFILE, sensitiveFiles, sessionDenied, sessionProfileArgs } from '../providers/codex-profile.ts';
 import { startShell, SHELL_TIMEOUT_MS, type ShellKind, type ShellRun } from '../runners/shell-run.ts';
@@ -156,6 +156,8 @@ export interface TurnGate {
   freed?(): void;
   /** Every usage stop and where it stands, for a manager's prompt line. */
   usageStops?(): UsageStopInfo[];
+  /** The models a Codex session's model/list offered (issue #580), for the page's lists. */
+  codexModels?(models: CodexModelInfo[]): void;
   /** Resource limits (docs/steps/resource-limits.md): the reserve and release tools, for this session only. */
   reserve?(id: string, args: ReserveArgs): string;
   release?(id: string): string;
@@ -185,6 +187,9 @@ const NOT_STORED_TYPES = new Set(['control_request', 'control_response', 'contro
 const NOT_STORED_SYSTEM = new Set(['thinking_tokens']);
 /** Ledung's tool server: in Ledung, never Claude Code's to reconnect (issue #118). */
 const OWN_SERVERS = [LEDUNG_SERVER];
+
+/** A Codex session's call was recorded in this Ledung run (issue #580's EXERCISED line): once, not per call. */
+let codexCallExercised = false;
 
 /** What comes with a permission request (src/providers/provider.ts). */
 type PermissionOpts = PermissionContext;
@@ -1963,6 +1968,10 @@ export class Session {
     const settings = this.codex!.settings();
     const refused = codexRefusal({ enabled: settings.enabled, runner: this.runner.kind, lockdownB: !!this.airgap });
     if (refused) throw new Error(refused);
+    // A job spends the Codex account's plan, as Codex sessions do: its usage stop holds jobs too (issue #580, self-check
+    // finding 2). Refused, not waited for: the calling session goes on with its own work.
+    const held = (this.gate.usageStops?.() ?? []).find((s) => s.holding && s.account === CODEX_ACCOUNT);
+    if (held) throw new Error(`The Codex account's usage stop holds Codex work (${held.kind.replace(/_/g, ' ')} at ${held.percent}%); nothing was run. It lifts when the window resets, or with Lift in the usage sidebar.`);
     const dataDir = userDataDir();
     const denied = codexDenied(dataDir, this.codex!.lockedFolders());
     const started = Date.now();
@@ -2011,7 +2020,9 @@ export class Session {
       sessionId: this.id, project: info.project, role: info.role,
       team: info.role === 'manager' ? this.id : this.management.managerOf(this.id)?.id ?? null,
       branch: this.branch,
-      account: info.account ?? 'default',
+      // A Codex session's calls and limits are the Codex account's, not its project's Claude account's (issue #580).
+      account: usageAccount(info),
+      ...(this.provider === 'codex' ? { codexModel: info.requestedModel ?? info.model } : {}),
     };
   }
 
@@ -2040,6 +2051,11 @@ export class Session {
     try {
       const out = this.usage.feed(m, at, this.usageFacts());
       if (out.usage) this.store.addUsage(out.usage);
+      // The play check's line (issue #580's Log check): a Codex session's own call recorded, once per Ledung run.
+      if (out.usage?.kind === 'codex' && this.provider === 'codex' && !codexCallExercised) {
+        codexCallExercised = true;
+        exercisedLine(`EXERCISED #580 a Codex session's call recorded under ${out.usage.account}`);
+      }
       if (out.limits && out.limits.map((l) => this.store.addLimit(l)).some(Boolean)) this.publish({ type: 'limits', limits: this.store.latestLimits() });
       // Right after a compact or clear, not at the next reply, so a "compact above X" rule doesn't fire
       // again on the old figure (decided 2026-10-13). Main session only.
@@ -2090,7 +2106,8 @@ export class Session {
       // A turn's result: every `!` message sent before it has had its empty result, or Claude Code merged it into
       // this turn and gives none (sdk.d.ts: "merged into the next user message that does query"), so none is due.
       if (m.type === 'result' && m.num_turns > 0) this.shellResultsDue = 0;
-      if (!shellResult && !NOT_STORED_TYPES.has(m.type) && !(m.type === 'system' && NOT_STORED_SYSTEM.has(m.subtype))) data = m;
+      if (m.type === 'codex_models' && Array.isArray(m.models)) this.gate.codexModels?.(m.models);
+      if (!shellResult && !NOT_STORED_TYPES.has(m.type) && !CODEX_INTERNAL_TYPES.has(m.type) && !(m.type === 'system' && NOT_STORED_SYSTEM.has(m.subtype))) data = m;
       if (m.type === 'system' && m.subtype === 'init') {
         // Each turn repeats the init message; keep it only when something changed (spike finding 8).
         const key = JSON.stringify([m.session_id, m.model, m.claude_code_version, m.cwd, m.permissionMode]);
@@ -3160,6 +3177,9 @@ export class Session {
     // the project's own Claude settings name can't be given by name, so it waits for the resume, which reads them.
     const now = !!this.agent && named !== undefined;
     if (now) await this.agent!.setModel(named);
+    // Codex sends no new init for it: the model it now runs is noted here, for its usage and efforts (issue #580,
+    // self-check round 2).
+    if (now && this.provider === 'codex') this.update({ model: named });
     this.model = model ?? undefined;
     const when = now || !this.agent ? 'it applies from the next reply' : 'it applies when the session is resumed';
     this.record('event', { text: `Model set to ${model ?? "the project's default"} by ${by === 'user' ? this.userName : by}; ${when}.` });

@@ -14,6 +14,7 @@ import { forecastAt } from './projection.ts';
 import { accountLabel } from '../limitAccount.ts';
 import { hasReset, readingAge, shownAge } from './readingAge.ts';
 import { shownLimits } from './limitsShown.ts';
+import { windowLabel } from './windowKind.ts';
 import { meterLineLayout, meterLineVariants } from './meterLine.ts';
 
 export function formatTokens(n: number): string {
@@ -178,7 +179,8 @@ const STATUS: Record<string, { label: string; icon: string; cls: string }> = {
 };
 
 const resetIn = (at: number | null, kind: string): string => resetsInText(at, Date.now(), kind);
-const labelOf = (kind: string) => LIMIT_LABEL[kind] ?? kind;
+// Codex's windows of other lengths get a generic name (issue #580).
+const labelOf = (kind: string) => windowLabel(LIMIT_LABEL, kind);
 
 /** The plan's usage limits as small meters (status colour with an icon and a label, never colour alone) for one account, named; "no data yet" while it has none. Other accounts' numbers are never shown in its place. */
 export function LimitMeters({ account, limits, stops = [], run }: { account: string; limits: (MeterLimit & { account?: string })[]; stops?: UsageStopInfo[]; run?: (action: () => Promise<unknown>) => Promise<void> }) {

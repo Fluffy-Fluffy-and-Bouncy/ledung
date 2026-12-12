@@ -1,11 +1,13 @@
 // Usage stops in Settings (issue #278): per account, the percent of the 5-hour and weekly windows at which Ledung
 // holds new turns on that account; a reached stop can be lifted for the rest of its window.
 import { useState } from 'react';
-import type { AccountInfoView, UsageStopInfo } from '../../../src/shared/protocol.ts';
+import { CODEX_ACCOUNT, type AccountInfoView, type CodexStatus, type LimitInfo, type UsageStopInfo } from '../../../src/shared/protocol.ts';
 import { api } from '../api.ts';
+import { windowKindLabel } from '../usage/windowKind.ts';
 
 const WINDOWS: [string, string][] = [['five_hour', '5-hour'], ['seven_day', 'Weekly']];
-const nameOf = (kind: string) => WINDOWS.find(([k]) => k === kind)?.[1] ?? kind;
+// Codex's windows of other lengths get a generic name (issue #580).
+const nameOf = (kind: string) => WINDOWS.find(([k]) => k === kind)?.[1] ?? windowKindLabel(kind) ?? kind;
 
 /** "Weekly usage reached the stop at 98% (now 98%): new turns are held until Thu 09:00." for the banner. */
 export function usageStopLine(s: UsageStopInfo): string {
@@ -14,8 +16,16 @@ export function usageStopLine(s: UsageStopInfo): string {
   return `${nameOf(s.kind)} usage${s.account === 'default' ? '' : ` of account ${s.account}`} reached the stop at ${s.percent}%${now}: new turns are held${until}.`;
 }
 
-export function UsageStopsSettings(props: { accounts: AccountInfoView[]; usageStops: UsageStopInfo[]; run: (action: () => Promise<unknown>) => Promise<void> }) {
-  const accounts = ['default', ...props.accounts.map((a) => a.name)];
+/**
+ * Whether the Codex account gets stops of its own (issue #580): once it is in use here, by an account, the config's
+ * folder, or limits already recorded for it. Its windows are the same 5-hour and weekly ones.
+ */
+export function showsCodexStops(codex: Pick<CodexStatus, 'account' | 'configHome'> | null | undefined, limits: Pick<LimitInfo, 'account'>[]): boolean {
+  return !!codex?.account || !!codex?.configHome || limits.some((l) => l.account === CODEX_ACCOUNT);
+}
+
+export function UsageStopsSettings(props: { accounts: AccountInfoView[]; usageStops: UsageStopInfo[]; run: (action: () => Promise<unknown>) => Promise<void>; codex?: CodexStatus | null; limits?: LimitInfo[] }) {
+  const accounts = ['default', ...props.accounts.map((a) => a.name), ...(showsCodexStops(props.codex, props.limits ?? []) ? [CODEX_ACCOUNT] : [])];
   return (
     <section>
       <h3>Usage stops</h3>

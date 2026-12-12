@@ -135,6 +135,39 @@ export const PRIORITIES: readonly Priority[] = ['normal', 'high', 'critical'];
 /** The agents a session can run (issue #578): Claude Code, and OpenAI's Codex (#579). */
 export type ProviderId = 'claude' | 'codex';
 
+/** A model Codex offers (its model/list, issue #580): the page's model and effort lists for a Codex session. */
+export interface CodexModelInfo {
+  id: string;
+  name: string;
+  isDefault: boolean;
+  /** The efforts it takes, of those Ledung passes (CODEX_EFFORTS). */
+  efforts: string[];
+  defaultEffort: string | null;
+}
+
+/**
+ * The account a Codex job's and a Codex session's usage and limits are recorded under (issues #573, #580): never a
+ * Claude account's, so no Claude plan counts it; the space and brackets keep it from ever being a Claude account's
+ * name (ACCOUNT_NAME).
+ */
+export const CODEX_ACCOUNT = 'Codex (OpenAI)';
+
+/** Codex on this computer, for Settings and the start of a session (issue #580). */
+export interface CodexStatus {
+  /** Codex sessions and jobs are switched on in the config ("codex": {"enabled": true}). */
+  enabled: boolean;
+  /** The Codex account Ledung made (Settings → Accounts); null: none. */
+  account: { folder: string; createdAt: number } | null;
+  /** The config's codex.home: when set, Codex runs with it and the account stands aside. */
+  configHome: string | null;
+  /** Signed in, from `codex login status` when last checked; null: not checked yet. */
+  signedIn: boolean | null;
+  /** The commands that sign the account's folder in, for the person's own terminal; null without an account. */
+  login: { shell: string; powershell: string } | null;
+  /** The models the last Codex session offered (model/list); empty until one has run. */
+  models: CodexModelInfo[];
+}
+
 /**
  * The agent's own id of a session's conversation, whichever agent it runs: what a resume picks up, and known once it
  * has started (issue #579). Null: not started yet.
@@ -1709,6 +1742,8 @@ export type ServerEvent =
       limits: LimitInfo[];
       /** Usage stops and where they stand (issue #278). */
       usageStops?: UsageStopInfo[];
+      /** Codex on this computer (issue #580). */
+      codex?: CodexStatus;
       /** Away mode, or null when the user is here (issue #35). */
       away: AwayInfo | null;
       /** Orders on record (issue #105). */
@@ -1775,6 +1810,8 @@ export type ServerEvent =
   | { type: 'requestDraft'; questionId: number; at: number }
   | { type: 'limits'; limits: LimitInfo[] }
   | { type: 'usageStops'; usageStops: UsageStopInfo[] }
+  /** Codex's account, sign-in or models changed (issue #580). */
+  | { type: 'codex'; codex: CodexStatus }
   | { type: 'macros'; macros: Macro[] }
   | { type: 'machine'; machine: MachineInfo }
   | { type: 'away'; away: AwayInfo | null }

@@ -1,5 +1,5 @@
 // Which account's limits the sidebar strip shows: the selected project's, else the last one selected.
-import type { ProjectInfo, SessionInfo } from '../../src/shared/protocol.ts';
+import { CODEX_ACCOUNT, type ProjectInfo, type SessionInfo } from '../../src/shared/protocol.ts';
 
 export const DEFAULT_ACCOUNT = 'default';
 
@@ -9,7 +9,12 @@ export function selectedProject(openId: string | null, sessions: Pick<SessionInf
   // A project tab's group follows a slash ("ps:Demo/look", issue #366); a project's name has none.
   const own = openId.match(/^ps?:([^/]+)/);
   if (own) return own[1]!;
-  return sessions.find((s) => s.id === openId)?.project ?? null;
+  return openSession(openId, sessions)?.project ?? null;
+}
+
+/** The open session, when the page shows one: the one scan of the list per render (test/page-perf.test.ts). */
+function openSession<S extends Pick<SessionInfo, 'id'>>(openId: string | null, sessions: S[]): S | undefined {
+  return openId && !/^ps?:/.test(openId) ? sessions.find((s) => s.id === openId) : undefined;
 }
 
 /**
@@ -19,11 +24,15 @@ export function selectedProject(openId: string | null, sessions: Pick<SessionInf
  */
 export function stripAccount(
   openId: string | null,
-  sessions: Pick<SessionInfo, 'id' | 'project'>[],
+  sessions: Pick<SessionInfo, 'id' | 'project' | 'provider'>[],
   projects: Pick<ProjectInfo, 'name' | 'account'>[],
   remembered: string | null,
 ): { account: string; remember: boolean } {
-  const project = projects.find((p) => p.name === selectedProject(openId, sessions));
+  // An open Codex session shows OpenAI's plan windows (issue #580); not remembered, so the project's Claude account
+  // comes back on the next view without a session.
+  const open = openSession(openId, sessions);
+  if (open?.provider === 'codex') return { account: CODEX_ACCOUNT, remember: false };
+  const project = projects.find((p) => p.name === (open ? open.project : selectedProject(openId, [])));
   if (project) return { account: project.account ?? DEFAULT_ACCOUNT, remember: true };
   return { account: remembered ?? projects[0]?.account ?? DEFAULT_ACCOUNT, remember: false };
 }

@@ -327,10 +327,12 @@ test('a network approval (no command) is not asked as an empty Bash call; a rena
   conn.close();
 });
 
-test("a Codex session's row offers no Model menu: its names are Claude Code's, which Codex refuses (self-check round 2)", () => {
+// Changed by issue #580 ("a Codex session shows ... its own model and effort lists"): the menu is back, with Codex's
+// models (test/codex-usage.test.ts); until #580 it was left out, Claude Code's names being all it had (self-check round 2).
+test("a Codex session's row offers the Model menu, with Codex's own lists (#580)", () => {
   const row = { role: 'session', status: 'idle', paused: false, claudeSessionId: null, threadId: 'th-1', archivedAt: null, compacting: null, clearDue: null } as const;
   assert.ok(sessionActions({ ...row, provider: 'claude', claudeSessionId: 'c-1' } as never, false).includes('model'));
-  assert.ok(!sessionActions({ ...row, provider: 'codex' } as never, false).includes('model'));
+  assert.ok(sessionActions({ ...row, provider: 'codex' } as never, false).includes('model'));
 });
 
 test('a resumed Codex session resumes its thread; a clear starts a new one for the same session', async () => {
