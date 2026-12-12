@@ -100,6 +100,8 @@ let kindDroppedExercised = false;
 let byHandExercised = false;
 /** The EXERCISED line of issue #150, once per run. */
 let subagentGrantExercised = false;
+/** The EXERCISED line of issue #603, once per run. */
+let codexReviewerExercised = false;
 
 /** Notes for after a call, one per line; undefined when there are none. */
 function joinNotes(...notes: (string | undefined)[]): string | undefined {
@@ -2180,7 +2182,13 @@ export class Session {
         // Once, at a new session's first thread (issue #603): its approvals come to Ledung. A thread with another
         // reviewer never gets here as a working session: the provider ends it with the reason.
         const reviewer = (m as { approvals_reviewer?: unknown }).approvals_reviewer;
-        if (!this.codexHoldsNoted && !this.resume && !this.attachTo && reviewer === APPROVALS_REVIEWER) this.record('event', { text: codexHoldsNote(reviewer) });
+        if (!this.codexHoldsNoted && !this.resume && !this.attachTo && reviewer === APPROVALS_REVIEWER) {
+          this.record('event', { text: codexHoldsNote(reviewer) });
+          if (!codexReviewerExercised) {
+            codexReviewerExercised = true;
+            exercisedLine('EXERCISED #603 a Codex thread opened with the person as its approvals reviewer');
+          }
+        }
         this.codexHoldsNoted = true;
       }
       else this.update({ claudeSessionId: m.session_id, model: m.model, claudeVersion: m.claude_code_version, cwd: m.cwd });
