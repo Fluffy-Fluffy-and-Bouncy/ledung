@@ -291,7 +291,7 @@ test('a file over the size Codex takes is cut with a line saying so, never silen
   const { text, cut } = cutInstructions(big, '/p/CLAUDE.local.md');
   assert.equal(cut, true);
   const [kept, line] = [text.slice(0, text.lastIndexOf('\n')), text.slice(text.lastIndexOf('\n') + 1)];
-  assert.equal(line, `[… cut by Ledung at ${INSTRUCTION_MAX_BYTES} bytes, the most Codex reads of one instruction file: the rest of /p/CLAUDE.local.md is not included]`);
+  assert.equal(line, `[… cut by Ledung at ${INSTRUCTION_MAX_BYTES} bytes, Codex's default limit for its own instruction files: the rest of /p/CLAUDE.local.md is not included]`);
   assert.ok(Buffer.byteLength(kept) <= 32 * 1024 && Buffer.byteLength(kept) > 32 * 1024 - 3, String(Buffer.byteLength(kept)));
   assert.match(kept, /^€+$/, 'no broken character at the end');
   // A file that fits is passed as it is.
@@ -328,8 +328,16 @@ test('a Claude session in a project with only AGENTS.md gets it appended to its 
   fs.symlinkSync(path.join(elsewhere, 'x.md'), path.join(linked, 'AGENTS.md'));
   const t = sessionIn(linked, { provider: 'claude', id: 'cl' });
   assert.equal(((await t.session.claudeOptions({ onLine: () => {}, onStderr: () => {} })).systemPrompt as { append?: string }).append, undefined);
+  // A CLAUDE.md that links out of the project is still the project's: Claude Code loads it, so nothing is appended
+  // (self-check finding 1). The same folder's AGENTS.md with no CLAUDE.md is appended, the positive branch.
+  const shared = folder({ 'rules.md': 'SHARED\n' });
+  const withLink = folder({ 'AGENTS.md': 'AGENTS-RULE-PEAR\n' });
+  const tl = sessionIn(withLink, { provider: 'claude', id: 'cl' });
+  assert.match(((await tl.session.claudeOptions({ onLine: () => {}, onStderr: () => {} })).systemPrompt as { append?: string }).append ?? '', /AGENTS-RULE-PEAR/);
+  fs.symlinkSync(path.join(shared, 'rules.md'), path.join(withLink, 'CLAUDE.md'));
+  assert.deepEqual((await tl.session.claudeOptions({ onLine: () => {}, onStderr: () => {} })).systemPrompt, { type: 'preset', preset: 'claude_code' });
   // The cut holds here too.
-  assert.match(await claudeAgentsAppend(async (f) => (f === 'AGENTS.md' ? 'b'.repeat(40 * 1024) : null)) ?? '', /\[… cut by Ledung at 32768 bytes[^\]]*AGENTS\.md is not included\]\n\n\(end of AGENTS\.md\)$/);
+  assert.match(await claudeAgentsAppend(async (f) => (f === 'AGENTS.md' ? 'b'.repeat(40 * 1024) : null), async () => false) ?? '', /\[… cut by Ledung at 32768 bytes[^\]]*AGENTS\.md is not included\]\n\n\(end of AGENTS\.md\)$/);
 });
 
 test('a Codex session gets the start-reading list again in the first prompt after a clear and after a compact, as a Claude session gets it after each', async () => {
@@ -353,15 +361,21 @@ test('a Codex session gets the start-reading list again in the first prompt afte
   assert.doesNotMatch(await t.priv.promptContext('next'), LIST);
 
   // A Claude session's own SessionStart hook gives it after a clear or compact, so its prompts don't repeat it.
-  const c = sessionIn(dir, { workflow, provider: 'claude', id: 'cl' });
-  const options = await c.session.claudeOptions({ onLine: () => {}, onStderr: () => {} });
   const signal = { signal: new AbortController().signal };
-  await options.hooks!.SessionStart![0]!.hooks[0]!({ hook_event_name: 'SessionStart', source: 'startup' } as never, undefined, signal);
-  c.priv.onMessage({ type: 'system', subtype: 'compact_boundary', compact_metadata: { trigger: 'manual' }, parent_tool_use_id: null });
-  const prompt = options.hooks!.UserPromptSubmit![0]!.hooks[0]!;
-  const said = ((await prompt({ hook_event_name: 'UserPromptSubmit', prompt: 'go' } as never, undefined, signal)) as { hookSpecificOutput: { additionalContext: string } }).hookSpecificOutput.additionalContext;
+  const claudePrompt = async (hookFirst: boolean) => {
+    const c = sessionIn(dir, { workflow, provider: 'claude', id: 'cl' });
+    const options = await c.session.claudeOptions({ onLine: () => {}, onStderr: () => {} });
+    if (hookFirst) await options.hooks!.SessionStart![0]!.hooks[0]!({ hook_event_name: 'SessionStart', source: 'startup' } as never, undefined, signal);
+    c.priv.onMessage({ type: 'system', subtype: 'compact_boundary', compact_metadata: { trigger: 'manual' }, parent_tool_use_id: null });
+    const prompt = options.hooks!.UserPromptSubmit![0]!.hooks[0]!;
+    return ((await prompt({ hook_event_name: 'UserPromptSubmit', prompt: 'go' } as never, undefined, signal)) as { hookSpecificOutput: { additionalContext: string } }).hookSpecificOutput.additionalContext;
+  };
+  const said = await claudePrompt(true);
   assert.doesNotMatch(said, LIST);
   assert.match(said, /^Current local time: /);
+  // The same probe finds the list where the hook owes it (a launch whose SessionStart never reached it): the positive
+  // branch (self-check finding 3).
+  assert.match(await claudePrompt(false), LIST);
 });
 
 test('nothing is written into the project folder or the user\'s Claude Code folder while instructions are gathered for either agent', async () => {
