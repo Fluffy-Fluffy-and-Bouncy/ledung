@@ -9,6 +9,10 @@ together, are in [CHANGELOG.md](CHANGELOG.md). Online: https://projectledung.com
 ([docs/changes/README.md](docs/changes/README.md)); `npm run publish:dev` and `npm run publish:public` fold them in
 here under the version they publish, and push the result to main.
 
+## v6.3 — 2026-12-12 13:40 CET
+- A session can run on OpenAI's Codex (0.175.0) instead of Claude Code, with Codex switched on in the config: it streams into the page, its commands and file changes are asked like Claude Code's (sensitive ones only of you), it can use ask_user and the other session tools, and it carries on through a Ledung restart. The page's choice of agent comes later (#579)
+- A Codex approval shows only the buttons Codex offers: no "Allow for this session" where it has none or for a file change, and "Deny and stop the turn" where denying ends Codex's turn (#579)
+
 ## v6.2 — 2026-12-12 10:31 CET
 Nothing in this release changes what Ledung does.
 
