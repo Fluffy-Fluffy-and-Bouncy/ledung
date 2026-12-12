@@ -987,6 +987,11 @@ const MIGRATIONS: Migration[] = [
     const permissions = db.prepare('PRAGMA table_info(permissions)').all() as { name: string }[];
     if (!permissions.some((c) => c.name === 'choices')) db.exec('ALTER TABLE permissions ADD COLUMN choices TEXT');
   },
+  // What a countdown in clear_due ends in (issue #597): 'restart' for restart_self; null, as every one before, a clear.
+  (db) => {
+    const sessions = db.prepare('PRAGMA table_info(sessions)').all() as { name: string }[];
+    if (!sessions.some((c) => c.name === 'clear_kind')) db.exec('ALTER TABLE sessions ADD COLUMN clear_kind TEXT');
+  },
 ];
 
 const UNPRICED_DAILY = `

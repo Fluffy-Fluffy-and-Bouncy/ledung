@@ -205,6 +205,8 @@ export interface SessionInfo {
   profile: string | null;
   /** A clear (clear_session) counting down: when it happens. Null: none, or not started yet. Cancel stops it. */
   clearDue: number | null;
+  /** What the countdown in clearDue ends in: 'restart' for restart_self (issue #597); null or absent: a clear. */
+  clearKind?: 'restart' | null;
   /** When clear_session last cleared it. */
   clearedAt: number | null;
   /** A compact under way (compact_session, compact_self); null: none. */

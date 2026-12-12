@@ -226,6 +226,8 @@ export function resumedState(info: SessionInfo): {
 }
 
 /** The EXERCISED line of issue #425, once per run. */
+/** restart_self's trace line, once per run (issue #597). */
+let exercised597 = false;
 let exercised425 = false;
 let exercised96 = false;
 let exercised160 = false;
@@ -590,6 +592,7 @@ export class SessionManager {
         // And one whose instructions changed (issue #546).
         setImmediate(() => void this.refreshInstructions());
       },
+      restart: (id) => void this.restartAtOwnRequest(id),
     };
     Object.assign(this.gate, {
       reserve: (id: string, args: Parameters<ResourceBook['reserve']>[1]) => this.book.reserve(id, args),
@@ -1511,7 +1514,7 @@ export class SessionManager {
 
   /** Simon's Cancel on a clear's countdown (clear_session). */
   cancelClear(id: string): void {
-    if (!this.liveSession(id).cancelClear(this.config.userName)) throw new UserError('No clear is waiting for this session.');
+    if (!this.liveSession(id).cancelClear(this.config.userName)) throw new UserError('No clear or restart is waiting for this session.');
   }
 
   startNow(id: string): void {
@@ -1881,6 +1884,32 @@ export class SessionManager {
     }
     if (done.length) this.dispatch();
     return done;
+  }
+
+  /**
+   * restart_self (issue #597): the manager's countdown is over, so its process is stopped and its conversation resumed in
+   * a new one, with the tool list, profile and settings as they are now; the note it left waits in its inbox and is
+   * delivered by the resume. The same stop and resume as a lockdown restart, so a waiting one is done by this one too.
+   */
+  private async restartAtOwnRequest(id: string): Promise<void> {
+    const session = this.live.get(id);
+    // A switch or another restart under way already starts a new process.
+    if (!session || this.switching.has(id)) return;
+    this.relaunching.delete(id);
+    try {
+      await this.whileSwitching(id, async () => {
+        await session.stop('Restarted at its own request (restart_self) to load its tools, profile and settings fresh; its conversation is kept.', { restart: true });
+        this.live.delete(id);
+        await this.resume(id);
+      });
+      if (!exercised597) {
+        exercised597 = true;
+        exercisedLine('EXERCISED #597 a manager stopped and resumed at its own request (restart_self)');
+      }
+    } catch (e) {
+      console.error(`Restart of ${id} at its own request: ${(e as Error).message}`);
+    }
+    this.dispatch();
   }
 
   // --- Updated instructions (issue #546) ----------------------------------------------------------
