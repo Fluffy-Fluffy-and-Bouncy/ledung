@@ -122,8 +122,6 @@ function briefPlace(folder: string, brief: string): string {
 
 /** EXERCISED #142 is logged once per run of Ledung, not per step. */
 let exercised142 = false;
-/** EXERCISED #600: once per run of Ledung, at the first run the Ledung Helper starts. */
-let exercised600 = false;
 
 /** flow_start's and start_run's input. */
 export interface StartArgs {
@@ -276,10 +274,6 @@ export class FlowRuns {
     const { id, text } = await this.startIn(project, managerId, args);
     const run = this.p.runs.get(id)!;
     this.tellCoordinator(run, `Ledung: ${this.p.userName} started ${runLabel(run)} through the Ledung Helper, and you coordinate it. ${text}`);
-    if (!exercised600) {
-      exercised600 = true;
-      exercisedLine('EXERCISED #600 a run started through the Ledung Helper, coordinated by its manager');
-    }
     const flows = await this.p.flows(project).catch(() => null);
     const now = this.p.runs.get(id)!;
     const titleOf = (b: string | null) => (b && flows?.flows.get(now.flow)?.blocks.find((x) => x.id === b)?.title) || b || '';
