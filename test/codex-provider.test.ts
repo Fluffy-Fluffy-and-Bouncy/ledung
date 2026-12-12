@@ -5,7 +5,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
+import fs from 'node:fs';
+import path from 'node:path';
 import readline from 'node:readline';
+import { fileURLToPath } from 'node:url';
 import { PassThrough } from 'node:stream';
 import { z } from 'zod';
 import {
@@ -15,7 +18,7 @@ import { PromptQueue, type AgentStart, type PermissionContext } from '../src/pro
 import { tool, type LedungToolSet } from '../src/providers/tools.ts';
 import { LocalRunner } from '../src/runners/local-runner.ts';
 import type { LaunchInput } from '../src/runners/runner.ts';
-import { approvalButtons } from '../src/shared/protocol.ts';
+import { approvalButtons, conversationId } from '../src/shared/protocol.ts';
 import { matchSensitive } from '../src/sessions/sensitive.ts';
 import { openDatabase } from '../src/store/database.ts';
 import { Store } from '../src/store/store.ts';
@@ -292,6 +295,21 @@ test('the store: a session runs Claude Code unless made a Codex one, and keeps i
   const p = store.createPermission({ id: 'p1', sessionId: 'codex-1', toolName: 'Bash', input: { command: 'ls' }, title: null, reason: null, choices: { session: false, denyEndsTurn: true } });
   assert.deepEqual(p.choices, { session: false, denyEndsTurn: true });
   assert.equal(store.createPermission({ id: 'p2', sessionId: 'claude-1', toolName: 'Bash', input: {}, title: null, reason: null }).choices, undefined);
+});
+
+test("whether a session has started or can resume reads the agent's own id (conversationId), never Claude Code's alone (#579)", () => {
+  // Class check: a new `.claudeSessionId` read would treat a Codex session, whose id is its thread, as never started.
+  const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+  const files = (dir: string): string[] => fs.readdirSync(path.join(root, dir), { withFileTypes: true })
+    .flatMap((e) => (e.isDirectory() ? (e.name === 'dist' || e.name === 'node_modules' ? [] : files(path.join(dir, e.name))) : /\.tsx?$/.test(e.name) ? [path.join(dir, e.name)] : []));
+  const reads = [...files('src'), ...files(path.join('web', 'src'))]
+    .flatMap((f) => fs.readFileSync(path.join(root, f), 'utf8').split('\n').map((line, i) => ({ f: f.split(path.sep).join('/'), i: i + 1, line })))
+    .filter((l) => /\.claudeSessionId\b/.test(l.line));
+  // The probe finds the one read there is, in conversationId itself; any other is a new one.
+  assert.deepEqual(reads.map((r) => r.f), ['src/shared/protocol.ts'], reads.map((r) => `${r.f}:${r.i}: ${r.line.trim()}`).join('\n'));
+  assert.equal(conversationId({ provider: 'codex', threadId: 'th-1', claudeSessionId: null }), 'th-1');
+  assert.equal(conversationId({ provider: 'claude', threadId: null, claudeSessionId: 'cs-1' }), 'cs-1');
+  assert.equal(conversationId({ claudeSessionId: 'cs-1' }), 'cs-1', "a session from before #579 is Claude Code's");
 });
 
 async function waitFor(cond: () => boolean): Promise<void> {
