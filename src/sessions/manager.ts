@@ -227,8 +227,6 @@ export function resumedState(info: SessionInfo): {
 }
 
 /** The EXERCISED line of issue #425, once per run. */
-/** restart_self's trace line, once per run (issue #597). */
-let exercised597 = false;
 let exercised425 = false;
 let exercised96 = false;
 let exercised160 = false;
@@ -1916,10 +1914,6 @@ export class SessionManager {
         this.live.delete(id);
         await this.resume(id);
       });
-      if (!exercised597) {
-        exercised597 = true;
-        exercisedLine('EXERCISED #597 a manager stopped and resumed at its own request (restart_self)');
-      }
     } catch (e) {
       console.error(`Restart of ${id} at its own request: ${(e as Error).message}`);
     }
