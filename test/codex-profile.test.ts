@@ -10,7 +10,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
-  CODEX_UNSEEN_NOTE, SESSION_PROFILE, codexHomesDenied, sensitiveFiles, sessionConfig, sessionDenied, sessionProfileArgs,
+  CODEX_UNSEEN_NOTE, MAX_ENTRIES, SESSION_PROFILE, codexHomesDenied, codexSearchCutNote, sensitiveFiles, sessionConfig, sessionDenied, sessionProfileArgs,
 } from '../src/providers/codex-profile.ts';
 import { canaryFile, codexEnv, sandboxHolds } from '../src/runners/codex-job.ts';
 import { commandFor } from '../src/runners/claude-program.ts';
@@ -209,6 +209,28 @@ test("a Codex session's thread gets the deny list its start checked in the sandb
   // A sandbox that lets the read through refuses the session, before any thread.
   const leaky = codexSession({ kind: 'local', airgap: false, project: s.project });
   await assert.rejects(withFake(s.log, 'leaky', () => leaky.internal.codexPreflight()), /sandbox on this computer did not keep Ledung's data folder unread/);
+  removeTemp(s.base);
+});
+
+test("a Codex session whose project is past the search's limit says so in its transcript; one under it doesn't (#581, test review of PR #590)", async () => {
+  const s = scratch();
+  const cutNote = codexSearchCutNote(MAX_ENTRIES);
+  const notes = (st: Store) => st.listMessages('s').filter((m) => m.kind === 'event' && (m.data as { text?: string }).text === cutNote).length;
+  // The positive branch first: a small project is searched whole, and its transcript has no such line.
+  write(path.join(s.project, '.env'));
+  const small = codexSession({ kind: 'local', airgap: false, project: s.project });
+  await withFake(s.log, 'ok', () => small.internal.codexPreflight());
+  assert.equal(notes(small.store), 0);
+  // A real folder past the session's own limit (MAX_ENTRIES), so the search the start runs is cut where it stands: about
+  // two seconds of empty files, rather than a limit the session would take from its caller.
+  const many = path.join(s.project, 'many');
+  fs.mkdirSync(many);
+  for (let i = 0; i <= MAX_ENTRIES; i++) fs.writeFileSync(path.join(many, `f${i}`), '');
+  const big = codexSession({ kind: 'local', airgap: false, project: s.project });
+  await withFake(s.log, 'ok', () => big.internal.codexPreflight());
+  assert.equal(notes(big.store), 1, 'the transcript says the search stopped');
+  // Still started, and what was found before the cut is still denied.
+  assert.ok(((await big.internal.codexStart({})).extra.denied ?? []).includes(path.join(s.project, '.env')));
   removeTemp(s.base);
 });
 
