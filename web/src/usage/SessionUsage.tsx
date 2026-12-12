@@ -7,7 +7,16 @@ import { pollWhileShown } from '../pollShown.ts';
 import { SessionTurns } from './MachinePanel.tsx';
 import { colorMap, costTile, formatCost, PRICE_UNKNOWN, formatTokens, Legend, pct, StackedBars, Tile, TRIGGER_LABEL } from './charts.tsx';
 
-export function SessionUsagePanel({ sessionId, onClose }: { sessionId: string; onClose: () => void }) {
+/**
+ * What a call Codex made is called in its note (issue #580): a Claude session's hand-off is a Codex job; in a Codex
+ * session every call is Codex's, named by its model without the "codex/" Ledung records it under.
+ */
+export function codexCallNote(model: string, codexSession: boolean): string {
+  if (!codexSession) return 'Codex job (OpenAI)';
+  return model.startsWith('codex/') && model.length > 'codex/'.length ? model.slice('codex/'.length) : 'Codex (OpenAI)';
+}
+
+export function SessionUsagePanel({ sessionId, codex = false, onClose }: { sessionId: string; /** A Codex session (issue #580). */ codex?: boolean; onClose: () => void }) {
   const [usage, setUsage] = useState<Usage | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -53,7 +62,7 @@ export function SessionUsagePanel({ sessionId, onClose }: { sessionId: string; o
                 short: new Date(c.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
                 values: { [c.model]: c.tokens },
                 textured: !!c.subagent,
-                note: [c.compaction ? 'Compaction' : '', c.codex ? 'Codex job (OpenAI)' : '', c.subagent ? `Subagent: ${c.subagent}` : '', `Started by: ${TRIGGER_LABEL[c.trigger] ?? c.trigger}`].filter(Boolean).join(' · '),
+                note: [c.compaction ? 'Compaction' : '', c.codex ? codexCallNote(c.model, codex) : '', c.subagent ? `Subagent: ${c.subagent}` : '', `Started by: ${TRIGGER_LABEL[c.trigger] ?? c.trigger}`].filter(Boolean).join(' · '),
               }))}
               series={usage.models.map((m) => ({ key: m, label: m, color: color(m) }))}
               emptyText="No model calls recorded yet."

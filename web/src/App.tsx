@@ -1,7 +1,7 @@
 import { conversationId } from '../../src/shared/protocol.ts';
 import { Component, Fragment, lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type RefObject } from 'react';
 import { trackerToolsWaiting } from '../../src/shared/signature.ts';
-import { CHATS, HELPER, PERMISSION_MODES, PRIORITIES, projectLabel, type ModelChoice, type AccountInfoView, type AwayInfo, type BoardStatus, type ChatsInfo, type GitHubBudget, type CompactingInfo, type MachineInfo, type McpServerInfo, type PermissionMode, type Priority, type ProjectInfo, type QuestionInfo, type RemoteControlInfo, type SessionInfo } from '../../src/shared/protocol.ts';
+import { CHATS, CODEX_ACCOUNT, HELPER, PERMISSION_MODES, PRIORITIES, projectLabel, type CodexStatus, type ProviderId, type AccountInfoView, type AwayInfo, type BoardStatus, type ChatsInfo, type GitHubBudget, type CompactingInfo, type MachineInfo, type McpServerInfo, type PermissionMode, type Priority, type ProjectInfo, type QuestionInfo, type RemoteControlInfo, type SessionInfo } from '../../src/shared/protocol.ts';
 import { AddProjectView, ProjectSettingsView, ProjectStartView } from './projects/ProjectViews.tsx';
 import { ChatsSettingsView, NewChatView } from './chats/ChatViews.tsx';
 import { HelperCardView, HelperStepBar, SetupScreens, SetupStepCard } from './helper/HelperViews.tsx';
@@ -488,7 +488,7 @@ export function App() {
   const settingsBody: ((update: UpdateState) => ReactNode) | null =
     settingsTab === 'ledung' ? (update) => (
       <SettingsView view={openId!} update={update} run={run} board={ledung.board} remote={ledung.remote} throughPublicName={ledung.throughPublicName} newComputers={ledung.newComputers} projects={ledung.projects} computers={ledung.computers} sessions={ledung.sessions}
-        accounts={ledung.accounts} accountChoices={ledung.accountChoices} defaultIdentity={ledung.defaultIdentity} accountProblems={ledung.accountProblems} signInCommands={ledung.signInCommands} onThisComputer={ledung.onThisComputer} claudeUpdate={ledung.claudeUpdate} usageStops={ledung.usageStops} macros={ledung.macros} canRestart={ledung.canRestart} source={ledung.source} config={ledung.configStatus} hellos={ledung.hellos} notify={notify} onOpen={open} helper={ledung.helper} />
+        accounts={ledung.accounts} accountChoices={ledung.accountChoices} defaultIdentity={ledung.defaultIdentity} accountProblems={ledung.accountProblems} signInCommands={ledung.signInCommands} onThisComputer={ledung.onThisComputer} claudeUpdate={ledung.claudeUpdate} usageStops={ledung.usageStops} codex={ledung.codex} limits={ledung.limits} macros={ledung.macros} canRestart={ledung.canRestart} source={ledung.source} config={ledung.configStatus} hellos={ledung.hellos} notify={notify} onOpen={open} helper={ledung.helper} />
     ) : settingsTab === 'add' ? () => (
       <>
         <p className="helper-offer">✦ <button className="link-button" onClick={() => void newProject()}>Let the Ledung Helper set it up with you</button> <span className="muted">, or fill in the form below.</span></p>
@@ -544,7 +544,7 @@ export function App() {
   // The helper's entry and New project, stable so the memoized sidebar isn't drawn again for them (issue #233).
   const sidebarOpenHelper = useStableCallback(() => void openHelper());
   const sidebarNewProject = useStableCallback(() => void newProject());
-  const sidebarStart = useStableCallback((project: string, profile?: string) => run(async () => open((await api.start(project, profile)).id)));
+  const sidebarStart = useStableCallback((project: string, profile?: string, provider?: ProviderId) => run(async () => open((await api.start(project, profile, provider)).id)));
 
   const banners = (
     <>
@@ -680,6 +680,7 @@ export function App() {
           onCloseSettings={sidebarCloseSettings}
           profiles={ledung.profiles}
           onStart={sidebarStart}
+          codex={ledung.codex}
           connection={ledung.connection}
           board={ledung.board}
           workflows={ledung.workflows}
@@ -858,8 +859,10 @@ const Sidebar = memo(function Sidebar(props: {
   onCloseSettings: () => void;
   /** The session profiles there are, "full" first (#20); a project's own list is on it (#298). */
   profiles: string[];
-  /** profile left out: the project's. */
-  onStart: (project: string, profile?: string) => void;
+  /** profile left out: the project's; provider 'codex': a Codex session (issue #580). */
+  onStart: (project: string, profile?: string, provider?: ProviderId) => void;
+  /** Codex on this computer (issue #580): New Codex session, and a Codex session's model and effort lists. */
+  codex: CodexStatus | null;
   connection: Connection;
   board: BoardStatus | null;
   /** Which projects have a workflow, their runs and the open questions, for each one's Workflow button (#289). */
@@ -965,7 +968,9 @@ const Sidebar = memo(function Sidebar(props: {
     for (const a of sessionActions({ ...s, replaced: isReplacedManager(s, props.projects) }, !!project && !!props.workflows[s.project])) {
       if (a === 'model') {
         // One row, "Model ▸ Haiku", opening the choices (Simon, 2026-11-08).
-        const choices = modelChoices(s.requestedModel);
+        // A Codex session's lists are Codex's own (issue #580), without the project's Claude defaults.
+        const codex = s.provider === 'codex' ? { models: props.codex?.models ?? [], model: s.requestedModel ?? s.model } : undefined;
+        const choices = modelChoices(s.requestedModel, codex?.models);
         entries.push({ kind: 'separator' }, {
           kind: 'submenu',
           label: 'Model',
@@ -973,20 +978,20 @@ const Sidebar = memo(function Sidebar(props: {
           note: s.status === 'ended' ? 'When it is resumed' : 'From its next reply',
           entries: choices.map((m) => ({
             kind: 'radio' as const,
-            label: m.model === null && projectDefault ? `${m.label} (${projectDefault})` : m.label,
+            label: m.model === null && projectDefault && !codex ? `${m.label} (${projectDefault})` : m.label,
             checked: m.model === s.requestedModel,
-            onPick: () => void props.run(() => api.setModel(s.id, m.model as ModelChoice | null)),
+            onPick: () => void props.run(() => api.setModel(s.id, m.model)),
           })),
         });
         // Effort beside the model (issue #202), the same way: "Effort ▸ High".
-        const effortDefault = projectEffort(project, s.role);
+        const effortDefault = codex ? null : projectEffort(project, s.role);
         const asked = s.requestedEffort ?? null;
         entries.push({
           kind: 'submenu',
           label: 'Effort',
           value: asked ? EFFORT_LABEL[asked] : 'Default',
           note: s.status === 'ended' ? 'When it is resumed' : 'From its next reply',
-          entries: effortChoices().map((e) => ({
+          entries: effortChoices(codex).map((e) => ({
             kind: 'radio' as const,
             label: e.effort === null && effortDefault ? `${e.label} (${EFFORT_LABEL[effortDefault]})` : e.label,
             checked: e.effort === asked,
@@ -1032,8 +1037,10 @@ const Sidebar = memo(function Sidebar(props: {
     const project = g.project;
     // The accounts it can run on, as Settings offers them: login folders only on this computer, not in a container.
     const accounts = [{ name: '', label: "This computer's own login" }, ...(project?.runner === 'docker' ? [] : props.accounts.map((a) => ({ name: a.name, label: a.name })))];
-    return groupActions(kind, !!project && !!props.workflows[name], all.every((n) => folded.includes(n)), accounts.length).map((a): MenuEntry => {
+    return groupActions(kind, !!project && !!props.workflows[name], all.every((n) => folded.includes(n)), accounts.length, !!props.codex?.enabled).map((a): MenuEntry => {
       if (a === 'newSession') return { kind: 'item', label: 'New session', onPick: () => newSession(name, project?.profileNames ?? props.profiles) };
+      // No profile to choose: profiles are Claude Code's plugins, MCP servers and settings (issue #580).
+      if (a === 'newCodexSession') return { kind: 'item', label: 'New Codex session', hint: "Runs OpenAI's Codex instead of Claude Code", onPick: () => props.onStart(name, undefined, 'codex') };
       if (a === 'account' && project) {
         const current = project.account ?? '';
         return {
@@ -1157,7 +1164,7 @@ const Sidebar = memo(function Sidebar(props: {
         >
           {rowStatus(dotShown, s).dot && <span className={`dot ${waitingToStart(props.machine, s) ? 'queued' : statusLook(s)}`} title={waitingToStart(props.machine, s) ? 'Waiting to start' : waitingForReservation(props.machine, s) && s.status === 'idle' ? 'Waiting for its reservation' : statusLabel(s)} />}
           <span className="session-text">
-            <span className="session-title">{s.role === 'manager' && <span className="chip">Manager</span>} <Named colour={sessionColour(s, withChatsColour(props.projects, props.chats))}>{s.title}</Named></span>
+            <span className="session-title">{s.role === 'manager' && <span className="chip">Manager</span>}{s.provider === 'codex' && <span className="chip" title="Runs OpenAI's Codex">Codex</span>} <Named colour={sessionColour(s, withChatsColour(props.projects, props.chats))}>{s.title}</Named></span>
             {shows.time && <span className="session-sub">{time}</span>}
             {shows.usage && usage && <span className="session-sub usage-line">{usage}</span>}
           </span>
@@ -1539,7 +1546,8 @@ export function SessionView(props: {
         <div className="session-head-text" onClick={(e) => { if (!(e.target as HTMLElement).closest('a, button')) setHeadDetails((v) => !v); }}>
           <h2>
             <span className={`dot ${waitingToStart(ledung.machine, session) ? 'queued' : statusLook(session)} phone-dot`} title={waitingToStart(ledung.machine, session) ? 'Waiting to start' : statusLabel(session)} />
-            {session.role === 'manager' && <span className="chip">Manager</span>}{' '}
+            {session.role === 'manager' && <span className="chip">Manager</span>}
+            {session.provider === 'codex' && <span className="chip" title="Runs OpenAI's Codex">Codex</span>}{' '}
             {renaming
               ? <NameEditor value={session.title} label={`New name for ${session.title}`} onDone={() => setRenaming(false)} onSave={(name) => run(() => api.rename(session.id, name))} />
               : <>
@@ -1583,14 +1591,15 @@ export function SessionView(props: {
             {session.account ? <> · <span className="chip" title="The Claude account this session runs under">{session.account}</span></> : null}
             {session.model ? ` · ${session.model}` : ''}
             {effort ? <> · <span title={effort.hint}>{effort.text}</span></> : null}
-            {session.profile && session.profile !== 'full'
+            {/* Profiles and Remote Control are Claude Code's; a Codex session has neither (issue #580). */}
+            {session.profile && session.profile !== 'full' && session.provider !== 'codex'
               ? <> · <span className="chip" title="Its session profile: what it gets of your own plugins, MCP servers and tools">{session.profile}</span></>
               : null}
             {session.backgroundTasks > 0 ? ` · ${session.backgroundTasks} background task(s)` : ''}
             {session.branch ? <> · <span className="mono">{session.branch}</span></> : null}
             {session.pr ? <> · <a href={session.pr.url} target="_blank" rel="noreferrer noopener" title={`${session.pr.title} — checks ${session.pr.checks}`}>{prLabel(session.pr)}</a></> : null}
             {session.tickets.map((t) => <span key={t.id}> · <a href={t.url} target="_blank" rel="noreferrer noopener">{t.id}</a></span>)}
-            {session.remoteControl ? <> · <RemoteControlLink rc={session.remoteControl} /></> : null}
+            {session.remoteControl && session.provider !== 'codex' ? <> · <RemoteControlLink rc={session.remoteControl} /></> : null}
             {session.refusedCalls ? <> · <RefusedCallsMark count={session.refusedCalls} open={refusedOpen} onToggle={() => setRefusedOpen((v) => !v)} /></> : null}
           </div>
         </div>
@@ -1708,7 +1717,7 @@ export function SessionView(props: {
             onClose={() => setSearch(null)}
           />
         )}
-        {showUsage && <SessionUsagePanel sessionId={session.id} onClose={() => setShowUsage(false)} />}
+        {showUsage && <SessionUsagePanel sessionId={session.id} codex={session.provider === 'codex'} onClose={() => setShowUsage(false)} />}
         {files.length > 0 && (
           <FileViewer
             sessionId={session.id}

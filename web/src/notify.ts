@@ -5,6 +5,7 @@ import { permissionWaits, questionWaits } from '../../src/shared/waiting.ts';
 import { isRequest, requestKinds } from '../../src/shared/requests.ts';
 import { deskQuestion } from '../../src/shared/questions.ts';
 import { plainColours } from '../../src/shared/chat-colours.ts';
+import { windowLabel } from './usage/windowKind.ts';
 
 export interface WaitingItem {
   /** Also the notification's tag, so several open tabs don't stack duplicates. */
@@ -52,6 +53,7 @@ export function waitingItems(questions: QuestionInfo[], permissions: PermissionI
   ];
 }
 
+// Codex's windows of other lengths get a generic name (issue #580).
 const WINDOW_NAMES: Record<string, string> = { five_hour: '5-hour', seven_day: 'weekly' };
 
 /**
@@ -62,7 +64,7 @@ export function stopItems(stops: UsageStopInfo[]): WaitingItem[] {
   return stops.filter((s) => s.holding).map((s) => ({
     id: `stop:${s.account}:${s.kind}:${s.resetsAt ?? ''}`,
     sessionId: 'settings',
-    title: `Usage stop reached: ${WINDOW_NAMES[s.kind] ?? s.kind} ${s.percent}%`,
+    title: `Usage stop reached: ${windowLabel(WINDOW_NAMES, s.kind)} ${s.percent}%`,
     body: `New turns${s.account === 'default' ? '' : ` on account ${s.account}`} are held until you lift it in Settings${s.resetsAt ? ' or the window resets' : ''}.`,
   }));
 }

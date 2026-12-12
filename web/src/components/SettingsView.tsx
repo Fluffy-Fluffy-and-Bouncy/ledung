@@ -13,7 +13,7 @@ import { HelperSettings } from '../helper/HelperViews.tsx';
 import type { HelperInfo } from '../../../src/shared/setup.ts';
 import { Fragment, useEffect, useState, type ReactNode } from 'react';
 import { BoatSlider } from './BoatSlider.tsx';
-import type { AccountChoices, AccountInfoView, BoardStatus, CertificateStatus, ClaudeUpdateStatus, ConfigStatus, SignInCommands, NewComputerInfo, ProjectInfo, RelayAdminView, RemoteStatus, SessionInfo, SourceOffer, UpdateStepView, UpdateView, UsageStopInfo } from '../../../src/shared/protocol.ts';
+import type { AccountChoices, AccountInfoView, BoardStatus, CodexStatus, LimitInfo, CertificateStatus, ClaudeUpdateStatus, ConfigStatus, SignInCommands, NewComputerInfo, ProjectInfo, RelayAdminView, RemoteStatus, SessionInfo, SourceOffer, UpdateStepView, UpdateView, UsageStopInfo } from '../../../src/shared/protocol.ts';
 import { UsageStopsSettings } from './UsageStopsSettings.tsx';
 import { SkillDefaults } from './SkillPicker.tsx';
 import { ProfilesSettings } from './ProfilesSettings.tsx';
@@ -63,6 +63,9 @@ export function SettingsView(props: {
   /** The last `claude update` Ledung ran (#540). */
   claudeUpdate: ClaudeUpdateStatus | null;
   usageStops: UsageStopInfo[];
+  /** Codex on this computer (issue #580): its account in Accounts, its stops in Usage stops; the limits say if it was used. */
+  codex?: CodexStatus | null;
+  limits?: LimitInfo[];
   macros: Macro[];
   board: BoardStatus | null;
   remote: RemoteStatus | null;
@@ -129,8 +132,8 @@ function GroupContent(props: GroupProps) {
       return (
         <>
           <AccountsSettings accounts={props.accounts} choices={props.accountChoices} defaultIdentity={props.defaultIdentity} configFileProblems={props.accountProblems} projects={props.projects} run={props.run} remote={props.throughPublicName}
-            signInCommands={props.signInCommands ?? null} onThisComputer={props.onThisComputer} />
-          <UsageStopsSettings accounts={props.accounts} usageStops={props.usageStops} run={props.run} />
+            signInCommands={props.signInCommands ?? null} onThisComputer={props.onThisComputer} codex={props.codex ?? null} />
+          <UsageStopsSettings accounts={props.accounts} usageStops={props.usageStops} run={props.run} codex={props.codex} limits={props.limits} />
           <ClaudeCodeSettings sessions={props.sessions} update={props.claudeUpdate} />
           <UsagePublishSettings accounts={props.accounts} run={props.run} />
         </>

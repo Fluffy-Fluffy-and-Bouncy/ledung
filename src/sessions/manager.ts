@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import type { DockerProjectConfig, LedungConfig, LocalProjectConfig, ProjectConfig, SettingName } from '../config.ts';
 import { ProjectStore, type StoredProject } from '../projects/store.ts';
 import { AccountError, AccountStore, DEFAULT_ACCOUNT, SIGN_IN_ENV, type AccountPlace } from '../accounts/store.ts';
+import { CodexAccountError, CodexAccounts, codexLoginCommands } from '../accounts/codex-account.ts';
 import { removeSignIn } from '../accounts/signin-store.ts';
 import type { AccountChoices, AccountInfoView, AccountSwitch, AwayInfo, AwayKind, HeavyCommandInfo, JobKindInfo, RefusedCallInfo, SignInProblem } from '../shared/protocol.ts';
 import { Away } from './away.ts';
@@ -134,7 +135,9 @@ import { dockerWorktreeHost, localWorktreeHost } from './run-worktrees.ts';
 import { RunStore } from './run-store.ts';
 import type { FlowRun } from '../shared/flow-run.ts';
 import type { RunBlock, SessionStatus } from '../shared/protocol.ts';
-import { conversationId, type ProviderId } from '../shared/protocol.ts';
+import { conversationId, type CodexModelInfo, type CodexStatus, type ProviderId } from '../shared/protocol.ts';
+import { codexEnv, findCodex, signedIn as codexSignedIn } from '../runners/codex-job.ts';
+import { usageAccount } from '../usage/recorder.ts';
 import type { ProposeHandlers, RunHandlers } from './tools.ts';
 import { buildProposal, ProposalStore, proposalSummary, type ProposedChange } from './flow-propose.ts';
 import type { FlowProposal } from '../shared/flow-proposal.ts';
@@ -262,6 +265,10 @@ export class SessionManager {
   /** What sessions posted outside Ledung (issue #513 part 4). */
   readonly outbox: Outbox;
   readonly accounts: AccountStore;
+  /** The Codex account (issue #580): one per computer, a CODEX_HOME of its own. */
+  readonly codexAccounts: CodexAccounts;
+  /** Whether Codex is signed in, from the last `codex login status` (null: not asked yet). */
+  private codexSignedIn: boolean | null = null;
   private readonly monitor: ResourceMonitor;
   /** Resource limits and reservations (docs/steps/resource-limits.md). */
   private readonly book: ResourceBook;
@@ -337,6 +344,7 @@ export class SessionManager {
     };
     this.projectStore = new ProjectStore(store.database);
     this.accounts = new AccountStore(store.database);
+    this.codexAccounts = new CodexAccounts(store, userDataDir());
     this.outbox = new Outbox(store.database, {
       root: standInRoot(userDataDir()),
       // From Ledung's own records, never from the session's files: its project, run, title and whether it ended.
@@ -389,7 +397,7 @@ export class SessionManager {
         throw e;
       }),
       archiveSession: (id, by) => void this.archive(id, by),
-      startSession: (project, task, opts) => this.start(project, task, { parentId: opts.parentId, title: opts.title, permissionMode: opts.permissionMode, model: opts.model, effort: opts.effort, profile: opts.profile, cwd: opts.cwd, before: opts.before }),
+      startSession: (project, task, opts) => this.start(project, task, { parentId: opts.parentId, title: opts.title, permissionMode: opts.permissionMode, model: opts.model, effort: opts.effort, profile: opts.profile, cwd: opts.cwd, before: opts.before, provider: opts.provider }),
       profilesWarning: (project) => this.profilesFor(this.project(project)).warning,
       stopSession: (id, reason) => this.stop(id, reason),
       projectNames: () => this.projectStore.list().map((p) => p.config.name),
@@ -563,6 +571,7 @@ export class SessionManager {
     });
     this.gate = {
       usageHold: (id) => this.usageHold(id),
+      codexModels: (models) => this.noteCodexModels(models),
       usageStops: () => this.usageStopStates(),
       freed: () => this.dispatch(),
       // No limit on how many sessions work at once (issue #531; Martin, 2026-11-30, Ledung question #1493: "I belive there
@@ -1138,7 +1147,7 @@ export class SessionManager {
   /** The stop holding this session's account, if any: its new turns wait, as when paused. */
   usageHold(id: string): UsageStopInfo | undefined {
     const info = this.store.getSession(id);
-    return info ? holdingStop(this.usageStopStates(), info.account ?? DEFAULT_ACCOUNT) : undefined;
+    return info ? holdingStop(this.usageStopStates(), usageAccount(info)) : undefined;
   }
 
   /** Sets a stop from Settings (null: none). A new level also ends a lift by hand: the new level counts. */
@@ -1199,7 +1208,8 @@ export class SessionManager {
     if (told !== this.toldStops) this.publish({ type: 'usageStops', usageStops: states });
     this.toldStops = told;
     for (const s of this.live.values()) {
-      if (freed.includes(this.store.getSession(s.id)?.account ?? DEFAULT_ACCOUNT)) s.releaseHeld();
+      const info = this.store.getSession(s.id);
+      if (info && freed.includes(usageAccount(info))) s.releaseHeld();
     }
     if (freed.length) this.dispatch();
     if (this.stopTimer) clearTimeout(this.stopTimer);
@@ -1594,7 +1604,7 @@ export class SessionManager {
       // Its gh journal into the Outbox at once, before a temp cleaner can take it (issue #513 part 4).
       ended: () => this.outbox.sessionEnded(info.id),
       // Codex jobs (issue #573), read at each call so a config change counts at once; never for the Ledung Helper.
-      codex: helper ? null : { settings: () => this.config.codex, lockedFolders: () => this.lockedFoldersBesides(project.name) },
+      codex: helper ? null : { settings: () => this.codexSettings(), lockedFolders: () => this.lockedFoldersBesides(project.name) },
     };
   }
 
@@ -2705,6 +2715,64 @@ export class SessionManager {
     if (!config?.account) return;
     const account = this.accounts.get(config.account);
     if (!account) throw new UserError(`There is no account named "${config.account}".`);
+  }
+
+  // --- The Codex account (issue #580) -------------------------------------------------------------
+
+  /** The config's codex block, with the Codex account's folder as CODEX_HOME when the config names none. */
+  codexSettings(): LedungConfig['codex'] {
+    const home = this.codexAccounts.home(this.config.codex.home);
+    return home ? { ...this.config.codex, home } : this.config.codex;
+  }
+
+  codexStatus(): CodexStatus {
+    const account = this.codexAccounts.get();
+    return {
+      enabled: this.config.codex.enabled,
+      account,
+      configHome: this.config.codex.home ?? null,
+      signedIn: this.codexSignedIn,
+      login: account ? codexLoginCommands(account.folder, this.config.codex.program) : null,
+      models: this.codexAccounts.models(),
+    };
+  }
+
+  private publishCodex(): CodexStatus {
+    const codex = this.codexStatus();
+    this.publish({ type: 'codex', codex });
+    return codex;
+  }
+
+  /** Settings → Accounts → Add Codex account: the folder is made; the person signs in to it in their own terminal. */
+  addCodexAccount(): CodexStatus {
+    try {
+      this.codexAccounts.add();
+    } catch (e) {
+      if (e instanceof CodexAccountError) throw new UserError(e.message);
+      throw e;
+    }
+    this.codexSignedIn = null;
+    return this.publishCodex();
+  }
+
+  /** Forgets the Codex account; its folder and the sign-in in it stay, the person's to delete. */
+  removeCodexAccount(): CodexStatus {
+    this.codexAccounts.remove();
+    this.codexSignedIn = null;
+    return this.publishCodex();
+  }
+
+  /** Asks Codex whether it is signed in with the folder sessions get (`codex login status`; the sign-in is never read). */
+  async checkCodexSignIn(): Promise<CodexStatus> {
+    const settings = this.codexSettings();
+    const program = findCodex(settings.program);
+    this.codexSignedIn = program ? await codexSignedIn(program, codexEnv(process.env, settings.home)) : false;
+    return this.publishCodex();
+  }
+
+  /** What a Codex session's model/list offered, kept for the page's lists. */
+  noteCodexModels(models: CodexModelInfo[]): void {
+    if (this.codexAccounts.setModels(models)) this.publishCodex();
   }
 
   accountsEvent(): Extract<import('../shared/protocol.ts').ServerEvent, { type: 'accounts' }> {
@@ -4255,6 +4323,10 @@ export class SessionManager {
     // switched off, not found, not signed in) is the session's own start, which says so in its chat.
     if (provider === 'codex' && opts.role === 'manager') throw new UserError('A manager runs on Claude Code; Codex sessions are workers only for now.');
     if (provider === 'codex' && project.runner === 'docker') throw new UserError('Codex sessions do not run in a container project yet.');
+    // Profiles, plugins and skills are Claude Code's (issue #580); so are its model names and permission modes.
+    if (provider === 'codex' && opts.profile && opts.profile !== 'full') throw new UserError('Session profiles are Claude Code\'s; a Codex session runs without one.');
+    if (provider === 'codex' && opts.model && (MODEL_CHOICES as readonly string[]).includes(opts.model)) throw new UserError(`"${opts.model}" is a Claude model; a Codex session takes one of Codex's models, or none for Codex's default.`);
+    if (provider === 'codex' && opts.permissionMode && opts.permissionMode !== 'default') throw new UserError('A Codex session has no permission modes: every command and file change it makes is asked.');
     const effort = chosenEffort(opts.effort);
     // Managers work in the project folder, so the project keeps one place for its manager.
     if (opts.cwd !== undefined && opts.role === 'manager') throw new UserError('A manager always works in the project folder.');
@@ -5059,13 +5131,16 @@ ${firstMessage}`);
    * requestedModel, which a resume starts with, as start_session's model is.
    */
   async setModel(id: string, model: unknown): Promise<SessionInfo> {
-    if (model !== null && !MODEL_CHOICES.includes(model as ModelChoice)) throw new UserError(`Choose ${MODEL_CHOICES.join(', ')} or the project's default.`);
-    const chosen = model as ModelChoice | null;
     const info = this.store.getSession(id);
+    // A Codex session takes only a model Codex offered (its model/list, issue #580): Codex refuses Claude Code's names,
+    // and a refused turn ends the session (#579 self-check round 2).
+    if (info?.provider === 'codex') {
+      const offered = this.codexAccounts.models().map((m) => m.id);
+      if (model !== null && !offered.includes(model as string)) throw new UserError(offered.length ? `Choose one of Codex's models (${offered.join(', ')}) or Codex's default.` : "Codex's models are not known yet: they come with a Codex session's start.");
+    } else if (model !== null && !MODEL_CHOICES.includes(model as ModelChoice)) throw new UserError(`Choose ${MODEL_CHOICES.join(', ')} or the project's default.`);
+    const chosen = model as string | null;
     if (!info) throw new UserError('No such session.');
     if (info.status === 'stopping') throw new UserError('The session is stopping; change its model once it has ended.');
-    // Codex refuses Claude Code's model names, and a refused turn ends the session (#579 self-check round 2).
-    if (info.provider === 'codex' && chosen !== null) throw new UserError("A Codex session runs Codex's model (codex.model in the config); choosing one comes with the page's Codex choice.");
     const live = this.live.get(id);
     if (live && info.status !== 'ended') {
       try {
@@ -5094,6 +5169,11 @@ ${firstMessage}`);
     const info = this.store.getSession(id);
     if (!info) throw new UserError('No such session.');
     if (info.status === 'stopping') throw new UserError('The session is stopping; change its effort once it has ended.');
+    // Codex has no "max" (CODEX_EFFORTS, issue #580): it would be left out, and the session run on another level unsaid.
+    if (info.provider === 'codex' && chosen === 'max') throw new UserError('Codex has no "max" effort; choose low, medium, high or xhigh.');
+    // And only one its model takes (self-check finding 3): the list model/list gave, when the model is in it.
+    const codexModel = info.provider === 'codex' ? this.codexAccounts.models().find((m) => m.id === (info.requestedModel ?? info.model)) : undefined;
+    if (codexModel && chosen && codexModel.efforts.length && !codexModel.efforts.includes(chosen)) throw new UserError(`${codexModel.name} takes ${codexModel.efforts.join(', ')}.`);
     const live = this.live.get(id);
     if (live && info.status !== 'ended') {
       try {
