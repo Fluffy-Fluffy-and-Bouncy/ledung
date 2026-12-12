@@ -541,9 +541,11 @@ test("an ordered merge away mode would pin is declined for a Codex worker, sayin
   // The positive branch: the same order covers a plain command that away mode doesn't pin, and is taken.
   const DEPLOY_ORDER = 'scripts/deploy.sh --stats --again';
   const plain = orderFor(t, DEPLOY_ORDER, 'w');
-  t.away.stop();
   assert.equal(await c.approve(zsh(DEPLOY_ORDER), 'exec-2').answer(), 'accept');
   assert.equal(t.store.getOrder(plain.id)!.runs, 1);
+  // The probe above finds an allowed away entry when there is one: this run, still away, is logged as allowed.
+  assert.ok(t.store.awayRecords('mgr', since).some((r) => r.allowed), 'the probe sees an allowed entry');
+  t.away.stop();
 });
 
 test('a stop begun while the grants read GitHub opens no prompt for the Codex request they were judging', async () => {
