@@ -14,6 +14,8 @@
 // - Ledung's session tools are Codex dynamic tools, called on the same lines (spike Q2): no port, no new listener.
 // - Codex's process gets the environment every session gets (the runner's sessionEnv: no LEDUNG_*), and the version
 //   it was built against is checked before a start (codexVersionProblem).
+// - Every approval comes to Ledung (issue #603): each thread is opened with the person as its approvals reviewer, and a
+//   thread whose answer names another reviewer (Codex's own auto_review) ends the session before its first turn.
 import { execFile } from 'node:child_process';
 import crypto from 'node:crypto';
 import readline from 'node:readline';
@@ -193,7 +195,10 @@ export function codexMessage(m: any, server: string): Record<string, unknown> | 
     if (r?.rateLimits && typeof r.rateLimits === 'object') return { type: 'codex_rate_limits', snapshots: r.rateLimitsByLimitId ? Object.values(r.rateLimitsByLimitId) : [r.rateLimits] };
     if (Array.isArray(r?.data) && r.data.length && r.data.every((x: any) => typeof x?.model === 'string' && Array.isArray(x.supportedReasoningEfforts))) return { type: 'codex_models', models: codexModels(r.data) };
     return r?.thread?.id && typeof r.model === 'string'
-      ? { type: 'system', subtype: 'init', session_id: r.thread.id, model: r.model, cwd: r.cwd ?? r.thread.cwd, provider: 'codex', codex_version: r.thread.cliVersion ?? null }
+      ? {
+        type: 'system', subtype: 'init', session_id: r.thread.id, model: r.model, cwd: r.cwd ?? r.thread.cwd, provider: 'codex', codex_version: r.thread.cliVersion ?? null,
+        approvals_reviewer: r.approvalsReviewer ?? null,
+      }
       : null;
   }
   if (m.id !== undefined) return null; // a request: the provider answers it, nothing to show
@@ -264,6 +269,13 @@ class Messages implements AsyncIterable<unknown> {
     }
   }
 }
+
+/** Who reviews a thread's approvals (ApprovalsReviewer): the person, through Ledung, never Codex's own reviewer (#603). */
+export const APPROVALS_REVIEWER = 'user';
+
+/** Why a session ends when Codex says its thread's approvals go to another reviewer (issue #603). */
+export const selfReviewRefusal = (reviewer: unknown) =>
+  `Codex would review its own approvals, so Ledung did not start this session: its thread's reviewer is ${JSON.stringify(reviewer ?? null)}, not ${JSON.stringify(APPROVALS_REVIEWER)}, the person.`;
 
 /** JSON-RPC's "method not found", the answer to a request Ledung does not take. */
 const NOT_HANDLED = -32601;
@@ -339,7 +351,19 @@ export class CodexConnection implements AgentConnection {
     const r = this.start.resume
       ? await this.request('thread/resume', { threadId: this.start.resume, ...this.threadParams(false), excludeTurns: true })
       : await this.request('thread/start', this.threadParams(true));
+    this.reviewedByPerson(r);
     this.threadId = r.thread.id;
+  }
+
+  /**
+   * Codex's answer to a thread's start, resume or clear must name the person as its reviewer (issue #603): "Eligible
+   * OpenAI sessions default to auto_review", a subagent that approves or denies instead of Ledung. Any other answer,
+   * or none, ends the session before a turn is sent, and stops its Codex.
+   */
+  private reviewedByPerson(r: any): void {
+    if (r?.approvalsReviewer === APPROVALS_REVIEWER) return;
+    this.host.stop();
+    throw new Error(selfReviewRefusal(r?.approvalsReviewer));
   }
 
   /** A thread's settings: on start, its tools too (thread/resume takes none). */
@@ -351,6 +375,8 @@ export class CodexConnection implements AgentConnection {
       cwd: this.start.cwd,
       // Every write is asked (spike Q1's set-up): what Codex changes reaches Ledung's routing.
       approvalPolicy: 'on-request',
+      // Every approval to Ledung, never to Codex's own reviewer (issue #603); the answer is checked (reviewedByPerson).
+      approvalsReviewer: APPROVALS_REVIEWER,
       // Ledung's profile, never `sandbox` (it can't be combined with one) nor the `permissions` field (it broke every
       // turn): reads all but the denied paths, writes nothing unasked (issue #581, spike change 2).
       config: sessionConfig(this.extra.denied),
@@ -503,6 +529,7 @@ export class CodexConnection implements AgentConnection {
         // A clear is a new thread for the same session (research §2): its answer is the session's new init.
         if (p.text === '/clear') {
           const r = await this.request('thread/start', this.threadParams(true));
+          this.reviewedByPerson(r);
           this.threadId = r.thread.id;
           this.turnId = null;
           this.context = [];
