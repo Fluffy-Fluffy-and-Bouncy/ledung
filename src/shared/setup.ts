@@ -4,7 +4,7 @@
 
 export const SETUP_STEPS = [
   { id: 'name', label: 'Your name', skippable: false },
-  { id: 'accounts', label: 'Claude accounts', skippable: true },
+  { id: 'accounts', label: 'Accounts', skippable: true },
   { id: 'project', label: 'First project', skippable: false },
   { id: 'basics', label: 'Model, effort and mode', skippable: true },
   { id: 'sensitive', label: 'Sensitive list', skippable: true },
@@ -78,6 +78,8 @@ export interface HelperInfo {
   review?: number | null;
   /** The step the helper's latest turn was for ("through" when all are): its card waits for the helper's words on it. */
   spokeFor?: string;
+  /** The agents switched on (shared/agents.ts, issue #598): the accounts step's card names each, with where to sign in. */
+  agents?: { id: string; name: string; maker: string }[];
 }
 
 /** Steps whose thing Ledung can see: marking them done is refused until it is there. */

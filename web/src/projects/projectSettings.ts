@@ -136,6 +136,8 @@ export function toApi(s: Settings, keep: ProjectInfo | null): Record<string, unk
     ...(s.chatColours ? {} : { chatColours: false }),
     ...(tierLines(s.extraFolders).length ? { extraFolders: tierLines(s.extraFolders) } : {}),
     ...(s.account ? { account: s.account } : {}),
+    // Not in this form: the agent its workers run on (issue #598, set by the Ledung Helper) is kept as it was.
+    ...(keep?.agent ? { agent: keep.agent } : {}),
     ...(s.workflowUse !== null || s.workflowName || s.workflowConfig.trim()
       ? {
         workflow: {
