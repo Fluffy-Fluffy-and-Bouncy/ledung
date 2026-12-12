@@ -64,11 +64,24 @@ function fakeHost() {
   return { host, sent, nextSent, codexSays: (m: unknown) => host.stdout.write(`${JSON.stringify(m)}\n`) };
 }
 
+/** Away until two hours from now, as the page sets it (HH:MM). */
+const later = () => { const d = new Date(Date.now() + 2 * 3600_000); return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`; };
+
 const tick = (ms = 60) => new Promise((r) => setTimeout(r, ms));
+
+/** GitHub's answer for a PR whose floors all hold (as away-merge-hook.test.ts gives it), with the link and head. */
+const GREEN = JSON.stringify({
+  state: 'OPEN', mergeable: 'MERGEABLE', url: 'https://github.com/o/r/pull/12', headRefOid: 'b4d1c0ffee5eed0123456789abcdef0123456789',
+  statusCheckRollup: [{ __typename: 'CheckRun', name: 'check (windows)', status: 'COMPLETED', conclusion: 'SUCCESS' }],
+});
 
 interface Options {
   /** The usage stop the gate's whileHeld reads; default none. */
   usageHold?: () => { kind: 'five_hour'; percent: number; since: number; resetsAt: number | null } | null;
+  /** GitHub's answer for a PR; default GREEN. */
+  gh?: () => string;
+  /** Runs while a floor read is under way (the gate's grants wait on GitHub there). */
+  prRead?: () => Promise<void>;
 }
 
 function setup(opts: Options = {}) {
@@ -105,7 +118,7 @@ function setup(opts: Options = {}) {
       runner: {
         cwd: folder, currentBranch: async () => null, launchSpec: () => ({}),
         gitState: async () => ({ head: 'main', config: 'remote.origin.url https://github.com/o/r.git', refs: '' }),
-        pullRequestView: async () => ({ json: '{}' }),
+        pullRequestView: async () => { await opts.prRead?.(); return { json: opts.gh?.() ?? GREEN }; },
       } as never,
       gate: { mayStart: () => true, started: () => {}, ended: () => {}, ...(opts.usageHold ? { usageHold: opts.usageHold as never } : {}) },
       codex: { settings: () => ({ enabled: true }) as never, lockedFolders: () => [] },
@@ -399,8 +412,6 @@ test("a Codex worker's dev ship while the person is away is judged by away mode 
   const t = setup();
   const worker = t.make('w');
   const c = await connect(worker);
-  // Away until two hours from now, as the page sets it (HH:MM).
-  const later = () => { const d = new Date(Date.now() + 2 * 3600_000); return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`; };
   // Premise: away with dev ship off, the ship is the manager's prompt as ever.
   t.away.start(later(), ['merge']);
   const off = c.approve(zsh(SHIP), 'exec-0');
@@ -495,4 +506,91 @@ test('a refused or held Codex approval is told to the session at the start of it
   const next = await c.nextSent((m) => m.method === 'turn/start' && m.id !== turn.id);
   assert.equal(next.params.input[0].text, 'And then?');
   assert.ok(!next.params.input.some((i: any) => /Ledung declined/.test(i.text)), 'nothing of the earlier decline');
+});
+
+// ---------------------------------------------------------------- self-check round 2 of #604
+
+/** An order the person confirmed for `command`, sent to session `to`. */
+function orderFor(t: ReturnType<typeof setup>, command: string, to: string) {
+  const a = askedQuestion({ question: `Run ${command}?`, options: ['Yes', 'Not yet'], order_command: { command, match: 'exact' } });
+  const word = t.store.createQuestion({ sessionId: 'mgr', question: a.question, options: a.options, addressedTo: 'user', details: a.details });
+  t.store.answerQuestion(word.id, CONFIRM, 'user', null, true);
+  const o = t.orders.record('mgr', to, { command, question: word.id }, null);
+  assert.ok(!('error' in o), JSON.stringify(o));
+  return o;
+}
+
+test("an ordered merge away mode would pin is declined for a Codex worker, saying the pinned form; the order is not used up nor logged as allowed", async () => {
+  const t = setup();
+  const worker = t.make('w');
+  const c = await connect(worker);
+  const MERGE = 'gh pr merge 12 -R o/r --merge';
+  const o = orderFor(t, MERGE, 'w');
+  t.away.start(later(), ['merge']);
+  const since = Date.now() - 60_000;
+  assert.equal(await c.approve(zsh(MERGE), 'exec-1').answer(), 'decline');
+  const order = t.store.getOrder(o.id)!;
+  assert.equal(order.runs, 0, 'not taken');
+  assert.equal(order.status, 'open');
+  assert.ok(!t.store.awayRecords('mgr', since).some((r) => r.allowed), 'no away entry says allowed');
+  // What the session is told names the pinned merge: the same PR, at the head GitHub gave.
+  c.start.prompts.push('Go on.');
+  const turn = await c.nextSent((m) => m.method === 'turn/start');
+  // Away mode pins a merge to the PR's link and the head it read (issues #143, #144).
+  assert.match(turn.params.input[0].text, /Ledung allows this only as exactly `gh pr merge https:\/\/github\.com\/o\/r\/pull\/12 --match-head-commit b4d1c0ffee5eed0123456789abcdef0123456789 [^`]*`/);
+  // The positive branch: the same order covers a plain command that away mode doesn't pin, and is taken.
+  const DEPLOY_ORDER = 'scripts/deploy.sh --stats --again';
+  const plain = orderFor(t, DEPLOY_ORDER, 'w');
+  t.away.stop();
+  assert.equal(await c.approve(zsh(DEPLOY_ORDER), 'exec-2').answer(), 'accept');
+  assert.equal(t.store.getOrder(plain.id)!.runs, 1);
+});
+
+test('a stop begun while the grants read GitHub opens no prompt for the Codex request they were judging', async () => {
+  // An ordered merge whose floors fail (a conflict) is held by the order and goes on to the prompt (onOrder → null).
+  const MERGE = 'gh pr merge 12 -R o/r --merge';
+  const run = async (stopDuringRead: boolean) => {
+    let session: Session | null = null;
+    const t = setup({ gh: () => JSON.stringify({ ...JSON.parse(GREEN), mergeable: 'CONFLICTING' }), prRead: async () => { if (stopDuringRead) await session!.stop('Stopped by Martin.', { endsWork: true }); } });
+    session = t.make('w');
+    const c = await connect(session);
+    orderFor(t, MERGE, 'w');
+    t.away.start(later(), ['merge']);
+    const r = c.approve(zsh(MERGE), 'exec-1');
+    await tick(150);
+    const prompts = t.store.pendingPermissions().filter((p) => p.sessionId === 'w');
+    t.away.stop();
+    return { prompts, answered: c.answered(r.rid) };
+  };
+  // The positive branch: with no stop, the held order's merge reaches the prompt, so the probe sees one when there is one.
+  const plain = await run(false);
+  assert.equal(plain.prompts.length, 1, 'premise: the merge is asked');
+  // Stopped during the read: no prompt left for a request nobody waits on. Codex was closed by the stop, so nothing
+  // is written back to it, and certainly no accept.
+  const stopped = await run(true);
+  assert.equal(stopped.prompts.length, 0, 'no prompt');
+  assert.equal(stopped.answered, false, 'no answer to a closed Codex');
+});
+
+test('a Codex request re-sent after a restart is judged as when first asked: the same unwrapped command, the same prompt', async () => {
+  const t = setup();
+  const worker = t.make('w');
+  const { start } = await codexStartOf(worker);
+  const signal = new AbortController().signal;
+  const asked = { command: zsh('touch made.txt'), cwd: folder };
+  const first = start.onPermission('Bash', asked, { signal, requestId: 'codex:exec-1', toolUseID: 'exec-1' });
+  await tick();
+  const prompt = t.store.pendingPermissions().find((p) => p.sessionId === 'w')!;
+  assert.deepEqual(prompt.input, { command: 'touch made.txt' });
+  // The host re-sends it (a new Ledung would): the prompt on screen, and an Allow for this session names the command.
+  const again = start.onPermission('Bash', asked, { signal, requestId: 'codex:exec-1', toolUseID: 'exec-1', choices: { session: true, denyEndsTurn: false } });
+  await tick();
+  assert.equal(t.store.pendingPermissions().filter((p) => p.sessionId === 'w').length, 1, 'the one prompt');
+  worker.decide(prompt.id, { behavior: 'allow', scope: 'session' }, 'user');
+  assert.equal((await again).behavior, 'allow');
+  void first;
+  // The grant names the command as judged, so the next wrapped request for it is covered, unasked.
+  const next = await start.onPermission('Bash', asked, { signal, toolUseID: 'exec-2' });
+  assert.equal(next.behavior, 'allow');
+  assert.equal(t.store.pendingPermissions().filter((p) => p.sessionId === 'w').length, 0);
 });

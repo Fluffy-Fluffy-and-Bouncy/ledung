@@ -100,8 +100,6 @@ let kindDroppedExercised = false;
 let byHandExercised = false;
 /** The EXERCISED line of issue #150, once per run. */
 let subagentGrantExercised = false;
-/** The EXERCISED line of issue #603, once per run. */
-let codexReviewerExercised = false;
 /** #604's EXERCISED line, once per run: a Codex request passed the one gate, past its pause and usage-stop waits. */
 let codexGateExercised = false;
 
@@ -125,10 +123,6 @@ function subagentCall(agentId: unknown, grant: string): boolean {
 }
 
 /**
- * A call's input with an allowed merge's command pinned (issues #143, #144); unchanged for anything else. Every path
- * away mode allows a merge on runs this, never the command as sent.
- */
-/**
  * The hook's answer when Ledung would allow a call only as another command, for an agent that runs only what it asked
  * (a Codex session, issue #604): refused, naming the command, with nothing taken or recorded as allowed (self-check
  * finding 2).
@@ -137,6 +131,10 @@ function pinnedOnly(command: string): Record<string, unknown> {
   return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: `Ledung allows this only as exactly \`${command}\`. Ask for that command, as it is.` } };
 }
 
+/**
+ * A call's input with an allowed merge's command pinned (issues #143, #144); unchanged for anything else. Every path
+ * away mode allows a merge on runs this, never the command as sent.
+ */
 export function pinnedInput(input: Record<string, unknown>, decision: Pick<AwayDecision, 'command'>): Record<string, unknown> {
   return decision.command ? { ...input, command: decision.command } : input;
 }
@@ -2232,10 +2230,6 @@ export class Session {
         const reviewer = (m as { approvals_reviewer?: unknown }).approvals_reviewer;
         if (!this.codexHoldsNoted && !this.resume && !this.attachTo && reviewer === APPROVALS_REVIEWER) {
           this.record('event', { text: codexHoldsNote(reviewer) });
-          if (!codexReviewerExercised) {
-            codexReviewerExercised = true;
-            exercisedLine('EXERCISED #603 a Codex thread opened with the person as its approvals reviewer');
-          }
         }
         this.codexHoldsNoted = true;
       }
