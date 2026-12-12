@@ -68,7 +68,7 @@ import {
   sessionProfileArgs, userConfigRefusal,
 } from '../providers/codex-profile.ts';
 import { MERGE_PATTERN } from '../shared/sensitive-suggestions.ts';
-import { judgedCall, judgePrompt, JUDGE_SCHEMA, parseVerdict, type Judge, type JudgeRequest, type JudgeVerdict } from './judge.ts';
+import { judgedCall, judgeInputCut, judgePrompt, JUDGE_INPUT_MAX, JUDGE_SCHEMA, parseVerdict, type Judge, type JudgeRequest, type JudgeVerdict } from './judge.ts';
 import { claudeAgentsAppend, codexDeveloperInstructions, codexInstructionsNote, codexPassedFiles, type PassedFile } from '../providers/agent-instructions.ts';
 import { startShell, SHELL_TIMEOUT_MS, type ShellKind, type ShellRun } from '../runners/shell-run.ts';
 import { bashModeText } from './bang.ts';
@@ -109,6 +109,9 @@ let subagentGrantExercised = false;
 let codexGateExercised = false;
 /** A merge by GitHub's CLI (sensitive-suggestions.ts): a Codex manager's is never judged (#606). */
 const MERGE_RE = new RegExp(MERGE_PATTERN);
+/** The stale-tools note for a Codex worker (#606): Codex takes tools only when a thread starts, so a resume can't help. */
+export const CODEX_STALE_TOOLS_NOTE =
+  "Ledung was updated after this Codex thread's tools were loaded, so your Ledung tools may lack new parameters or tools. Codex takes tools only when a thread starts, so a restart or resume keeps the old ones: a clear (clear_self) or a new session brings the new tools.";
 /** A Codex manager's away line about merges (#606): the form away mode runs one in, which Codex must send itself. */
 export const CODEX_AWAY_MERGE_LINE = 'Send a merge as `gh pr merge <PR link> --match-head-commit <head sha>`: away mode runs one only pinned to the head its floors were read at, and Ledung tells you the exact command when yours differs.';
 /** #606's other EXERCISED line, once per run: a Codex manager's restart opened a new thread for new tools. */
@@ -826,6 +829,8 @@ export class Session {
   private staleToolsNote(toolName: string | undefined): string | undefined {
     if (this.staleToolsTold || !toolName?.startsWith(`mcp__${LEDUNG_SERVER}__`) || !this.toolsStale()) return undefined;
     this.staleToolsTold = true;
+    // A Codex worker's resume keeps its thread, which keeps its old tools (#606): only a new thread brings them.
+    if (this.provider === 'codex' && this.store.getSession(this.id)?.role !== 'manager') return CODEX_STALE_TOOLS_NOTE;
     // A manager can do it itself (issue #597).
     return this.store.getSession(this.id)?.role === 'manager' ? `${STALE_TOOLS_NOTE} As a manager, restart_self does it for you.` : STALE_TOOLS_NOTE;
   }
@@ -2642,7 +2647,8 @@ export class Session {
     const req: JudgeRequest = { toolName, input, cwd: this.runner.cwd, project: info.project, title: info.title };
     let v: JudgeVerdict;
     try {
-      v = await this.judge(req, opts.signal);
+      // A call too long to show the judge whole is the person's: a verdict on part of it would cover the rest (self-check 4).
+      v = judgeInputCut(req) ? { verdict: 'refer', reason: `it is too long for the judge to read whole (over ${JUDGE_INPUT_MAX} characters)` } : await this.judge(req, opts.signal);
     } catch (e) {
       v = { verdict: 'refer', reason: `the judge could not decide (${(e as Error).message})` };
     }
@@ -2660,7 +2666,8 @@ export class Session {
     }
     this.record('event', { text: `Referred by the judge: ${call}. ${v.reason}` });
     const rule = `the judge of a Codex manager's ordinary calls referred it to ${this.userName}: ${v.reason}`;
-    return this.holdForUser(toolName, input, opts, { rule }, rule, 'prompt');
+    // Not sensitive: its question offers the plain Allow always, not "though sensitive" (self-check finding 3).
+    return this.holdForUser(toolName, input, opts, null, rule, 'prompt');
   }
 
   /** Codex as the judge (issue #606): one `codex exec` with the program, sign-in folder and deny list this start checked. */
@@ -2742,7 +2749,7 @@ export class Session {
    * Since issue #308 also a manager's own settings change or sensitive non-shell call (`held` 'prompt'), away or
    * present, with the rule its prompt would have shown as the reason.
    */
-  private holdForUser(toolName: string, input: Record<string, unknown>, opts: PermissionOpts, sensitive: { rule: string }, reason: string, held: 'away' | 'prompt' = 'away'): PermissionAnswer {
+  private holdForUser(toolName: string, input: Record<string, unknown>, opts: PermissionOpts, sensitive: { rule: string } | null, reason: string, held: 'away' | 'prompt' = 'away'): PermissionAnswer {
     const byAgent = !!opts.agentID;
     // The manager is told what the question is (issue #308: a call that would have been a prompt) or why it was held.
     const told = (id: number, again = false) => (held === 'prompt' ? askedMessage(id, reason, this.userName, again) : heldMessage(id, reason, this.userName, again));
@@ -2757,10 +2764,10 @@ export class Session {
       return { behavior: 'deny', message: told(open.id, true) };
     }
     const info = this.store.getSession(this.id)!;
-    const always = alwaysOffer(toolName, input, false, sensitive.rule);
+    const always = alwaysOffer(toolName, input, false, sensitive?.rule ?? null);
     const refusal: RefusalDetails = {
       toolName, input, reason, toolUseId: opts.toolUseID ?? '', held,
-      ...(byAgent ? { byAgent } : {}), ...(always ? { always } : {}), ...(always === 'sensitive' ? { sensitiveRule: sensitive.rule } : {}),
+      ...(byAgent ? { byAgent } : {}), ...(always ? { always } : {}), ...(always === 'sensitive' && sensitive ? { sensitiveRule: sensitive.rule } : {}),
       ...this.describedTool(toolName),
     };
     const asked = refusalQuestion(refusal, { title: info.title, project: info.project }, this.management.questionTiers(this.id)[0]);
