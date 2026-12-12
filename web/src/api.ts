@@ -15,6 +15,7 @@ import type {
   ShortcutAction, ShortcutsView, TrayView,
   CheckInAction, CheckInView,
   HeavyCommandInfo, JobKindInfo,
+  CodexStatus, ProviderId,
 } from '../../src/shared/protocol.ts';
 import type { ProjectColours } from '../../src/shared/name-colours.ts';
 import type { ComputerColour, ComputerInfo } from '../../src/shared/computers.ts';
@@ -304,7 +305,9 @@ export const api = {
     call<StoredMessage[]>('GET', `/api/sessions/${sessionId}/messages?kind=waiting&from=${fromId}`),
   /** Every archived session: the live connection's hello carries only the recent ones (issue #229). */
   archivedSessions: () => call<SessionInfo[]>('GET', '/api/archived-sessions'),
-  start: (project: string, profile?: string) => call<SessionInfo>('POST', '/api/sessions', { project, role: 'session', ...(profile ? { profile } : {}) }),
+  /** provider: 'codex' starts a Codex session (issue #580); left out, Claude Code. */
+  start: (project: string, profile?: string, provider?: ProviderId) =>
+    call<SessionInfo>('POST', '/api/sessions', { project, role: 'session', ...(profile ? { profile } : {}), ...(provider === 'codex' ? { provider } : {}) }),
   /** A chat (issue #211): left out, the chats' default folder and mode, Claude Code's model and the full profile. */
   // The first start and the Ledung Helper (docs/steps/ledung-helper.md).
   helper: () => call<HelperInfo>('GET', '/api/helper'),
@@ -428,6 +431,11 @@ export const api = {
   orderSessions: (ids: string[]) => call('POST', '/api/sessions-order', { ids }),
   accounts: () => call<{ accounts: AccountInfoView[]; defaultIdentity: unknown; choices: AccountChoices; signedOut?: SignInProblem[]; claudeProblem?: string | null; claudeLooked?: string[]; claudeWarning?: string | null; claudeCanUpdate?: boolean; claudeUpdate?: ClaudeUpdateStatus | null; configFileProblems?: string[]; signInCommands?: SignInCommands }>('GET', '/api/accounts'),
   /** Check again on the sign-in banner (issue #333); answers with the problems as they are now (#455). */
+  // The Codex account (issue #580): one per computer; each answers with Codex's status as it is now.
+  codex: () => call<CodexStatus>('GET', '/api/codex'),
+  addCodexAccount: () => call<CodexStatus>('POST', '/api/codex-account', {}),
+  removeCodexAccount: () => call<CodexStatus>('POST', '/api/codex-account-remove', {}),
+  checkCodexSignIn: () => call<CodexStatus>('POST', '/api/codex-signin-check', {}),
   checkSignIn: () => call<{ signedOut?: SignInProblem[]; claudeProblem?: string | null }>('POST', '/api/signin-check'),
   addAccount: (a: { name: string; containerDir?: string }) => call<AccountInfoView>('POST', '/api/accounts', a),
   setAccountChoices: (c: Partial<AccountChoices>) => call<AccountChoices>('POST', '/api/account-choices', c),
@@ -508,7 +516,8 @@ export const api = {
   cancelOrder: (id: number) => call('POST', `/api/orders/${id}/cancel`, {}),
   setPriority: (sessionId: string, priority: Priority) => call('POST', `/api/sessions/${sessionId}/priority`, { priority }),
   /** null: the project's default model. */
-  setModel: (sessionId: string, model: ModelChoice | null) => call<SessionInfo>('POST', `/api/sessions/${sessionId}/model`, { model }),
+  /** A Codex session's model is one of CodexStatus.models' ids (issue #580). */
+  setModel: (sessionId: string, model: ModelChoice | string | null) => call<SessionInfo>('POST', `/api/sessions/${sessionId}/model`, { model }),
   setEffort: (sessionId: string, effort: EffortLevel | null) => call<SessionInfo>('POST', `/api/sessions/${sessionId}/effort`, { effort }),
   setPaused: (sessionId: string, paused: boolean) => call('POST', `/api/sessions/${sessionId}/pause`, { paused }),
   cancelClear: (sessionId: string) => call('POST', `/api/sessions/${sessionId}/cancel-clear`, {}),

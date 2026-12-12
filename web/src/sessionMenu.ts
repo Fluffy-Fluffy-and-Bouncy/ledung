@@ -44,9 +44,10 @@ export function sessionControls(s: Shown): { menu: MenuControl[]; header: Header
 
 /**
  * Whether the menu lists the session's MCP servers (issue #118): only while Claude Code runs, which is
- * what answers. Apart from sessionControls, whose list is pinned by #81's tests.
+ * what answers. Apart from sessionControls, whose list is pinned by #81's tests. Not on a Codex session: the list is
+ * Claude Code's (issue #580).
  */
-export const showsMcp = (s: Pick<SessionInfo, 'status'>): boolean => s.status !== 'ended' && s.status !== 'stopping';
+export const showsMcp = (s: Pick<SessionInfo, 'status' | 'provider'>): boolean => s.provider !== 'codex' && s.status !== 'ended' && s.status !== 'stopping';
 
 /** A server's status in words for the menu; Claude Code's own word for one this page doesn't know. */
 export const MCP_STATUS_LABEL: Record<string, string> = {

@@ -3,6 +3,7 @@
 // Used live by each session and, for sessions from before step 5, over the stored history.
 import os from 'node:os';
 import { callCost } from './pricing.ts';
+import { CODEX_ACCOUNT } from '../shared/protocol.ts';
 
 export type Trigger = 'user' | 'answer' | 'manager' | 'ledung' | 'unknown';
 
@@ -31,8 +32,9 @@ export interface UsageRecord {
   /** The Claude account ("default": the computer's own login). */
   account?: string;
   /**
-   * 'compaction': a /compact's own model call, from the result's totals; 'codex': a Codex job the session handed off
-   * (issue #573), on account CODEX_ACCOUNT; otherwise a call of a turn.
+   * 'compaction': a /compact's own model call, from the result's totals; 'codex': OpenAI's tokens on account
+   * CODEX_ACCOUNT, a Codex job the session handed off (issue #573) or a Codex session's own call (#580); otherwise a
+   * call of a turn.
    */
   kind?: 'call' | 'compaction' | 'codex';
 }
@@ -58,11 +60,57 @@ export interface LimitRecord {
 
 const MACHINE = os.hostname();
 
+/** The Codex account's name (shared/protocol.ts), kept here for the usage code that imports it. */
+export { CODEX_ACCOUNT };
+
 /**
- * The account a Codex job's usage is recorded under (issue #573): never a Claude account's, so no Claude plan counts
- * it; the space and brackets keep it from ever being a Claude account's name (ACCOUNT_NAME).
+ * The account a session's usage, limits and usage stops are under (issue #580): a Codex session's is the Codex
+ * account, whatever Claude account its project has; any other session's is its Claude account.
  */
-export const CODEX_ACCOUNT = 'Codex (OpenAI)';
+export function usageAccount(info: { provider?: string; account?: string | null }): string {
+  return info.provider === 'codex' ? CODEX_ACCOUNT : info.account ?? 'default';
+}
+
+/**
+ * A plan window's kind from its length (spike Q4: Codex names its windows by windowDurationMins, and the order of
+ * primary and secondary is no promise). A length Claude Code's windows have gets their kind, so the meters, the
+ * usage stops and the prompt line take it as they take Claude's; any other length is named from itself ("3_day").
+ */
+export function windowKind(minutes: number): string {
+  if (minutes === 300) return 'five_hour';
+  if (minutes === 10_080) return 'seven_day';
+  if (minutes % 1440 === 0) return `${minutes / 1440}_day`;
+  if (minutes % 60 === 0) return `${minutes / 60}_hour`;
+  return `${minutes}_minute`;
+}
+
+/**
+ * Codex's rate-limit snapshots (account/rateLimits/updated, or the read's answer) as limit records, one per window
+ * with a length. Another metered limit than Codex's own ("codex", or none named) is kept apart by its id in front.
+ * A rolling update is sparse (the protocol's AccountRateLimitsUpdatedNotification): a window it leaves out is not
+ * recorded, so the last figure stands. "Reached" is the snapshot's rateLimitReachedType.
+ */
+export function codexLimits(snapshots: unknown[], at: number, account: string): LimitRecord[] {
+  const out: LimitRecord[] = [];
+  for (const s of snapshots as any[]) {
+    if (!s || typeof s !== 'object') continue;
+    const id = typeof s.limitId === 'string' && s.limitId !== 'codex' ? `${s.limitId.toLowerCase().replace(/[^a-z0-9]+/g, '_').slice(0, 20)}_` : '';
+    const windows = [s.primary, s.secondary].filter((w) => w && typeof w.windowDurationMins === 'number' && w.windowDurationMins > 0 && typeof w.usedPercent === 'number');
+    // Reached: the full window is the one that stops work; with none full (credits run out), every window does.
+    const full = windows.filter((w) => w.usedPercent >= 100);
+    for (const w of windows) {
+      const reached = !!s.rateLimitReachedType && (!full.length || full.includes(w));
+      out.push({
+        account, at, kind: `${id}${windowKind(w.windowDurationMins)}`,
+        status: reached ? 'rejected' : 'allowed',
+        utilization: Math.max(0, w.usedPercent) / 100,
+        resetsAt: typeof w.resetsAt === 'number' ? (w.resetsAt < 1e12 ? w.resetsAt * 1000 : w.resetsAt) : null,
+        data: { ...w, limitId: s.limitId ?? null, planType: s.planType ?? null },
+      });
+    }
+  }
+  return out;
+}
 
 export class UsageRecorder {
   /**
@@ -106,7 +154,35 @@ export class UsageRecorder {
     return n;
   }
 
-  /** What started the turn that is about to run. */
+  /**
+   * One of a Codex session's model calls (thread/tokenUsage/updated: `last` is the call, `total` the thread's running
+   * sum). Known by the thread and its running total, which only grows, so a line the host replays after a restart is
+   * the same record. Codex counts cached input inside its input, as OpenAI does; the record keeps them apart, as
+   * Claude's are. Reasoning is part of the output, and also shown as thinking. No price: a ChatGPT plan's calls cost
+   * the plan (research for #56 §2, "Usage and tokens").
+   */
+  private codexCall(m: any, at: number, facts: SessionFacts): { usage?: UsageRecord; context?: { tokens: number; window?: number } } {
+    const last = m.tokenUsage?.last;
+    const total = m.tokenUsage?.total;
+    if (!last || typeof total?.totalTokens !== 'number' || typeof m.threadId !== 'string') return {};
+    const n = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : 0);
+    const cacheRead = n(last.cachedInputTokens);
+    const cacheWrite = n(last.cacheWriteInputTokens);
+    const t = { input: Math.max(0, n(last.inputTokens) - cacheRead - cacheWrite), output: n(last.outputTokens), cacheRead, cacheWrite };
+    if (!t.input && !t.output && !t.cacheRead && !t.cacheWrite) return {};
+    const window = typeof m.tokenUsage.modelContextWindow === 'number' ? m.tokenUsage.modelContextWindow : undefined;
+    return {
+      usage: {
+        sessionId: facts.sessionId, messageId: `codex:${m.threadId}:${total.totalTokens}`, at,
+        model: `codex/${this.initModel ?? 'default'}`, ...t, thinking: n(last.reasoningOutputTokens) || null, cost: null,
+        project: facts.project, role: facts.role, team: facts.team, subagent: null, branch: facts.branch,
+        account: facts.account ?? CODEX_ACCOUNT, trigger: this.trigger, machine: MACHINE, kind: 'codex',
+      },
+      // The call's whole input is how full the thread's context is.
+      context: { tokens: n(last.inputTokens), ...(window ? { window } : {}) },
+    };
+  }
+
   /** What started the current turn. */
   get currentTrigger(): Trigger {
     return this.trigger;
@@ -148,6 +224,12 @@ export class UsageRecorder {
       }
       return { limits };
     }
+    // A Codex session's lines (issue #580), as the Codex provider translates them (codexMessage).
+    if (m?.type === 'codex_rate_limits' && Array.isArray(m.snapshots)) {
+      const limits = codexLimits(m.snapshots, at, facts.account ?? CODEX_ACCOUNT);
+      return limits.length ? { limits } : {};
+    }
+    if (m?.type === 'codex_usage') return this.codexCall(m, at, facts);
     if (m?.type === 'result') {
       const window = this.sessionWindow(m.modelUsage);
       return window ? { context: { tokens: -1, window } } : {};

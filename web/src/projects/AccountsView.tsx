@@ -5,9 +5,10 @@
 // and settings are shared by every session whatever its account. Ledung takes no tokens (issue #342): a long-lived
 // token goes in through a command the user runs in their own terminal, and the page only shows that command (#85).
 import { Fragment, useState } from 'react';
-import type { AccountChoices, AccountInfoView, DefaultAccountView, ProjectInfo, SignInCommands } from '../../../src/shared/protocol.ts';
+import type { AccountChoices, AccountInfoView, CodexStatus, DefaultAccountView, ProjectInfo, SignInCommands } from '../../../src/shared/protocol.ts';
 import { api } from '../api.ts';
-import { SetupText } from '../components/SetupText.tsx';
+import { CommandLine, SetupText } from '../components/SetupText.tsx';
+import { onMac } from '../components/MacroChips.tsx';
 import { stepsText } from '../../../src/shared/setup-steps.ts';
 import { usePlainTyping } from '../usePlainTyping.ts';
 import { signedInWith } from './signedInWith.ts';
@@ -88,7 +89,7 @@ function containerSteps(name: string, containerDir: string | null | undefined): 
   ]);
 }
 
-export function AccountsSettings(props: { accounts: AccountInfoView[]; choices: AccountChoices; defaultIdentity: DefaultIdentity; configFileProblems: string[]; projects: ProjectInfo[]; run: Run; remote?: boolean; signInCommands?: SignInCommands | null; onThisComputer?: boolean }) {
+export function AccountsSettings(props: { accounts: AccountInfoView[]; choices: AccountChoices; defaultIdentity: DefaultIdentity; configFileProblems: string[]; projects: ProjectInfo[]; run: Run; remote?: boolean; signInCommands?: SignInCommands | null; onThisComputer?: boolean; codex?: CodexStatus | null }) {
   const typing = usePlainTyping();
   const [name, setName] = useState('');
   const [containerDir, setContainerDir] = useState('');
@@ -205,7 +206,66 @@ export function AccountsSettings(props: { accounts: AccountInfoView[]; choices: 
             {added.tokenSteps && <TokenCommand steps={added.tokenSteps} />}
           </div>
         )}
+        {props.codex && <CodexAccount codex={props.codex} run={props.run} />}
       </div>
     </section>
+  );
+}
+
+/** "Signed in", "Not signed in" or "Not checked yet", from Codex's own `codex login status` (issue #580). */
+export const codexSignInText = (signedIn: boolean | null): string =>
+  signedIn === null ? 'Not checked yet' : signedIn ? 'Signed in' : 'Not signed in';
+
+/**
+ * The Codex account (issue #580): one per computer, a sign-in folder Ledung makes for Codex sessions and jobs. The
+ * person signs in with Codex's own login in their own terminal; Ledung only checks whether it is signed in and never
+ * reads the sign-in. With the config's codex.home, Codex uses that folder and the account stands aside.
+ */
+function CodexAccount({ codex, run }: { codex: CodexStatus; run: Run }) {
+  // The page's own platform first, as the commands differ (the page is most often on the computer Ledung runs on).
+  const windows = typeof navigator !== 'undefined' && /Win/.test(navigator.platform || navigator.userAgent) && !onMac();
+  const logins = codex.login
+    ? [{ label: 'macOS or Linux', command: codex.login.shell }, { label: 'Windows (PowerShell)', command: codex.login.powershell }]
+    : [];
+  if (windows) logins.reverse();
+  return (
+    <>
+      <h4>Codex (OpenAI)</h4>
+      {!codex.enabled && <p className="muted">Codex sessions are off in Ledung's config: <span className="mono">"codex": {'{'}"enabled": true{'}'}</span> turns them on.</p>}
+      {codex.configHome ? (
+        <p className="muted">Codex uses the sign-in folder set in the config, <span className="mono">{codex.configHome}</span>, so there is no account to add here.</p>
+      ) : !codex.account ? (
+        <>
+          <p className="muted">One Codex account per computer. Ledung makes a sign-in folder of its own for it, and never reads the sign-in in it.</p>
+          <button className="small" onClick={() => void run(() => api.addCodexAccount())}>Add Codex account</button>
+        </>
+      ) : (
+        <table className="plain accounts-table">
+          <thead><tr><th>Account</th><th>Signed in</th><th /></tr></thead>
+          <tbody>
+            <tr>
+              <td><strong>Codex</strong><div className="muted">sign-in folder <span className="mono">{codex.account.folder}</span></div></td>
+              <td data-label="Sign-in">{codexSignInText(codex.signedIn)}</td>
+              <td className="account-actions">
+                <button className="small" onClick={() => void run(() => api.checkCodexSignIn())}>Check sign-in</button>
+                <button className="small" onClick={() => void run(() => api.removeCodexAccount())}>Remove</button>
+              </td>
+            </tr>
+            <tr>
+              <td colSpan={3}>
+                {logins.length > 0 && (
+                  <>
+                    <p className="muted">Sign in in your own terminal:</p>
+                    {logins.map((l) => <Fragment key={l.label}><div className="muted">{l.label}</div><CommandLine text={l.command} /></Fragment>)}
+                    <p className="muted">Then press Check sign-in.</p>
+                  </>
+                )}
+                <p className="muted">Remove takes the account out of Ledung; its folder and the sign-in in it stay.</p>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      )}
+    </>
   );
 }
