@@ -74,7 +74,9 @@ test('a link in the project is followed to where it points: a linked folder is s
   fs.symlinkSync(s.project, path.join(s.project, 'loop'), win ? 'junction' : 'dir');
   // A link to a file needs rights Windows doesn't give by default: there, the folder link alone.
   if (!win) fs.symlinkSync(path.join(shared, '.env'), path.join(s.project, 'notes.link'));
-  const real = fs.realpathSync(path.join(shared, '.env'));
+  // The system's real path, as the walk takes it (fs.promises.realpath): on Windows the temp folder may be an 8.3 short
+  // name (C:\Users\RUNNER~1\…), which the system expands and JavaScript's fs.realpathSync leaves as it is (CI of PR #590).
+  const real = fs.realpathSync.native(path.join(shared, '.env'));
   const found = await sensitiveFiles(s.project, PATH_PATTERNS);
   assert.equal(found.cut, false, 'the loop ended');
   assert.ok(found.paths.includes(real), 'the .env behind the linked folder, by its real path');
