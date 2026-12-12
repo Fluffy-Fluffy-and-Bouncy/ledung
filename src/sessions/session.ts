@@ -20,7 +20,8 @@ import type { AttachedSource, CompactingInfo, McpServerInfo, PermissionDecision,
 import type { McpSdkServerConfigWithInstance } from '@anthropic-ai/claude-agent-sdk';
 import { AllowedNotes, describeRule, exactRule, rulesFromSuggestions, type GrantRule, type SuggestedUpdate } from './grants.ts';
 import { ClaudeConnection, claudeOptions, claudeProvider, type ClaudeExtra } from '../providers/claude.ts';
-import { PromptQueue, type AgentStart, type PermissionAnswer, type PermissionContext } from '../providers/provider.ts';
+import { PromptQueue, type AgentConnection, type AgentStart, type PermissionAnswer, type PermissionContext, type ProviderId } from '../providers/provider.ts';
+import { CODEX_EFFORTS, CODEX_SESSION_VERSION, codexProvider, codexVersion, codexVersionProblem, readCodexVersion, type CodexExtra } from '../providers/codex.ts';
 import type { LedungToolSet } from '../providers/tools.ts';
 import {
   buildDelivery, CLEAR_NOTE_SOURCE, COMPACT_ALERT_MINUTES, compactCommand, compactRequester, isClear, isCompact, parseClear, promptContextLine,
@@ -60,7 +61,8 @@ import { installStandIn, updateStandIn, withStandIn } from '../gh/install.ts';
 import type { StandInSession } from '../gh/stand-in.ts';
 import { airgapEnvironment, airgapSettings, airgapTempFolder, makeAirgapTempFolder, othersSettings, versionProblem, withAirgapSettings, withOthersSettings } from '../projects/lockdown.ts';
 import { userDataDir } from '../platform/paths.ts';
-import { codexDenied, codexRefusal, runCodexJob, type CodexResult, type CodexSettings } from '../runners/codex-job.ts';
+import { codexMessage } from '../providers/codex.ts';
+import { codexDenied, codexEnv, codexRefusal, findCodex, runCodexJob, signedIn, signInHelp, type CodexResult, type CodexSettings } from '../runners/codex-job.ts';
 import { startShell, SHELL_TIMEOUT_MS, type ShellKind, type ShellRun } from '../runners/shell-run.ts';
 import { bashModeText } from './bang.ts';
 import type { SessionSecrets } from '../secrets/live.ts';
@@ -70,7 +72,7 @@ import { SECRET_FOR_CLAUDE_START, SECRET_RULE, type SecretInfo } from '../shared
 import { conversationBefore } from './earlier.ts';
 import { attachSources, type SourceContext } from './sources.ts';
 import type { SessionRole, ShellBlock } from '../shared/protocol.ts';
-import { effortLevel, type EffortLevel } from '../shared/protocol.ts';
+import { effortLevel, MODEL_CHOICES, type EffortLevel } from '../shared/protocol.ts';
 import { exercisedLine } from '../platform/exercised.ts';
 import { alwaysOffer, askedMessage, callText, classifierReason, closeRefusalQuestions, declinedMessage, guardedWrite, heldMessage, MANAGER_DECLINED_TOOLS, ONCE_ACTION, ONCE_GRANT_MS, onceGrant, refusalOf, refusalQuestion, sameCall, saysBlocked } from './refusals.ts';
 import { orderNote, type Orders } from './orders.ts';
@@ -194,6 +196,8 @@ interface PendingPermission {
   sensitive: boolean;
   /** The call it is about, so the note after it can say who allowed it. */
   toolUseID?: string;
+  /** The agent offers no "allow for this session" for it (a Codex approval, issue #579): Allow once only. */
+  noSession?: boolean;
 }
 
 /** What the skill picker chose for a session (#300): its role, Settings' defaults and its project's own. */
@@ -336,6 +340,11 @@ export function claudeEnvironment(
   return { ...env, ...accountEnv, [MCP_LIMIT_ENV]: mcpLimitFor(ledungInstructions, base[MCP_LIMIT_ENV]) };
 }
 
+/** A model asked of a Codex session, without Claude Code's names (opus, sonnet, haiku), which Codex refuses (#579). */
+function codexModel(model: string | null | undefined): string | undefined {
+  return model && !(MODEL_CHOICES as readonly string[]).includes(model) ? model : undefined;
+}
+
 export class Session {
   readonly id: string;
   private readonly runner: Runner;
@@ -421,14 +430,24 @@ export class Session {
   private readonly usage = new UsageRecorder();
   private branch: string | null = null;
   private readonly pending = new Map<string, PendingPermission>();
-  /** The running agent (issue #578): Claude Code's, whose SDK handle serves what only Claude Code has. */
-  private agent: ClaudeConnection | null = null;
+  /** The running agent (issue #578): Claude Code (whose SDK handle serves what only Claude Code has) or Codex (#579). */
+  private agent: AgentConnection | null = null;
+  /** Which agent runs this session (issue #579); fixed for the session's life. */
+  private readonly provider: ProviderId;
+  /** The Codex program this start found (codexPreflight). */
+  private codexProgram: string | null = null;
+
+  /** The running agent when it is Claude Code: what only Claude Code has (MCP status, Remote Control) needs it. */
+  private get claude(): ClaudeConnection | null {
+    return this.agent instanceof ClaudeConnection ? this.agent : null;
+  }
+
   /**
    * Claude Code's SDK handle, by the name the session's field had before #578. Tests stand in for a running session by
    * setting it to a stand-in handle, which then runs behind the same connection as a real one.
    */
   private get q(): Query | null {
-    return this.agent?.query ?? null;
+    return this.claude?.query ?? null;
   }
 
   private set q(handle: Query | null) {
@@ -533,6 +552,7 @@ export class Session {
 
   constructor(opts: SessionOptions) {
     this.id = opts.info.id;
+    this.provider = opts.info.provider ?? 'claude';
     this.lastPromptAt = opts.store.lastUserMessageAt(opts.info.id);
     this.runner = opts.runner;
     this.store = opts.store;
@@ -750,6 +770,15 @@ export class Session {
     if (!this.attachTo) {
       try {
         await this.runner.prepare();
+        if (this.provider === 'codex') await this.codexPreflight();
+      } catch (e) {
+        this.record('event', { text: `Could not start: ${(e as Error).message}` });
+        this.update({ status: 'ended', endedAt: Date.now(), endReason: (e as Error).message });
+        return;
+      }
+    }
+    if (!this.attachTo && this.provider === 'claude') {
+      try {
         // Which Claude Code this start runs (issue #341). None fit to run refuses the start, with how to fix it, after
         // the settings file's and sign-in's own refusals, which say more about this session.
         const claude = await this.runner.claudeProgram?.();
@@ -780,6 +809,8 @@ export class Session {
         this.update({ status: 'ended', endedAt: Date.now(), endReason: (e as Error).message });
         return;
       }
+    }
+    if (!this.attachTo) {
       // A new host numbers its lines from 1.
       this.store.resetHostSeq(this.id);
       // A new Claude Code process has nothing in the background and nothing scheduled yet.
@@ -792,8 +823,13 @@ export class Session {
         this.stderrTail = [...this.stderrTail, text].slice(-20);
       },
     };
-    const { start, extra } = await this.claudeStart(handlers);
-    this.agent = await claudeProvider.start(start, { ...extra, query: this.openQuery });
+    if (this.provider === 'codex') {
+      const { start, extra } = await this.codexStart(handlers);
+      this.agent = await codexProvider.start(start, extra);
+    } else {
+      const { start, extra } = await this.claudeStart(handlers);
+      this.agent = await claudeProvider.start(start, { ...extra, query: this.openQuery });
+    }
     // Only once the query is open: a reattach that throws is reported by the manager, not first called a success (review of PR #441, round 2).
     if (this.attachTo) this.record('event', { text: 'Ledung restarted; reconnected to the running session.' });
     this.finished = this.readLoop(this.agent);
@@ -1354,9 +1390,10 @@ export class Session {
   /** Asks Claude Code once what another MCP server's tools do, when the session first calls one of them (issue #399). */
   private learnToolDescriptions(toolName: string): void {
     const mcp = mcpParts(toolName);
-    if (!mcp || mcp.server === LEDUNG_SERVER || this.mcpDescribed.has(mcp.server) || !this.agent || this.stopping) return;
+    const claude = this.claude;
+    if (!mcp || mcp.server === LEDUNG_SERVER || this.mcpDescribed.has(mcp.server) || !claude || this.stopping) return;
     this.mcpDescribed.add(mcp.server);
-    void mcpToolDescriptions(this.agent.query).then((found) => {
+    void mcpToolDescriptions(claude.query).then((found) => {
       for (const [name, description] of found) this.mcpDescriptions.set(name, description);
     });
   }
@@ -1455,7 +1492,7 @@ export class Session {
    *  SDK 0.3.295, 2026-10-13: the link at 1.8 s, the first result at 9.6 s). It used to wait for a new
    *  manager's first result (#19's first probe), which kept a manager stuck on a prompt out of the Claude app. */
   private startRemoteControl(): void {
-    if (this.remote && this.agent) void this.remote.enable(this.agent.query);
+    if (this.remote && this.claude) void this.remote.enable(this.claude.query);
   }
 
   /**
@@ -1520,6 +1557,96 @@ export class Session {
     return claudeOptions(start, extra);
   }
 
+  /** Ledung's tools for this session (ask_user and the rest), whichever agent runs it. */
+  private async toolHandlers(): Promise<ToolHandlers> {
+    const role = this.store.getSession(this.id)!.role;
+    return {
+      ...(await this.instructionFacts((flow) => flow.catch(() => null))),
+      tiers: () => this.management.questionTiers(this.id),
+      ask: (question, options, about, aboutRequest, details, shots, sources, written) => this.ask(question, options, about, aboutRequest, details, shots, sources, written),
+      attach: (sources) => attachSources(sources, this.sourceContext()),
+      keepFiles: (files) => this.management.keepFiles(this.id, files),
+      withdraw: (id, reason) => this.withdraw(id, reason),
+      needRefusedCall: (why, which) => this.needRefusedCall(why, which),
+      manager: role === 'manager' ? this.managerHandlers() : undefined,
+      runs: (this.runs ? await this.runs().catch(() => null) : null) ?? undefined,
+      propose: role === 'manager' ? this.propose ?? undefined : undefined,
+      self: role === 'manager' ? undefined : {
+        compact: (note, then) => this.management.compactSelf(this.id, note, then),
+        clear: (file, then, seconds) => this.management.clearSelf(this.id, file, then, seconds),
+      },
+      // Resource limits: sessions on this computer reserve their heavy work; a session reserves only for itself.
+      resources: role !== 'manager' && this.store.getSession(this.id)!.runner === 'local' && this.gate.reserve && this.gate.release ? {
+        reserve: (args) => this.gate.reserve!(this.id, args),
+        release: () => this.gate.release!(this.id),
+        ...(this.gate.resourceFacts?.() ?? { threads: 0, gpus: [] }),
+      } : undefined,
+      // Only while the config has Codex jobs on (issue #573): off, the session has no such tool, nor has a Codex session.
+      codex: this.provider === 'claude' && this.codex?.settings().enabled ? { run: (args, signal) => this.codexJob(args, signal) } : undefined,
+    };
+  }
+
+  /**
+   * Whether a Codex session may start here (issue #579), with how to fix it when not. What v1 leaves out is refused, not
+   * run half-way (research for #56 §3.3): a container, lockdown level B, a manager. Then Codex itself: switched on in
+   * Ledung's config, found, the version Ledung speaks to, and signed in (by its own `login status`; Ledung never reads
+   * its sign-in file).
+   */
+  private async codexPreflight(): Promise<void> {
+    const settings = this.codex?.settings();
+    if (!settings?.enabled) throw new Error('Codex is switched off in Ledung\'s config ("codex": {"enabled": true} turns it on).');
+    if (this.runner.kind === 'docker') throw new Error('Codex sessions do not run in a container project yet.');
+    if (this.airgap) throw new Error('Codex sessions are not available in a project in lockdown level B.');
+    if (this.store.getSession(this.id)?.role === 'manager' || this.helper) throw new Error('A manager runs on Claude Code; Codex sessions are workers only for now.');
+    const program = findCodex(settings.program);
+    if (!program) throw new Error(`Codex was not found${settings.program ? ` at ${settings.program}` : ' on the PATH'}. Install it with \`npm install -g @openai/codex@${CODEX_SESSION_VERSION}\`, or set "codex": {"program": "<full path>"} in Ledung's config.`);
+    const env = codexEnv(process.env, settings.home);
+    const problem = codexVersionProblem(codexVersion(await readCodexVersion(program, env)));
+    if (problem) throw new Error(problem);
+    if (!(await signedIn(program, env))) throw new Error(`Codex is not signed in${settings.home ? ` (sign-in folder ${settings.home})` : ''}. ${signInHelp(settings).replace(/, then call it again\.$/, ', then resume this session.')}`);
+    this.codexProgram = program;
+    this.update({ claudeProgram: null, effort: null });
+  }
+
+  /** What the Codex provider is given for this start (issue #579): what any agent needs, and Codex's program and sign-in. */
+  private async codexStart(handlers: ConnectionHandlers): Promise<{ start: AgentStart; extra: CodexExtra }> {
+    // A new process starts with the list owed, which its first prompt carries (#469); a reattached one has it.
+    this.startReadingPending = !this.attachTo;
+    const tools = await this.toolHandlers();
+    this.noteInstructionsLaunched(instructions(tools));
+    const settings = this.codex?.settings();
+    const env: Record<string, string> = {};
+    for (const [k, v] of Object.entries(process.env)) if (v !== undefined) env[k] = v;
+    // The project's model and effort are Claude Code's names: a Codex session takes only its own, else Codex's config.
+    const effort = this.effort && CODEX_EFFORTS.has(this.effort) ? this.effort : undefined;
+    const start: AgentStart = {
+      cwd: this.runner.cwd,
+      model: codexModel(this.model) ?? settings?.model,
+      ...(effort ? { effort } : {}),
+      env,
+      resume: this.attachTo ? undefined : this.resume,
+      permissionMode: this.store.getSession(this.id)!.permissionMode,
+      prompts: this.input,
+      tools: this.toolSet(tools),
+      launch: (o) => {
+        // Through the runner like every launch, so Codex gets no LEDUNG_* (sessionEnv).
+        this.connection = connectHost(this.id, this.attachTo ? { attachTo: this.attachTo, fromSeq: this.store.hostSeq(this.id) } : { launch: this.runner.launchSpec(o) }, handlers);
+        return this.connection;
+      },
+      onPermission: (toolName, input, opts) =>
+        unaskedTool(toolName, this.alwaysAsked) ? Promise.resolve({ behavior: 'allow' as const, updatedInput: input }) : this.onPermission(toolName, input, opts),
+    };
+    const extra: CodexExtra = {
+      program: this.codexProgram ?? '',
+      askedInput: (requestId) => this.store.pendingPermissionByRequest(this.id, requestId)?.input,
+      home: settings?.home,
+      ...(this.attachTo ? { reattachThread: this.store.getSession(this.id)?.threadId ?? undefined } : {}),
+      promptContext: (text) => this.promptContext(text),
+    };
+    if (this.attachTo && !extra.reattachThread) throw new Error('The Codex thread this session ran is not known, so it cannot be reconnected.');
+    return { start, extra };
+  }
+
   /** What the provider is given for this start (issue #578): what any agent needs, and what only Claude Code takes. */
   private async claudeStart(handlers: ConnectionHandlers): Promise<{ start: AgentStart; extra: ClaudeExtra }> {
     // The profile's options (#20). Plugins go off one by one, by the ids the session's own settings name;
@@ -1546,31 +1673,7 @@ export class Session {
     }
     // A new process starts with the list owed; a running one being reattached already has it (#469).
     this.startReadingPending = !this.attachTo;
-    const role = this.store.getSession(this.id)!.role;
-    const tools: ToolHandlers = {
-      ...(await this.instructionFacts((flow) => flow.catch(() => null))),
-      tiers: () => this.management.questionTiers(this.id),
-      ask: (question, options, about, aboutRequest, details, shots, sources, written) => this.ask(question, options, about, aboutRequest, details, shots, sources, written),
-      attach: (sources) => attachSources(sources, this.sourceContext()),
-      keepFiles: (files) => this.management.keepFiles(this.id, files),
-      withdraw: (id, reason) => this.withdraw(id, reason),
-      needRefusedCall: (why, which) => this.needRefusedCall(why, which),
-      manager: role === 'manager' ? this.managerHandlers() : undefined,
-      runs: (this.runs ? await this.runs().catch(() => null) : null) ?? undefined,
-      propose: role === 'manager' ? this.propose ?? undefined : undefined,
-      self: role === 'manager' ? undefined : {
-        compact: (note, then) => this.management.compactSelf(this.id, note, then),
-        clear: (file, then, seconds) => this.management.clearSelf(this.id, file, then, seconds),
-      },
-      // Resource limits: sessions on this computer reserve their heavy work; a session reserves only for itself.
-      resources: role !== 'manager' && this.store.getSession(this.id)!.runner === 'local' && this.gate.reserve && this.gate.release ? {
-        reserve: (args) => this.gate.reserve!(this.id, args),
-        release: () => this.gate.release!(this.id),
-        ...(this.gate.resourceFacts?.() ?? { threads: 0, gpus: [] }),
-      } : undefined,
-      // Only while the config has Codex jobs on (issue #573): off, the session has no such tool.
-      codex: this.codex?.settings().enabled ? { run: (args, signal) => this.codexJob(args, signal) } : undefined,
-    };
+    const tools = await this.toolHandlers();
     const instructionsText = this.helper ? null : instructions(tools);
     this.noteInstructionsLaunched(instructionsText);
     // Level B's own temp folder; a reattached session already runs with it.
@@ -1737,47 +1840,50 @@ export class Session {
         }] }],
         // Sessions know the time, without Ledung changing what Simon typed (want 9).
         // Delivered messages carry their context here, not in the user's words (step 4).
-        UserPromptSubmit: [{ hooks: [async (input) => {
-          const prompt = (input as { prompt?: string }).prompt ?? '';
-          const attached = this.contextFor.get(prompt);
-          if (attached !== undefined) this.contextFor.delete(prompt);
-          // How full its context is, every turn (a manager otherwise sees it only in list_sessions).
-          const info = this.store.getSession(this.id);
-          // The workflow's nudges that apply at this size, right under it (issue #405).
-          const nudges = promptNudges(this.workflow?.nudgesFile, info, this.nudgesProblemTold);
-          this.nudgesProblemTold = nudges.told;
-          if (nudges.lines.length && !nudgesExercised) {
-            nudgesExercised = true;
-            exercisedLine('EXERCISED #405 a workflow nudge or its file\'s problem added to a prompt');
-          }
-          const context = [promptContextLine(info), ...nudges.lines].filter(Boolean).join('\n');
-          // A manager sees the plan's windows every turn, so it can plan around them (issue #278).
-          const usage = info?.role === 'manager'
-            ? promptUsageLine(this.store.latestLimits(), this.gate.usageStops?.() ?? [], info.account ?? 'default', Date.now())
-            : '';
-          // A manager is told every turn while the user is away, next to its context (issue #35).
-          const away = promptAwayLine(info, this.away?.current() ?? null, this.userName);
-          // How much time has passed, not only what time it is (issue #265).
-          const now = new Date();
-          // A message with a locked secret carries the rule for it (issue #468).
-          const secret = prompt.includes(SECRET_FOR_CLAUDE_START) ? SECRET_RULE : '';
-          // The Ledung Helper's setup step, which Ledung keeps (docs/steps/ledung-helper.md).
-          const helperLine = this.helper?.promptLine() ?? '';
-          const time = [promptTimeLine(now, this.lastPromptAt, info?.createdAt ?? null), context, usage, away, secret, helperLine].filter(Boolean).join('\n');
-          this.lastPromptAt = now.getTime();
-          // A launch's own SessionStart never reaches Ledung's hook (Claude Code runs the startup hooks before the
-          // SDK's are registered; loopback of #469), so the launch's first prompt carries the list instead.
-          const start = this.startReadingPending ? (this.startReadingPending = false, await this.startReadingContext()) : null;
-          return {
-            hookSpecificOutput: {
-              hookEventName: 'UserPromptSubmit' as const,
-              additionalContext: [time, start, attached ? `Delivered by Ledung (not from ${this.userName}):\n\n${attached}` : null].filter(Boolean).join('\n\n'),
-            },
-          };
-        }] }],
+        UserPromptSubmit: [{ hooks: [async (input) => ({
+          hookSpecificOutput: { hookEventName: 'UserPromptSubmit' as const, additionalContext: await this.promptContext((input as { prompt?: string }).prompt ?? '') },
+        })] }],
       },
     };
     return { start, extra: { options, toolServer: (build) => this.watchedToolServer(build) } };
+  }
+
+  /**
+   * Ledung's lines for a prompt, whichever agent gets it (issue #579): the time, the context, a manager's usage and away
+   * lines, a secret's rule, the helper's step, the start-reading list a launch owes, and a delivery's own context.
+   * Claude Code takes them through its UserPromptSubmit hook, Codex with the prompt.
+   */
+  private async promptContext(prompt: string): Promise<string> {
+    const attached = this.contextFor.get(prompt);
+    if (attached !== undefined) this.contextFor.delete(prompt);
+    // How full its context is, every turn (a manager otherwise sees it only in list_sessions).
+    const info = this.store.getSession(this.id);
+    // The workflow's nudges that apply at this size, right under it (issue #405).
+    const nudges = promptNudges(this.workflow?.nudgesFile, info, this.nudgesProblemTold);
+    this.nudgesProblemTold = nudges.told;
+    if (nudges.lines.length && !nudgesExercised) {
+      nudgesExercised = true;
+      exercisedLine('EXERCISED #405 a workflow nudge or its file\'s problem added to a prompt');
+    }
+    const context = [promptContextLine(info), ...nudges.lines].filter(Boolean).join('\n');
+    // A manager sees the plan's windows every turn, so it can plan around them (issue #278).
+    const usage = info?.role === 'manager'
+      ? promptUsageLine(this.store.latestLimits(), this.gate.usageStops?.() ?? [], info.account ?? 'default', Date.now())
+      : '';
+    // A manager is told every turn while the user is away, next to its context (issue #35).
+    const away = promptAwayLine(info, this.away?.current() ?? null, this.userName);
+    // How much time has passed, not only what time it is (issue #265).
+    const now = new Date();
+    // A message with a locked secret carries the rule for it (issue #468).
+    const secret = prompt.includes(SECRET_FOR_CLAUDE_START) ? SECRET_RULE : '';
+    // The Ledung Helper's setup step, which Ledung keeps (docs/steps/ledung-helper.md).
+    const helperLine = this.helper?.promptLine() ?? '';
+    const time = [promptTimeLine(now, this.lastPromptAt, info?.createdAt ?? null), context, usage, away, secret, helperLine].filter(Boolean).join('\n');
+    this.lastPromptAt = now.getTime();
+    // A launch's own SessionStart never reaches Ledung's hook (Claude Code runs the startup hooks before the
+    // SDK's are registered; loopback of #469), so the launch's first prompt carries the list instead.
+    const start = this.startReadingPending ? (this.startReadingPending = false, await this.startReadingContext()) : null;
+    return [time, start, attached ? `Delivered by Ledung (not from ${this.userName}):\n\n${attached}` : null].filter(Boolean).join('\n\n');
   }
 
   /** The start-reading list's text for this session now (#469), its problem's notice at every start, or null: none. Never throws. */
@@ -1925,8 +2031,11 @@ export class Session {
   private onHostLine(seq: number, at: number, json: string): void {
     let data: any = null;
     try {
-      const m = JSON.parse(json);
-      if (m.type !== 'keep_alive') this.lastActivity = Date.now();
+      const parsed = JSON.parse(json);
+      // A Codex line is stored as the message it shows (issue #579), and a line that shows nothing as nothing; either way
+      // the session was heard from.
+      const m = this.provider === 'codex' ? codexMessage(parsed, LEDUNG_SERVER) ?? { type: 'keep_alive' } : parsed;
+      if (m.type !== 'keep_alive' || this.provider === 'codex') this.lastActivity = Date.now();
       // The empty result a `!` command's output gives: not stored, not counted, not a turn's end (#212).
       const shellResult = m.type === 'result' && m.num_turns === 0 && this.shellResultsDue > 0;
       if (shellResult) {
@@ -1952,7 +2061,7 @@ export class Session {
     if (stored) this.publish({ type: 'message', message: stored });
   }
 
-  private async readLoop(agent: ClaudeConnection): Promise<void> {
+  private async readLoop(agent: AgentConnection): Promise<void> {
     let error: string | null = null;
     try {
       for await (const m of agent.messages) this.onMessage(m as SDKMessage);
@@ -1969,8 +2078,9 @@ export class Session {
     this.pullRequests?.forget(this.id);
     const exit = this.connection?.exitInfo;
     const tail = (exit?.stderr || this.stderrTail.join('\n')).split('\n').slice(-5).join('\n');
+    const agentName = this.provider === 'codex' ? 'Codex' : 'Claude Code';
     const reason = exit
-      ? `Claude Code exited${exit.code ? ` with code ${exit.code}` : ''}.${exit.code && tail ? `\n${tail}` : ''}`
+      ? `${agentName} exited${exit.code ? ` with code ${exit.code}` : ''}.${exit.code && tail ? `\n${tail}` : ''}`
       : `The session's host stopped unexpectedly${error ? `: ${error}` : '.'}`;
     this.record('event', { text: reason });
     this.backgroundTasks = 0;
@@ -1997,7 +2107,9 @@ export class Session {
     }
     if (m.type === 'system' && m.subtype === 'init') {
       this.noteTools(() => this.learnedTools?.noteInit?.(m.mcp_servers));
-      this.update({ claudeSessionId: m.session_id, model: m.model, claudeVersion: m.claude_code_version, cwd: m.cwd });
+      // A Codex thread is its own id, kept apart from Claude Code's (issue #579); a clear starts a new one.
+      if (this.provider === 'codex') this.update({ threadId: m.session_id, model: m.model, cwd: m.cwd });
+      else this.update({ claudeSessionId: m.session_id, model: m.model, claudeVersion: m.claude_code_version, cwd: m.cwd });
       // The model Claude Code runs is known now (an alias or none at the start), or was switched: {model} refilled.
       if (this.signature && modelDisplayName(m.model) !== this.signatureModel) void this.refreshSignature();
     }
@@ -2311,7 +2423,7 @@ export class Session {
     } else {
       const permission = this.store.createPermission({
         id, sessionId: this.id, toolName, input, title: opts.title ?? null, reason: opts.decisionReason ?? null, requestId: opts.requestId,
-        addressedTo: this.management.addresseeFor(this.id), sensitive: sensitive?.rule ?? null,
+        addressedTo: this.management.addresseeFor(this.id), sensitive: sensitive?.rule ?? null, choices: opts.choices,
       });
       this.record('permission', { permissionId: id, toolName, input, title: permission.title, reason: permission.reason });
       this.publish({ type: 'permission', permission });
@@ -2319,7 +2431,7 @@ export class Session {
     }
     this.update({ status: 'waiting' });
     return new Promise<PermissionAnswer>((resolve) => {
-      this.pending.set(id, { toolName, input, resolve, suggestions: opts.suggestions, sensitive: !!sensitive, toolUseID: opts.toolUseID });
+      this.pending.set(id, { toolName, input, resolve, suggestions: opts.suggestions, sensitive: !!sensitive, toolUseID: opts.toolUseID, noSession: opts.choices?.session === false });
       opts.signal.addEventListener('abort', () => {
         // On a restart the request stays waiting: the host re-sends it to the next Ledung.
         if (this.detaching) this.pending.delete(id);
@@ -2340,7 +2452,8 @@ export class Session {
       // What the user allowed, with what its prompt showed, so the tool saves only that (review of #306, M2).
       if (SETTINGS_CHANGE_TOOLS.includes(p.toolName)) this.noteApproved(p.toolName, p.input, this.store.getPermission(permissionId)?.sensitive ?? null);
       const updatedInput = decision.answers ? { ...p.input, answers: decision.answers } : p.input;
-      const scope = decision.scope === 'session' && !p.sensitive && !decision.answers ? 'session' : 'once';
+      // Not where the agent offers no "this session" (a Codex approval without one, #579): Allow once.
+      const scope = decision.scope === 'session' && !p.sensitive && !p.noSession && !decision.answers ? 'session' : 'once';
       let updatedPermissions: GrantRule[] | undefined;
       if (scope === 'session') {
         const suggested = rulesFromSuggestions(p.suggestions);
@@ -2861,9 +2974,10 @@ export class Session {
   /** A write tool of another server, by full name; the list is asked again for a tool it didn't name, at most every 30 s. */
   private async trackerWrite(toolName: string): Promise<WriteTool | null> {
     const known = this.trackerWrites.get(toolName);
-    if (known || this.trackerListed.has(toolName) || !this.agent || Date.now() - this.trackerListedAt < 30_000) return known ?? null;
+    const claude = this.claude;
+    if (known || this.trackerListed.has(toolName) || !claude || Date.now() - this.trackerListedAt < 30_000) return known ?? null;
     this.trackerListedAt = Date.now();
-    const list = await mcpServerList(this.agent.query, 5000) as ListedServer[];
+    const list = await mcpServerList(claude.query, 5000) as ListedServer[];
     this.trackerWrites = writeToolsOf(list, [LEDUNG_SERVER]);
     this.trackerListed = new Set(list.flatMap((sv) => (Array.isArray(sv?.tools) ? sv.tools as { name?: unknown }[] : [])
       .map((t) => `mcp__${String(sv.name).replace(/[^a-zA-Z0-9_-]/g, '_')}__${String(t?.name)}`)));
@@ -2971,9 +3085,9 @@ export class Session {
    * applyFlagSettings merges top-level keys, so only `attribution` changes (sdk.d.ts); checked live 2026-11-27.
    */
   async refreshSignature(): Promise<void> {
-    if (!this.agent || !this.signature || this.stopping) return;
+    if (!this.claude || !this.signature || this.stopping) return;
     const signed = await this.signatureNow();
-    if (signed === undefined || !this.agent) return;
+    if (signed === undefined || !this.claude) return;
     // The stand-in gh reads its file at each call: the new texts apply from the next one.
     if (this.ghStandIn) {
       try {
@@ -2983,7 +3097,7 @@ export class Session {
       }
     }
     try {
-      await this.agent.query.applyFlagSettings({ attribution: signed.attribution });
+      await this.claude.query.applyFlagSettings({ attribution: signed.attribution });
     } catch (e) {
       console.error(`Signature for session ${this.id} not updated: ${(e as Error).message}`);
     }
@@ -2997,7 +3111,8 @@ export class Session {
   async setModel(model: string | null, by: string): Promise<void> {
     if (this.stopping) throw new Error('The session is stopping.');
     const fileModel = typeof this.fileSettings?.model === 'string' ? this.fileSettings.model : undefined;
-    const named = model ?? fileModel ?? this.defaultModel;
+    // A Codex session's default is Codex's own (codexStart): the project's default is a Claude Code name.
+    const named = this.provider === 'codex' ? codexModel(model) ?? this.codex?.settings().model : model ?? fileModel ?? this.defaultModel;
     // Still starting, Claude Code isn't there yet: it starts with this.model (claudeOptions). And a default that only
     // the project's own Claude settings name can't be given by name, so it waits for the resume, which reads them.
     const now = !!this.agent && named !== undefined;
@@ -3053,7 +3168,10 @@ export class Session {
    */
   async setEffort(effort: EffortLevel | null, by: string): Promise<void> {
     if (this.stopping) throw new Error('The session is stopping.');
-    const named = effort ?? effortLevel(this.fileSettings?.effortLevel) ?? this.defaultEffort;
+    // A Codex session's default is Codex's own, and a level Codex lacks (max) is not sent: a turn/start Codex refuses
+    // would end the session (self-check finding 3).
+    const named = this.provider === 'codex' ? (effort && CODEX_EFFORTS.has(effort) ? effort : undefined)
+      : effort ?? effortLevel(this.fileSettings?.effortLevel) ?? this.defaultEffort;
     // Still starting: it starts with this.effort (claudeOptions). A default nothing names waits for the resume.
     const now = !!this.agent && named !== undefined;
     if (now) await this.agent!.setEffort(named);
@@ -3076,13 +3194,15 @@ export class Session {
   /** Its MCP servers and their status, from Claude Code (issue #118). */
   async mcpServers(): Promise<McpServerInfo[]> {
     if (!this.agent || this.stopping) throw new McpError('The session is not running.');
-    return mcpServers(this.agent.query, OWN_SERVERS);
+    if (!this.claude) throw new McpError('A Codex session\'s MCP servers are not listed here yet.');
+    return mcpServers(this.claude.query, OWN_SERVERS);
   }
 
   /** Restarts one of its MCP servers in the running Claude Code; the conversation stays (issue #118). */
   async reconnectMcp(name: string, by: string): Promise<McpServerInfo[]> {
     if (!this.agent || this.stopping) throw new McpError('The session is not running.');
-    const after = await reconnectMcp(this.agent.query, name, OWN_SERVERS);
+    if (!this.claude) throw new McpError('A Codex session\'s MCP servers are not listed here yet.');
+    const after = await reconnectMcp(this.claude.query, name, OWN_SERVERS);
     const now = after.find((s) => s.name === name);
     this.record('event', { text: `MCP server "${name}" reconnected by ${by === 'user' ? this.userName : by}${now ? `: ${now.status}` : ''}.` });
     return after;
@@ -3126,7 +3246,7 @@ export class Session {
     this.endTurn();
     this.update({ status: 'stopping' });
     this.endPermissions('The session is stopping.');
-    if (this.remote) await this.remote.disable(this.agent.query);
+    if (this.remote && this.claude) await this.remote.disable(this.claude.query);
     const connection = this.connection;
     if (connection && connection.exitCode === null) {
       const exited = new Promise<void>((resolve) => connection.once('exit', () => resolve()));

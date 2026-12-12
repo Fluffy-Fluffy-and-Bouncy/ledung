@@ -24,7 +24,9 @@ export interface SensitiveMatch {
 }
 
 function filePaths(input: Record<string, unknown>): string[] {
-  return ['file_path', 'path', 'notebook_path'].map((k) => input[k]).filter((v): v is string => typeof v === 'string');
+  // file_paths: every file a Codex patch touches, one call for them all (issue #579, src/providers/codex.ts).
+  const many = Array.isArray(input.file_paths) ? input.file_paths : [];
+  return [...['file_path', 'path', 'notebook_path'].map((k) => input[k]), ...many].filter((v): v is string => typeof v === 'string');
 }
 
 /**

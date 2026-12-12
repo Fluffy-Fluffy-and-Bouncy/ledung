@@ -1,5 +1,6 @@
 // A project's archived sessions (idle stop and archive): out of the sidebar, nothing deleted.
 // Resume brings one back (and unarchives it); Unarchive puts it back in the sidebar, still ended.
+import { conversationId } from '../../../src/shared/protocol.ts';
 import type { Overview, SessionInfo } from '../../../src/shared/protocol.ts';
 import { api } from '../api.ts';
 import { formatTokens } from '../usage/charts.tsx';
@@ -36,7 +37,7 @@ export function ArchivedView(props: {
                 </div>
               </div>
               <div className="archived-actions">
-                {s.claudeSessionId && <button className="primary" onClick={() => props.run(() => api.resume(s.id))}>Resume</button>}
+                {conversationId(s) && <button className="primary" onClick={() => props.run(() => api.resume(s.id))}>Resume</button>}
                 <button onClick={() => props.run(() => api.unarchive(s.id))}>Unarchive</button>
               </div>
             </div>

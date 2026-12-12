@@ -33,7 +33,9 @@ export function rulesFromSuggestions(suggestions: readonly SuggestedUpdate[] | u
 /** A rule for exactly this request, when Claude Code suggested none. */
 export function exactRule(toolName: string, input: Record<string, unknown>): GrantRule {
   if (toolName === 'Bash' && typeof input.command === 'string') return { toolName, ruleContent: input.command.trim() };
-  const file = ['file_path', 'path', 'notebook_path'].map((k) => input[k]).find((v) => typeof v === 'string') as string | undefined;
+  const files = Array.isArray(input.file_paths) ? input.file_paths : [];
+  const file = ['file_path', 'path', 'notebook_path'].map((k) => input[k]).find((v) => typeof v === 'string') as string | undefined
+    ?? (files.length === 1 && typeof files[0] === 'string' ? files[0] : undefined);
   return file ? { toolName, ruleContent: file } : { toolName };
 }
 
@@ -71,6 +73,11 @@ export function ruleMatches(rule: GrantRule, toolName: string, input: Record<str
       return new RegExp(`^${pattern}$`).test(command);
     }
     return command === rule.ruleContent;
+  }
+  // A Codex patch (#579) names several files: a rule covers it only when it covers every one of them.
+  if (Array.isArray(input.file_paths)) {
+    const re = globToRegExp(rule.ruleContent);
+    return input.file_paths.length > 0 && input.file_paths.every((f) => typeof f === 'string' && re.test(f.replace(/\\/g, '/')));
   }
   const file = ['file_path', 'path', 'notebook_path'].map((k) => input[k]).find((v) => typeof v === 'string') as string | undefined;
   if (!file) return false;

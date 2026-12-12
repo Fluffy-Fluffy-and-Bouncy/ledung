@@ -134,6 +134,7 @@ import { dockerWorktreeHost, localWorktreeHost } from './run-worktrees.ts';
 import { RunStore } from './run-store.ts';
 import type { FlowRun } from '../shared/flow-run.ts';
 import type { RunBlock, SessionStatus } from '../shared/protocol.ts';
+import { conversationId, type ProviderId } from '../shared/protocol.ts';
 import type { ProposeHandlers, RunHandlers } from './tools.ts';
 import { buildProposal, ProposalStore, proposalSummary, type ProposedChange } from './flow-propose.ts';
 import type { FlowProposal } from '../shared/flow-proposal.ts';
@@ -1699,7 +1700,7 @@ export class SessionManager {
   private noteWaitsFor(info: SessionInfo, state: IdleState): void {
     const sw = info.accountSwitch;
     if (!sw || sw.failed) return;
-    const turn = (state.info.status !== 'idle' && state.info.status !== 'starting') || state.turnOpen || state.pendingPermissions || !info.claudeSessionId;
+    const turn = (state.info.status !== 'idle' && state.info.status !== 'starting') || state.turnOpen || state.pendingPermissions || !conversationId(info);
     const waitsFor: NonNullable<AccountSwitch['waitsFor']> = turn ? 'turn'
       : state.info.paused ? 'paused'
       : state.shellRunning ? 'command'
@@ -1815,7 +1816,7 @@ export class SessionManager {
     if (sw.failed) throw new UserError('The last switch failed; use Try again.');
     const session = this.live.get(id);
     if (!session || info.status === 'ended') throw new UserError('The session has ended; it resumes on the new account.');
-    if (!info.claudeSessionId) throw new UserError('The session has not started yet; try again once it has.');
+    if (!conversationId(info)) throw new UserError('The session has not started yet; try again once it has.');
     if (this.switching.has(id)) return;
     // A plain Stop under way would mark the restarted session ended (code review of #395, finding 4).
     if (info.status === 'stopping') throw new UserError('The session is stopping; it resumes on the new account.');
@@ -1847,7 +1848,7 @@ export class SessionManager {
       // one that has no Claude Code session id yet can't be resumed, so it waits for one.
       // A running "!" command would be ended by the stop (code review of #395, finding 2); its end tries again.
       if (!state || (state.info.status !== 'idle' && state.info.status !== 'starting') || state.info.paused || state.turnOpen || state.pendingPermissions
-        || state.shellRunning || state.backgroundTasks || state.facts?.backgroundTasks || state.facts?.crons || !info.claudeSessionId) {
+        || state.shellRunning || state.backgroundTasks || state.facts?.backgroundTasks || state.facts?.crons || !conversationId(info)) {
         if (state) this.noteWaitsFor(info, state);
         continue;
       }
@@ -1899,7 +1900,7 @@ export class SessionManager {
 
   private async refreshInstructionsOf(id: string, session: Session): Promise<void> {
     const info = this.store.getSession(id);
-    if (!info || info.status === 'ended' || info.project === HELPER || !info.claudeSessionId) return;
+    if (!info || info.status === 'ended' || info.project === HELPER || !conversationId(info)) return;
     // A lockdown restart or account switch first: it restarts the process anyway, and one restart at a time.
     if (this.switching.has(id) || this.relaunching.has(id) || this.switchDue(id)) return;
     // Throws when the project's flow can't be read: no change is taken from a passing read problem.
@@ -3376,7 +3377,7 @@ export class SessionManager {
     if (!project) throw new UserError(`There is no project named "${projectName}".`);
     const manager = project.managerId ? this.store.getSession(project.managerId) : undefined;
     if (!manager) return undefined;
-    if ((!this.live.has(manager.id) || manager.status === 'ended') && !manager.claudeSessionId) return undefined;
+    if ((!this.live.has(manager.id) || manager.status === 'ended') && !conversationId(manager)) return undefined;
     return manager;
   }
 
@@ -4244,9 +4245,16 @@ export class SessionManager {
       runBlock?: RunBlock; intro?: string;
       /** `cwd` is its run's worktree (part 3f): allowed in a container project too. */
       runWorktree?: boolean;
+      /** The agent it runs (issue #579); left out: Claude Code. Codex is refused where it can't run before anything starts. */
+      provider?: ProviderId;
     } = {},
   ): Promise<SessionInfo> {
     const project = this.project(projectName);
+    const provider = opts.provider ?? 'claude';
+    // What a Codex session can't be in v1 (research for #56 §3.3) is refused here, with nothing made; the rest (Codex
+    // switched off, not found, not signed in) is the session's own start, which says so in its chat.
+    if (provider === 'codex' && opts.role === 'manager') throw new UserError('A manager runs on Claude Code; Codex sessions are workers only for now.');
+    if (provider === 'codex' && project.runner === 'docker') throw new UserError('Codex sessions do not run in a container project yet.');
     const effort = chosenEffort(opts.effort);
     // Managers work in the project folder, so the project keeps one place for its manager.
     if (opts.cwd !== undefined && opts.role === 'manager') throw new UserError('A manager always works in the project folder.');
@@ -4272,7 +4280,7 @@ export class SessionManager {
     if (role === 'manager') {
       const current = this.projectStore.get(project.name)?.managerId;
       existing = current ? this.store.getSession(current) : undefined;
-      if (existing && existing.claudeSessionId) {
+      if (existing && conversationId(existing)) {
         throw new UserError(`The project "${project.name}" already has a manager. Open it, or write to it to start it again.`);
       }
       managerName = existing?.title;
@@ -4281,7 +4289,7 @@ export class SessionManager {
       id: randomUUID(), project: project.name, runner: project.runner, role,
       title: opts.title?.trim() || managerName || (role === 'manager' ? `Manager: ${project.name}` : 'New session'),
       parentId: opts.parentId ?? null, permissionMode: opts.permissionMode ?? project.permissionMode ?? 'default',
-      requestedModel: opts.model?.trim() || null, requestedEffort: effort, profile, workDir,
+      requestedModel: opts.model?.trim() || null, requestedEffort: effort, profile, workDir, provider,
     });
     if (project.account) this.store.updateSession(info.id, { account: project.account });
     if (opts.runBlock) this.store.updateSession(info.id, { runBlock: opts.runBlock });
@@ -4364,7 +4372,7 @@ export class SessionManager {
   settleWaitersAfterRestart(): void {
     for (const w of this.waitersOnRecord()) {
       const info = this.store.getSession(w.id);
-      if (!info || info.claudeSessionId) continue;
+      if (!info || conversationId(info)) continue;
       this.store.updateSession(w.id, { status: 'ended', endReason: 'It was waiting for memory to start when Ledung restarted, so it never ran. Start a new one.' });
       if (w.parentId && this.store.getSession(w.parentId)) {
         this.store.addInbox(w.parentId, 'ledung', `Your session "${info.title}" (${w.id}) was still waiting for memory to start when Ledung restarted, so it never ran. Start it again if it is still needed.${w.text ? ` Its task was:\n\n${w.text}` : ''}`);
@@ -4412,7 +4420,7 @@ ${firstMessage}`);
     const info = this.store.getSession(id);
     if (!info) throw new UserError('No such session.');
     if (this.live.has(id) && info.status !== 'ended') throw new UserError('The session is still running.');
-    if (!info.claudeSessionId) throw new UserError(this.endedEarly(info));
+    if (!conversationId(info)) throw new UserError(this.endedEarly(info));
     // An account switch's own (issue #395); a chat keeps the account it started with, unless it waits to switch:
     // then it takes the new one now. A project's sessions get the project's account in any case.
     const pending = info.accountSwitch && !info.accountSwitch.failed ? info.accountSwitch.to : undefined;
@@ -4430,7 +4438,7 @@ ${firstMessage}`);
     this.store.updateSession(id, update);
     const options = this.sessionOptions(project, info);
     this.store.updateSession(id, { account: project.account ?? null });
-    const session = new Session({ info: this.store.getSession(id)!, ...options, resume: info.claudeSessionId });
+    const session = new Session({ info: this.store.getSession(id)!, ...options, resume: conversationId(info) ?? undefined });
     this.noteLaunch(project, info);
     this.live.set(id, session);
     this.publish({ type: 'session', session: session.info });
@@ -5056,6 +5064,8 @@ ${firstMessage}`);
     const info = this.store.getSession(id);
     if (!info) throw new UserError('No such session.');
     if (info.status === 'stopping') throw new UserError('The session is stopping; change its model once it has ended.');
+    // Codex refuses Claude Code's model names, and a refused turn ends the session (#579 self-check round 2).
+    if (info.provider === 'codex' && chosen !== null) throw new UserError("A Codex session runs Codex's model (codex.model in the config); choosing one comes with the page's Codex choice.");
     const live = this.live.get(id);
     if (live && info.status !== 'ended') {
       try {
@@ -5105,6 +5115,9 @@ ${firstMessage}`);
     if (!PERMISSION_MODES.includes(mode as PermissionMode)) throw new UserError(`Unknown permission mode "${mode}".`);
     // The Ledung Helper stays on Ask (review of part 1): what it does is always the person's to see.
     if (this.store.getSession(id)?.project === HELPER) throw new UserError('The Ledung Helper always runs in Ask.');
+    // Codex has no permission modes (its provider's permissionModes: false): every approval comes to Ledung, so a
+    // mode would be recorded and change nothing (code review of #588, finding 2).
+    if (this.store.getSession(id)?.provider === 'codex') throw new UserError('A Codex session has no permission modes: every command and file change it makes is asked.');
     try {
       await this.liveSession(id).setPermissionMode(mode as PermissionMode, 'user');
     } catch (e) {
@@ -5328,7 +5341,7 @@ ${firstMessage}`);
   private async resumeEach(ids: string[]): Promise<void> {
     for (const id of ids) {
       const info = this.store.getSession(id);
-      if (!info?.claudeSessionId || (this.live.has(id) && info.status !== 'ended')) continue;
+      if (!info || !conversationId(info) || (this.live.has(id) && info.status !== 'ended')) continue;
       let problem: string | null = null;
       try {
         const after = await this.resume(id);

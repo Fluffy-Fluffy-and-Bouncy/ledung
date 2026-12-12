@@ -96,3 +96,36 @@ test('a plain allow from the page stays once, and the repeat is asked again', as
   assert.equal(await repeat.result(), undefined, 'asked again');
   assert.notEqual(repeat.pending()!.id, p.id);
 });
+
+/** A Codex approval as its provider asks it (#579): with the choices the request offered. */
+function askWith(command: string, choices: { session: boolean; denyEndsTurn: boolean }) {
+  let result: PermissionResult | undefined;
+  const opts = { signal: new AbortController().signal, choices } as Parameters<Callback>[2];
+  void onPermission('Bash', { command }, opts).then((r) => { result = r; });
+  return { pending: () => store.pendingPermissions().at(-1), result: async () => { await new Promise((r) => setImmediate(r)); return result; } };
+}
+
+test('a request that offers no "this session" (a Codex one) stays once even when answered for the session, and the repeat is asked again (#579)', async () => {
+  // decide_permission and the API can pass scope "session" with no card in between: the request's choices win.
+  const first = askWith('npm run docs', { session: false, denyEndsTurn: true });
+  const p = first.pending()!;
+  assert.deepEqual(p.choices, { session: false, denyEndsTurn: true });
+  assert.equal((await decide(p.id, { behavior: 'allow', scope: 'session' })).status, 200);
+  assert.equal(store.getPermission(p.id)!.scope, 'once', 'recorded as once');
+  const allowed = await first.result();
+  assert.ok(allowed?.behavior === 'allow' && !allowed.updatedPermissions?.length, 'no session grant is passed on');
+  const repeat = askWith('npm run docs', { session: false, denyEndsTurn: true });
+  assert.equal(await repeat.result(), undefined, 'asked again');
+  assert.notEqual(repeat.pending()!.id, p.id);
+});
+
+test('a request that offers "this session" (a Codex one with acceptForSession) keeps the session scope and covers the repeat (#579)', async () => {
+  const first = askWith('npm run spell', { session: true, denyEndsTurn: false });
+  const p = first.pending()!;
+  assert.equal((await decide(p.id, { behavior: 'allow', scope: 'session' })).status, 200);
+  assert.equal(store.getPermission(p.id)!.scope, 'session');
+  assert.equal((await first.result())?.behavior, 'allow');
+  const before = store.pendingPermissions().length;
+  assert.equal((await askWith('npm run spell', { session: true, denyEndsTurn: false }).result())?.behavior, 'allow');
+  assert.equal(store.pendingPermissions().length, before, 'nobody was asked again');
+});

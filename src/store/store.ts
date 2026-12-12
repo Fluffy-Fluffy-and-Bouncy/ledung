@@ -5,7 +5,9 @@ import type {
   AllowedCall,
   LimitInfo,
   GrantInfo,
+  PermissionChoices,
   PermissionInfo,
+  ProviderId,
   PermissionStatus,
   AttachedSource,
   ConversationLine,
@@ -59,6 +61,8 @@ function toSession(r: Row): SessionInfo {
     role: r.role ?? 'session',
     permissionMode: r.permission_mode ?? 'default',
     claudeSessionId: r.claude_session_id ?? null,
+    provider: r.provider === 'codex' ? 'codex' : 'claude',
+    threadId: r.thread_id ?? null,
     model: r.model ?? null,
     claudeVersion: r.claude_version ?? null,
     claudeProgram: r.claude_program ? JSON.parse(r.claude_program) : null,
@@ -120,6 +124,7 @@ function toPermission(r: Row): PermissionInfo {
     decidedAt: r.decided_at == null ? null : Number(r.decided_at),
     message: r.message ?? null,
     uac: raisesUac(r.session_runner, process.platform) && elevates(r.tool_name, input),
+    ...(r.choices ? { choices: JSON.parse(r.choices) } : {}),
   };
 }
 
@@ -210,12 +215,12 @@ export class Store {
   }
 
   createSession(
-    s: Pick<SessionInfo, 'id' | 'project' | 'runner' | 'title' | 'parentId' | 'permissionMode'> & { role?: SessionInfo['role']; requestedModel?: string | null; requestedEffort?: SessionInfo['requestedEffort']; profile?: string | null; workDir?: string | null },
+    s: Pick<SessionInfo, 'id' | 'project' | 'runner' | 'title' | 'parentId' | 'permissionMode'> & { role?: SessionInfo['role']; requestedModel?: string | null; requestedEffort?: SessionInfo['requestedEffort']; profile?: string | null; workDir?: string | null; provider?: ProviderId },
   ): SessionInfo {
     const now = Date.now();
     this.db
-      .prepare('INSERT INTO sessions (id, project, runner, title, status, permission_mode, created_at, status_since, parent_id, role, requested_model, requested_effort, profile, work_dir) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
-      .run(s.id, s.project, s.runner, s.title, 'starting', s.permissionMode, now, now, s.parentId, s.role ?? 'session', s.requestedModel ?? null, s.requestedEffort ?? null, s.profile ?? null, s.workDir ?? null);
+      .prepare('INSERT INTO sessions (id, project, runner, title, status, permission_mode, created_at, status_since, parent_id, role, requested_model, requested_effort, profile, work_dir, provider) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+      .run(s.id, s.project, s.runner, s.title, 'starting', s.permissionMode, now, now, s.parentId, s.role ?? 'session', s.requestedModel ?? null, s.requestedEffort ?? null, s.profile ?? null, s.workDir ?? null, s.provider ?? 'claude');
     return this.getSession(s.id)!;
   }
 
@@ -244,7 +249,7 @@ export class Store {
   updateSession(
     id: string,
     fields: Partial<Pick<SessionInfo,
-      'status' | 'title' | 'permissionMode' | 'claudeSessionId' | 'model' | 'claudeVersion' | 'claudeProgram' | 'cwd' | 'endedAt' | 'endReason' | 'branch' | 'contextTokens' | 'contextWindow' | 'pr'
+      'status' | 'title' | 'permissionMode' | 'claudeSessionId' | 'threadId' | 'model' | 'claudeVersion' | 'claudeProgram' | 'cwd' | 'endedAt' | 'endReason' | 'branch' | 'contextTokens' | 'contextWindow' | 'pr'
       | 'priority' | 'priorityNote' | 'paused' | 'queuedAt' | 'account' | 'archivedAt' | 'clearDue' | 'clearedAt' | 'compacting' | 'runBlock' | 'requestedModel' | 'requestedEffort' | 'effort' | 'accountSwitch' | 'accountChosen' | 'refusedCalls'>>,
   ): void {
     const columns: Record<string, string> = {
@@ -269,6 +274,7 @@ export class Store {
       title: 'title',
       permissionMode: 'permission_mode',
       claudeSessionId: 'claude_session_id',
+      threadId: 'thread_id',
       model: 'model',
       claudeVersion: 'claude_version',
       claudeProgram: 'claude_program',
@@ -1159,11 +1165,11 @@ export class Store {
 
   createPermission(
     p: Pick<PermissionInfo, 'id' | 'sessionId' | 'toolName' | 'input' | 'title' | 'reason'> &
-      { requestId?: string | null; addressedTo?: string; sensitive?: string | null },
+      { requestId?: string | null; addressedTo?: string; sensitive?: string | null; choices?: PermissionChoices },
   ): PermissionInfo {
     this.db
-      .prepare('INSERT INTO permissions (id, session_id, at, tool_name, input, title, reason, status, request_id, addressed_to, sensitive) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
-      .run(p.id, p.sessionId, Date.now(), p.toolName, this.json(p.input), p.title && this.blank.text(p.title), p.reason && this.blank.text(p.reason), 'pending', p.requestId ?? null, p.addressedTo ?? 'user', p.sensitive ?? null);
+      .prepare('INSERT INTO permissions (id, session_id, at, tool_name, input, title, reason, status, request_id, addressed_to, sensitive, choices) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+      .run(p.id, p.sessionId, Date.now(), p.toolName, this.json(p.input), p.title && this.blank.text(p.title), p.reason && this.blank.text(p.reason), 'pending', p.requestId ?? null, p.addressedTo ?? 'user', p.sensitive ?? null, p.choices ? JSON.stringify(p.choices) : null);
     return this.getPermission(p.id)!;
   }
 

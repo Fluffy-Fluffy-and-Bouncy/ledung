@@ -1,5 +1,6 @@
 // A session's account switch (issue #395) as the page words it: in the session header and the sidebar row's
 // tooltip while it waits, and after a switch that failed. Simon, 2026-11-19: "If I switch account, it should switch."
+import { conversationId } from '../../src/shared/protocol.ts';
 import type { SessionInfo } from '../../src/shared/protocol.ts';
 
 /** An account by name; null: the computer's own login. */
@@ -34,8 +35,8 @@ export function switchState(s: Pick<SessionInfo, 'accountSwitch' | 'status' | 'a
  * The message box takes nothing: an ended session that can't be resumed, or one stopping, unless it stops for an
  * account switch: what is sent then waits for it and goes to it on the new account (acceptance round 3 of #395).
  */
-export function composerClosed(session: Pick<SessionInfo, 'status' | 'claudeSessionId' | 'accountSwitch'>): boolean {
-  return (session.status === 'ended' && !session.claudeSessionId) || (session.status === 'stopping' && !session.accountSwitch?.underWay);
+export function composerClosed(session: Pick<SessionInfo, 'status' | 'claudeSessionId' | 'provider' | 'threadId' | 'accountSwitch'>): boolean {
+  return (session.status === 'ended' && !conversationId(session)) || (session.status === 'stopping' && !session.accountSwitch?.underWay);
 }
 
 /** The sidebar row's tooltip line for it; empty when there is none. */

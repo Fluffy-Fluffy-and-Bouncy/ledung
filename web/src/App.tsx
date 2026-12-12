@@ -1,3 +1,4 @@
+import { conversationId } from '../../src/shared/protocol.ts';
 import { Component, Fragment, lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type RefObject } from 'react';
 import { trackerToolsWaiting } from '../../src/shared/signature.ts';
 import { CHATS, HELPER, PERMISSION_MODES, PRIORITIES, projectLabel, type ModelChoice, type AccountInfoView, type AwayInfo, type BoardStatus, type ChatsInfo, type GitHubBudget, type CompactingInfo, type MachineInfo, type McpServerInfo, type PermissionMode, type Priority, type ProjectInfo, type QuestionInfo, type RemoteControlInfo, type SessionInfo } from '../../src/shared/protocol.ts';
@@ -1965,7 +1966,7 @@ function Composer({ session, tint, run, quoteInto, actionsInto, bangShell }: {
   // The box's own text, kept per session in this browser (issues #73, #323).
   const [text, setText, saveNow] = useDraft(session.id);
   // An ended session that can be resumed takes messages: sending resumes it (idle stop and archive).
-  const resumable = session.status === 'ended' && !!session.claudeSessionId;
+  const resumable = session.status === 'ended' && !!conversationId(session);
   const ended = composerClosed(session);
   const stoppable = canInterrupt(session);
   const { box, area, style, grip } = useComposerHeight();
@@ -2024,7 +2025,7 @@ function Composer({ session, tint, run, quoteInto, actionsInto, bangShell }: {
     };
   }, []);
   // A chat just started opens with the message box focused (issue #211).
-  useEffect(() => { if (session.project === CHATS && session.title === 'New chat' && !session.claudeSessionId) area.current?.focus(); }, [session.id]);
+  useEffect(() => { if (session.project === CHATS && session.title === 'New chat' && !conversationId(session)) area.current?.focus(); }, [session.id]);
   // A "!" line that matches the sensitive list, waiting for the person's yes (decision 3 of #212).
   const [ask, setAsk] = useState<{ command: string; rule: string } | null>(null);
   const command = bangCommand(text);
@@ -2304,7 +2305,7 @@ function AccountSwitchNotice({ session, run }: { session: SessionInfo; run: (f: 
     );
   }
   // Switch now only while it waits: one under way is already switching, and a stopping one resumes on the new account.
-  const live = session.status !== 'ended' && session.status !== 'stopping' && !!session.claudeSessionId && !session.accountSwitch?.underWay;
+  const live = session.status !== 'ended' && session.status !== 'stopping' && !!conversationId(session) && !session.accountSwitch?.underWay;
   return (
     <div className="account-switch" role="status">
       {asking ? (

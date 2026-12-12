@@ -1,0 +1,545 @@
+// OpenAI's Codex as an agent provider (issue #579, card 2 of #56; research for #56 §3, docs/steps/codex-spike.md).
+// Ledung starts `codex app-server` through the session host, as it starts Claude Code, and speaks its JSON-RPC on the
+// host's lines: a thread per session, a turn per prompt. What Codex says is turned into Claude Code's message shapes at
+// this boundary (codexMessage), so the store, the page and the session read a Codex session as they read any other.
+//
+// What keeps the person in charge (brief section 5):
+// - The thread runs in a read-only sandbox with approvals on request, so every command and every file change is asked
+//   of Ledung, which routes it as it routes Claude Code's prompts: sensitive matches only to the person, grants, the
+//   manager. Reads are not asked (spike Q3); keeping them from Ledung's data folder is card 4 of #56.
+// - A waiting approval survives a Ledung restart: the host keeps JSON-RPC requests and re-sends them (spike change 1).
+// - The person's answers follow the request (spike change 4): Deny is Codex's decline, or its cancel (which ends the
+//   turn) when no decline is offered; "Allow for this session" only where Codex offers one for this session alone.
+// - Ledung's session tools are Codex dynamic tools, called on the same lines (spike Q2): no port, no new listener.
+// - Codex's process gets the environment every session gets (the runner's sessionEnv: no LEDUNG_*), and the version
+//   it was built against is checked before a start (codexVersionProblem).
+import { execFile } from 'node:child_process';
+import crypto from 'node:crypto';
+import readline from 'node:readline';
+import { z } from 'zod';
+import { commandFor } from '../runners/claude-program.ts';
+import { exercisedLine } from '../platform/exercised.ts';
+import type { HostConnection } from '../host/client.ts';
+import type { PermissionChoices, PermissionMode } from '../shared/protocol.ts';
+import type { AgentConnection, AgentProvider, AgentStart, PermissionAnswer, PromptInput } from './provider.ts';
+import type { LedungToolSet } from './tools.ts';
+
+/** The Codex version this provider speaks (research §4.6: app-server's protocol is per version; pin it). */
+export const CODEX_SESSION_VERSION = '0.175.0';
+
+/** The efforts Codex takes (ReasoningEffort); a Claude Code level Codex lacks is not passed. */
+export const CODEX_EFFORTS: ReadonlySet<string> = new Set(['minimal', 'low', 'medium', 'high', 'xhigh']);
+
+/** What `codex --version` prints; empty when it can't be run. */
+export function readCodexVersion(program: string, env: Record<string, string>): Promise<string> {
+  const { command, args } = commandFor(program);
+  return new Promise((resolve) => {
+    execFile(command, [...args, '--version'], { env, windowsHide: true, timeout: 20_000 }, (_err, stdout) => resolve(String(stdout ?? '')));
+  });
+}
+
+/** The version `codex --version` printed, or null when it printed none. */
+export function codexVersion(output: string): string | null {
+  return /\b(\d+\.\d+\.\d+)\b/.exec(output)?.[1] ?? null;
+}
+
+/** Why this Codex can't run a session, or null: only the version the protocol here was built and tested with. */
+export function codexVersionProblem(version: string | null): string | null {
+  if (version === CODEX_SESSION_VERSION) return null;
+  return `Codex sessions need Codex ${CODEX_SESSION_VERSION}, the version Ledung speaks to (its app-server protocol changes between versions); `
+    + `${version ? `this one is ${version}` : 'the version of this one could not be read'}. Install it with \`npm install -g @openai/codex@${CODEX_SESSION_VERSION}\`, `
+    + 'or set "codex": {"program": "<full path>"} in Ledung\'s config to one.';
+}
+
+export interface CodexExtra {
+  /**
+   * A request's input as Ledung already asked it, by request id: a file-change approval the host re-sent after a
+   * restart names no files, and the thread doesn't have its item while it waits (loopback, self-check round 2).
+   */
+  askedInput?(requestId: string): Record<string, unknown> | undefined;
+  /** The Codex program (findCodex): a binary, or npm's codex.js on Windows. */
+  program: string;
+  /** Codex's sign-in folder (CODEX_HOME); undefined: Codex's own. */
+  home?: string;
+  /**
+   * Reattaching after a Ledung restart: the app-server is running and initialized, with this thread open; nothing is
+   * started again. Undefined: a new process, which starts a thread, or resumes `start.resume`.
+   */
+  reattachThread?: string;
+  /** Ledung's lines for a prompt (the time, the context, a delivery's context), as Claude Code's prompt hook adds them. */
+  promptContext?: (text: string) => Promise<string>;
+}
+
+/** Codex's decision on an approval (CommandExecutionApprovalDecision, FileChangeApprovalDecision). */
+type Decision = string | Record<string, unknown>;
+
+/** What an approval offers, from its availableDecisions; all four when it names none (an older server, a file change). */
+export function approvalChoices(available: unknown): { decisions: Decision[]; choices: PermissionChoices } {
+  const decisions: Decision[] = Array.isArray(available) ? available : ['accept', 'acceptForSession', 'decline', 'cancel'];
+  return { decisions, choices: { session: decisions.includes('acceptForSession'), denyEndsTurn: !decisions.includes('decline') } };
+}
+
+/**
+ * Ledung's answer as Codex's decision, from what the request offered. Allow for this session is Codex's
+ * acceptForSession only: its execpolicy amendment is a lasting rule for a command prefix in Codex's own rules, which
+ * would let later commands with that prefix, sensitive ones too, run without reaching Ledung. Deny is decline, or
+ * cancel when the request offers no decline (spike change 4).
+ */
+export function codexDecision(answer: PermissionAnswer, decisions: readonly Decision[]): Decision {
+  if (answer.behavior === 'allow') return answer.updatedPermissions?.length && decisions.includes('acceptForSession') ? 'acceptForSession' : 'accept';
+  return decisions.includes('decline') ? 'decline' : 'cancel';
+}
+
+/** Ledung's tools as Codex's dynamic tools: each one's arguments as JSON Schema. */
+export function codexDynamicTools(set: LedungToolSet): { type: 'function'; name: string; description: string; inputSchema: unknown }[] {
+  return set.tools.map((t) => ({ type: 'function', name: t.name, description: t.description, inputSchema: z.toJSONSchema(z.object(t.inputSchema), { io: 'input', unrepresentable: 'any' }) }));
+}
+
+/** The person's images as Codex input: data URLs (ImageBlock: base64 with its media type). */
+function imageInput(images: PromptInput['images']): Record<string, unknown>[] {
+  return images.flatMap((i) => {
+    const s = (i as { source?: { type?: string; media_type?: string; data?: string } }).source;
+    return s?.type === 'base64' && s.data ? [{ type: 'image', url: `data:${s.media_type};base64,${s.data}` }] : [];
+  });
+}
+
+const text = (t: string) => ({ type: 'text', text: t, text_elements: [] });
+
+// The translation: one line of Codex's into one message in Claude Code's shape, or null for a line that shows nothing.
+// Pure, so the store (at the host's line) and the session (in the stream) read the same line alike.
+
+const assistant = (id: string, content: unknown[]) => ({ type: 'assistant', message: { id, role: 'assistant', content }, parent_tool_use_id: null });
+const toolUse = (id: string, name: string, input: unknown) => assistant(id, [{ type: 'tool_use', id, name, input }]);
+const toolResult = (id: string, content: string, isError: boolean) => ({
+  type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: id, content, is_error: isError }] }, parent_tool_use_id: null,
+});
+
+/** The name a Ledung tool has in Claude Code, so the page and the session know a Codex call of it the same way. */
+export const ledungToolName = (server: string, tool: string) => `mcp__${server}__${tool}`;
+
+function itemStarted(item: any, server: string): Record<string, unknown> | null {
+  switch (item?.type) {
+    case 'commandExecution':
+      return toolUse(item.id, 'Bash', { command: item.command, ...(item.cwd ? { cwd: item.cwd } : {}) });
+    case 'fileChange':
+      return toolUse(item.id, CODEX_PATCH_TOOL, patchInput(item.changes));
+    case 'mcpToolCall':
+      return toolUse(item.id, ledungToolName(item.server, item.tool), item.arguments ?? {});
+    case 'dynamicToolCall':
+      return toolUse(item.id, ledungToolName(server, item.tool), item.arguments ?? {});
+    case 'webSearch':
+      return toolUse(item.id, 'WebSearch', { query: item.query ?? '' });
+    default:
+      return null;
+  }
+}
+
+function itemCompleted(item: any): Record<string, unknown> | null {
+  switch (item?.type) {
+    case 'agentMessage':
+      return item.text ? assistant(item.id, [{ type: 'text', text: item.text }]) : null;
+    case 'reasoning': {
+      const thought = [...(item.summary ?? []), ...(item.content ?? [])].join('\n').trim();
+      return thought ? assistant(item.id, [{ type: 'thinking', thinking: thought }]) : null;
+    }
+    case 'commandExecution': {
+      const ran = item.status === 'completed' && (item.exitCode ?? 0) === 0;
+      const said = item.status === 'declined' ? 'Not run: declined.' : (item.aggregatedOutput ?? '');
+      const exit = item.exitCode !== null && item.exitCode !== undefined && item.exitCode !== 0 ? `\n(exit code ${item.exitCode})` : '';
+      return toolResult(item.id, `${said}${exit}`, !ran);
+    }
+    case 'fileChange':
+      return toolResult(item.id, item.status === 'completed' ? `Changed: ${(item.changes ?? []).map((c: any) => c.path).join(', ')}` : `Not changed: ${item.status}.`, item.status !== 'completed');
+    case 'mcpToolCall':
+      return toolResult(item.id, item.error?.message ?? (item.result?.content ?? []).map((c: any) => (typeof c?.text === 'string' ? c.text : JSON.stringify(c))).join('\n'), !!item.error);
+    case 'dynamicToolCall':
+      return toolResult(item.id, (item.contentItems ?? []).map((c: any) => c?.text ?? '').join('\n'), item.success === false);
+    case 'webSearch':
+      return toolResult(item.id, '', false);
+    case 'contextCompaction':
+      return { type: 'system', subtype: 'compact_boundary', compact_metadata: { trigger: 'manual' }, parent_tool_use_id: null };
+    default:
+      return null;
+  }
+}
+
+/** The tool name a Codex file change is shown and asked under: one call for the whole patch, whatever it touches. */
+export const CODEX_PATCH_TOOL = 'apply_patch';
+
+/** A patch as a call's input: every path in `file_paths`, which the sensitive check reads as it reads a file tool's path. */
+export function patchInput(changes: unknown): { file_paths: string[]; changes: unknown[] } {
+  const list = Array.isArray(changes) ? changes : [];
+  // A rename's destination is a path too (kind.move_path): a rename to .env meets the sensitive check.
+  const paths = list.flatMap((c) => [c?.path, c?.kind?.move_path]).filter((p): p is string => typeof p === 'string');
+  return { file_paths: paths, changes: list };
+}
+
+/**
+ * One line Codex wrote, as the message Ledung stores and the session reads, or null. `server`: the name Ledung's tools
+ * have (LedungToolSet.name), so a call of one reads as Claude Code's call of it.
+ */
+export function codexMessage(m: any, server: string): Record<string, unknown> | null {
+  if (!m || typeof m !== 'object') return null;
+  // The answer to thread/start or thread/resume: the session's init, with the thread as its id.
+  if (m.method === undefined && m.id !== undefined) {
+    const r = m.result;
+    return r?.thread?.id && typeof r.model === 'string'
+      ? { type: 'system', subtype: 'init', session_id: r.thread.id, model: r.model, cwd: r.cwd ?? r.thread.cwd, provider: 'codex', codex_version: r.thread.cliVersion ?? null }
+      : null;
+  }
+  if (m.id !== undefined) return null; // a request: the provider answers it, nothing to show
+  const p = m.params ?? {};
+  switch (m.method) {
+    case 'item/started':
+      return itemStarted(p.item, server);
+    case 'item/completed':
+      return itemCompleted(p.item);
+    case 'turn/completed': {
+      const turn = p.turn ?? {};
+      const ok = turn.status === 'completed';
+      return {
+        type: 'result', subtype: ok ? 'success' : 'error_during_execution', is_error: !ok && turn.status !== 'interrupted', num_turns: 1,
+        duration_ms: turn.durationMs ?? 0, result: turn.error?.message ?? '', session_id: p.threadId, ...(turn.error?.message ? { errors: [turn.error.message] } : {}),
+      };
+    }
+    default:
+      return null;
+  }
+}
+
+/** A message queue the session reads; ends with the connection, or throws its error. */
+class Messages implements AsyncIterable<unknown> {
+  private readonly queue: unknown[] = [];
+  private wake: (() => void) | null = null;
+  private done = false;
+  private error: Error | null = null;
+
+  push(m: unknown): void {
+    this.queue.push(m);
+    this.wake?.();
+  }
+
+  end(error?: Error): void {
+    if (this.done) return;
+    this.done = true;
+    this.error = error ?? null;
+    this.wake?.();
+  }
+
+  async *[Symbol.asyncIterator](): AsyncIterator<unknown> {
+    for (;;) {
+      while (this.queue.length) yield this.queue.shift();
+      if (this.done) {
+        if (this.error) throw this.error;
+        return;
+      }
+      await new Promise<void>((r) => (this.wake = r));
+      this.wake = null;
+    }
+  }
+}
+
+/** The play check's line was logged in this Ledung run (issue #579's Log check): once, not per approval. */
+let approvalAfterRestartExercised = false;
+
+/** JSON-RPC's "method not found", the answer to a request Ledung does not take. */
+const NOT_HANDLED = -32601;
+
+/** A running Codex session: the app-server behind the host, one thread. */
+export class CodexConnection implements AgentConnection {
+  readonly provider = 'codex' as const;
+  private readonly host: HostConnection;
+  private readonly start: AgentStart;
+  private readonly extra: CodexExtra;
+  private readonly stream = new Messages();
+  /** Ledung's own request ids, unique to this connection: a reattached app-server may still answer an older one. */
+  private readonly idPrefix = `ledung-${crypto.randomBytes(4).toString('hex')}-`;
+  private nextId = 0;
+  private readonly waiting = new Map<string, { resolve: (r: any) => void; reject: (e: Error) => void }>();
+  /** Codex's requests being answered, by their JSON-RPC id: aborted when Codex settles one itself, or Ledung lets go. */
+  private readonly answering = new Map<string, AbortController>();
+  private threadId: string | null = null;
+  private turnId: string | null = null;
+  private model: string | undefined;
+  private effort: string | undefined;
+  /** Context-only prompts (a `!` command's output, #212), sent with the next prompt that starts a turn. */
+  private context: string[] = [];
+  private closed = false;
+  /** A compact was asked for: the turn Codex runs for it ends as no turn of the session's. */
+  private compacting = false;
+  readonly ready: Promise<void>;
+
+  constructor(host: HostConnection, start: AgentStart, extra: CodexExtra) {
+    this.host = host;
+    this.start = start;
+    this.extra = extra;
+    this.model = start.model;
+    this.effort = start.effort;
+    readline.createInterface({ input: host.stdout }).on('line', (line) => this.onLine(line)).on('close', () => this.ended());
+    host.on('error', (e: Error) => this.ended(e));
+    this.ready = this.open();
+    this.ready.then(() => this.readPrompts(), (e: Error) => this.ended(new Error(`Codex did not start: ${e.message}`)));
+  }
+
+  get messages(): AsyncIterable<unknown> {
+    return this.stream;
+  }
+
+  private write(m: Record<string, unknown>): void {
+    if (!this.closed) this.host.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', ...m })}\n`);
+  }
+
+  private request(method: string, params: unknown): Promise<any> {
+    const id = `${this.idPrefix}${this.nextId++}`;
+    return new Promise((resolve, reject) => {
+      if (this.closed) return reject(new Error('The session has ended.'));
+      this.waiting.set(id, { resolve, reject });
+      this.write({ id, method, params });
+    });
+  }
+
+  /** initialize, then the thread: started, resumed, or (reattached) already open. */
+  private async open(): Promise<void> {
+    if (this.extra.reattachThread) {
+      this.threadId = this.extra.reattachThread;
+      return;
+    }
+    // experimentalApi: dynamic tools need it (spike Q2).
+    await this.request('initialize', { clientInfo: { name: 'ledung', title: 'Ledung', version: '1' }, capabilities: { experimentalApi: true } });
+    this.write({ method: 'initialized' });
+    const r = this.start.resume
+      ? await this.request('thread/resume', { threadId: this.start.resume, ...this.threadParams(false), excludeTurns: true })
+      : await this.request('thread/start', this.threadParams(true));
+    this.threadId = r.thread.id;
+  }
+
+  /** A thread's settings: on start, its tools too (thread/resume takes none). */
+  private threadParams(withTools: boolean): Record<string, unknown> {
+    return {
+      cwd: this.start.cwd,
+      // Every command and file change is asked (spike Q1's set-up): what Codex does reaches Ledung's routing.
+      approvalPolicy: 'on-request',
+      sandbox: 'read-only',
+      developerInstructions: this.start.tools.instructions,
+      ...(this.model ? { model: this.model } : {}),
+      ...(withTools ? { dynamicTools: codexDynamicTools(this.start.tools) } : {}),
+    };
+  }
+
+  private onLine(line: string): void {
+    let m: any;
+    try {
+      m = JSON.parse(line);
+    } catch {
+      return;
+    }
+    if (!m || typeof m !== 'object') return;
+    if (typeof m.method === 'string' && m.id !== undefined && m.id !== null) {
+      void this.answer(m);
+      return;
+    }
+    if (m.method === undefined && m.id !== undefined) {
+      const w = this.waiting.get(String(m.id));
+      if (w) {
+        this.waiting.delete(String(m.id));
+        if (m.error) w.reject(new Error(m.error.message ?? 'Codex refused the request.'));
+        else w.resolve(m.result);
+      }
+    }
+    if (m.method === 'turn/started') this.turnId = m.params?.turn?.id ?? null;
+    if (m.method === 'item/started' && m.params?.item?.type === 'fileChange') this.patches.set(m.params.item.id, m.params.item.changes);
+    if (m.method === 'item/fileChange/patchUpdated' && m.params?.itemId) this.patches.set(m.params.itemId, m.params.changes);
+    // Codex settled a request itself (an interrupted turn): the prompt for it goes.
+    if (m.method === 'serverRequest/resolved') this.answering.get(JSON.stringify(m.params?.requestId))?.abort();
+    const shown = codexMessage(m, this.start.tools.name);
+    if (m.method === 'turn/completed') {
+      if (m.params?.turn?.id === this.turnId) this.turnId = null;
+      // A compact's turn ends as Claude Code's /compact does, with no turn of the session's own (num_turns 0).
+      if (this.compacting && shown) {
+        this.compacting = false;
+        shown.num_turns = 0;
+      }
+    }
+    if (shown) this.stream.push(shown);
+  }
+
+  /** A request from Codex: an approval, a call of a Ledung tool, or something Ledung does not take. */
+  private async answer(m: { id: string | number; method: string; params?: any }): Promise<void> {
+    const key = JSON.stringify(m.id);
+    // The host re-sends a waiting request after a Ledung restart; one being answered here is answered once.
+    if (this.answering.has(key)) return;
+    const abort = new AbortController();
+    this.answering.set(key, abort);
+    try {
+      const result = await this.handle(m.method, m.params ?? {}, abort.signal);
+      // Not when Codex settled it itself, nor when Ledung let go (a restart): the host re-sends it to the next Ledung.
+      if (!abort.signal.aborted) {
+        this.write({ id: m.id, ...('error' in result ? { error: result.error } : { result: result.result }) });
+        // An approval answered by a Ledung that reconnected to the running Codex: the host re-sent it (spike change 1).
+        if (this.extra.reattachThread && m.method.endsWith('/requestApproval') && !approvalAfterRestartExercised) {
+          approvalAfterRestartExercised = true;
+          exercisedLine('EXERCISED #579 a Codex approval answered after a Ledung restart');
+        }
+      }
+    } catch (e) {
+      if (!abort.signal.aborted) this.write({ id: m.id, error: { code: -32603, message: (e as Error).message } });
+    } finally {
+      this.answering.delete(key);
+    }
+  }
+
+  private async handle(method: string, p: any, signal: AbortSignal): Promise<{ result: unknown } | { error: { code: number; message: string } }> {
+    switch (method) {
+      case 'item/commandExecution/requestApproval': {
+        const { decisions, choices } = approvalChoices(p.availableDecisions);
+        // A network approval comes with no command (networkApprovalContext instead): not offered by Ledung yet, as
+        // Codex's other grant requests aren't. Asked as Bash "", its session grant would cover every command. Input
+        // for a running terminal (kind writeStdin) doesn't carry the input: asked as its command, a grant or a person
+        // would allow text nobody saw (self-check round 3); declined too, as any kind this version doesn't name.
+        const kind = p.kind ?? 'command';
+        if ((kind !== 'command' && kind !== 'humanCommand') || p.networkApprovalContext || typeof p.command !== 'string' || !p.command.trim()) return { result: { decision: codexDecision({ behavior: 'deny', message: '' }, decisions) } };
+        const input = { command: p.command, ...(p.cwd ? { cwd: p.cwd } : {}) };
+        const answer = await this.start.onPermission('Bash', input, {
+          signal, decisionReason: p.reason ?? undefined, requestId: approvalRequestId(p), toolUseID: p.itemId, choices,
+        });
+        return { result: { decision: codexDecision(answer, decisions) } };
+      }
+      case 'item/fileChange/requestApproval': {
+        // No "this session" for a file change: Ledung's grant for it would be the whole tool, every later patch on
+        // any file (self-check finding 1); and Codex's acceptForSession is not limited to these files either.
+        const { decisions, choices } = approvalChoices(['accept', 'decline', 'cancel']);
+        // The paths are on the item, which Codex announced before asking. Changes that can't be found are declined,
+        // not asked: with no paths the sensitive check could not see a .env among them (self-check finding 2).
+        const asked = this.extra.askedInput?.(approvalRequestId(p));
+        const changes = this.patches.has(p.itemId) || !Array.isArray(asked?.changes) ? await this.patchOf(p.itemId) : asked.changes;
+        const input = changes && patchInput(changes);
+        if (!input || !input.changes.every((c: any) => typeof c?.path === 'string')) return { result: { decision: 'decline' } };
+        const answer = await this.start.onPermission(CODEX_PATCH_TOOL, input, {
+          signal, decisionReason: p.reason ?? undefined, requestId: approvalRequestId(p), toolUseID: p.itemId, choices,
+        });
+        return { result: { decision: codexDecision(answer, decisions) } };
+      }
+      case 'item/tool/call':
+        return { result: await this.callTool(p, signal) };
+      case 'mcpServer/elicitation/request':
+        return { result: { action: 'decline', content: null, _meta: null } };
+      default:
+        // Network or folder grants, questions to the user and the rest: not offered by Ledung yet; Codex goes on without.
+        return { error: { code: NOT_HANDLED, message: `Ledung does not answer ${method}.` } };
+    }
+  }
+
+  /** A file change's changes, by item id, from item/started; its approval comes after it. */
+  private readonly patches = new Map<string, unknown>();
+
+  /**
+   * A file change's changes: from its item/started, or, for an approval the host re-sent after a Ledung restart, from
+   * the thread, since that line came to the Ledung before.
+   */
+  private async patchOf(itemId: string): Promise<unknown[] | null> {
+    const known = this.patches.get(itemId);
+    if (Array.isArray(known) && known.length) return known;
+    const r = await this.request('thread/read', { threadId: this.threadId, includeTurns: true }).catch(() => null);
+    for (const t of r?.thread?.turns ?? []) {
+      for (const i of t.items ?? []) if (i?.id === itemId && i.type === 'fileChange' && Array.isArray(i.changes) && i.changes.length) return i.changes;
+    }
+    return null;
+  }
+
+  private async callTool(p: any, signal: AbortSignal): Promise<{ contentItems: { type: 'inputText'; text: string }[]; success: boolean }> {
+    const fail = (t: string) => ({ contentItems: [{ type: 'inputText' as const, text: t }], success: false });
+    const t = this.start.tools.tools.find((x) => x.name === p.tool);
+    if (!t || (p.namespace ?? null) !== null) return fail(`There is no Ledung tool ${p.tool}.`);
+    const parsed = z.object(t.inputSchema).safeParse(p.arguments ?? {});
+    if (!parsed.success) return fail(`Invalid arguments for ${p.tool}: ${parsed.error.message}`);
+    const r = await t.handler(parsed.data as never, { signal });
+    return { contentItems: r.content.map((c) => ({ type: 'inputText' as const, text: c.text })), success: !r.isError };
+  }
+
+  /** The session's prompts: each starts a turn, or joins the one running (turn/start steers an active turn). */
+  private async readPrompts(): Promise<void> {
+    try {
+      for await (const p of this.start.prompts) {
+        if (this.closed) return;
+        if (p.contextOnly) {
+          this.context.push(p.text);
+          continue;
+        }
+        if (/^\/compact(\s|$)/.test(p.text)) {
+          this.compacting = true;
+          await this.request('thread/compact/start', { threadId: this.threadId });
+          continue;
+        }
+        // A clear is a new thread for the same session (research §2): its answer is the session's new init.
+        if (p.text === '/clear') {
+          const r = await this.request('thread/start', this.threadParams(true));
+          this.threadId = r.thread.id;
+          this.turnId = null;
+          this.context = [];
+          this.stream.push({ type: 'conversation_reset' });
+          this.stream.push({ type: 'result', subtype: 'success', is_error: false, num_turns: 0, duration_ms: 0, result: '' });
+          continue;
+        }
+        const extra = await this.extra.promptContext?.(p.text).catch(() => '') ?? '';
+        const input = [...imageInput(p.images), ...(p.text ? [text(p.text)] : []), ...[...this.context.splice(0), extra].filter(Boolean).map(text)];
+        await this.request('turn/start', {
+          threadId: this.threadId, input, ...(this.model ? { model: this.model } : {}), ...(this.effort ? { effort: this.effort } : {}),
+        });
+      }
+    } catch (e) {
+      this.ended(e as Error);
+    }
+  }
+
+  async interrupt(): Promise<void> {
+    let turn = this.turnId;
+    // Reattached mid-turn: the running turn is asked of Codex.
+    if (!turn && this.threadId) {
+      const r = await this.request('thread/read', { threadId: this.threadId, includeTurns: true }).catch(() => null);
+      turn = (r?.thread?.turns ?? []).findLast((t: any) => t.status === 'inProgress')?.id ?? null;
+    }
+    if (turn) await this.request('turn/interrupt', { threadId: this.threadId, turnId: turn });
+  }
+
+  /** From the next turn: turn/start carries the model and effort, which stay for the turns after it. */
+  async setModel(model: string): Promise<void> {
+    this.model = model;
+  }
+
+  /** Only a level Codex has: a turn/start Codex refuses ends the session. */
+  async setEffort(effort: string): Promise<void> {
+    if (CODEX_EFFORTS.has(effort)) this.effort = effort;
+  }
+
+  /** Codex has no Claude Code permission modes; its approvals all come to Ledung. */
+  async setPermissionMode(_mode: PermissionMode): Promise<void> {}
+
+  private ended(error?: Error): void {
+    if (this.closed) return;
+    this.closed = true;
+    for (const w of this.waiting.values()) w.reject(error ?? new Error('The session has ended.'));
+    this.waiting.clear();
+    for (const a of this.answering.values()) a.abort();
+    this.stream.end(error);
+  }
+
+  close(): void {
+    this.ended();
+    this.host.kill();
+  }
+}
+
+/** The key a re-sent approval is known by (pendingPermissionByRequest): its item, and its callback for a subcommand. */
+function approvalRequestId(p: any): string {
+  return `codex:${p.itemId}${p.approvalId ? `:${p.approvalId}` : ''}`;
+}
+
+export const codexProvider: AgentProvider<CodexExtra, CodexConnection> = {
+  id: 'codex',
+  capabilities: { profiles: false, skills: false, remoteControl: false, mcpStatus: false, awayMode: false, lockdownB: false, docker: false, permissionModes: false },
+  async start(start: AgentStart, extra: CodexExtra): Promise<CodexConnection> {
+    const { command, args } = commandFor(extra.program);
+    const host = start.launch({ command, args: [...args, 'app-server'], cwd: start.cwd, env: { ...start.env, ...(extra.home ? { CODEX_HOME: extra.home } : {}) } });
+    return new CodexConnection(host, start, extra);
+  },
+};

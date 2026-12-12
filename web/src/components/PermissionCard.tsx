@@ -1,7 +1,7 @@
 // A permission request waiting for Simon: what the session wants to do, with Allow and Deny.
 // Claude's multiple-choice questions (AskUserQuestion) arrive the same way and get a question card.
 import { useState } from 'react';
-import type { PermissionInfo } from '../../../src/shared/protocol.ts';
+import { approvalButtons, type PermissionInfo } from '../../../src/shared/protocol.ts';
 import { api } from '../api.ts';
 import { ToolPreview } from './ToolPreview.tsx';
 import { toolLabel } from '../../../src/shared/tool-call.ts';
@@ -14,6 +14,9 @@ export function PermissionCard({ permission, managerTitle, plain }: { permission
   if (permission.toolName === 'AskUserQuestion') return <QuestionCard permission={permission} />;
   return <ApprovalCard permission={permission} managerTitle={managerTitle} plain={plain ?? null} />;
 }
+
+/** Why Deny says it stops the turn: Codex offered only cancel, no decline (issue #579, spike change 4). */
+const DENY_ENDS_TURN = 'Codex offers no way to refuse just this one: denying it ends the turn it is in.';
 
 function ApprovalCard({ permission, managerTitle, plain }: { permission: PermissionInfo; managerTitle?: string; plain: { title: string; lines: string[] } | null }) {
   const typing = usePlainTyping();
@@ -32,6 +35,9 @@ function ApprovalCard({ permission, managerTitle, plain }: { permission: Permiss
       setBusy(false);
     }
   };
+
+  const buttons = approvalButtons(permission);
+  const endsTurn = buttons.denyEndsTurn;
 
   if (plain) {
     return (
@@ -89,15 +95,16 @@ function ApprovalCard({ permission, managerTitle, plain }: { permission: Permiss
       )}
       <div className="actions">
         <button className="allow" disabled={busy} onClick={() => decide('allow')}>Allow once</button>
-        {!permission.sensitive && (
+        {/* A Codex approval may offer no "this session" (issue #579, spike change 4): the buttons follow the request. */}
+        {buttons.session && (
           <button disabled={busy} title="Allow this request and its repeats for the rest of this session" onClick={() => decide('allow', 'session')}>
             Allow for this session
           </button>
         )}
         {denying ? (
-          <button className="deny" disabled={busy} onClick={() => decide('deny')}>Deny</button>
+          <button className="deny" disabled={busy} title={endsTurn ? DENY_ENDS_TURN : undefined} onClick={() => decide('deny')}>{endsTurn ? 'Deny and stop the turn' : 'Deny'}</button>
         ) : (
-          <button className="deny" disabled={busy} onClick={() => setDenying(true)}>Deny…</button>
+          <button className="deny" disabled={busy} title={endsTurn ? DENY_ENDS_TURN : undefined} onClick={() => setDenying(true)}>{endsTurn ? 'Deny and stop the turn…' : 'Deny…'}</button>
         )}
         {permission.uac && (
           <button className="deny" disabled={busy} title="Deny it, telling the session nobody is at the PC to answer UAC" onClick={() => decide('deny', 'once', NOT_AT_PC)}>
