@@ -3134,6 +3134,9 @@ export class Session {
     // the project's own Claude settings name can't be given by name, so it waits for the resume, which reads them.
     const now = !!this.agent && named !== undefined;
     if (now) await this.agent!.setModel(named);
+    // Codex sends no new init for it: the model it now runs is noted here, for its usage and efforts (issue #580,
+    // self-check round 2).
+    if (now && this.provider === 'codex') this.update({ model: named });
     this.model = model ?? undefined;
     const when = now || !this.agent ? 'it applies from the next reply' : 'it applies when the session is resumed';
     this.record('event', { text: `Model set to ${model ?? "the project's default"} by ${by === 'user' ? this.userName : by}; ${when}.` });

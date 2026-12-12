@@ -195,6 +195,22 @@ test("a reattached Codex session's calls are recorded under the model it runs, w
   assert.deepEqual(rows.map((r) => r.model), ['codex/gpt-6.2-sol']);
 });
 
+test("a live Codex session changed back to the default notes the model Codex now runs, as no init line says it (self-check round 2)", async () => {
+  const s = codexSession('d1');
+  store.updateSession('d1', { model: 'gpt-6.2-sol', requestedModel: 'gpt-6.2-sol' });
+  const switched: string[] = [];
+  (s as unknown as { agent: unknown }).agent = { setModel: async (m: string) => { switched.push(m); } };
+  const codex = (manager as unknown as { config: { codex: { model?: string } } }).config.codex;
+  codex.model = 'gpt-6-luna';
+  try {
+    await s.setModel(null, 'user');
+  } finally {
+    delete codex.model;
+  }
+  assert.deepEqual(switched, ['gpt-6-luna'], 'Codex was switched to the configured default');
+  assert.equal(store.getSession('d1')!.model, 'gpt-6-luna', 'and the session says so');
+});
+
 test("a usage stop on the Codex account holds Codex jobs too: refused with what holds them; without it they go on (self-check finding 2)", async () => {
   const s = codexSession('j1', 'claude');
   const job = () => (s as unknown as { codexJob(a: { prompt: string }): Promise<string> }).codexJob({ prompt: 'hi' });
