@@ -97,8 +97,6 @@ let sourcesExercised = false;
 let nudgesExercised = false;
 /** The EXERCISED line of issue #626, once per run. */
 let windowsCodexExercised = false;
-/** The EXERCISED line of issue #639, once per run. */
-let windowsHookExercised = false;
 /** The EXERCISED line of issue #651, once per run. */
 let codexVersionsExercised = false;
 /** The EXERCISED line of issues #143 and #144, once per run. */
@@ -1753,10 +1751,6 @@ export class Session {
         // it, on Windows through its launcher and cmd.exe (issue #639), and must hold a call it can't check.
         const command = this.codexHookCommand();
         await codexHookRuns(command);
-        if (process.platform === 'win32' && !windowsHookExercised) {
-          windowsHookExercised = true;
-          exercisedLine(`EXERCISED #639 a Codex manager's hook ran through its launcher and cmd.exe on Windows and held its start check`);
-        }
         const trust = await codexHookTrust({ program, home: settings.home, cwd: this.runner.cwd, hookArgs: hookFlag(command), command });
         this.codexHookArgs = [...hookFlag(command), ...hookTrustFlag(trust.key, trust.hash)];
       } catch (e) {
