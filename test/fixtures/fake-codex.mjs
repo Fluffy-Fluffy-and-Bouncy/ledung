@@ -5,6 +5,7 @@
 //   leaky         `sandbox` runs the command unsandboxed, as a sandbox that doesn't hold would
 //   broken        `sandbox` refuses its arguments, as a Codex that takes other ones would, running nothing
 //   fail          `exec` reports a failed turn after using tokens
+//   unelevated    `sandbox` fails as Codex on Windows does without its elevated sandbox (issue #626 evidence 3)
 // The events are the shapes `codex exec --json` 0.175.0 printed in a real job (test/codex-job.test.ts).
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -29,6 +30,10 @@ if (args[0] === 'login') {
 if (args[0] === 'sandbox') {
   const command = args.slice(args.indexOf('--') + 1);
   if (mode === 'leaky') process.exit(spawnSync(command[0], command.slice(1), { stdio: 'inherit' }).status ?? 1);
+  if (mode === 'unelevated') {
+    process.stderr.write('Error: windows sandbox failed: Restricted read-only access requires the elevated Windows sandbox backend\n');
+    process.exit(1);
+  }
   if (mode === 'broken') {
     process.stderr.write("error: unexpected argument '-P' found\n");
     process.exit(2);

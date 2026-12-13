@@ -61,23 +61,39 @@ export function signInHelp(s: Pick<CodexSettings, 'program' | 'home'>): string {
 
 /**
  * The Codex program to run: the configured one, else the first `codex` on the PATH. On Windows the npm shim
- * (`codex.cmd`) can't be started without a shell, so the JavaScript file it names runs with Node instead.
+ * (`codex.cmd`) can't be started without a shell (spawn EINVAL, issue #626), so the JavaScript file it names runs with
+ * Node instead, whether the shim is on the PATH or named in the config.
  */
 export function findCodex(program: string | undefined, env: Record<string, string | undefined> = process.env, platform: NodeJS.Platform = process.platform): string | null {
   const isFile = (f: string) => { try { return fs.statSync(f).isFile(); } catch { return false; } };
-  if (program) return isFile(program) ? program : null;
+  if (program) return !isFile(program) ? null : /\.(cmd|bat)$/i.test(program) ? codexShimTarget(program) : program;
   const win = platform === 'win32';
-  const p = win ? path.win32 : path.posix;
   const names = win ? ['codex.exe', 'codex.cmd'] : ['codex'];
   for (const dir of (env.PATH ?? env.Path ?? '').split(win ? ';' : ':').filter(Boolean)) {
     for (const name of names) {
-      const file = p.join(dir, name);
+      const file = path.join(dir, name);
       if (!isFile(file)) continue;
       if (!win || name.endsWith('.exe')) return file;
-      // npm's shim names its target relative to its own folder: node_modules\@openai\codex\bin\codex.js.
-      const target = p.join(dir, 'node_modules', '@openai', 'codex', 'bin', 'codex.js');
-      if (isFile(target)) return target;
+      const target = codexShimTarget(file);
+      if (target) return target;
     }
+  }
+  return null;
+}
+
+/**
+ * The codex.js an npm shim (`codex.cmd`) runs, or null: the script the shim names relative to its own folder
+ * (`"%dp0%\node_modules\@openai\codex\bin\codex.js"` in npm's cmd-shim, `%~dp0\…` in older ones), else npm's
+ * usual place beside it. Only a codex.js that is there: a shim naming anything else is not run.
+ */
+export function codexShimTarget(shim: string): string | null {
+  const isFile = (f: string) => { try { return fs.statSync(f).isFile(); } catch { return false; } };
+  const dir = path.dirname(shim);
+  let text = '';
+  try { text = fs.readFileSync(shim, 'utf8'); } catch { /* unreadable: npm's usual place below */ }
+  const named = /%~?dp0%?\\?([^"%\r\n]*[\\/]codex\.js)"/i.exec(text)?.[1];
+  for (const target of [...(named ? [path.join(dir, ...named.split(/[\\/]/))] : []), path.join(dir, 'node_modules', '@openai', 'codex', 'bin', 'codex.js')]) {
+    if (isFile(target)) return target;
   }
   return null;
 }
@@ -119,17 +135,74 @@ const toml = (s: string) => JSON.stringify(s);
  * (a profile without a network entry has none; checked with `codex sandbox`, 2026-12-10). Selected with
  * default_permissions, never the `sandbox` setting, which can't be combined with a profile (spike Q3).
  */
-export function profileArgs(denied: string[]): string[] {
-  const entries = [`${toml('/')}=${toml('read')}`, ...[...new Set(denied)].map((d) => `${toml(d)}=${toml('deny')}`)];
-  return ['-c', `permissions.${PROFILE}.filesystem={${entries.join(',')}}`, '-c', `default_permissions=${toml(PROFILE)}`];
+export function profileArgs(denied: string[], platform: NodeJS.Platform = process.platform, windowsSandbox: string | null = null): string[] {
+  const entries = [`${toml(codexRoot(platform))}=${toml('read')}`, ...[...new Set(denied)].map((d) => `${toml(d)}=${toml('deny')}`)];
+  return ['-c', `permissions.${PROFILE}.filesystem={${entries.join(',')}}`, '-c', `default_permissions=${toml(PROFILE)}`, ...windowsSandboxArgs(platform, windowsSandbox)];
 }
 
+/**
+ * "Everything" in a profile's filesystem: `/`, which Codex refuses on Windows ("filesystem path `/` must be absolute,
+ * use `~/...`, or start with `:`", issue #626 evidence 2), where its own name for the whole disk, `:root`, is used.
+ */
+export function codexRoot(platform: NodeJS.Platform = process.platform): string {
+  return platform === 'win32' ? ':root' : '/';
+}
+
+/**
+ * The Windows sandbox mode a job's `codex exec` runs with, as `-c` overrides: the one Codex saved in its sign-in
+ * folder (savedWindowsSandbox), which a job's --ignore-user-config would otherwise leave out; none elsewhere or
+ * when none is saved. Ledung never asks for the elevated sandbox on its own: with it not set up, Codex 0.175.0 starts
+ * its administrator setup itself, a UAC prompt nobody is watching for, and waits (Windows evidence on PR #630).
+ */
+export function windowsSandboxArgs(platform: NodeJS.Platform = process.platform, mode: string | null = null): string[] {
+  return platform === 'win32' && mode ? ['-c', `windows.sandbox=${toml(mode)}`] : [];
+}
+
+/**
+ * The Windows sandbox mode Codex saved in `home`'s config.toml (`[windows] sandbox = "…"`, or `windows.sandbox = "…"`
+ * at the top), which it does once the person has set that sandbox up; null when there is none or it can't be read.
+ */
+export function savedWindowsSandbox(home: string): string | null {
+  let text: string;
+  try {
+    text = fs.readFileSync(path.join(home, 'config.toml'), 'utf8');
+  } catch {
+    return null;
+  }
+  let table: string | null = null;
+  for (const raw of text.split(/\r?\n/)) {
+    const line = raw.trim();
+    const header = /^\[([^\]]*)\]/.exec(line);
+    if (header) {
+      table = header[1]!.trim();
+      continue;
+    }
+    const m = (table === 'windows' ? /^sandbox\s*=\s*"([a-z_]+)"\s*(?:#.*)?$/ : table === null ? /^windows\.sandbox\s*=\s*"([a-z_]+)"\s*(?:#.*)?$/ : null)?.exec(line);
+    if (m) return m[1]!;
+  }
+  return null;
+}
+
+/** The sign-in folder a Codex started with `env` uses: CODEX_HOME, else Codex's own `~/.codex`. */
+const codexHome = (env: Record<string, string | undefined>) => env.CODEX_HOME || path.join(os.homedir(), '.codex');
+
+/**
+ * Codex's elevated Windows sandbox isn't set up on this computer (issue #626): what its sandbox said names it. Then the
+ * person is told the one step that sets it up, not that the sandbox failed.
+ */
+export const ELEVATED_SANDBOX_MISSING = /elevated Windows sandbox|windows sandbox setup/i;
+
+/** What to do when Codex's elevated Windows sandbox isn't set up (ELEVATED_SANDBOX_MISSING); `what`: sessions or jobs. */
+export const elevatedSandboxHelp = (what: string, home?: string) =>
+  `Codex needs its elevated Windows sandbox to keep Ledung's data folder unread, and it isn't set up on this computer, so ${what} can't run here yet. `
+  + `Set it up once: in a terminal, run \`codex\`${home ? ` with CODEX_HOME set to ${home}` : ''}, and when Codex offers to set up its Windows sandbox, accept and allow the administrator prompt. Then try again.`;
+
 /** `codex exec`'s arguments for a job: the prompt comes on standard input ("-"). */
-export function execArgs(o: { cwd: string; denied: string[]; model?: string; schemaFile?: string }): string[] {
+export function execArgs(o: { cwd: string; denied: string[]; model?: string; schemaFile?: string; windowsSandbox?: string | null }): string[] {
   return [
     'exec', '--json', '--ephemeral', '--skip-git-repo-check', '--ignore-user-config', '--ignore-rules',
     '--cd', o.cwd,
-    ...profileArgs(o.denied),
+    ...profileArgs(o.denied, process.platform, o.windowsSandbox ?? null),
     '-c', `approval_policy=${toml('never')}`,
     ...(o.model ? ['--model', o.model] : []),
     ...(o.schemaFile ? ['--output-schema', o.schemaFile] : []),
@@ -215,13 +288,21 @@ export async function sandboxHolds(
   // Another profile than the job's (a Codex session's, issue #581): its `-c` overrides and its name.
   profile: { args: string[]; name: string } = { args: profileArgs(denied), name: PROFILE },
 ): Promise<boolean> {
+  return (await sandboxCheck(program, env, cwd, denied, canary, signal, profile)).holds;
+}
+
+/** sandboxHolds, with what Codex said on its error output when it did not hold (issue #626: the elevated sandbox). */
+export async function sandboxCheck(
+  program: string, env: Record<string, string>, cwd: string, denied: string[], canary: string, signal?: AbortSignal,
+  profile: { args: string[]; name: string } = { args: profileArgs(denied), name: PROFILE },
+): Promise<{ holds: boolean; said: string }> {
   const { command, args } = commandFor(program);
   const read = `try { process.stdout.write(require('fs').readFileSync(${JSON.stringify(canary)}, 'utf8')) } catch (e) { process.stdout.write('denied:' + e.code + '\\n') }`;
   try {
     const r = await run(command, [...args, 'sandbox', '--cd', cwd, ...profile.args, '-P', profile.name, '--', process.execPath, '-e', read], { env, cwd, timeoutMs: 30_000, signal });
-    return DENIED_MARK.test(r.stdout) && !r.stdout.includes(CANARY_TEXT);
-  } catch {
-    return false;
+    return { holds: DENIED_MARK.test(r.stdout) && !r.stdout.includes(CANARY_TEXT), said: r.stderr };
+  } catch (e) {
+    return { holds: false, said: (e as Error).message };
   }
 }
 
@@ -257,8 +338,10 @@ export async function runCodexJob(o: {
   const stopped = () => { if (o.signal?.aborted) throw new Error('The Codex job was stopped before it started. Nothing was run.'); };
   if (!(await signedIn(program, env))) throw new Error(`Codex is not signed in${o.settings.home ? ` (sign-in folder ${o.settings.home})` : ''}. ${signInHelp(o.settings)} Nothing was run.`);
   stopped();
-  if (!(await sandboxHolds(program, env, o.cwd, o.denied, canaryFile(o.dataDir), o.signal))) {
+  const check = await sandboxCheck(program, env, o.cwd, o.denied, canaryFile(o.dataDir), o.signal);
+  if (!check.holds) {
     stopped();
+    if (ELEVATED_SANDBOX_MISSING.test(check.said)) throw new Error(`${elevatedSandboxHelp('Codex jobs', o.settings.home)} Nothing was run.`);
     throw new Error("Codex's sandbox on this computer did not keep Ledung's data folder unread, so no Codex job runs here. Nothing was run.");
   }
   stopped();
@@ -267,7 +350,7 @@ export async function runCodexJob(o: {
     const schemaFile = tmp ? path.join(tmp, 'schema.json') : undefined;
     if (schemaFile) fs.writeFileSync(schemaFile, JSON.stringify(o.outputSchema));
     const { command, args } = commandFor(program);
-    const r = await run(command, [...args, ...execArgs({ cwd: o.cwd, denied: o.denied, model: o.settings.model, schemaFile })], {
+    const r = await run(command, [...args, ...execArgs({ cwd: o.cwd, denied: o.denied, model: o.settings.model, schemaFile, windowsSandbox: savedWindowsSandbox(codexHome(env)) })], {
       env, cwd: o.cwd, input: o.prompt, timeoutMs: o.settings.timeoutMinutes * 60_000, signal: o.signal,
     });
     const out = readEvents(r.stdout);
@@ -301,7 +384,7 @@ export async function runCodexJudge(o: { program: string; home?: string; model?:
     const schemaFile = path.join(tmp, 'schema.json');
     fs.writeFileSync(schemaFile, JSON.stringify(o.schema));
     const { command, args } = commandFor(o.program);
-    const exec = execArgs({ cwd: o.cwd, denied: o.denied, model: o.model, schemaFile });
+    const exec = execArgs({ cwd: o.cwd, denied: o.denied, model: o.model, schemaFile, windowsSandbox: savedWindowsSandbox(codexHome(env)) });
     // Low effort: a verdict on one command, many times a turn.
     const r = await run(command, [...args, ...exec.slice(0, -1), '-c', `model_reasoning_effort=${toml('low')}`, '-'], {
       env, cwd: o.cwd, input: o.prompt, timeoutMs: JUDGE_TIMEOUT_MS, signal: o.signal,

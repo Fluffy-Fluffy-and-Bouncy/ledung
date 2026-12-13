@@ -62,7 +62,7 @@ import type { StandInSession } from '../gh/stand-in.ts';
 import { airgapEnvironment, airgapSettings, airgapTempFolder, makeAirgapTempFolder, othersSettings, versionProblem, withAirgapSettings, withOthersSettings } from '../projects/lockdown.ts';
 import { userDataDir } from '../platform/paths.ts';
 import { CODEX_INTERNAL_TYPES, codexMessage } from '../providers/codex.ts';
-import { canaryFile, codexDenied, codexEnv, codexRefusal, findCodex, runCodexJob, runCodexJudge, sandboxHolds, signedIn, signInHelp, type CodexResult, type CodexSettings } from '../runners/codex-job.ts';
+import { canaryFile, codexDenied, codexEnv, codexRefusal, ELEVATED_SANDBOX_MISSING, elevatedSandboxHelp, findCodex, runCodexJob, runCodexJudge, sandboxCheck, signedIn, signInHelp, type CodexResult, type CodexSettings } from '../runners/codex-job.ts';
 import {
   APPROVED_READ, approvedReadManagerRefusal, approvedReadRefusal, CODEX_UNSEEN_NOTE, codexHoldsNote, codexHomeOf, codexSearchCutNote, codexUserConfig, MAX_ENTRIES, SESSION_PROFILE, sensitiveFiles, sessionDenied,
   sessionProfileArgs, userConfigRefusal,
@@ -93,6 +93,8 @@ let staleToolsExercised = false;
 let sourcesExercised = false;
 /** The EXERCISED line of issue #405, once per run. */
 let nudgesExercised = false;
+/** The EXERCISED line of issue #626, once per run. */
+let windowsCodexExercised = false;
 /** The EXERCISED line of issues #143 and #144, once per run. */
 let pinnedMergeExercised = false;
 /** The EXERCISED line of issue #145, once per run. */
@@ -1715,6 +1717,12 @@ export class Session {
     if (approved) throw new Error(approved);
     this.codexProgram = program;
     this.codexDenied = await this.codexDeny(env, settings.home);
+    // Past every start check on Windows (issue #626): the program found through npm's shim, the sandbox held under
+    // the `:root` profile with the elevated Windows sandbox.
+    if (process.platform === 'win32' && !windowsCodexExercised) {
+      windowsCodexExercised = true;
+      exercisedLine(`EXERCISED #626 a Codex session passed its start checks on Windows (program ${path.basename(program)}, sandbox held under :root)`);
+    }
     this.update({ claudeProgram: null, effort: null });
   }
 
@@ -1818,7 +1826,10 @@ export class Session {
   private async codexDeny(env: Record<string, string>, home: string | undefined): Promise<string[]> {
     const dataDir = userDataDir();
     const denied = await this.codexDenyList(home, true);
-    if (!(await sandboxHolds(this.codexProgram ?? '', env, this.runner.cwd, denied, canaryFile(dataDir), undefined, { args: sessionProfileArgs(denied), name: SESSION_PROFILE }))) {
+    const check = await sandboxCheck(this.codexProgram ?? '', env, this.runner.cwd, denied, canaryFile(dataDir), undefined, { args: sessionProfileArgs(denied), name: SESSION_PROFILE });
+    if (!check.holds) {
+      // Codex's elevated Windows sandbox not set up yet (issue #626): the step that sets it up, not a failed check.
+      if (ELEVATED_SANDBOX_MISSING.test(check.said)) throw new Error(elevatedSandboxHelp('Codex sessions', home));
       throw new Error("Codex's sandbox on this computer did not keep Ledung's data folder unread, so Codex sessions can't run here.");
     }
     // The page can't show what the sandbox stops (spike change 3): said once, where the session's calls are shown.

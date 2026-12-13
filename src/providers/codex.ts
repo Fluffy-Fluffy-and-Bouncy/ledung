@@ -97,21 +97,84 @@ export interface CodexExtra {
  * The command Codex's shell wrapper runs (issue #604): Codex sends every command as `<shell> -lc '<command>'`, which
  * Ledung's checks for a plain command (a merge on the person's answer, an order, away mode's dev ship) never take.
  * Only that exact form, with a bash, zsh or sh in /bin, /usr/bin, /usr/local/bin or /opt/homebrew/bin and one shell
- * word after it, quoted as POSIX shells read it; anything else is null, and the command is judged as sent.
+ * word after it, quoted as POSIX shells read it; on Windows (issue #626) its PowerShell form, read by
+ * powerShellCommand. Anything else is null, and the command is judged as sent.
  */
 export function codexShellCommand(command: string): string | null {
   // Only a shell where the system or Homebrew keeps one: a `sh` anywhere else may be a script the session wrote
   // (self-check finding 1), and what it runs is not the text after it.
   const m = /^\/(?:bin|usr\/bin|usr\/local\/bin|opt\/homebrew\/bin)\/(?:bash|zsh|sh) -l?c (.+)$/s.exec(command);
-  if (!m) return null;
-  let out = '';
-  // One word: single-quoted parts, backslash escapes, plain characters, and double-quoted parts with nothing the shell
-  // would expand in them. A space outside quotes, or anything else, ends the reading: not the wrapper's form.
-  for (const part of m[1]!.matchAll(/'([^']*)'|\\([^\n])|"([^"$`\\]*)"|([\w./=:,+@%^-]+)|(.)/gs)) {
-    if (part[5] !== undefined) return null;
-    out += part[1] ?? part[2] ?? part[3] ?? part[4] ?? '';
+  if (!m) return powerShellCommand(command);
+  const words = shellWords(m[1]!);
+  return words?.length === 1 && words[0]!.trim() ? words[0]! : null;
+}
+
+/**
+ * The words of a command line as Codex joins its argv (POSIX quoting): single-quoted parts, backslash escapes, plain
+ * characters, and double-quoted parts with nothing the shell would expand in them, split at unquoted spaces. Anything
+ * else (an operator, an expansion) is null: not a form Codex's join makes.
+ */
+function shellWords(line: string): string[] | null {
+  const words: string[] = [];
+  let word: string | null = null;
+  for (const part of line.matchAll(/'([^']*)'|\\([^\n])|"([^"$`\\]*)"|([\w./=:,+@%^-]+)|( +)|(.)/gs)) {
+    if (part[6] !== undefined) return null;
+    if (part[5] !== undefined) {
+      if (word !== null) words.push(word);
+      word = null;
+      continue;
+    }
+    word = (word ?? '') + (part[1] ?? part[2] ?? part[3] ?? part[4] ?? '');
   }
-  return out.trim() ? out : null;
+  if (word !== null) words.push(word);
+  return words;
+}
+
+/**
+ * Whether `program` is Windows PowerShell or PowerShell 7 where the system keeps them: under this computer's own
+ * Windows folder (SystemRoot) or Program Files, which only an administrator can write to, so the program is the shell
+ * and not a file the session wrote (self-check finding 1 of #604). Not another drive's `X:\Windows` (an ordinary user
+ * can make one; self-check finding 3 of #626), nor a bare `powershell.exe`, which Windows looks for in the current
+ * folder first.
+ */
+function systemPowerShell(program: string, env: Record<string, string | undefined>): boolean {
+  const lower = (s: string) => s.toLowerCase().replace(/\\+$/, '');
+  const windows = lower(env.SystemRoot ?? env.SYSTEMROOT ?? 'C:\\Windows');
+  const programFiles = [env.ProgramFiles ?? env.PROGRAMFILES ?? 'C:\\Program Files', env.ProgramW6432].filter((d): d is string => !!d).map(lower);
+  const p = program.toLowerCase();
+  if (['system32', 'syswow64'].some((d) => p === `${windows}\\${d}\\windowspowershell\\v1.0\\powershell.exe`)) return true;
+  return programFiles.some((d) => p.startsWith(`${d}\\powershell\\`) && /^\d+(?:-preview)?\\pwsh\.exe$/.test(p.slice(d.length + '\\powershell\\'.length)));
+}
+
+/**
+ * What PowerShell reads differently from a plain command line (self-check finding 1 of #626): variables and
+ * subexpressions (`$`, `(`), script blocks, splatting and arrays (`{`, `@`, `,`), chaining and redirection, its escape
+ * character and comments. A script without any of them runs one native command with the words as written; Ledung's
+ * checks, written for POSIX shells, would read a script with them as something it is not (`git log (Remove-Item …)`
+ * would pass a `git log` prefix grant), so such a script is not unwrapped.
+ */
+// And (self-check round 2) anything but printable ASCII, since PowerShell splits words at a no-break space, a vertical
+// tab and other spaces a POSIX reading keeps inside a word; and `%`, for `--%`, after which PowerShell passes the rest
+// raw (its quotes no longer group words) and expands %NAME%.
+// And (self-check round 3) any quote or backslash: Windows PowerShell 5.1 rebuilds a native program's command line
+// without escaping an inner `"`, turns a trailing `\` before its added quote into an escape, and drops an empty
+// argument, so a quoted word can reach gh as several. With none, every word is bare and reaches it as written.
+const POWERSHELL_SPECIAL = /[$(){}@,;&|<>`#%'"\\]|[^\x20-\x7e]/;
+
+/**
+ * The command in Codex's PowerShell wrapper (issue #626): on Windows Codex runs every command as
+ * `<powershell> [-NoProfile] -Command '<command>'`, joined as POSIX shells quote it. Only the system's PowerShell
+ * (systemPowerShell), any of -NoLogo, -NoProfile, -NonInteractive, then -Command (or -c) and one word that is a plain
+ * command (POWERSHELL_SPECIAL); anything else is null, and the command is judged as sent.
+ */
+export function powerShellCommand(command: string, env: Record<string, string | undefined> = process.env): string | null {
+  const words = shellWords(command);
+  if (!words || words.length < 3 || !systemPowerShell(words[0]!, env)) return null;
+  let i = 1;
+  while (i < words.length && /^-(?:NoLogo|NoProfile|NonInteractive)$/i.test(words[i]!)) i++;
+  if (!/^-(?:Command|c)$/i.test(words[i] ?? '') || words.length !== i + 2) return null;
+  const inner = words[i + 1]!;
+  return inner.trim() && !POWERSHELL_SPECIAL.test(inner) ? inner : null;
 }
 
 /** Codex's decision on an approval (CommandExecutionApprovalDecision, FileChangeApprovalDecision). */

@@ -168,7 +168,9 @@ test('a Codex session: started under Ledung\'s permission profile with Ledung to
   assert.equal(thread.params.sandbox, undefined);
   assert.equal(thread.params.permissions, undefined);
   assert.equal(thread.params.config.default_permissions, 'ledung_session');
-  assert.deepEqual(thread.params.config.permissions.ledung_session.filesystem, { '/': 'read', '/ledung-data': 'deny' });
+  // The whole disk is `/`, on Windows Codex's `:root`, which it takes there (#626).
+  assert.deepEqual(thread.params.config.permissions.ledung_session.filesystem, { [process.platform === 'win32' ? ':root' : '/']: 'read', '/ledung-data': 'deny' });
+  assert.equal(thread.params.config.windows, undefined, 'no Windows sandbox mode: asking for one can open a UAC prompt (#626)');
   assert.equal(thread.params.developerInstructions, 'Ledung instructions.');
   assert.deepEqual(thread.params.dynamicTools.map((t: any) => t.name), ['spike_word']);
   assert.equal(thread.params.dynamicTools[0].inputSchema.type, 'object');
