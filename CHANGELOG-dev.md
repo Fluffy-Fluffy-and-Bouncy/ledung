@@ -9,6 +9,9 @@ together, are in [CHANGELOG.md](CHANGELOG.md). Online: https://projectledung.com
 ([docs/changes/README.md](docs/changes/README.md)); `npm run publish:dev` and `npm run publish:public` fold them in
 here under the version they publish, and push the result to main.
 
+## v6.19 — 2026-12-14 00:27 CET
+- A Codex session can be a project's manager on Windows: its check of sensitive commands runs without `/bin/sh`, and the manager does not start if that check can't run (#639)
+
 ## v6.18 — 2026-12-13 22:48 CET
 - On Windows, a session running `gh` from PowerShell or cmd gets gh again instead of a "How do you want to open this file?" prompt; those calls go out unsigned, Git Bash's are still signed (#643)
 
