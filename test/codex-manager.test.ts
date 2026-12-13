@@ -111,7 +111,10 @@ function setup(opts: Options = {}) {
   });
 
   /** A session of the project, made as the session manager makes one: the Codex manager by default. */
-  const make = (id: string, o: { role?: 'manager' | 'session'; provider?: 'codex' | 'claude'; parentId?: string | null; judge?: ReturnType<typeof judgeOf>['judge']; resume?: string; program?: string } = {}) => {
+  const make = (id: string, o: {
+    role?: 'manager' | 'session'; provider?: 'codex' | 'claude'; parentId?: string | null; judge?: ReturnType<typeof judgeOf>['judge']; resume?: string; program?: string;
+    approvedRead?: { platform: NodeJS.Platform; proofs: Partial<Record<NodeJS.Platform, 'held' | 'failed'>> }; helper?: boolean;
+  } = {}) => {
     const role = o.role ?? 'manager';
     if (!store.getSession(id)) {
       store.createSession({
@@ -121,7 +124,7 @@ function setup(opts: Options = {}) {
     }
     const session = new Session({
       info: store.getSession(id)!, store, publish, userName: 'Martin', management, away, orders, devShip: SHIP,
-      sensitive: { commandPatterns: opts.commands ?? [MERGE_SENSITIVE, SHIP_SENSITIVE, DEPLOY_SENSITIVE], pathPatterns: [String.raw`(^|/)\.env$`] },
+      sensitive: { commandPatterns: opts.commands ?? [MERGE_SENSITIVE, SHIP_SENSITIVE, DEPLOY_SENSITIVE], pathPatterns: [String.raw`(^|[\\/])\.env$`] },
       runner: {
         cwd: folder, currentBranch: async () => null, launchSpec: () => ({}),
         gitState: async () => ({ head: 'main', config: 'remote.origin.url https://github.com/o/r.git', refs: '' }),
@@ -131,6 +134,9 @@ function setup(opts: Options = {}) {
       codex: { settings: () => ({ enabled: true, ...(o.program ? { program: o.program } : {}) }) as never, lockedFolders: () => [] },
       ...(o.judge ? { judge: o.judge } : {}),
       ...(o.resume ? { resume: o.resume } : {}),
+      ...(o.approvedRead ? { approvedRead: o.approvedRead } : {}),
+      // The Ledung Helper's session: only that it is one matters to the Codex start (its handlers are not reached).
+      ...(o.helper ? { helper: { promptLine: () => '' } as never } : {}),
     });
     store.updateSession(id, { status: 'running' });
     return session;
@@ -203,6 +209,27 @@ test('a Codex manager\'s start is refused only for what Codex itself lacks, no l
   // The preflight runs to Codex's own checks: here no Codex program, which a manager start used to never reach.
   const preflight = (s as unknown as { codexPreflight(): Promise<void> }).codexPreflight();
   await assert.rejects(preflight, (e: Error) => /Codex was not found/.test(e.message) && !/A manager runs on Claude Code/.test(e.message));
+});
+
+test("a Codex manager's start reads #603's record for a manager: refused where it has not passed; a worker's goes on past it", async () => {
+  const t = setup();
+  const missing = path.join(folder, 'no-codex-here');
+  const preflight = (s: Session) => (s as unknown as { codexPreflight(): Promise<void> }).codexPreflight();
+  const unproven = { platform: 'win32' as const, proofs: { darwin: 'held' as const } };
+  await assert.rejects(preflight(t.make('cm', { program: missing, approvedRead: unproven })),
+    (e: Error) => /issue #603, test\/codex-approved-read\.test\.ts/.test(e.message) && /has not passed on Windows yet/.test(e.message));
+  // A worker on the same system: past the check, to Codex's own (no program here).
+  t.store.createSession({ id: 'mgr', project: 'p', runner: 'local', title: 'Manager: p', parentId: null, permissionMode: 'auto', role: 'manager' });
+  await assert.rejects(preflight(t.make('w', { role: 'session', parentId: 'mgr', program: missing, approvedRead: unproven })), /Codex was not found/);
+  // Premise: where it passed, the manager goes on past it too.
+  await assert.rejects(preflight(t.make('cm2', { program: missing, approvedRead: { platform: 'darwin', proofs: { darwin: 'held' } } })), /Codex was not found/);
+});
+
+test('the Ledung Helper is refused on Codex at its start; a manager is not', async () => {
+  const t = setup();
+  const preflight = (s: Session) => (s as unknown as { codexPreflight(): Promise<void> }).codexPreflight();
+  await assert.rejects(preflight(t.make('h', { role: 'session', helper: true })), /The Ledung Helper runs on Claude Code/);
+  await assert.rejects(preflight(t.make('cm', { program: path.join(folder, 'no-codex-here') })), (e: Error) => !/Ledung Helper/.test(e.message));
 });
 
 // ---------------------------------------------------------------- the judge (choice A (b))
@@ -466,6 +493,14 @@ test("a Codex manager restarted after Ledung's tools changed gets a new thread w
   assert.ok(Array.isArray(fresh.thread.params.dynamicTools) && fresh.thread.params.dynamicTools.length > 0);
   assert.ok(t.events('cm').some((e) => e.startsWith("Ledung's tools changed since this Codex thread began")), 'the transcript says so');
   assert.equal(t.store.toolsSchema('cm'), fingerprint, 'the new thread holds the current list');
+  // A clear is a new thread with the current tools too: recorded, so the next restart resumes it.
+  t.store.setToolsSchema('cm', 'older-list');
+  fresh.start.prompts.push('/clear');
+  const cleared = await fresh.nextSent((m) => m.method === 'thread/start' && m !== fresh.thread);
+  fresh.codexSays({ id: cleared.id, result: { thread: { id: 'th-2', cwd: folder }, model: 'gpt-6-luna', cwd: folder, approvalsReviewer: 'user' } });
+  const end = Date.now() + WAIT_MS;
+  while (t.store.toolsSchema('cm') !== fingerprint && Date.now() < end) await tick(10);
+  assert.equal(t.store.toolsSchema('cm'), fingerprint, "the clear's thread holds the current list");
 });
 
 test("a Codex worker keeps its thread after an update, and its Ledung calls say its tools are old", async () => {

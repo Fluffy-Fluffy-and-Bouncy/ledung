@@ -267,6 +267,21 @@ test('a project\'s manager can be started on Codex: the refusal of Codex manager
   await assert.rejects(manager.start('p', 'x', { role: 'manager', provider: 'codex', model: 'sonnet' }), /is a Claude model/);
 });
 
+test("the page's Start manager passes its agent choice on to the manager's start; left out, Claude Code", async () => {
+  // What reaches the start is the subject, so the start itself is a recorder here, restored after.
+  const seen: unknown[] = [];
+  const m = manager as unknown as { start: (...a: unknown[]) => Promise<never> };
+  const real = m.start;
+  m.start = async (...a: unknown[]) => { seen.push(a[2]); throw new Error('recorded'); };
+  try {
+    await assert.rejects(manager.messageManager('p', 'Start, please.', true, 'codex'), /recorded/);
+    await assert.rejects(manager.messageManager('p', 'Start, please.', true), /recorded/);
+  } finally {
+    m.start = real;
+  }
+  assert.deepEqual(seen, [{ role: 'manager', here: true, provider: 'codex' }, { role: 'manager', here: true }]);
+});
+
 test('the Codex account in the manager: added, used as CODEX_HOME by sessions and jobs, then forgotten', () => {
   const before = manager.codexStatus();
   assert.equal(before.enabled, true);

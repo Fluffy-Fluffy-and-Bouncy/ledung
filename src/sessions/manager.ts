@@ -4444,8 +4444,8 @@ export class SessionManager {
     const why = opts.provider === undefined && projectAgent !== undefined && provider !== 'claude' ? ` (The project "${project.name}" runs its workers on ${agentName(provider)}; give provider "claude" for a Claude Code session.)` : '';
     // What a Codex session can't be in v1 (research for #56 §3.3) is refused here, with nothing made; the rest (Codex
     // switched off, not found, not signed in) is the session's own start, which says so in its chat.
-    // A manager may run on Codex (#606); the Ledung Helper stays on Claude Code.
-    if (provider === 'codex' && project.name === HELPER) throw new UserError('The Ledung Helper runs on Claude Code.');
+    // A manager may run on Codex (#606). The Ledung Helper is not started here (its own start makes it, on Claude Code);
+    // a Codex Helper is refused in the session's start (codexPreflight).
     if (provider === 'codex' && project.runner === 'docker') throw new UserError(`Codex sessions do not run in a container project yet.${why}`);
     // Profiles, plugins and skills are Claude Code's (issue #580); so are its model names and permission modes.
     if (provider === 'codex' && opts.profile && opts.profile !== 'full') throw new UserError(`Session profiles are Claude Code's; a Codex session runs without one.${why}`);

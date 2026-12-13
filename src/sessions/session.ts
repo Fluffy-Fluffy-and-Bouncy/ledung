@@ -64,7 +64,7 @@ import { userDataDir } from '../platform/paths.ts';
 import { CODEX_INTERNAL_TYPES, codexMessage } from '../providers/codex.ts';
 import { canaryFile, codexDenied, codexEnv, codexRefusal, findCodex, runCodexJob, runCodexJudge, sandboxHolds, signedIn, signInHelp, type CodexResult, type CodexSettings } from '../runners/codex-job.ts';
 import {
-  approvedReadManagerRefusal, approvedReadRefusal, CODEX_UNSEEN_NOTE, codexHoldsNote, codexHomeOf, codexSearchCutNote, codexUserConfig, MAX_ENTRIES, SESSION_PROFILE, sensitiveFiles, sessionDenied,
+  APPROVED_READ, approvedReadManagerRefusal, approvedReadRefusal, CODEX_UNSEEN_NOTE, codexHoldsNote, codexHomeOf, codexSearchCutNote, codexUserConfig, MAX_ENTRIES, SESSION_PROFILE, sensitiveFiles, sessionDenied,
   sessionProfileArgs, userConfigRefusal,
 } from '../providers/codex-profile.ts';
 import { MERGE_PATTERN } from '../shared/sensitive-suggestions.ts';
@@ -114,8 +114,6 @@ export const CODEX_STALE_TOOLS_NOTE =
   "Ledung was updated after this Codex thread's tools were loaded, so your Ledung tools may lack new parameters or tools. Codex takes tools only when a thread starts, so a restart or resume keeps the old ones: a clear (clear_self) or a new session brings the new tools.";
 /** A Codex manager's away line about merges (#606): the form away mode runs one in, which Codex must send itself. */
 export const CODEX_AWAY_MERGE_LINE = 'Send a merge as `gh pr merge <PR link> --match-head-commit <head sha>`: away mode runs one only pinned to the head its floors were read at, and Ledung tells you the exact command when yours differs.';
-/** #606's other EXERCISED line, once per run: a Codex manager's restart opened a new thread for new tools. */
-let newThreadExercised = false;
 /** #606's EXERCISED line, once per run: a Codex manager's ordinary approval was decided by the judge. */
 let judgeExercised = false;
 
@@ -362,6 +360,8 @@ export interface SessionOptions {
    * per approval (runCodexJudge). Given by tests.
    */
   judge?: Judge;
+  /** The system and #603's per-system record the start checks (issue #606); left out: this computer's. Given by tests. */
+  approvedRead?: { platform: NodeJS.Platform; proofs: typeof APPROVED_READ };
 }
 
 /** A PreToolUse answer that refuses the call. */
@@ -587,6 +587,8 @@ export class Session {
   private readonly codex: NonNullable<SessionOptions['codex']> | null;
   /** Who decides a Codex manager's ordinary approvals (issue #606). */
   private readonly judge: Judge;
+  /** What the start's approved-read check reads (#603, #606). */
+  private readonly approvedRead: NonNullable<SessionOptions['approvedRead']>;
   /** Level B on this computer: the session's own temp folder, made at each start (lockdown.ts). */
   private airgapTmp: string | null = null;
   /** The Claude Code program to start, when not the SDK's own copy (issue #341); set at every start and resume. */
@@ -676,6 +678,7 @@ export class Session {
     this.airgap = opts.airgap ?? null;
     this.codex = opts.codex ?? null;
     this.judge = opts.judge ?? ((req, signal) => this.codexJudge(req, signal));
+    this.approvedRead = opts.approvedRead ?? { platform: process.platform, proofs: APPROVED_READ };
     this.remote = opts.remoteControl
       ? new RemoteControl(opts.remoteControl, () => this.publish({ type: 'session', session: this.info }), (text) => this.record('event', { text }))
       : null;
@@ -1699,6 +1702,12 @@ export class Session {
     // The Ledung Helper stays on Claude Code (#606, out of scope); a manager may run on Codex since #606.
     if (this.helper) throw new Error('The Ledung Helper runs on Claude Code.');
     const manager = this.store.getSession(this.id)?.role === 'manager';
+    // An approved command must keep the deny list: refused where Ledung's real-Codex check showed it doesn't (#603).
+    // A manager, with no manager above it reading its commands, only where that check has passed (#606). A fact of this
+    // system, so asked before anything of Codex's own.
+    const { platform, proofs } = this.approvedRead;
+    const approved = manager ? approvedReadManagerRefusal(platform, proofs) : approvedReadRefusal(platform, proofs);
+    if (approved) throw new Error(approved);
     const program = findCodex(settings.program);
     if (!program) throw new Error(`Codex was not found${settings.program ? ` at ${settings.program}` : ' on the PATH'}. Install it with \`npm install -g @openai/codex@${CODEX_SESSION_VERSION}\`, or set "codex": {"program": "<full path>"} in Ledung's config.`);
     const env = codexEnv(process.env, settings.home);
@@ -1709,10 +1718,6 @@ export class Session {
     const home = codexHomeOf(env);
     const own = codexUserConfig(home);
     if (own.length) throw new Error(userConfigRefusal(home, own));
-    // An approved command must keep the deny list: refused where Ledung's real-Codex check showed it doesn't (#603).
-    // A manager, with no manager above it reading its commands, only where that check has passed (#606).
-    const approved = manager ? approvedReadManagerRefusal() : approvedReadRefusal();
-    if (approved) throw new Error(approved);
     this.codexProgram = program;
     this.codexDenied = await this.codexDeny(env, settings.home);
     this.update({ claudeProgram: null, effort: null });
@@ -1792,10 +1797,6 @@ export class Session {
     const stale = !!resume && this.store.toolsSchema(this.id) !== fingerprint;
     if (stale && this.store.getSession(this.id)?.role === 'manager') {
       this.record('event', { text: "Ledung's tools changed since this Codex thread began, and Codex takes tools only when a thread starts, so this restart opened a new Codex thread for the session. The conversation above stays here but is not in the new thread: the manager starts from its instructions and start-reading list." });
-      if (!newThreadExercised) {
-        newThreadExercised = true;
-        exercisedLine("EXERCISED #606 a Codex manager's restart opened a new thread for Ledung's new tool list");
-      }
       return undefined;
     }
     return resume;

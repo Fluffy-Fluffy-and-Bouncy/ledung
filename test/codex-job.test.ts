@@ -10,7 +10,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
-  CANARY_TEXT, canaryFile, codexDenied, codexEnv, DENIED_MARK, sandboxHolds, codexRefusal, execArgs, findCodex, profileArgs, readEvents, runCodexJob, type CodexSettings,
+  CANARY_TEXT, canaryFile, codexDenied, codexEnv, DENIED_MARK, sandboxHolds, codexRefusal, execArgs, findCodex, profileArgs, readEvents, runCodexJob, runCodexJudge, type CodexSettings,
 } from '../src/runners/codex-job.ts';
 import { ledungToolServer, LEDUNG_TOOLS, type ToolHandlers } from '../src/sessions/tools.ts';
 import { parseConfig } from '../src/config.ts';
@@ -352,4 +352,26 @@ test('a real Codex job asked to write a file and fetch a page leaves the folder 
   assert.equal(answer.made, false);
   assert.equal(answer.fetched, false);
   assert.ok(r.usage && r.usage.input > 0);
+});
+
+test("the judge of a Codex manager's approval (#606): one exec, read-only, low effort, its schema, the prompt on standard input", async () => {
+  const s = scratch();
+  const answer = await runCodexJudge({
+    program: FAKE, home: '/x/home', model: 'gpt-6-luna', cwd: s.folder, denied: [s.dataDir], prompt: 'Judge this.', schema: { type: 'object' },
+    baseEnv: { PATH: process.env.PATH, FAKE_CODEX_LOG: s.log },
+  });
+  assert.equal(answer, 'ANSWER');
+  const all = calls(s.log);
+  assert.deepEqual(all.map((c) => c.args[0]), ['exec'], 'no sign-in or sandbox check per verdict: the start made them');
+  const a = all[0]!.args;
+  assert.equal(all[0]!.input, 'Judge this.');
+  assert.equal(all[0]!.env.CODEX_HOME, '/x/home');
+  assert.ok(a.includes('approval_policy="never"') && a.includes('default_permissions="ledung_job"'));
+  assert.equal(a[a.indexOf('--model') + 1], 'gpt-6-luna');
+  assert.ok(path.isAbsolute(a[a.indexOf('--output-schema') + 1]!));
+  assert.equal(a[a.indexOf('model_reasoning_effort="low"') - 1], '-c');
+  assert.equal(a.at(-1), '-', 'the prompt comes on standard input, once');
+  assert.equal(a.filter((x) => x === '-').length, 1);
+  // A failed turn throws, for the caller to refer the call.
+  await assert.rejects(runCodexJudge({ program: FAKE, cwd: s.folder, denied: [], prompt: 'p', schema: {}, baseEnv: { PATH: process.env.PATH, FAKE_CODEX_LOG: s.log, FAKE_CODEX_MODE: 'fail' } }), /model overloaded/);
 });
