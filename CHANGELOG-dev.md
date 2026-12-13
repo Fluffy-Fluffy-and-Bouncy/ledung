@@ -9,6 +9,12 @@ together, are in [CHANGELOG.md](CHANGELOG.md). Online: https://projectledung.com
 ([docs/changes/README.md](docs/changes/README.md)); `npm run publish:dev` and `npm run publish:public` fold them in
 here under the version they publish, and push the result to main.
 
+## v6.11 — 2026-12-13 08:29 CET
+- A Codex session reads the project's CLAUDE.md where a folder has no AGENTS.md, and gets your own CLAUDE.md and the project's CLAUDE.local.md from Ledung, with a note on the tool names that differ from Claude Code's (#605)
+- A Codex session's transcript lists, at each start, resume and clear, the instruction files Codex loaded and the ones Ledung passed; a file over 32 KiB is cut with a line saying so (#605)
+- A Codex session gets the workflow's start-reading list again after a clear and after a compact, as a Claude session does (#605)
+- A Claude session in a project with only AGENTS.md gets it added to its system prompt (#605)
+
 ## v6.10 — 2026-12-13 00:35 CET
 - A Codex session's approvals and Ledung tool calls pass the same checks as a Claude session's calls: Pause and usage stops hold them, a stop refuses them, the always-asked tools go to you, and Allow once, Allow always, orders and merges on your answer apply (#604)
 - A Codex session is told why Ledung declined a request, with any question number: a command or file change at the start of its next prompt, a Ledung tool call in that call's answer (#604)
