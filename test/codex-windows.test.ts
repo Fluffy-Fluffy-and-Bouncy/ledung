@@ -8,7 +8,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { codexShimTarget, ELEVATED_SANDBOX_MISSING, findCodex, profileArgs, runCodexJob, savedWindowsSandbox, windowsSandboxArgs } from '../src/runners/codex-job.ts';
+import { codexShimTarget, ELEVATED_SANDBOX_MISSING, findCodex, profileArgs, runCodexJob, runCodexJudge, savedWindowsSandbox, windowsSandboxArgs } from '../src/runners/codex-job.ts';
 import { commandFor } from '../src/runners/claude-program.ts';
 import { codexUserConfig, sessionConfig, sessionFilesystem, sessionProfileArgs, SESSION_PROFILE, windowsSandboxOnly } from '../src/providers/codex-profile.ts';
 import { codexShellCommand, codexVersion, codexVersionProblem, powerShellCommand, readCodexVersion } from '../src/providers/codex.ts';
@@ -99,6 +99,53 @@ test("Ledung never asks for Codex's elevated Windows sandbox on its own; a job c
   assert.deepEqual(profileArgs(['C:\\d'], 'win32', 'elevated').slice(-2), ['-c', 'windows.sandbox="elevated"']);
   assert.ok(!profileArgs(['/d'], 'darwin', 'elevated').some((a) => a.includes('windows.')));
   assert.deepEqual(windowsSandboxArgs('win32', null), []);
+});
+
+test("a Codex job and the judge pass the Windows sandbox mode Codex saved on to `codex exec`, on Windows only (#626, test review of PR #630)", async () => {
+  const dir = scratch();
+  const dataDir = path.join(dir, 'data');
+  fs.mkdirSync(dataDir);
+  // The sign-in folder where Codex saved the mode after the person set its sandbox up.
+  const home = path.join(dir, 'codex-home');
+  write(path.join(home, 'config.toml'), '[windows]\nsandbox = "elevated"\n');
+  const empty = path.join(dir, 'codex-home-empty');
+  fs.mkdirSync(empty);
+  const execOf = async (codexHome: string, log: string, judge: boolean) => {
+    const baseEnv = { PATH: process.env.PATH, FAKE_CODEX_LOG: log, FAKE_CODEX_MODE: 'ok' };
+    if (judge) await runCodexJudge({ program: FAKE, home: codexHome, cwd: dir, denied: [dataDir], prompt: 'p', schema: { type: 'object' }, baseEnv });
+    else await runCodexJob({ settings: { enabled: true, program: FAKE, home: codexHome, timeoutMinutes: 1 }, cwd: dir, prompt: 'p', denied: [dataDir], dataDir, baseEnv });
+    const calls = fs.readFileSync(log, 'utf8').trim().split('\n').map((l) => JSON.parse(l) as { args: string[] });
+    const exec = calls.find((c) => c.args[0] === 'exec');
+    assert.ok(exec, 'codex exec ran');
+    return exec.args;
+  };
+  for (const judge of [false, true]) {
+    const what = judge ? 'the judge' : 'a job';
+    const saved = await execOf(home, path.join(dir, `saved-${judge}.jsonl`), judge);
+    const none = await execOf(empty, path.join(dir, `none-${judge}.jsonl`), judge);
+    // Never asked for when Codex saved none: that would open its administrator prompt (Windows evidence on PR #630).
+    assert.ok(!none.some((a) => a.includes('windows.sandbox')), `${what}: no mode when none is saved`);
+    if (process.platform === 'win32') {
+      // Windows (CI runs it on every PR update): the saved mode, which --ignore-user-config would otherwise drop.
+      assert.ok(saved.includes('--ignore-user-config'), `${what}: the person's config is skipped`);
+      const at = saved.indexOf('windows.sandbox="elevated"');
+      assert.ok(at > 0 && saved[at - 1] === '-c', `${what}: the saved mode reaches codex exec`);
+    } else {
+      assert.ok(!saved.some((a) => a.includes('windows.sandbox')), `${what}: no Windows mode elsewhere`);
+      // And the Windows branch here too: the same call with Node told it runs on Windows, for its length only.
+      const real = Object.getOwnPropertyDescriptor(process, 'platform')!;
+      Object.defineProperty(process, 'platform', { ...real, value: 'win32' });
+      let asWindows: string[];
+      try {
+        asWindows = await execOf(home, path.join(dir, `win-${judge}.jsonl`), judge);
+      } finally {
+        Object.defineProperty(process, 'platform', real);
+      }
+      assert.equal(process.platform, real.value, 'platform restored');
+      const at = asWindows.indexOf('windows.sandbox="elevated"');
+      assert.ok(at > 0 && asWindows[at - 1] === '-c', `${what}: the saved mode reaches codex exec on Windows`);
+    }
+  }
 });
 
 test("the Windows sandbox mode Codex saved is read from its sign-in folder's config.toml; none when it saved none (#626)", () => {
