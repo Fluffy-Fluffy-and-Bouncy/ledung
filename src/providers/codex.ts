@@ -31,7 +31,6 @@ import type { LedungToolSet } from './tools.ts';
 import { sessionConfig } from './codex-profile.ts';
 import { CODEX_FALLBACK_DOCS } from './agent-instructions.ts';
 import { ledungHook } from './codex-hook.ts';
-import { exercisedLine } from '../platform/exercised.ts';
 
 /** The Codex version this provider speaks (research §4.6: app-server's protocol is per version; pin it). */
 export const CODEX_SESSION_VERSION = '0.175.0';
@@ -533,9 +532,6 @@ export const selfReviewRefusal = (reviewer: unknown) =>
 /** JSON-RPC's "method not found", the answer to a request Ledung does not take. */
 const NOT_HANDLED = -32601;
 
-/** Whether this run has logged its EXERCISED #641 line (worker.md, "EXERCISED line": once per run). */
-let networkExercised = false;
-
 /** A running Codex session: the app-server behind the host, one thread. */
 export class CodexConnection implements AgentConnection {
   readonly provider = 'codex' as const;
@@ -623,10 +619,6 @@ export class CodexConnection implements AgentConnection {
     this.reviewedByPerson(r);
     this.threadId = r.thread.id;
     if (!this.start.resume) this.extra.threadStarted?.();
-    if (!networkExercised) {
-      networkExercised = true;
-      exercisedLine(`EXERCISED #641 a Codex thread opened with the network on in its profile (${this.start.resume ? 'resumed' : 'started'})`);
-    }
   }
 
   /**
