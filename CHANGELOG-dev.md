@@ -9,6 +9,10 @@ together, are in [CHANGELOG.md](CHANGELOG.md). Online: https://projectledung.com
 ([docs/changes/README.md](docs/changes/README.md)); `npm run publish:dev` and `npm run publish:public` fold them in
 here under the version they publish, and push the result to main.
 
+## v6.16 — 2026-12-13 21:08 CET
+- A Codex session's denied call no longer ends its turn: Codex skips the command and goes on, so a Codex manager keeps working while you answer a call the judge sent you (#631)
+- A Codex manager's commands on the project's sensitive list now come to you even when Codex's sandbox would have run them without asking: Ledung holds the command and asks you, and your Allow once lets the manager's retry run (#631)
+
 ## v6.15 — 2026-12-13 20:11 CET
 - Codex sessions on Windows: a command you allow now runs instead of failing with "setup refresh had errors". The approval card names the project folders it asks to write to, and your Allow lets it write there only; a command that asks for more, or for a folder on Ledung's deny list, is refused without asking you (#634)
 
