@@ -22,6 +22,7 @@ import { Store } from '../src/store/store.ts';
 import { openDatabase } from '../src/store/database.ts';
 import { userDataDir } from '../src/platform/paths.ts';
 import type { CodexExtra } from '../src/providers/codex.ts';
+import { HANG_MS } from './limits.ts';
 import { removeTemp } from './temp.ts';
 
 const FAKE = path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtures', 'fake-codex.mjs');
@@ -123,10 +124,23 @@ test('the profile: everything readable, nothing writable, the denied paths neith
   const config = sessionConfig(['/d', 'C:\\x\\y'], 'darwin') as any;
   assert.equal(config.default_permissions, SESSION_PROFILE);
   assert.deepEqual(config.permissions[SESSION_PROFILE].filesystem, { '/': 'read', '/d': 'deny', 'C:\\x\\y': 'deny' });
+  // Changed by issue #641: the profile has the network, in both forms (Martin, 2026-12-13, Ledung question #2526).
+  assert.deepEqual(config.permissions[SESSION_PROFILE].network, { enabled: true });
   assert.deepEqual(sessionProfileArgs(['/d', 'C:\\x\\y'], 'darwin'), [
     '-c', `permissions.${SESSION_PROFILE}.filesystem={"/"="read","/d"="deny","C:\\\\x\\\\y"="deny"}`,
+    '-c', `permissions.${SESSION_PROFILE}.network={enabled=true}`,
     '-c', `default_permissions="${SESSION_PROFILE}"`,
   ]);
+});
+
+test("every command of a Codex session may use the network: its profile turns it on, in config and in -c form, on every system (#641)", () => {
+  for (const platform of ['darwin', 'linux', 'win32'] as const) {
+    const config = sessionConfig(['/d'], platform) as any;
+    assert.deepEqual(config.permissions[SESSION_PROFILE].network, { enabled: true }, platform);
+    assert.ok(sessionProfileArgs(['/d'], platform).includes(`permissions.${SESSION_PROFILE}.network={enabled=true}`), platform);
+    // The rest of the profile is unchanged by it: the deny list is still there.
+    assert.equal(config.permissions[SESSION_PROFILE].filesystem['/d'], 'deny', platform);
+  }
 });
 
 // --- Through a real Session: the start checks -------------------------------------------------------------------
@@ -376,6 +390,32 @@ process.stdout.write(JSON.stringify(out));`;
   assert.equal(fs.existsSync(newFile), false);
   // The start check holds with this profile on this computer.
   assert.equal(await sandboxHolds(REAL!, codexEnv(process.env), s.project, denied, canaryFile(s.dataDir), undefined, { args: sessionProfileArgs(denied), name: SESSION_PROFILE }), true);
+  removeTemp(s.base);
+});
+
+test("the real Codex sandbox under a session's profile reaches the network, where this computer does; a profile without it does not (#641)", { skip: !REAL && 'set CODEX_TEST_PROGRAM to a Codex program' }, (t) => {
+  const s = scratch();
+  const fetch = `require('https').get('https://api.github.com/zen', { headers: { 'user-agent': 'ledung-test' } }, (r) => process.exit(r.statusCode === 200 ? 0 : 4)).on('error', () => process.exit(3))`;
+  // The same request outside the sandbox first: on a computer that is offline, "reaches the network" can't be shown.
+  const outside = spawnSync(process.execPath, ['-e', fetch], { cwd: s.project, encoding: 'utf8', timeout: HANG_MS });
+  if (outside.status !== 0) {
+    t.skip(`this computer can't reach https://api.github.com (exit ${outside.status}), so the network can't be shown here`);
+    removeTemp(s.base);
+    return;
+  }
+  const denied = sessionDenied({ dataDir: s.dataDir, lockedFolders: [], sensitive: [] });
+  const { command, args } = commandFor(REAL!);
+  const run = (profile: string[]) => spawnSync(command, [...args, 'sandbox', '--cd', s.project, ...profile, '-P', SESSION_PROFILE, '--', process.execPath, '-e', fetch], {
+    cwd: s.project, encoding: 'utf8', env: codexEnv(process.env), timeout: HANG_MS,
+  });
+  assert.equal(run(sessionProfileArgs(denied)).status, 0, "the session's profile reaches GitHub");
+  // The premise, the play check's finding on #631: the same profile without its network line has none (curl's exit 6
+  // there; here the request's error, exit 3), so the line above is the profile's doing.
+  const full = sessionProfileArgs(denied);
+  const at = full.findIndex((a) => a.includes('.network='));
+  assert.equal(full[at - 1], '-c');
+  const withoutNetwork = [...full.slice(0, at - 1), ...full.slice(at + 1)];
+  assert.equal(run(withoutNetwork).status, 3, 'no network without it');
   removeTemp(s.base);
 });
 

@@ -4,6 +4,7 @@
 // - reads everywhere, so the session can work;
 // - writes nothing by itself: a write in the project is asked of Ledung as an approval, as card 2 routes it
 //   (sensitive paths to the person, grants, the manager), and happens once allowed;
+// - reaches the network, as a Claude session does (issue #641, SESSION_NETWORK);
 // - denies Ledung's data folder (the sign-in token, the database), the hosts' sockets, the files of locked secrets,
 //   other projects' locked folders (what a Codex job is kept from, codexDenied), the sign-in of Codex accounts (its own
 //   sign-in file, other accounts' whole folders) and the project's files on its sensitive list. A Codex session can't
@@ -220,17 +221,30 @@ export function sessionFilesystem(denied: readonly string[], platform: NodeJS.Pl
 }
 
 /**
+ * The profile's network: on, so every command a Codex session runs may use the network, as in a Claude session
+ * (Martin, 2026-12-13 21:34, Ledung question #2526: "a — Every command, as for Claude sessions"; issue #641). A profile
+ * that names no network keeps it restricted for every command, an allowed or escalated one too: a Codex manager's
+ * `gh pr merge` that away mode allowed could not reach GitHub (#631's play check). What runs is still Ledung's to
+ * decide: a manager's sensitive commands pass Ledung's hook first (#631), a worker's writes its approvals.
+ */
+export const SESSION_NETWORK = { enabled: true } as const;
+
+/**
  * The profile as thread/start's and thread/resume's `config`, selected with default_permissions. No Windows sandbox
  * mode: the app-server reads the one Codex saved in its sign-in folder once the person set it up, and asking for the
  * elevated one before that starts Codex's own administrator setup (windowsSandboxArgs, issue #626).
  */
 export function sessionConfig(denied: readonly string[], platform: NodeJS.Platform = process.platform): Record<string, unknown> {
-  return { permissions: { [SESSION_PROFILE]: { filesystem: sessionFilesystem(denied, platform) } }, default_permissions: SESSION_PROFILE };
+  return { permissions: { [SESSION_PROFILE]: { filesystem: sessionFilesystem(denied, platform), network: { ...SESSION_NETWORK } } }, default_permissions: SESSION_PROFILE };
 }
 
 /** The same profile as `codex sandbox -c` overrides, for the check that this computer's sandbox keeps it. */
 export function sessionProfileArgs(denied: readonly string[], platform: NodeJS.Platform = process.platform): string[] {
   const toml = (s: string) => JSON.stringify(s);
   const entries = Object.entries(sessionFilesystem(denied, platform)).map(([k, v]) => `${toml(k)}=${toml(v)}`);
-  return ['-c', `permissions.${SESSION_PROFILE}.filesystem={${entries.join(',')}}`, '-c', `default_permissions=${toml(SESSION_PROFILE)}`];
+  return [
+    '-c', `permissions.${SESSION_PROFILE}.filesystem={${entries.join(',')}}`,
+    '-c', `permissions.${SESSION_PROFILE}.network={enabled=${SESSION_NETWORK.enabled}}`,
+    '-c', `default_permissions=${toml(SESSION_PROFILE)}`,
+  ];
 }
