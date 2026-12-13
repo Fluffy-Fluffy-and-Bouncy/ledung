@@ -95,6 +95,8 @@ let sourcesExercised = false;
 let nudgesExercised = false;
 /** The EXERCISED line of issue #626, once per run. */
 let windowsCodexExercised = false;
+/** The EXERCISED line of issue #633, once per run. */
+let powerShellQuotedExercised = false;
 /** The EXERCISED line of issues #143 and #144, once per run. */
 let pinnedMergeExercised = false;
 /** The EXERCISED line of issue #145, once per run. */
@@ -2546,7 +2548,13 @@ export class Session {
   private codexJudged(toolName: string, asked: Record<string, unknown>): { input: Record<string, unknown>; cwd: string | undefined } {
     if (toolName !== 'Bash' || typeof asked.command !== 'string') return { input: asked, cwd: undefined };
     const cwd = typeof asked.cwd === 'string' ? asked.cwd : undefined;
-    const command = codexShellCommand(asked.command) ?? asked.command;
+    const unwrapped = codexShellCommand(asked.command);
+    // Codex's PowerShell wrapper with its program double-quoted (issue #633), the form the #626 play check saw.
+    if (unwrapped !== null && asked.command.startsWith('"') && !powerShellQuotedExercised) {
+      powerShellQuotedExercised = true;
+      exercisedLine(`EXERCISED #633 a Codex PowerShell wrapper with a double-quoted program was judged as its inner command (program ${asked.command.slice(1).split('"')[0]!.split(/[\\/]/).pop()})`);
+    }
+    const command = unwrapped ?? asked.command;
     const own = cwd === undefined || path.resolve(cwd) === path.resolve(this.runner.cwd);
     return { input: own ? { command } : { command, cwd }, cwd };
   }
