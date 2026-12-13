@@ -173,7 +173,9 @@ async function codexStartOf(session: Session): Promise<{ start: AgentStart; extr
 async function connect(session: Session) {
   const { start, extra } = await codexStartOf(session);
   const fake = fakeHost();
-  const conn: CodexConnection = await codexProvider.start({ ...start, launch: () => fake.host as never }, { ...extra, denied: ['/ledung-data'] });
+  // Changed by issue #634: on Windows a plain approval (no folder grant) is refused before the gate; these approvals
+  // test the gate, not the system, so the session runs as on macOS on every system (test/codex-folder-grant.test.ts).
+  const conn: CodexConnection = await codexProvider.start({ ...start, launch: () => fake.host as never }, { ...extra, denied: ['/ledung-data'], platform: 'darwin' });
   const init = await fake.nextSent((m) => m.method === 'initialize');
   fake.codexSays({ id: init.id, result: {} });
   const thread = await fake.nextSent((m) => m.method === 'thread/start' || m.method === 'thread/resume');

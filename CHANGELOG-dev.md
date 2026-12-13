@@ -9,6 +9,9 @@ together, are in [CHANGELOG.md](CHANGELOG.md). Online: https://projectledung.com
 ([docs/changes/README.md](docs/changes/README.md)); `npm run publish:dev` and `npm run publish:public` fold them in
 here under the version they publish, and push the result to main.
 
+## v6.15 — 2026-12-13 20:11 CET
+- Codex sessions on Windows: a command you allow now runs instead of failing with "setup refresh had errors". The approval card names the project folders it asks to write to, and your Allow lets it write there only; a command that asks for more, or for a folder on Ledung's deny list, is refused without asking you (#634)
+
 ## v6.14 — 2026-12-13 19:30 CET
 - Codex on Windows: an order, a grant or Allow once that names a command now covers it when Codex wraps it in PowerShell with a double-quoted path, whichever PowerShell it names, the Microsoft Store one included (#633)
 

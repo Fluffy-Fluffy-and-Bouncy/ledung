@@ -19,6 +19,8 @@
 //   thread whose answer names another reviewer (Codex's own auto_review) ends the session before its first turn.
 import { execFile } from 'node:child_process';
 import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
 import readline from 'node:readline';
 import { z } from 'zod';
 import { commandFor } from '../runners/claude-program.ts';
@@ -29,6 +31,7 @@ import type { LedungToolSet } from './tools.ts';
 import { sessionConfig } from './codex-profile.ts';
 import { CODEX_FALLBACK_DOCS } from './agent-instructions.ts';
 import { ledungHook } from './codex-hook.ts';
+import { exercisedLine } from '../platform/exercised.ts';
 
 /** The Codex version this provider speaks (research §4.6: app-server's protocol is per version; pin it). */
 export const CODEX_SESSION_VERSION = '0.175.0';
@@ -99,6 +102,10 @@ export interface CodexExtra {
    * lists it, and `held` called when Codex reports that it held a command, and once at the start for any left over.
    */
   hook?: { args: string[]; env: Record<string, string>; command: string; held: () => void };
+  /** The system the session's commands run on (issue #634's Windows rules); undefined: this one. For tests. */
+  platform?: NodeJS.Platform;
+  /** Codex's folder grant on (issue #634); undefined: on Windows only (codexFolderGrant). For tests. */
+  folderGrant?: boolean;
 }
 
 /**
@@ -186,6 +193,129 @@ export function powerShellCommand(command: string, platform: NodeJS.Platform = p
   const inner = words[i + 1]!;
   return inner.trim() && !POWERSHELL_SPECIAL.test(inner) ? inner : null;
 }
+
+/**
+ * Codex's per-command folder grant (issue #634): with this feature on, a command can ask to write to named folders
+ * (`sandbox_permissions: "with_additional_permissions"`), its approval names them (additionalPermissions), and once
+ * allowed it runs in the session's own sandbox with those folders added, the deny list kept. It is the only way an
+ * allowed command runs on Windows: there an escalated command is given write to the whole drive (Codex's
+ * for_approved_command), which Codex's Windows sandbox fails to set up ("setup refresh had errors"). Codex marks the
+ * feature as under development, off by default, so its shape may change in any release: it is used only with the
+ * Codex version sessions are pinned to (CODEX_SESSION_VERSION, 0.175.0, where #634 read and tried it), and a new
+ * version needs this checked again before the pin moves.
+ */
+export const CODEX_FOLDER_GRANT_FEATURE = 'exec_permission_approvals';
+
+/**
+ * Whether Codex's folder grant is turned on for a session on `platform`: on Windows only, where it is the one way an
+ * allowed command runs. Elsewhere today's escalated route stays (self-check of #634, finding 1): with the feature on,
+ * Codex's own instructions steer a write outside the project (a package cache, /tmp) to a folder grant, which Ledung
+ * refuses unasked (declined since #631, which no longer ends the turn), where the escalation reached the person before.
+ */
+export function codexFolderGrant(platform: NodeJS.Platform = process.platform): boolean {
+  return platform === 'win32';
+}
+
+/** The path functions of `platform`: Windows paths are compared without case, as Windows reads them. */
+function pathsOf(platform: NodeJS.Platform) {
+  const p = platform === 'win32' ? path.win32 : path.posix;
+  const fold = (s: string) => (platform === 'win32' ? s.toLowerCase() : s);
+  /** Whether `child` is `parent` or inside it. */
+  const within = (child: string, parent: string) => {
+    const rel = p.relative(fold(p.resolve(parent)), fold(p.resolve(child)));
+    return rel === '' || (!rel.startsWith('..') && !p.isAbsolute(rel));
+  };
+  return { p, within };
+}
+
+/**
+ * The real path of `file`, or of its nearest folder that exists with the rest joined on; null when none can be read;
+ * undefined when a link on the way points nowhere yet (self-check of #634, finding 2): where a write through it lands
+ * can't be known, so it is not taken as inside anything.
+ */
+function realPathOf(file: string, p: typeof path.posix): string | null | undefined {
+  let at = file;
+  const rest: string[] = [];
+  for (;;) {
+    try {
+      return p.join(fs.realpathSync.native(at), ...rest.reverse());
+    } catch {
+      if (fs.lstatSync(at, { throwIfNoEntry: false })?.isSymbolicLink()) return undefined;
+      const up = p.dirname(at);
+      if (up === at) return null;
+      rest.push(p.basename(at));
+      at = up;
+    }
+  }
+}
+
+/**
+ * Why Ledung refuses a command's folder grant (issue #634), or null when it may be asked: what an Allow grants is
+ * write to the project folder only (Martin, 2026-12-13, Ledung question #2487: "a — Ready now, folder-grant route,
+ * writes to the project folder only"). Every folder it names, to read or to write, must be the project folder or inside
+ * it by its real path (a link inside that points out is outside), and not a path the deny list names or
+ * one inside it: Codex lets the most specific entry win, so a write on a denied file's own path, or deeper, would lift
+ * the deny. A grant of network access, a glob or one of Codex's special paths (the root, a temp folder) is refused; a
+ * deny entry only narrows and is let be.
+ */
+export function folderGrantProblem(grant: unknown, o: { cwd: string; denied: readonly string[]; platform?: NodeJS.Platform }): string | null {
+  const { p, within } = pathsOf(o.platform ?? process.platform);
+  const g = grant && typeof grant === 'object' ? grant as Record<string, any> : null;
+  if (!g) return 'it names no folders';
+  if (g.network?.enabled) return 'it asks for network access, which Ledung does not grant a command';
+  const fsGrant = g.fileSystem ?? g.file_system;
+  const paths: string[] = [];
+  for (const key of ['read', 'write']) {
+    const list = fsGrant?.[key];
+    if (list === null || list === undefined) continue;
+    if (!Array.isArray(list) || !list.every((x) => typeof x === 'string')) return `its ${key} list is not a list of paths`;
+    paths.push(...list);
+  }
+  for (const e of fsGrant?.entries ?? []) {
+    if (e?.access === 'deny') continue;
+    if (e?.access !== 'read' && e?.access !== 'write') return `it asks for ${JSON.stringify(e?.access)} access`;
+    if (e?.path?.type !== 'path' || typeof e.path.path !== 'string') return 'it names a pattern or a special path, not a folder';
+    paths.push(e.path.path);
+  }
+  if (!paths.length) return 'it names no folders';
+  const project = realPathOf(o.cwd, p) || o.cwd;
+  for (const at of paths) {
+    if (!p.isAbsolute(at)) return `${at} is not a full path`;
+    // By real path only: Codex may name the project by its real path (on macOS /private/var for /var), and a link in
+    // the project that points out of it is outside.
+    const found = realPathOf(at, p);
+    if (found === undefined) return `${at} goes through a link that points nowhere yet`;
+    const real = found ?? at;
+    if (!within(real, project)) return `${at} is outside the project folder ${o.cwd}`;
+    if (o.denied.some((d) => within(at, d) || within(real, d))) return `${at} is on Ledung's deny list`;
+  }
+  return null;
+}
+
+/** Whether this run has logged issue #634's EXERCISED line: once per run. */
+let folderGrantSeen = false;
+
+/** The folders a grant asks to write to, for the person's card. */
+function grantWrites(grant: any): string[] {
+  const fsGrant = grant?.fileSystem ?? grant?.file_system;
+  const entries = (fsGrant?.entries ?? []).filter((e: any) => e?.access === 'write').map((e: any) => e?.path?.path);
+  return [...new Set([...(fsGrant?.write ?? []), ...entries].filter((x): x is string => typeof x === 'string'))];
+}
+
+/**
+ * Why Ledung refuses an approval that carries no folder grant, on a system where it would give more than the project
+ * folder (issue #634), or null to ask it as before. On Windows such an approval may be an escalation, which Codex runs
+ * with write to the whole drive (and its sandbox then fails), and the request doesn't say which it is; elsewhere it is
+ * asked as before (macOS and Linux keep the escalated route, whose deny list #603 proved on macOS).
+ */
+export function plainApprovalRefusal(platform: NodeJS.Platform = process.platform): string | null {
+  return platform === 'win32'
+    ? 'on Windows Ledung allows a Codex command only with a folder grant inside the project folder. Run it again with sandbox_permissions "with_additional_permissions" and additional_permissions.file_system.write naming the project folder, or a folder in it, that the command writes to.'
+    : null;
+}
+
+/** The line a Windows session's instructions get (issue #634): the way to ask for a write that Ledung can allow there. */
+export const WINDOWS_WRITE_NOTE = 'Writing on this computer: a command that writes runs only when you ask for it with sandbox_permissions "with_additional_permissions" and additional_permissions.file_system.write naming the project folder (or a folder in it) it writes to. Ledung refuses "require_escalated" and any folder outside the project here.';
 
 /** Codex's decision on an approval (CommandExecutionApprovalDecision, FileChangeApprovalDecision). */
 type Decision = string | Record<string, unknown>;
@@ -449,6 +579,16 @@ export class CodexConnection implements AgentConnection {
     }, (e: Error) => this.ended(new Error(`Codex did not start: ${e.message}`)));
   }
 
+  /** Whether this session's threads get Codex's folder grant. */
+  private get folderGrant(): boolean {
+    return this.extra.folderGrant ?? codexFolderGrant(this.platform);
+  }
+
+  /** The system the session's commands run on. */
+  private get platform(): NodeJS.Platform {
+    return this.extra.platform ?? process.platform;
+  }
+
   get messages(): AsyncIterable<unknown> {
     return this.stream;
   }
@@ -522,8 +662,10 @@ export class CodexConnection implements AgentConnection {
       // Ledung's profile, never `sandbox` (it can't be combined with one) nor the `permissions` field (it broke every
       // turn): reads all but the denied paths, writes nothing unasked (issue #581, spike change 2).
       // And Codex's loader reads CLAUDE.md where a folder has no AGENTS.md (issue #605): one file for both agents.
-      config: { ...sessionConfig(this.extra.denied), project_doc_fallback_filenames: CODEX_FALLBACK_DOCS },
-      developerInstructions: this.extra.instructions ? await this.extra.instructions() : this.start.tools.instructions,
+      // And the folder grant (issue #634, CODEX_FOLDER_GRANT_FEATURE): a write a command asks for names its folders,
+      // which Ledung checks (folderGrantProblem) before the person is asked.
+      config: { ...sessionConfig(this.extra.denied), project_doc_fallback_filenames: CODEX_FALLBACK_DOCS, ...(this.folderGrant ? { features: { [CODEX_FOLDER_GRANT_FEATURE]: true } } : {}) },
+      developerInstructions: [this.extra.instructions ? await this.extra.instructions() : this.start.tools.instructions, ...(this.platform === 'win32' ? [WINDOWS_WRITE_NOTE] : [])].join('\n\n'),
       ...(this.model ? { model: this.model } : {}),
       ...(withTools ? { dynamicTools: codexDynamicTools(this.start.tools) } : {}),
     };
@@ -599,9 +741,23 @@ export class CodexConnection implements AgentConnection {
         // would allow text nobody saw (self-check round 3); declined too, as any kind this version doesn't name.
         const kind = p.kind ?? 'command';
         if ((kind !== 'command' && kind !== 'humanCommand') || p.networkApprovalContext || typeof p.command !== 'string' || !p.command.trim()) return { result: { decision: codexDecision({ behavior: 'deny', message: '' }, decisions) } };
+        // What an Allow may grant (issue #634): a folder grant only inside the project folder, and on Windows nothing
+        // without one. A refusal is not asked; the session is told why at its next prompt.
+        const grant = p.additionalPermissions ?? null;
+        const refused = grant ? folderGrantProblem(grant, { cwd: this.start.cwd, denied: this.extra.denied ?? [], platform: this.platform }) : plainApprovalRefusal(this.platform);
+        if (refused) {
+          this.told.push(`Ledung refused the command \`${p.command}\` without asking: ${grant ? `its folder grant is not one Ledung gives, since ${refused}` : refused}`);
+          return { result: { decision: codexDecision({ behavior: 'deny', message: '' }, decisions) } };
+        }
+        const writes = grant ? grantWrites(grant) : [];
+        if (grant && !folderGrantSeen) {
+          folderGrantSeen = true;
+          exercisedLine(`EXERCISED #634 a Codex folder grant inside the project was asked (${this.platform})`);
+        }
         const input = { command: p.command, ...(p.cwd ? { cwd: p.cwd } : {}) };
+        const reason = [p.reason, writes.length ? `For this command only, Codex asks to write to ${writes.join(', ')}.` : ''].filter(Boolean).join(' ');
         const answer = await this.start.onPermission('Bash', input, {
-          signal, decisionReason: p.reason ?? undefined, requestId: approvalRequestId(p), toolUseID: p.itemId, choices,
+          signal, decisionReason: reason || undefined, requestId: approvalRequestId(p), toolUseID: p.itemId, choices,
         });
         this.tellDeclined(answer, `the command \`${p.command}\``, signal);
         return { result: { decision: codexDecision(answer, decisions) } };

@@ -153,7 +153,9 @@ test('a Codex session: started under Ledung\'s permission profile with Ledung to
       return new Promise((r) => { allow = r; });
     },
   };
-  const conn: CodexConnection = await codexProvider.start(start, { program: '/opt/codex', home: '/h', denied: ['/ledung-data'] });
+  // Changed by issue #634: on Windows a plain approval (no folder grant) is refused before the gate; these approvals
+  // test the gate, not the system, so the session runs as on macOS on every system (test/codex-folder-grant.test.ts).
+  const conn: CodexConnection = await codexProvider.start(start, { program: '/opt/codex', home: '/h', denied: ['/ledung-data'], platform: 'darwin' });
   assert.deepEqual(launched!.args, ['app-server']);
   assert.equal(launched!.env.CODEX_HOME, '/h');
 
