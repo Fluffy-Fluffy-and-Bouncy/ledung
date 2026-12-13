@@ -108,50 +108,49 @@ export interface CodexExtra {
  * word after it, quoted as POSIX shells read it; on Windows (issue #626) its PowerShell form, read by
  * powerShellCommand. Anything else is null, and the command is judged as sent.
  */
-export function codexShellCommand(command: string): string | null {
+export function codexShellCommand(command: string, platform: NodeJS.Platform = process.platform): string | null {
   // Only a shell where the system or Homebrew keeps one: a `sh` anywhere else may be a script the session wrote
   // (self-check finding 1), and what it runs is not the text after it.
   const m = /^\/(?:bin|usr\/bin|usr\/local\/bin|opt\/homebrew\/bin)\/(?:bash|zsh|sh) -l?c (.+)$/s.exec(command);
-  if (!m) return powerShellCommand(command);
+  if (!m) return powerShellCommand(command, platform);
   const words = shellWords(m[1]!);
   return words?.length === 1 && words[0]!.trim() ? words[0]! : null;
 }
 
 /**
  * The words of a command line as Codex joins its argv (POSIX quoting): single-quoted parts, backslash escapes, plain
- * characters, and double-quoted parts with nothing the shell would expand in them, split at unquoted spaces. Anything
- * else (an operator, an expansion) is null: not a form Codex's join makes.
+ * characters, and double-quoted parts with nothing the shell would expand in them, split at unquoted spaces. Inside
+ * double quotes a backslash escapes `\`, `"`, `$` and a backquote, and stays as written before anything else, as POSIX
+ * shells read it: Codex writes a Windows program's path as `"C:\\Users\\…\\pwsh.exe"` (issue #633). Anything else (an
+ * operator, an expansion, a line continuation) is null: not a form Codex's join makes.
  */
 function shellWords(line: string): string[] | null {
   const words: string[] = [];
   let word: string | null = null;
-  for (const part of line.matchAll(/'([^']*)'|\\([^\n])|"([^"$`\\]*)"|([\w./=:,+@%^-]+)|( +)|(.)/gs)) {
+  for (const part of line.matchAll(/'([^']*)'|\\([^\n])|"((?:[^"$`\\]|\\[^\n])*)"|([\w./=:,+@%^-]+)|( +)|(.)/gs)) {
     if (part[6] !== undefined) return null;
     if (part[5] !== undefined) {
       if (word !== null) words.push(word);
       word = null;
       continue;
     }
-    word = (word ?? '') + (part[1] ?? part[2] ?? part[3] ?? part[4] ?? '');
+    const quoted = part[3]?.replace(/\\([\\"$`])/g, '$1');
+    word = (word ?? '') + (part[1] ?? part[2] ?? quoted ?? part[4] ?? '');
   }
   if (word !== null) words.push(word);
   return words;
 }
 
 /**
- * Whether `program` is Windows PowerShell or PowerShell 7 where the system keeps them: under this computer's own
- * Windows folder (SystemRoot) or Program Files, which only an administrator can write to, so the program is the shell
- * and not a file the session wrote (self-check finding 1 of #604). Not another drive's `X:\Windows` (an ordinary user
- * can make one; self-check finding 3 of #626), nor a bare `powershell.exe`, which Windows looks for in the current
- * folder first.
+ * Whether `program` names a PowerShell, Windows PowerShell or PowerShell 7, in any folder or none. Not only where the
+ * system keeps them (#626 trusted SystemRoot and Program Files alone): Codex names the person's own shell, such as the
+ * Microsoft Store's `pwsh.exe` alias in their user-writable WindowsApps folder, while what it runs is System32's
+ * Windows PowerShell with its own prefix line, so the inner command is judged whatever PowerShell the wrapper names
+ * (Martin, 2026-12-13 18:25, Ledung question #2477: "a — Judge the inner command, whatever PowerShell it names";
+ * issue #633).
  */
-function systemPowerShell(program: string, env: Record<string, string | undefined>): boolean {
-  const lower = (s: string) => s.toLowerCase().replace(/\\+$/, '');
-  const windows = lower(env.SystemRoot ?? env.SYSTEMROOT ?? 'C:\\Windows');
-  const programFiles = [env.ProgramFiles ?? env.PROGRAMFILES ?? 'C:\\Program Files', env.ProgramW6432].filter((d): d is string => !!d).map(lower);
-  const p = program.toLowerCase();
-  if (['system32', 'syswow64'].some((d) => p === `${windows}\\${d}\\windowspowershell\\v1.0\\powershell.exe`)) return true;
-  return programFiles.some((d) => p.startsWith(`${d}\\powershell\\`) && /^\d+(?:-preview)?\\pwsh\.exe$/.test(p.slice(d.length + '\\powershell\\'.length)));
+function namesPowerShell(program: string): boolean {
+  return /^(?:powershell|pwsh)(?:\.exe)?$/i.test(program.split(/[\\/]/).pop()!);
 }
 
 /**
@@ -171,13 +170,16 @@ const POWERSHELL_SPECIAL = /[$(){}@,;&|<>`#%'"\\]|[^\x20-\x7e]/;
 
 /**
  * The command in Codex's PowerShell wrapper (issue #626): on Windows Codex runs every command as
- * `<powershell> [-NoProfile] -Command '<command>'`, joined as POSIX shells quote it. Only the system's PowerShell
- * (systemPowerShell), any of -NoLogo, -NoProfile, -NonInteractive, then -Command (or -c) and one word that is a plain
- * command (POWERSHELL_SPECIAL); anything else is null, and the command is judged as sent.
+ * `<powershell> [-NoProfile] -Command '<command>'`, joined as POSIX shells quote it. A PowerShell (namesPowerShell),
+ * any of -NoLogo, -NoProfile, -NonInteractive, then -Command (or -c) and one word that is a plain command
+ * (POWERSHELL_SPECIAL); anything else is null, and the command is judged as sent. Only on Windows: there Codex runs
+ * its own PowerShell whatever the wrapper names, while elsewhere the program named is what runs, and a `pwsh` there may
+ * be a script the session wrote (self-check finding 1 of #633, as finding 1 of #604 for `sh`).
  */
-export function powerShellCommand(command: string, env: Record<string, string | undefined> = process.env): string | null {
+export function powerShellCommand(command: string, platform: NodeJS.Platform = process.platform): string | null {
+  if (platform !== 'win32') return null;
   const words = shellWords(command);
-  if (!words || words.length < 3 || !systemPowerShell(words[0]!, env)) return null;
+  if (!words || words.length < 3 || !namesPowerShell(words[0]!)) return null;
   let i = 1;
   while (i < words.length && /^-(?:NoLogo|NoProfile|NonInteractive)$/i.test(words[i]!)) i++;
   if (!/^-(?:Command|c)$/i.test(words[i] ?? '') || words.length !== i + 2) return null;
