@@ -115,8 +115,6 @@ export const CODEX_STALE_TOOLS_NOTE =
 export const CODEX_AWAY_MERGE_LINE = 'Send a merge as `gh pr merge <PR link> --match-head-commit <head sha>`: away mode runs one only pinned to the head its floors were read at, and Ledung tells you the exact command when yours differs.';
 /** #606's EXERCISED line, once per run: a Codex manager's ordinary approval was decided by the judge. */
 let judgeExercised = false;
-/** #631's EXERCISED line, once per run: Ledung's hook held a Codex manager's sensitive command, and Ledung routed it. */
-let hookExercised = false;
 /**
  * How long Ledung's allow of a command its hook held lets that exact command past the hook (issue #631): Codex may run
  * it in its sandbox first and then ask to run it outside, two calls the hook sees for one.
@@ -2798,10 +2796,6 @@ export class Session {
     };
     this.record('event', { text: `Ledung's check held \`${h.command}\` before Codex ran it: it is on the project's sensitive list.` });
     console.log(`Ledung's hook held a command of Codex manager ${this.id}: ${judgedCall('Bash', input)}`);
-    if (!hookExercised) {
-      hookExercised = true;
-      exercisedLine("EXERCISED #631 a Codex manager's sensitive command held by Ledung's hook before Codex ran it");
-    }
     const out = await this.grantChain('Bash', input, opts.toolUseID, {}, true);
     const hook = (out as { hookSpecificOutput?: { permissionDecision?: string; permissionDecisionReason?: string; updatedInput?: Record<string, unknown> } }).hookSpecificOutput;
     let why: string | null = null;
