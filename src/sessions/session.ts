@@ -1742,8 +1742,11 @@ export class Session {
     // A manager's sensitive commands meet Ledung's check before Codex runs them (issue #631): its hook, trusted with the
     // hash Codex itself gives it. Without it the manager doesn't start, as its sensitive commands would run unchecked.
     if (manager) {
-      const command = this.codexHookCommand();
       try {
+        // The hook runs through /bin/sh (hookCommand), which Windows doesn't have, and a hook that can't start lets
+        // every command through (self-check of #631; Codex on Windows is #626).
+        if (platform === 'win32') throw new Error("its check runs through /bin/sh, which Windows doesn't have");
+        const command = this.codexHookCommand();
         const trust = await codexHookTrust({ program, home: settings.home, cwd: this.runner.cwd, hookArgs: hookFlag(command), command });
         this.codexHookArgs = [...hookFlag(command), ...hookTrustFlag(trust.key, trust.hash)];
       } catch (e) {

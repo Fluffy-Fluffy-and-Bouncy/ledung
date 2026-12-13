@@ -254,6 +254,10 @@ test("a Codex manager's start reads #603's record for a manager: refused where i
     // Premise: where it passed, the manager goes on past it too.
     const ok = await run(t.make('cm2', { program: FAKE, home, approvedRead: { platform: 'darwin', proofs: { darwin: 'held' } } }));
     assert.equal(ok.out, null);
+    // Even where it passed on Windows, a manager there does not start: Ledung's hook runs through /bin/sh, and a hook
+    // that can't start would let every command through (#631 self-check).
+    const win = await run(t.make('cm3', { program: FAKE, home, approvedRead: { platform: 'win32', proofs: { win32: 'held' } } }));
+    assert.match(win.out ?? '', /runs through \/bin\/sh, which Windows doesn't have\), so the manager did not start/);
   } finally {
     if (was === undefined) delete process.env.FAKE_CODEX_LOG;
     else process.env.FAKE_CODEX_LOG = was;
@@ -367,12 +371,16 @@ test("one the judge refers, offered as real Codex 0.175 offers it (no decline), 
 
 /** Ledung's hook script as Codex runs it (codex-hook-main.ts): the call on stdin, the state file in its environment. */
 function runHook(env: Record<string, string>, command: string, toolUseId = 'exec-h') {
-  return hookRun(hookCommand(process.execPath, codexHookEntry(false)), env, JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command }, tool_use_id: toolUseId }));
+  // On Windows, with no /bin/sh, the script itself: a Codex manager doesn't start there (codexPreflight), but the
+  // routing these tests check is the same.
+  const line = process.platform === 'win32' ? '' : hookCommand(process.execPath, codexHookEntry(false));
+  return hookRun(line, env, JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command }, tool_use_id: toolUseId }));
 }
 
 /** A hook command line run as Codex runs it, through the shell, with the call on stdin. */
 function hookRun(line: string, env: Record<string, string>, input: string) {
-  const r = spawnSync('/bin/sh', ['-c', line], { input, env: { ...process.env, ...env }, encoding: 'utf8' });
+  const r = line ? spawnSync('/bin/sh', ['-c', line], { input, env: { ...process.env, ...env }, encoding: 'utf8' })
+    : spawnSync(process.execPath, [codexHookEntry(false)], { input, env: { ...process.env, ...env }, encoding: 'utf8' });
   assert.equal(r.status, 0, r.stderr);
   return r.stdout.trim() ? JSON.parse(r.stdout).hookSpecificOutput as { permissionDecision: string; permissionDecisionReason: string } : null;
 }
@@ -453,11 +461,6 @@ test("Ledung's hook holds the command when it can't run or can't read the call: 
   assert.equal(hookRun(line, env, JSON.stringify({ tool_name: 'Bash', tool_input: { command: ['rm', '-rf', '/'] } }))?.permissionDecision, 'deny');
   // An ordinary command with nothing on the list still runs.
   assert.equal(hookRun(line, env, call), null);
-});
-
-test("Ledung's hook is never made for Windows, where its shell is missing and a failed hook would let every command through (#631 self-check)", () => {
-  assert.throws(() => hookCommand('C:\\node.exe', 'C:\\hook.ts', 'win32'), /\/bin\/sh/);
-  assert.match(hookCommand('/usr/bin/node', '/hook.ts', 'darwin'), /^\/bin\/sh -c /);
 });
 
 test("only a manager's Codex gets Ledung's hook; a worker's approvals are its manager's as before", async () => {

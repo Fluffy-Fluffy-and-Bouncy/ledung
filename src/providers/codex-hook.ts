@@ -116,12 +116,10 @@ export const HOOK_FAILED_DENY = JSON.stringify({
  * The hook's command line: this Node running the hook's script, inside a shell that prints a deny when it fails. A
  * real Codex 0.175 runs the command when its hook can't start or exits non-zero (self-check of #631, finding 1), and
  * the paths here can go (a Node upgrade, an update replacing the release, while a reattached app-server keeps the old
- * line), so a hook that fails holds the command instead of letting it through.
+ * line), so a hook that fails holds the command instead of letting it through. Through /bin/sh, so a manager on
+ * Windows does not start (codexPreflight).
  */
-export function hookCommand(node: string, entry: string, platform: NodeJS.Platform = process.platform): string {
-  // Through /bin/sh, so not on Windows: a hook there that can't start would let every command through, so a manager
-  // there does not start (self-check of #631; Codex on Windows is #626).
-  if (platform === 'win32') throw new Error("its check runs through /bin/sh, which Windows doesn't have");
+export function hookCommand(node: string, entry: string): string {
   const q = (s: string) => (/^[\w./:@%+=,-]+$/.test(s) ? s : `'${s.replace(/'/g, `'\\''`)}'`);
   return `/bin/sh -c ${q(`${q(node)} ${q(entry)} || printf '%s' ${q(HOOK_FAILED_DENY)}`)}`;
 }
