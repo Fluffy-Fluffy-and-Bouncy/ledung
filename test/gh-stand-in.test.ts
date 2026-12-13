@@ -229,6 +229,22 @@ test('the gh.exe follows the real gh: kept while it matches, replaced after an u
   assert.equal(shared().length, 1, "the earlier version's shared copy removed");
   assert.equal(fs.readFileSync(path.join(root, shared()[0]!), 'utf8'), 'version 3, longer still');
   assert.deepEqual(fs.readdirSync(path.join(root, 's3')), ['gh.exe'], 'no temporary file left');
+
+  // A link refused only to the real gh (Windows asks for write rights on it, which Program Files doesn't give): the
+  // sessions' gh.exe is a link to the shared copy, not a copy of its own.
+  const refuseReal = (from: string, to: string) => {
+    if (from === real) refuse();
+    fs.linkSync(from, to);
+  };
+  fs.writeFileSync(path.join(root, `${shared()[0]}.999.tmp`), 'left by a crash');
+  writeRealExe(real, 'version 4, the longest so far', 1_700_300_000);
+  const s4 = path.join(root, 's4');
+  fs.mkdirSync(s4, { recursive: true });
+  placeRealExe(root, s4, real, refuseReal);
+  assert.equal(shared().length, 1);
+  assert.equal(fs.statSync(path.join(s4, 'gh.exe')).ino, fs.statSync(path.join(root, shared()[0]!)).ino, 'a link to the shared copy');
+  assert.equal(fs.readFileSync(path.join(s4, 'gh.exe'), 'utf8'), 'version 4, the longest so far');
+  assert.deepEqual(fs.readdirSync(root).filter((f) => f.endsWith('.tmp')), [], "a crashed copy's temporary file removed");
 });
 
 // --- The script against a fake real gh ---------------------------------------------------------------------------

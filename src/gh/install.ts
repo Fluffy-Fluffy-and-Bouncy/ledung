@@ -237,9 +237,9 @@ export function placeRealExe(root: string, dir: string, real: string, link: (fro
       const key = crypto.createHash('sha256').update(`${real}|${want.size}|${want.mtimeMs}`).digest('hex').slice(0, 12);
       const shared = path.join(root, `gh-real-${key}.exe`);
       if (!sameVersion(shared, want)) copyWhole(real, shared, want);
-      // Older shared copies (an earlier gh): gone when no session runs them.
+      // Older shared copies (an earlier gh), and a copy's temporary file a crash left: gone when nothing runs them.
       for (const f of fs.readdirSync(root)) {
-        if (!/^gh-real-[0-9a-f]{12}\.exe$/.test(f) || f === path.basename(shared)) continue;
+        if (!/^gh-real-[0-9a-f]{12}\.exe(\.\d+\.tmp)?$/.test(f) || f === path.basename(shared)) continue;
         try {
           fs.rmSync(path.join(root, f), { force: true });
         } catch {
