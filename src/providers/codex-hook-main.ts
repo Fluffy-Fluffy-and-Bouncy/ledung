@@ -6,18 +6,18 @@ import { HOOK_STATE_VAR, heldFile, hookVerdict, readHookState, type HookInput } 
 
 let raw = '';
 for await (const chunk of process.stdin) raw += chunk;
-let input: HookInput = {};
+let input: HookInput | null = null;
 try {
   input = JSON.parse(raw);
 } catch {
-  // Not a call it can read: nothing to check.
+  // Not a call it can read: held (hookVerdict).
 }
 const stateFile = process.env[HOOK_STATE_VAR] ?? '';
 const verdict = hookVerdict(stateFile ? readHookState(stateFile) : null, input);
 if (verdict) {
   if (stateFile) {
     try {
-      fs.appendFileSync(heldFile(stateFile), `${JSON.stringify({ command: verdict.command, toolUseId: String(input.tool_use_id ?? ''), at: Date.now() })}\n`, { mode: 0o600 });
+      fs.appendFileSync(heldFile(stateFile), `${JSON.stringify({ command: verdict.command, toolUseId: String(input?.tool_use_id ?? ''), at: Date.now() })}\n`, { mode: 0o600 });
     } catch {
       // Held all the same; Ledung just doesn't ask about it.
     }

@@ -50,9 +50,13 @@ export const heldFile = (stateFile: string) => `${stateFile}.held.jsonl`;
  * shell command is checked (Codex sends every command as Bash), as the approval path checks it (matchSensitive). A
  * state that can't be read holds every command: the check fails closed.
  */
-export function hookVerdict(state: HookState | null, input: HookInput, now = Date.now()): { held: string; command: string } | null {
+export function hookVerdict(state: HookState | null, input: HookInput | null, now = Date.now()): { held: string; command: string } | null {
+  // A call it can't read, or a shell call with no command text, is held: what it would run can't be checked (self-check
+  // of #631, finding 2).
+  if (!input || typeof input !== 'object') return { held: "Ledung could not read this call, so its check holds it. Tell the person.", command: '' };
   if (input.tool_name !== 'Bash') return null;
-  const command = typeof input.tool_input?.command === 'string' ? input.tool_input.command : '';
+  if (typeof input.tool_input?.command !== 'string') return { held: "Ledung could not read this command, so its check holds it. Tell the person.", command: '' };
+  const command = input.tool_input.command;
   if (!state) return { held: "Ledung could not read its check of this manager's commands, so it holds every command. Tell the person.", command };
   if (state.allowed.some((a) => a.command === command && a.until > now)) return null;
   return matchSensitive('Bash', { command }, state.rules) ? { held: state.heldMessage, command } : null;
@@ -103,10 +107,20 @@ export function takeHeld(stateFile: string): HeldCommand[] {
 /** A TOML basic string: JSON's escapes are TOML's for every character a path or command has. */
 const toml = (s: string) => JSON.stringify(s);
 
-/** The hook's command line: this Node running the hook's script. */
+/** What a hook that could not run answers (hookCommand): every command held, saying why. */
+export const HOOK_FAILED_DENY = JSON.stringify({
+  hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: "Ledung's check of this manager's commands could not run, so it holds every command. Tell the person." },
+});
+
+/**
+ * The hook's command line: this Node running the hook's script, inside a shell that prints a deny when it fails. A
+ * real Codex 0.175 runs the command when its hook can't start or exits non-zero (self-check of #631, finding 1), and
+ * the paths here can go (a Node upgrade, an update replacing the release, while a reattached app-server keeps the old
+ * line), so a hook that fails holds the command instead of letting it through.
+ */
 export function hookCommand(node: string, entry: string): string {
   const q = (s: string) => (/^[\w./:@%+=,-]+$/.test(s) ? s : `'${s.replace(/'/g, `'\\''`)}'`);
-  return `${q(node)} ${q(entry)}`;
+  return `/bin/sh -c ${q(`${q(node)} ${q(entry)} || printf '%s' ${q(HOOK_FAILED_DENY)}`)}`;
 }
 
 /** The `-c` flag that gives the app-server the hook (source "sessionFlags"); its trust comes in a second flag. */

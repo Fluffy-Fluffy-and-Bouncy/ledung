@@ -30,7 +30,7 @@ import { shownPercent } from '../src/shared/usage-stop-text.ts';
 import { removeTemp } from './temp.ts';
 import { spawnSync } from 'node:child_process';
 import { codexHookEntry } from '../src/platform/paths.ts';
-import { HOOK_STATE_VAR } from '../src/providers/codex-hook.ts';
+import { HOOK_STATE_VAR, hookCommand } from '../src/providers/codex-hook.ts';
 import { codexHookTrust } from '../src/runners/codex-job.ts';
 import { WAIT_MS } from './limits.ts';
 
@@ -367,10 +367,12 @@ test("one the judge refers, offered as real Codex 0.175 offers it (no decline), 
 
 /** Ledung's hook script as Codex runs it (codex-hook-main.ts): the call on stdin, the state file in its environment. */
 function runHook(env: Record<string, string>, command: string, toolUseId = 'exec-h') {
-  const r = spawnSync(process.execPath, [codexHookEntry(false)], {
-    input: JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command }, tool_use_id: toolUseId }),
-    env: { ...process.env, ...env }, encoding: 'utf8',
-  });
+  return hookRun(hookCommand(process.execPath, codexHookEntry(false)), env, JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command }, tool_use_id: toolUseId }));
+}
+
+/** A hook command line run as Codex runs it, through the shell, with the call on stdin. */
+function hookRun(line: string, env: Record<string, string>, input: string) {
+  const r = spawnSync('/bin/sh', ['-c', line], { input, env: { ...process.env, ...env }, encoding: 'utf8' });
   assert.equal(r.status, 0, r.stderr);
   return r.stdout.trim() ? JSON.parse(r.stdout).hookSpecificOutput as { permissionDecision: string; permissionDecisionReason: string } : null;
 }
@@ -433,6 +435,24 @@ test("a Codex manager's hook-held command while away is away mode's: a held one 
   } finally {
     t.away.stop();
   }
+});
+
+test("Ledung's hook holds the command when it can't run or can't read the call: a real Codex runs it when a hook fails (#631 self-check)", { skip: process.platform === 'win32' && 'the hook runs through /bin/sh (Codex on Windows is #626)' }, () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ledung-hook-'));
+  after(() => removeTemp(dir));
+  const state = path.join(dir, 'state.json');
+  fs.writeFileSync(state, JSON.stringify({ rules: [], allowed: [], heldMessage: 'held' }));
+  const env = { [HOOK_STATE_VAR]: state };
+  const call = JSON.stringify({ tool_name: 'Bash', tool_input: { command: 'echo hi' }, tool_use_id: 'x' });
+  // The script gone (a Node upgrade, an update replacing the release) or Node failing: held, not run.
+  assert.equal(hookRun(hookCommand(process.execPath, path.join(dir, 'gone.ts')), env, call)?.permissionDecision, 'deny');
+  assert.equal(hookRun(hookCommand(path.join(dir, 'no-node'), codexHookEntry(false)), env, call)?.permissionDecision, 'deny');
+  // A call it can't read, or a shell call without command text: held.
+  const line = hookCommand(process.execPath, codexHookEntry(false));
+  assert.equal(hookRun(line, env, 'not json')?.permissionDecision, 'deny');
+  assert.equal(hookRun(line, env, JSON.stringify({ tool_name: 'Bash', tool_input: { command: ['rm', '-rf', '/'] } }))?.permissionDecision, 'deny');
+  // An ordinary command with nothing on the list still runs.
+  assert.equal(hookRun(line, env, call), null);
 });
 
 test("only a manager's Codex gets Ledung's hook; a worker's approvals are its manager's as before", async () => {
