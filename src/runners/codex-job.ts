@@ -283,3 +283,35 @@ export async function runCodexJob(o: {
     if (tmp) fs.rmSync(tmp, { recursive: true, force: true });
   }
 }
+
+/** How long the judge of a Codex manager's approval may take (issue #606): past it, the call goes to the person. */
+export const JUDGE_TIMEOUT_MS = 120_000;
+
+/**
+ * One verdict of the judge of a Codex manager's ordinary approvals (issue #606, src/sessions/judge.ts): a one-shot
+ * `codex exec` under the job's read-only profile, with approvals never and low reasoning effort, its answer bound to
+ * the judge's schema. Unlike a job it does not check the sign-in and the sandbox again on every call: the manager it
+ * judges for passed both checks, with the same program and sign-in folder, when it started (codexPreflight). Throws on
+ * any failure; the caller refers the call to the person.
+ */
+export async function runCodexJudge(o: { program: string; home?: string; model?: string; cwd: string; denied: string[]; prompt: string; schema: Record<string, unknown>; signal?: AbortSignal; baseEnv?: NodeJS.ProcessEnv }): Promise<string> {
+  const env = codexEnv(o.baseEnv ?? process.env, o.home);
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ledung-judge-'));
+  try {
+    const schemaFile = path.join(tmp, 'schema.json');
+    fs.writeFileSync(schemaFile, JSON.stringify(o.schema));
+    const { command, args } = commandFor(o.program);
+    const exec = execArgs({ cwd: o.cwd, denied: o.denied, model: o.model, schemaFile });
+    // Low effort: a verdict on one command, many times a turn.
+    const r = await run(command, [...args, ...exec.slice(0, -1), '-c', `model_reasoning_effort=${toml('low')}`, '-'], {
+      env, cwd: o.cwd, input: o.prompt, timeoutMs: JUDGE_TIMEOUT_MS, signal: o.signal,
+    });
+    const out = readEvents(r.stdout);
+    if (r.timedOut) throw new Error(`it took longer than ${JUDGE_TIMEOUT_MS / 1000} s`);
+    if (o.signal?.aborted) throw new Error('it was stopped');
+    if (out.error || r.code !== 0) throw new Error(out.error ?? (r.stderr.trim().split(/\r?\n/).at(-1) || `codex exited with ${r.code}`));
+    return out.answer;
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+}
