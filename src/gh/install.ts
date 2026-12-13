@@ -22,7 +22,6 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { envSetting, ghStandInEntry } from '../platform/paths.ts';
-import { exercisedLine } from '../platform/exercised.ts';
 import { writeFileSafely } from '../platform/safe-write.ts';
 import type { StandInSession } from './stand-in.ts';
 
@@ -164,9 +163,6 @@ export function installStandIn(o: { dataDir: string; sessionId: string; env: Rec
   return writeStandInFolder({ root, sessionId: o.sessionId, real, session: o.session });
 }
 
-/** The EXERCISED line of issue #643, once per run. */
-let exeTraced = false;
-
 /**
  * A session's folder in the stand-in's root, with what goes in it on this platform: the script and the session's
  * file, and on Windows the real gh.exe beside them (#643). Returns the folder. The platform is a parameter so a test
@@ -182,8 +178,6 @@ export function writeStandInFolder(o: { root: string; sessionId: string; real: s
   // session starts without the folder on PATH (session.ts), so with the real gh.
   if (platform === 'win32') {
     placeRealExe(o.root, dir, o.real);
-    if (!exeTraced) exercisedLine('EXERCISED #643 the real gh.exe placed beside the stand-in for PowerShell and cmd');
-    exeTraced = true;
   }
   const sessionFile = path.join(dir, 'session.json');
   writeSession(sessionFile, { ...o.session, real: [o.real] });
