@@ -90,8 +90,10 @@ export const userConfigRefusal = (home: string, found: readonly string[]) =>
  * Where issue #603's proof ran with a real Codex (test/codex-approved-read.test.ts): a command the person allowed
  * still could not read a file the profile denies. By system, for the Codex version sessions run (CODEX_SESSION_VERSION
  * in codex.ts): `held` proven, `failed` an approved command read the denied file. A system with no entry is unproven.
+ * Windows (issue #639): the same check, with a folder grant as the strongest approval there (issue #634), on
+ * tubal-cain with Codex 0.175.0, on the head of #639's PR.
  */
-export const APPROVED_READ: Partial<Record<NodeJS.Platform, 'held' | 'failed'>> = { darwin: 'held' };
+export const APPROVED_READ: Partial<Record<NodeJS.Platform, 'held' | 'failed'>> = { darwin: 'held', win32: 'held' };
 
 const SYSTEM_NAMES: Partial<Record<NodeJS.Platform, string>> = { darwin: 'macOS', win32: 'Windows', linux: 'Linux' };
 

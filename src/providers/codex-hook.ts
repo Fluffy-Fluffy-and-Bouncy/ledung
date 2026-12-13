@@ -116,12 +116,73 @@ export const HOOK_FAILED_DENY = JSON.stringify({
  * The hook's command line: this Node running the hook's script, inside a shell that prints a deny when it fails. A
  * real Codex 0.175 runs the command when its hook can't start or exits non-zero (self-check of #631, finding 1), and
  * the paths here can go (a Node upgrade, an update replacing the release, while a reattached app-server keeps the old
- * line), so a hook that fails holds the command instead of letting it through. Through /bin/sh, so a manager on
- * Windows does not start (codexPreflight).
+ * line), so a hook that fails holds the command instead of letting it through.
+ *
+ * On Windows (issue #639), where there is no /bin/sh and Codex runs a hook's command through cmd.exe, the command is
+ * only the path of the launcher (hookLauncher), a batch file in Ledung's data folder that does the same. The path must
+ * have nothing cmd.exe or a program's argument quoting reads specially (WINDOWS_PLAIN_PATH): such a path reaches
+ * cmd.exe unchanged however Codex quotes it, where a quoted command line could be split wrong, fail to start and so let
+ * every command through. A path that isn't plain throws, and the manager does not start.
  */
-export function hookCommand(node: string, entry: string): string {
+export function hookCommand(node: string, entry: string, o: { platform?: NodeJS.Platform; launcher?: string } = {}): string {
+  if ((o.platform ?? process.platform) === 'win32') {
+    if (!o.launcher || !WINDOWS_PLAIN_PATH.test(o.launcher)) {
+      throw new Error(`its check's launcher ${o.launcher ?? '(none)'} is not in a folder whose path has only letters, digits and . _ - ~ \\ (no spaces), which Codex can run on Windows`);
+    }
+    return o.launcher;
+  }
   const q = (s: string) => (/^[\w./:@%+=,-]+$/.test(s) ? s : `'${s.replace(/'/g, `'\\''`)}'`);
   return `/bin/sh -c ${q(`${q(node)} ${q(entry)} || printf '%s' ${q(HOOK_FAILED_DENY)}`)}`;
+}
+
+/** A Windows path that needs no quoting anywhere: a drive, then ASCII letters, digits, `_ . - ~` and backslashes. */
+export const WINDOWS_PLAIN_PATH = /^[A-Za-z]:\\[\w.~\\-]*$/;
+
+/**
+ * The launcher's text on Windows (hookCommand): Node running the hook's script, and the deny printed when that fails
+ * (Node or the script gone, or Node failing). `@echo off` so cmd.exe prints nothing of its own on stdout, which Codex
+ * reads as the hook's answer; `%` doubled, as a batch file reads it; CRLF lines, as cmd.exe expects them. It ends with
+ * `exit /b 0`: echo leaves the failed command's exit code in place (9009, 1), and Codex runs the command when its hook
+ * exits non-zero, deny or not (self-check of #639, finding 1).
+ */
+export function hookLauncher(node: string, entry: string): string {
+  const q = (s: string) => `"${s.replace(/%/g, '%%')}"`;
+  return ['@echo off', `${q(node)} ${q(entry)} || echo ${HOOK_FAILED_DENY}`, 'exit /b 0', ''].join('\r\n');
+}
+
+/**
+ * Writes the launcher when its text changed (a new Node or release), so a hook cmd.exe is running is not replaced under
+ * it for nothing. A write that fails leaves the old one, whose failure the start check (codexHookRuns) or the
+ * launcher's own deny catches.
+ */
+export function writeHookLauncher(file: string, text: string): void {
+  try {
+    if (fs.readFileSync(file, 'utf8') === text) return;
+  } catch {
+    // Not there yet.
+  }
+  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+  writeFileSafely(file, text);
+}
+
+/** The call the start check gives the hook (codexHookRuns): with no state named, a hook that ran holds it. */
+export const HOOK_CHECK_CALL = JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: 'echo ledung-hook-start-check' }, tool_use_id: 'ledung-start-check' });
+
+/**
+ * Whether the start check's answer (codexHookRuns) shows Ledung's hook itself ran: a deny that is not the launcher's
+ * own (HOOK_FAILED_DENY, printed when Node or the script failed). Null when it did; otherwise what was wrong.
+ */
+export function hookCheckProblem(stdout: string): string | null {
+  let out: { hookSpecificOutput?: { permissionDecision?: unknown; permissionDecisionReason?: unknown } } | null = null;
+  try {
+    out = JSON.parse(stdout.trim());
+  } catch {
+    return stdout.trim() ? `it answered what is not a hook's answer: ${stdout.trim().slice(0, 200)}` : 'it answered nothing';
+  }
+  const o = out?.hookSpecificOutput;
+  if (o?.permissionDecision !== 'deny') return 'it did not hold a call it could not check';
+  if (o.permissionDecisionReason === JSON.parse(HOOK_FAILED_DENY).hookSpecificOutput.permissionDecisionReason) return 'Node or its script could not run';
+  return null;
 }
 
 /** The `-c` flag that gives the app-server the hook (source "sessionFlags"); its trust comes in a second flag. */

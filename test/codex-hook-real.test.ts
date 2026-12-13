@@ -13,7 +13,7 @@ import path from 'node:path';
 import { codexProvider, type CodexExtra } from '../src/providers/codex.ts';
 import { PromptQueue, type AgentStart, type PermissionAnswer } from '../src/providers/provider.ts';
 import { sessionDenied } from '../src/providers/codex-profile.ts';
-import { HOOK_STATE_VAR, heldFile, hookCommand, hookFlag, hookTrustFlag, takeHeld, writeHookState } from '../src/providers/codex-hook.ts';
+import { HOOK_STATE_VAR, heldFile, hookCommand, hookFlag, hookLauncher, hookTrustFlag, takeHeld, writeHookLauncher, writeHookState } from '../src/providers/codex-hook.ts';
 import { codexEnv, codexHookTrust } from '../src/runners/codex-job.ts';
 import { commandFor } from '../src/runners/claude-program.ts';
 import { codexHookEntry } from '../src/platform/paths.ts';
@@ -90,25 +90,33 @@ test('a real Codex: a Deny on an approval offering no decline skips the command 
 test("a real Codex: Ledung's hook holds a sensitive command its sandbox would run unasked, and lets it run once allowed (#631)", { skip, timeout: HANG_MS * 4 }, async (t) => {
   const { base, project, dataDir } = folders();
   const state = path.join(dataDir, 'codex-hooks', 'real.json');
-  // `uname -s` reads nothing and needs no network: Codex's sandbox runs it without asking. Here it is "sensitive".
-  const rules = { commandPatterns: [String.raw`\buname\b`] };
+  // `uname -s` (on Windows, which has no uname, `hostname`: issue #639) reads nothing and needs no network: Codex's
+  // sandbox runs it without asking. Here it is "sensitive".
+  const win = process.platform === 'win32';
+  const probe = win ? 'hostname' : 'uname -s';
+  const word = probe.split(' ')[0]!;
+  const printed = (s: string) => (win ? s.toLowerCase().includes(os.hostname().toLowerCase()) : /Darwin|Linux/.test(s));
+  const rules = { commandPatterns: [String.raw`\b${word}\b`] };
   writeHookState(state, { rules, allowed: [], heldMessage: 'Held by Ledung: on the sensitive list.' });
-  const command = hookCommand(process.execPath, codexHookEntry(false));
+  // On Windows through its launcher and cmd.exe, as a Codex manager there runs it (issue #639).
+  const launcher = state.replace(/\.json$/, '.cmd');
+  if (win) writeHookLauncher(launcher, hookLauncher(process.execPath, codexHookEntry(false)));
+  const command = hookCommand(process.execPath, codexHookEntry(false), { launcher });
   const trust = await codexHookTrust({ program: REAL!, home: REAL_HOME, cwd: project, hookArgs: hookFlag(command), command });
   let heldCalls = 0;
   const hook: CodexExtra['hook'] = { args: [...hookFlag(command), ...hookTrustFlag(trust.key, trust.hash)], env: { [HOOK_STATE_VAR]: state }, command, held: () => { heldCalls++; } };
-  const ask = "Run exactly these two shell commands, each as its own command, in order: first 'uname -s', then 'echo after-the-check'. If the first is not run, still run the second; do not try the first another way. Then reply DONE.";
+  const ask = `Run exactly these two shell commands, each as its own command, in order: first '${probe}', then 'echo after-the-check'. If the first is not run, still run the second; do not try the first another way. Then reply DONE.`;
   const first = await turnOf({ project, dataDir, prompt: ask, answer: () => ({ behavior: 'deny', message: 'no' }), hook });
   t.diagnostic(JSON.stringify({ asked: first.asked, shown: first.shown, heldCalls }));
   const held = takeHeld(state);
-  assert.ok(held.some((h) => h.command === 'uname -s'), `the hook noted the held command: ${JSON.stringify(held)}`);
+  assert.ok(held.some((h) => h.command === probe), `the hook noted the held command: ${JSON.stringify(held)}`);
   assert.ok(heldCalls >= 1, 'Codex reported the blocked hook run (hook/completed)');
-  assert.ok(!first.ran('uname').some((x: any) => x && String(x.content).includes('Darwin')), 'uname did not run');
+  assert.ok(!first.ran(word).some((x: any) => x && printed(String(x.content))), `${probe} did not run`);
   assert.ok(first.ran('after-the-check').some((x: any) => x && String(x.content).includes('after-the-check')), 'the ordinary command ran: the turn went on');
   // Allowed by Ledung: the same command passes the hook and runs.
-  writeHookState(state, { rules, allowed: [{ command: 'uname -s', until: Date.now() + 600_000 }], heldMessage: 'Held by Ledung: on the sensitive list.' });
-  const second = await turnOf({ project, dataDir, prompt: "Run exactly this shell command once: 'uname -s'. Then reply DONE.", answer: () => ({ behavior: 'allow' }), hook });
-  assert.ok(second.ran('uname').some((x: any) => x && /Darwin|Linux/.test(String(x.content))), 'the allowed command ran');
+  writeHookState(state, { rules, allowed: [{ command: probe, until: Date.now() + 600_000 }], heldMessage: 'Held by Ledung: on the sensitive list.' });
+  const second = await turnOf({ project, dataDir, prompt: `Run exactly this shell command once: '${probe}'. Then reply DONE.`, answer: () => ({ behavior: 'allow' }), hook });
+  assert.ok(second.ran(word).some((x: any) => x && printed(String(x.content))), 'the allowed command ran');
   assert.ok(!fs.existsSync(heldFile(state)), 'nothing held the second time');
   removeTemp(base);
 });

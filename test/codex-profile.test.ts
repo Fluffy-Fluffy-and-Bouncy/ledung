@@ -300,7 +300,11 @@ test("approved commands and the deny list: refused on a system where the real ch
   assert.equal(approvedReadRefusal('win32'), null, 'unproven is not failed: Codex stays on (issue #603, last bullet)');
   assert.match(approvedReadRefusal('linux', { linux: 'failed' })!, /On Linux, Codex runs a command the person allowed outside Ledung's deny list .* so Ledung does not start Codex sessions on this computer/);
   assert.match(codexHoldsNote('user', 'darwin'), /reviewer is "user", the person.*On macOS a command allowed here still can't read what the profile denies/);
-  assert.match(codexHoldsNote('user', 'win32'), /has not been checked on Windows yet: .* has run on macOS only/);
+  // A system with no record says so, naming where the check ran (the record without Windows, as before #639).
+  assert.match(codexHoldsNote('user', 'win32', { darwin: 'held' }), /has not been checked on Windows yet: .* has run on macOS only/);
+  // Windows' record since #639 (the same check on tubal-cain): held, and the note says so.
+  assert.equal(APPROVED_READ.win32, 'held');
+  assert.match(codexHoldsNote('user', 'win32'), /On Windows a command allowed here still can't read what the profile denies/);
 });
 
 test('a Codex session start on a system whose real check failed is refused by the start checks, before Codex runs anything else (#603, self-check finding 2)', async () => {
