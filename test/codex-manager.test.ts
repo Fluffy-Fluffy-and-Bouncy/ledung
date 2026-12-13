@@ -551,7 +551,7 @@ test("the Windows launcher runs Node on the hook's script and prints the deny wh
   const text = hookLauncher(String.raw`C:\Program Files\nodejs\node.exe`, String.raw`C:\a%b\codex-hook.js`);
   // Batch files read `%` as a variable, so it is doubled; every line ends CRLF; `@echo off` keeps cmd.exe from printing
   // the lines it runs, which Codex would read as the hook's answer.
-  assert.deepEqual(text.split('\r\n'), ['@echo off', String.raw`"C:\Program Files\nodejs\node.exe" "C:\a%%b\codex-hook.js" || echo ` + HOOK_FAILED_DENY, '']);
+  assert.deepEqual(text.split('\r\n'), ['@echo off', String.raw`"C:\Program Files\nodejs\node.exe" "C:\a%%b\codex-hook.js" || echo ` + HOOK_FAILED_DENY, 'exit /b 0', '']);
   // The deny is echoed whole: none of the characters cmd.exe reads specially on an echo line (& | < > ^ % !).
   assert.doesNotMatch(HOOK_FAILED_DENY, /[&|<>^%!]/);
   assert.equal(JSON.parse(HOOK_FAILED_DENY).hookSpecificOutput.permissionDecision, 'deny');
@@ -566,6 +566,21 @@ test("a Codex manager's start runs its hook once as Codex would, and refuses a h
   await assert.rejects(codexHookRuns(hookLine(path.join(dir, 'no-node'), codexHookEntry(false))), /Node or its script could not run/);
   // A command that answers nothing would let Codex run the call: refused.
   await assert.rejects(codexHookRuns(process.platform === 'win32' ? 'rem' : 'true'), /its check did not run here \(it answered nothing\)/);
+  // A hook's own deny with a non-zero exit: Codex runs the command when its hook exits non-zero, so refused (self-check
+  // of #639, finding 2). Premise: the same deny with exit 0 passes.
+  const deny = JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: 'held' } });
+  const answering = (code: number) => {
+    if (process.platform === 'win32') {
+      const file = path.join(dir, `exit-${code}.cmd`);
+      fs.writeFileSync(file, `@echo off\r\necho ${deny}\r\nexit /b ${code}\r\n`);
+      return file;
+    }
+    const file = path.join(dir, `exit-${code}.sh`);
+    fs.writeFileSync(file, `printf '%s' '${deny}'\nexit ${code}\n`);
+    return `/bin/sh ${file}`;
+  };
+  await codexHookRuns(answering(0));
+  await assert.rejects(codexHookRuns(answering(1)), /its check did not run here \(it exited 1\)/);
   // A state named in Ledung's own environment is not passed on: the check's call is held, whatever that state allows.
   const state = path.join(dir, 'state.json');
   fs.writeFileSync(state, JSON.stringify({ rules: {}, allowed: [], heldMessage: 'held' }));

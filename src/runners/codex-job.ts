@@ -417,6 +417,8 @@ export async function codexHookRuns(command: string, platform: NodeJS.Platform =
     const child = execFile(shell, args, { env, windowsHide: true, timeout: HOOK_RUN_TIMEOUT_MS, encoding: 'utf8' }, (e, stdout) => {
       if (e && (e as NodeJS.ErrnoException).code === 'ENOENT') reject(new Error(`${shell} was not found`));
       else if (e?.killed) reject(new Error(`it did not answer within ${HOOK_RUN_TIMEOUT_MS / 1000} s`));
+      // Codex runs the command when its hook exits non-zero, whatever it printed (self-check of #639, finding 2).
+      else if (e) reject(new Error(`its check did not run here (it exited ${e.code})`));
       else resolve(stdout);
     });
     child.stdin?.end(HOOK_CHECK_CALL);

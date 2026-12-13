@@ -141,11 +141,13 @@ export const WINDOWS_PLAIN_PATH = /^[A-Za-z]:\\[\w.~\\-]*$/;
 /**
  * The launcher's text on Windows (hookCommand): Node running the hook's script, and the deny printed when that fails
  * (Node or the script gone, or Node failing). `@echo off` so cmd.exe prints nothing of its own on stdout, which Codex
- * reads as the hook's answer; `%` doubled, as a batch file reads it; CRLF lines, as cmd.exe expects them.
+ * reads as the hook's answer; `%` doubled, as a batch file reads it; CRLF lines, as cmd.exe expects them. It ends with
+ * `exit /b 0`: echo leaves the failed command's exit code in place (9009, 1), and Codex runs the command when its hook
+ * exits non-zero, deny or not (self-check of #639, finding 1).
  */
 export function hookLauncher(node: string, entry: string): string {
   const q = (s: string) => `"${s.replace(/%/g, '%%')}"`;
-  return ['@echo off', `${q(node)} ${q(entry)} || echo ${HOOK_FAILED_DENY}`, ''].join('\r\n');
+  return ['@echo off', `${q(node)} ${q(entry)} || echo ${HOOK_FAILED_DENY}`, 'exit /b 0', ''].join('\r\n');
 }
 
 /**
