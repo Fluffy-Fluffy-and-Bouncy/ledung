@@ -30,7 +30,7 @@ import { shownPercent } from '../src/shared/usage-stop-text.ts';
 import { removeTemp } from './temp.ts';
 import { spawnSync } from 'node:child_process';
 import { codexHookEntry } from '../src/platform/paths.ts';
-import { HOOK_STATE_VAR, hookCommand } from '../src/providers/codex-hook.ts';
+import { HOOK_STATE_VAR, hookCommand, takeHeld } from '../src/providers/codex-hook.ts';
 import { codexHookTrust } from '../src/runners/codex-job.ts';
 import { WAIT_MS } from './limits.ts';
 
@@ -443,6 +443,65 @@ test("a Codex manager's hook-held command while away is away mode's: a held one 
   } finally {
     t.away.stop();
   }
+});
+
+test("a Codex manager's hook-held command that away mode or an Allow always allows is let past the hook: the manager is told to run it again, and the retry runs unasked (test review of PR #637, finding 1)", async () => {
+  const t = setup();
+  const j = judgeOf(() => ({ verdict: 'refer', reason: 'not for the judge' }));
+  const inbox = (id: string) => t.store.undeliveredInbox(id).map((i) => i.text);
+  const passed = (id: string) => t.events(id).filter((e) => e.startsWith('Allowed on the decision that let it past'));
+
+  // Away mode's half: away with dev ship allowed, the manager's own dev ship held by the hook.
+  const c = await connect(t.make('cm-allow', { judge: j.judge }));
+  const env = c.extra.hook!.env;
+  t.away.start(later(), ['devShip']);
+  try {
+    assert.equal(runHook(env, SHIP, 'exec-s1')?.permissionDecision, 'deny', 'premise: held before it runs');
+    c.codexSays(hookBlocked);
+    await waitUntil(() => inbox('cm-allow').some((x) => x.includes('Run it again')));
+    assert.match(inbox('cm-allow').find((x) => x.includes('Run it again'))!, new RegExp(`held \`${SHIP}\`, and it is now allowed by away mode\. Run it again, exactly as it is\.`));
+    assert.equal(t.refusals('cm-allow').length, 0, 'no question: away mode decided it');
+    assert.equal(t.away.log('cm-allow').records.length, 1, 'away mode decided it once');
+    // The retry passes the hook, and its approval runs with no prompt, no judge and no second away decision.
+    assert.equal(runHook(env, SHIP, 'exec-s2'), null);
+    assert.equal(runHook(env, `${SHIP} --force`, 'exec-s3')?.permissionDecision, 'deny', 'only that exact command');
+    takeHeld(env[HOOK_STATE_VAR]!); // its note, never reported here, left for no later run
+    assert.equal(await c.approve(zsh(SHIP), 'exec-s2', REAL_OFFER(SHIP)).answer(), 'accept');
+    assert.equal(passed('cm-allow').length, 1);
+    assert.equal(t.away.log('cm-allow').records.length, 1);
+    assert.equal(t.store.pendingPermissions().length, 0);
+  } finally {
+    t.away.stop();
+  }
+
+  // The grants' half: an earlier Allow always of the exact command, found when the hook holds it.
+  t.store.addAllowedCall({ project: 'p', toolName: 'Bash', command: DEPLOY, sensitive: true, allowedBy: 'Martin', questionId: 7 });
+  const d = await connect(t.make('cm-always', { judge: j.judge }));
+  const denv = d.extra.hook!.env;
+  assert.equal(runHook(denv, DEPLOY, 'exec-a1')?.permissionDecision, 'deny', "premise: the hook holds it (it knows only what Ledung let past)");
+  d.codexSays(hookBlocked);
+  await waitUntil(() => inbox('cm-always').some((x) => x.includes('Run it again')));
+  assert.equal(t.refusals('cm-always').length, 0, 'no question: the Allow always covers it');
+  assert.equal(runHook(denv, DEPLOY, 'exec-a2'), null);
+  assert.equal(await d.approve(zsh(DEPLOY), 'exec-a2', REAL_OFFER(DEPLOY)).answer(), 'accept');
+  assert.equal(passed('cm-always').length, 1);
+  assert.equal(t.store.pendingPermissions().length, 0);
+  assert.equal(j.seen.length, 0, 'neither reached the judge');
+
+  // A grant that would run another command than the one held (none does today on this route, as it has no folder to
+  // pin a merge to): the manager is told that command, and the held one stays held.
+  const p = t.make('cm-pinned', { judge: j.judge });
+  const e = await connect(p);
+  const penv = e.extra.hook!.env;
+  const other = `${DEPLOY} --pinned`;
+  (p as unknown as { grantChain: () => Promise<unknown> }).grantChain = async () => ({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'allow', permissionDecisionReason: 'x', updatedInput: { command: other } } });
+  assert.equal(runHook(penv, DEPLOY, 'exec-p1')?.permissionDecision, 'deny');
+  e.codexSays(hookBlocked);
+  await waitUntil(() => inbox('cm-pinned').length > 0);
+  assert.deepEqual(inbox('cm-pinned'), [`Ledung allows \`${DEPLOY}\` only as exactly \`${other}\`. Ask for that command, as it is.`]);
+  assert.equal(runHook(penv, DEPLOY, 'exec-p2')?.permissionDecision, 'deny', 'still held');
+  takeHeld(penv[HOOK_STATE_VAR]!);
+  assert.equal(t.refusals('cm-pinned').length, 0);
 });
 
 test("Ledung's hook holds the command when it can't run or can't read the call: a real Codex runs it when a hook fails (#631 self-check)", { skip: process.platform === 'win32' && 'the hook runs through /bin/sh (Codex on Windows is #626)' }, () => {
