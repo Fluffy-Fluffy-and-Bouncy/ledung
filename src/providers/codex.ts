@@ -9,8 +9,9 @@
 //   write is asked of Ledung, which routes it as it routes Claude Code's prompts: sensitive matches only to the person,
 //   grants, the manager. Reads are not asked (spike Q3), and a command the sandbox refuses is never seen.
 // - A waiting approval survives a Ledung restart: the host keeps JSON-RPC requests and re-sends them (spike change 1).
-// - The person's answers follow the request (spike change 4): Deny is Codex's decline, or its cancel (which ends the
-//   turn) when no decline is offered; "Allow for this session" only where Codex offers one for this session alone.
+// - The person's answers follow the request (spike change 4): "Allow for this session" only where Codex offers one for
+//   this session alone. Deny is always Codex's decline, which lets the turn go on, even where the request offers only
+//   cancel (issue #631).
 // - Ledung's session tools are Codex dynamic tools, called on the same lines (spike Q2): no port, no new listener.
 // - Codex's process gets the environment every session gets (the runner's sessionEnv: no LEDUNG_*), and the version
 //   it was built against is checked before a start (codexVersionProblem).
@@ -180,21 +181,27 @@ export function powerShellCommand(command: string, env: Record<string, string | 
 /** Codex's decision on an approval (CommandExecutionApprovalDecision, FileChangeApprovalDecision). */
 type Decision = string | Record<string, unknown>;
 
-/** What an approval offers, from its availableDecisions; all four when it names none (an older server, a file change). */
+/**
+ * What an approval offers, from its availableDecisions; all four when it names none (an older server, a file change).
+ * A Deny never ends the turn: it is always decline (codexDecision).
+ */
 export function approvalChoices(available: unknown): { decisions: Decision[]; choices: PermissionChoices } {
   const decisions: Decision[] = Array.isArray(available) ? available : ['accept', 'acceptForSession', 'decline', 'cancel'];
-  return { decisions, choices: { session: decisions.includes('acceptForSession'), denyEndsTurn: !decisions.includes('decline') } };
+  return { decisions, choices: { session: decisions.includes('acceptForSession'), denyEndsTurn: false } };
 }
 
 /**
  * Ledung's answer as Codex's decision, from what the request offered. Allow for this session is Codex's
  * acceptForSession only: its execpolicy amendment is a lasting rule for a command prefix in Codex's own rules, which
- * would let later commands with that prefix, sensitive ones too, run without reaching Ledung. Deny is decline, or
- * cancel when the request offers no decline (spike change 4).
+ * would let later commands with that prefix, sensitive ones too, run without reaching Ledung.
+ * Deny is always decline (issue #631): Codex 0.175's command approvals offer only accept and cancel, but its answer
+ * takes decline ("the agent will continue the turn") whatever was offered, and a real Codex 0.175 then skipped the
+ * command and went on. Cancel ended a Codex manager's turn at every call the judge referred to the person (#606's
+ * play check), so it is never sent.
  */
 export function codexDecision(answer: PermissionAnswer, decisions: readonly Decision[]): Decision {
   if (answer.behavior === 'allow') return answer.updatedPermissions?.length && decisions.includes('acceptForSession') ? 'acceptForSession' : 'accept';
-  return decisions.includes('decline') ? 'decline' : 'cancel';
+  return 'decline';
 }
 
 /** Ledung's tools as Codex's dynamic tools: each one's arguments as JSON Schema. */

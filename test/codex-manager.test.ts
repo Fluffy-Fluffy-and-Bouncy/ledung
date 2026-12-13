@@ -43,6 +43,8 @@ const SHIP_SENSITIVE = String.raw`\bnpm\s+run\s+publish:dev\b`;
 const DEPLOY = 'scripts/deploy.sh --stats';
 const DEPLOY_SENSITIVE = String.raw`\bdeploy\.sh\b`;
 const WITH_DECLINE = ['accept', 'acceptForSession', 'decline', 'cancel'];
+/** What a real Codex 0.175.0 offers on a command approval (the spike's Q1, #606's play check): no decline. */
+const REAL_OFFER = (command: string) => ['accept', { acceptWithExecpolicyAmendment: { execpolicy_amendment: command.split(' ') } }, 'cancel'];
 
 const HEAD = 'b4d1c0ffee5eed0123456789abcdef0123456789';
 const MOVED = 'c0ffee00000000000000000000000000000000ff';
@@ -170,9 +172,9 @@ async function connect(session: Session) {
   let id = 100;
   return {
     ...fake, conn, start, thread,
-    approve: (command: string, itemId: string) => {
+    approve: (command: string, itemId: string, availableDecisions: unknown[] = WITH_DECLINE) => {
       const rid = id++;
-      fake.codexSays({ method: 'item/commandExecution/requestApproval', id: rid, params: { itemId, threadId: 'th-1', turnId: 't1', command, cwd: folder, availableDecisions: WITH_DECLINE } });
+      fake.codexSays({ method: 'item/commandExecution/requestApproval', id: rid, params: { itemId, threadId: 'th-1', turnId: 't1', command, cwd: folder, availableDecisions } });
       return { rid, answer: () => fake.nextSent((m) => m.id === rid && m.result).then((m) => m.result.decision) };
     },
     patch: (file: string, itemId: string) => {
@@ -332,6 +334,22 @@ test('one the judge refers is a question to the person at once, and the manager\
   t.store.answerQuestion(q[0]!.id, 'Allow once', 'user');
   assert.equal(await c.approve(zsh('rm -rf build'), 'e2').answer(), 'accept');
   assert.equal(j.seen.length, 1, 'the retry ran on the person\'s answer, not the judge\'s');
+});
+
+test("one the judge refers, offered as real Codex 0.175 offers it (no decline), is declined, never cancelled: the manager's turn goes on (#631)", async () => {
+  const t = setup();
+  const j = judgeOf((r) => (r.input.command === 'rm -rf ../outside' ? { verdict: 'refer', reason: 'it deletes outside the project' } : { verdict: 'allow', reason: 'ordinary' }));
+  const c = await connect(t.make('cm', { judge: j.judge }));
+  // Cancel would end the turn (#606's play check: "turn_aborted"); decline skips the command and the turn goes on.
+  assert.equal(await c.approve(zsh('rm -rf ../outside'), 'e1', REAL_OFFER('rm -rf ../outside')).answer(), 'decline');
+  assert.ok(!c.sent.some((m) => m.result?.decision === 'cancel'), 'no cancel sent');
+  const q = t.refusals('cm');
+  assert.equal(q.length, 1, 'the person is asked');
+  // The person's Allow once runs the exact retry.
+  t.store.answerQuestion(q[0]!.id, 'Allow once', 'user');
+  assert.equal(await c.approve(zsh('rm -rf ../outside'), 'e2', REAL_OFFER('rm -rf ../outside')).answer(), 'accept', 'the person\'s Allow once runs the retry');
+  // A call the judge allows is still accept on the same offer.
+  assert.equal(await c.approve(zsh('ls'), 'e3', REAL_OFFER('ls')).answer(), 'accept');
 });
 
 test('a call too long to show the judge whole is referred unjudged; one that fits is judged', async () => {
