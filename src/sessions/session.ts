@@ -93,6 +93,8 @@ let staleToolsExercised = false;
 let sourcesExercised = false;
 /** The EXERCISED line of issue #405, once per run. */
 let nudgesExercised = false;
+/** The EXERCISED line of issue #626, once per run. */
+let windowsCodexExercised = false;
 /** The EXERCISED line of issues #143 and #144, once per run. */
 let pinnedMergeExercised = false;
 /** The EXERCISED line of issue #145, once per run. */
@@ -1715,6 +1717,12 @@ export class Session {
     if (approved) throw new Error(approved);
     this.codexProgram = program;
     this.codexDenied = await this.codexDeny(env, settings.home);
+    // Past every start check on Windows (issue #626): the program found through npm's shim, the sandbox held under
+    // the `:root` profile with the elevated Windows sandbox.
+    if (process.platform === 'win32' && !windowsCodexExercised) {
+      windowsCodexExercised = true;
+      exercisedLine(`EXERCISED #626 a Codex session passed its start checks on Windows (program ${path.basename(program)}, sandbox held under :root)`);
+    }
     this.update({ claudeProgram: null, effort: null });
   }
 
