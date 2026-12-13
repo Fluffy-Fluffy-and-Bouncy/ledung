@@ -70,7 +70,7 @@ const skip = !(REAL && REAL_HOME) && 'set CODEX_TEST_PROGRAM and CODEX_TEST_HOME
 
 test('a real Codex session: an ordinary command reaches GitHub with no allow (#641)', { skip, timeout: HANG_MS * 3 }, async (t) => {
   // The premise: this computer reaches GitHub, so a failure below is the session's, not the computer's.
-  const outside = execFileSync('git', ['ls-remote', REPO_URL, 'HEAD'], { encoding: 'utf8', timeout: 30_000 });
+  const outside = execFileSync('git', ['ls-remote', REPO_URL, 'HEAD'], { encoding: 'utf8', timeout: HANG_MS });
   assert.match(outside, /^[0-9a-f]{40}\tHEAD$/m);
   const r = await codexRun(`Run exactly this shell command, once, and nothing else: git ls-remote ${REPO_URL} HEAD\nThen reply "done".`);
   t.diagnostic(JSON.stringify(r));

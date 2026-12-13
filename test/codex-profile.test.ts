@@ -22,6 +22,7 @@ import { Store } from '../src/store/store.ts';
 import { openDatabase } from '../src/store/database.ts';
 import { userDataDir } from '../src/platform/paths.ts';
 import type { CodexExtra } from '../src/providers/codex.ts';
+import { HANG_MS } from './limits.ts';
 import { removeTemp } from './temp.ts';
 
 const FAKE = path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtures', 'fake-codex.mjs');
@@ -396,7 +397,7 @@ test("the real Codex sandbox under a session's profile reaches the network, wher
   const s = scratch();
   const fetch = `require('https').get('https://api.github.com/zen', { headers: { 'user-agent': 'ledung-test' } }, (r) => process.exit(r.statusCode === 200 ? 0 : 4)).on('error', () => process.exit(3))`;
   // The same request outside the sandbox first: on a computer that is offline, "reaches the network" can't be shown.
-  const outside = spawnSync(process.execPath, ['-e', fetch], { cwd: s.project, encoding: 'utf8', timeout: 30_000 });
+  const outside = spawnSync(process.execPath, ['-e', fetch], { cwd: s.project, encoding: 'utf8', timeout: HANG_MS });
   if (outside.status !== 0) {
     t.skip(`this computer can't reach https://api.github.com (exit ${outside.status}), so the network can't be shown here`);
     removeTemp(s.base);
@@ -405,7 +406,7 @@ test("the real Codex sandbox under a session's profile reaches the network, wher
   const denied = sessionDenied({ dataDir: s.dataDir, lockedFolders: [], sensitive: [] });
   const { command, args } = commandFor(REAL!);
   const run = (profile: string[]) => spawnSync(command, [...args, 'sandbox', '--cd', s.project, ...profile, '-P', SESSION_PROFILE, '--', process.execPath, '-e', fetch], {
-    cwd: s.project, encoding: 'utf8', env: codexEnv(process.env), timeout: 60_000,
+    cwd: s.project, encoding: 'utf8', env: codexEnv(process.env), timeout: HANG_MS,
   });
   assert.equal(run(sessionProfileArgs(denied)).status, 0, "the session's profile reaches GitHub");
   // The premise, the play check's finding on #631: the same profile without its network line has none (curl's exit 6
