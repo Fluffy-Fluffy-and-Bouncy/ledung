@@ -158,13 +158,17 @@ test("Codex's PowerShell wrapper on Windows is read as the command it runs; any 
   assert.equal(codexShellCommand(`'${PS}' -NoProfile -Command 'gh pr merge 12 -R o/r'`), 'gh pr merge 12 -R o/r');
   assert.equal(codexShellCommand(`'${PWSH}' -Command 'git status'`), 'git status', 'PowerShell 7, a login shell (no -NoProfile)');
   assert.equal(codexShellCommand(`'${PS}' -NoLogo -NoProfile -NonInteractive -c 'ls'`), 'ls');
-  assert.equal(codexShellCommand(`'${PS}' -NoProfile -Command 'Get-Content '"'"'a.txt'"'"''`), "Get-Content 'a.txt'", 'a quote inside');
   // PowerShell's own syntax is not unwrapped (self-check finding 1): read as a POSIX command it would be something else,
   // so `git log (Remove-Item …)` would pass a `git log` prefix grant while PowerShell runs Remove-Item.
-  for (const script of ['git log (Remove-Item -Recurse -Force C:\\x)', 'echo $env:X', 'git status; rm x', 'iex @a', 'ls {x}', 'git log a,b', 'echo `n', 'ls # c', 'ls > x', 'gh pr merge 12 -b x\u00a0--admin', 'gh pr merge 12 -b x\v--admin', 'gh pr merge 12 -t --% -b x', 'echo %PATH%']) {
+  for (const script of ['git log (Remove-Item -Recurse -Force C:\\x)', 'echo $env:X', 'git status; rm x', 'iex @a', 'ls {x}', 'git log a,b', 'echo `n', 'ls # c', 'ls > x', 'gh pr merge 12 -b x\u00a0--admin', 'gh pr merge 12 -b x\v--admin', 'gh pr merge 12 -t --% -b x', 'echo %PATH%', 'gh pr merge 12 -b "x --admin -t y"', 'gh pr merge 12 -t a\\ -b c']) {
     assert.equal(powerShellCommand(`'${PS}' -NoProfile -Command '${script}'`), null, script);
   }
   assert.equal(powerShellCommand(`'${PS}' -NoProfile -Command 'git log --oneline -3'`), 'git log --oneline -3', 'the plain form of the same is');
+  // Quotes reach a native program through Windows PowerShell 5.1's own command line (self-check round 3): an inner `"`
+  // unescaped, an empty argument dropped. So no quote inside is unwrapped, as Codex's join writes them.
+  assert.equal(powerShellCommand(`'${PS}' -NoProfile -Command 'Get-Content '"'"'a.txt'"'"''`), null, 'a single quote inside');
+  assert.equal(powerShellCommand(`'${PS}' -NoProfile -Command 'gh pr merge 12 -b '"'"''"'"' -t --admin'`), null, 'an empty argument');
+  assert.equal(powerShellCommand(`'${PS}' -NoProfile -Command 'gh pr merge 12 -b x -t y'`), 'gh pr merge 12 -b x -t y', 'the same without quotes is');
   // Only this computer's own Windows and Program Files folders (self-check finding 3): another drive's are anyone's.
   assert.equal(powerShellCommand(String.raw`'D:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe' -Command 'ls'`, {}), null);
   assert.equal(powerShellCommand(String.raw`'D:\Program Files\PowerShell\7\pwsh.exe' -Command 'ls'`, {}), null);

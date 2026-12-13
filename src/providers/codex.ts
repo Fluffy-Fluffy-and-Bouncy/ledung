@@ -156,7 +156,10 @@ function systemPowerShell(program: string, env: Record<string, string | undefine
 // And (self-check round 2) anything but printable ASCII, since PowerShell splits words at a no-break space, a vertical
 // tab and other spaces a POSIX reading keeps inside a word; and `%`, for `--%`, after which PowerShell passes the rest
 // raw (its quotes no longer group words) and expands %NAME%.
-const POWERSHELL_SPECIAL = /[$(){}@,;&|<>`#%]|[^\x20-\x7e]/;
+// And (self-check round 3) any quote or backslash: Windows PowerShell 5.1 rebuilds a native program's command line
+// without escaping an inner `"`, turns a trailing `\` before its added quote into an escape, and drops an empty
+// argument, so a quoted word can reach gh as several. With none, every word is bare and reaches it as written.
+const POWERSHELL_SPECIAL = /[$(){}@,;&|<>`#%'"\\]|[^\x20-\x7e]/;
 
 /**
  * The command in Codex's PowerShell wrapper (issue #626): on Windows Codex runs every command as
