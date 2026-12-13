@@ -201,9 +201,14 @@ test('the gh.exe follows the real gh: kept while it matches, replaced after an u
   const exe = path.join(dir, 'gh.exe');
   placeRealExe(root, dir, real);
   assert.equal(fs.statSync(exe).ino, fs.statSync(real).ino, 'a hard link to the real gh where one can be made');
-  const before = fs.statSync(exe).ino;
-  placeRealExe(root, dir, real);
-  assert.equal(fs.statSync(exe).ino, before, 'unchanged real gh: the same file kept');
+  // A new link to the same real gh has the same inode, so "kept" is shown by no link being made at all.
+  const linked: string[] = [];
+  const counting = (from: string, to: string) => {
+    linked.push(from);
+    fs.linkSync(from, to);
+  };
+  placeRealExe(root, dir, real, counting);
+  assert.deepEqual(linked, [], 'unchanged real gh: the same file kept, nothing linked again');
   writeRealExe(real, 'version 2, longer', 1_700_100_000);
   placeRealExe(root, dir, real);
   assert.equal(fs.readFileSync(exe, 'utf8'), 'version 2, longer', 'an updated gh replaces it');
@@ -213,19 +218,24 @@ test('the gh.exe follows the real gh: kept while it matches, replaced after an u
     throw Object.assign(new Error('cross-device link not permitted'), { code: 'EXDEV' });
   };
   const shared = () => fs.readdirSync(root).filter((f) => /^gh-real-[0-9a-f]{12}\.exe$/.test(f));
+  const sharedIno: number[] = [];
   for (const id of ['s2', 's3']) {
     const d = path.join(root, id);
     fs.mkdirSync(d, { recursive: true });
     placeRealExe(root, d, real, refuse);
+    sharedIno.push(fs.statSync(path.join(root, shared()[0]!)).ino);
     assert.equal(fs.readFileSync(path.join(d, 'gh.exe'), 'utf8'), 'version 2, longer');
     assert.notEqual(fs.statSync(path.join(d, 'gh.exe')).ino, fs.statSync(real).ino, `${id}: a copy, not a link`);
   }
   assert.equal(shared().length, 1, 'one shared copy for both sessions');
+  assert.equal(sharedIno[1], sharedIno[0], "the shared copy kept for the second session, not copied again");
+  // The positive branch: after an update below, the shared copy is a new file.
   const copy = path.join(root, shared()[0]!);
   assert.equal(Math.trunc(fs.statSync(copy).mtimeMs / 1000), 1_700_100_000, "the copy keeps the real gh's time, so it is seen as current");
   writeRealExe(real, 'version 3, longer still', 1_700_200_000);
   placeRealExe(root, path.join(root, 's3'), real, refuse);
   assert.equal(fs.readFileSync(path.join(root, 's3', 'gh.exe'), 'utf8'), 'version 3, longer still');
+  assert.notEqual(fs.statSync(path.join(root, shared()[0]!)).ino, sharedIno[0], 'an updated gh: a new shared copy');
   assert.equal(shared().length, 1, "the earlier version's shared copy removed");
   assert.equal(fs.readFileSync(path.join(root, shared()[0]!), 'utf8'), 'version 3, longer still');
   assert.deepEqual(fs.readdirSync(path.join(root, 's3')), ['gh.exe'], 'no temporary file left');
