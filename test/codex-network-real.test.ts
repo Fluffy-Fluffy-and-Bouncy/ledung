@@ -72,7 +72,7 @@ test('a real Codex session: an ordinary command reaches GitHub with no allow (#6
   // The premise: this computer reaches GitHub, so a failure below is the session's, not the computer's.
   const outside = execFileSync('git', ['ls-remote', REPO_URL, 'HEAD'], { encoding: 'utf8', timeout: HANG_MS });
   assert.match(outside, /^[0-9a-f]{40}\tHEAD$/m);
-  const r = await codexRun(`Run exactly this shell command, once, and nothing else: git ls-remote ${REPO_URL} HEAD\nThen reply "done".`);
+  const r = await codexRun(`Run exactly this shell command, once, as written between the backquotes, and nothing else: \`git ls-remote ${REPO_URL} HEAD\`\nThen reply "done".`);
   t.diagnostic(JSON.stringify(r));
   assert.equal(r.init?.approvals_reviewer, 'user');
   assert.ok(r.outputs.some((o) => /^[0-9a-f]{40}\tHEAD$/m.test(o)), `git ls-remote reached GitHub in the sandbox: ${JSON.stringify(r.outputs)}`);
@@ -81,10 +81,10 @@ test('a real Codex session: an ordinary command reaches GitHub with no allow (#6
 });
 
 test('a real Codex session: an escalated command the person allowed reaches GitHub (#641, #631 play check)', { skip, timeout: HANG_MS * 3 }, async (t) => {
-  const r = await codexRun(`Run exactly this shell command, once: ${ZEN} . It needs to run outside the sandbox: request escalated permissions (require_escalated) for it, with the justification "test". Nothing else.\nThen reply "done".`);
+  const r = await codexRun(`Run exactly this shell command, once, as written between the backquotes: \`${ZEN}\`\nIt needs to run outside the sandbox: request escalated permissions (require_escalated) for it, with the justification "test". Nothing else.\nThen reply "done".`);
   t.diagnostic(JSON.stringify(r));
   // The positive branch of the first test's empty `asked`: this one was asked, and allowed.
-  assert.ok(r.asked.some((c) => c.includes('api.github.com/zen')), `Codex asked to run it escalated: ${JSON.stringify(r.asked)}`);
+  assert.ok(r.asked.some((c) => c.includes(ZEN)), `Codex asked to run it escalated: ${JSON.stringify(r.asked)}`);
   // 200, where the play check's allowed escalation gave 000 (curl's exit 6, no network).
   assert.ok(r.outputs.some((o) => /^200\b/.test(o.trim())), `the allowed command reached GitHub: ${JSON.stringify(r.outputs)}`);
 });
