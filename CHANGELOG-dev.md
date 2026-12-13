@@ -9,6 +9,12 @@ together, are in [CHANGELOG.md](CHANGELOG.md). Online: https://projectledung.com
 ([docs/changes/README.md](docs/changes/README.md)); `npm run publish:dev` and `npm run publish:public` fold them in
 here under the version they publish, and push the result to main.
 
+## v6.13 — 2026-12-13 18:08 CET
+- Codex sessions and jobs start on Windows with Codex installed by npm: Ledung runs the script behind `codex.cmd` instead of failing to start it (#626)
+- On Windows, Codex's sandbox profile uses Codex's own name for the whole disk, which it accepts there; macOS is unchanged (#626)
+- When Codex's elevated Windows sandbox isn't set up, Ledung says so and how to set it up once, instead of a failed sandbox check (#626)
+- A Codex command on Windows, wrapped in PowerShell, is judged as the command it runs: an order, Allow once or a merge on your answer that names it applies (#626)
+
 ## v6.12 — 2026-12-13 08:42 CET
 - A project's manager can run on Codex: choose it under "Its agent" when you start the manager, on a computer where Ledung's check that an approved Codex command can't read a denied file has passed (#606)
 - A Codex manager's sensitive calls come to you as before; its other commands and file changes are decided by a second Codex, the judge, which allows them or sends them to you as a question while the manager goes on, each verdict shown in its transcript (#606)
