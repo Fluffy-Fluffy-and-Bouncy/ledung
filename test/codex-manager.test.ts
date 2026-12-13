@@ -30,8 +30,8 @@ import { shownPercent } from '../src/shared/usage-stop-text.ts';
 import { removeTemp } from './temp.ts';
 import { spawnSync } from 'node:child_process';
 import { codexHookEntry } from '../src/platform/paths.ts';
-import { HOOK_STATE_VAR, hookCommand, takeHeld } from '../src/providers/codex-hook.ts';
-import { codexHookTrust } from '../src/runners/codex-job.ts';
+import { HOOK_FAILED_DENY, HOOK_STATE_VAR, hookCommand, hookLauncher, takeHeld, writeHookLauncher } from '../src/providers/codex-hook.ts';
+import { codexHookRuns, codexHookTrust } from '../src/runners/codex-job.ts';
 import { WAIT_MS } from './limits.ts';
 
 /** codex_job's fake Codex program (test/fixtures/fake-codex.mjs). */
@@ -256,10 +256,11 @@ test("a Codex manager's start reads #603's record for a manager: refused where i
     // Premise: where it passed, the manager goes on past it too.
     const ok = await run(t.make('cm2', { program: FAKE, home, approvedRead: { platform: 'darwin', proofs: { darwin: 'held' } } }));
     assert.equal(ok.out, null);
-    // Even where it passed on Windows, a manager there does not start: Ledung's hook runs through /bin/sh, and a hook
-    // that can't start would let every command through (#631 self-check).
+    // Where it passed on Windows, a manager there goes on past it too: its hook no longer needs /bin/sh (#639), and the
+    // start ran the hook once and Codex listed it.
     const win = await run(t.make('cm3', { program: FAKE, home, approvedRead: { platform: 'win32', proofs: { win32: 'held' } } }));
-    assert.match(win.out ?? '', /runs through \/bin\/sh, which Windows doesn't have\), so the manager did not start/);
+    assert.equal(win.out, null);
+    assert.ok(win.steps.includes('app-server'), 'the hook\'s trust was read from Codex');
   } finally {
     if (was === undefined) delete process.env.FAKE_CODEX_LOG;
     else process.env.FAKE_CODEX_LOG = was;
@@ -373,16 +374,23 @@ test("one the judge refers, offered as real Codex 0.175 offers it (no decline), 
 
 /** Ledung's hook script as Codex runs it (codex-hook-main.ts): the call on stdin, the state file in its environment. */
 function runHook(env: Record<string, string>, command: string, toolUseId = 'exec-h') {
-  // On Windows, with no /bin/sh, the script itself: a Codex manager doesn't start there (codexPreflight), but the
-  // routing these tests check is the same.
-  const line = process.platform === 'win32' ? '' : hookCommand(process.execPath, codexHookEntry(false));
-  return hookRun(line, env, JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command }, tool_use_id: toolUseId }));
+  return hookRun(hookLine(process.execPath, codexHookEntry(false)), env, JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command }, tool_use_id: toolUseId }));
 }
 
-/** A hook command line run as Codex runs it, through the shell, with the call on stdin. */
+let launchers = 0;
+/** The hook's command line for this system: on Windows its launcher's path, the launcher written beside the tests (#639). */
+function hookLine(node: string, entry: string): string {
+  if (process.platform !== 'win32') return hookCommand(node, entry);
+  const launcher = path.join(folder, `hook-${++launchers}.cmd`);
+  writeHookLauncher(launcher, hookLauncher(node, entry));
+  return hookCommand(node, entry, { launcher });
+}
+
+/** A hook command line run as Codex runs it, through cmd.exe on Windows (#639) and the shell elsewhere, with the call on stdin. */
 function hookRun(line: string, env: Record<string, string>, input: string) {
-  const r = line ? spawnSync('/bin/sh', ['-c', line], { input, env: { ...process.env, ...env }, encoding: 'utf8' })
-    : spawnSync(process.execPath, [codexHookEntry(false)], { input, env: { ...process.env, ...env }, encoding: 'utf8' });
+  const r = process.platform === 'win32'
+    ? spawnSync(process.env.ComSpec || 'cmd.exe', ['/C', line], { input, env: { ...process.env, ...env }, encoding: 'utf8', windowsHide: true })
+    : spawnSync('/bin/sh', ['-c', line], { input, env: { ...process.env, ...env }, encoding: 'utf8' });
   assert.equal(r.status, 0, r.stderr);
   return r.stdout.trim() ? JSON.parse(r.stdout).hookSpecificOutput as { permissionDecision: string; permissionDecisionReason: string } : null;
 }
@@ -506,7 +514,7 @@ test("a Codex manager's hook-held command that away mode or an Allow always allo
   assert.equal(t.refusals('cm-pinned').length, 0);
 });
 
-test("Ledung's hook holds the command when it can't run or can't read the call: a real Codex runs it when a hook fails (#631 self-check)", { skip: process.platform === 'win32' && 'the hook runs through /bin/sh (Codex on Windows is #626)' }, () => {
+test("Ledung's hook holds the command when it can't run or can't read the call: a real Codex runs it when a hook fails (#631 self-check; on Windows through its launcher, #639)", () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ledung-hook-'));
   after(() => removeTemp(dir));
   const state = path.join(dir, 'state.json');
@@ -514,14 +522,55 @@ test("Ledung's hook holds the command when it can't run or can't read the call: 
   const env = { [HOOK_STATE_VAR]: state };
   const call = JSON.stringify({ tool_name: 'Bash', tool_input: { command: 'echo hi' }, tool_use_id: 'x' });
   // The script gone (a Node upgrade, an update replacing the release) or Node failing: held, not run.
-  assert.equal(hookRun(hookCommand(process.execPath, path.join(dir, 'gone.ts')), env, call)?.permissionDecision, 'deny');
-  assert.equal(hookRun(hookCommand(path.join(dir, 'no-node'), codexHookEntry(false)), env, call)?.permissionDecision, 'deny');
+  assert.equal(hookRun(hookLine(process.execPath, path.join(dir, 'gone.ts')), env, call)?.permissionDecision, 'deny');
+  assert.equal(hookRun(hookLine(path.join(dir, 'no-node'), codexHookEntry(false)), env, call)?.permissionDecision, 'deny');
   // A call it can't read, or a shell call without command text: held.
-  const line = hookCommand(process.execPath, codexHookEntry(false));
+  const line = hookLine(process.execPath, codexHookEntry(false));
   assert.equal(hookRun(line, env, 'not json')?.permissionDecision, 'deny');
   assert.equal(hookRun(line, env, JSON.stringify({ tool_name: 'Bash', tool_input: { command: ['rm', '-rf', '/'] } }))?.permissionDecision, 'deny');
   // An ordinary command with nothing on the list still runs.
   assert.equal(hookRun(line, env, call), null);
+});
+
+test("on Windows a Codex manager's hook is its launcher's plain path, and a path cmd.exe or quoting would read differently is refused (#639)", () => {
+  const node = String.raw`C:\Program Files\nodejs\node.exe`;
+  const entry = String.raw`C:\ledung\dist\codex-hook.js`;
+  const plain = String.raw`C:\Users\m\AppData\Roaming\Ledung\codex-hooks\s-1_a.cmd`;
+  // A plain path is the whole command: nothing in it for cmd.exe or a quoting rule to change (no /bin/sh).
+  assert.equal(hookCommand(node, entry, { platform: 'win32', launcher: plain }), plain);
+  assert.equal(hookCommand(node, entry, { platform: 'win32', launcher: String.raw`C:\Users\RUNNER~1\AppData\Local\Temp\x.cmd` }), String.raw`C:\Users\RUNNER~1\AppData\Local\Temp\x.cmd`);
+  // A space (quoted by Codex, or split if passed as it is), cmd.exe's own characters, letters outside ASCII, a share, none.
+  for (const launcher of [String.raw`C:\Users\Martin Toft\x.cmd`, String.raw`C:\a&b\x.cmd`, String.raw`C:\a(1)\x.cmd`, String.raw`C:\a%b%\x.cmd`, String.raw`C:\a^b\x.cmd`, String.raw`C:\Users\Mårten\x.cmd`, String.raw`\\server\share\x.cmd`, 'x.cmd', undefined]) {
+    assert.throws(() => hookCommand(node, entry, { platform: 'win32', launcher }), /launcher .* not in a folder whose path has only letters, digits/, String(launcher));
+  }
+  // Elsewhere the shell line as before (#631), whatever launcher is named.
+  assert.match(hookCommand('/usr/bin/node', '/ledung/hook.ts', { platform: 'darwin', launcher: plain }), /^\/bin\/sh -c '\/usr\/bin\/node \/ledung\/hook\.ts \|\| printf/);
+});
+
+test("the Windows launcher runs Node on the hook's script and prints the deny when that fails, with nothing of cmd.exe's own on stdout (#639)", () => {
+  const text = hookLauncher(String.raw`C:\Program Files\nodejs\node.exe`, String.raw`C:\a%b\codex-hook.js`);
+  // Batch files read `%` as a variable, so it is doubled; every line ends CRLF; `@echo off` keeps cmd.exe from printing
+  // the lines it runs, which Codex would read as the hook's answer.
+  assert.deepEqual(text.split('\r\n'), ['@echo off', String.raw`"C:\Program Files\nodejs\node.exe" "C:\a%%b\codex-hook.js" || echo ` + HOOK_FAILED_DENY, '']);
+  // The deny is echoed whole: none of the characters cmd.exe reads specially on an echo line (& | < > ^ % !).
+  assert.doesNotMatch(HOOK_FAILED_DENY, /[&|<>^%!]/);
+  assert.equal(JSON.parse(HOOK_FAILED_DENY).hookSpecificOutput.permissionDecision, 'deny');
+});
+
+test("a Codex manager's start runs its hook once as Codex would, and refuses a hook that can't run (#639)", async () => {
+  const dir = fs.mkdtempSync(path.join(folder, 'hook-runs-'));
+  // The hook as built for this system runs and holds the start check's call (on Windows through cmd.exe and its launcher).
+  await codexHookRuns(hookLine(process.execPath, codexHookEntry(false)));
+  // Its script gone, or Node gone: the launcher's own deny, which is not the hook running: refused.
+  await assert.rejects(codexHookRuns(hookLine(process.execPath, path.join(dir, 'gone.ts'))), /its check did not run here \(Node or its script could not run\)/);
+  await assert.rejects(codexHookRuns(hookLine(path.join(dir, 'no-node'), codexHookEntry(false))), /Node or its script could not run/);
+  // A command that answers nothing would let Codex run the call: refused.
+  await assert.rejects(codexHookRuns(process.platform === 'win32' ? 'rem' : 'true'), /its check did not run here \(it answered nothing\)/);
+  // A state named in Ledung's own environment is not passed on: the check's call is held, whatever that state allows.
+  const state = path.join(dir, 'state.json');
+  fs.writeFileSync(state, JSON.stringify({ rules: {}, allowed: [], heldMessage: 'held' }));
+  await codexHookRuns(hookLine(process.execPath, codexHookEntry(false)), process.platform, { ...process.env, [HOOK_STATE_VAR]: state });
+  assert.ok(!fs.existsSync(`${state}.held.jsonl`), 'the check noted nothing in a session\'s state');
 });
 
 test("only a manager's Codex gets Ledung's hook; a worker's approvals are its manager's as before", async () => {

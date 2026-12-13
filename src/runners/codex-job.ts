@@ -22,7 +22,7 @@ import { sessionEnv } from './runner.ts';
 import { commandFor } from './claude-program.ts';
 import { boundarySettings } from '../sessions/boundary.ts';
 import { localSecretsDir, oldLocalSecretsDir } from '../secrets/runtime.ts';
-import { ledungHook } from '../providers/codex-hook.ts';
+import { HOOK_CHECK_CALL, HOOK_STATE_VAR, hookCheckProblem, ledungHook } from '../providers/codex-hook.ts';
 
 /** The Codex version this was built and tested with (research report §4.6: pin it). Another one still runs. */
 export const CODEX_TESTED_VERSION = '0.175.0';
@@ -398,6 +398,31 @@ export async function runCodexJudge(o: { program: string; home?: string; model?:
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
+}
+
+/** How long the start check of Ledung's hook may take (codexHookRuns): one Node start. */
+export const HOOK_RUN_TIMEOUT_MS = 15_000;
+
+/**
+ * Runs Ledung's hook once at a Codex manager's start, the way Codex runs a hook's command (issue #639): through
+ * cmd.exe (`%ComSpec% /C`) on Windows, the shell elsewhere, with a call and no state named, which the hook holds. Throws
+ * unless the hook itself ran and held it (hookCheckProblem): a hook that can't run here would let Codex run every
+ * command, so the manager does not start.
+ */
+export async function codexHookRuns(command: string, platform: NodeJS.Platform = process.platform, baseEnv: NodeJS.ProcessEnv = process.env): Promise<void> {
+  const [shell, args] = platform === 'win32' ? [baseEnv.ComSpec || baseEnv.COMSPEC || 'cmd.exe', ['/C', command]] : ['/bin/sh', ['-c', command]];
+  const env = { ...baseEnv };
+  delete env[HOOK_STATE_VAR];
+  const out = await new Promise<string>((resolve, reject) => {
+    const child = execFile(shell, args, { env, windowsHide: true, timeout: HOOK_RUN_TIMEOUT_MS, encoding: 'utf8' }, (e, stdout) => {
+      if (e && (e as NodeJS.ErrnoException).code === 'ENOENT') reject(new Error(`${shell} was not found`));
+      else if (e?.killed) reject(new Error(`it did not answer within ${HOOK_RUN_TIMEOUT_MS / 1000} s`));
+      else resolve(stdout);
+    });
+    child.stdin?.end(HOOK_CHECK_CALL);
+  });
+  const problem = hookCheckProblem(out);
+  if (problem) throw new Error(`its check did not run here (${problem})`);
 }
 
 /** How long reading a hook's trust from Codex may take (issue #631): an app-server's start and one request. */

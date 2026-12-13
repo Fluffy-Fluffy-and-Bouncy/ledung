@@ -62,13 +62,13 @@ import type { StandInSession } from '../gh/stand-in.ts';
 import { airgapEnvironment, airgapSettings, airgapTempFolder, makeAirgapTempFolder, othersSettings, versionProblem, withAirgapSettings, withOthersSettings } from '../projects/lockdown.ts';
 import { codexHookEntry, userDataDir } from '../platform/paths.ts';
 import { CODEX_INTERNAL_TYPES, codexMessage } from '../providers/codex.ts';
-import { canaryFile, codexDenied, codexEnv, codexHookTrust, codexRefusal, ELEVATED_SANDBOX_MISSING, elevatedSandboxHelp, findCodex, runCodexJob, runCodexJudge, sandboxCheck, signedIn, signInHelp, type CodexResult, type CodexSettings } from '../runners/codex-job.ts';
+import { canaryFile, codexDenied, codexEnv, codexHookRuns, codexHookTrust, codexRefusal, ELEVATED_SANDBOX_MISSING, elevatedSandboxHelp, findCodex, runCodexJob, runCodexJudge, sandboxCheck, signedIn, signInHelp, type CodexResult, type CodexSettings } from '../runners/codex-job.ts';
 import {
   APPROVED_READ, approvedReadManagerRefusal, approvedReadRefusal, CODEX_UNSEEN_NOTE, codexHoldsNote, codexHomeOf, codexSearchCutNote, codexUserConfig, MAX_ENTRIES, SESSION_PROFILE, sensitiveFiles, sessionDenied,
   sessionProfileArgs, userConfigRefusal,
 } from '../providers/codex-profile.ts';
 import { MERGE_PATTERN } from '../shared/sensitive-suggestions.ts';
-import { HOOK_STATE_VAR, hookCommand, hookFlag, hookTrustFlag, takeHeld, writeHookState, type HeldCommand } from '../providers/codex-hook.ts';
+import { HOOK_STATE_VAR, hookCommand, hookFlag, hookLauncher, hookTrustFlag, takeHeld, writeHookLauncher, writeHookState, type HeldCommand } from '../providers/codex-hook.ts';
 import { judgedCall, judgeInputCut, judgePrompt, JUDGE_INPUT_MAX, JUDGE_SCHEMA, parseVerdict, type Judge, type JudgeRequest, type JudgeVerdict } from './judge.ts';
 import { claudeAgentsAppend, codexDeveloperInstructions, codexInstructionsNote, codexPassedFiles, type PassedFile } from '../providers/agent-instructions.ts';
 import { startShell, SHELL_TIMEOUT_MS, type ShellKind, type ShellRun } from '../runners/shell-run.ts';
@@ -96,6 +96,8 @@ let sourcesExercised = false;
 let nudgesExercised = false;
 /** The EXERCISED line of issue #626, once per run. */
 let windowsCodexExercised = false;
+/** The EXERCISED line of issue #639, once per run. */
+let windowsHookExercised = false;
 /** The EXERCISED line of issues #143 and #144, once per run. */
 let pinnedMergeExercised = false;
 /** The EXERCISED line of issue #145, once per run. */
@@ -1739,10 +1741,14 @@ export class Session {
     // hash Codex itself gives it. Without it the manager doesn't start, as its sensitive commands would run unchecked.
     if (manager) {
       try {
-        // The hook runs through /bin/sh (hookCommand), which Windows doesn't have, and a hook that can't start lets
-        // every command through (self-check of #631; Codex on Windows is #626).
-        if (platform === 'win32') throw new Error("its check runs through /bin/sh, which Windows doesn't have");
+        // A hook that can't start lets every command through (self-check of #631), so it is run once here as Codex runs
+        // it, on Windows through its launcher and cmd.exe (issue #639), and must hold a call it can't check.
         const command = this.codexHookCommand();
+        await codexHookRuns(command);
+        if (process.platform === 'win32' && !windowsHookExercised) {
+          windowsHookExercised = true;
+          exercisedLine(`EXERCISED #639 a Codex manager's hook ran through its launcher and cmd.exe on Windows and held its start check`);
+        }
         const trust = await codexHookTrust({ program, home: settings.home, cwd: this.runner.cwd, hookArgs: hookFlag(command), command });
         this.codexHookArgs = [...hookFlag(command), ...hookTrustFlag(trust.key, trust.hash)];
       } catch (e) {
@@ -2721,9 +2727,20 @@ export class Session {
     return this.holdForUser(toolName, input, opts, null, rule, 'prompt');
   }
 
-  /** The hook's command line (issue #631): this Node running Ledung's hook script. */
+  /**
+   * The hook's command line (issue #631): this Node running Ledung's hook script. On Windows (issue #639) the path of its
+   * launcher beside the state file, written again here so it names this Node and release; a write that fails leaves
+   * the old launcher, which holds every command if its Node or script is gone, and the start check catches.
+   */
   private codexHookCommand(): string {
-    return hookCommand(process.execPath, codexHookEntry());
+    if (process.platform !== 'win32') return hookCommand(process.execPath, codexHookEntry());
+    const launcher = this.hookStateFile().replace(/\.json$/, '.cmd');
+    try {
+      writeHookLauncher(launcher, hookLauncher(process.execPath, codexHookEntry()));
+    } catch (e) {
+      console.log(`Codex manager ${this.id}: its hook's launcher was not written again (${(e as Error).message})`);
+    }
+    return hookCommand(process.execPath, codexHookEntry(), { platform: 'win32', launcher });
   }
 
   /** The hook's state file (issue #631): in Ledung's data folder, which the session's commands can't read or write. */
