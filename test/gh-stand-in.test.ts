@@ -10,7 +10,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { apiCall, bodySource, classify, marker, signBody, type StandInSession } from '../src/gh/stand-in.ts';
-import { findRealGh, installStandIn, pathKey, shellScript, standInRoot, updateStandIn, withStandIn } from '../src/gh/install.ts';
+import { findRealGh, installStandIn, pathKey, placeRealExe, shellScript, standInRoot, updateStandIn, withStandIn, writeStandInFolder } from '../src/gh/install.ts';
 import { ghStandInEntry } from '../src/platform/paths.ts';
 import { LEDUNG_DEFAULT_SIGNATURE, standInTexts } from '../src/shared/signature.ts';
 import { removeTemp } from './temp.ts';
@@ -160,6 +160,75 @@ test('a session gets its own script and file; a changed signature rewrites only 
   } finally {
     removeTemp(standInRoot(data));
   }
+});
+
+// --- Windows: the real gh.exe beside the script (#643) -------------------------------------------------------------
+
+/** A stand-in for the real gh.exe: a file of known text and time, replaced whole as an update replaces it. */
+function writeRealExe(file: string, text: string, seconds: number): void {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(`${file}.new`, text);
+  fs.utimesSync(`${file}.new`, seconds, seconds);
+  fs.renameSync(`${file}.new`, file);
+}
+
+test("on Windows a session's folder also holds the real gh.exe, so PowerShell and cmd run gh, not the script; elsewhere only the script and its file", () => {
+  const root = path.join(base, 'layout', 'ledung-gh-test');
+  const real = path.join(base, 'layout', 'GitHub CLI', 'gh.exe');
+  writeRealExe(real, 'the real gh, version 1', 1_700_000_000);
+  const session = { texts: { newIssue: 'n', issueComment: '', prComment: '', pr: 'p' }, record: true, run: 'run-1' };
+  // PowerShell ranks gh.exe before the extensionless gh in one folder, cmd never runs the extensionless one, and Git
+  // Bash prefers it over gh.exe: all three files, the script still the signing one.
+  const win = writeStandInFolder({ root, sessionId: 'win', real, session, platform: 'win32' });
+  assert.deepEqual(fs.readdirSync(win).sort(), ['gh', 'gh.exe', 'session.json']);
+  assert.equal(fs.readFileSync(path.join(win, 'gh.exe'), 'utf8'), 'the real gh, version 1');
+  assert.match(fs.readFileSync(path.join(win, 'gh'), 'utf8'), /^#!\/bin\/sh\n/);
+  assert.deepEqual((JSON.parse(fs.readFileSync(path.join(win, 'session.json'), 'utf8')) as StandInSession).real, [real]);
+  // The script runs the real gh by a path Git Bash takes (C:/x, not C:\x): the Windows form of the script.
+  assert.ok(fs.readFileSync(path.join(win, 'gh'), 'utf8').includes(`first='${real.replace(/\\/g, '/')}'`));
+  for (const platform of ['darwin', 'linux'] as const) {
+    const dir = writeStandInFolder({ root, sessionId: platform, real, session, platform });
+    assert.deepEqual(fs.readdirSync(dir).sort(), ['gh', 'session.json'], `${platform}: no gh.exe`);
+  }
+});
+
+test('the gh.exe follows the real gh: kept while it matches, replaced after an update; where a link is refused, one shared copy', () => {
+  const root = path.join(base, 'follow', 'ledung-gh-test');
+  const real = path.join(base, 'follow', 'GitHub CLI', 'gh.exe');
+  writeRealExe(real, 'version 1', 1_700_000_000);
+  const dir = path.join(root, 's1');
+  fs.mkdirSync(dir, { recursive: true });
+  const exe = path.join(dir, 'gh.exe');
+  placeRealExe(root, dir, real);
+  assert.equal(fs.statSync(exe).ino, fs.statSync(real).ino, 'a hard link to the real gh where one can be made');
+  const before = fs.statSync(exe).ino;
+  placeRealExe(root, dir, real);
+  assert.equal(fs.statSync(exe).ino, before, 'unchanged real gh: the same file kept');
+  writeRealExe(real, 'version 2, longer', 1_700_100_000);
+  placeRealExe(root, dir, real);
+  assert.equal(fs.readFileSync(exe, 'utf8'), 'version 2, longer', 'an updated gh replaces it');
+
+  // A refused link (another drive): a copy in the root, shared, its time kept, and the sessions' gh.exe from it.
+  const refuse = () => {
+    throw Object.assign(new Error('cross-device link not permitted'), { code: 'EXDEV' });
+  };
+  const shared = () => fs.readdirSync(root).filter((f) => /^gh-real-[0-9a-f]{12}\.exe$/.test(f));
+  for (const id of ['s2', 's3']) {
+    const d = path.join(root, id);
+    fs.mkdirSync(d, { recursive: true });
+    placeRealExe(root, d, real, refuse);
+    assert.equal(fs.readFileSync(path.join(d, 'gh.exe'), 'utf8'), 'version 2, longer');
+    assert.notEqual(fs.statSync(path.join(d, 'gh.exe')).ino, fs.statSync(real).ino, `${id}: a copy, not a link`);
+  }
+  assert.equal(shared().length, 1, 'one shared copy for both sessions');
+  const copy = path.join(root, shared()[0]!);
+  assert.equal(Math.trunc(fs.statSync(copy).mtimeMs / 1000), 1_700_100_000, "the copy keeps the real gh's time, so it is seen as current");
+  writeRealExe(real, 'version 3, longer still', 1_700_200_000);
+  placeRealExe(root, path.join(root, 's3'), real, refuse);
+  assert.equal(fs.readFileSync(path.join(root, 's3', 'gh.exe'), 'utf8'), 'version 3, longer still');
+  assert.equal(shared().length, 1, "the earlier version's shared copy removed");
+  assert.equal(fs.readFileSync(path.join(root, shared()[0]!), 'utf8'), 'version 3, longer still');
+  assert.deepEqual(fs.readdirSync(path.join(root, 's3')), ['gh.exe'], 'no temporary file left');
 });
 
 // --- The script against a fake real gh ---------------------------------------------------------------------------
