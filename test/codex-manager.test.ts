@@ -267,6 +267,37 @@ test("a Codex manager's start reads #603's record for a manager: refused where i
   }
 });
 
+test("a Codex manager whose hook can't run on this computer does not start; one whose hook runs does (#639 test review)", async () => {
+  const t = setup();
+  const log = path.join(folder, 'fake-codex-calls-639.jsonl');
+  const home = fs.mkdtempSync(path.join(folder, 'codex-home-'));
+  const was = process.env.FAKE_CODEX_LOG;
+  process.env.FAKE_CODEX_LOG = log;
+  const approvedRead = { platform: process.platform, proofs: { [process.platform]: 'held' as const } };
+  const run = async (s: Session) => {
+    fs.rmSync(log, { force: true });
+    const out = await (s as unknown as { codexPreflight(): Promise<void> }).codexPreflight().then(() => null, (e: Error) => e.message);
+    const steps = fs.existsSync(log) ? fs.readFileSync(log, 'utf8').trim().split('\n').map((l) => JSON.parse(l).args[0] as string) : [];
+    return { out, steps };
+  };
+  try {
+    // Premise (positive branch): the hook as built here runs, and the manager starts, its trust read from Codex.
+    const ok = await run(t.make('cm-hook-ok', { program: FAKE, home, approvedRead }));
+    assert.equal(ok.out, null);
+    assert.ok(ok.steps.includes('app-server'));
+    // The same start with the hook's Node gone (a Node upgrade): the real start check runs it and refuses the manager
+    // before Codex is given the hook. Only the session's hook command is changed; Codex's own start is untouched.
+    const broken = t.make('cm-hook-broken', { program: FAKE, home, approvedRead });
+    (broken as unknown as { codexHookCommand(): string }).codexHookCommand = () => hookLine(path.join(folder, 'no-node-here'), codexHookEntry(false));
+    const no = await run(broken);
+    assert.match(no.out ?? '', /^Ledung could not set up its check of this Codex manager's sensitive commands \(its check did not run here \(Node or its script could not run\)\), so the manager did not start\.$/);
+    assert.ok(!no.steps.includes('app-server'), 'refused before the hook was given to Codex');
+  } finally {
+    if (was === undefined) delete process.env.FAKE_CODEX_LOG;
+    else process.env.FAKE_CODEX_LOG = was;
+  }
+});
+
 test('the Ledung Helper is refused on Codex at its start; a manager is not', async () => {
   const t = setup();
   const preflight = (s: Session) => (s as unknown as { codexPreflight(): Promise<void> }).codexPreflight();
