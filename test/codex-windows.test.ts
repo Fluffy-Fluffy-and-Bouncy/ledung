@@ -159,7 +159,17 @@ test("Codex's PowerShell wrapper on Windows is read as the command it runs; any 
   assert.equal(codexShellCommand(`'${PWSH}' -Command 'git status'`), 'git status', 'PowerShell 7, a login shell (no -NoProfile)');
   assert.equal(codexShellCommand(`'${PS}' -NoLogo -NoProfile -NonInteractive -c 'ls'`), 'ls');
   assert.equal(codexShellCommand(`'${PS}' -NoProfile -Command 'Get-Content '"'"'a.txt'"'"''`), "Get-Content 'a.txt'", 'a quote inside');
-  assert.equal(codexShellCommand(`'${PS}' -NoProfile -Command '$env:X = 1'`), '$env:X = 1', 'PowerShell text in single quotes is as written');
+  // PowerShell's own syntax is not unwrapped (self-check finding 1): read as a POSIX command it would be something else,
+  // so `git log (Remove-Item …)` would pass a `git log` prefix grant while PowerShell runs Remove-Item.
+  for (const script of ['git log (Remove-Item -Recurse -Force C:\\x)', 'echo $env:X', 'git status; rm x', 'iex @a', 'ls {x}', 'git log a,b', 'echo `n', 'ls # c', 'ls > x']) {
+    assert.equal(powerShellCommand(`'${PS}' -NoProfile -Command '${script}'`), null, script);
+  }
+  assert.equal(powerShellCommand(`'${PS}' -NoProfile -Command 'git log --oneline -3'`), 'git log --oneline -3', 'the plain form of the same is');
+  // Only this computer's own Windows and Program Files folders (self-check finding 3): another drive's are anyone's.
+  assert.equal(powerShellCommand(String.raw`'D:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe' -Command 'ls'`, {}), null);
+  assert.equal(powerShellCommand(String.raw`'D:\Program Files\PowerShell\7\pwsh.exe' -Command 'ls'`, {}), null);
+  assert.equal(powerShellCommand(String.raw`'D:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe' -Command 'ls'`, { SystemRoot: 'D:\\Windows' }), 'ls', 'where this computer keeps Windows');
+  assert.equal(powerShellCommand(String.raw`'E:\Apps\PowerShell\7\pwsh.exe' -Command 'ls'`, { ProgramFiles: 'E:\\Apps' }), 'ls', 'where this computer keeps its programs');
   // Not the wrapper's form: judged as sent.
   assert.equal(powerShellCommand(`powershell.exe -NoProfile -Command 'ls'`), null, 'a bare name: Windows looks in the current folder first');
   assert.equal(powerShellCommand(String.raw`'C:\Users\me\project\powershell.exe' -Command 'ls'`), null, 'not where an installer puts it');

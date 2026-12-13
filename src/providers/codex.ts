@@ -131,26 +131,44 @@ function shellWords(line: string): string[] | null {
 }
 
 /**
- * Windows PowerShell and PowerShell 7 where an installer puts them: folders only an administrator can write to, so the
- * program is the shell and not a file the session wrote (self-check finding 1 of #604). A bare `powershell.exe` is
- * not one: Windows looks for it in the current folder first.
+ * Whether `program` is Windows PowerShell or PowerShell 7 where the system keeps them: under this computer's own
+ * Windows folder (SystemRoot) or Program Files, which only an administrator can write to, so the program is the shell
+ * and not a file the session wrote (self-check finding 1 of #604). Not another drive's `X:\Windows` (an ordinary user
+ * can make one; self-check finding 3 of #626), nor a bare `powershell.exe`, which Windows looks for in the current
+ * folder first.
  */
-const POWERSHELL = /^[a-z]:\\(?:windows\\(?:system32|syswow64)\\windowspowershell\\v1\.0\\powershell\.exe|program files\\powershell\\\d+(?:-preview)?\\pwsh\.exe)$/i;
+function systemPowerShell(program: string, env: Record<string, string | undefined>): boolean {
+  const lower = (s: string) => s.toLowerCase().replace(/\\+$/, '');
+  const windows = lower(env.SystemRoot ?? env.SYSTEMROOT ?? 'C:\\Windows');
+  const programFiles = [env.ProgramFiles ?? env.PROGRAMFILES ?? 'C:\\Program Files', env.ProgramW6432].filter((d): d is string => !!d).map(lower);
+  const p = program.toLowerCase();
+  if (['system32', 'syswow64'].some((d) => p === `${windows}\\${d}\\windowspowershell\\v1.0\\powershell.exe`)) return true;
+  return programFiles.some((d) => p.startsWith(`${d}\\powershell\\`) && /^\d+(?:-preview)?\\pwsh\.exe$/.test(p.slice(d.length + '\\powershell\\'.length)));
+}
+
+/**
+ * What PowerShell reads differently from a plain command line (self-check finding 1 of #626): variables and
+ * subexpressions (`$`, `(`), script blocks, splatting and arrays (`{`, `@`, `,`), chaining and redirection, its escape
+ * character and comments. A script without any of them runs one native command with the words as written; Ledung's
+ * checks, written for POSIX shells, would read a script with them as something it is not (`git log (Remove-Item …)`
+ * would pass a `git log` prefix grant), so such a script is not unwrapped.
+ */
+const POWERSHELL_SPECIAL = /[$(){}@,;&|<>`#\n\r]/;
 
 /**
  * The command in Codex's PowerShell wrapper (issue #626): on Windows Codex runs every command as
- * `<powershell> [-NoProfile] -Command '<command>'`, joined as POSIX shells quote it. Only a PowerShell in its
- * installed place (POWERSHELL), any of -NoLogo, -NoProfile, -NonInteractive, then -Command (or -c) and one word;
- * anything else is null.
+ * `<powershell> [-NoProfile] -Command '<command>'`, joined as POSIX shells quote it. Only the system's PowerShell
+ * (systemPowerShell), any of -NoLogo, -NoProfile, -NonInteractive, then -Command (or -c) and one word that is a plain
+ * command (POWERSHELL_SPECIAL); anything else is null, and the command is judged as sent.
  */
-export function powerShellCommand(command: string): string | null {
+export function powerShellCommand(command: string, env: Record<string, string | undefined> = process.env): string | null {
   const words = shellWords(command);
-  if (!words || words.length < 3 || !POWERSHELL.test(words[0]!)) return null;
+  if (!words || words.length < 3 || !systemPowerShell(words[0]!, env)) return null;
   let i = 1;
   while (i < words.length && /^-(?:NoLogo|NoProfile|NonInteractive)$/i.test(words[i]!)) i++;
   if (!/^-(?:Command|c)$/i.test(words[i] ?? '') || words.length !== i + 2) return null;
   const inner = words[i + 1]!;
-  return inner.trim() ? inner : null;
+  return inner.trim() && !POWERSHELL_SPECIAL.test(inner) ? inner : null;
 }
 
 /** Codex's decision on an approval (CommandExecutionApprovalDecision, FileChangeApprovalDecision). */

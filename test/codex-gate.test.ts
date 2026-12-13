@@ -675,3 +675,19 @@ test("an order and a merge on the person's answer that name the plain command co
   assert.equal(await m.approve(ps('gh pr merge 12 -R o/r --merge'), 'exec-2').answer(), 'accept');
   assert.ok(t.store.listMessages('cm', { limit: 50 }).some((x) => x.kind === 'event' && /Merge of #12 allowed/.test(String(x.data.text))));
 });
+
+test("a manager's prefix grant covers a PowerShell-wrapped plain command, never one with PowerShell's own syntax in it (#626, self-check finding 1)", async () => {
+  const t = setup();
+  t.store.addGrant('mgr', 'Bash', 'git log:*', 'user');
+  const worker = t.make('w');
+  const c = await connect(worker);
+  // The plain command: the grant covers it, unasked.
+  assert.equal(await c.approve(ps('git log --oneline -3'), 'exec-1').answer(), 'accept', 'the plain form is covered');
+  // A subexpression PowerShell would run: judged as sent, so the grant does not cover it, and it is asked.
+  const sub = c.approve(ps('git log (Remove-Item -Recurse -Force C:\\x)'), 'exec-2');
+  await tick();
+  const asked = t.store.pendingPermissions().filter((p) => p.sessionId === 'w');
+  assert.equal(asked.length, 1, 'asked');
+  assert.match(String(asked[0]!.input.command), /powershell\.exe' -NoProfile -Command 'git log \(Remove-Item/, 'with the whole wrapper');
+  assert.equal(c.answered(sub.rid), false);
+});
