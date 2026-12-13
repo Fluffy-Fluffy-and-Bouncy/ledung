@@ -60,14 +60,15 @@ import { attributionSetting, modelDisplayName, standInTexts, trackerText, type S
 import { installStandIn, updateStandIn, withStandIn } from '../gh/install.ts';
 import type { StandInSession } from '../gh/stand-in.ts';
 import { airgapEnvironment, airgapSettings, airgapTempFolder, makeAirgapTempFolder, othersSettings, versionProblem, withAirgapSettings, withOthersSettings } from '../projects/lockdown.ts';
-import { userDataDir } from '../platform/paths.ts';
+import { codexHookEntry, userDataDir } from '../platform/paths.ts';
 import { CODEX_INTERNAL_TYPES, codexMessage } from '../providers/codex.ts';
-import { canaryFile, codexDenied, codexEnv, codexRefusal, ELEVATED_SANDBOX_MISSING, elevatedSandboxHelp, findCodex, runCodexJob, runCodexJudge, sandboxCheck, signedIn, signInHelp, type CodexResult, type CodexSettings } from '../runners/codex-job.ts';
+import { canaryFile, codexDenied, codexEnv, codexHookTrust, codexRefusal, ELEVATED_SANDBOX_MISSING, elevatedSandboxHelp, findCodex, runCodexJob, runCodexJudge, sandboxCheck, signedIn, signInHelp, type CodexResult, type CodexSettings } from '../runners/codex-job.ts';
 import {
   APPROVED_READ, approvedReadManagerRefusal, approvedReadRefusal, CODEX_UNSEEN_NOTE, codexHoldsNote, codexHomeOf, codexSearchCutNote, codexUserConfig, MAX_ENTRIES, SESSION_PROFILE, sensitiveFiles, sessionDenied,
   sessionProfileArgs, userConfigRefusal,
 } from '../providers/codex-profile.ts';
 import { MERGE_PATTERN } from '../shared/sensitive-suggestions.ts';
+import { HOOK_STATE_VAR, hookCommand, hookFlag, hookTrustFlag, takeHeld, writeHookState, type HeldCommand } from '../providers/codex-hook.ts';
 import { judgedCall, judgeInputCut, judgePrompt, JUDGE_INPUT_MAX, JUDGE_SCHEMA, parseVerdict, type Judge, type JudgeRequest, type JudgeVerdict } from './judge.ts';
 import { claudeAgentsAppend, codexDeveloperInstructions, codexInstructionsNote, codexPassedFiles, type PassedFile } from '../providers/agent-instructions.ts';
 import { startShell, SHELL_TIMEOUT_MS, type ShellKind, type ShellRun } from '../runners/shell-run.ts';
@@ -114,6 +115,15 @@ export const CODEX_STALE_TOOLS_NOTE =
 export const CODEX_AWAY_MERGE_LINE = 'Send a merge as `gh pr merge <PR link> --match-head-commit <head sha>`: away mode runs one only pinned to the head its floors were read at, and Ledung tells you the exact command when yours differs.';
 /** #606's EXERCISED line, once per run: a Codex manager's ordinary approval was decided by the judge. */
 let judgeExercised = false;
+/** #631's EXERCISED line, once per run: Ledung's hook held a Codex manager's sensitive command, and Ledung routed it. */
+let hookExercised = false;
+/**
+ * How long Ledung's allow of a command its hook held lets that exact command past the hook (issue #631): Codex may run
+ * it in its sandbox first and then ask to run it outside, two calls the hook sees for one.
+ */
+export const HOOK_ALLOW_MS = 10 * 60_000;
+/** The request id a held command's routing carries (issue #631), so its question is marked as the hook's. */
+const HOOK_REQUEST = 'codex-hook:';
 
 /** Notes for after a call, one per line; undefined when there are none. */
 function joinNotes(...notes: (string | undefined)[]): string | undefined {
@@ -587,6 +597,12 @@ export class Session {
   private readonly codex: NonNullable<SessionOptions['codex']> | null;
   /** Who decides a Codex manager's ordinary approvals (issue #606). */
   private readonly judge: Judge;
+  /** The `-c` flags giving and trusting Ledung's hook (issue #631): a Codex manager's, from its start checks. */
+  private codexHookArgs: string[] | null = null;
+  /** Commands Ledung allowed past its hook, until a time (issue #631, HOOK_ALLOW_MS). */
+  private readonly hookAllowed = new Map<string, number>();
+  /** The one approval each of those may still use, until the same time. */
+  private readonly hookApprovals = new Map<string, number>();
   /** What the start's approved-read check reads (#603, #606). */
   private readonly approvedRead: NonNullable<SessionOptions['approvedRead']>;
   private readonly codexPlatform: NodeJS.Platform;
@@ -1721,6 +1737,20 @@ export class Session {
     if (approved) throw new Error(approved);
     this.codexProgram = program;
     this.codexDenied = await this.codexDeny(env, settings.home);
+    // A manager's sensitive commands meet Ledung's check before Codex runs them (issue #631): its hook, trusted with the
+    // hash Codex itself gives it. Without it the manager doesn't start, as its sensitive commands would run unchecked.
+    if (manager) {
+      try {
+        // The hook runs through /bin/sh (hookCommand), which Windows doesn't have, and a hook that can't start lets
+        // every command through (self-check of #631; Codex on Windows is #626).
+        if (platform === 'win32') throw new Error("its check runs through /bin/sh, which Windows doesn't have");
+        const command = this.codexHookCommand();
+        const trust = await codexHookTrust({ program, home: settings.home, cwd: this.runner.cwd, hookArgs: hookFlag(command), command });
+        this.codexHookArgs = [...hookFlag(command), ...hookTrustFlag(trust.key, trust.hash)];
+      } catch (e) {
+        throw new Error(`Ledung could not set up its check of this Codex manager's sensitive commands (${(e as Error).message}), so the manager did not start.`);
+      }
+    }
     // Past every start check on Windows (issue #626): the program found through npm's shim, the sandbox held under
     // the `:root` profile with the elevated Windows sandbox.
     if (process.platform === 'win32' && !windowsCodexExercised) {
@@ -1779,6 +1809,15 @@ export class Session {
       },
     };
     if (this.attachTo && !extra.reattachThread) throw new Error('The Codex thread this session ran is not known, so it cannot be reconnected.');
+    // A manager's commands pass Ledung's hook (issue #631). A reattached app-server keeps the hook it started with; the
+    // state is written again here, so a Ledung restart keeps the list current.
+    if (this.store.getSession(this.id)?.role === 'manager') {
+      this.writeHookState();
+      extra.hook = {
+        args: this.attachTo ? [] : this.codexHookArgs ?? [], env: { [HOOK_STATE_VAR]: this.hookStateFile() }, command: this.codexHookCommand(),
+        held: () => void this.codexHookHeld(),
+      };
+    }
     // A new process gets the list codexPreflight checked (#581). A reattached thread keeps the profile it was opened
     // with, but a clear opens a new thread, so it gets the list too (self-check finding 1); its sandbox was checked at
     // the start, on this computer.
@@ -2054,6 +2093,8 @@ export class Session {
    * Claude Code takes them through its UserPromptSubmit hook, Codex with the prompt.
    */
   private async promptContext(prompt: string): Promise<string> {
+    // The person's Allow once on a command Ledung's hook held reaches the hook before the manager's retry (issue #631).
+    if (this.provider === 'codex') this.claimHookAnswers();
     const attached = this.contextFor.get(prompt);
     if (attached !== undefined) this.contextFor.delete(prompt);
     // How full its context is, every turn (a manager otherwise sees it only in list_sessions).
@@ -2509,6 +2550,14 @@ export class Session {
     if (opts.signal.aborted) return { behavior: 'deny', message: 'The request was withdrawn.' };
     if (unaskedTool(toolName, this.alwaysAsked)) return { behavior: 'allow', updatedInput: asked };
     const { input, cwd } = this.codexJudged(toolName, asked);
+    // A command Ledung allowed after its hook held it (issue #631): its one approval to run outside the sandbox goes on
+    // that decision, not asked again; only in the session's own folder, as the hook saw it.
+    const hookAllowed = toolName === 'Bash' && typeof input.command === 'string' && !('cwd' in input) ? this.hookApprovals.get(input.command) : undefined;
+    if (hookAllowed !== undefined && hookAllowed > Date.now()) {
+      this.hookApprovals.delete(input.command as string);
+      this.record('event', { text: `Allowed on the decision that let it past Ledung's check: ${judgedCall(toolName, input)}.` });
+      return { behavior: 'allow', updatedInput: asked };
+    }
     let out: Record<string, unknown>;
     if (SETTINGS_CHANGE_TOOLS.includes(toolName)) {
       const checked = this.settingsChangeHook(toolName, input);
@@ -2674,6 +2723,112 @@ export class Session {
     return this.holdForUser(toolName, input, opts, null, rule, 'prompt');
   }
 
+  /** The hook's command line (issue #631): this Node running Ledung's hook script. */
+  private codexHookCommand(): string {
+    return hookCommand(process.execPath, codexHookEntry());
+  }
+
+  /** The hook's state file (issue #631): in Ledung's data folder, which the session's commands can't read or write. */
+  private hookStateFile(): string {
+    return path.join(userDataDir(), 'codex-hooks', `${this.id.replace(/[^A-Za-z0-9_-]/g, '_')}.json`);
+  }
+
+  /** The hook's state now: the project's sensitive list and the commands still allowed. */
+  private writeHookState(): void {
+    const now = Date.now();
+    for (const [command, until] of this.hookAllowed) if (until <= now) this.hookAllowed.delete(command);
+    writeHookState(this.hookStateFile(), {
+      rules: this.sensitiveRules,
+      allowed: [...this.hookAllowed].map(([command, until]) => ({ command, until })),
+      heldMessage: `Ledung held this command before it ran: it is on the project's sensitive list, so only ${this.userName} can allow it. `
+        + `Ledung asks ${this.userName} and tells you the answer as a message; don't run it another way meanwhile.`,
+    });
+  }
+
+  /** Lets exactly this command past the hook for HOOK_ALLOW_MS, and its one approval to run outside the sandbox. */
+  private allowForHook(command: string): void {
+    const until = Date.now() + HOOK_ALLOW_MS;
+    this.hookAllowed.set(command, until);
+    this.hookApprovals.set(command, until);
+    this.writeHookState();
+  }
+
+  /**
+   * The person's Allow once on a command the hook held (issue #631): used up here, as onceOnTap uses one, and the
+   * command let past the hook, so the manager's retry runs.
+   */
+  private claimHookAnswers(): void {
+    if (this.store.getSession(this.id)?.role !== 'manager') return;
+    const now = Date.now();
+    for (const q of this.store.answeredSince(this.id, now - ONCE_GRANT_MS)) {
+      const r = refusalOf(q);
+      if (!r?.codexHook || typeof r.input.command !== 'string' || !onceGrant([q], this.id, r.toolName, r.input, now)) continue;
+      if (!this.store.useWord(this.id, `q${q.id}`, ONCE_ACTION)) continue;
+      this.record('event', { text: `${this.userName} allowed \`${r.input.command}\` once (question #${q.id}): Ledung's check lets the retry run.` });
+      this.allowForHook(r.input.command);
+    }
+  }
+
+  /** What the hook held since the last look (issue #631): each routed as the approval of a sensitive command would be. */
+  private async codexHookHeld(): Promise<void> {
+    let held: HeldCommand[];
+    try {
+      held = takeHeld(this.hookStateFile());
+    } catch (e) {
+      console.error(`Codex manager ${this.id}: could not read what Ledung's hook held: ${(e as Error).message}`);
+      return;
+    }
+    if (!held.length) return;
+    this.claimHookAnswers();
+    for (const h of held) await this.codexHookRoute(h).catch((e) => console.error(`Codex manager ${this.id}: a held command was not routed: ${(e as Error).message}`));
+  }
+
+  /**
+   * A command the hook held: the grants on the person's word first (an Allow once or Allow always on it, an order, a
+   * merge on the person's answer), then away mode as for any sensitive command of a manager, else a question to the
+   * person at once (#308), since the hook already answered Codex and its turn goes on. An allow lets the command past
+   * the hook and tells the manager to run it again; a hold tells it the question.
+   */
+  private async codexHookRoute(h: HeldCommand): Promise<void> {
+    if (this.stopping) return;
+    const input = { command: h.command };
+    const opts: PermissionOpts = {
+      signal: new AbortController().signal, toolUseID: h.toolUseId || undefined, requestId: `${HOOK_REQUEST}${h.toolUseId || randomUUID()}`,
+      choices: { session: false, denyEndsTurn: false },
+    };
+    this.record('event', { text: `Ledung's check held \`${h.command}\` before Codex ran it: it is on the project's sensitive list.` });
+    console.log(`Ledung's hook held a command of Codex manager ${this.id}: ${judgedCall('Bash', input)}`);
+    if (!hookExercised) {
+      hookExercised = true;
+      exercisedLine("EXERCISED #631 a Codex manager's sensitive command held by Ledung's hook before Codex ran it");
+    }
+    const out = await this.grantChain('Bash', input, opts.toolUseID, {}, true);
+    const hook = (out as { hookSpecificOutput?: { permissionDecision?: string; permissionDecisionReason?: string; updatedInput?: Record<string, unknown> } }).hookSpecificOutput;
+    let why: string | null = null;
+    if (hook?.permissionDecision === 'allow') {
+      // Codex runs only what it sent (#604): a grant that would run another command is no allow for this one.
+      const run = hook.updatedInput?.command;
+      if (typeof run === 'string' && run !== h.command) {
+        this.store.addInbox(this.id, 'ledung', `Ledung allows \`${h.command}\` only as exactly \`${run}\`. Ask for that command, as it is.`);
+        return;
+      }
+      why = hook.permissionDecisionReason ?? 'allowed by Ledung';
+    } else {
+      const sensitive = matchSensitive('Bash', input, this.sensitiveRules, this.alwaysAsked) ?? { rule: "the project's sensitive list" };
+      const away = this.away?.current();
+      const answer = away
+        ? await this.awayPermission(away, h.command, 'Bash', input, opts, sensitive, null)
+        : this.holdForUser('Bash', input, opts, sensitive, sensitive.rule, 'prompt');
+      if (answer.behavior === 'deny') {
+        this.store.addInbox(this.id, 'ledung', answer.message);
+        return;
+      }
+      why = `allowed by ${away ? 'away mode' : this.userName}`;
+    }
+    this.allowForHook(h.command);
+    this.store.addInbox(this.id, 'ledung', `Ledung's check held \`${h.command}\`, and it is now ${why.replace(/^Allowed by Ledung: /, '').replace(/\.$/, '')}. Run it again, exactly as it is.`);
+  }
+
   /** Codex as the judge (issue #606): one `codex exec` with the program, sign-in folder and deny list this start checked. */
   private async codexJudge(req: JudgeRequest, signal: AbortSignal): Promise<JudgeVerdict> {
     const settings = this.codex?.settings();
@@ -2771,6 +2926,7 @@ export class Session {
     const always = alwaysOffer(toolName, input, false, sensitive?.rule ?? null);
     const refusal: RefusalDetails = {
       toolName, input, reason, toolUseId: opts.toolUseID ?? '', held,
+      ...(opts.requestId?.startsWith(HOOK_REQUEST) ? { codexHook: true } : {}),
       ...(byAgent ? { byAgent } : {}), ...(always ? { always } : {}), ...(always === 'sensitive' && sensitive ? { sensitiveRule: sensitive.rule } : {}),
       ...this.describedTool(toolName),
     };

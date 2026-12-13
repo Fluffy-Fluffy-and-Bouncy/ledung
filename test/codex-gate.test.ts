@@ -476,7 +476,7 @@ test('a usage stop holds a Codex approval and tool call of a turn that began aft
   assert.equal(t.store.pendingPermissions().filter((p) => p.sessionId === 'w').length, 1, 'the command reaches the prompt when the stop lifts');
 });
 
-for (const [kind, decisions, expected] of [['offers decline', WITH_DECLINE, 'decline'], ['offers no decline', NO_DECLINE, 'cancel']] as const) {
+for (const [kind, decisions, expected] of [['offers decline', WITH_DECLINE, 'decline'], ['offers no decline', NO_DECLINE, 'decline']] as const) {
   test(`stopping a paused Codex session answers its held approval with ${expected} (the request ${kind}), so the call never runs`, async () => {
     const t = setup();
     const worker = t.make('w');

@@ -29,15 +29,15 @@ import { WAIT_MS } from './limits.ts';
 /** The spike's approval (Q1): accept, the execpolicy amendment and cancel; no decline, no acceptForSession. */
 const SPIKE_DECISIONS = ['accept', { acceptWithExecpolicyAmendment: { execpolicy_amendment: ['touch', 'q1-made-this.txt'] } }, 'cancel'];
 
-test('an approval with no decline: no "this session", and Deny is cancel, which ends the turn (spike change 4)', () => {
+test('an approval with no decline: no "this session", and Deny is still decline, so the turn goes on (#631; cancel ended it)', () => {
   const { decisions, choices } = approvalChoices(SPIKE_DECISIONS);
-  assert.deepEqual(choices, { session: false, denyEndsTurn: true });
-  assert.equal(codexDecision({ behavior: 'deny', message: 'no' }, decisions), 'cancel');
+  assert.deepEqual(choices, { session: false, denyEndsTurn: false });
+  assert.equal(codexDecision({ behavior: 'deny', message: 'no' }, decisions), 'decline');
   assert.equal(codexDecision({ behavior: 'allow' }, decisions), 'accept');
   // "This session" asked for anyway is Allow once: the amendment is a lasting prefix rule in Codex's own rules.
   assert.equal(codexDecision({ behavior: 'allow', updatedPermissions: [{ toolName: 'Bash', ruleContent: 'touch q1-made-this.txt' }] }, decisions), 'accept');
-  // The card: no session button, and a Deny that says it stops the turn.
-  assert.deepEqual(approvalButtons({ sensitive: null, choices }), { session: false, denyEndsTurn: true });
+  // The card: no session button, and a Deny that doesn't stop the turn.
+  assert.deepEqual(approvalButtons({ sensitive: null, choices }), { session: false, denyEndsTurn: false });
 });
 
 test('an approval that offers decline and acceptForSession gets both (and the card its three buttons)', () => {
@@ -191,7 +191,7 @@ test('a Codex session: started under Ledung\'s permission profile with Ledung to
   await waitFor(() => asked.length === 1);
   assert.equal(asked[0]!.toolName, 'Bash');
   assert.equal(asked[0]!.input.command, "/bin/zsh -lc 'touch made.txt'");
-  assert.deepEqual(asked[0]!.context.choices, { session: false, denyEndsTurn: true });
+  assert.deepEqual(asked[0]!.context.choices, { session: false, denyEndsTurn: false });
   assert.equal(asked[0]!.context.toolUseID, 'exec-1');
   assert.equal(asked[0]!.context.decisionReason, 'May I?');
   // The host re-sends a waiting request after a restart: the one already being asked is not asked twice.
@@ -200,7 +200,7 @@ test('a Codex session: started under Ledung\'s permission profile with Ledung to
   assert.equal(asked.length, 1);
   allow!({ behavior: 'deny', message: 'no' });
   const answer = await nextSent((m) => m.id === 0 && m.result);
-  assert.deepEqual(answer.result, { decision: 'cancel' });
+  assert.deepEqual(answer.result, { decision: 'decline' }, 'decline though only cancel was offered: the turn goes on (#631)');
 
   // A call of a Ledung tool (the spike's Q2): the tool runs and its text goes back; an unknown one fails.
   codexSays({ method: 'item/tool/call', id: 1, params: { threadId: 'th-1', turnId: 't1', callId: 'c1', namespace: null, tool: 'spike_word', arguments: {} } });

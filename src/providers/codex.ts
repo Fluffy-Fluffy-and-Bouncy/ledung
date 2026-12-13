@@ -9,8 +9,9 @@
 //   write is asked of Ledung, which routes it as it routes Claude Code's prompts: sensitive matches only to the person,
 //   grants, the manager. Reads are not asked (spike Q3), and a command the sandbox refuses is never seen.
 // - A waiting approval survives a Ledung restart: the host keeps JSON-RPC requests and re-sends them (spike change 1).
-// - The person's answers follow the request (spike change 4): Deny is Codex's decline, or its cancel (which ends the
-//   turn) when no decline is offered; "Allow for this session" only where Codex offers one for this session alone.
+// - The person's answers follow the request (spike change 4): "Allow for this session" only where Codex offers one for
+//   this session alone. Deny is always Codex's decline, which lets the turn go on, even where the request offers only
+//   cancel (issue #631).
 // - Ledung's session tools are Codex dynamic tools, called on the same lines (spike Q2): no port, no new listener.
 // - Codex's process gets the environment every session gets (the runner's sessionEnv: no LEDUNG_*), and the version
 //   it was built against is checked before a start (codexVersionProblem).
@@ -29,6 +30,7 @@ import type { AgentConnection, AgentProvider, AgentStart, PermissionAnswer, Perm
 import type { LedungToolSet } from './tools.ts';
 import { sessionConfig } from './codex-profile.ts';
 import { CODEX_FALLBACK_DOCS } from './agent-instructions.ts';
+import { ledungHook } from './codex-hook.ts';
 
 /** The Codex version this provider speaks (research §4.6: app-server's protocol is per version; pin it). */
 export const CODEX_SESSION_VERSION = '0.175.0';
@@ -93,6 +95,12 @@ export interface CodexExtra {
   toolNote?: (toolName: string) => string | undefined;
   /** A thread was started with this connection's tools (thread/start: a start or a clear, never a resume; #606). */
   threadStarted?: () => void;
+  /**
+   * Ledung's PreToolUse hook (issue #631, codex-hook.ts), a Codex manager's: `args` the app-server's `-c` flags giving
+   * and trusting it (empty: not checked here), `env` what names its state file, `command` its command line as Codex
+   * lists it, and `held` called when Codex reports that it held a command, and once at the start for any left over.
+   */
+  hook?: { args: string[]; env: Record<string, string>; command: string; held: () => void };
   /** The system the session's commands run on (issue #634's Windows rules); undefined: this one. For tests. */
   platform?: NodeJS.Platform;
   /** Codex's folder grant on (issue #634); undefined: on Windows only (codexFolderGrant). For tests. */
@@ -201,7 +209,7 @@ export const CODEX_FOLDER_GRANT_FEATURE = 'exec_permission_approvals';
  * Whether Codex's folder grant is turned on for a session on `platform`: on Windows only, where it is the one way an
  * allowed command runs. Elsewhere today's escalated route stays (self-check of #634, finding 1): with the feature on,
  * Codex's own instructions steer a write outside the project (a package cache, /tmp) to a folder grant, which Ledung
- * refuses and Codex can only cancel, ending the turn, where the escalation reached the person before.
+ * refuses unasked (declined since #631, which no longer ends the turn), where the escalation reached the person before.
  */
 export function codexFolderGrant(platform: NodeJS.Platform = process.platform): boolean {
   return platform === 'win32';
@@ -308,21 +316,27 @@ export const WINDOWS_WRITE_NOTE = 'Writing on this computer: a command that writ
 /** Codex's decision on an approval (CommandExecutionApprovalDecision, FileChangeApprovalDecision). */
 type Decision = string | Record<string, unknown>;
 
-/** What an approval offers, from its availableDecisions; all four when it names none (an older server, a file change). */
+/**
+ * What an approval offers, from its availableDecisions; all four when it names none (an older server, a file change).
+ * A Deny never ends the turn: it is always decline (codexDecision).
+ */
 export function approvalChoices(available: unknown): { decisions: Decision[]; choices: PermissionChoices } {
   const decisions: Decision[] = Array.isArray(available) ? available : ['accept', 'acceptForSession', 'decline', 'cancel'];
-  return { decisions, choices: { session: decisions.includes('acceptForSession'), denyEndsTurn: !decisions.includes('decline') } };
+  return { decisions, choices: { session: decisions.includes('acceptForSession'), denyEndsTurn: false } };
 }
 
 /**
  * Ledung's answer as Codex's decision, from what the request offered. Allow for this session is Codex's
  * acceptForSession only: its execpolicy amendment is a lasting rule for a command prefix in Codex's own rules, which
- * would let later commands with that prefix, sensitive ones too, run without reaching Ledung. Deny is decline, or
- * cancel when the request offers no decline (spike change 4).
+ * would let later commands with that prefix, sensitive ones too, run without reaching Ledung.
+ * Deny is always decline (issue #631): Codex 0.175's command approvals offer only accept and cancel, but its answer
+ * takes decline ("the agent will continue the turn") whatever was offered, and a real Codex 0.175 then skipped the
+ * command and went on. Cancel ended a Codex manager's turn at every call the judge referred to the person (#606's
+ * play check), so it is never sent.
  */
 export function codexDecision(answer: PermissionAnswer, decisions: readonly Decision[]): Decision {
   if (answer.behavior === 'allow') return answer.updatedPermissions?.length && decisions.includes('acceptForSession') ? 'acceptForSession' : 'accept';
-  return decisions.includes('decline') ? 'decline' : 'cancel';
+  return 'decline';
 }
 
 /** Ledung's tools as Codex's dynamic tools: each one's arguments as JSON Schema. */
@@ -551,6 +565,8 @@ export class CodexConnection implements AgentConnection {
     host.on('error', (e: Error) => this.ended(e));
     this.ready = this.open();
     this.ready.then(() => {
+      // A command held while no Ledung listened (a restart): asked about now.
+      this.extra.hook?.held();
       // The plan's windows and the account's models at once, not only after the first turn (issue #580); their answers
       // reach the session as lines like any other. Neither is needed to run, so a refusal is let go.
       void this.request('account/rateLimits/read', { threadId: this.threadId }).catch(() => {});
@@ -595,12 +611,26 @@ export class CodexConnection implements AgentConnection {
     // experimentalApi: dynamic tools need it (spike Q2).
     await this.request('initialize', { clientInfo: { name: 'ledung', title: 'Ledung', version: '1' }, capabilities: { experimentalApi: true } });
     this.write({ method: 'initialized' });
+    await this.hookTrusted();
     const r = this.start.resume
       ? await this.request('thread/resume', { threadId: this.start.resume, ...await this.threadParams(false), excludeTurns: true })
       : await this.request('thread/start', await this.threadParams(true));
     this.reviewedByPerson(r);
     this.threadId = r.thread.id;
     if (!this.start.resume) this.extra.threadStarted?.();
+  }
+
+  /**
+   * Ledung's hook given at the start must be one Codex lists as trusted (issue #631), or the manager's sensitive
+   * commands would run unchecked: otherwise no thread is opened, and the app-server is stopped.
+   */
+  private async hookTrusted(): Promise<void> {
+    const hook = this.extra.hook;
+    if (!hook?.args.length) return;
+    const listed = ledungHook(await this.request('hooks/list', { cwds: [this.start.cwd] }).catch(() => null), hook.command);
+    if (listed?.trustStatus === 'trusted') return;
+    this.host.stop();
+    throw new Error(`Codex did not run Ledung's check of this manager's sensitive commands (its hook is ${listed ? `"${listed.trustStatus}"` : 'not listed'}), so Ledung did not open its thread.`);
   }
 
   /**
@@ -658,6 +688,8 @@ export class CodexConnection implements AgentConnection {
       }
     }
     if (m.method === 'turn/started') this.turnId = m.params?.turn?.id ?? null;
+    // Ledung's hook held a command (issue #631): Codex reports only the blocked hook run, so the session reads what.
+    if (m.method === 'hook/completed' && m.params?.run?.status === 'blocked') this.extra.hook?.held();
     if (m.method === 'item/started' && m.params?.item?.type === 'fileChange') this.patches.set(m.params.item.id, m.params.item.changes);
     if (m.method === 'item/fileChange/patchUpdated' && m.params?.itemId) this.patches.set(m.params.itemId, m.params.changes);
     // Codex settled a request itself (an interrupted turn): the prompt for it goes.
@@ -887,7 +919,10 @@ export const codexProvider: AgentProvider<CodexExtra, CodexConnection> = {
   capabilities: { profiles: false, skills: false, remoteControl: false, mcpStatus: false, awayMode: true, lockdownB: false, docker: false, permissionModes: false },
   async start(start: AgentStart, extra: CodexExtra): Promise<CodexConnection> {
     const { command, args } = commandFor(extra.program);
-    const host = start.launch({ command, args: [...args, 'app-server'], cwd: start.cwd, env: { ...start.env, ...(extra.home ? { CODEX_HOME: extra.home } : {}) } });
+    const host = start.launch({
+      command, args: [...args, 'app-server', ...(extra.hook?.args ?? [])], cwd: start.cwd,
+      env: { ...start.env, ...(extra.home ? { CODEX_HOME: extra.home } : {}), ...(extra.hook?.env ?? {}) },
+    });
     return new CodexConnection(host, start, extra);
   },
 };

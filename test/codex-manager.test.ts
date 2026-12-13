@@ -28,6 +28,10 @@ import type { AgentStart } from '../src/providers/provider.ts';
 import { CODEX_ACCOUNT, type ServerEvent } from '../src/shared/protocol.ts';
 import { shownPercent } from '../src/shared/usage-stop-text.ts';
 import { removeTemp } from './temp.ts';
+import { spawnSync } from 'node:child_process';
+import { codexHookEntry } from '../src/platform/paths.ts';
+import { HOOK_STATE_VAR, hookCommand, takeHeld } from '../src/providers/codex-hook.ts';
+import { codexHookTrust } from '../src/runners/codex-job.ts';
 import { WAIT_MS } from './limits.ts';
 
 /** codex_job's fake Codex program (test/fixtures/fake-codex.mjs). */
@@ -43,6 +47,8 @@ const SHIP_SENSITIVE = String.raw`\bnpm\s+run\s+publish:dev\b`;
 const DEPLOY = 'scripts/deploy.sh --stats';
 const DEPLOY_SENSITIVE = String.raw`\bdeploy\.sh\b`;
 const WITH_DECLINE = ['accept', 'acceptForSession', 'decline', 'cancel'];
+/** What a real Codex 0.175.0 offers on a command approval (the spike's Q1, #606's play check): no decline. */
+const REAL_OFFER = (command: string) => ['accept', { acceptWithExecpolicyAmendment: { execpolicy_amendment: command.split(' ') } }, 'cancel'];
 
 const HEAD = 'b4d1c0ffee5eed0123456789abcdef0123456789';
 const MOVED = 'c0ffee00000000000000000000000000000000ff';
@@ -75,6 +81,13 @@ function fakeHost() {
 /** Away until two hours from now, as the page sets it (HH:MM). */
 const later = () => { const d = new Date(Date.now() + 2 * 3600_000); return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`; };
 const tick = (ms = 60) => new Promise((r) => setTimeout(r, ms));
+const waitUntil = async (ok: () => boolean) => {
+  const end = Date.now() + WAIT_MS;
+  while (!ok()) {
+    if (Date.now() > end) throw new Error('timed out');
+    await tick(20);
+  }
+};
 
 interface Options {
   /** GitHub's answer for a PR; default green at HEAD. */
@@ -171,10 +184,10 @@ async function connect(session: Session) {
   Object.assign(session as unknown as { agent: unknown; connection: unknown }, { agent: conn, connection: fake.host });
   let id = 100;
   return {
-    ...fake, conn, start, thread,
-    approve: (command: string, itemId: string) => {
+    ...fake, conn, start, extra, thread,
+    approve: (command: string, itemId: string, availableDecisions: unknown[] = WITH_DECLINE) => {
       const rid = id++;
-      fake.codexSays({ method: 'item/commandExecution/requestApproval', id: rid, params: { itemId, threadId: 'th-1', turnId: 't1', command, cwd: folder, availableDecisions: WITH_DECLINE } });
+      fake.codexSays({ method: 'item/commandExecution/requestApproval', id: rid, params: { itemId, threadId: 'th-1', turnId: 't1', command, cwd: folder, availableDecisions } });
       return { rid, answer: () => fake.nextSent((m) => m.id === rid && m.result).then((m) => m.result.decision) };
     },
     patch: (file: string, itemId: string) => {
@@ -243,6 +256,10 @@ test("a Codex manager's start reads #603's record for a manager: refused where i
     // Premise: where it passed, the manager goes on past it too.
     const ok = await run(t.make('cm2', { program: FAKE, home, approvedRead: { platform: 'darwin', proofs: { darwin: 'held' } } }));
     assert.equal(ok.out, null);
+    // Even where it passed on Windows, a manager there does not start: Ledung's hook runs through /bin/sh, and a hook
+    // that can't start would let every command through (#631 self-check).
+    const win = await run(t.make('cm3', { program: FAKE, home, approvedRead: { platform: 'win32', proofs: { win32: 'held' } } }));
+    assert.match(win.out ?? '', /runs through \/bin\/sh, which Windows doesn't have\), so the manager did not start/);
   } finally {
     if (was === undefined) delete process.env.FAKE_CODEX_LOG;
     else process.env.FAKE_CODEX_LOG = was;
@@ -334,6 +351,223 @@ test('one the judge refers is a question to the person at once, and the manager\
   t.store.answerQuestion(q[0]!.id, 'Allow once', 'user');
   assert.equal(await c.approve(zsh('rm -rf build'), 'e2').answer(), 'accept');
   assert.equal(j.seen.length, 1, 'the retry ran on the person\'s answer, not the judge\'s');
+});
+
+test("one the judge refers, offered as real Codex 0.175 offers it (no decline), is declined, never cancelled: the manager's turn goes on (#631)", async () => {
+  const t = setup();
+  const j = judgeOf((r) => (r.input.command === 'rm -rf ../outside' ? { verdict: 'refer', reason: 'it deletes outside the project' } : { verdict: 'allow', reason: 'ordinary' }));
+  const c = await connect(t.make('cm', { judge: j.judge }));
+  // Cancel would end the turn (#606's play check: "turn_aborted"); decline skips the command and the turn goes on.
+  assert.equal(await c.approve(zsh('rm -rf ../outside'), 'e1', REAL_OFFER('rm -rf ../outside')).answer(), 'decline');
+  assert.ok(!c.sent.some((m) => m.result?.decision === 'cancel'), 'no cancel sent');
+  const q = t.refusals('cm');
+  assert.equal(q.length, 1, 'the person is asked');
+  // The person's Allow once runs the exact retry.
+  t.store.answerQuestion(q[0]!.id, 'Allow once', 'user');
+  assert.equal(await c.approve(zsh('rm -rf ../outside'), 'e2', REAL_OFFER('rm -rf ../outside')).answer(), 'accept', 'the person\'s Allow once runs the retry');
+  // A call the judge allows is still accept on the same offer.
+  assert.equal(await c.approve(zsh('ls'), 'e3', REAL_OFFER('ls')).answer(), 'accept');
+});
+
+// ---------------------------------------------------------------- sensitive commands Codex's sandbox runs unasked (#631)
+
+/** Ledung's hook script as Codex runs it (codex-hook-main.ts): the call on stdin, the state file in its environment. */
+function runHook(env: Record<string, string>, command: string, toolUseId = 'exec-h') {
+  // On Windows, with no /bin/sh, the script itself: a Codex manager doesn't start there (codexPreflight), but the
+  // routing these tests check is the same.
+  const line = process.platform === 'win32' ? '' : hookCommand(process.execPath, codexHookEntry(false));
+  return hookRun(line, env, JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command }, tool_use_id: toolUseId }));
+}
+
+/** A hook command line run as Codex runs it, through the shell, with the call on stdin. */
+function hookRun(line: string, env: Record<string, string>, input: string) {
+  const r = line ? spawnSync('/bin/sh', ['-c', line], { input, env: { ...process.env, ...env }, encoding: 'utf8' })
+    : spawnSync(process.execPath, [codexHookEntry(false)], { input, env: { ...process.env, ...env }, encoding: 'utf8' });
+  assert.equal(r.status, 0, r.stderr);
+  return r.stdout.trim() ? JSON.parse(r.stdout).hookSpecificOutput as { permissionDecision: string; permissionDecisionReason: string } : null;
+}
+
+/** Codex's report of a hook run that blocked a call (hook/completed, as Codex 0.175.0 sends it). */
+const hookBlocked = { method: 'hook/completed', params: { threadId: 'th-1', turnId: 't1', run: { id: 'h1', eventName: 'preToolUse', handlerType: 'command', status: 'blocked', source: 'sessionFlags', entries: [] } } };
+
+test("a Codex manager's sensitive command that Codex's sandbox would run unasked is held by Ledung's hook and asked of the person; Allow once lets the exact retry run", async () => {
+  const t = setup();
+  const j = judgeOf(() => ({ verdict: 'allow', reason: 'ordinary' }));
+  const c = await connect(t.make('cm-hook', { judge: j.judge }));
+  const env = c.extra.hook!.env;
+  assert.ok(env[HOOK_STATE_VAR], 'the hook is named its state file');
+  // Premise (positive branch): an ordinary command passes the hook, with nothing noted.
+  assert.equal(runHook(env, 'echo hi'), null);
+  // The sensitive one (the project's deploy pattern) is denied before it runs, saying it is the person's.
+  const held = runHook(env, DEPLOY, 'exec-d1');
+  assert.equal(held?.permissionDecision, 'deny');
+  assert.match(held!.permissionDecisionReason, /sensitive list, so only Martin can allow it/);
+  // Codex reports the blocked hook run; Ledung asks the person at once, never the judge.
+  c.codexSays(hookBlocked);
+  await waitUntil(() => t.refusals('cm-hook').length === 1);
+  const q = t.refusals('cm-hook')[0]!;
+  assert.equal(q.details!.refusal!.codexHook, true);
+  assert.equal(q.details!.refusal!.held, 'prompt');
+  assert.deepEqual(q.details!.refusal!.input, { command: DEPLOY });
+  assert.equal(j.seen.length, 0, 'a sensitive command never reaches the judge');
+  assert.ok(t.store.undeliveredInbox('cm-hook').some((i) => i.text.includes(`question #${q.id}`)), 'the manager is told the question');
+  assert.equal(t.store.pendingPermissions().length, 0, 'no prompt holding the turn');
+  // Until the person answers, the retry is held again (and asks no second question).
+  assert.equal(runHook(env, DEPLOY, 'exec-d2')?.permissionDecision, 'deny');
+  c.codexSays(hookBlocked);
+  await tick(150);
+  assert.equal(t.refusals('cm-hook').length, 1);
+  // The person's Allow once: delivered with the manager's next prompt, which lets that exact command past the hook…
+  t.store.answerQuestion(q.id, 'Allow once', 'user');
+  c.start.prompts.push('Martin allowed it once.');
+  await c.nextSent((m) => m.method === 'turn/start');
+  assert.equal(runHook(env, DEPLOY, 'exec-d3'), null, 'the retry passes the hook');
+  assert.equal(runHook(env, `${DEPLOY} --all`, 'exec-d4')?.permissionDecision, 'deny', 'only that exact command');
+  c.codexSays(hookBlocked);
+  await waitUntil(() => t.refusals('cm-hook').length === 2);
+  // …and its one approval to run outside the sandbox, without a prompt or the judge.
+  assert.equal(await c.approve(zsh(DEPLOY), 'exec-d3').answer(), 'accept');
+  assert.equal(t.store.pendingPermissions().length, 0);
+  assert.equal(j.seen.length, 0);
+});
+
+test("a Codex manager's hook-held command while away is away mode's: a held one is a question, as any sensitive command of a manager", async () => {
+  const t = setup();
+  const c = await connect(t.make('cm-away'));
+  const env = c.extra.hook!.env;
+  t.away.start(later(), []);
+  try {
+    assert.ok(t.away.current(), 'premise: away');
+    assert.equal(runHook(env, DEPLOY)?.permissionDecision, 'deny');
+    c.codexSays(hookBlocked);
+    await waitUntil(() => t.refusals('cm-away').length === 1);
+    assert.equal(t.refusals('cm-away')[0]!.details!.refusal!.held, 'away');
+  } finally {
+    t.away.stop();
+  }
+});
+
+test("a Codex manager's hook-held command that away mode or an Allow always allows is let past the hook: the manager is told to run it again, and the retry runs unasked (test review of PR #637, finding 1)", async () => {
+  const t = setup();
+  const j = judgeOf(() => ({ verdict: 'refer', reason: 'not for the judge' }));
+  const inbox = (id: string) => t.store.undeliveredInbox(id).map((i) => i.text);
+  const passed = (id: string) => t.events(id).filter((e) => e.startsWith('Allowed on the decision that let it past'));
+
+  // Away mode's half: away with dev ship allowed, the manager's own dev ship held by the hook.
+  const c = await connect(t.make('cm-allow', { judge: j.judge }));
+  const env = c.extra.hook!.env;
+  t.away.start(later(), ['devShip']);
+  try {
+    assert.equal(runHook(env, SHIP, 'exec-s1')?.permissionDecision, 'deny', 'premise: held before it runs');
+    c.codexSays(hookBlocked);
+    await waitUntil(() => inbox('cm-allow').some((x) => x.includes('Run it again')));
+    assert.match(inbox('cm-allow').find((x) => x.includes('Run it again'))!, new RegExp(`held \`${SHIP}\`, and it is now allowed by away mode\. Run it again, exactly as it is\.`));
+    assert.equal(t.refusals('cm-allow').length, 0, 'no question: away mode decided it');
+    assert.equal(t.away.log('cm-allow').records.length, 1, 'away mode decided it once');
+    // The retry passes the hook, and its approval runs with no prompt, no judge and no second away decision.
+    assert.equal(runHook(env, SHIP, 'exec-s2'), null);
+    assert.equal(runHook(env, `${SHIP} --force`, 'exec-s3')?.permissionDecision, 'deny', 'only that exact command');
+    takeHeld(env[HOOK_STATE_VAR]!); // its note, never reported here, left for no later run
+    assert.equal(await c.approve(zsh(SHIP), 'exec-s2', REAL_OFFER(SHIP)).answer(), 'accept');
+    assert.equal(passed('cm-allow').length, 1);
+    assert.equal(t.away.log('cm-allow').records.length, 1);
+    assert.equal(t.store.pendingPermissions().length, 0);
+  } finally {
+    t.away.stop();
+  }
+
+  // The grants' half: an earlier Allow always of the exact command, found when the hook holds it.
+  t.store.addAllowedCall({ project: 'p', toolName: 'Bash', command: DEPLOY, sensitive: true, allowedBy: 'Martin', questionId: 7 });
+  const d = await connect(t.make('cm-always', { judge: j.judge }));
+  const denv = d.extra.hook!.env;
+  assert.equal(runHook(denv, DEPLOY, 'exec-a1')?.permissionDecision, 'deny', "premise: the hook holds it (it knows only what Ledung let past)");
+  d.codexSays(hookBlocked);
+  await waitUntil(() => inbox('cm-always').some((x) => x.includes('Run it again')));
+  assert.equal(t.refusals('cm-always').length, 0, 'no question: the Allow always covers it');
+  assert.equal(runHook(denv, DEPLOY, 'exec-a2'), null);
+  assert.equal(await d.approve(zsh(DEPLOY), 'exec-a2', REAL_OFFER(DEPLOY)).answer(), 'accept');
+  assert.equal(passed('cm-always').length, 1);
+  assert.equal(t.store.pendingPermissions().length, 0);
+  assert.equal(j.seen.length, 0, 'neither reached the judge');
+
+  // A grant that would run another command than the one held (none does today on this route, as it has no folder to
+  // pin a merge to): the manager is told that command, and the held one stays held.
+  const p = t.make('cm-pinned', { judge: j.judge });
+  const e = await connect(p);
+  const penv = e.extra.hook!.env;
+  const other = `${DEPLOY} --pinned`;
+  (p as unknown as { grantChain: () => Promise<unknown> }).grantChain = async () => ({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'allow', permissionDecisionReason: 'x', updatedInput: { command: other } } });
+  assert.equal(runHook(penv, DEPLOY, 'exec-p1')?.permissionDecision, 'deny');
+  e.codexSays(hookBlocked);
+  await waitUntil(() => inbox('cm-pinned').length > 0);
+  assert.deepEqual(inbox('cm-pinned'), [`Ledung allows \`${DEPLOY}\` only as exactly \`${other}\`. Ask for that command, as it is.`]);
+  assert.equal(runHook(penv, DEPLOY, 'exec-p2')?.permissionDecision, 'deny', 'still held');
+  takeHeld(penv[HOOK_STATE_VAR]!);
+  assert.equal(t.refusals('cm-pinned').length, 0);
+});
+
+test("Ledung's hook holds the command when it can't run or can't read the call: a real Codex runs it when a hook fails (#631 self-check)", { skip: process.platform === 'win32' && 'the hook runs through /bin/sh (Codex on Windows is #626)' }, () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ledung-hook-'));
+  after(() => removeTemp(dir));
+  const state = path.join(dir, 'state.json');
+  fs.writeFileSync(state, JSON.stringify({ rules: [], allowed: [], heldMessage: 'held' }));
+  const env = { [HOOK_STATE_VAR]: state };
+  const call = JSON.stringify({ tool_name: 'Bash', tool_input: { command: 'echo hi' }, tool_use_id: 'x' });
+  // The script gone (a Node upgrade, an update replacing the release) or Node failing: held, not run.
+  assert.equal(hookRun(hookCommand(process.execPath, path.join(dir, 'gone.ts')), env, call)?.permissionDecision, 'deny');
+  assert.equal(hookRun(hookCommand(path.join(dir, 'no-node'), codexHookEntry(false)), env, call)?.permissionDecision, 'deny');
+  // A call it can't read, or a shell call without command text: held.
+  const line = hookCommand(process.execPath, codexHookEntry(false));
+  assert.equal(hookRun(line, env, 'not json')?.permissionDecision, 'deny');
+  assert.equal(hookRun(line, env, JSON.stringify({ tool_name: 'Bash', tool_input: { command: ['rm', '-rf', '/'] } }))?.permissionDecision, 'deny');
+  // An ordinary command with nothing on the list still runs.
+  assert.equal(hookRun(line, env, call), null);
+});
+
+test("only a manager's Codex gets Ledung's hook; a worker's approvals are its manager's as before", async () => {
+  const t = setup();
+  t.store.createSession({ id: 'mgr', project: 'p', runner: 'local', title: 'Manager: p', parentId: null, permissionMode: 'auto', role: 'manager' });
+  assert.equal((await codexStartOf(t.make('w', { role: 'session', parentId: 'mgr' }))).extra.hook, undefined);
+  assert.ok((await codexStartOf(t.make('cm'))).extra.hook, 'premise: a manager gets it');
+});
+
+test("a Codex manager's thread opens only when Codex lists Ledung's hook as trusted", async () => {
+  const t = setup();
+  const s = t.make('cm');
+  for (const [status, opens] of [['trusted', true], ['untrusted', false]] as const) {
+    const { start, extra } = await codexStartOf(s);
+    const fake = fakeHost();
+    const hook = { ...extra.hook!, args: ['-c', 'hooks.PreToolUse=[…]'] };
+    let launched: { args: string[]; env: Record<string, string> } | null = null;
+    const conn = await codexProvider.start({ ...start, launch: (o: any) => { launched = o; return fake.host as never; } }, { ...extra, hook, denied: ['/ledung-data'] });
+    assert.deepEqual(launched!.args.slice(-3), ['app-server', '-c', 'hooks.PreToolUse=[…]'], 'the hook in the app-server\'s flags');
+    assert.equal(launched!.env[HOOK_STATE_VAR], extra.hook!.env[HOOK_STATE_VAR]);
+    const init = await fake.nextSent((m) => m.method === 'initialize');
+    fake.codexSays({ id: init.id, result: {} });
+    const list = await fake.nextSent((m) => m.method === 'hooks/list');
+    fake.codexSays({ id: list.id, result: { data: [{ cwd: folder, hooks: [{ key: 'k', eventName: 'preToolUse', source: 'sessionFlags', command: hook.command, currentHash: 'sha256:x', trustStatus: status }] }] } });
+    if (opens) {
+      await fake.nextSent((m) => m.method === 'thread/start');
+    } else {
+      await assert.rejects(conn.ready, /Codex did not run Ledung's check of this manager's sensitive commands \(its hook is "untrusted"\)/);
+      assert.ok(!fake.sent.some((m) => m.method === 'thread/start'), 'no thread opened');
+    }
+    conn.close();
+  }
+});
+
+test("the hook's trust is read from Codex itself; a Codex that does not list the hook gives none", async () => {
+  const command = 'node /ledung/codex-hook-main.ts';
+  const hookArgs = ['-c', `hooks.PreToolUse=[{hooks=[{type="command",command=${JSON.stringify(command)}}]}]`];
+  const was = process.env.FAKE_CODEX_MODE;
+  try {
+    assert.deepEqual(await codexHookTrust({ program: FAKE, cwd: folder, hookArgs, command }), { key: '/<session-flags>/config.toml:pre_tool_use:0:0', hash: 'sha256:fake-codex-hook-hash' });
+    process.env.FAKE_CODEX_MODE = 'no-hooks';
+    await assert.rejects(codexHookTrust({ program: FAKE, cwd: folder, hookArgs, command }), /did not list the hook/);
+  } finally {
+    if (was === undefined) delete process.env.FAKE_CODEX_MODE;
+    else process.env.FAKE_CODEX_MODE = was;
+  }
 });
 
 test('a call too long to show the judge whole is referred unjudged; one that fits is judged', async () => {

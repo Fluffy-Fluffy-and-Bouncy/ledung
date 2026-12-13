@@ -305,6 +305,11 @@ export interface RefusalDetails {
    */
   held?: 'away' | 'prompt';
   /**
+   * Held by Ledung's check before Codex ran it (issue #631, providers/codex-hook.ts): a Codex manager's sensitive
+   * command that Codex's sandbox would have run unasked. Its Allow once lets the hook pass that exact command.
+   */
+  codexHook?: boolean;
+  /**
    * What the tool does, its own description's first sentence, when Ledung knew it (issue #399): a call to an MCP tool
    * is otherwise only a name and its input. Shown to the person; never part of what makes it the same call.
    */

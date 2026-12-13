@@ -90,6 +90,7 @@ const BARE_RENAMES: Record<string, string> = {
   'src/remote/linked-outbox.ts': 'a file in transfer, with its database row; sent again when lost',
   'src/sessions/container-files.ts': 'a copy cache for containers, made again from the project',
   'src/sessions/flow-files.ts': "the project's own files, checked for links between the write and the rename",
+  'src/providers/codex-hook.ts': "the hook's note of held commands moved aside to be read, not written (issue #631)",
 };
 
 test('every rename into place in src/ is the safe write or a file on the list, with its reason', () => {

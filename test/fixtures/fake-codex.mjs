@@ -27,6 +27,28 @@ if (args[0] === 'login') {
   process.stdout.write(mode === 'signed-out' ? 'Not logged in\n' : 'Logged in using ChatGPT\n');
   process.exit(mode === 'signed-out' ? 1 : 0);
 }
+// `app-server`, as far as Ledung's hook trust reads it (issue #631): initialize, then hooks/list, which lists a hook
+// given in `-c hooks.PreToolUse=…` as Codex 0.175.0 lists one (source sessionFlags), trusted when a `-c hooks.state=…`
+// names its key and hash. FAKE_CODEX_MODE `no-hooks` lists none, as a Codex that ignored the flag would.
+if (args[0] === 'app-server') {
+  const given = args.find((a) => a.startsWith('hooks.PreToolUse='));
+  const command = given ? JSON.parse(/command=("(?:[^"\\]|\\.)*")/.exec(given)[1]) : null;
+  const key = '/<session-flags>/config.toml:pre_tool_use:0:0';
+  const hash = 'sha256:fake-codex-hook-hash';
+  const trusted = args.some((a) => a.startsWith('hooks.state=') && a.includes(JSON.stringify(key)) && a.includes(JSON.stringify(hash)));
+  const { createInterface } = await import('node:readline');
+  createInterface({ input: process.stdin }).on('line', (line) => {
+    const m = JSON.parse(line);
+    if (m.method === 'initialize') say({ id: m.id, result: {} });
+    if (m.method === 'hooks/list') {
+      const hooks = command && mode !== 'no-hooks'
+        ? [{ key, eventName: 'preToolUse', handlerType: 'command', command, source: 'sessionFlags', currentHash: hash, trustStatus: trusted ? 'trusted' : 'untrusted' }]
+        : [];
+      say({ id: m.id, result: { data: [{ cwd: m.params?.cwds?.[0] ?? process.cwd(), hooks, warnings: [], errors: [] }] } });
+    }
+  });
+  await new Promise(() => {});
+}
 if (args[0] === 'sandbox') {
   const command = args.slice(args.indexOf('--') + 1);
   if (mode === 'leaky') process.exit(spawnSync(command[0], command.slice(1), { stdio: 'inherit' }).status ?? 1);

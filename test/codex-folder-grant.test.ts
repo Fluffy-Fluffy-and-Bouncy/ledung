@@ -274,9 +274,9 @@ test('on Windows an allowed Codex command runs with a folder grant in the projec
   assert.equal(asked[0]!.input.command, 'powershell -Command mkdir gatedir');
   assert.equal(asked[0]!.context.decisionReason, `For this command only, Codex asks to write to ${cwd}.`);
   // A plain approval (an escalation would give write to all of C:\, which Codex can't set up) and a grant on C:\:
-  // neither reaches the person; each is cancelled, the only "no" Codex offers.
-  assert.equal(await approve('powershell -Command mkdir gatedir'), 'cancel');
-  assert.equal(await approve('powershell -Command mkdir C:\\gatedir', writeGrant('C:\\')), 'cancel');
+  // neither reaches the person; each is declined, though Codex offers only cancel, so the turn goes on (#631).
+  assert.equal(await approve('powershell -Command mkdir gatedir'), 'decline');
+  assert.equal(await approve('powershell -Command mkdir C:\\gatedir', writeGrant('C:\\')), 'decline');
   assert.equal(asked.length, 1, 'neither was asked');
   // The session reads why at its next prompt, as it reads a declined call's reason.
   prompts.push('next');
@@ -307,8 +307,8 @@ test('on macOS a plain approval is asked as before, and a folder grant, when on,
   // A grant in the project is asked; one on the deny list, or outside, is not.
   assert.equal(await approve("/bin/zsh -lc 'mkdir gatedir'", writeGrant('/w/gatedir')), 'accept');
   assert.equal(asked.length, 2);
-  assert.equal(await approve("/bin/zsh -lc 'touch .env'", writeGrant('/w/.env')), 'cancel');
-  assert.equal(await approve("/bin/zsh -lc 'mkdir /tmp/x'", writeGrant('/tmp')), 'cancel');
+  assert.equal(await approve("/bin/zsh -lc 'touch .env'", writeGrant('/w/.env')), 'decline');
+  assert.equal(await approve("/bin/zsh -lc 'mkdir /tmp/x'", writeGrant('/tmp')), 'decline');
   assert.equal(asked.length, 2);
   conn.close();
 });
