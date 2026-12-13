@@ -153,7 +153,10 @@ function systemPowerShell(program: string, env: Record<string, string | undefine
  * checks, written for POSIX shells, would read a script with them as something it is not (`git log (Remove-Item …)`
  * would pass a `git log` prefix grant), so such a script is not unwrapped.
  */
-const POWERSHELL_SPECIAL = /[$(){}@,;&|<>`#\n\r]/;
+// And (self-check round 2) anything but printable ASCII, since PowerShell splits words at a no-break space, a vertical
+// tab and other spaces a POSIX reading keeps inside a word; and `%`, for `--%`, after which PowerShell passes the rest
+// raw (its quotes no longer group words) and expands %NAME%.
+const POWERSHELL_SPECIAL = /[$(){}@,;&|<>`#%]|[^\x20-\x7e]/;
 
 /**
  * The command in Codex's PowerShell wrapper (issue #626): on Windows Codex runs every command as

@@ -161,7 +161,7 @@ test("Codex's PowerShell wrapper on Windows is read as the command it runs; any 
   assert.equal(codexShellCommand(`'${PS}' -NoProfile -Command 'Get-Content '"'"'a.txt'"'"''`), "Get-Content 'a.txt'", 'a quote inside');
   // PowerShell's own syntax is not unwrapped (self-check finding 1): read as a POSIX command it would be something else,
   // so `git log (Remove-Item …)` would pass a `git log` prefix grant while PowerShell runs Remove-Item.
-  for (const script of ['git log (Remove-Item -Recurse -Force C:\\x)', 'echo $env:X', 'git status; rm x', 'iex @a', 'ls {x}', 'git log a,b', 'echo `n', 'ls # c', 'ls > x']) {
+  for (const script of ['git log (Remove-Item -Recurse -Force C:\\x)', 'echo $env:X', 'git status; rm x', 'iex @a', 'ls {x}', 'git log a,b', 'echo `n', 'ls # c', 'ls > x', 'gh pr merge 12 -b x\u00a0--admin', 'gh pr merge 12 -b x\v--admin', 'gh pr merge 12 -t --% -b x', 'echo %PATH%']) {
     assert.equal(powerShellCommand(`'${PS}' -NoProfile -Command '${script}'`), null, script);
   }
   assert.equal(powerShellCommand(`'${PS}' -NoProfile -Command 'git log --oneline -3'`), 'git log --oneline -3', 'the plain form of the same is');
