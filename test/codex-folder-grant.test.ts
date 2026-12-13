@@ -14,7 +14,7 @@ import os from 'node:os';
 import path from 'node:path';
 import readline from 'node:readline';
 import { PassThrough } from 'node:stream';
-import { CODEX_FOLDER_GRANT_FEATURE, codexProvider, folderGrantProblem, WINDOWS_WRITE_NOTE } from '../src/providers/codex.ts';
+import { CODEX_FOLDER_GRANT_FEATURE, codexFolderGrant, codexProvider, folderGrantProblem, WINDOWS_WRITE_NOTE } from '../src/providers/codex.ts';
 import { PromptQueue, type AgentStart, type PermissionContext } from '../src/providers/provider.ts';
 import { sessionDenied } from '../src/providers/codex-profile.ts';
 import { codexEnv } from '../src/runners/codex-job.ts';
@@ -75,7 +75,8 @@ async function oneTurn(project: string, denied: string[], ask: string) {
       return { behavior: 'allow', updatedInput: input };
     },
   };
-  const conn = await codexProvider.start(start, { program: REAL!, home: REAL_HOME, denied });
+  // The folder grant on, as on Windows, so this Mac runs the route Windows sessions take.
+  const conn = await codexProvider.start(start, { program: REAL!, home: REAL_HOME, denied, folderGrant: true });
   prompts.push(ask);
   const seen: any[] = [];
   try {
@@ -192,6 +193,10 @@ test('a folder grant on a link in the project that points out of it is outside t
   // The link, and a folder not made yet under it, are outside.
   assert.match(folderGrantProblem(writeGrant(path.join(project, 'out-link')), o)!, /outside/);
   assert.match(folderGrantProblem(writeGrant(path.join(project, 'out-link', 'new')), o)!, /outside/);
+  // A link whose target isn't there yet (self-check finding 2): where a write through it lands can't be known.
+  fs.symlinkSync(path.join(base, 'outside', 'notyet'), path.join(project, 'dangling'), 'junction');
+  assert.match(folderGrantProblem(writeGrant(path.join(project, 'dangling')), o)!, /link that points nowhere/);
+  assert.match(folderGrantProblem(writeGrant(path.join(project, 'dangling', 'new')), o)!, /link that points nowhere/);
 });
 
 /** A stand-in for the session host's connection: what Ledung writes, and Codex's side to write lines from. */
@@ -212,7 +217,7 @@ function fakeHost() {
 }
 
 /** A started session on `platform`, its thread open; every approval that reaches Ledung is recorded and allowed. */
-async function session(platform: NodeJS.Platform, cwd: string) {
+async function session(platform: NodeJS.Platform, cwd: string, folderGrant?: boolean) {
   const { host, nextSent, codexSays } = fakeHost();
   const prompts = new PromptQueue();
   const asked: { input: Record<string, unknown>; context: PermissionContext }[] = [];
@@ -224,7 +229,7 @@ async function session(platform: NodeJS.Platform, cwd: string) {
       return { behavior: 'allow' };
     },
   };
-  const conn = await codexProvider.start(start, { program: '/opt/codex', denied: [`${cwd}${platform === 'win32' ? '\\' : '/'}.env`], platform });
+  const conn = await codexProvider.start(start, { program: '/opt/codex', denied: [`${cwd}${platform === 'win32' ? '\\' : '/'}.env`], platform, ...(folderGrant === undefined ? {} : { folderGrant }) });
   const init = await nextSent((m) => m.method === 'initialize');
   codexSays({ id: init.id, result: {} });
   const thread = await nextSent((m) => m.method === 'thread/start');
@@ -267,9 +272,18 @@ test('on Windows an allowed Codex command runs with a folder grant in the projec
   conn.close();
 });
 
-test('on macOS a plain approval is asked as before, and a folder grant is held to the project folder there too (#634)', async () => {
-  const { conn, thread, asked, approve } = await session('darwin', '/w');
-  assert.equal(thread.params.config.features[CODEX_FOLDER_GRANT_FEATURE], true, 'the narrower route is offered on every system');
+test('on macOS Codex gets no folder grant by default: a write outside the project still reaches the person as before (#634, self-check finding 1)', async () => {
+  const { conn, thread } = await session('darwin', '/w');
+  assert.equal(thread.params.config.features, undefined, 'the feature stays off off Windows');
+  assert.equal(codexFolderGrant('darwin'), false);
+  assert.equal(codexFolderGrant('linux'), false);
+  assert.equal(codexFolderGrant('win32'), true);
+  conn.close();
+});
+
+test('on macOS a plain approval is asked as before, and a folder grant, when on, is held to the project folder there too (#634)', async () => {
+  const { conn, thread, asked, approve } = await session('darwin', '/w', true);
+  assert.equal(thread.params.config.features[CODEX_FOLDER_GRANT_FEATURE], true);
   assert.equal(thread.params.developerInstructions, 'Ledung instructions.', 'no Windows line');
   // A plain approval: asked, as before #634 (the escalated route keeps its deny list on macOS, #603).
   assert.equal(await approve("/bin/zsh -lc 'mkdir gatedir'"), 'accept');

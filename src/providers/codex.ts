@@ -96,6 +96,8 @@ export interface CodexExtra {
   threadStarted?: () => void;
   /** The system the session's commands run on (issue #634's Windows rules); undefined: this one. For tests. */
   platform?: NodeJS.Platform;
+  /** Codex's folder grant on (issue #634); undefined: on Windows only (codexFolderGrant). For tests. */
+  folderGrant?: boolean;
 }
 
 /**
@@ -194,6 +196,16 @@ export function powerShellCommand(command: string, env: Record<string, string | 
  */
 export const CODEX_FOLDER_GRANT_FEATURE = 'exec_permission_approvals';
 
+/**
+ * Whether Codex's folder grant is turned on for a session on `platform`: on Windows only, where it is the one way an
+ * allowed command runs. Elsewhere today's escalated route stays (self-check of #634, finding 1): with the feature on,
+ * Codex's own instructions steer a write outside the project (a package cache, /tmp) to a folder grant, which Ledung
+ * refuses and Codex can only cancel, ending the turn, where the escalation reached the person before.
+ */
+export function codexFolderGrant(platform: NodeJS.Platform = process.platform): boolean {
+  return platform === 'win32';
+}
+
 /** The path functions of `platform`: Windows paths are compared without case, as Windows reads them. */
 function pathsOf(platform: NodeJS.Platform) {
   const p = platform === 'win32' ? path.win32 : path.posix;
@@ -206,14 +218,19 @@ function pathsOf(platform: NodeJS.Platform) {
   return { p, within };
 }
 
-/** The real path of `file`, or of its nearest folder that exists with the rest joined on; null when none can be read. */
-function realPathOf(file: string, p: typeof path.posix): string | null {
+/**
+ * The real path of `file`, or of its nearest folder that exists with the rest joined on; null when none can be read;
+ * undefined when a link on the way points nowhere yet (self-check of #634, finding 2): where a write through it lands
+ * can't be known, so it is not taken as inside anything.
+ */
+function realPathOf(file: string, p: typeof path.posix): string | null | undefined {
   let at = file;
   const rest: string[] = [];
   for (;;) {
     try {
       return p.join(fs.realpathSync.native(at), ...rest.reverse());
     } catch {
+      if (fs.lstatSync(at, { throwIfNoEntry: false })?.isSymbolicLink()) return undefined;
       const up = p.dirname(at);
       if (up === at) return null;
       rest.push(p.basename(at));
@@ -251,12 +268,14 @@ export function folderGrantProblem(grant: unknown, o: { cwd: string; denied: rea
     paths.push(e.path.path);
   }
   if (!paths.length) return 'it names no folders';
-  const project = realPathOf(o.cwd, p) ?? o.cwd;
+  const project = realPathOf(o.cwd, p) || o.cwd;
   for (const at of paths) {
     if (!p.isAbsolute(at)) return `${at} is not a full path`;
     // By real path only: Codex may name the project by its real path (on macOS /private/var for /var), and a link in
     // the project that points out of it is outside.
-    const real = realPathOf(at, p) ?? at;
+    const found = realPathOf(at, p);
+    if (found === undefined) return `${at} goes through a link that points nowhere yet`;
+    const real = found ?? at;
     if (!within(real, project)) return `${at} is outside the project folder ${o.cwd}`;
     if (o.denied.some((d) => within(at, d) || within(real, d))) return `${at} is on Ledung's deny list`;
   }
@@ -542,6 +561,11 @@ export class CodexConnection implements AgentConnection {
     }, (e: Error) => this.ended(new Error(`Codex did not start: ${e.message}`)));
   }
 
+  /** Whether this session's threads get Codex's folder grant. */
+  private get folderGrant(): boolean {
+    return this.extra.folderGrant ?? codexFolderGrant(this.platform);
+  }
+
   /** The system the session's commands run on. */
   private get platform(): NodeJS.Platform {
     return this.extra.platform ?? process.platform;
@@ -608,7 +632,7 @@ export class CodexConnection implements AgentConnection {
       // And Codex's loader reads CLAUDE.md where a folder has no AGENTS.md (issue #605): one file for both agents.
       // And the folder grant (issue #634, CODEX_FOLDER_GRANT_FEATURE): a write a command asks for names its folders,
       // which Ledung checks (folderGrantProblem) before the person is asked.
-      config: { ...sessionConfig(this.extra.denied), project_doc_fallback_filenames: CODEX_FALLBACK_DOCS, features: { [CODEX_FOLDER_GRANT_FEATURE]: true } },
+      config: { ...sessionConfig(this.extra.denied), project_doc_fallback_filenames: CODEX_FALLBACK_DOCS, ...(this.folderGrant ? { features: { [CODEX_FOLDER_GRANT_FEATURE]: true } } : {}) },
       developerInstructions: [this.extra.instructions ? await this.extra.instructions() : this.start.tools.instructions, ...(this.platform === 'win32' ? [WINDOWS_WRITE_NOTE] : [])].join('\n\n'),
       ...(this.model ? { model: this.model } : {}),
       ...(withTools ? { dynamicTools: codexDynamicTools(this.start.tools) } : {}),
