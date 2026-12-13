@@ -232,15 +232,9 @@ test("Codex's PowerShell wrapper on Windows is read as the command it runs; any 
   assert.equal(powerShellCommand(`'${PS}' -NoProfile -Command 'Get-Content '"'"'a.txt'"'"''`), null, 'a single quote inside');
   assert.equal(powerShellCommand(`'${PS}' -NoProfile -Command 'gh pr merge 12 -b '"'"''"'"' -t --admin'`), null, 'an empty argument');
   assert.equal(powerShellCommand(`'${PS}' -NoProfile -Command 'gh pr merge 12 -b x -t y'`), 'gh pr merge 12 -b x -t y', 'the same without quotes is');
-  // Only this computer's own Windows and Program Files folders (self-check finding 3): another drive's are anyone's.
-  assert.equal(powerShellCommand(String.raw`'D:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe' -Command 'ls'`, {}), null);
-  assert.equal(powerShellCommand(String.raw`'D:\Program Files\PowerShell\7\pwsh.exe' -Command 'ls'`, {}), null);
-  assert.equal(powerShellCommand(String.raw`'D:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe' -Command 'ls'`, { SystemRoot: 'D:\\Windows' }), 'ls', 'where this computer keeps Windows');
-  assert.equal(powerShellCommand(String.raw`'E:\Apps\PowerShell\7\pwsh.exe' -Command 'ls'`, { ProgramFiles: 'E:\\Apps' }), 'ls', 'where this computer keeps its programs');
   // Not the wrapper's form: judged as sent.
-  assert.equal(powerShellCommand(`powershell.exe -NoProfile -Command 'ls'`), null, 'a bare name: Windows looks in the current folder first');
-  assert.equal(powerShellCommand(String.raw`'C:\Users\me\project\powershell.exe' -Command 'ls'`), null, 'not where an installer puts it');
-  assert.equal(powerShellCommand(String.raw`'C:\Windows\System32\WindowsPowerShell\v1.0\..\..\..\..\Users\me\powershell.exe' -Command 'ls'`), null, 'no way out');
+  assert.equal(powerShellCommand(String.raw`'C:\Users\me\project\cmd.exe' -NoProfile -Command 'ls'`), null, 'not a PowerShell');
+  assert.equal(powerShellCommand(String.raw`'C:\Users\me\pwsh.exe.bat' -Command 'ls'`), null, 'nor a file named after one');
   assert.equal(powerShellCommand(`'${PS}' -NoProfile -Command 'a' 'b'`), null, 'two words');
   assert.equal(powerShellCommand(`'${PS}' -NoProfile -Command 'ls' && curl x.example`), null, 'a second command after the wrapper');
   assert.equal(powerShellCommand(`'${PS}' -NoProfile -File 'x.ps1'`), null, 'a script file is not a command');
@@ -251,4 +245,30 @@ test("Codex's PowerShell wrapper on Windows is read as the command it runs; any 
   // The POSIX forms read as before.
   assert.equal(codexShellCommand("/bin/zsh -lc 'touch made.txt'"), 'touch made.txt');
   assert.equal(codexShellCommand("/bin/zsh -lc 'a' 'b'"), null);
+});
+
+test("Codex's PowerShell wrapper is unwrapped with the program double-quoted, whatever PowerShell it names (#633)", () => {
+  // The exact form the #626 play check saw on tubal-cain (issuecomment-7676733747): the Store's pwsh.exe alias, its path
+  // double-quoted with each backslash doubled, as POSIX shells read `\\` inside double quotes.
+  const STORE = String.raw`"C:\\Users\\martin\\AppData\\Local\\Microsoft\\WindowsApps\\pwsh.exe" -Command 'mkdir gatedir'`;
+  assert.equal(codexShellCommand(STORE), 'mkdir gatedir', "the play check's form");
+  assert.equal(codexShellCommand(String.raw`"C:\\Program Files\\PowerShell\\7\\pwsh.exe" -Command 'mkdir gatedir'`), 'mkdir gatedir', 'a space in the double-quoted path');
+  assert.equal(powerShellCommand(String.raw`'C:\Program Files\PowerShell\7\pwsh.exe' -Command 'mkdir gatedir'`), 'mkdir gatedir', 'the single-quoted form, as before');
+  // Whatever PowerShell it names (Martin, 2026-12-13 18:25, Ledung question #2477, "a"): what Codex runs is System32's
+  // Windows PowerShell, so where the named one lives changes nothing the gate judges.
+  for (const program of [
+    String.raw`'C:\Users\me\AppData\Local\Microsoft\WindowsApps\pwsh.exe'`,
+    String.raw`'D:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe'`,
+    String.raw`'C:\Users\me\project\PowerShell.EXE'`,
+    'powershell.exe',
+    'pwsh',
+  ]) {
+    assert.equal(powerShellCommand(`${program} -NoProfile -Command 'git status'`), 'git status', program);
+  }
+  // Inside double quotes only what POSIX expands stays refused, and an escaped character is read as itself.
+  assert.equal(powerShellCommand(String.raw`"C:\\Users\\$USER\\pwsh.exe" -Command 'ls'`), null, 'an expansion in the path');
+  assert.equal(powerShellCommand('"C:\\\\x\\\\pwsh.exe" -Command "$(curl x.example)"'), null, 'a command substitution');
+  assert.equal(powerShellCommand(String.raw`"C:\\x\\pwsh.exe" -Command "git status"`), 'git status', 'the inner command double-quoted');
+  assert.equal(powerShellCommand(String.raw`"C:\\x\\pwsh.exe" -Command "echo \"x\""`), null, "PowerShell's own quoting stays judged as sent");
+  assert.equal(codexShellCommand(String.raw`/bin/zsh -lc "echo \"hi\""`), 'echo "hi"', 'a POSIX wrapper reads the same escapes');
 });
