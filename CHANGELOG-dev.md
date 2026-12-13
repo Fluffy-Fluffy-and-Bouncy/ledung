@@ -9,6 +9,9 @@ together, are in [CHANGELOG.md](CHANGELOG.md). Online: https://projectledung.com
 ([docs/changes/README.md](docs/changes/README.md)); `npm run publish:dev` and `npm run publish:public` fold them in
 here under the version they publish, and push the result to main.
 
+## v6.14 — 2026-12-13 19:30 CET
+- Codex on Windows: an order, a grant or Allow once that names a command now covers it when Codex wraps it in PowerShell with a double-quoted path, whichever PowerShell it names, the Microsoft Store one included (#633)
+
 ## v6.13 — 2026-12-13 18:08 CET
 - Codex sessions and jobs start on Windows with Codex installed by npm: Ledung runs the script behind `codex.cmd` instead of failing to start it (#626)
 - On Windows, Codex's sandbox profile uses Codex's own name for the whole disk, which it accepts there; macOS is unchanged (#626)
