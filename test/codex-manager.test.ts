@@ -455,6 +455,11 @@ test("Ledung's hook holds the command when it can't run or can't read the call: 
   assert.equal(hookRun(line, env, call), null);
 });
 
+test("Ledung's hook is never made for Windows, where its shell is missing and a failed hook would let every command through (#631 self-check)", () => {
+  assert.throws(() => hookCommand('C:\\node.exe', 'C:\\hook.ts', 'win32'), /\/bin\/sh/);
+  assert.match(hookCommand('/usr/bin/node', '/hook.ts', 'darwin'), /^\/bin\/sh -c /);
+});
+
 test("only a manager's Codex gets Ledung's hook; a worker's approvals are its manager's as before", async () => {
   const t = setup();
   t.store.createSession({ id: 'mgr', project: 'p', runner: 'local', title: 'Manager: p', parentId: null, permissionMode: 'auto', role: 'manager' });

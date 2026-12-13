@@ -118,7 +118,10 @@ export const HOOK_FAILED_DENY = JSON.stringify({
  * the paths here can go (a Node upgrade, an update replacing the release, while a reattached app-server keeps the old
  * line), so a hook that fails holds the command instead of letting it through.
  */
-export function hookCommand(node: string, entry: string): string {
+export function hookCommand(node: string, entry: string, platform: NodeJS.Platform = process.platform): string {
+  // Through /bin/sh, so not on Windows: a hook there that can't start would let every command through, so a manager
+  // there does not start (self-check of #631; Codex on Windows is #626).
+  if (platform === 'win32') throw new Error("its check runs through /bin/sh, which Windows doesn't have");
   const q = (s: string) => (/^[\w./:@%+=,-]+$/.test(s) ? s : `'${s.replace(/'/g, `'\\''`)}'`);
   return `/bin/sh -c ${q(`${q(node)} ${q(entry)} || printf '%s' ${q(HOOK_FAILED_DENY)}`)}`;
 }
