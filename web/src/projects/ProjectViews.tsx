@@ -988,9 +988,11 @@ export function ProjectSettingsView({ view, project, projects, run, onOpen, onRe
 }
 
 /** A project whose manager hasn't started yet: writing to it starts it. */
-export function ProjectStartView({ project, run, onStarted }: { project: ProjectInfo; run: Run; onStarted: (id: string) => void }) {
+export function ProjectStartView({ project, run, onStarted, codex = false }: { project: ProjectInfo; run: Run; onStarted: (id: string) => void; codex?: boolean }) {
   const typing = usePlainTyping();
   const [text, setText] = useState('');
+  // The manager's agent (#606), offered while Codex sessions are on in the config.
+  const [agent, setAgent] = useState<'claude' | 'codex'>('claude');
   return (
     <LockdownFrame level={frameLevel(project)} fill>
       <div className="page-view">
@@ -1000,8 +1002,16 @@ export function ProjectStartView({ project, run, onStarted }: { project: Project
           <p>This project's manager hasn't started yet. Write to it and it starts: give it a task, or ask where things stand.</p>
           <div className="composer">
             <textarea {...typing} rows={4} value={text} onChange={(e) => setText(e.target.value)} placeholder={`Message the manager of ${project.name}`} />
-            <button className="primary" disabled={!text.trim()} onClick={() => void run(async () => onStarted((await api.messageManager(project.name, text)).id))}>Start manager</button>
+            <button className="primary" disabled={!text.trim()} onClick={() => void run(async () => onStarted((await api.messageManager(project.name, text, codex ? agent : undefined)).id))}>Start manager</button>
           </div>
+          {codex && (
+            <fieldset className="manager-agent">
+              <legend>Its agent</legend>
+              <label className="radio"><input type="radio" checked={agent === 'claude'} onChange={() => setAgent('claude')} /> Claude Code</label>
+              <label className="radio"><input type="radio" checked={agent === 'codex'} onChange={() => setAgent('codex')} /> Codex</label>
+              {agent === 'codex' && <p className="muted">Its sensitive calls come to you as always. Ledung asks a second Codex, the judge, about its other commands and file changes: each one is allowed, or comes to you as a question while the manager goes on. While you're away, a merge runs only when the manager sends it pinned to the PR's head, as Ledung tells it.</p>}
+            </fieldset>
+          )}
         </div>
       </div>
     </LockdownFrame>

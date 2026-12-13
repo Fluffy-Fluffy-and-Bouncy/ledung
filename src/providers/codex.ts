@@ -87,6 +87,10 @@ export interface CodexExtra {
    * file reaches a cleared session as it reaches a cleared Claude one; undefined: the tool set's instructions alone.
    */
   instructions?: () => Promise<string>;
+  /** A note after a call of a Ledung tool, by its full name (issue #606): the session's tools are older than Ledung's. */
+  toolNote?: (toolName: string) => string | undefined;
+  /** A thread was started with this connection's tools (thread/start: a start or a clear, never a resume; #606). */
+  threadStarted?: () => void;
 }
 
 /**
@@ -172,6 +176,14 @@ export function codexDecision(answer: PermissionAnswer, decisions: readonly Deci
 /** Ledung's tools as Codex's dynamic tools: each one's arguments as JSON Schema. */
 export function codexDynamicTools(set: LedungToolSet): { type: 'function'; name: string; description: string; inputSchema: unknown }[] {
   return set.tools.map((t) => ({ type: 'function', name: t.name, description: t.description, inputSchema: z.toJSONSchema(z.object(t.inputSchema), { io: 'input', unrepresentable: 'any' }) }));
+}
+
+/**
+ * The fingerprint of the tools a thread is given (issue #606): a thread keeps the tools it started with, so a changed
+ * fingerprint means a resumed thread lacks Ledung's current ones.
+ */
+export function codexToolsFingerprint(set: LedungToolSet): string {
+  return crypto.createHash('sha256').update(JSON.stringify(codexDynamicTools(set))).digest('hex').slice(0, 16);
 }
 
 /** The person's images as Codex input: data URLs (ImageBlock: base64 with its media type). */
@@ -426,6 +438,7 @@ export class CodexConnection implements AgentConnection {
       : await this.request('thread/start', await this.threadParams(true));
     this.reviewedByPerson(r);
     this.threadId = r.thread.id;
+    if (!this.start.resume) this.extra.threadStarted?.();
   }
 
   /**
@@ -607,7 +620,8 @@ export class CodexConnection implements AgentConnection {
       if (answer.behavior === 'deny') return fail(answer.message.trim() || `Ledung did not run ${p.tool}.`);
     }
     const r = await t.handler(parsed.data as never, { signal });
-    return { contentItems: r.content.map((c) => ({ type: 'inputText' as const, text: c.text })), success: !r.isError };
+    const note = this.extra.toolNote?.(ledungToolName(this.start.tools.name, p.tool));
+    return { contentItems: [...r.content.map((c) => ({ type: 'inputText' as const, text: c.text })), ...(note ? [{ type: 'inputText' as const, text: note }] : [])], success: !r.isError };
   }
 
   /** The session's prompts: each starts a turn, or joins the one running (turn/start steers an active turn). */
@@ -629,6 +643,7 @@ export class CodexConnection implements AgentConnection {
           const r = await this.request('thread/start', await this.threadParams(true));
           this.reviewedByPerson(r);
           this.threadId = r.thread.id;
+          this.extra.threadStarted?.();
           this.turnId = null;
           this.context = [];
           this.told = [];
@@ -695,7 +710,7 @@ function approvalRequestId(p: any): string {
 
 export const codexProvider: AgentProvider<CodexExtra, CodexConnection> = {
   id: 'codex',
-  capabilities: { profiles: false, skills: false, remoteControl: false, mcpStatus: false, awayMode: false, lockdownB: false, docker: false, permissionModes: false },
+  capabilities: { profiles: false, skills: false, remoteControl: false, mcpStatus: false, awayMode: true, lockdownB: false, docker: false, permissionModes: false },
   async start(start: AgentStart, extra: CodexExtra): Promise<CodexConnection> {
     const { command, args } = commandFor(extra.program);
     const host = start.launch({ command, args: [...args, 'app-server'], cwd: start.cwd, env: { ...start.env, ...(extra.home ? { CODEX_HOME: extra.home } : {}) } });

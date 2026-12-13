@@ -9,6 +9,13 @@ together, are in [CHANGELOG.md](CHANGELOG.md). Online: https://projectledung.com
 ([docs/changes/README.md](docs/changes/README.md)); `npm run publish:dev` and `npm run publish:public` fold them in
 here under the version they publish, and push the result to main.
 
+## v6.12 — 2026-12-13 08:42 CET
+- A project's manager can run on Codex: choose it under "Its agent" when you start the manager, on a computer where Ledung's check that an approved Codex command can't read a denied file has passed (#606)
+- A Codex manager's sensitive calls come to you as before; its other commands and file changes are decided by a second Codex, the judge, which allows them or sends them to you as a question while the manager goes on, each verdict shown in its transcript (#606)
+- Away mode covers a Codex manager: a merge runs only when it sends it pinned to the PR's head, Ledung tells it that exact command otherwise, and the away log marks decisions about a Codex session (#606)
+- A Codex manager's prompt shows the Codex account's plan windows, and a Codex manager restarted after a Ledung update gets a new thread with the new tools, the transcript saying so (#606)
+- Codex sessions no longer list need_refused_call, which only Claude Code's auto mode uses (#606)
+
 ## v6.11 — 2026-12-13 08:29 CET
 - A Codex session reads the project's CLAUDE.md where a folder has no AGENTS.md, and gets your own CLAUDE.md and the project's CLAUDE.local.md from Ledung, with a note on the tool names that differ from Claude Code's (#605)
 - A Codex session's transcript lists, at each start, resume and clear, the instruction files Codex loaded and the ones Ledung passed; a file over 32 KiB is cut with a line saying so (#605)

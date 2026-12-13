@@ -102,6 +102,18 @@ export function approvedReadRefusal(platform: NodeJS.Platform = process.platform
 }
 
 /**
+ * Why a Codex manager is refused on this system, or null (issue #606): a manager holds the most tools and has no
+ * manager above it reading its commands, so it starts only where #603's check has shown that an approved command can't
+ * read what the profile denies. A system that failed it, or where it has not run, is refused, naming that check.
+ */
+export function approvedReadManagerRefusal(platform: NodeJS.Platform = process.platform, proofs = APPROVED_READ): string | null {
+  if (proofs[platform] === 'held') return null;
+  const system = SYSTEM_NAMES[platform] ?? platform;
+  const state = proofs[platform] === 'failed' ? 'failed there: an approved command read a file the list denies' : `has not passed on ${system} yet`;
+  return `A Codex manager starts only where Ledung's check that an approved command can't read a file its deny list denies (issue #603, test/codex-approved-read.test.ts) has passed; that check ${state}. Start the manager on Claude Code.`;
+}
+
+/**
  * What a Codex session's transcript says once, at its start (issue #603): that its approvals come to Ledung, and what
  * is known of approved commands and the deny list on this system.
  */

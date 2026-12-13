@@ -2329,7 +2329,8 @@ export class LedungServer {
         // Always to a manager, as the user's words (requirePageForManager).
         this.requireOpenPage(req);
         const body = await readJson(req);
-        return manager.messageManager(decodeURIComponent(id), String(body.text ?? ''), !this.guard.isPublic(req));
+        // The page's agent choice for a manager it starts (#606).
+        return manager.messageManager(decodeURIComponent(id), String(body.text ?? ''), !this.guard.isPublic(req), pageStartProvider(body));
       }
       // The message boards (docs/steps/message-board.md, "Per project"): the chip and each project's setting
       // (repo, allowlist, channels, front desk) with who has access to its repo. Behind the same checks as every route above.

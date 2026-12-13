@@ -780,7 +780,7 @@ export function App() {
               </Suspense>
             </LoadFailed>
           ) : openId?.startsWith('p:') && ledung.projects.some((p) => p.name === openId.slice(2)) ? (
-            <ProjectStartView key={openId} project={ledung.projects.find((p) => p.name === openId.slice(2))!} run={run} onStarted={open} />
+            <ProjectStartView key={openId} project={ledung.projects.find((p) => p.name === openId.slice(2))!} run={run} onStarted={open} codex={!!ledung.codex?.enabled} />
           ) : session ? (
             <SessionView
               key={session.id}
@@ -1834,7 +1834,7 @@ function SessionMenu(props: {
           {menu.includes('away') && (
             <div className="menu-row away-row">
               <span className="menu-label">Away</span>
-              <AwayPanel away={props.away} run={run} />
+              <AwayPanel away={props.away} run={run} codex={session.provider === 'codex'} />
             </div>
           )}
           {session.role === 'manager' && props.project && (
@@ -1877,7 +1877,10 @@ function SessionMenu(props: {
             <div className="menu-row menu-buttons">
               {menu.includes('pause') && (
                 <button
-                  title={session.paused ? 'Let it go on' : 'The command running now finishes; the next tool call waits, and no new turn starts'}
+                  title={session.paused ? 'Let it go on' : session.provider === 'codex'
+                    // What a pause holds for a Codex session (#604, #606): what reaches Ledung; Codex's reads aren't asked.
+                    ? 'The command running now finishes; its next command, file change or Ledung tool call waits, and no new turn starts. Reads Codex makes without asking go on until then'
+                    : 'The command running now finishes; the next tool call waits, and no new turn starts'}
                   onClick={thenClose(() => void run(() => api.setPaused(session.id, !session.paused)))}
                 >
                   {session.paused ? 'Resume' : 'Pause'}
