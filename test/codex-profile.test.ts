@@ -119,10 +119,11 @@ test("a session's deny list: the data folder, locked secrets, other projects' lo
 });
 
 test('the profile: everything readable, nothing writable, the denied paths neither; the same in config and in -c form (#581)', () => {
-  const config = sessionConfig(['/d', 'C:\\x\\y']) as any;
+  // macOS's, unchanged by #626; Windows' own root is its test in codex-windows.test.ts.
+  const config = sessionConfig(['/d', 'C:\\x\\y'], 'darwin') as any;
   assert.equal(config.default_permissions, SESSION_PROFILE);
   assert.deepEqual(config.permissions[SESSION_PROFILE].filesystem, { '/': 'read', '/d': 'deny', 'C:\\x\\y': 'deny' });
-  assert.deepEqual(sessionProfileArgs(['/d', 'C:\\x\\y']), [
+  assert.deepEqual(sessionProfileArgs(['/d', 'C:\\x\\y'], 'darwin'), [
     '-c', `permissions.${SESSION_PROFILE}.filesystem={"/"="read","/d"="deny","C:\\\\x\\\\y"="deny"}`,
     '-c', `default_permissions="${SESSION_PROFILE}"`,
   ]);
@@ -379,3 +380,31 @@ process.stdout.write(JSON.stringify(out));`;
 });
 
 after(() => removeTemp(testData));
+
+test("a Codex session where the elevated Windows sandbox isn't set up is refused with the step that sets it up, not a failed check (#626)", async () => {
+  const s = scratch();
+  const { internal } = codexSession({ kind: 'local', airgap: false, project: s.project, home: process.env.CODEX_HOME });
+  await assert.rejects(withFake(s.log, 'unelevated', () => internal.codexPreflight()), (e: Error) => {
+    assert.match(e.message, /Codex needs its elevated Windows sandbox .* so Codex sessions can't run here yet/);
+    assert.ok(e.message.includes(`run \`codex\` with CODEX_HOME set to ${process.env.CODEX_HOME}`), e.message);
+    assert.doesNotMatch(e.message, /did not keep/);
+    return true;
+  });
+  // The positive branch: a sandbox that failed otherwise is still the failed check.
+  await assert.rejects(withFake(s.log, 'broken', () => codexSession({ kind: 'local', airgap: false, project: s.project }).internal.codexPreflight()), /did not keep Ledung's data folder unread, so Codex sessions can't run here\./);
+  removeTemp(s.base);
+});
+
+test("a Codex session starts beside a config.toml holding only the Windows sandbox's mode; one with more is refused (#626, #603)", async () => {
+  const s = scratch();
+  const config = path.join(process.env.CODEX_HOME!, 'config.toml');
+  try {
+    write(config, '[windows]\nsandbox = "elevated"\n');
+    await withFake(s.log, 'ok', () => codexSession({ kind: 'local', airgap: false, project: s.project }).internal.codexPreflight());
+    write(config, '[windows]\nsandbox = "elevated"\n\n[mcp_servers.x]\ncommand = "x"\n');
+    await assert.rejects(withFake(s.log, 'ok', () => codexSession({ kind: 'local', airgap: false, project: s.project }).internal.codexPreflight()), /Codex's own setup in its sign-in folder .*config\.toml/);
+  } finally {
+    fs.rmSync(config, { force: true });
+  }
+  removeTemp(s.base);
+});

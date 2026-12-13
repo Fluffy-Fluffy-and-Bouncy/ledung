@@ -1,0 +1,177 @@
+// Codex sessions on Windows (issue #626). The Windows evidence run on PR #622 (tubal-cain, 2026-12-13) found four
+// gaps; each is proven here without Windows, from the evidence's own text: the npm shim (`codex.cmd`), which Node
+// can't spawn without a shell; the profile's root `/`, which Codex refuses there; the elevated Windows sandbox a
+// read-denying profile needs; and the PowerShell wrapper (its gate tests are in codex-gate.test.ts).
+import { after, test } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { codexShimTarget, ELEVATED_SANDBOX_MISSING, findCodex, profileArgs, runCodexJob } from '../src/runners/codex-job.ts';
+import { commandFor } from '../src/runners/claude-program.ts';
+import { codexUserConfig, sessionConfig, sessionFilesystem, sessionProfileArgs, SESSION_PROFILE, windowsSandboxOnly } from '../src/providers/codex-profile.ts';
+import { codexShellCommand, codexVersion, codexVersionProblem, powerShellCommand, readCodexVersion } from '../src/providers/codex.ts';
+import { removeTemp } from './temp.ts';
+
+const FAKE = path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtures', 'fake-codex.mjs');
+const temps: string[] = [];
+after(() => temps.forEach(removeTemp));
+function scratch(): string {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ledung-codex-windows-'));
+  temps.push(dir);
+  return dir;
+}
+function write(file: string, text = ''): string {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, text);
+  return file;
+}
+
+/** npm's cmd-shim for `npm install -g @openai/codex` (npm 10), as it lands in %APPDATA%\npm\codex.cmd. */
+const NPM_SHIM = [
+  '@ECHO off', 'GOTO start', ':find_dp0', 'SET dp0=%~dp0', 'EXIT /b', ':start', 'SETLOCAL', 'CALL :find_dp0', '',
+  'IF EXIST "%dp0%\\node.exe" (', '  SET "_prog=%dp0%\\node.exe"', ') ELSE (', '  SET "_prog=node"', '  SET PATHEXT=%PATHEXT:;.JS;=;%', ')', '',
+  'endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & "%_prog%"  "%dp0%\\node_modules\\@openai\\codex\\bin\\codex.js" %*',
+].join('\r\n');
+
+/** A codex.js that answers `--version` as Codex 0.175.0 does ("codex-cli 0.175.0"). */
+const CODEX_JS = "process.stdout.write(process.argv[2] === '--version' ? 'codex-cli 0.175.0\\n' : '');\n";
+
+test("Codex installed by npm on Windows: the codex.cmd shim, configured or on the PATH, runs as Node with the codex.js it names, never spawned itself (#626 evidence 1)", async () => {
+  const npm = scratch();
+  const shim = write(path.join(npm, 'codex.cmd'), NPM_SHIM);
+  const js = write(path.join(npm, 'node_modules', '@openai', 'codex', 'bin', 'codex.js'), CODEX_JS);
+  // Configured as the evidence run had it ("codex": {"program": "...\\codex.cmd"}): spawned as is, that was EINVAL.
+  assert.equal(findCodex(shim, {}, 'win32'), js);
+  assert.equal(findCodex(shim, {}, 'darwin'), js, 'a .cmd is a shim whatever the system');
+  // On the PATH, with no codex.exe there.
+  assert.equal(findCodex(undefined, { Path: npm }, 'win32'), js);
+  // What Ledung starts: Node with the script, not the .cmd.
+  const run = commandFor(findCodex(shim, {}, 'win32')!);
+  assert.deepEqual(run, { command: process.execPath, args: [js] });
+  // And it runs: the version check reads 0.175.0 through it, so the pin accepts it.
+  const env: Record<string, string> = {};
+  for (const [k, v] of Object.entries(process.env)) if (v !== undefined) env[k] = v;
+  const version = codexVersion(await readCodexVersion(findCodex(shim, {}, 'win32')!, env));
+  assert.equal(version, '0.175.0');
+  assert.equal(codexVersionProblem(version), null);
+  // A real program configured is still taken as it is.
+  const exe = write(path.join(npm, 'codex.exe'));
+  assert.equal(findCodex(exe, {}, 'win32'), exe);
+});
+
+test('a shim is followed only to a codex.js that is there: where the shim names it, else npm\'s usual place; none, no program (#626)', () => {
+  const dir = scratch();
+  // A shim naming its script elsewhere (an older shim's %~dp0\, a package kept beside the folder).
+  const elsewhere = write(path.join(dir, 'pkgs', 'codex', 'bin', 'codex.js'), CODEX_JS);
+  const shim = write(path.join(dir, 'bin', 'codex.cmd'), '@"%~dp0\\..\\pkgs\\codex\\bin\\codex.js" %*\r\n');
+  assert.equal(codexShimTarget(shim), elsewhere);
+  // A shim whose codex.js is missing: nothing runs, so Ledung says Codex was not found, never spawns the .cmd.
+  const lone = write(path.join(scratch(), 'codex.cmd'), NPM_SHIM);
+  assert.equal(codexShimTarget(lone), null);
+  assert.equal(findCodex(lone, {}, 'win32'), null);
+  // A shim naming some other script is not followed to it.
+  const other = scratch();
+  write(path.join(other, 'evil.js'), CODEX_JS);
+  assert.equal(codexShimTarget(write(path.join(other, 'codex.cmd'), '@"%~dp0\\evil.js" %*\r\n')), null);
+});
+
+test("the profile's root on Windows is Codex's `:root`, which it takes, not `/`, which it refuses; macOS keeps `/` (#626 evidence 2)", () => {
+  // Codex on Windows: "filesystem path `/` must be absolute, use `~/...`, or start with `:`"; `:root` passed it there.
+  const denied = ['C:\\Users\\me\\AppData\\Roaming\\Ledung'];
+  assert.deepEqual(sessionFilesystem(denied, 'win32'), { ':root': 'read', 'C:\\Users\\me\\AppData\\Roaming\\Ledung': 'deny' });
+  assert.deepEqual(sessionFilesystem(denied, 'darwin'), { '/': 'read', 'C:\\Users\\me\\AppData\\Roaming\\Ledung': 'deny' });
+  assert.ok(!Object.keys(sessionFilesystem(denied, 'win32')).includes('/'));
+  // The same root in the session's -c form and in a Codex job's.
+  assert.equal(sessionProfileArgs(denied, 'win32')[1], `permissions.${SESSION_PROFILE}.filesystem={":root"="read","C:\\\\Users\\\\me\\\\AppData\\\\Roaming\\\\Ledung"="deny"}`);
+  assert.equal(profileArgs(denied, 'win32')[1], 'permissions.ledung_job.filesystem={":root"="read","C:\\\\Users\\\\me\\\\AppData\\\\Roaming\\\\Ledung"="deny"}');
+  assert.equal(profileArgs(denied, 'darwin')[1], 'permissions.ledung_job.filesystem={"/"="read","C:\\\\Users\\\\me\\\\AppData\\\\Roaming\\\\Ledung"="deny"}');
+});
+
+test("on Windows the profile asks for Codex's elevated sandbox, in the thread's config and in the check's -c; nowhere else (#626 evidence 3)", () => {
+  const win = sessionConfig(['C:\\d'], 'win32') as Record<string, any>;
+  assert.deepEqual(win.windows, { sandbox: 'elevated' });
+  assert.equal(win.default_permissions, SESSION_PROFILE);
+  const args = sessionProfileArgs(['C:\\d'], 'win32');
+  assert.deepEqual(args.slice(-2), ['-c', 'windows.sandbox="elevated"']);
+  assert.deepEqual(profileArgs(['C:\\d'], 'win32').slice(-2), ['-c', 'windows.sandbox="elevated"']);
+  // macOS: unchanged, no Windows setting.
+  assert.equal((sessionConfig(['/d'], 'darwin') as Record<string, unknown>).windows, undefined);
+  assert.ok(!sessionProfileArgs(['/d'], 'darwin').some((a) => a.startsWith('windows.')));
+  assert.ok(!profileArgs(['/d'], 'darwin').some((a) => a.startsWith('windows.')));
+});
+
+test("a Codex job where the elevated Windows sandbox isn't set up says so, with the step that sets it up, not a failed check (#626 evidence 3)", async () => {
+  const dir = scratch();
+  const dataDir = path.join(dir, 'data');
+  fs.mkdirSync(dataDir);
+  const log = path.join(dir, 'log');
+  const job = (mode: string) => runCodexJob({
+    settings: { enabled: true, program: FAKE, home: 'C:\\Users\\me\\codex-ledung', timeoutMinutes: 1 }, cwd: dir, prompt: 'p', denied: [dataDir], dataDir,
+    baseEnv: { PATH: process.env.PATH, FAKE_CODEX_LOG: log, FAKE_CODEX_MODE: mode },
+  });
+  await assert.rejects(job('unelevated'), (e: Error) => {
+    assert.match(e.message, /needs its elevated Windows sandbox/);
+    assert.match(e.message, /Set it up once: in a terminal, run `codex` with CODEX_HOME set to C:\\Users\\me\\codex-ledung/);
+    assert.match(e.message, /administrator prompt/);
+    assert.match(e.message, /Nothing was run\./);
+    assert.doesNotMatch(e.message, /did not keep/);
+    return true;
+  });
+  // The positive branch: a sandbox that failed for another reason is still the failed check.
+  await assert.rejects(job('broken'), /did not keep Ledung's data folder unread/);
+  // What the Windows run printed is what is matched.
+  assert.ok(ELEVATED_SANDBOX_MISSING.test('windows sandbox failed: Restricted read-only access requires the elevated Windows sandbox backend'));
+  assert.ok(!ELEVATED_SANDBOX_MISSING.test("error: unexpected argument '-P' found"));
+});
+
+test("a config.toml with only the Windows sandbox's mode, as its setup saves it, is not the person's own setup; anything more still is (#626, #603)", () => {
+  const home = scratch();
+  const config = path.join(home, 'config.toml');
+  for (const ok of ['[windows]\nsandbox = "elevated"\n', '# saved by Codex\r\n[windows]\r\nsandbox = "elevated"\r\nsandbox_private_desktop = true\r\n', 'windows.sandbox = "elevated"\n']) {
+    write(config, ok);
+    assert.equal(windowsSandboxOnly(config), true, JSON.stringify(ok));
+    assert.deepEqual(codexUserConfig(home), [], JSON.stringify(ok));
+  }
+  for (const own of [
+    '[windows]\nsandbox = "elevated"\n[mcp_servers.x]\ncommand = "x"\n',
+    'approvals_reviewer = "auto_review"\n[windows]\nsandbox = "elevated"\n',
+    '[windows]\nsandbox = "elevated"\nother = 1\n',
+    '[windows.extra]\nsandbox = "elevated"\n',
+    'windows = { sandbox = "elevated", x = 1 }\n',
+  ]) {
+    write(config, own);
+    assert.equal(windowsSandboxOnly(config), false, JSON.stringify(own));
+    assert.deepEqual(codexUserConfig(home), [config], JSON.stringify(own));
+  }
+  // Hooks and rules are refused beside it, as before.
+  write(config, '[windows]\nsandbox = "elevated"\n');
+  write(path.join(home, 'hooks.json'), '{}');
+  assert.deepEqual(codexUserConfig(home), [path.join(home, 'hooks.json')]);
+});
+
+test("Codex's PowerShell wrapper on Windows is read as the command it runs; any other form is judged as sent (#626 gap 4)", () => {
+  const PS = String.raw`C:\WINDOWS\System32\WindowsPowerShell\v1.0\powershell.exe`;
+  const PWSH = String.raw`C:\Program Files\PowerShell\7\pwsh.exe`;
+  // As Codex joins its argv: POSIX-quoted words, the program's path single-quoted (it has backslashes).
+  assert.equal(codexShellCommand(`'${PS}' -NoProfile -Command 'gh pr merge 12 -R o/r'`), 'gh pr merge 12 -R o/r');
+  assert.equal(codexShellCommand(`'${PWSH}' -Command 'git status'`), 'git status', 'PowerShell 7, a login shell (no -NoProfile)');
+  assert.equal(codexShellCommand(`'${PS}' -NoLogo -NoProfile -NonInteractive -c 'ls'`), 'ls');
+  assert.equal(codexShellCommand(`'${PS}' -NoProfile -Command 'Get-Content '"'"'a.txt'"'"''`), "Get-Content 'a.txt'", 'a quote inside');
+  assert.equal(codexShellCommand(`'${PS}' -NoProfile -Command '$env:X = 1'`), '$env:X = 1', 'PowerShell text in single quotes is as written');
+  // Not the wrapper's form: judged as sent.
+  assert.equal(powerShellCommand(`powershell.exe -NoProfile -Command 'ls'`), null, 'a bare name: Windows looks in the current folder first');
+  assert.equal(powerShellCommand(String.raw`'C:\Users\me\project\powershell.exe' -Command 'ls'`), null, 'not where an installer puts it');
+  assert.equal(powerShellCommand(String.raw`'C:\Windows\System32\WindowsPowerShell\v1.0\..\..\..\..\Users\me\powershell.exe' -Command 'ls'`), null, 'no way out');
+  assert.equal(powerShellCommand(`'${PS}' -NoProfile -Command 'a' 'b'`), null, 'two words');
+  assert.equal(powerShellCommand(`'${PS}' -NoProfile -Command 'ls' && curl x.example`), null, 'a second command after the wrapper');
+  assert.equal(powerShellCommand(`'${PS}' -NoProfile -File 'x.ps1'`), null, 'a script file is not a command');
+  assert.equal(powerShellCommand(`'${PS}' -NoProfile -EncodedCommand 'ZQBjAGgAbwA='`), null, 'nor an encoded one');
+  assert.equal(powerShellCommand(`'${PS}' -ExecutionPolicy Bypass -Command 'ls'`), null, 'another switch');
+  assert.equal(powerShellCommand(`'${PS}' -NoProfile -Command ''`), null, 'nothing to run');
+  assert.equal(powerShellCommand(`'${PS}' -NoProfile -Command "$(curl x.example)"`), null, 'expanded by a POSIX reading');
+  // The POSIX forms read as before.
+  assert.equal(codexShellCommand("/bin/zsh -lc 'touch made.txt'"), 'touch made.txt');
+  assert.equal(codexShellCommand("/bin/zsh -lc 'a' 'b'"), null);
+});

@@ -93,21 +93,60 @@ export interface CodexExtra {
  * The command Codex's shell wrapper runs (issue #604): Codex sends every command as `<shell> -lc '<command>'`, which
  * Ledung's checks for a plain command (a merge on the person's answer, an order, away mode's dev ship) never take.
  * Only that exact form, with a bash, zsh or sh in /bin, /usr/bin, /usr/local/bin or /opt/homebrew/bin and one shell
- * word after it, quoted as POSIX shells read it; anything else is null, and the command is judged as sent.
+ * word after it, quoted as POSIX shells read it; on Windows (issue #626) its PowerShell form, read by
+ * powerShellCommand. Anything else is null, and the command is judged as sent.
  */
 export function codexShellCommand(command: string): string | null {
   // Only a shell where the system or Homebrew keeps one: a `sh` anywhere else may be a script the session wrote
   // (self-check finding 1), and what it runs is not the text after it.
   const m = /^\/(?:bin|usr\/bin|usr\/local\/bin|opt\/homebrew\/bin)\/(?:bash|zsh|sh) -l?c (.+)$/s.exec(command);
-  if (!m) return null;
-  let out = '';
-  // One word: single-quoted parts, backslash escapes, plain characters, and double-quoted parts with nothing the shell
-  // would expand in them. A space outside quotes, or anything else, ends the reading: not the wrapper's form.
-  for (const part of m[1]!.matchAll(/'([^']*)'|\\([^\n])|"([^"$`\\]*)"|([\w./=:,+@%^-]+)|(.)/gs)) {
-    if (part[5] !== undefined) return null;
-    out += part[1] ?? part[2] ?? part[3] ?? part[4] ?? '';
+  if (!m) return powerShellCommand(command);
+  const words = shellWords(m[1]!);
+  return words?.length === 1 && words[0]!.trim() ? words[0]! : null;
+}
+
+/**
+ * The words of a command line as Codex joins its argv (POSIX quoting): single-quoted parts, backslash escapes, plain
+ * characters, and double-quoted parts with nothing the shell would expand in them, split at unquoted spaces. Anything
+ * else (an operator, an expansion) is null: not a form Codex's join makes.
+ */
+function shellWords(line: string): string[] | null {
+  const words: string[] = [];
+  let word: string | null = null;
+  for (const part of line.matchAll(/'([^']*)'|\\([^\n])|"([^"$`\\]*)"|([\w./=:,+@%^-]+)|( +)|(.)/gs)) {
+    if (part[6] !== undefined) return null;
+    if (part[5] !== undefined) {
+      if (word !== null) words.push(word);
+      word = null;
+      continue;
+    }
+    word = (word ?? '') + (part[1] ?? part[2] ?? part[3] ?? part[4] ?? '');
   }
-  return out.trim() ? out : null;
+  if (word !== null) words.push(word);
+  return words;
+}
+
+/**
+ * Windows PowerShell and PowerShell 7 where an installer puts them: folders only an administrator can write to, so the
+ * program is the shell and not a file the session wrote (self-check finding 1 of #604). A bare `powershell.exe` is
+ * not one: Windows looks for it in the current folder first.
+ */
+const POWERSHELL = /^[a-z]:\\(?:windows\\(?:system32|syswow64)\\windowspowershell\\v1\.0\\powershell\.exe|program files\\powershell\\\d+(?:-preview)?\\pwsh\.exe)$/i;
+
+/**
+ * The command in Codex's PowerShell wrapper (issue #626): on Windows Codex runs every command as
+ * `<powershell> [-NoProfile] -Command '<command>'`, joined as POSIX shells quote it. Only a PowerShell in its
+ * installed place (POWERSHELL), any of -NoLogo, -NoProfile, -NonInteractive, then -Command (or -c) and one word;
+ * anything else is null.
+ */
+export function powerShellCommand(command: string): string | null {
+  const words = shellWords(command);
+  if (!words || words.length < 3 || !POWERSHELL.test(words[0]!)) return null;
+  let i = 1;
+  while (i < words.length && /^-(?:NoLogo|NoProfile|NonInteractive)$/i.test(words[i]!)) i++;
+  if (!/^-(?:Command|c)$/i.test(words[i] ?? '') || words.length !== i + 2) return null;
+  const inner = words[i + 1]!;
+  return inner.trim() ? inner : null;
 }
 
 /** Codex's decision on an approval (CommandExecutionApprovalDecision, FileChangeApprovalDecision). */

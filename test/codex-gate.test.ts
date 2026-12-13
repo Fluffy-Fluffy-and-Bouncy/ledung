@@ -621,3 +621,57 @@ test("away mode's pinned merge on the prompt's path is declined for a Codex mana
   assert.match(turn.params.input[0].text, /Ledung allows this only as exactly `gh pr merge https:\/\/github\.com\/o\/r\/pull\/12 --match-head-commit b4d1c0ffee5eed0123456789abcdef0123456789 [^`]*`/);
   t.away.stop();
 });
+
+// --- On Windows: the PowerShell wrapper (issue #626, gap 4) ------------------------------------------------------
+
+/** How Codex sends a command on Windows: its argv joined POSIX-style, the PowerShell's path quoted for its backslashes. */
+const ps = (command: string) => `'C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe' -NoProfile -Command '${command}'`;
+
+test("Allow once on a Codex worker's PowerShell-wrapped command: the plain command the question named covers the exact retry once (#626)", async () => {
+  const t = setup();
+  const worker = t.make('w');
+  const c = await connect(worker);
+  const q = t.store.createQuestion({ sessionId: 'w', question: 'Run it?', options: ['Allow once', 'Deny'], addressedTo: 'user', details: { refusal: { toolName: 'Bash', input: { command: DEPLOY }, reason: 'r', toolUseId: 'held' } } });
+  // Premise: before the answer it is a prompt, for the plain command.
+  const before = c.approve(ps(DEPLOY), 'exec-0');
+  await tick();
+  const asked = t.store.pendingPermissions().filter((p) => p.sessionId === 'w');
+  assert.deepEqual(asked.map((p) => p.input), [{ command: DEPLOY }], 'judged as the command it runs');
+  worker.decide(asked[0]!.id, { behavior: 'deny' }, 'user');
+  assert.equal(await before.answer(), 'decline');
+  t.store.answerQuestion(q.id, 'Allow once', 'user');
+  assert.equal(await c.approve(ps(DEPLOY), 'exec-1').answer(), 'accept', 'the exact retry, unasked');
+  const second = c.approve(ps(DEPLOY), 'exec-2');
+  await tick();
+  assert.equal(t.store.pendingPermissions().filter((p) => p.sessionId === 'w').length, 1, 'once: the second retry is asked again');
+  assert.equal(c.answered(second.rid), false);
+});
+
+test("an order and a merge on the person's answer that name the plain command cover its PowerShell-wrapped form (#626)", async () => {
+  const t = setup();
+  const worker = t.make('w');
+  const c = await connect(worker);
+  const ORDERED = 'scripts/deploy.sh --stats --now';
+  const a = askedQuestion({ question: `Run ${ORDERED}?`, options: ['Yes', 'Not yet'], order_command: { command: ORDERED, match: 'exact' } });
+  const word = t.store.createQuestion({ sessionId: 'mgr', question: a.question, options: a.options, addressedTo: 'user', details: a.details });
+  t.store.answerQuestion(word.id, CONFIRM, 'user', null, true);
+  const o = t.orders.record('mgr', 'w', { command: ORDERED, question: word.id }, null);
+  assert.ok(!('error' in o), JSON.stringify(o));
+  // Premise: the wrapper in a PowerShell outside its installed place is not unwrapped, so the order doesn't cover it.
+  const elsewhere = c.approve(`'C:\\Users\\me\\powershell.exe' -NoProfile -Command '${ORDERED}'`, 'exec-0');
+  await tick();
+  assert.equal(t.store.pendingPermissions().filter((p) => p.sessionId === 'w').length, 1, 'judged as sent, and asked');
+  assert.equal(c.answered(elsewhere.rid), false);
+  for (const p of t.store.pendingPermissions().filter((x) => x.sessionId === 'w')) worker.decide(p.id, { behavior: 'deny' }, 'user');
+  assert.equal(t.store.getOrder(o.id)!.runs, 0);
+  // The installed PowerShell's wrapper: the order covers it.
+  assert.equal(await c.approve(ps(ORDERED), 'exec-1').answer(), 'accept', 'the ordered command');
+  assert.equal(t.store.getOrder(o.id)!.runs, 1, 'a run of the order');
+
+  // A merge on the person's answer, for a manager, as the zsh form's test above.
+  const manager = t.make('cm', { role: 'manager', parentId: null });
+  const m = await connect(manager);
+  t.store.addMessage('cm', 'user', { text: 'merge #12', here: true });
+  assert.equal(await m.approve(ps('gh pr merge 12 -R o/r --merge'), 'exec-2').answer(), 'accept');
+  assert.ok(t.store.listMessages('cm', { limit: 50 }).some((x) => x.kind === 'event' && /Merge of #12 allowed/.test(String(x.data.text))));
+});

@@ -170,7 +170,8 @@ test("codex exec's events: the last agent message, the thread, the usage; other 
 });
 
 test('the profile quotes paths as TOML strings, Windows ones too (#573)', () => {
-  const args = profileArgs(['C:\\Users\\me\\Ledung', 'C:\\Users\\me\\Ledung']);
+  // macOS's root; Windows' own (`:root`, #626) is tested in codex-windows.test.ts.
+  const args = profileArgs(['C:\\Users\\me\\Ledung', 'C:\\Users\\me\\Ledung'], 'darwin');
   assert.equal(args[1], 'permissions.ledung_job.filesystem={"/"="read","C:\\\\Users\\\\me\\\\Ledung"="deny"}');
   assert.ok(!execArgs({ cwd: '/p', denied: [] }).includes('--output-schema'));
 });

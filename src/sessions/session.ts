@@ -62,7 +62,7 @@ import type { StandInSession } from '../gh/stand-in.ts';
 import { airgapEnvironment, airgapSettings, airgapTempFolder, makeAirgapTempFolder, othersSettings, versionProblem, withAirgapSettings, withOthersSettings } from '../projects/lockdown.ts';
 import { userDataDir } from '../platform/paths.ts';
 import { CODEX_INTERNAL_TYPES, codexMessage } from '../providers/codex.ts';
-import { canaryFile, codexDenied, codexEnv, codexRefusal, findCodex, runCodexJob, sandboxHolds, signedIn, signInHelp, type CodexResult, type CodexSettings } from '../runners/codex-job.ts';
+import { canaryFile, codexDenied, codexEnv, codexRefusal, ELEVATED_SANDBOX_MISSING, elevatedSandboxHelp, findCodex, runCodexJob, sandboxCheck, signedIn, signInHelp, type CodexResult, type CodexSettings } from '../runners/codex-job.ts';
 import {
   approvedReadRefusal, CODEX_UNSEEN_NOTE, codexHoldsNote, codexHomeOf, codexSearchCutNote, codexUserConfig, MAX_ENTRIES, SESSION_PROFILE, sensitiveFiles, sessionDenied,
   sessionProfileArgs, userConfigRefusal,
@@ -1754,7 +1754,10 @@ export class Session {
   private async codexDeny(env: Record<string, string>, home: string | undefined): Promise<string[]> {
     const dataDir = userDataDir();
     const denied = await this.codexDenyList(home, true);
-    if (!(await sandboxHolds(this.codexProgram ?? '', env, this.runner.cwd, denied, canaryFile(dataDir), undefined, { args: sessionProfileArgs(denied), name: SESSION_PROFILE }))) {
+    const check = await sandboxCheck(this.codexProgram ?? '', env, this.runner.cwd, denied, canaryFile(dataDir), undefined, { args: sessionProfileArgs(denied), name: SESSION_PROFILE });
+    if (!check.holds) {
+      // Codex's elevated Windows sandbox not set up yet (issue #626): the step that sets it up, not a failed check.
+      if (ELEVATED_SANDBOX_MISSING.test(check.said)) throw new Error(elevatedSandboxHelp('Codex sessions', home));
       throw new Error("Codex's sandbox on this computer did not keep Ledung's data folder unread, so Codex sessions can't run here.");
     }
     // The page can't show what the sandbox stops (spike change 3): said once, where the session's calls are shown.

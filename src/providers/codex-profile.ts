@@ -15,7 +15,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { codexDenied } from '../runners/codex-job.ts';
+import { codexDenied, codexRoot, windowsSandboxArgs } from '../runners/codex-job.ts';
 import { SECRET_FILE_PATTERN } from '../shared/secrets.ts';
 
 /**
@@ -40,9 +40,43 @@ export function codexHomeOf(env: Record<string, string | undefined>, home = os.h
   return env.CODEX_HOME || path.join(home, '.codex');
 }
 
-/** The files and folders of CODEX_USER_CONFIG that are in `home`, by their full paths. */
+/**
+ * The files and folders of CODEX_USER_CONFIG that are in `home`, by their full paths. Not a config.toml that holds only
+ * the mode of Codex's Windows sandbox (windowsSandboxOnly), which Codex saves when the person sets that sandbox up
+ * (issue #626) and which Ledung sets for its sessions itself.
+ */
 export function codexUserConfig(home: string): string[] {
-  return CODEX_USER_CONFIG.map((f) => path.join(home, f)).filter((f) => fs.existsSync(f));
+  return CODEX_USER_CONFIG.map((f) => path.join(home, f)).filter((f) => fs.existsSync(f) && !(path.basename(f) === 'config.toml' && windowsSandboxOnly(f)));
+}
+
+/**
+ * Whether a config.toml sets nothing but the Windows sandbox's mode: blank lines, comments, a `[windows]` table with
+ * only `sandbox` and `sandbox_private_desktop` in it, or those as `windows.<key>` at the top. Anything else, or a file
+ * that can't be read, is the person's own setup.
+ */
+export function windowsSandboxOnly(file: string): boolean {
+  let text: string;
+  try {
+    text = fs.readFileSync(file, 'utf8');
+  } catch {
+    return false;
+  }
+  const value = String.raw`\s*=\s*(?:"[a-z_]*"|true|false)\s*(?:#.*)?$`;
+  const top = new RegExp(String.raw`^windows\.(?:sandbox|sandbox_private_desktop)${value}`);
+  const inTable = new RegExp(String.raw`^(?:sandbox|sandbox_private_desktop)${value}`);
+  let table: string | null = null;
+  for (const raw of text.split(/\r?\n/)) {
+    const line = raw.trim();
+    if (!line || line.startsWith('#')) continue;
+    const header = /^\[([^\]]*)\]\s*(?:#.*)?$/.exec(line);
+    if (header) {
+      table = header[1]!.trim();
+      if (table !== 'windows') return false;
+    } else if (!(table === null ? top : inTable).test(line)) {
+      return false;
+    }
+  }
+  return true;
 }
 
 /** Why a session is refused when its sign-in folder holds the person's own Codex setup (codexUserConfig). */
@@ -166,21 +200,27 @@ export function sessionDenied(o: { dataDir: string; lockedFolders: string[]; cod
   return [...new Set([...codexDenied(o.dataDir, o.lockedFolders), ...own])];
 }
 
-/** The profile's filesystem: everything readable, nothing writable, the denied paths neither. */
-export function sessionFilesystem(denied: readonly string[]): Record<string, string> {
-  const filesystem: Record<string, string> = { '/': 'read' };
+/** The profile's filesystem: everything readable (`/`, on Windows `:root`, issue #626), nothing writable, the denied paths neither. */
+export function sessionFilesystem(denied: readonly string[], platform: NodeJS.Platform = process.platform): Record<string, string> {
+  const filesystem: Record<string, string> = { [codexRoot(platform)]: 'read' };
   for (const d of denied) filesystem[d] = 'deny';
   return filesystem;
 }
 
-/** The profile as thread/start's and thread/resume's `config`, selected with default_permissions. */
-export function sessionConfig(denied: readonly string[]): Record<string, unknown> {
-  return { permissions: { [SESSION_PROFILE]: { filesystem: sessionFilesystem(denied) } }, default_permissions: SESSION_PROFILE };
+/**
+ * The profile as thread/start's and thread/resume's `config`, selected with default_permissions; on Windows with the
+ * elevated sandbox a profile that denies reads needs (windowsSandboxArgs, issue #626).
+ */
+export function sessionConfig(denied: readonly string[], platform: NodeJS.Platform = process.platform): Record<string, unknown> {
+  return {
+    permissions: { [SESSION_PROFILE]: { filesystem: sessionFilesystem(denied, platform) } }, default_permissions: SESSION_PROFILE,
+    ...(platform === 'win32' ? { windows: { sandbox: 'elevated' } } : {}),
+  };
 }
 
 /** The same profile as `codex sandbox -c` overrides, for the check that this computer's sandbox keeps it. */
-export function sessionProfileArgs(denied: readonly string[]): string[] {
+export function sessionProfileArgs(denied: readonly string[], platform: NodeJS.Platform = process.platform): string[] {
   const toml = (s: string) => JSON.stringify(s);
-  const entries = Object.entries(sessionFilesystem(denied)).map(([k, v]) => `${toml(k)}=${toml(v)}`);
-  return ['-c', `permissions.${SESSION_PROFILE}.filesystem={${entries.join(',')}}`, '-c', `default_permissions=${toml(SESSION_PROFILE)}`];
+  const entries = Object.entries(sessionFilesystem(denied, platform)).map(([k, v]) => `${toml(k)}=${toml(v)}`);
+  return ['-c', `permissions.${SESSION_PROFILE}.filesystem={${entries.join(',')}}`, '-c', `default_permissions=${toml(SESSION_PROFILE)}`, ...windowsSandboxArgs(platform)];
 }
