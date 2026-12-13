@@ -59,7 +59,9 @@ test('a job runs in the session folder, read-only, with no approvals, and return
   assert.ok(!a.includes('--sandbox') && !a.some((x) => x.includes('danger')), 'a profile, never a sandbox mode');
   assert.ok(a.includes('default_permissions="ledung_job"'));
   const profile = a.find((x) => x.startsWith('permissions.ledung_job.filesystem='))!;
-  assert.equal(profile, `permissions.ledung_job.filesystem={"/"="read",${JSON.stringify(s.dataDir)}="deny","/elsewhere"="deny"}`);
+  // The whole disk is `/`, on Windows Codex's `:root`, which it takes there (#626).
+  const root = process.platform === 'win32' ? ':root' : '/';
+  assert.equal(profile, `permissions.ledung_job.filesystem={"${root}"="read",${JSON.stringify(s.dataDir)}="deny","/elsewhere"="deny"}`);
   assert.equal(a[a.indexOf('--model') + 1], 'gpt-6-luna');
   assert.equal(a.at(-1), '-', 'the prompt comes on standard input');
   // The schema file is written for the job and removed after it.

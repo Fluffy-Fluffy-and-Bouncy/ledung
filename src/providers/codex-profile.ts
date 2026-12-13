@@ -15,7 +15,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { codexDenied, codexRoot, windowsSandboxArgs } from '../runners/codex-job.ts';
+import { codexDenied, codexRoot } from '../runners/codex-job.ts';
 import { SECRET_FILE_PATTERN } from '../shared/secrets.ts';
 
 /**
@@ -220,19 +220,17 @@ export function sessionFilesystem(denied: readonly string[], platform: NodeJS.Pl
 }
 
 /**
- * The profile as thread/start's and thread/resume's `config`, selected with default_permissions; on Windows with the
- * elevated sandbox a profile that denies reads needs (windowsSandboxArgs, issue #626).
+ * The profile as thread/start's and thread/resume's `config`, selected with default_permissions. No Windows sandbox
+ * mode: the app-server reads the one Codex saved in its sign-in folder once the person set it up, and asking for the
+ * elevated one before that starts Codex's own administrator setup (windowsSandboxArgs, issue #626).
  */
 export function sessionConfig(denied: readonly string[], platform: NodeJS.Platform = process.platform): Record<string, unknown> {
-  return {
-    permissions: { [SESSION_PROFILE]: { filesystem: sessionFilesystem(denied, platform) } }, default_permissions: SESSION_PROFILE,
-    ...(platform === 'win32' ? { windows: { sandbox: 'elevated' } } : {}),
-  };
+  return { permissions: { [SESSION_PROFILE]: { filesystem: sessionFilesystem(denied, platform) } }, default_permissions: SESSION_PROFILE };
 }
 
 /** The same profile as `codex sandbox -c` overrides, for the check that this computer's sandbox keeps it. */
 export function sessionProfileArgs(denied: readonly string[], platform: NodeJS.Platform = process.platform): string[] {
   const toml = (s: string) => JSON.stringify(s);
   const entries = Object.entries(sessionFilesystem(denied, platform)).map(([k, v]) => `${toml(k)}=${toml(v)}`);
-  return ['-c', `permissions.${SESSION_PROFILE}.filesystem={${entries.join(',')}}`, '-c', `default_permissions=${toml(SESSION_PROFILE)}`, ...windowsSandboxArgs(platform)];
+  return ['-c', `permissions.${SESSION_PROFILE}.filesystem={${entries.join(',')}}`, '-c', `default_permissions=${toml(SESSION_PROFILE)}`];
 }

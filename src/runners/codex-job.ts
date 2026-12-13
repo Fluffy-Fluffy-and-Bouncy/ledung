@@ -135,9 +135,9 @@ const toml = (s: string) => JSON.stringify(s);
  * (a profile without a network entry has none; checked with `codex sandbox`, 2026-12-10). Selected with
  * default_permissions, never the `sandbox` setting, which can't be combined with a profile (spike Q3).
  */
-export function profileArgs(denied: string[], platform: NodeJS.Platform = process.platform): string[] {
+export function profileArgs(denied: string[], platform: NodeJS.Platform = process.platform, windowsSandbox: string | null = null): string[] {
   const entries = [`${toml(codexRoot(platform))}=${toml('read')}`, ...[...new Set(denied)].map((d) => `${toml(d)}=${toml('deny')}`)];
-  return ['-c', `permissions.${PROFILE}.filesystem={${entries.join(',')}}`, '-c', `default_permissions=${toml(PROFILE)}`, ...windowsSandboxArgs(platform)];
+  return ['-c', `permissions.${PROFILE}.filesystem={${entries.join(',')}}`, '-c', `default_permissions=${toml(PROFILE)}`, ...windowsSandboxArgs(platform, windowsSandbox)];
 }
 
 /**
@@ -149,13 +149,42 @@ export function codexRoot(platform: NodeJS.Platform = process.platform): string 
 }
 
 /**
- * The Windows sandbox a profile that denies reads needs (issue #626 evidence 3: "Restricted read-only access requires
- * the elevated Windows sandbox backend"), as `-c` overrides; none elsewhere. Set by Ledung, not left to the person's
- * own Codex config, which a session refuses (#603).
+ * The Windows sandbox mode a job's `codex exec` runs with, as `-c` overrides: the one Codex saved in its sign-in
+ * folder (savedWindowsSandbox), which a job's --ignore-user-config would otherwise leave out; none elsewhere or
+ * when none is saved. Ledung never asks for the elevated sandbox on its own: with it not set up, Codex 0.175.0 starts
+ * its administrator setup itself, a UAC prompt nobody is watching for, and waits (Windows evidence on PR #630).
  */
-export function windowsSandboxArgs(platform: NodeJS.Platform = process.platform): string[] {
-  return platform === 'win32' ? ['-c', `windows.sandbox=${toml('elevated')}`] : [];
+export function windowsSandboxArgs(platform: NodeJS.Platform = process.platform, mode: string | null = null): string[] {
+  return platform === 'win32' && mode ? ['-c', `windows.sandbox=${toml(mode)}`] : [];
 }
+
+/**
+ * The Windows sandbox mode Codex saved in `home`'s config.toml (`[windows] sandbox = "…"`, or `windows.sandbox = "…"`
+ * at the top), which it does once the person has set that sandbox up; null when there is none or it can't be read.
+ */
+export function savedWindowsSandbox(home: string): string | null {
+  let text: string;
+  try {
+    text = fs.readFileSync(path.join(home, 'config.toml'), 'utf8');
+  } catch {
+    return null;
+  }
+  let table: string | null = null;
+  for (const raw of text.split(/\r?\n/)) {
+    const line = raw.trim();
+    const header = /^\[([^\]]*)\]/.exec(line);
+    if (header) {
+      table = header[1]!.trim();
+      continue;
+    }
+    const m = (table === 'windows' ? /^sandbox\s*=\s*"([a-z_]+)"\s*(?:#.*)?$/ : table === null ? /^windows\.sandbox\s*=\s*"([a-z_]+)"\s*(?:#.*)?$/ : null)?.exec(line);
+    if (m) return m[1]!;
+  }
+  return null;
+}
+
+/** The sign-in folder a Codex started with `env` uses: CODEX_HOME, else Codex's own `~/.codex`. */
+const codexHome = (env: Record<string, string | undefined>) => env.CODEX_HOME || path.join(os.homedir(), '.codex');
 
 /**
  * Codex's elevated Windows sandbox isn't set up on this computer (issue #626): what its sandbox said names it. Then the
@@ -169,11 +198,11 @@ export const elevatedSandboxHelp = (what: string, home?: string) =>
   + `Set it up once: in a terminal, run \`codex\`${home ? ` with CODEX_HOME set to ${home}` : ''}, and when Codex offers to set up its Windows sandbox, accept and allow the administrator prompt. Then try again.`;
 
 /** `codex exec`'s arguments for a job: the prompt comes on standard input ("-"). */
-export function execArgs(o: { cwd: string; denied: string[]; model?: string; schemaFile?: string }): string[] {
+export function execArgs(o: { cwd: string; denied: string[]; model?: string; schemaFile?: string; windowsSandbox?: string | null }): string[] {
   return [
     'exec', '--json', '--ephemeral', '--skip-git-repo-check', '--ignore-user-config', '--ignore-rules',
     '--cd', o.cwd,
-    ...profileArgs(o.denied),
+    ...profileArgs(o.denied, process.platform, o.windowsSandbox ?? null),
     '-c', `approval_policy=${toml('never')}`,
     ...(o.model ? ['--model', o.model] : []),
     ...(o.schemaFile ? ['--output-schema', o.schemaFile] : []),
@@ -321,7 +350,7 @@ export async function runCodexJob(o: {
     const schemaFile = tmp ? path.join(tmp, 'schema.json') : undefined;
     if (schemaFile) fs.writeFileSync(schemaFile, JSON.stringify(o.outputSchema));
     const { command, args } = commandFor(program);
-    const r = await run(command, [...args, ...execArgs({ cwd: o.cwd, denied: o.denied, model: o.settings.model, schemaFile })], {
+    const r = await run(command, [...args, ...execArgs({ cwd: o.cwd, denied: o.denied, model: o.settings.model, schemaFile, windowsSandbox: savedWindowsSandbox(codexHome(env)) })], {
       env, cwd: o.cwd, input: o.prompt, timeoutMs: o.settings.timeoutMinutes * 60_000, signal: o.signal,
     });
     const out = readEvents(r.stdout);
@@ -355,7 +384,7 @@ export async function runCodexJudge(o: { program: string; home?: string; model?:
     const schemaFile = path.join(tmp, 'schema.json');
     fs.writeFileSync(schemaFile, JSON.stringify(o.schema));
     const { command, args } = commandFor(o.program);
-    const exec = execArgs({ cwd: o.cwd, denied: o.denied, model: o.model, schemaFile });
+    const exec = execArgs({ cwd: o.cwd, denied: o.denied, model: o.model, schemaFile, windowsSandbox: savedWindowsSandbox(codexHome(env)) });
     // Low effort: a verdict on one command, many times a turn.
     const r = await run(command, [...args, ...exec.slice(0, -1), '-c', `model_reasoning_effort=${toml('low')}`, '-'], {
       env, cwd: o.cwd, input: o.prompt, timeoutMs: JUDGE_TIMEOUT_MS, signal: o.signal,

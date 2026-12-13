@@ -8,7 +8,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { codexShimTarget, ELEVATED_SANDBOX_MISSING, findCodex, profileArgs, runCodexJob } from '../src/runners/codex-job.ts';
+import { codexShimTarget, ELEVATED_SANDBOX_MISSING, findCodex, profileArgs, runCodexJob, savedWindowsSandbox, windowsSandboxArgs } from '../src/runners/codex-job.ts';
 import { commandFor } from '../src/runners/claude-program.ts';
 import { codexUserConfig, sessionConfig, sessionFilesystem, sessionProfileArgs, SESSION_PROFILE, windowsSandboxOnly } from '../src/providers/codex-profile.ts';
 import { codexShellCommand, codexVersion, codexVersionProblem, powerShellCommand, readCodexVersion } from '../src/providers/codex.ts';
@@ -89,17 +89,33 @@ test("the profile's root on Windows is Codex's `:root`, which it takes, not `/`,
   assert.equal(profileArgs(denied, 'darwin')[1], 'permissions.ledung_job.filesystem={"/"="read","C:\\\\Users\\\\me\\\\AppData\\\\Roaming\\\\Ledung"="deny"}');
 });
 
-test("on Windows the profile asks for Codex's elevated sandbox, in the thread's config and in the check's -c; nowhere else (#626 evidence 3)", () => {
-  const win = sessionConfig(['C:\\d'], 'win32') as Record<string, any>;
-  assert.deepEqual(win.windows, { sandbox: 'elevated' });
-  assert.equal(win.default_permissions, SESSION_PROFILE);
-  const args = sessionProfileArgs(['C:\\d'], 'win32');
-  assert.deepEqual(args.slice(-2), ['-c', 'windows.sandbox="elevated"']);
-  assert.deepEqual(profileArgs(['C:\\d'], 'win32').slice(-2), ['-c', 'windows.sandbox="elevated"']);
-  // macOS: unchanged, no Windows setting.
-  assert.equal((sessionConfig(['/d'], 'darwin') as Record<string, unknown>).windows, undefined);
-  assert.ok(!sessionProfileArgs(['/d'], 'darwin').some((a) => a.startsWith('windows.')));
-  assert.ok(!profileArgs(['/d'], 'darwin').some((a) => a.startsWith('windows.')));
+test("Ledung never asks for Codex's elevated Windows sandbox on its own; a job carries only the mode Codex saved (#626, Windows evidence on PR #630)", () => {
+  // Asked for `elevated` with it not set up, Codex 0.175.0 opened a UAC prompt and waited: a session's thread and its
+  // sandbox check name no Windows sandbox mode, so Codex uses the one it saved, or fails with words.
+  assert.equal((sessionConfig(['C:\\d'], 'win32') as Record<string, unknown>).windows, undefined);
+  assert.ok(!sessionProfileArgs(['C:\\d'], 'win32').some((a) => a.includes('windows.')));
+  assert.ok(!profileArgs(['C:\\d'], 'win32').some((a) => a.includes('windows.')), 'nor a job with none saved');
+  // A job (--ignore-user-config) gets the mode Codex saved after the person set it up; only on Windows.
+  assert.deepEqual(profileArgs(['C:\\d'], 'win32', 'elevated').slice(-2), ['-c', 'windows.sandbox="elevated"']);
+  assert.ok(!profileArgs(['/d'], 'darwin', 'elevated').some((a) => a.includes('windows.')));
+  assert.deepEqual(windowsSandboxArgs('win32', null), []);
+});
+
+test("the Windows sandbox mode Codex saved is read from its sign-in folder's config.toml; none when it saved none (#626)", () => {
+  const home = scratch();
+  assert.equal(savedWindowsSandbox(home), null, 'no config.toml');
+  for (const [text, mode] of [
+    ['[windows]\nsandbox = "elevated"\n', 'elevated'],
+    ['model = "x"\n\n[windows]\r\nsandbox_private_desktop = true\r\nsandbox = "unelevated" # saved\r\n', 'unelevated'],
+    ['windows.sandbox = "elevated"\n', 'elevated'],
+    ['[windows]\nsandbox_private_desktop = true\n', null],
+    ['[other]\nsandbox = "elevated"\n', null],
+    ['sandbox = "elevated"\n', null],
+    ['[windows]\nsandbox = "elev ated"\n', null],
+  ] as const) {
+    write(path.join(home, 'config.toml'), text);
+    assert.equal(savedWindowsSandbox(home), mode, JSON.stringify(text));
+  }
 });
 
 test("a Codex job where the elevated Windows sandbox isn't set up says so, with the step that sets it up, not a failed check (#626 evidence 3)", async () => {
