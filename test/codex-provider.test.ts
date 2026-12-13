@@ -116,6 +116,21 @@ test('only the Codex versions Ledung was tested with run a session: 0.175.0 and 
   }
 });
 
+test('no install command in the source names a Codex version of its own: each reads the tested list (#651 class check)', () => {
+  const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
+  const files = (dir: string): string[] => fs.readdirSync(dir, { withFileTypes: true })
+    .flatMap((e) => e.isDirectory() ? files(path.join(dir, e.name)) : /\.tsx?$/.test(e.name) ? [path.join(dir, e.name)] : []);
+  const install = /@openai\/codex@\d/;
+  // Premise (positive branch): the probe finds a version written into an install command, and not one read from a
+  // constant.
+  assert.ok(install.test('npm install -g @openai/codex@0.175.0'));
+  assert.ok(!install.test('npm install -g @openai/codex@${CODEX_NEWEST}'));
+  const sources = [...files(path.join(root, 'src')), ...files(path.join(root, 'web', 'src'))];
+  assert.ok(sources.some((f) => fs.readFileSync(f, 'utf8').includes('@openai/codex@${')), 'the probe reads the files that hold the install hints');
+  const literal = sources.filter((f) => install.test(fs.readFileSync(f, 'utf8'))).map((f) => path.relative(root, f));
+  assert.deepEqual(literal, [], 'a Codex version is named outside src/providers/codex-versions.ts');
+});
+
 /** A stand-in for the session host's connection: what Ledung writes, and Codex's side to write lines from. */
 function fakeHost(): { host: any; sent: any[]; nextSent: (pred: (m: any) => boolean) => Promise<any>; codexSays: (m: unknown) => void } {
   const host = Object.assign(new EventEmitter(), { stdin: new PassThrough(), stdout: new PassThrough(), kill: () => true, stopped: 0, stop: () => { host.stopped++; } });
