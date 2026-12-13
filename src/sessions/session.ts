@@ -93,8 +93,6 @@ let staleToolsExercised = false;
 let sourcesExercised = false;
 /** The EXERCISED line of issue #405, once per run. */
 let nudgesExercised = false;
-/** The EXERCISED line of issue #605, once per run. */
-let instructionsExercised = false;
 /** The EXERCISED line of issues #143 and #144, once per run. */
 let pinnedMergeExercised = false;
 /** The EXERCISED line of issue #145, once per run. */
@@ -2334,10 +2332,6 @@ export class Session {
         this.codexHoldsNoted = true;
         // At each thread's start (a start, a resume, a clear): the instruction files it has (issue #605).
         this.record('event', { text: codexInstructionsNote((m as { instruction_sources?: string[] }).instruction_sources ?? [], this.codexPassed) });
-        if (!instructionsExercised) {
-          instructionsExercised = true;
-          exercisedLine('EXERCISED #605 a Codex thread started with the project\'s instructions and their note');
-        }
       }
       else this.update({ claudeSessionId: m.session_id, model: m.model, claudeVersion: m.claude_code_version, cwd: m.cwd });
       // The model Claude Code runs is known now (an alias or none at the start), or was switched: {model} refilled.
