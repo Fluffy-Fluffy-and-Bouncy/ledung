@@ -173,6 +173,8 @@ test('a Codex session: started under Ledung\'s permission profile with Ledung to
   // The whole disk is `/`, on Windows Codex's `:root`, which it takes there (#626).
   assert.deepEqual(thread.params.config.permissions.ledung_session.filesystem, { [process.platform === 'win32' ? ':root' : '/']: 'read', '/ledung-data': 'deny' });
   assert.equal(thread.params.config.windows, undefined, 'no Windows sandbox mode: asking for one can open a UAC prompt (#626)');
+  // Every command may use the network, as in a Claude session (#641): the profile the thread runs under says so.
+  assert.deepEqual(thread.params.config.permissions.ledung_session.network, { enabled: true });
   assert.equal(thread.params.developerInstructions, 'Ledung instructions.');
   assert.deepEqual(thread.params.dynamicTools.map((t: any) => t.name), ['spike_word']);
   assert.equal(thread.params.dynamicTools[0].inputSchema.type, 'object');
@@ -355,6 +357,7 @@ test('a resumed Codex session resumes its thread; a clear starts a new one for t
   // A resumed thread gets the profile again (#581): thread/resume takes config as thread/start does.
   assert.equal(resume.params.sandbox, undefined);
   assert.equal(resume.params.config.permissions.ledung_session.filesystem['/ledung-data'], 'deny');
+  assert.deepEqual(resume.params.config.permissions.ledung_session.network, { enabled: true }, 'a resumed thread has the network too (#641)');
   assert.equal(resume.params.approvalsReviewer, 'user', 'a resumed thread too (#603)');
   codexSays({ id: resume.id, result: { thread: { id: 'th-old' }, model: 'm', approvalsReviewer: 'user' } });
   prompts.push('/clear');
