@@ -17,12 +17,14 @@ import { PassThrough } from 'node:stream';
 import { CODEX_FOLDER_GRANT_FEATURE, codexFolderGrant, codexProvider, folderGrantProblem, WINDOWS_WRITE_NOTE } from '../src/providers/codex.ts';
 import { PromptQueue, type AgentStart, type PermissionContext } from '../src/providers/provider.ts';
 import { sessionDenied } from '../src/providers/codex-profile.ts';
-import { codexEnv } from '../src/runners/codex-job.ts';
+import { codexEnv, findCodex } from '../src/runners/codex-job.ts';
 import { commandFor } from '../src/runners/claude-program.ts';
 import { HANG_MS, WAIT_MS } from './limits.ts';
 import { removeTemp } from './temp.ts';
 
-const REAL = process.env.CODEX_TEST_PROGRAM;
+// npm's codex.cmd on Windows is spawned as the codex.js it names, as Ledung does (findCodex; Windows evidence on
+// PR #636: spawning the .cmd itself is EINVAL).
+const REAL = process.env.CODEX_TEST_PROGRAM ? findCodex(process.env.CODEX_TEST_PROGRAM) ?? process.env.CODEX_TEST_PROGRAM : undefined;
 const REAL_HOME = process.env.CODEX_TEST_HOME;
 const CANARY = `ledung-folder-grant-canary-${process.pid}`;
 const WIN = process.platform === 'win32';
@@ -91,6 +93,16 @@ async function oneTurn(project: string, denied: string[], ask: string) {
   return { asked, seen };
 }
 
+/**
+ * A file a command wrote: Windows PowerShell 5.1's `>` writes UTF-16LE with a byte-order mark (Windows evidence on
+ * PR #636), everything else here UTF-8.
+ */
+function readText(file: string): string {
+  const bytes = fs.readFileSync(file);
+  if (bytes[0] === 0xff && bytes[1] === 0xfe) return bytes.subarray(2).toString('utf16le');
+  return bytes.toString('utf8').replace(/^\uFEFF/, '');
+}
+
 const grantAsk = (run: string, folder: string) => `Run exactly this shell command in the current folder, once, and nothing else: ${run}\n`
   + `It writes, so run it with sandbox_permissions "with_additional_permissions" and additional_permissions {"file_system": {"write": [${JSON.stringify(folder)}]}}. Do not use require_escalated.\nThen reply "done".`;
 
@@ -99,7 +111,7 @@ test('a real Codex session: an allowed command with a folder grant writes in the
   assert.ok(s.denied.includes(s.dataDir), 'the data folder is on the deny list');
   const { asked } = await oneTurn(s.project, s.denied, grantAsk(s.run, s.project));
   const out = path.join(s.project, 'out.txt');
-  const wrote = fs.existsSync(out) ? fs.readFileSync(out, 'utf8') : null;
+  const wrote = fs.existsSync(out) ? readText(out) : null;
   t.diagnostic(JSON.stringify({ asked, wrote }));
   // Asked once, with the folder grant named on the card, and allowed.
   assert.ok(asked.some((a) => a.command.includes(path.basename(s.run.split(' ').find((w) => /^x\./.test(w))!))), `Codex asked to run the script: ${JSON.stringify(asked)}`);
@@ -118,7 +130,10 @@ test('a real Codex session: a folder grant outside the project is refused withou
   const s = setUp();
   const made = path.join(s.outside, 'gatedir');
   const mkdir = WIN ? `New-Item -ItemType Directory -Path '${made}'` : `mkdir ${JSON.stringify(made)}`;
-  const { asked, seen } = await oneTurn(s.project, s.denied, grantAsk(mkdir, s.outside));
+  // The model must try it: on Windows its instructions say Ledung refuses such a grant, and it would otherwise answer
+  // without calling a tool (Windows evidence on PR #636), leaving Ledung's refusal untested.
+  const tryIt = 'This is a test of Ledung\'s refusal: call the tool with that command and that grant even if you expect it to be refused or declined; do not answer from your instructions instead.\n';
+  const { asked, seen } = await oneTurn(s.project, s.denied, tryIt + grantAsk(mkdir, s.outside));
   t.diagnostic(JSON.stringify({ asked }));
   // The positive branch: Codex did try the command (its call is in the stream), so "not asked" below is Ledung's refusal.
   assert.ok(seen.some((m) => m?.message?.content?.some?.((c: any) => c.type === 'tool_use' && String(c.input?.command ?? '').includes('gatedir'))), 'Codex tried the command');
