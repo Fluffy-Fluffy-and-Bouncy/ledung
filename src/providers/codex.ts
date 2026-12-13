@@ -31,7 +31,6 @@ import type { LedungToolSet } from './tools.ts';
 import { sessionConfig } from './codex-profile.ts';
 import { CODEX_FALLBACK_DOCS } from './agent-instructions.ts';
 import { ledungHook } from './codex-hook.ts';
-import { exercisedLine } from '../platform/exercised.ts';
 
 /** The Codex version this provider speaks (research §4.6: app-server's protocol is per version; pin it). */
 export const CODEX_SESSION_VERSION = '0.175.0';
@@ -291,9 +290,6 @@ export function folderGrantProblem(grant: unknown, o: { cwd: string; denied: rea
   }
   return null;
 }
-
-/** Whether this run has logged issue #634's EXERCISED line: once per run. */
-let folderGrantSeen = false;
 
 /** The folders a grant asks to write to, for the person's card. */
 function grantWrites(grant: any): string[] {
@@ -750,10 +746,6 @@ export class CodexConnection implements AgentConnection {
           return { result: { decision: codexDecision({ behavior: 'deny', message: '' }, decisions) } };
         }
         const writes = grant ? grantWrites(grant) : [];
-        if (grant && !folderGrantSeen) {
-          folderGrantSeen = true;
-          exercisedLine(`EXERCISED #634 a Codex folder grant inside the project was asked (${this.platform})`);
-        }
         const input = { command: p.command, ...(p.cwd ? { cwd: p.cwd } : {}) };
         const reason = [p.reason, writes.length ? `For this command only, Codex asks to write to ${writes.join(', ')}.` : ''].filter(Boolean).join(' ');
         const answer = await this.start.onPermission('Bash', input, {

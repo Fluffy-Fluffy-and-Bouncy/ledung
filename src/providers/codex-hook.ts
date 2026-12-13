@@ -1,4 +1,4 @@
-// Ledung's check of a Codex manager's commands before they run (issue #631, Martin, Ledung question #2481: "a — Hook
+// Ledung's check of a Codex manager's commands before they run (issue #631, Martin, Ledung question #2484: "a — Hook
 // route, in this PR"). Codex asks Ledung only about a command its sandbox can't run by itself (a write, the network);
 // one it can run (a read, a local tool) runs unasked, so a command on the project's sensitive list never met Ledung's
 // check (#606's play check: `kubectl get pods` ran). Codex 0.175 has no setting that asks before such a command (its
