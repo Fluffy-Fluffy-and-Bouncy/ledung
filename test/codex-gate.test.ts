@@ -122,6 +122,8 @@ function setup(opts: Options = {}) {
       } as never,
       gate: { mayStart: () => true, started: () => {}, ended: () => {}, ...(opts.usageHold ? { usageHold: opts.usageHold as never } : {}) },
       codex: { settings: () => ({ enabled: true }) as never, lockedFolders: () => [] },
+      // Read as on Windows, where Codex's PowerShell wrapper is unwrapped (#633); its POSIX wrapper is read the same anywhere.
+      codexPlatform: 'win32',
     });
     store.updateSession(id, { status: 'running' });
     return session;
@@ -659,8 +661,8 @@ test("an order and a merge on the person's answer that name the plain command co
   t.store.answerQuestion(word.id, CONFIRM, 'user', null, true);
   const o = t.orders.record('mgr', 'w', { command: ORDERED, question: word.id }, null);
   assert.ok(!('error' in o), JSON.stringify(o));
-  // Premise: the wrapper in a PowerShell outside its installed place is not unwrapped, so the order doesn't cover it.
-  const elsewhere = c.approve(`'C:\\Users\\me\\powershell.exe' -NoProfile -Command '${ORDERED}'`, 'exec-0');
+  // Premise: the same form with a program that is no PowerShell is not unwrapped, so the order doesn't cover it.
+  const elsewhere = c.approve(`'C:\\Users\\me\\tool.exe' -NoProfile -Command '${ORDERED}'`, 'exec-0');
   await tick();
   assert.equal(t.store.pendingPermissions().filter((p) => p.sessionId === 'w').length, 1, 'judged as sent, and asked');
   assert.equal(c.answered(elsewhere.rid), false);
@@ -685,6 +687,10 @@ test("a manager's prefix grant covers a PowerShell-wrapped plain command, never 
   const c = await connect(worker);
   // The plain command: the grant covers it, unasked.
   assert.equal(await c.approve(ps('git log --oneline -3'), 'exec-1').answer(), 'accept', 'the plain form is covered');
+  // The form the #626 play check saw (issue #633): the Store's pwsh.exe alias, double-quoted with doubled backslashes,
+  // judged as its inner command whatever PowerShell it names (Martin, 2026-12-13, Ledung question #2477, "a").
+  const store = `"C:\\\\Users\\\\me\\\\AppData\\\\Local\\\\Microsoft\\\\WindowsApps\\\\pwsh.exe" -Command 'git log --oneline -3'`;
+  assert.equal(await c.approve(store, 'exec-1b').answer(), 'accept', "the play check's form is covered");
   // A subexpression PowerShell would run: judged as sent, so the grant does not cover it, and it is asked.
   const sub = c.approve(ps('git log (Remove-Item -Recurse -Force C:\\x)'), 'exec-2');
   await tick();
