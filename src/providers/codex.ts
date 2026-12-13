@@ -31,6 +31,7 @@ import type { LedungToolSet } from './tools.ts';
 import { sessionConfig } from './codex-profile.ts';
 import { CODEX_FALLBACK_DOCS } from './agent-instructions.ts';
 import { ledungHook } from './codex-hook.ts';
+import { exercisedLine } from '../platform/exercised.ts';
 
 /** The Codex version this provider speaks (research §4.6: app-server's protocol is per version; pin it). */
 export const CODEX_SESSION_VERSION = '0.175.0';
@@ -255,13 +256,14 @@ function realPathOf(file: string, p: typeof path.posix): string | null | undefin
  * it by its real path (a link inside that points out is outside), and not a path the deny list names or
  * one inside it: Codex lets the most specific entry win, so a write on a denied file's own path, or deeper, would lift
  * the deny. A grant of network access, a glob or one of Codex's special paths (the root, a temp folder) is refused; a
- * deny entry only narrows and is let be.
+ * deny entry only narrows and is let be. The network needs no grant: the session's profile has it for every command
+ * (issue #641), so a grant that asks for it is told to ask for its folders alone.
  */
 export function folderGrantProblem(grant: unknown, o: { cwd: string; denied: readonly string[]; platform?: NodeJS.Platform }): string | null {
   const { p, within } = pathsOf(o.platform ?? process.platform);
   const g = grant && typeof grant === 'object' ? grant as Record<string, any> : null;
   if (!g) return 'it names no folders';
-  if (g.network?.enabled) return 'it asks for network access, which Ledung does not grant a command';
+  if (g.network?.enabled) return 'it asks for network access, which every command of this session has already: ask for the folders alone';
   const fsGrant = g.fileSystem ?? g.file_system;
   const paths: string[] = [];
   for (const key of ['read', 'write']) {
@@ -531,6 +533,9 @@ export const selfReviewRefusal = (reviewer: unknown) =>
 /** JSON-RPC's "method not found", the answer to a request Ledung does not take. */
 const NOT_HANDLED = -32601;
 
+/** Whether this run has logged its EXERCISED #641 line (worker.md, "EXERCISED line": once per run). */
+let networkExercised = false;
+
 /** A running Codex session: the app-server behind the host, one thread. */
 export class CodexConnection implements AgentConnection {
   readonly provider = 'codex' as const;
@@ -618,6 +623,10 @@ export class CodexConnection implements AgentConnection {
     this.reviewedByPerson(r);
     this.threadId = r.thread.id;
     if (!this.start.resume) this.extra.threadStarted?.();
+    if (!networkExercised) {
+      networkExercised = true;
+      exercisedLine(`EXERCISED #641 a Codex thread opened with the network on in its profile (${this.start.resume ? 'resumed' : 'started'})`);
+    }
   }
 
   /**
@@ -731,8 +740,8 @@ export class CodexConnection implements AgentConnection {
     switch (method) {
       case 'item/commandExecution/requestApproval': {
         const { decisions, choices } = approvalChoices(p.availableDecisions);
-        // A network approval comes with no command (networkApprovalContext instead): not offered by Ledung yet, as
-        // Codex's other grant requests aren't. Asked as Bash "", its session grant would cover every command. Input
+        // A network approval comes with no command (networkApprovalContext instead): declined, since the session's
+        // profile already has the network (issue #641) and asked as Bash "" its session grant would cover every command. Input
         // for a running terminal (kind writeStdin) doesn't carry the input: asked as its command, a grant or a person
         // would allow text nobody saw (self-check round 3); declined too, as any kind this version doesn't name.
         const kind = p.kind ?? 'command';
