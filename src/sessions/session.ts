@@ -21,7 +21,7 @@ import type { McpSdkServerConfigWithInstance } from '@anthropic-ai/claude-agent-
 import { AllowedNotes, describeRule, exactRule, rulesFromSuggestions, type GrantRule, type SuggestedUpdate } from './grants.ts';
 import { ClaudeConnection, claudeOptions, claudeProvider, type ClaudeExtra } from '../providers/claude.ts';
 import { PromptQueue, type AgentConnection, type AgentStart, type PermissionAnswer, type PermissionContext, type ProviderId } from '../providers/provider.ts';
-import { APPROVALS_REVIEWER, CODEX_EFFORTS, CODEX_SESSION_VERSION, CODEX_PATCH_TOOL, codexProvider, codexToolsFingerprint, codexShellCommand, codexVersion, codexVersionProblem, readCodexVersion, type CodexExtra } from '../providers/codex.ts';
+import { APPROVALS_REVIEWER, CODEX_EFFORTS, CODEX_SESSION_VERSION, codexProvider, codexToolsFingerprint, codexShellCommand, codexVersion, codexVersionProblem, readCodexVersion, type CodexExtra } from '../providers/codex.ts';
 import type { LedungToolSet } from '../providers/tools.ts';
 import {
   buildDelivery, CLEAR_NOTE_SOURCE, COMPACT_ALERT_MINUTES, compactCommand, compactRequester, isClear, isCompact, isRestart, parseClear, promptContextLine,
@@ -105,8 +105,6 @@ let kindDroppedExercised = false;
 let byHandExercised = false;
 /** The EXERCISED line of issue #150, once per run. */
 let subagentGrantExercised = false;
-/** #604's EXERCISED line, once per run: a Codex request passed the one gate, past its pause and usage-stop waits. */
-let codexGateExercised = false;
 /** A merge by GitHub's CLI (sensitive-suggestions.ts): a Codex manager's is never judged (#606). */
 const MERGE_RE = new RegExp(MERGE_PATTERN);
 /** The stale-tools note for a Codex worker (#606): Codex takes tools only when a thread starts, so a resume can't help. */
@@ -2501,10 +2499,6 @@ export class Session {
     if (this.stopping) return { behavior: 'deny', message: 'The session is stopping.' };
     // Codex settled it itself, or Ledung let go of it while it waited: no prompt for a request nobody waits on.
     if (opts.signal.aborted) return { behavior: 'deny', message: 'The request was withdrawn.' };
-    if (!codexGateExercised) {
-      codexGateExercised = true;
-      exercisedLine(`EXERCISED #604 a Codex ${toolName === 'Bash' || toolName === CODEX_PATCH_TOOL ? 'approval' : 'call of a Ledung tool'} passed Ledung's one gate`);
-    }
     if (unaskedTool(toolName, this.alwaysAsked)) return { behavior: 'allow', updatedInput: asked };
     const { input, cwd } = this.codexJudged(toolName, asked);
     let out: Record<string, unknown>;
