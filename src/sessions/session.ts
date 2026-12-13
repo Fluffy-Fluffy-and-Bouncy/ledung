@@ -362,6 +362,8 @@ export interface SessionOptions {
   judge?: Judge;
   /** The system and #603's per-system record the start checks (issue #606); left out: this computer's. Given by tests. */
   approvedRead?: { platform: NodeJS.Platform; proofs: typeof APPROVED_READ };
+  /** The system a Codex session's commands are read for (issue #633: its PowerShell wrapper only on Windows); left out: this computer's. Given by tests. */
+  codexPlatform?: NodeJS.Platform;
 }
 
 /** A PreToolUse answer that refuses the call. */
@@ -589,6 +591,7 @@ export class Session {
   private readonly judge: Judge;
   /** What the start's approved-read check reads (#603, #606). */
   private readonly approvedRead: NonNullable<SessionOptions['approvedRead']>;
+  private readonly codexPlatform: NodeJS.Platform;
   /** Level B on this computer: the session's own temp folder, made at each start (lockdown.ts). */
   private airgapTmp: string | null = null;
   /** The Claude Code program to start, when not the SDK's own copy (issue #341); set at every start and resume. */
@@ -679,6 +682,7 @@ export class Session {
     this.codex = opts.codex ?? null;
     this.judge = opts.judge ?? ((req, signal) => this.codexJudge(req, signal));
     this.approvedRead = opts.approvedRead ?? { platform: process.platform, proofs: APPROVED_READ };
+    this.codexPlatform = opts.codexPlatform ?? process.platform;
     this.remote = opts.remoteControl
       ? new RemoteControl(opts.remoteControl, () => this.publish({ type: 'session', session: this.info }), (text) => this.record('event', { text }))
       : null;
@@ -2548,7 +2552,7 @@ export class Session {
   private codexJudged(toolName: string, asked: Record<string, unknown>): { input: Record<string, unknown>; cwd: string | undefined } {
     if (toolName !== 'Bash' || typeof asked.command !== 'string') return { input: asked, cwd: undefined };
     const cwd = typeof asked.cwd === 'string' ? asked.cwd : undefined;
-    const unwrapped = codexShellCommand(asked.command);
+    const unwrapped = codexShellCommand(asked.command, this.codexPlatform);
     // Codex's PowerShell wrapper with its program double-quoted (issue #633), the form the #626 play check saw.
     if (unwrapped !== null && asked.command.startsWith('"') && !powerShellQuotedExercised) {
       powerShellQuotedExercised = true;

@@ -122,6 +122,8 @@ function setup(opts: Options = {}) {
       } as never,
       gate: { mayStart: () => true, started: () => {}, ended: () => {}, ...(opts.usageHold ? { usageHold: opts.usageHold as never } : {}) },
       codex: { settings: () => ({ enabled: true }) as never, lockedFolders: () => [] },
+      // Read as on Windows, where Codex's PowerShell wrapper is unwrapped (#633); its POSIX wrapper is read the same anywhere.
+      codexPlatform: 'win32',
     });
     store.updateSession(id, { status: 'running' });
     return session;

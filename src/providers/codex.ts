@@ -100,11 +100,11 @@ export interface CodexExtra {
  * word after it, quoted as POSIX shells read it; on Windows (issue #626) its PowerShell form, read by
  * powerShellCommand. Anything else is null, and the command is judged as sent.
  */
-export function codexShellCommand(command: string): string | null {
+export function codexShellCommand(command: string, platform: NodeJS.Platform = process.platform): string | null {
   // Only a shell where the system or Homebrew keeps one: a `sh` anywhere else may be a script the session wrote
   // (self-check finding 1), and what it runs is not the text after it.
   const m = /^\/(?:bin|usr\/bin|usr\/local\/bin|opt\/homebrew\/bin)\/(?:bash|zsh|sh) -l?c (.+)$/s.exec(command);
-  if (!m) return powerShellCommand(command);
+  if (!m) return powerShellCommand(command, platform);
   const words = shellWords(m[1]!);
   return words?.length === 1 && words[0]!.trim() ? words[0]! : null;
 }
@@ -164,9 +164,12 @@ const POWERSHELL_SPECIAL = /[$(){}@,;&|<>`#%'"\\]|[^\x20-\x7e]/;
  * The command in Codex's PowerShell wrapper (issue #626): on Windows Codex runs every command as
  * `<powershell> [-NoProfile] -Command '<command>'`, joined as POSIX shells quote it. A PowerShell (namesPowerShell),
  * any of -NoLogo, -NoProfile, -NonInteractive, then -Command (or -c) and one word that is a plain command
- * (POWERSHELL_SPECIAL); anything else is null, and the command is judged as sent.
+ * (POWERSHELL_SPECIAL); anything else is null, and the command is judged as sent. Only on Windows: there Codex runs
+ * its own PowerShell whatever the wrapper names, while elsewhere the program named is what runs, and a `pwsh` there may
+ * be a script the session wrote (self-check finding 1 of #633, as finding 1 of #604 for `sh`).
  */
-export function powerShellCommand(command: string): string | null {
+export function powerShellCommand(command: string, platform: NodeJS.Platform = process.platform): string | null {
+  if (platform !== 'win32') return null;
   const words = shellWords(command);
   if (!words || words.length < 3 || !namesPowerShell(words[0]!)) return null;
   let i = 1;

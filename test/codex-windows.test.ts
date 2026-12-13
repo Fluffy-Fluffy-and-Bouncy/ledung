@@ -11,8 +11,12 @@ import { fileURLToPath } from 'node:url';
 import { codexShimTarget, ELEVATED_SANDBOX_MISSING, findCodex, profileArgs, runCodexJob, runCodexJudge, savedWindowsSandbox, windowsSandboxArgs } from '../src/runners/codex-job.ts';
 import { commandFor } from '../src/runners/claude-program.ts';
 import { codexUserConfig, sessionConfig, sessionFilesystem, sessionProfileArgs, SESSION_PROFILE, windowsSandboxOnly } from '../src/providers/codex-profile.ts';
-import { codexShellCommand, codexVersion, codexVersionProblem, powerShellCommand, readCodexVersion } from '../src/providers/codex.ts';
+import { codexShellCommand as unwrapOn, codexVersion, codexVersionProblem, powerShellCommand as powerShellOn, readCodexVersion } from '../src/providers/codex.ts';
 import { removeTemp } from './temp.ts';
+
+// Codex's commands as they are read on Windows, whatever system runs the tests (the PowerShell form only there, #633).
+const codexShellCommand = (command: string) => unwrapOn(command, 'win32');
+const powerShellCommand = (command: string) => powerShellOn(command, 'win32');
 
 const FAKE = path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtures', 'fake-codex.mjs');
 const temps: string[] = [];
@@ -271,4 +275,12 @@ test("Codex's PowerShell wrapper is unwrapped with the program double-quoted, wh
   assert.equal(powerShellCommand(String.raw`"C:\\x\\pwsh.exe" -Command "git status"`), 'git status', 'the inner command double-quoted');
   assert.equal(powerShellCommand(String.raw`"C:\\x\\pwsh.exe" -Command "echo \"x\""`), null, "PowerShell's own quoting stays judged as sent");
   assert.equal(codexShellCommand(String.raw`/bin/zsh -lc "echo \"hi\""`), 'echo "hi"', 'a POSIX wrapper reads the same escapes');
+  // Only on Windows (self-check finding 1): elsewhere the program named is what runs, and a `pwsh` may be the session's
+  // own script, so the wrapper is judged as sent there.
+  for (const platform of ['darwin', 'linux'] as const) {
+    assert.equal(powerShellOn(STORE, platform), null, platform);
+    assert.equal(unwrapOn(`/Users/me/project/pwsh -Command 'git log'`, platform), null, platform);
+    assert.equal(unwrapOn("/bin/zsh -lc 'git log'", platform), 'git log', `${platform}: its POSIX wrapper still is`);
+  }
+  assert.equal(powerShellOn(STORE, 'win32'), 'mkdir gatedir', 'the same on Windows is');
 });
