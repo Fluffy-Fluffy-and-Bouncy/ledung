@@ -22,6 +22,7 @@ import { sessionEnv } from './runner.ts';
 import { commandFor } from './claude-program.ts';
 import { boundarySettings } from '../sessions/boundary.ts';
 import { localSecretsDir, oldLocalSecretsDir } from '../secrets/runtime.ts';
+import { ledungHook } from '../providers/codex-hook.ts';
 
 /** The Codex version this was built and tested with (research report §4.6: pin it). Another one still runs. */
 export const CODEX_TESTED_VERSION = '0.175.0';
@@ -396,5 +397,55 @@ export async function runCodexJudge(o: { program: string; home?: string; model?:
     return out.answer;
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
+  }
+}
+
+/** How long reading a hook's trust from Codex may take (issue #631): an app-server's start and one request. */
+export const HOOK_TRUST_TIMEOUT_MS = 30_000;
+
+/**
+ * The trust flag for Ledung's PreToolUse hook (issue #631, providers/codex-hook.ts): Codex runs a hook only when its
+ * trusted hash is set, and that hash is Codex's own, so a short `codex app-server` given the hook is asked for it
+ * (hooks/list) and stopped. The session's app-server is then started with the hook and this trust, and checks it again
+ * before its thread opens (CodexConnection). Throws when Codex does not list the hook.
+ */
+export async function codexHookTrust(o: { program: string; home?: string; cwd: string; hookArgs: string[]; command: string; baseEnv?: NodeJS.ProcessEnv }): Promise<{ key: string; hash: string }> {
+  const env = codexEnv(o.baseEnv ?? process.env, o.home);
+  const { command, args } = commandFor(o.program);
+  const child = spawn(command, [...args, 'app-server', ...o.hookArgs], { cwd: o.cwd, env, stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true });
+  try {
+    const list = await new Promise<unknown>((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error(`Codex did not list its hooks within ${HOOK_TRUST_TIMEOUT_MS / 1000} s`)), HOOK_TRUST_TIMEOUT_MS);
+      const done = (f: () => void) => { clearTimeout(timer); f(); };
+      child.on('error', (e) => done(() => reject(e)));
+      child.on('exit', (code) => done(() => reject(new Error(`Codex's app-server exited (${code}) before it listed its hooks`))));
+      let buf = '';
+      child.stdout!.on('data', (d: Buffer) => {
+        buf += d.toString('utf8');
+        let nl: number;
+        while ((nl = buf.indexOf('\n')) >= 0) {
+          const line = buf.slice(0, nl);
+          buf = buf.slice(nl + 1);
+          let m: any;
+          try {
+            m = JSON.parse(line);
+          } catch {
+            continue;
+          }
+          if (m?.id === 'init') {
+            child.stdin!.write(`${JSON.stringify({ jsonrpc: '2.0', method: 'initialized' })}\n`);
+            child.stdin!.write(`${JSON.stringify({ jsonrpc: '2.0', id: 'hooks', method: 'hooks/list', params: { cwds: [o.cwd] } })}\n`);
+          } else if (m?.id === 'hooks') {
+            done(() => (m.error ? reject(new Error(m.error.message ?? 'hooks/list was refused')) : resolve(m.result)));
+          }
+        }
+      });
+      child.stdin!.write(`${JSON.stringify({ jsonrpc: '2.0', id: 'init', method: 'initialize', params: { clientInfo: { name: 'ledung', title: 'Ledung', version: '1' }, capabilities: { experimentalApi: true } } })}\n`);
+    });
+    const hook = ledungHook(list, o.command);
+    if (!hook) throw new Error('Codex did not list the hook Ledung gave it');
+    return { key: hook.key, hash: hook.currentHash };
+  } finally {
+    child.kill();
   }
 }

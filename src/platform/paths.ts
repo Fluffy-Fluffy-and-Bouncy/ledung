@@ -119,6 +119,11 @@ export function ghStandInEntry(packaged = PACKAGED): string {
   return packaged ? path.join(appDir(), 'dist', 'gh-stand-in.js') : path.join(appDir(), 'src', 'gh', 'stand-in.ts');
 }
 
+/** The PreToolUse hook a Codex manager's Codex runs (issue #631): the bundled one in the npm package, the source otherwise. */
+export function codexHookEntry(packaged = PACKAGED): string {
+  return packaged ? path.join(appDir(), 'dist', 'codex-hook.js') : path.join(appDir(), 'src', 'providers', 'codex-hook-main.ts');
+}
+
 /** The version in the package.json Ledung runs from. */
 export function appVersion(): string {
   try {
