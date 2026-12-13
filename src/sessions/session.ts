@@ -1700,12 +1700,6 @@ export class Session {
     // The Ledung Helper stays on Claude Code (#606, out of scope); a manager may run on Codex since #606.
     if (this.helper) throw new Error('The Ledung Helper runs on Claude Code.');
     const manager = this.store.getSession(this.id)?.role === 'manager';
-    // An approved command must keep the deny list: refused where Ledung's real-Codex check showed it doesn't (#603).
-    // A manager, with no manager above it reading its commands, only where that check has passed (#606). A fact of this
-    // system, so asked before anything of Codex's own.
-    const { platform, proofs } = this.approvedRead;
-    const approved = manager ? approvedReadManagerRefusal(platform, proofs) : approvedReadRefusal(platform, proofs);
-    if (approved) throw new Error(approved);
     const program = findCodex(settings.program);
     if (!program) throw new Error(`Codex was not found${settings.program ? ` at ${settings.program}` : ' on the PATH'}. Install it with \`npm install -g @openai/codex@${CODEX_SESSION_VERSION}\`, or set "codex": {"program": "<full path>"} in Ledung's config.`);
     const env = codexEnv(process.env, settings.home);
@@ -1716,6 +1710,11 @@ export class Session {
     const home = codexHomeOf(env);
     const own = codexUserConfig(home);
     if (own.length) throw new Error(userConfigRefusal(home, own));
+    // An approved command must keep the deny list: refused where Ledung's real-Codex check showed it doesn't (#603).
+    // A manager, with no manager above it reading its commands, only where that check has passed (#606).
+    const { platform, proofs } = this.approvedRead;
+    const approved = manager ? approvedReadManagerRefusal(platform, proofs) : approvedReadRefusal(platform, proofs);
+    if (approved) throw new Error(approved);
     this.codexProgram = program;
     this.codexDenied = await this.codexDeny(env, settings.home);
     this.update({ claudeProgram: null, effort: null });

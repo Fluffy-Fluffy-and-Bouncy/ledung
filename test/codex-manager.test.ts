@@ -12,6 +12,7 @@ import os from 'node:os';
 import path from 'node:path';
 import readline from 'node:readline';
 import { PassThrough } from 'node:stream';
+import { fileURLToPath } from 'node:url';
 import { openDatabase } from '../src/store/database.ts';
 import { Store } from '../src/store/store.ts';
 import { Management } from '../src/sessions/management.ts';
@@ -29,6 +30,8 @@ import { shownPercent } from '../src/shared/usage-stop-text.ts';
 import { removeTemp } from './temp.ts';
 import { WAIT_MS } from './limits.ts';
 
+/** codex_job's fake Codex program (test/fixtures/fake-codex.mjs). */
+const FAKE = path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtures', 'fake-codex.mjs');
 const folder = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'ledung-codex-manager-')));
 after(() => removeTemp(folder));
 
@@ -112,7 +115,7 @@ function setup(opts: Options = {}) {
 
   /** A session of the project, made as the session manager makes one: the Codex manager by default. */
   const make = (id: string, o: {
-    role?: 'manager' | 'session'; provider?: 'codex' | 'claude'; parentId?: string | null; judge?: ReturnType<typeof judgeOf>['judge']; resume?: string; program?: string;
+    role?: 'manager' | 'session'; provider?: 'codex' | 'claude'; parentId?: string | null; judge?: ReturnType<typeof judgeOf>['judge']; resume?: string; program?: string; home?: string;
     approvedRead?: { platform: NodeJS.Platform; proofs: Partial<Record<NodeJS.Platform, 'held' | 'failed'>> }; helper?: boolean;
   } = {}) => {
     const role = o.role ?? 'manager';
@@ -131,7 +134,7 @@ function setup(opts: Options = {}) {
         pullRequestView: async () => ({ json: opts.gh?.() ?? green() }),
       } as never,
       gate: { mayStart: () => true, started: () => {}, ended: () => {} },
-      codex: { settings: () => ({ enabled: true, ...(o.program ? { program: o.program } : {}) }) as never, lockedFolders: () => [] },
+      codex: { settings: () => ({ enabled: true, ...(o.program ? { program: o.program } : {}), ...(o.home ? { home: o.home } : {}) }) as never, lockedFolders: () => [] },
       ...(o.judge ? { judge: o.judge } : {}),
       ...(o.resume ? { resume: o.resume } : {}),
       ...(o.approvedRead ? { approvedRead: o.approvedRead } : {}),
@@ -213,16 +216,35 @@ test('a Codex manager\'s start is refused only for what Codex itself lacks, no l
 
 test("a Codex manager's start reads #603's record for a manager: refused where it has not passed; a worker's goes on past it", async () => {
   const t = setup();
-  const missing = path.join(folder, 'no-codex-here');
-  const preflight = (s: Session) => (s as unknown as { codexPreflight(): Promise<void> }).codexPreflight();
-  const unproven = { platform: 'win32' as const, proofs: { darwin: 'held' as const } };
-  await assert.rejects(preflight(t.make('cm', { program: missing, approvedRead: unproven })),
-    (e: Error) => /issue #603, test\/codex-approved-read\.test\.ts/.test(e.message) && /has not passed on Windows yet/.test(e.message));
-  // A worker on the same system: past the check, to Codex's own (no program here).
-  t.store.createSession({ id: 'mgr', project: 'p', runner: 'local', title: 'Manager: p', parentId: null, permissionMode: 'auto', role: 'manager' });
-  await assert.rejects(preflight(t.make('w', { role: 'session', parentId: 'mgr', program: missing, approvedRead: unproven })), /Codex was not found/);
-  // Premise: where it passed, the manager goes on past it too.
-  await assert.rejects(preflight(t.make('cm2', { program: missing, approvedRead: { platform: 'darwin', proofs: { darwin: 'held' } } })), /Codex was not found/);
+  // The fake Codex of codex_job's tests (version 0.175.0, signed in, a sandbox that holds), noting each call.
+  const log = path.join(folder, 'fake-codex-calls.jsonl');
+  const home = fs.mkdtempSync(path.join(folder, 'codex-home-'));
+  const was = process.env.FAKE_CODEX_LOG;
+  process.env.FAKE_CODEX_LOG = log;
+  const run = async (s: Session) => {
+    fs.rmSync(log, { force: true });
+    const out = await (s as unknown as { codexPreflight(): Promise<void> }).codexPreflight().then(() => null, (e: Error) => e.message);
+    const steps = fs.existsSync(log) ? fs.readFileSync(log, 'utf8').trim().split('\n').map((l) => JSON.parse(l).args[0] as string) : [];
+    return { out, steps };
+  };
+  try {
+    const unproven = { platform: 'win32' as const, proofs: { darwin: 'held' as const } };
+    const m = await run(t.make('cm', { program: FAKE, home, approvedRead: unproven }));
+    assert.match(m.out ?? '', /issue #603, test\/codex-approved-read\.test\.ts/);
+    assert.match(m.out ?? '', /has not passed on Windows yet/);
+    assert.deepEqual(m.steps, ['--version', 'login'], 'refused before the sandbox check');
+    // A worker on the same system: past the check, to the sandbox check, and started.
+    t.store.createSession({ id: 'mgr', project: 'p', runner: 'local', title: 'Manager: p', parentId: null, permissionMode: 'auto', role: 'manager' });
+    const w = await run(t.make('w', { role: 'session', parentId: 'mgr', program: FAKE, home, approvedRead: unproven }));
+    assert.equal(w.out, null);
+    assert.ok(w.steps.includes('sandbox'));
+    // Premise: where it passed, the manager goes on past it too.
+    const ok = await run(t.make('cm2', { program: FAKE, home, approvedRead: { platform: 'darwin', proofs: { darwin: 'held' } } }));
+    assert.equal(ok.out, null);
+  } finally {
+    if (was === undefined) delete process.env.FAKE_CODEX_LOG;
+    else process.env.FAKE_CODEX_LOG = was;
+  }
 });
 
 test('the Ledung Helper is refused on Codex at its start; a manager is not', async () => {
