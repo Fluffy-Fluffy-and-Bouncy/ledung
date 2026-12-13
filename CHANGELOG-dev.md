@@ -9,6 +9,9 @@ together, are in [CHANGELOG.md](CHANGELOG.md). Online: https://projectledung.com
 ([docs/changes/README.md](docs/changes/README.md)); `npm run publish:dev` and `npm run publish:public` fold them in
 here under the version they publish, and push the result to main.
 
+## v6.18 — 2026-12-13 22:48 CET
+- On Windows, a session running `gh` from PowerShell or cmd gets gh again instead of a "How do you want to open this file?" prompt; those calls go out unsigned, Git Bash's are still signed (#643)
+
 ## v6.17 — 2026-12-13 22:11 CET
 - Codex sessions reach the network for every command, as Claude sessions do: a Codex manager can now run `gh` and `git push`, and a command allowed by you or away mode no longer fails to connect (#641)
 
