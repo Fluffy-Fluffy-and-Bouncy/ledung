@@ -294,23 +294,29 @@ test('the sign-in folder checked is the one Codex uses: CODEX_HOME, else ~/.code
 });
 
 test("approved commands and the deny list: refused on a system where the real check failed; the transcript says what is known (#603)", () => {
-  // This card's proof held on macOS (test/codex-approved-read.test.ts), so nothing is refused there.
-  assert.equal(APPROVED_READ.darwin, 'held');
-  assert.equal(approvedReadRefusal('darwin'), null);
-  assert.equal(approvedReadRefusal('win32'), null, 'unproven is not failed: Codex stays on (issue #603, last bullet)');
-  assert.match(approvedReadRefusal('linux', { linux: 'failed' })!, /On Linux, Codex runs a command the person allowed outside Ledung's deny list .* so Ledung does not start Codex sessions on this computer/);
-  assert.match(codexHoldsNote('user', 'darwin'), /reviewer is "user", the person.*On macOS a command allowed here still can't read what the profile denies/);
+  // This card's proof held on macOS (test/codex-approved-read.test.ts), with 0.175.0 (#603) and 0.177.4 (#651), so
+  // nothing is refused there.
+  assert.deepEqual(APPROVED_READ.darwin, { '0.175.0': 'held', '0.177.4': 'held' });
+  assert.equal(approvedReadRefusal('darwin', '0.175.0'), null);
+  assert.equal(approvedReadRefusal('darwin', '0.177.4'), null);
+  assert.equal(approvedReadRefusal('win32', '0.177.4', { darwin: { '0.177.4': 'held' } }), null, 'unproven is not failed: Codex stays on (issue #603, last bullet)');
+  assert.match(approvedReadRefusal('linux', '0.175.0', { linux: { '0.175.0': 'failed' } })!, /On Linux, Codex 0\.175\.0 runs a command the person allowed outside Ledung's deny list .* so Ledung does not start Codex sessions on this computer with this version/);
+  // A failure is that version's only (#651): another version on the same system is not refused for it.
+  assert.equal(approvedReadRefusal('linux', '0.177.4', { linux: { '0.175.0': 'failed' } }), null);
+  assert.match(codexHoldsNote('user', 'darwin', '0.177.4'), /reviewer is "user", the person.*On macOS with Codex 0\.177\.4 a command allowed here still can't read what the profile denies/);
   // A system with no record says so, naming where the check ran (the record without Windows, as before #639).
-  assert.match(codexHoldsNote('user', 'win32', { darwin: 'held' }), /has not been checked on Windows yet: .* has run on macOS only/);
-  // Windows' record since #639 (the same check on tubal-cain): held, and the note says so.
-  assert.equal(APPROVED_READ.win32, 'held');
-  assert.match(codexHoldsNote('user', 'win32'), /On Windows a command allowed here still can't read what the profile denies/);
+  assert.match(codexHoldsNote('user', 'win32', '0.175.0', { darwin: { '0.175.0': 'held' } }), /has not been checked on Windows with Codex 0\.175\.0 yet: .* has run on macOS \(0\.175\.0\) only/);
+  // A version the record does not cover on a system it covers says so too (#651).
+  assert.match(codexHoldsNote('user', 'darwin', '0.177.4', { darwin: { '0.175.0': 'held' } }), /has not been checked on macOS with Codex 0\.177\.4 yet/);
+  // Windows' record since #639 (the same check on tubal-cain), and 0.177.4 since PR #648's Windows evidence: held.
+  assert.deepEqual(APPROVED_READ.win32, { '0.175.0': 'held', '0.177.4': 'held' });
+  assert.match(codexHoldsNote('user', 'win32', '0.177.4'), /On Windows with Codex 0\.177\.4 a command allowed here still can't read what the profile denies/);
 });
 
 test('a Codex session start on a system whose real check failed is refused by the start checks, before Codex runs anything else (#603, self-check finding 2)', async () => {
   const s = scratch();
   const was = APPROVED_READ[process.platform];
-  APPROVED_READ[process.platform] = 'failed';
+  APPROVED_READ[process.platform] = { '0.175.0': 'failed' };
   try {
     const { store, session } = codexSession({ kind: 'local', airgap: false, project: s.project });
     await withFake(s.log, 'ok', () => session.start());
