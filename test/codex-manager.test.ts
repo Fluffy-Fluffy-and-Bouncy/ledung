@@ -31,7 +31,7 @@ import { removeTemp } from './temp.ts';
 import { spawnSync } from 'node:child_process';
 import { codexHookEntry } from '../src/platform/paths.ts';
 import { HOOK_FAILED_DENY, HOOK_STATE_VAR, hookCommand, hookLauncher, takeHeld, writeHookLauncher } from '../src/providers/codex-hook.ts';
-import { codexHookRuns, codexHookTrust, windowsShortPath } from '../src/runners/codex-job.ts';
+import { codexHookRuns, codexHookTrust } from '../src/runners/codex-job.ts';
 import { WAIT_MS } from './limits.ts';
 
 /** codex_job's fake Codex program (test/fixtures/fake-codex.mjs). */
@@ -653,6 +653,8 @@ test("on Windows a real launcher in a folder whose path has a space runs by its 
   fs.mkdirSync(dir, { recursive: true });
   const launcher = path.join(dir, 's-1_a.cmd');
   writeHookLauncher(launcher, hookLauncher(process.execPath, codexHookEntry(false)));
+  // Imported here, so the other tests' failures on a reverted fix are their own asserts, not a missing export.
+  const { windowsShortPath } = await import('../src/runners/codex-job.ts');
   const short = await windowsShortPath(launcher);
   if (!short || short === launcher) {
     t.skip('this volume makes no 8.3 short names');
