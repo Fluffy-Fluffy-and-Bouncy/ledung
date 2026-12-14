@@ -585,8 +585,9 @@ export function App() {
           <button className="small" onClick={() => open(bannerView('usageStop'))}>Settings</button>
         </div>
       ))}
-      {/* Claude Code missing or too old (issue #341): how to install or update it, and Check again once done. */}
-      {ledung.claudeProblem && (
+      {/* Claude Code missing or too old (issue #341): how to install or update it, and Check again once done. Not while
+          Codex runs this computer's sessions in its place (issue #612): Settings → Claude Code still says how. */}
+      {ledung.claudeProblem && !(ledung.codex?.enabled && ledung.codex.signedIn === true && !ledung.claudeCanUpdate) && (
         <div className="banner updated signin" role="alert">
           <BannerSteps text={ledung.claudeProblem} />
           {ledung.claudeCanUpdate && <ClaudeUpdateButton update={ledung.claudeUpdate} primary />}
