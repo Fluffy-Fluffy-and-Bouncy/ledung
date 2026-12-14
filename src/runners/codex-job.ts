@@ -434,9 +434,9 @@ const SHORT_PATH_VAR = 'LEDUNG_SHORT_PATH_OF';
 /**
  * A file's Windows 8.3 short path (issue #649: the hook's launcher in a data folder whose path has a space), or null
  * when Windows gives none or it can't be read. cmd.exe's `%~s` makes it; the path comes in through a variable read
- * with delayed expansion, after cmd.exe has parsed the line, so `&`, `^`, `%` or `!` in it are never commands. The
- * answer is only taken when it is the same file (dev and inode, which Windows gives as its file index), so a garbled
- * one is never run in its place.
+ * with delayed expansion, after cmd.exe has parsed the line, so `&`, `^`, `%` or `!` in it are never commands (a `!`
+ * does garble the answer, as delayed expansion reads the echo line too). The answer is only taken when it is the same
+ * file (dev and inode, which Windows gives as its file index), so a garbled one is never run in its place: no short path.
  */
 export async function windowsShortPath(file: string, baseEnv: NodeJS.ProcessEnv = process.env): Promise<string | null> {
   const shell = baseEnv.ComSpec || baseEnv.COMSPEC || 'cmd.exe';

@@ -638,7 +638,7 @@ test("on Windows a launcher whose path has a space is given by its plain 8.3 sho
   assert.equal(hookCommand(node, entry, { platform: 'win32', launcher: plain, short }), plain);
   // No short path (8.3 names off on that drive): refused, saying so.
   for (const none of [null, undefined, '']) {
-    assert.throws(() => hookCommand(node, entry, { platform: 'win32', launcher: spaced, short: none }), /launcher C:\\Users\\Jane Doe\\.* not in a folder whose path has only letters, digits.*no short \(8\.3\) path/);
+    assert.throws(() => hookCommand(node, entry, { platform: 'win32', launcher: spaced, short: none }), /launcher C:\\Users\\Jane Doe\\.* not in a folder whose path has only letters, digits.*no usable short \(8\.3\) path/);
   }
   // A short path that still isn't plain (a folder with no short name of its own, cmd.exe's characters): refused, naming it.
   for (const bad of [String.raw`C:\Users\Jane Doe\AppData\x.cmd`, String.raw`C:\a&b\x.cmd`, String.raw`\\server\share\x.cmd`]) {

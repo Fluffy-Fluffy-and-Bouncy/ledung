@@ -132,7 +132,7 @@ export function hookCommand(node: string, entry: string, o: { platform?: NodeJS.
     if (o.launcher && o.short && WINDOWS_PLAIN_PATH.test(o.short)) return o.short;
     const short = !o.launcher ? '' : o.short
       ? `, nor is its short (8.3) path ${o.short}`
-      : ', and Windows gives it no short (8.3) path without them (8.3 names may be off on that drive)';
+      : ', and Windows gave no usable short (8.3) path for it (8.3 names may be off on that drive, or the launcher could not be written or read)';
     throw new Error(`its check's launcher ${o.launcher ?? '(none)'} is not in a folder whose path has only letters, digits and . _ - ~ \\ (no spaces), which Codex can run on Windows${short}`);
   }
   const q = (s: string) => (/^[\w./:@%+=,-]+$/.test(s) ? s : `'${s.replace(/'/g, `'\\''`)}'`);
