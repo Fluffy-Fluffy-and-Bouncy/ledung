@@ -97,6 +97,8 @@ let sourcesExercised = false;
 let nudgesExercised = false;
 /** The EXERCISED line of issue #626, once per run. */
 let windowsCodexExercised = false;
+/** The EXERCISED line of issue #650, once per run. */
+let liveSensitiveExercised = false;
 /** The EXERCISED line of issues #143 and #144, once per run. */
 let pinnedMergeExercised = false;
 /** The EXERCISED line of issue #145, once per run. */
@@ -441,7 +443,8 @@ export class Session {
   private readonly propose: ProposeHandlers | null;
   private readonly ledungPlugins: string[];
   private readonly helper: SessionOptions['helper'];
-  private readonly sensitiveRules: Partial<SensitiveRules>;
+  /** The project's sensitive list, replaced while it runs when the project's list changes (setSensitive, issue #650). */
+  private sensitiveRules: Partial<SensitiveRules>;
   private readonly alwaysAsked: readonly string[];
   private readonly ticketConfig: { pattern: string; url: string } | undefined;
   private readonly away: Away | undefined;
@@ -600,6 +603,8 @@ export class Session {
   private readonly judge: Judge;
   /** The `-c` flags giving and trusting Ledung's hook (issue #631): a Codex manager's, from its start checks. */
   private codexHookArgs: string[] | null = null;
+  /** Whether this session's hook was given its state file (issue #631), so a new sensitive list is written there too. */
+  private hookStateGiven = false;
   /** Commands Ledung allowed past its hook, until a time (issue #631, HOOK_ALLOW_MS). */
   private readonly hookAllowed = new Map<string, number>();
   /** The one approval each of those may still use, until the same time. */
@@ -1817,6 +1822,7 @@ export class Session {
     // state is written again here, so a Ledung restart keeps the list current.
     if (this.store.getSession(this.id)?.role === 'manager') {
       this.writeHookState();
+      this.hookStateGiven = true;
       extra.hook = {
         args: this.attachTo ? [] : this.codexHookArgs ?? [], env: { [HOOK_STATE_VAR]: this.hookStateFile() }, command: await this.codexHookCommand(),
         held: () => void this.codexHookHeld(),
@@ -2761,6 +2767,44 @@ export class Session {
       heldMessage: `Ledung held this command before it ran: it is on the project's sensitive list, so only ${this.userName} can allow it. `
         + `Ledung asks ${this.userName} and tells you the answer as a message; don't run it another way meanwhile.`,
     });
+  }
+
+  /**
+   * The project's sensitive list changed (issue #650): every check of this session reads the new one from its next
+   * call, and a Codex manager's hook from its next command, as its state file is written again here. Before, the hook's
+   * file was written only at the start and on an allow, so a pattern added while the manager ran was not held until it
+   * was stopped and resumed. A file that can't be written is taken away instead, so the hook holds every command (it
+   * fails closed) rather than miss a pattern just added; the next write (an allow) brings it back. One that can't be
+   * taken away either leaves the old list, which the manager's transcript says.
+   */
+  setSensitive(rules: Partial<SensitiveRules>): void {
+    this.sensitiveRules = rules;
+    if (!this.hookStateGiven) return;
+    try {
+      this.writeHookState();
+    } catch (e) {
+      let gone = true;
+      try {
+        fs.rmSync(this.hookStateFile(), { force: true });
+      } catch {
+        gone = false;
+      }
+      console.error(`Codex manager ${this.id}: its hook's state file was not written with the new sensitive list (${(e as Error).message}), `
+        + (gone ? 'so the hook holds every command' : 'nor taken away, so the hook keeps the old list'));
+      // Neither: the hook still reads the old list, so a pattern just added is not held. Said where the person reads it
+      // (self-check finding 2), with what applies it.
+      if (!gone) {
+        this.record('event', {
+          text: `Ledung could not give this manager's check of its commands the project's new sensitive list (${(e as Error).message}): `
+            + `until it is stopped and resumed, its commands are checked against the old list.`,
+        });
+      }
+      return;
+    }
+    if (!liveSensitiveExercised) {
+      liveSensitiveExercised = true;
+      exercisedLine(`EXERCISED #650 a running Codex manager's hook given the project's changed sensitive list (${this.id})`);
+    }
   }
 
   /** Lets exactly this command past the hook for HOOK_ALLOW_MS, and its one approval to run outside the sandbox. */

@@ -245,8 +245,9 @@ test("switching Record outside posts reaches the project's running sessions at o
   const { manager } = ledung();
   const refreshed: string[] = [];
   const live = (manager as unknown as { live: Map<string, unknown> }).live;
-  live.set('w1', { id: 'w1', info: { project: 'shop' }, refreshSignature: async () => { refreshed.push('w1'); } });
-  live.set('o1', { id: 'o1', info: { project: 'other' }, refreshSignature: async () => { refreshed.push('o1'); } });
+  // setSensitive: the save hands a changed sensitive list on too (#650; Martin, question #2575 "a").
+  live.set('w1', { id: 'w1', info: { project: 'shop' }, refreshSignature: async () => { refreshed.push('w1'); }, setSensitive: () => {} });
+  live.set('o1', { id: 'o1', info: { project: 'other' }, refreshSignature: async () => { refreshed.push('o1'); }, setSensitive: () => {} });
   try {
     const save = (more: Partial<ProjectConfig>) => manager.updateProject('shop', { name: 'shop', runner: 'local', path: base, ...more } as ProjectConfig);
     save({ recordPosts: false });
@@ -299,6 +300,8 @@ test("renaming a project and changing its signature in one save reaches its runn
     detach: () => {},
     get info() { return store.getSession('w1')!; },
     refreshSignature: async () => { flags.push({ attribution: attributionSetting(await launch('w1'), 'Claude Opus 5.5') }); },
+    // The save hands a changed sensitive list on too (#650; Martin, question #2575 "a").
+    setSensitive: () => {},
   };
   (manager as unknown as { live: Map<string, unknown> }).live.set('w1', live);
   manager.renameProject('shop', 'store', { name: 'store', runner: 'local', path: base, signature: { texts: { pr: '— via Ledung for {user} in {project}' } } } as ProjectConfig);

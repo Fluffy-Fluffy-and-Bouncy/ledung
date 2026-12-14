@@ -1607,11 +1607,7 @@ export class SessionManager {
         },
       } : null,
       remoteControl: launch.remoteControl,
-      sensitive: {
-        commandPatterns: [...this.config.sensitive.commandPatterns, ...project.sensitive.commandPatterns],
-        pathPatterns: [...this.config.sensitive.pathPatterns, ...project.sensitive.pathPatterns],
-        mcpTools: [...this.config.sensitive.mcpTools, ...project.sensitive.mcpTools],
-      },
+      sensitive: this.sessionSensitive(project),
       // The project's signature in place of Claude Code's lines (issue #513); chats and the Helper keep Claude Code's.
       signature: info.project === CHATS || helper ? null : () => this.signatureLaunch(info.id),
       // A tracker tool waiting for its field shows on the project at once (issue #513 part 3).
@@ -1645,6 +1641,27 @@ export class SessionManager {
   /** Every locked project's folders except this project's own. */
   private lockedFoldersBesides(project: string): string[] {
     return this.projectStore.list().filter((p) => p.config.name !== project && isLocked(p.config)).flatMap((p) => projectFolders(p.config));
+  }
+
+  /**
+   * Gives a project's running sessions their sensitive list as it is now (issue #650): the config's patterns and the
+   * project's. A change to the config file's own list does not come here by itself: running sessions keep that (issue
+   * #353, test/config-watch.test.ts) until their project's list is next saved, when the config's patterns as they are
+   * then come with it (self-check of #650, round 2).
+   */
+  private handOnSensitive(name: string): void {
+    const project = this.projectStore.get(name)?.config;
+    if (!project) return;
+    for (const s of this.live.values()) if (s.info.project === name) s.setSensitive(this.sessionSensitive(project));
+  }
+
+  /** A session's sensitive list: the config's patterns and its project's (issue #650: also given to running sessions). */
+  private sessionSensitive(project: ProjectConfig): { commandPatterns: string[]; pathPatterns: string[]; mcpTools: string[] } {
+    return {
+      commandPatterns: [...this.config.sensitive.commandPatterns, ...project.sensitive.commandPatterns],
+      pathPatterns: [...this.config.sensitive.pathPatterns, ...project.sensitive.pathPatterns],
+      mcpTools: [...this.config.sensitive.mcpTools, ...project.sensitive.mcpTools],
+    };
   }
 
   /**
@@ -3258,7 +3275,8 @@ export class SessionManager {
 
   /**
    * New settings for a project. Running sessions keep theirs and new and resumed ones get the new ones, except the
-   * signature, which reaches its running sessions at once (issue #513).
+   * signature, which reaches its running sessions at once (issue #513), and the sensitive list, which they check from
+   * their next call (issue #650; a Codex manager's hook from its next command).
    */
   updateProject(name: string, config: ProjectConfig): ProjectInfo {
     this.checkSettings(name, config);
@@ -3273,6 +3291,9 @@ export class SessionManager {
       if (!sameSignature(before?.signature, p.config.signature) || (before?.recordPosts !== false) !== (p.config.recordPosts !== false)) {
         for (const s of this.live.values()) if (s.info.project === p.config.name) void s.refreshSignature();
       }
+      // A pattern added or taken out reaches its running sessions at once (issue #650): before, a Codex manager's hook
+      // read the list it started with until it was stopped and resumed.
+      if (JSON.stringify(before?.sensitive) !== JSON.stringify(p.config.sensitive)) this.handOnSensitive(p.config.name);
       return this.projectInfo(p);
     } catch (e) {
       throw new UserError((e as Error).message);
