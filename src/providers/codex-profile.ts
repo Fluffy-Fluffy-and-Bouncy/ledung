@@ -32,7 +32,7 @@ export const codexSearchCutNote = (max: number) => `This project folder has more
  * What in a Codex sign-in folder would bring the person's own Codex setup into a session (issue #603, design choice D1
  * (a)): its config (MCP servers, hooks, a reviewer, a sandbox), its hooks and its execpolicy rules (`prefix_rule …
  * allow` runs a command without asking). A Codex job skips them with `--ignore-user-config --ignore-rules`;
- * `codex app-server` 0.175.0 takes neither switch (it exits 2 on both), so a session whose folder holds one is refused.
+ * `codex app-server` 0.175.0 and 0.177.4 take neither switch (it exits 2 on both), so a session whose folder holds one is refused.
  */
 export const CODEX_USER_CONFIG = ['config.toml', 'hooks.json', 'rules'];
 
@@ -86,33 +86,56 @@ export const userConfigRefusal = (home: string, found: readonly string[]) =>
   + 'rules there can run commands without asking Ledung, and its config can add hooks, MCP servers or its own approvals reviewer. '
   + "Move them out of that folder, or give Ledung's Codex a sign-in folder of its own (\"codex\": {\"home\": \"<folder>\"} in Ledung's config, then sign in there), and resume this session.";
 
+/** What #603's check showed on one system with one Codex version: `held` proven, `failed` it read the denied file. */
+export type ApprovedRead = 'held' | 'failed';
+
 /**
  * Where issue #603's proof ran with a real Codex (test/codex-approved-read.test.ts): a command the person allowed
- * still could not read a file the profile denies. By system, for the Codex version sessions run (CODEX_SESSION_VERSION
- * in codex.ts): `held` proven, `failed` an approved command read the denied file. A system with no entry is unproven.
- * Windows (issue #639): the same check, with a folder grant as the strongest approval there (issue #634), on
- * tubal-cain with Codex 0.175.0, on the head of #639's PR.
+ * still could not read a file the profile denies. By system, then by Codex version (issue #651: sessions run on a list
+ * of versions, codex-versions.ts, and each is proven on its own). A system or version with no entry is unproven.
+ * - macOS: 0.175.0 (#603, #606); 0.177.4 on magto-mini, on the head of #651's PR.
+ * - Windows (issue #639): the same check, with a folder grant as the strongest approval there (issue #634): 0.175.0 on
+ *   tubal-cain on the head of #639's PR, and with #648's; 0.177.4 on tubal-cain on the head of #648's PR (its Windows
+ *   evidence, 2/2).
  */
-export const APPROVED_READ: Partial<Record<NodeJS.Platform, 'held' | 'failed'>> = { darwin: 'held', win32: 'held' };
+export const APPROVED_READ: Partial<Record<NodeJS.Platform, Record<string, ApprovedRead>>> = {
+  darwin: { '0.175.0': 'held', '0.177.4': 'held' },
+  win32: { '0.175.0': 'held', '0.177.4': 'held' },
+};
+
+/** What #603's check showed on `platform` with Codex `version`; undefined: it has not run there. */
+function approvedReadOf(proofs: typeof APPROVED_READ, platform: NodeJS.Platform, version: string | null): ApprovedRead | undefined {
+  return version ? proofs[platform]?.[version] : undefined;
+}
+
+/** The Codex versions #603's check held with on `platform`. */
+function heldVersions(proofs: typeof APPROVED_READ, platform: NodeJS.Platform): string[] {
+  return Object.entries(proofs[platform] ?? {}).filter(([, r]) => r === 'held').map(([v]) => v);
+}
 
 const SYSTEM_NAMES: Partial<Record<NodeJS.Platform, string>> = { darwin: 'macOS', win32: 'Windows', linux: 'Linux' };
 
-/** Why Codex sessions are refused on this system (approved commands read past the deny list), or null. */
-export function approvedReadRefusal(platform: NodeJS.Platform = process.platform, proofs = APPROVED_READ): string | null {
-  return proofs[platform] === 'failed'
-    ? `On ${SYSTEM_NAMES[platform] ?? platform}, Codex runs a command the person allowed outside Ledung's deny list (it read a file the list denies in Ledung's check), so Ledung does not start Codex sessions on this computer.`
+/** Why Codex sessions are refused on this system with this Codex version (approved commands read past the deny list), or null. */
+export function approvedReadRefusal(platform: NodeJS.Platform, version: string | null, proofs = APPROVED_READ): string | null {
+  return approvedReadOf(proofs, platform, version) === 'failed'
+    ? `On ${SYSTEM_NAMES[platform] ?? platform}, Codex ${version} runs a command the person allowed outside Ledung's deny list (it read a file the list denies in Ledung's check), so Ledung does not start Codex sessions on this computer with this version.`
     : null;
 }
 
 /**
  * Why a Codex manager is refused on this system, or null (issue #606): a manager holds the most tools and has no
  * manager above it reading its commands, so it starts only where #603's check has shown that an approved command can't
- * read what the profile denies. A system that failed it, or where it has not run, is refused, naming that check.
+ * read what the profile denies, with this Codex version (issue #651). A system or version that failed it, or where it has
+ * not run, is refused, naming that check.
  */
-export function approvedReadManagerRefusal(platform: NodeJS.Platform = process.platform, proofs = APPROVED_READ): string | null {
-  if (proofs[platform] === 'held') return null;
+export function approvedReadManagerRefusal(platform: NodeJS.Platform, version: string | null, proofs = APPROVED_READ): string | null {
+  const read = approvedReadOf(proofs, platform, version);
+  if (read === 'held') return null;
   const system = SYSTEM_NAMES[platform] ?? platform;
-  const state = proofs[platform] === 'failed' ? 'failed there: an approved command read a file the list denies' : `has not passed on ${system} yet`;
+  // By version since #651: a version the record does not cover for this system keeps the manager off, as before.
+  const held = heldVersions(proofs, platform);
+  const state = read === 'failed' ? `failed there with Codex ${version}: an approved command read a file the list denies`
+    : `has not passed on ${system} with Codex ${version ?? '(version not read)'} yet${held.length ? ` (it has with ${held.join(', ')})` : ''}`;
   return `A Codex manager starts only where Ledung's check that an approved command can't read a file its deny list denies (issue #603, test/codex-approved-read.test.ts) has passed; that check ${state}. Start the manager on Claude Code.`;
 }
 
@@ -120,11 +143,13 @@ export function approvedReadManagerRefusal(platform: NodeJS.Platform = process.p
  * What a Codex session's transcript says once, at its start (issue #603): that its approvals come to Ledung, and what
  * is known of approved commands and the deny list on this system.
  */
-export function codexHoldsNote(reviewer: string, platform: NodeJS.Platform = process.platform, proofs = APPROVED_READ): string {
+export function codexHoldsNote(reviewer: string, platform: NodeJS.Platform, version: string | null, proofs = APPROVED_READ): string {
   const system = SYSTEM_NAMES[platform] ?? platform;
-  const read = proofs[platform] === 'held'
-    ? `On ${system} a command allowed here still can't read what the profile denies: Ledung's check with a real Codex showed it.`
-    : `Whether a command allowed here can read what the profile denies has not been checked on ${system} yet: Ledung's check with a real Codex has run on ${Object.keys(proofs).filter((p) => proofs[p as NodeJS.Platform] === 'held').map((p) => SYSTEM_NAMES[p as NodeJS.Platform] ?? p).join(', ') || 'no system'} only.`;
+  const where = (Object.keys(proofs) as NodeJS.Platform[]).filter((p) => heldVersions(proofs, p).length)
+    .map((p) => `${SYSTEM_NAMES[p] ?? p} (${heldVersions(proofs, p).join(', ')})`).join(', ');
+  const read = approvedReadOf(proofs, platform, version) === 'held'
+    ? `On ${system} with Codex ${version} a command allowed here still can't read what the profile denies: Ledung's check with a real Codex showed it.`
+    : `Whether a command allowed here can read what the profile denies has not been checked on ${system} with Codex ${version ?? '(version not read)'} yet: Ledung's check with a real Codex has run on ${where || 'no system'} only.`;
   return `Codex sends this session's approvals to Ledung (its reviewer is "${reviewer}", the person), never to a reviewer of its own. ${read}`;
 }
 

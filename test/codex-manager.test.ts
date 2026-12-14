@@ -129,7 +129,7 @@ function setup(opts: Options = {}) {
   /** A session of the project, made as the session manager makes one: the Codex manager by default. */
   const make = (id: string, o: {
     role?: 'manager' | 'session'; provider?: 'codex' | 'claude'; parentId?: string | null; judge?: ReturnType<typeof judgeOf>['judge']; resume?: string; program?: string; home?: string;
-    approvedRead?: { platform: NodeJS.Platform; proofs: Partial<Record<NodeJS.Platform, 'held' | 'failed'>> }; helper?: boolean;
+    approvedRead?: { platform: NodeJS.Platform; proofs: Partial<Record<NodeJS.Platform, Record<string, 'held' | 'failed'>>> }; helper?: boolean;
   } = {}) => {
     const role = o.role ?? 'manager';
     if (!store.getSession(id)) {
@@ -209,16 +209,22 @@ async function connect(session: Session) {
 
 test('a Codex manager starts only where #603\'s check passed, naming it otherwise; a worker keeps its own rule', () => {
   // Passed (macOS, as #603 recorded it): no refusal, for a manager or a worker.
-  assert.equal(approvedReadManagerRefusal('darwin', { darwin: 'held' }), null);
-  assert.equal(approvedReadRefusal('darwin', { darwin: 'held' }), null);
+  assert.equal(approvedReadManagerRefusal('darwin', '0.175.0', { darwin: { '0.175.0': 'held' } }), null);
+  assert.equal(approvedReadRefusal('darwin', '0.175.0', { darwin: { '0.175.0': 'held' } }), null);
   // Not run on this system: a manager is refused, naming the check; a worker is not (#603 refuses only a failure).
-  const unproven = approvedReadManagerRefusal('win32', { darwin: 'held' });
+  const unproven = approvedReadManagerRefusal('win32', '0.175.0', { darwin: { '0.175.0': 'held' } });
   assert.match(unproven ?? '', /approved command can't read a file its deny list denies \(issue #603, test\/codex-approved-read\.test\.ts\)/);
-  assert.match(unproven ?? '', /has not passed on Windows yet/);
-  assert.equal(approvedReadRefusal('win32', { darwin: 'held' }), null);
+  assert.match(unproven ?? '', /has not passed on Windows with Codex 0\.175\.0 yet/);
+  assert.equal(approvedReadRefusal('win32', '0.175.0', { darwin: { '0.175.0': 'held' } }), null);
+  // Not run with this version on a system where another passed (#651): the manager is refused all the same, naming both.
+  const otherVersion = approvedReadManagerRefusal('darwin', '0.177.4', { darwin: { '0.175.0': 'held' } });
+  assert.match(otherVersion ?? '', /has not passed on macOS with Codex 0\.177\.4 yet \(it has with 0\.175\.0\)/);
+  assert.equal(approvedReadRefusal('darwin', '0.177.4', { darwin: { '0.175.0': 'held' } }), null);
+  // An unread version is never covered.
+  assert.ok(approvedReadManagerRefusal('darwin', null, { darwin: { '0.175.0': 'held' } }));
   // Failed: both refused.
-  assert.match(approvedReadManagerRefusal('linux', { linux: 'failed' }) ?? '', /failed there/);
-  assert.ok(approvedReadRefusal('linux', { linux: 'failed' }));
+  assert.match(approvedReadManagerRefusal('linux', '0.175.0', { linux: { '0.175.0': 'failed' } }) ?? '', /failed there with Codex 0\.175\.0/);
+  assert.ok(approvedReadRefusal('linux', '0.175.0', { linux: { '0.175.0': 'failed' } }));
 });
 
 test('a Codex manager\'s start is refused only for what Codex itself lacks, no longer for being a manager', async () => {
@@ -243,10 +249,10 @@ test("a Codex manager's start reads #603's record for a manager: refused where i
     return { out, steps };
   };
   try {
-    const unproven = { platform: 'win32' as const, proofs: { darwin: 'held' as const } };
+    const unproven = { platform: 'win32' as const, proofs: { darwin: { '0.175.0': 'held' as const } } };
     const m = await run(t.make('cm', { program: FAKE, home, approvedRead: unproven }));
     assert.match(m.out ?? '', /issue #603, test\/codex-approved-read\.test\.ts/);
-    assert.match(m.out ?? '', /has not passed on Windows yet/);
+    assert.match(m.out ?? '', /has not passed on Windows with Codex 0\.175\.0 yet/);
     assert.deepEqual(m.steps, ['--version', 'login'], 'refused before the sandbox check');
     // A worker on the same system: past the check, to the sandbox check, and started.
     t.store.createSession({ id: 'mgr', project: 'p', runner: 'local', title: 'Manager: p', parentId: null, permissionMode: 'auto', role: 'manager' });
@@ -254,16 +260,58 @@ test("a Codex manager's start reads #603's record for a manager: refused where i
     assert.equal(w.out, null);
     assert.ok(w.steps.includes('sandbox'));
     // Premise: where it passed, the manager goes on past it too.
-    const ok = await run(t.make('cm2', { program: FAKE, home, approvedRead: { platform: 'darwin', proofs: { darwin: 'held' } } }));
+    const ok = await run(t.make('cm2', { program: FAKE, home, approvedRead: { platform: 'darwin', proofs: { darwin: { '0.175.0': 'held' } } } }));
     assert.equal(ok.out, null);
     // Where it passed on Windows, a manager there goes on past it too: its hook no longer needs /bin/sh (#639), and the
     // start ran the hook once and Codex listed it.
-    const win = await run(t.make('cm3', { program: FAKE, home, approvedRead: { platform: 'win32', proofs: { win32: 'held' } } }));
+    const win = await run(t.make('cm3', { program: FAKE, home, approvedRead: { platform: 'win32', proofs: { win32: { '0.175.0': 'held' } } } }));
     assert.equal(win.out, null);
     assert.ok(win.steps.includes('app-server'), 'the hook\'s trust was read from Codex');
   } finally {
     if (was === undefined) delete process.env.FAKE_CODEX_LOG;
     else process.env.FAKE_CODEX_LOG = was;
+  }
+});
+
+test("a Codex manager's start reads the version too (#651): 0.177.4 starts where the record covers it, not where it covers only 0.175.0; a version on no list is refused", async () => {
+  const t = setup();
+  const log = path.join(folder, 'fake-codex-calls-651.jsonl');
+  const home = fs.mkdtempSync(path.join(folder, 'codex-home-'));
+  const was = { log: process.env.FAKE_CODEX_LOG, version: process.env.FAKE_CODEX_VERSION };
+  process.env.FAKE_CODEX_LOG = log;
+  const run = async (s: Session) => {
+    fs.rmSync(log, { force: true });
+    const out = await (s as unknown as { codexPreflight(): Promise<void> }).codexPreflight().then(() => null, (e: Error) => e.message);
+    const steps = fs.existsSync(log) ? fs.readFileSync(log, 'utf8').trim().split('\n').map((l) => JSON.parse(l).args[0] as string) : [];
+    return { out, steps };
+  };
+  const both = { platform: process.platform, proofs: { [process.platform]: { '0.175.0': 'held' as const, '0.177.4': 'held' as const } } };
+  const oldOnly = { platform: process.platform, proofs: { [process.platform]: { '0.175.0': 'held' as const } } };
+  try {
+    process.env.FAKE_CODEX_VERSION = '0.177.4';
+    // Covered for 0.177.4: the manager goes past every start check, to Codex's hook trust (the old pin refused it).
+    const ok = await run(t.make('cm-177', { program: FAKE, home, approvedRead: both }));
+    assert.equal(ok.out, null);
+    assert.ok(ok.steps.includes('app-server'));
+    // The same Codex where the record covers only 0.175.0: the manager is refused, naming the version, before the sandbox.
+    const off = await run(t.make('cm-177-unproven', { program: FAKE, home, approvedRead: oldOnly }));
+    assert.match(off.out ?? '', /has not passed on \S+ with Codex 0\.177\.4 yet \(it has with 0\.175\.0\)/);
+    assert.deepEqual(off.steps, ['--version', 'login']);
+    // A worker there goes on: only a failure refuses a worker (#603).
+    t.store.createSession({ id: 'mgr-651', project: 'p', runner: 'local', title: 'Manager: p', parentId: null, permissionMode: 'auto', role: 'manager' });
+    const w = await run(t.make('w-177', { role: 'session', parentId: 'mgr-651', program: FAKE, home, approvedRead: oldOnly }));
+    assert.equal(w.out, null);
+    assert.ok(w.steps.includes('sandbox'));
+    // A version on no list: refused at the version check, naming both accepted versions, before the sign-in check.
+    process.env.FAKE_CODEX_VERSION = '0.176.0';
+    const no = await run(t.make('cm-176', { program: FAKE, home, approvedRead: both }));
+    assert.match(no.out ?? '', /need Codex 0\.175\.0 or 0\.177\.4.*this one is 0\.176\.0/);
+    assert.deepEqual(no.steps, ['--version']);
+  } finally {
+    if (was.log === undefined) delete process.env.FAKE_CODEX_LOG;
+    else process.env.FAKE_CODEX_LOG = was.log;
+    if (was.version === undefined) delete process.env.FAKE_CODEX_VERSION;
+    else process.env.FAKE_CODEX_VERSION = was.version;
   }
 });
 
@@ -273,7 +321,7 @@ test("a Codex manager whose hook can't run on this computer does not start; one 
   const home = fs.mkdtempSync(path.join(folder, 'codex-home-'));
   const was = process.env.FAKE_CODEX_LOG;
   process.env.FAKE_CODEX_LOG = log;
-  const approvedRead = { platform: process.platform, proofs: { [process.platform]: 'held' as const } };
+  const approvedRead = { platform: process.platform, proofs: { [process.platform]: { '0.175.0': 'held' as const } } };
   const run = async (s: Session) => {
     fs.rmSync(log, { force: true });
     const out = await (s as unknown as { codexPreflight(): Promise<void> }).codexPreflight().then(() => null, (e: Error) => e.message);

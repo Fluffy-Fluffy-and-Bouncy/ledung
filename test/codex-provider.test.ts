@@ -12,7 +12,7 @@ import { fileURLToPath } from 'node:url';
 import { PassThrough } from 'node:stream';
 import { z } from 'zod';
 import {
-  approvalChoices, CODEX_SESSION_VERSION, patchInput, codexDecision, codexMessage, codexProvider, codexVersion, codexVersionProblem, type CodexConnection,
+  approvalChoices, CODEX_SESSION_VERSIONS, patchInput, codexDecision, codexMessage, codexProvider, codexVersion, codexVersionProblem, type CodexConnection,
 } from '../src/providers/codex.ts';
 import { PromptQueue, type AgentStart, type PermissionContext } from '../src/providers/provider.ts';
 import { tool, type LedungToolSet } from '../src/providers/tools.ts';
@@ -100,11 +100,35 @@ test('a Codex patch is asked as one call whose every path meets the sensitive ch
   assert.equal(matchSensitive('apply_patch', { file_paths: ['/w/notes.txt'] }, rules), null);
 });
 
-test('only the Codex version Ledung speaks to runs a session (research §4.6)', () => {
+test('only the Codex versions Ledung was tested with run a session: 0.175.0 and 0.177.4 (research §4.6, issue #651)', () => {
   assert.equal(codexVersion('codex-cli 0.175.0\n'), '0.175.0');
-  assert.equal(codexVersionProblem(CODEX_SESSION_VERSION), null);
-  assert.match(codexVersionProblem('0.176.0')!, /need Codex 0\.175\.0.*this one is 0\.176\.0/);
-  assert.match(codexVersionProblem(null)!, /could not be read/);
+  assert.equal(codexVersion('codex-cli 0.177.4\n'), '0.177.4');
+  // The list Martin chose (decision V of #612): today's pin, and the version an install gets today (PR #648's PC had it).
+  assert.deepEqual([...CODEX_SESSION_VERSIONS], ['0.175.0', '0.177.4']);
+  assert.equal(codexVersionProblem('0.175.0'), null);
+  assert.equal(codexVersionProblem('0.177.4'), null);
+  // A version on no list, between them, after them, or unread: refused, naming every accepted one and the newest's install.
+  for (const v of ['0.176.0', '0.177.5', '0.178.0', null]) {
+    const problem = codexVersionProblem(v);
+    assert.match(problem ?? '', /need Codex 0\.175\.0 or 0\.177\.4, the versions Ledung was tested with/, String(v));
+    assert.match(problem ?? '', /Install the newest with `npm install -g @openai\/codex@0\.177\.4`/, String(v));
+    assert.match(problem ?? '', v ? new RegExp(`this one is ${v.replace(/\./g, '\\.')}`) : /could not be read/);
+  }
+});
+
+test('no install command in the source names a Codex version of its own: each reads the tested list (#651 class check)', () => {
+  const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
+  const files = (dir: string): string[] => fs.readdirSync(dir, { withFileTypes: true })
+    .flatMap((e) => e.isDirectory() ? files(path.join(dir, e.name)) : /\.tsx?$/.test(e.name) ? [path.join(dir, e.name)] : []);
+  const install = /@openai\/codex@\d/;
+  // Premise (positive branch): the probe finds a version written into an install command, and not one read from a
+  // constant.
+  assert.ok(install.test('npm install -g @openai/codex@0.175.0'));
+  assert.ok(!install.test('npm install -g @openai/codex@${CODEX_NEWEST}'));
+  const sources = [...files(path.join(root, 'src')), ...files(path.join(root, 'web', 'src'))];
+  assert.ok(sources.some((f) => fs.readFileSync(f, 'utf8').includes('@openai/codex@${')), 'the probe reads the files that hold the install hints');
+  const literal = sources.filter((f) => install.test(fs.readFileSync(f, 'utf8'))).map((f) => path.relative(root, f));
+  assert.deepEqual(literal, [], 'a Codex version is named outside src/providers/codex-versions.ts');
 });
 
 /** A stand-in for the session host's connection: what Ledung writes, and Codex's side to write lines from. */

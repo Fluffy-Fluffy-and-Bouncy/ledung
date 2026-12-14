@@ -23,9 +23,10 @@ import { commandFor } from './claude-program.ts';
 import { boundarySettings } from '../sessions/boundary.ts';
 import { localSecretsDir, oldLocalSecretsDir } from '../secrets/runtime.ts';
 import { HOOK_CHECK_CALL, HOOK_STATE_VAR, hookCheckProblem, ledungHook } from '../providers/codex-hook.ts';
+// The versions this was built and tested with (research report §4.6: pin them; issue #651: a list). A job still runs
+// on another one: its sandbox and profile are checked on every run, not taken from the version.
+import { CODEX_NEWEST } from '../providers/codex-versions.ts';
 
-/** The Codex version this was built and tested with (research report §4.6: pin it). Another one still runs. */
-export const CODEX_TESTED_VERSION = '0.175.0';
 /** The permission profile's name in Codex's config. */
 const PROFILE = 'ledung_job';
 /** A job's answer longer than this is cut, so one job can't flood the session's context. */
@@ -332,7 +333,7 @@ export async function runCodexJob(o: {
 }): Promise<CodexResult> {
   const program = findCodex(o.settings.program);
   if (!program) {
-    throw new Error(`Codex was not found${o.settings.program ? ` at ${o.settings.program}` : ' on the PATH'}. Install it (\`npm install -g @openai/codex@${CODEX_TESTED_VERSION}\`) or set "codex": {"program": "<full path>"} in Ledung's config; then ${signInHelp(o.settings).replace(/^Sign/, 'sign')} Nothing was run.`);
+    throw new Error(`Codex was not found${o.settings.program ? ` at ${o.settings.program}` : ' on the PATH'}. Install it (\`npm install -g @openai/codex@${CODEX_NEWEST}\`) or set "codex": {"program": "<full path>"} in Ledung's config; then ${signInHelp(o.settings).replace(/^Sign/, 'sign')} Nothing was run.`);
   }
   const env = codexEnv(o.baseEnv ?? process.env, o.settings.home);
   // A call stopped during a check never starts the job (self-check finding 3).

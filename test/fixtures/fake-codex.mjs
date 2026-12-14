@@ -6,6 +6,7 @@
 //   broken        `sandbox` refuses its arguments, as a Codex that takes other ones would, running nothing
 //   fail          `exec` reports a failed turn after using tokens
 //   unelevated    `sandbox` fails as Codex on Windows does without its elevated sandbox (issue #626 evidence 3)
+// FAKE_CODEX_VERSION is the version `--version` prints (issue #651); left out: 0.175.0.
 // The events are the shapes `codex exec --json` 0.175.0 printed in a real job (test/codex-job.test.ts).
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -20,7 +21,7 @@ const say = (e) => process.stdout.write(`${JSON.stringify(e)}\n`);
 
 // The version a Codex session needs (issue #581's session tests run the real start checks).
 if (args[0] === '--version') {
-  process.stdout.write('codex-cli 0.175.0\n');
+  process.stdout.write(`codex-cli ${process.env.FAKE_CODEX_VERSION ?? '0.175.0'}\n`);
   process.exit(0);
 }
 if (args[0] === 'login') {

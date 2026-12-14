@@ -14,7 +14,7 @@
 //   cancel (issue #631).
 // - Ledung's session tools are Codex dynamic tools, called on the same lines (spike Q2): no port, no new listener.
 // - Codex's process gets the environment every session gets (the runner's sessionEnv: no LEDUNG_*), and the version
-//   it was built against is checked before a start (codexVersionProblem).
+//   is checked before a start against the versions Ledung was tested with (codexVersionProblem, codex-versions.ts).
 // - Every approval comes to Ledung (issue #603): each thread is opened with the person as its approvals reviewer, and a
 //   thread whose answer names another reviewer (Codex's own auto_review) ends the session before its first turn.
 import { execFile } from 'node:child_process';
@@ -31,9 +31,13 @@ import type { LedungToolSet } from './tools.ts';
 import { sessionConfig } from './codex-profile.ts';
 import { CODEX_FALLBACK_DOCS } from './agent-instructions.ts';
 import { ledungHook } from './codex-hook.ts';
+import { CODEX_VERSIONS, codexVersionsText } from './codex-versions.ts';
 
-/** The Codex version this provider speaks (research §4.6: app-server's protocol is per version; pin it). */
-export const CODEX_SESSION_VERSION = '0.175.0';
+/**
+ * The Codex versions this provider speaks (research §4.6: app-server's protocol is per version; pin it), a list since
+ * issue #651 (decision V of #612): the tested versions of codex-versions.ts.
+ */
+export const CODEX_SESSION_VERSIONS: readonly string[] = CODEX_VERSIONS;
 
 /** The efforts Codex takes (ReasoningEffort); a Claude Code level Codex lacks is not passed. */
 export const CODEX_EFFORTS: ReadonlySet<string> = new Set(['minimal', 'low', 'medium', 'high', 'xhigh']);
@@ -51,12 +55,17 @@ export function codexVersion(output: string): string | null {
   return /\b(\d+\.\d+\.\d+)\b/.exec(output)?.[1] ?? null;
 }
 
-/** Why this Codex can't run a session, or null: only the version the protocol here was built and tested with. */
-export function codexVersionProblem(version: string | null): string | null {
-  if (version === CODEX_SESSION_VERSION) return null;
-  return `Codex sessions need Codex ${CODEX_SESSION_VERSION}, the version Ledung speaks to (its app-server protocol changes between versions); `
-    + `${version ? `this one is ${version}` : 'the version of this one could not be read'}. Install it with \`npm install -g @openai/codex@${CODEX_SESSION_VERSION}\`, `
-    + 'or set "codex": {"program": "<full path>"} in Ledung\'s config to one.';
+/**
+ * Why this Codex can't run a session, or null: only a version the protocol here was built and tested with (issue #651:
+ * any on the list, no range, since an untested release may change the protocol). The refusal names every accepted
+ * version and the install command for the newest.
+ */
+export function codexVersionProblem(version: string | null, versions: readonly string[] = CODEX_SESSION_VERSIONS): string | null {
+  if (version && versions.includes(version)) return null;
+  const newest = versions[versions.length - 1];
+  return `Codex sessions need Codex ${codexVersionsText(versions)}, the ${versions.length > 1 ? 'versions' : 'version'} Ledung was tested with (its app-server protocol changes between versions); `
+    + `${version ? `this one is ${version}` : 'the version of this one could not be read'}. Install the newest with \`npm install -g @openai/codex@${newest}\`, `
+    + 'or set "codex": {"program": "<full path>"} in Ledung\'s config to one of them.';
 }
 
 export interface CodexExtra {
@@ -200,8 +209,9 @@ export function powerShellCommand(command: string, platform: NodeJS.Platform = p
  * allowed command runs on Windows: there an escalated command is given write to the whole drive (Codex's
  * for_approved_command), which Codex's Windows sandbox fails to set up ("setup refresh had errors"). Codex marks the
  * feature as under development, off by default, so its shape may change in any release: it is used only with the
- * Codex version sessions are pinned to (CODEX_SESSION_VERSION, 0.175.0, where #634 read and tried it), and a new
- * version needs this checked again before the pin moves.
+ * Codex versions sessions are pinned to (CODEX_SESSION_VERSIONS): 0.175.0, where #634 read and tried it, and 0.177.4,
+ * where the approved-read test's folder-grant ask passed on Windows (PR #648's Windows evidence). A new version needs
+ * this checked again before it joins the list.
  */
 export const CODEX_FOLDER_GRANT_FEATURE = 'exec_permission_approvals';
 

@@ -1,5 +1,5 @@
 // Issue #631 with a real Codex, through Ledung's own Codex provider, as codex-approved-read.test.ts runs one: skipped
-// unless CODEX_TEST_PROGRAM names a Codex 0.175 program and CODEX_TEST_HOME a signed-in sign-in folder (CI has none).
+// unless CODEX_TEST_PROGRAM names a tested Codex program (src/providers/codex-versions.ts) and CODEX_TEST_HOME a signed-in sign-in folder (CI has none).
 // 1. A Deny on an approval that offers no decline (Codex 0.175's command approvals) is decline: the command is skipped
 //    and the turn goes on to its end (#606's play check: cancel ended it).
 // 2. Ledung's hook, given and trusted in the app-server's flags, holds a command on the sensitive list that Codex's

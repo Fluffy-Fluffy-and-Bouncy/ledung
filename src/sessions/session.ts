@@ -21,7 +21,8 @@ import type { McpSdkServerConfigWithInstance } from '@anthropic-ai/claude-agent-
 import { AllowedNotes, describeRule, exactRule, rulesFromSuggestions, type GrantRule, type SuggestedUpdate } from './grants.ts';
 import { ClaudeConnection, claudeOptions, claudeProvider, type ClaudeExtra } from '../providers/claude.ts';
 import { PromptQueue, type AgentConnection, type AgentStart, type PermissionAnswer, type PermissionContext, type ProviderId } from '../providers/provider.ts';
-import { APPROVALS_REVIEWER, CODEX_EFFORTS, CODEX_SESSION_VERSION, codexProvider, codexToolsFingerprint, codexShellCommand, codexVersion, codexVersionProblem, readCodexVersion, type CodexExtra } from '../providers/codex.ts';
+import { APPROVALS_REVIEWER, CODEX_EFFORTS, codexProvider, codexToolsFingerprint, codexShellCommand, codexVersion, codexVersionProblem, readCodexVersion, type CodexExtra } from '../providers/codex.ts';
+import { CODEX_NEWEST, CODEX_VERSIONS } from '../providers/codex-versions.ts';
 import type { LedungToolSet } from '../providers/tools.ts';
 import {
   buildDelivery, CLEAR_NOTE_SOURCE, COMPACT_ALERT_MINUTES, compactCommand, compactRequester, isClear, isCompact, isRestart, parseClear, promptContextLine,
@@ -96,6 +97,8 @@ let sourcesExercised = false;
 let nudgesExercised = false;
 /** The EXERCISED line of issue #626, once per run. */
 let windowsCodexExercised = false;
+/** The EXERCISED line of issue #651, once per run. */
+let codexVersionsExercised = false;
 /** The EXERCISED line of issues #143 and #144, once per run. */
 let pinnedMergeExercised = false;
 /** The EXERCISED line of issue #145, once per run. */
@@ -501,6 +504,8 @@ export class Session {
   private codexProgram: string | null = null;
   /** The transcript has had this session's note on its approvals (codexHoldsNote, issue #603). */
   private codexHoldsNoted = false;
+  /** The Codex version this session's start checked (issue #651), for its note on approvals. */
+  private codexVersionRead: string | null = null;
   /** What this start's Codex thread is refused (codexPreflight, issue #581): its permission profile's deny entries. */
   private codexDenied: string[] | null = null;
   /** The files Ledung passed the latest Codex thread itself (issue #605), for the transcript's note at its init. */
@@ -1719,9 +1724,10 @@ export class Session {
     if (this.helper) throw new Error('The Ledung Helper runs on Claude Code.');
     const manager = this.store.getSession(this.id)?.role === 'manager';
     const program = findCodex(settings.program);
-    if (!program) throw new Error(`Codex was not found${settings.program ? ` at ${settings.program}` : ' on the PATH'}. Install it with \`npm install -g @openai/codex@${CODEX_SESSION_VERSION}\`, or set "codex": {"program": "<full path>"} in Ledung's config.`);
+    if (!program) throw new Error(`Codex was not found${settings.program ? ` at ${settings.program}` : ' on the PATH'}. Install it with \`npm install -g @openai/codex@${CODEX_NEWEST}\`, or set "codex": {"program": "<full path>"} in Ledung's config.`);
     const env = codexEnv(process.env, settings.home);
-    const problem = codexVersionProblem(codexVersion(await readCodexVersion(program, env)));
+    const version = codexVersion(await readCodexVersion(program, env));
+    const problem = codexVersionProblem(version);
     if (problem) throw new Error(problem);
     if (!(await signedIn(program, env))) throw new Error(`Codex is not signed in${settings.home ? ` (sign-in folder ${settings.home})` : ''}. ${signInHelp(settings).replace(/, then call it again\.$/, ', then resume this session.')}`);
     // None of the person's own Codex setup, as a Codex job loads none (issue #603, D1 (a)); app-server can't skip it.
@@ -1731,9 +1737,11 @@ export class Session {
     // An approved command must keep the deny list: refused where Ledung's real-Codex check showed it doesn't (#603).
     // A manager, with no manager above it reading its commands, only where that check has passed (#606).
     const { platform, proofs } = this.approvedRead;
-    const approved = manager ? approvedReadManagerRefusal(platform, proofs) : approvedReadRefusal(platform, proofs);
+    // By version too (issue #651): each tested version is proven on each system on its own.
+    const approved = manager ? approvedReadManagerRefusal(platform, version, proofs) : approvedReadRefusal(platform, version, proofs);
     if (approved) throw new Error(approved);
     this.codexProgram = program;
+    this.codexVersionRead = version;
     this.codexDenied = await this.codexDeny(env, settings.home);
     // A manager's sensitive commands meet Ledung's check before Codex runs them (issue #631): its hook, trusted with the
     // hash Codex itself gives it. Without it the manager doesn't start, as its sensitive commands would run unchecked.
@@ -1754,6 +1762,11 @@ export class Session {
     if (process.platform === 'win32' && !windowsCodexExercised) {
       windowsCodexExercised = true;
       exercisedLine(`EXERCISED #626 a Codex session passed its start checks on Windows (program ${path.basename(program)}, sandbox held under :root)`);
+    }
+    // Past every start check on a version the single pin (0.175.0) refused (issue #651): the tested list let it in.
+    if (version !== CODEX_VERSIONS[0] && !codexVersionsExercised) {
+      codexVersionsExercised = true;
+      exercisedLine(`EXERCISED #651 a Codex ${manager ? 'manager' : 'session'} passed its start checks on Codex ${version}, from the tested list ${CODEX_VERSIONS.join(', ')}`);
     }
     this.update({ claudeProgram: null, effort: null });
   }
@@ -2381,7 +2394,7 @@ export class Session {
         // reviewer never gets here as a working session: the provider ends it with the reason.
         const reviewer = (m as { approvals_reviewer?: unknown }).approvals_reviewer;
         if (!this.codexHoldsNoted && !this.resume && !this.attachTo && reviewer === APPROVALS_REVIEWER) {
-          this.record('event', { text: codexHoldsNote(reviewer) });
+          this.record('event', { text: codexHoldsNote(reviewer, this.approvedRead.platform, this.codexVersionRead, this.approvedRead.proofs) });
         }
         this.codexHoldsNoted = true;
         // At each thread's start (a start, a resume, a clear): the instruction files it has (issue #605).
