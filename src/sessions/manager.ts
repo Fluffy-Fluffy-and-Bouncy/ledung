@@ -1643,6 +1643,17 @@ export class SessionManager {
     return this.projectStore.list().filter((p) => p.config.name !== project && isLocked(p.config)).flatMap((p) => projectFolders(p.config));
   }
 
+  /**
+   * Gives a project's running sessions their sensitive list as it is now (issue #650): the config's patterns and the
+   * project's. A change to the config file's own list does not come here: running sessions keep that (issue #353,
+   * test/config-watch.test.ts).
+   */
+  private handOnSensitive(name: string): void {
+    const project = this.projectStore.get(name)?.config;
+    if (!project) return;
+    for (const s of this.live.values()) if (s.info.project === name) s.setSensitive(this.sessionSensitive(project));
+  }
+
   /** A session's sensitive list: the config's patterns and its project's (issue #650: also given to running sessions). */
   private sessionSensitive(project: ProjectConfig): { commandPatterns: string[]; pathPatterns: string[]; mcpTools: string[] } {
     return {
@@ -3281,9 +3292,7 @@ export class SessionManager {
       }
       // A pattern added or taken out reaches its running sessions at once (issue #650): before, a Codex manager's hook
       // read the list it started with until it was stopped and resumed.
-      if (JSON.stringify(before?.sensitive) !== JSON.stringify(p.config.sensitive)) {
-        for (const s of this.live.values()) if (s.info.project === p.config.name) s.setSensitive(this.sessionSensitive(p.config));
-      }
+      if (JSON.stringify(before?.sensitive) !== JSON.stringify(p.config.sensitive)) this.handOnSensitive(p.config.name);
       return this.projectInfo(p);
     } catch (e) {
       throw new UserError((e as Error).message);
