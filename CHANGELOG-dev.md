@@ -9,6 +9,9 @@ together, are in [CHANGELOG.md](CHANGELOG.md). Online: https://projectledung.com
 ([docs/changes/README.md](docs/changes/README.md)); `npm run publish:dev` and `npm run publish:public` fold them in
 here under the version they publish, and push the result to main.
 
+## v6.20 — 2026-12-14 09:27 CET
+- Codex sessions and Codex managers now run on Codex 0.175.0 or 0.177.4, the versions Ledung was tested with; another version is refused with a message naming both and how to install 0.177.4. codex_job runs on both too. (#651)
+
 ## v6.19 — 2026-12-14 00:27 CET
 - A Codex session can be a project's manager on Windows: its check of sensitive commands runs without `/bin/sh`, and the manager does not start if that check can't run (#639)
 
