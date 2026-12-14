@@ -1645,8 +1645,9 @@ export class SessionManager {
 
   /**
    * Gives a project's running sessions their sensitive list as it is now (issue #650): the config's patterns and the
-   * project's. A change to the config file's own list does not come here: running sessions keep that (issue #353,
-   * test/config-watch.test.ts).
+   * project's. A change to the config file's own list does not come here by itself: running sessions keep that (issue
+   * #353, test/config-watch.test.ts) until their project's list is next saved, when the config's patterns as they are
+   * then come with it (self-check of #650, round 2).
    */
   private handOnSensitive(name: string): void {
     const project = this.projectStore.get(name)?.config;
