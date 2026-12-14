@@ -131,8 +131,12 @@ test('a new project defaults to Codex only when Codex is on and Claude Code is m
   // Claude Code found, Codex on, after a look (self-check finding 4): new projects stay on Claude Code; so they do
   // with a Claude Code that is too old, which is still the person's (a stand-in printing its version).
   for (const [label, version] of [['runnable', '99.0.0'], ['too old', '0.0.1']] as const) {
-    const claude = path.join(root, `claude-${version}.mjs`);
-    fs.writeFileSync(claude, `process.stdout.write('${version} (Claude Code)\\n');\n`);
+    const script = path.join(root, `claude-${version}.mjs`);
+    fs.writeFileSync(script, `process.stdout.write('${version} (Claude Code)\\n');\n`);
+    // On Windows Ledung takes a JavaScript `claude` only through an npm shim (claude-program.ts programOf), as
+    // test/account-token.test.ts writes one; elsewhere the script itself, which runs with Node.
+    const claude = process.platform === 'win32' ? path.join(root, `claude-${version}.cmd`) : script;
+    if (claude !== script) fs.writeFileSync(claude, `@"%~dp0\\claude-${version}.mjs" %*\r\n`);
     const withClaude = ledung({ enabled: true });
     withClaude.manager.applyConfig({ ...withClaude.manager.currentConfig, claudeExecutable: claude }, ['claudeExecutable']);
     const check = await withClaude.manager.agentsCheck();
