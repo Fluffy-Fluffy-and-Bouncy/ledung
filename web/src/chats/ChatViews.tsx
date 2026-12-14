@@ -2,8 +2,8 @@
 // and permission mode and nothing about a project; and the chats' tab in Settings (#366), with their name colour (#222) and
 // own sensitive list.
 import { Fragment, useEffect, useState } from 'react';
-import { EFFORT_LEVELS, PERMISSION_MODES, type AccountInfoView, type ChatsInfo, type EffortLevel, type PermissionMode } from '../../../src/shared/protocol.ts';
-import { EFFORT_LABEL } from '../sidebarMenu.ts';
+import { EFFORT_LEVELS, PERMISSION_MODES, type AccountInfoView, type ChatsInfo, type CodexStatus, type EffortLevel, type PermissionMode, type ProviderId } from '../../../src/shared/protocol.ts';
+import { CODEX_EFFORT_LEVELS, EFFORT_LABEL } from '../sidebarMenu.ts';
 import { api } from '../api.ts';
 import { FolderBrowser, SensitiveList } from '../projects/ProjectViews.tsx';
 import { ChatsColourPicker } from '../components/ProjectName.tsx';
@@ -17,10 +17,18 @@ type Run = (action: () => Promise<unknown>) => Promise<void>;
 
 const MODE_LABEL: Record<PermissionMode, string> = { default: 'Ask', acceptEdits: 'Accept edits', auto: 'Auto', plan: 'Plan' };
 
-export function NewChatView({ chats, profiles, accounts, defaultAccount, run, onStarted }: {
+export function NewChatView({ chats, profiles, accounts, defaultAccount, codex = null, claudeMissing = false, run, onStarted }: {
   chats: ChatsInfo | null; profiles: string[]; accounts: AccountInfoView[]; defaultAccount: string | null; run: Run; onStarted: (id: string) => void;
+  /** Codex on this computer (issue #612): while it is on, a chat may run on it. */
+  codex?: CodexStatus | null;
+  /** No Claude Code on this computer: a chat runs on Codex unless the person picks otherwise. */
+  claudeMissing?: boolean;
 }) {
   const typing = usePlainTyping();
+  // Its agent (issue #612): Claude Code unless Codex is picked, offered while Codex sessions are on.
+  const [picked, setAgent] = useState<ProviderId | null>(null);
+  const agent: ProviderId = picked ?? (claudeMissing && codex?.enabled ? 'codex' : 'claude');
+  const onCodex = agent === 'codex' && !!codex?.enabled;
   const [folder, setFolder] = useState<string | null>(null);
   const [browsing, setBrowsing] = useState(false);
   const [model, setModel] = useState('');
@@ -40,10 +48,13 @@ export function NewChatView({ chats, profiles, accounts, defaultAccount, run, on
   const start = () => run(async () => {
     setBusy(true);
     try {
-      const chat = await api.startChat({
-        ...(folder ? { folder } : {}), ...(model.trim() ? { model: model.trim() } : {}), ...(effort ? { effort } : {}), ...(profile ? { profile } : {}), ...(mode ? { permissionMode: mode } : {}),
-        ...(account !== null ? { account: account || 'default' } : {}),
-      });
+      // A Codex chat takes only what Codex has: no profile, Claude account or permission mode (issue #612).
+      const chat = await api.startChat(onCodex
+        ? { ...(folder ? { folder } : {}), ...(model.trim() ? { model: model.trim() } : {}), ...(effort ? { effort } : {}), provider: 'codex' }
+        : {
+          ...(folder ? { folder } : {}), ...(model.trim() ? { model: model.trim() } : {}), ...(effort ? { effort } : {}), ...(profile ? { profile } : {}), ...(mode ? { permissionMode: mode } : {}),
+          ...(account !== null ? { account: account || 'default' } : {}),
+        });
       onStarted(chat.id);
     } finally {
       setBusy(false);
@@ -52,47 +63,78 @@ export function NewChatView({ chats, profiles, accounts, defaultAccount, run, on
   return (
     <div className="page-view">
       <header className="session-head"><div className="session-head-text"><h2>New chat</h2>
-        <div className="muted">A Claude Code session of your own, with no project, workflow or manager. It asks you directly.</div></div></header>
+        <div className="muted">{onCodex ? 'A Codex session' : 'A Claude Code session'} of your own, with no project, workflow or manager. It asks you directly.</div></div></header>
       <div className="page-body">
         <div className="form">
+          {codex?.enabled && (
+            <label>
+              Agent
+              <select value={agent} onChange={(e) => { setAgent(e.target.value as ProviderId); setModel(''); setEffort(''); }}>
+                <option value="claude">Claude Code (Anthropic)</option>
+                <option value="codex">Codex (OpenAI)</option>
+              </select>
+            </label>
+          )}
           {browsing
             ? <FolderBrowser load={api.browse} reloadKey="chat" start={shownFolder || undefined} onPick={(p) => { setFolder(p); setBrowsing(false); }} pickLabel="Chat in this folder" />
             : <p>Folder: <span className="mono">{shownFolder || '…'}</span> <button className="small" onClick={() => setBrowsing(true)}>Change</button></p>}
-          <label>
-            Model <span className="muted">(empty: Claude Code's own default)</span>
-            <input {...typing} value={model} onChange={(e) => setModel(e.target.value)} placeholder="opus, sonnet, haiku or a full model name" />
-          </label>
-          <label>
-            Effort <span className="muted">(how much reasoning it puts into its replies)</span>
-            <select value={effort} onChange={(e) => setEffort(e.target.value as EffortLevel | '')}>
-              <option value="">Claude Code's own default</option>
-              {EFFORT_LEVELS.map((l) => <option key={l} value={l}>{EFFORT_LABEL[l]}</option>)}
-            </select>
-          </label>
-          {profiles.length > 1 && (
-            <label>
-              Profile <span className="muted">(what it gets of your own plugins, MCP servers and tools)</span>
-              <select value={profile} onChange={(e) => setProfile(e.target.value)}>
-                <option value="">full: your whole setup</option>
-                {profiles.filter((n) => n !== 'full').map((n) => <option key={n} value={n}>{n}</option>)}
-              </select>
-            </label>
+          {onCodex ? (
+            <>
+              <label>
+                Model
+                <select value={model} onChange={(e) => setModel(e.target.value)}>
+                  <option value="">Codex's own default</option>
+                  {(codex?.models ?? []).map((m) => <option key={m.id} value={m.id}>{m.name || m.id}</option>)}
+                </select>
+              </label>
+              <label>
+                Effort <span className="muted">(how much reasoning it puts into its replies)</span>
+                <select value={effort} onChange={(e) => setEffort(e.target.value as EffortLevel | '')}>
+                  <option value="">Codex's own default</option>
+                  {CODEX_EFFORT_LEVELS.map((l) => <option key={l} value={l}>{EFFORT_LABEL[l]}</option>)}
+                </select>
+              </label>
+              <p className="muted">Every command and file change it makes is asked, as in any Codex session; it signs in with this computer's Codex account.</p>
+            </>
+          ) : (
+            <>
+              <label>
+                Model <span className="muted">(empty: Claude Code's own default)</span>
+                <input {...typing} value={model} onChange={(e) => setModel(e.target.value)} placeholder="opus, sonnet, haiku or a full model name" />
+              </label>
+              <label>
+                Effort <span className="muted">(how much reasoning it puts into its replies)</span>
+                <select value={effort} onChange={(e) => setEffort(e.target.value as EffortLevel | '')}>
+                  <option value="">Claude Code's own default</option>
+                  {EFFORT_LEVELS.map((l) => <option key={l} value={l}>{EFFORT_LABEL[l]}</option>)}
+                </select>
+              </label>
+              {profiles.length > 1 && (
+                <label>
+                  Profile <span className="muted">(what it gets of your own plugins, MCP servers and tools)</span>
+                  <select value={profile} onChange={(e) => setProfile(e.target.value)}>
+                    <option value="">full: your whole setup</option>
+                    {profiles.filter((n) => n !== 'full').map((n) => <option key={n} value={n}>{n}</option>)}
+                  </select>
+                </label>
+              )}
+              {accounts.length > 0 && (
+                <label>
+                  Account <span className="muted">(the Claude login it runs on; it keeps it when resumed)</span>
+                  <select value={shownAccount} onChange={(e) => setAccount(e.target.value)}>
+                    <option value="">this computer's own login</option>
+                    {accounts.map((a) => <option key={a.name} value={a.name}>{a.name}</option>)}
+                  </select>
+                </label>
+              )}
+              <label>
+                Permission mode <span className="muted">(changeable in the chat; what always goes to you is asked in every mode)</span>
+                <select value={shownMode} onChange={(e) => setMode(e.target.value as PermissionMode)}>
+                  {PERMISSION_MODES.map((m) => <option key={m} value={m}>{MODE_LABEL[m]}</option>)}
+                </select>
+              </label>
+            </>
           )}
-          {accounts.length > 0 && (
-            <label>
-              Account <span className="muted">(the Claude login it runs on; it keeps it when resumed)</span>
-              <select value={shownAccount} onChange={(e) => setAccount(e.target.value)}>
-                <option value="">this computer's own login</option>
-                {accounts.map((a) => <option key={a.name} value={a.name}>{a.name}</option>)}
-              </select>
-            </label>
-          )}
-          <label>
-            Permission mode <span className="muted">(changeable in the chat; what always goes to you is asked in every mode)</span>
-            <select value={shownMode} onChange={(e) => setMode(e.target.value as PermissionMode)}>
-              {PERMISSION_MODES.map((m) => <option key={m} value={m}>{MODE_LABEL[m]}</option>)}
-            </select>
-          </label>
         </div>
         <button className="primary" disabled={busy || browsing || !chats} onClick={() => void start()}>{busy ? 'Starting…' : 'Start chat'}</button>
       </div>

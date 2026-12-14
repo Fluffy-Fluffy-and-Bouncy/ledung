@@ -10,6 +10,8 @@ import { LEDUNG_DEFAULT_SIGNATURE, signatureSettingOf, signatureTexts, type Sign
 export interface Settings {
   name: string;
   account: string;
+  /** The agent its sessions run on when started without one (issues #598, #612), an id of shared/agents.ts; empty: Claude Code. */
+  agent: string;
   model: string;
   /** Empty: the same as its sessions. */
   managerModel: string;
@@ -76,14 +78,14 @@ export interface Settings {
 }
 
 export const emptySettings = (name = ''): Settings => ({
-  name, account: '', model: '', managerModel: '', effort: '', managerEffort: '', managerIdleStopMinutes: '', permissionMode: '', managerGrant: '', projectToolsUnasked: false, projectSettingsTools: false, publishUsageName: false, usageRepo: '', managerProfile: '', sessionProfile: '', skills: {}, ...withSuggestions({ commandPatterns: [], pathPatterns: [] }), devShipCommand: '', ticketPattern: '', ticketUrl: '', questionTiers: DEFAULT_TIERS.join('\n'), chatColours: true, extraFolders: '', workflowUse: null, workflowName: '', workflowConfig: '', followFlow: true, worktreeSetup: '', flowChecks: [],
+  name, account: '', agent: '', model: '', managerModel: '', effort: '', managerEffort: '', managerIdleStopMinutes: '', permissionMode: '', managerGrant: '', projectToolsUnasked: false, projectSettingsTools: false, publishUsageName: false, usageRepo: '', managerProfile: '', sessionProfile: '', skills: {}, ...withSuggestions({ commandPatterns: [], pathPatterns: [] }), devShipCommand: '', ticketPattern: '', ticketUrl: '', questionTiers: DEFAULT_TIERS.join('\n'), chatColours: true, extraFolders: '', workflowUse: null, workflowName: '', workflowConfig: '', followFlow: true, worktreeSetup: '', flowChecks: [],
   lockdownLevel: 'off', lockdownBoard: false, lockdownRemoteControl: false, lockdownNetwork: '', lockdownDockerNetwork: '',
   signatureOff: false, signature: { ...LEDUNG_DEFAULT_SIGNATURE }, recordPosts: true,
 });
 
 export function settingsOf(p: ProjectInfo): Settings {
   return {
-    name: p.name, account: p.account ?? '', model: p.model ?? '', managerModel: p.managerModel ?? '', permissionMode: p.permissionMode ?? '', managerGrant: p.managerGrant ?? '',
+    name: p.name, account: p.account ?? '', agent: p.agent ?? '', model: p.model ?? '', managerModel: p.managerModel ?? '', permissionMode: p.permissionMode ?? '', managerGrant: p.managerGrant ?? '',
     effort: p.effort ?? '', managerEffort: p.managerEffort ?? '',
     managerIdleStopMinutes: p.managerIdleStopMinutes ? String(p.managerIdleStopMinutes) : '',
     projectToolsUnasked: p.projectToolsUnasked,
@@ -136,8 +138,8 @@ export function toApi(s: Settings, keep: ProjectInfo | null): Record<string, unk
     ...(s.chatColours ? {} : { chatColours: false }),
     ...(tierLines(s.extraFolders).length ? { extraFolders: tierLines(s.extraFolders) } : {}),
     ...(s.account ? { account: s.account } : {}),
-    // Not in this form: the agent its workers run on (issue #598, set by the Ledung Helper) is kept as it was.
-    ...(keep?.agent ? { agent: keep.agent } : {}),
+    // The agent its sessions run on (issue #612, in the form since; #598's Ledung Helper sets it too); empty: Claude Code.
+    ...(s.agent ? { agent: s.agent } : {}),
     ...(s.workflowUse !== null || s.workflowName || s.workflowConfig.trim()
       ? {
         workflow: {
@@ -215,7 +217,7 @@ export function chooseWorkflow(s: Settings, name: string, container: boolean): S
  * Message board's own fields and the name colours (saved at once) are not here.
  */
 export const FIELD_GROUP: Record<keyof Settings, string> = {
-  name: 'general', account: 'general', model: 'general', managerModel: 'general', effort: 'general', managerEffort: 'general', managerIdleStopMinutes: 'general', permissionMode: 'general', extraFolders: 'general', publishUsageName: 'general', usageRepo: 'general',
+  name: 'general', account: 'general', agent: 'general', model: 'general', managerModel: 'general', effort: 'general', managerEffort: 'general', managerIdleStopMinutes: 'general', permissionMode: 'general', extraFolders: 'general', publishUsageName: 'general', usageRepo: 'general',
   commandPatterns: 'safety', pathPatterns: 'safety',
   managerGrant: 'powers', projectToolsUnasked: 'powers', projectSettingsTools: 'powers', devShipCommand: 'powers',
   lockdownLevel: 'powers', lockdownBoard: 'powers', lockdownRemoteControl: 'powers', lockdownNetwork: 'powers', lockdownDockerNetwork: 'powers',

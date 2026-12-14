@@ -1,12 +1,14 @@
-// The first start and the Ledung Helper (docs/steps/ledung-helper.md): the Welcome and Claude check screens before
-// there is any AI, the step bar over the helper's chat (Ledung keeps the steps), the cards the helper shows in its
-// chat, and Settings → Ledung Helper. A card never approves anything: the person's pick goes back as their message,
+// The first start and the Ledung Helper (docs/steps/ledung-helper.md): the Welcome and agent check screens before
+// there is any AI, the steps as Ledung's own forms when there is no Claude Code for the helper (issue #612), the step
+// bar over the helper's chat (Ledung keeps the steps), the cards the helper shows in its chat, and Settings → Ledung
+// Helper. A card never approves anything: the person's pick goes back as their message,
 // and what needs their approval stays Ledung's own approval card in the chat.
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import type { ProjectInfo } from '../../../src/shared/protocol.ts';
 import type { HelperCard } from '../../../src/shared/helper-cards.ts';
 import { SETUP_STEPS, stepLine, type HelperInfo, type SetupStepId } from '../../../src/shared/setup.ts';
-import { api, type ClaudeCheck } from '../api.ts';
+import { api, type AgentsCheck } from '../api.ts';
+import { agentName } from '../../../src/shared/agents.ts';
 import { OpenTerminalButton } from '../projects/AccountsView.tsx';
 import { FolderBrowser } from '../projects/ProjectViews.tsx';
 import { LookedList } from '../components/ClaudeCodeSettings.tsx';
@@ -16,7 +18,7 @@ import { ShortcutNotice } from '../components/Shortcuts.tsx';
 import { useShortcuts } from '../useShortcuts.ts';
 import { useCheckIn } from '../useCheckIn.ts';
 import { statusLine } from '../checkIn.ts';
-import { focusSettingNext, helperLinkView, myselfView } from './helperNav.ts';
+import { focusSettingNext, helperLinkView, markBackToSetup, myselfView } from './helperNav.ts';
 import { useAutocorrect, usePlainTyping } from '../usePlainTyping.ts';
 import { useCompactSidebar } from '../useCompactSidebar.ts';
 import { useStatusDot } from '../useStatusDot.ts';
@@ -25,15 +27,15 @@ import { applyTheme, saveTheme } from '../theme.ts';
 
 type Run = (action: () => Promise<unknown>) => Promise<void>;
 
-/** What the Welcome and Claude check screens say; the helper takes over after them. */
+/** What the Welcome and agent check screens say; the helper, or the page's forms without Claude Code, take over after them. */
 export function SetupScreens({ helper, run, here = false }: { helper: HelperInfo; run: Run; here?: boolean }) {
-  const [check, setCheck] = useState<ClaudeCheck | null>(null);
+  const [check, setCheck] = useState<AgentsCheck | null>(null);
   const [checking, setChecking] = useState(false);
   const [starting, setStarting] = useState(false);
   const look = () => run(async () => {
     setChecking(true);
     try {
-      setCheck(await api.setupClaude());
+      setCheck(await api.setupAgents());
     } finally {
       setChecking(false);
     }
@@ -50,8 +52,9 @@ export function SetupScreens({ helper, run, here = false }: { helper: HelperInfo
         <div className="setup-card">
           <div className="setup-mark" aria-hidden="true">✦</div>
           <h1>Welcome to Ledung</h1>
-          <p>Ledung runs several Claude Code sessions on this computer and shows them in one place: each project gets a <b>manager</b> you talk to, who starts sessions to do the work and asks you when something needs your say.</p>
-          <p>First a quick check that Claude Code is ready. Then the <b>Ledung Helper</b>, Ledung's own assistant, sets up your first project with you, one step at a time.</p>
+          {/* Every agent Ledung runs, not Claude Code alone (issue #612): one of them is enough. */}
+          <p>Ledung runs several AI agent sessions on this computer, <b>Claude Code</b> (Anthropic) or <b>Codex</b> (OpenAI), and shows them in one place: each project gets a <b>manager</b> you talk to, who starts sessions to do the work and asks you when something needs your say.</p>
+          <p>First a quick check that one of them is ready. Then Ledung sets up your first project with you, one step at a time.</p>
           <div className="setup-actions">
             <button className="primary" onClick={() => void run(() => api.setup('welcome'))}>Get started</button>
             {leave}
@@ -60,47 +63,153 @@ export function SetupScreens({ helper, run, here = false }: { helper: HelperInfo
       </div>
     );
   }
-  const ok = check && !check.problem && check.signIn === 'in';
-  const start = () => run(async () => {
+  const claude = check?.claude ?? null;
+  const codex = check?.codex ?? null;
+  const ready = check?.ready ?? [];
+  const go = (action: 'claude' | 'forms') => run(async () => {
     setStarting(true);
     try {
-      await api.setup('claude');
+      await api.setup(action);
     } finally {
       setStarting(false);
     }
   });
+  const codexOn = () => run(async () => {
+    await api.setup('codex-on');
+    setCheck(await api.setupAgents());
+  });
   return (
     <div className="setup-screen">
       <div className="setup-card">
-        <div className="setup-steps muted">Before the helper · Claude check</div>
-        <h1>Is Claude Code ready?</h1>
-        <p className="muted">Ledung runs your own Claude Code, signed in with your own Claude account. The helper is Claude too, so it needs this first.</p>
+        <div className="setup-steps muted">Before the setup · agent check</div>
+        <h1>Is an agent ready?</h1>
+        <p className="muted">Ledung runs your own agents, each signed in with your own account. One of them is enough to start; the Ledung Helper, which sets up with you, runs on Claude Code.</p>
+        <h3 className="setup-agent">Claude Code <span className="muted">· Anthropic</span></h3>
         <ul className="setup-checklist">
           {/* The desktop app's own copy runs sessions, but no shown command starts it: not "found", how to install (#550). */}
-          <li className={check ? (check.problem || (check.app && check.signIn !== 'in') ? 'bad' : check.app ? '' : 'good') : ''}>
-            <b>Claude Code installed</b>
-            {!check ? <span className="muted"> · checking…</span> : check.problem
-              ? <div className="setup-help"><SetupText text={check.problem} />{check.looked.length > 0 && <LookedList looked={check.looked} />}</div>
-              : check.app
-                ? <><span className="muted"> · only the Claude desktop app's own copy</span>{check.installHelp && <div className="setup-help"><SetupText text={check.installHelp} /></div>}</>
+          <li className={claude ? (claude.problem || (claude.app && claude.signIn !== 'in') ? 'bad' : claude.app ? '' : 'good') : ''}>
+            <b>Installed</b>
+            {!claude ? <span className="muted"> · checking…</span> : claude.problem
+              ? <div className="setup-help"><SetupText text={claude.problem} />{claude.looked.length > 0 && <LookedList looked={claude.looked} />}</div>
+              : claude.app
+                ? <><span className="muted"> · only the Claude desktop app's own copy</span>{claude.installHelp && <div className="setup-help"><SetupText text={claude.installHelp} /></div>}</>
                 : <span className="muted"> · found</span>}
           </li>
-          <li className={check && !check.problem && !(check.app && check.signIn !== 'in') ? (check.signIn === 'in' ? 'good' : 'bad') : ''}>
+          <li className={claude && !claude.problem && !(claude.app && claude.signIn !== 'in') ? (claude.signIn === 'in' ? 'good' : 'bad') : ''}>
             <b>Signed in</b>
-            {!check || check.problem || (check.app && check.signIn !== 'in') ? <span className="muted"> · {check ? 'after Claude Code is installed' : 'checking…'}</span> : check.signIn === 'in'
+            {!claude || claude.problem || (claude.app && claude.signIn !== 'in') ? <span className="muted"> · {claude ? 'after Claude Code is installed' : 'checking…'}</span> : claude.signIn === 'in'
               ? <span className="muted"> · yes</span>
               : <div className="setup-help">
-                  {check.help
-                    ? <SetupText text={check.help} first={check.terminal && here ? <OpenTerminalButton account={check.terminal} /> : undefined} />
+                  {claude.help
+                    ? <SetupText text={claude.help} first={claude.terminal && here ? <OpenTerminalButton account={claude.terminal} /> : undefined} />
                     : 'Ledung could not tell whether Claude Code is signed in. Press Check again.'}
                 </div>}
           </li>
         </ul>
+        <h3 className="setup-agent">Codex <span className="muted">· OpenAI</span></h3>
+        <ul className="setup-checklist">
+          <li className={codex ? (codex.problem ? 'bad' : 'good') : ''}>
+            <b>Installed</b>
+            {!codex ? <span className="muted"> · checking…</span> : codex.problem
+              ? <div className="setup-help"><SetupText text={codex.problem} /></div>
+              : <span className="muted"> · found{codex.version ? `, version ${codex.version}` : ''}</span>}
+          </li>
+          <li className={codex && !codex.problem ? (codex.signIn === 'in' ? 'good' : 'bad') : ''}>
+            <b>Signed in</b>
+            {!codex || codex.problem ? <span className="muted"> · {codex ? 'after Codex is installed' : 'checking…'}</span> : codex.signIn === 'in'
+              ? <span className="muted"> · yes</span>
+              : <div className="setup-help">{codex.help ? <SetupText text={codex.help} /> : 'Ledung could not tell whether Codex is signed in. Press Check again.'}</div>}
+          </li>
+          <li className={codex ? (codex.on ? 'good' : codex.problem ? '' : 'bad') : ''}>
+            <b>Switched on in Ledung</b>
+            {!codex ? <span className="muted"> · checking…</span> : codex.on
+              ? <span className="muted"> · yes</span>
+              : <div className="setup-help">
+                  <p>Codex sessions are off until you switch them on. Its program then runs on this computer, signed in to your own OpenAI account and plan.</p>
+                  <button className="small" onClick={() => void codexOn()}>Switch Codex on</button>
+                </div>}
+          </li>
+        </ul>
+        {check && (
+          <p className={ready.length ? '' : 'muted'}>
+            {ready.length ? `Ready: ${ready.map((id) => agentName(id)).join(' and ')}.` : 'Neither is ready yet: one of them, installed and signed in, is enough.'}
+            {ready.length > 0 && !ready.includes('claude') && ' The Ledung Helper needs Claude Code for now, so the setup goes on with Ledung\'s own forms, one step at a time.'}
+          </p>
+        )}
         <div className="setup-actions">
-          {ok
-            ? <button className="primary" disabled={starting} onClick={() => void start()}>{starting ? 'Starting the helper…' : 'Start the Ledung Helper'}</button>
-            : <button className="primary" disabled={checking} aria-busy={checking} onClick={() => void look()}>{checking ? 'Checking…' : 'Check again'}</button>}
+          {ready.includes('claude')
+            ? <button className="primary" disabled={starting} onClick={() => void go('claude')}>{starting ? 'Starting the helper…' : 'Start the Ledung Helper'}</button>
+            : ready.length
+              ? <button className="primary" disabled={starting} onClick={() => void go('forms')}>Set up with Ledung's forms</button>
+              : <button className="primary" disabled={checking} aria-busy={checking} onClick={() => void look()}>{checking ? 'Checking…' : 'Check again'}</button>}
+          {ready.length > 0 && <button className="small" disabled={checking} onClick={() => void look()}>{checking ? 'Checking…' : 'Check again'}</button>}
           {leave}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/** Steps whose thing Ledung can't see are the person's word: Done says it. */
+const THEIR_WORD: SetupStepId[] = ['accounts', 'basics', 'sensitive', 'grant', 'phone'];
+
+/**
+ * The setup without the helper (issue #612): the same steps, each one of Ledung's own forms. Ledung keeps the steps as
+ * with the helper: a step that names a thing (the name, the project, the notices) ticks itself once it is there; the rest
+ * is the person's Done or Skip. Open leaves for the step's form; "Back to the setup" brings this page back.
+ */
+export function SetupFormsView({ helper, projects, run, onOpen }: { helper: HelperInfo; projects: ProjectInfo[]; run: Run; onOpen: (id: string) => void }) {
+  const typing = usePlainTyping();
+  const shortcuts = useShortcuts();
+  const checkIn = useCheckIn();
+  const [name, setName] = useState('');
+  const v = helper.setup;
+  if (v.phase !== 'forms') {
+    return <div className="page-view"><div className="page-body"><p className="muted">No setup is under way. Settings → Ledung Helper runs it again.</p></div></div>;
+  }
+  const project = v.project ? projects.find((p) => p.name === v.project) : undefined;
+  const mark = (step: SetupStepId, m: 'done' | 'skipped') => run(() => api.setupMark(step, m));
+  const controls = (step: SetupStepId): ReactNode => {
+    const s = SETUP_STEPS.find((x) => x.id === step)!;
+    const form = myselfView(step, v.project);
+    const done = THEIR_WORD.includes(step) && (step === 'accounts' || step === 'phone' || !!v.project);
+    if (step === 'name') {
+      return (
+        <form className="helper-text" onSubmit={(e) => { e.preventDefault(); if (name.trim()) void run(async () => { await api.setupName(name.trim()); setName(''); }); }}>
+          <input {...typing} value={name} onChange={(e) => setName(e.target.value)} placeholder="What should Ledung call you?" aria-label="Your name" maxLength={40} autoFocus />
+          <button className="small primary" type="submit" disabled={!name.trim()}>Save</button>
+        </form>
+      );
+    }
+    if (step === 'shortcuts' && shortcuts.view && !shortcuts.view.asked) return <ShortcutNotice run={run} />;
+    if (step === 'checkin' && checkIn.view?.notice) return <CheckInNotice run={run} />;
+    return (
+      <div className="helper-step-controls">
+        {form && <button className="small primary" onClick={() => { markBackToSetup(); onOpen(form); }}>{step === 'project' ? 'Add a project' : 'Open'}</button>}
+        {done && <button className="small" onClick={() => void mark(step, 'done')}>Done</button>}
+        {s.skippable && <button className="small" onClick={() => void mark(step, 'skipped')}>Skip</button>}
+      </div>
+    );
+  };
+  return (
+    <div className="page-view">
+      <header className="session-head"><div className="session-head-text"><h2>✦ Setting up Ledung</h2>
+        <div className="muted">{stepLine(v)}</div></div></header>
+      <div className="page-body setup-forms">
+        <p className="muted">The Ledung Helper needs Claude Code for now, so each step is one of Ledung's own forms: open it, then mark the step done or skip it. A step Ledung can see for itself, such as your name or the project, ticks itself.</p>
+        <ol className="helper-step-list setup-forms-list">
+          {v.steps.map((s) => (
+            <li key={s.id} className={`${s.state}${s.id === v.current ? ' current' : ''}`}>
+              <span className="helper-step-state">{s.state === 'done' ? '✓' : s.state === 'skipped' ? '–' : s.id === v.current ? '●' : '○'}</span> {s.label}
+              {s.id === v.current && <div className="setup-forms-step">{controls(s.id)}</div>}
+            </li>
+          ))}
+        </ol>
+        <div className="helper-steps-actions">
+          {!v.current && (project
+            ? <button className="small primary" onClick={() => void run(async () => { await api.setup('finish'); onOpen(project.managerId ?? `p:${project.name}`); })}>Open {project.name}</button>
+            : <button className="small primary" onClick={() => void run(() => api.setup('finish'))}>Finish</button>)}
+          <button className="link-button small-link" onClick={() => void run(() => api.setup('leave'))}>Leave setup</button>
         </div>
       </div>
     </div>
@@ -118,8 +227,7 @@ export function HelperStepBar({ helper, projects, run, onOpen }: { helper: Helpe
   const step = v.current ? SETUP_STEPS.find((s) => s.id === v.current)! : null;
   const project = v.project ? projects.find((p) => p.name === v.project) : undefined;
   const myself = v.current ? myselfView(v.current, v.project) : null;
-  /** Steps whose thing Ledung can't see are the person's word: Done says it. */
-  const theirWord: SetupStepId[] = ['accounts', 'basics', 'sensitive', 'grant', 'phone'];
+  const theirWord = THEIR_WORD;
   /** Done or Skip in the bar: Ledung marks it, and the helper hears it from the person, so it goes on. */
   const mark = (m: 'done' | 'skipped') => run(async () => {
     const at = step!;
@@ -479,7 +587,9 @@ export function HelperSettings({ helper, run, onOpen }: { helper: HelperInfo | n
   if (!helper) return null;
   const go = async (action: () => Promise<HelperInfo>) => {
     const info = await action();
-    if (info.sessionId) onOpen(info.sessionId);
+    // Without Claude Code the setup runs again as the page's forms (issue #612).
+    if (info.setup.phase === 'forms') onOpen('setup');
+    else if (info.sessionId) onOpen(info.sessionId);
   };
   return (
     <>

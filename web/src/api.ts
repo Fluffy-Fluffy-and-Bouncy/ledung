@@ -11,7 +11,7 @@ import type {
   ClaudeCodeView,
   ClaudeUpdateStatus,
   ProfilesView,
-  SkillListView, SignInProblem, SignInCommands, ClaudeCheckView,
+  SkillListView, SignInProblem, SignInCommands, ClaudeCheckView, AgentsCheckView,
   ShortcutAction, ShortcutsView, TrayView,
   CheckInAction, CheckInView,
   HeavyCommandInfo, JobKindInfo,
@@ -30,6 +30,8 @@ import type { SharedUsageView, UsagePublishView } from '../../src/shared/publish
 import type { HelperInfo, SetupStepId } from '../../src/shared/setup.ts';
 /** The first start's Claude check (src/sessions/manager.ts, claudeCheck). */
 export type ClaudeCheck = ClaudeCheckView;
+/** The first start's check of every agent (issue #612; manager.ts, agentsCheck). */
+export type AgentsCheck = AgentsCheckView;
 /** The words Ledung refuses a request with when it needs the passkey (src/server/passkeys.ts). */
 export const PASSKEY_NEEDED = 'This needs your passkey.';
 /** The words for a device that has to unlock first (src/server/passkeys.ts). */
@@ -311,16 +313,18 @@ export const api = {
   /** A chat (issue #211): left out, the chats' default folder and mode, Claude Code's model and the full profile. */
   // The first start and the Ledung Helper (docs/steps/ledung-helper.md).
   helper: () => call<HelperInfo>('GET', '/api/helper'),
-  setup: (action: 'welcome' | 'claude' | 'again' | 'finish' | 'leave') => call<HelperInfo>('POST', '/api/setup', { action }),
+  setup: (action: 'welcome' | 'claude' | 'forms' | 'codex-on' | 'again' | 'finish' | 'leave') => call<HelperInfo>('POST', '/api/setup', { action }),
   /** The step bar's own: a step marked done or skipped, or the person's name typed in it. */
   setupMark: (step: SetupStepId, mark: 'done' | 'skipped') => call<HelperInfo>('POST', '/api/setup', { action: 'mark', step, mark }),
   setupName: (name: string) => call<HelperInfo>('POST', '/api/setup', { action: 'name', name }),
   setupClaude: () => call<ClaudeCheck>('POST', '/api/setup-claude'),
+  setupAgents: () => call<AgentsCheck>('POST', '/api/setup-agents'),
   /** text: the person's own words to the helper (New project); left out: just open it. */
   openHelper: (text?: string) => call<HelperInfo>('POST', '/api/helper-open', text ? { text } : {}),
   helperCardAnswered: (session: string, message: number) => call('POST', '/api/helper-card-answered', { session, message }),
   setHelperModel: (model: string) => call<HelperInfo>('POST', '/api/helper-model', { model }),
-  startChat: (opts: { folder?: string; model?: string; effort?: EffortLevel; profile?: string; permissionMode?: PermissionMode; account?: string }) => call<SessionInfo>('POST', '/api/chats-new', opts),
+  /** provider 'codex': a chat on Codex (issue #612); left out, Claude Code. */
+  startChat: (opts: { folder?: string; model?: string; effort?: EffortLevel; profile?: string; permissionMode?: PermissionMode; account?: string; provider?: ProviderId }) => call<SessionInfo>('POST', '/api/chats-new', opts),
   updateChats: (sensitive: ChatsInfo['sensitive']) => call<ChatsInfo>('POST', '/api/chats', { sensitive }),
   setChatsColour: (colour: ChatsInfo['colour']) => call<ChatsInfo>('POST', '/api/chats-colour', { colour }),
   /** A computer tab's name or colour (issue #240); null: the config's again. */

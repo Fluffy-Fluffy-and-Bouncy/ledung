@@ -2203,6 +2203,12 @@ button.link-button:hover:not(:disabled) { border: none; }
 .setup-checklist > li.bad::before { content: '!'; color: var(--danger); font-weight: bold; }
 .setup-help { margin-top: 0.4rem; line-height: 1.5; overflow-wrap: anywhere; }
 .setup-help code { background: var(--code-bg); padding: 0.05rem 0.3rem; border-radius: 4px; }
+/* Each agent's own list in the agent check (issue #612). */
+.setup-agent { margin: 1.1rem 0 0; font-size: 1em; }
+/* The setup without the helper (issue #612): the steps as one list, the current step's form under it. */
+.setup-forms-list { grid-template-columns: 1fr; font-size: 1em; gap: 0.4rem; margin: 1rem 0; }
+.setup-forms-list li.current { color: var(--text); font-weight: 600; }
+.setup-forms-step { font-weight: normal; margin: 0.4rem 0 0.2rem 1.4rem; }
 
 .helper-steps { border-bottom: 1px solid var(--border); background: var(--panel); padding: 0.45rem 0.8rem 0.5rem; display: grid; gap: 0.35rem; }
 .helper-steps.done { border-left: 3px solid var(--ok); }

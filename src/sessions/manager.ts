@@ -120,7 +120,7 @@ import { PullRequestPoller } from './pr-poll.ts';
 import { macrosProblem, type Macro } from '../shared/macros.ts';
 import { MacroList } from './macro-list.ts';
 import { holdingStop, liftKey, nextReset, stopStates, validStop, windowName, type LiftedStops, type UsageStops } from '../usage/stops.ts';
-import type { ClaudeCheckView, ClaudeCodeView, ClaudeUpdateStatus, ConfigStatus, ProfilesView, SignInCommands, SkillListView, UsageStopInfo } from '../shared/protocol.ts';
+import type { AgentsCheckView, ClaudeCheckView, ClaudeCodeView, CodexCheckView, ClaudeUpdateStatus, ConfigStatus, ProfilesView, SignInCommands, SkillListView, UsageStopInfo } from '../shared/protocol.ts';
 import { canOpenTerminal } from '../platform/open-terminal.ts';
 import { effectiveProfiles, readWorkflowProfiles, type EffectiveProfiles } from './workflow-profiles.ts';
 import { SkillChoicesSetting, skillsFromFiles, type SkillChoices } from './skills.ts';
@@ -138,6 +138,10 @@ import type { RunBlock, SessionStatus } from '../shared/protocol.ts';
 import { conversationId, type CodexModelInfo, type CodexStatus, type ProviderId } from '../shared/protocol.ts';
 import { AGENTS, agentName, agentOn, PROVIDER_IDS, type AgentDef } from '../shared/agents.ts';
 import { codexEnv, findCodex, signedIn as codexSignedIn } from '../runners/codex-job.ts';
+import { codexVersion, codexVersionProblem, readCodexVersion } from '../providers/codex.ts';
+import { codexHomeOf, codexUserConfig, userConfigRefusal } from '../providers/codex-profile.ts';
+import { CODEX_NEWEST } from '../providers/codex-versions.ts';
+import { stepsText } from '../shared/setup-steps.ts';
 import { usageAccount } from '../usage/recorder.ts';
 import type { ProposeHandlers, RunHandlers } from './tools.ts';
 import { buildProposal, ProposalStore, proposalSummary, type ProposedChange } from './flow-propose.ts';
@@ -147,7 +151,7 @@ import { helperFolder, HELPER_BUILT_IN_TOOLS, HELPER_DEFAULT_MODEL, HELPER_MODEL
 import type { HelperHandlers } from './helper-tools.ts';
 import { planSetting, settingRule, settingsList, type SettingPlan, type SettingsCtx } from './helper-settings.ts';
 import { applyCardProblem, cardLooksLikeApproval, CardSchema, type HelperCard } from '../shared/helper-cards.ts';
-import { isSetupStep, markProblem, setupView, stepLine, type HelperInfo, type SetupFacts, type SetupPhase, type SetupState, type SetupStepId, type SetupView } from '../shared/setup.ts';
+import { isSetupStep, markProblem, setupView, stepLine, STEPS_PHASES, type HelperInfo, type SetupFacts, type SetupPhase, type SetupState, type SetupStepId, type SetupView } from '../shared/setup.ts';
 import { ASKED_KEY as SHORTCUTS_ASKED_KEY } from '../platform/shortcuts.ts';
 import { NOTICE_KEY as CHECKIN_NOTICE_KEY } from '../update/checkin.ts';
 
@@ -230,6 +234,7 @@ export function resumedState(info: SessionInfo): {
 let exercised425 = false;
 let exercised96 = false;
 let exercised160 = false;
+let exercised612 = false;
 
 /** How long the sidebar's read of which projects have a flow waits for one project (a container's docker exec). */
 const WORKFLOWS_READ_MS = 5000;
@@ -3237,6 +3242,14 @@ export class SessionManager {
       if (!isInside(folder, this.allowedFolders())) throw new UserError('That folder is outside the folders Ledung may use.');
       config = { ...config, path: folder };
     }
+    // With Codex the only agent here, a new project runs on it (issue #612); Codex doesn't run in containers yet.
+    if (config?.runner === 'local' && config.agent === undefined && this.codexOnly()) {
+      config = { ...config, agent: 'codex' };
+      if (!exercised612) {
+        exercised612 = true;
+        exercisedLine('EXERCISED #612 a new project defaulted to Codex, the only agent on this computer');
+      }
+    }
     this.checkAccount(config);
     this.checkProfiles(config);
     this.checkWorkflow(config, undefined);
@@ -3247,6 +3260,9 @@ export class SessionManager {
     this.checkSignature(stored);
     try {
       const p = this.projectStore.add(stored);
+      // The setup's project, while the page's forms walk the steps (issue #612), as the helper's add_project makes it.
+      const setup = this.setupState();
+      if (setup.phase === 'forms' && !setup.project) this.saveSetup({ ...setup, project: p.config.name });
       this.publishProjects();
       // Locked from the start: the other sessions take its folders' denial (issue #109).
       if (isLocked(p.config)) this.relaunchChanged();
@@ -3589,7 +3605,7 @@ export class SessionManager {
     if (raw) {
       try {
         const j = JSON.parse(raw) as Partial<SetupState>;
-        const phases: SetupPhase[] = ['none', 'welcome', 'claude', 'helper', 'done'];
+        const phases: SetupPhase[] = ['none', 'welcome', 'claude', 'helper', 'forms', 'done'];
         if (j && phases.includes(j.phase as SetupPhase)) {
           const marks: SetupState['marks'] = {};
           for (const [k, v] of Object.entries(j.marks ?? {})) if (isSetupStep(k) && (v === 'done' || v === 'skipped')) marks[k] = v;
@@ -3847,15 +3863,72 @@ export class SessionManager {
   }
 
   /**
+   * Whether a Codex session could start on this computer now (issue #612): the checks a Codex session's own start makes
+   * before its thread (session.ts codexPreflight), in its words, so the setup says what that start would say.
+   */
+  async codexCheck(): Promise<CodexCheckView> {
+    const settings = this.codexSettings();
+    const program = findCodex(settings.program);
+    const on = settings.enabled;
+    if (!program) {
+      this.codexSignedIn = false;
+      return {
+        on, version: null, signIn: 'unknown', help: null,
+        problem: stepsText(`Codex was not found${settings.program ? ` at ${settings.program}` : ' on the PATH'}.`, [
+          { text: 'Install the newest version Ledung was tested with:', command: `npm install -g @openai/codex@${CODEX_NEWEST}` },
+          { text: 'Then press Check again.' },
+        ]),
+      };
+    }
+    const env = codexEnv(process.env, settings.home);
+    const version = codexVersion(await readCodexVersion(program, env));
+    const own = codexUserConfig(codexHomeOf(env));
+    const problem = codexVersionProblem(version) ?? (own.length ? userConfigRefusal(codexHomeOf(env), own) : null);
+    this.codexSignedIn = await codexSignedIn(program, env);
+    const login = `${settings.home ? `CODEX_HOME="${settings.home}" ` : ''}${settings.program ? `"${program}"` : 'codex'} login`;
+    return {
+      on, version, problem, signIn: this.codexSignedIn ? 'in' : 'out',
+      help: this.codexSignedIn ? null : stepsText(`Codex is not signed in${settings.home ? ` with the sign-in folder ${settings.home}` : ''}.`, [
+        { text: 'Sign in to Codex in a terminal on this computer, with your ChatGPT account or an API key:', command: login },
+        { text: 'Then press Check again.' },
+      ]),
+    };
+  }
+
+  /**
+   * The setup's first check (issue #612): every agent Ledung runs, and which could run a session now. It passes with one:
+   * Claude Code alone, as before, or Codex alone, switched on, signed in and on a tested version.
+   */
+  async agentsCheck(): Promise<AgentsCheckView> {
+    const [claude, codex] = await Promise.all([this.claudeCheck(), this.codexCheck()]);
+    this.publishCodex();
+    const ready: ProviderId[] = [];
+    if (!claude.problem && claude.signIn === 'in') ready.push('claude');
+    if (codex.on && !codex.problem && codex.signIn === 'in') ready.push('codex');
+    return { claude, codex, ready };
+  }
+
+  /**
+   * Codex is the only agent here (issue #612): switched on, and Claude Code missing or signed out by the latest look. A
+   * new project then runs on Codex. Read from what Ledung last saw, never a new look, so adding a project stays quick.
+   */
+  private codexOnly(): boolean {
+    if (!this.config.codex.enabled) return false;
+    return this.claudeProblem !== null || this.signIns.get(DEFAULT_ACCOUNT)?.state === 'out';
+  }
+
+  /**
    * The setup's page actions: welcome (on to the Claude check), claude (the check passed: the helper starts), again
    * (Settings' Run setup again), finish (the hand-over card), leave (out of the setup, from any step); and the step
    * bar's own: mark (a step done or skipped, as the helper's setup_step), name (the person's name, typed in the bar).
+   * Without Claude Code (issue #612): codex-on (the check's Switch Codex on, the person's own press, as the config file
+   * would be) and forms (the steps as the page's forms, for an agent check that passed on Codex alone).
    */
   async setupAction(action: unknown, body: { step?: unknown; mark?: unknown; name?: unknown } = {}): Promise<HelperInfo> {
     const state = this.setupState();
     switch (action) {
       case 'mark': {
-        if (state.phase !== 'helper') throw new UserError('No setup is under way.');
+        if (!STEPS_PHASES.includes(state.phase)) throw new UserError('No setup is under way.');
         if (!isSetupStep(body.step) || (body.mark !== 'done' && body.mark !== 'skipped')) throw new UserError('Name a step, and done or skipped.');
         const problem = markProblem(body.step, body.mark, this.setupFacts(state));
         if (problem) throw new UserError(problem);
@@ -3865,7 +3938,7 @@ export class SessionManager {
       case 'name': {
         // Only in the setup's name step, as the helper's set_user_name (review of part 2, finding 1).
         const v = setupView(state, this.setupFacts(state));
-        if (v.phase !== 'helper' || v.current !== 'name') throw new UserError('The name is given in the setup\'s first step; afterwards, in the config file\'s "userName".');
+        if (!STEPS_PHASES.includes(v.phase) || v.current !== 'name') throw new UserError('The name is given in the setup\'s first step; afterwards, in the config file\'s "userName".');
         if (typeof body.name !== 'string') throw new UserError('Give a name.');
         this.setUserName(body.name);
         return this.helperInfo();
@@ -3881,16 +3954,42 @@ export class SessionManager {
         this.saveSetup({ ...state, phase: 'helper' });
         return this.openHelper(undefined, setupKickoff(this.config.userName, false));
       }
-      case 'again':
-        // The marks start over; what Ledung sees (the name, the notice) still counts.
+      case 'forms': {
+        // The helper needs Claude Code (issue #612): with Codex ready and Claude Code not, the steps are the page's forms.
+        if (state.phase !== 'claude') throw new UserError('The agent check is not where the setup is.');
+        const check = await this.agentsCheck();
+        if (!check.ready.length) throw new UserError('No agent is ready yet: install and sign in to Claude Code or Codex, then press Check again.');
+        this.saveSetup({ ...state, phase: 'forms' });
+        return this.helperInfo();
+      }
+      case 'codex-on': {
+        if (state.phase !== 'claude' && state.phase !== 'forms') throw new UserError('Codex is switched on in Settings → Config file, or by the Ledung Helper.');
+        if (!this.configWriter) throw new UserError('This Ledung has no config file to save it in.');
+        try {
+          planSetting(this.settingsCtx(), 'agent.codex.on', true).apply();
+        } catch (e) {
+          throw new UserError((e as Error).message);
+        }
+        this.publishCodex();
+        return this.helperInfo();
+      }
+      case 'again': {
+        // The marks start over; what Ledung sees (the name, the notice) still counts. Without Claude Code the helper
+        // can't start (issue #612): the steps are the page's forms.
+        const check = await this.claudeCheck();
+        if (check.problem || check.signIn !== 'in') {
+          this.saveSetup({ phase: 'forms', marks: {}, project: null });
+          return this.helperInfo();
+        }
         this.saveSetup({ phase: 'helper', marks: {}, project: null });
         return this.openHelper(undefined, setupKickoff(this.config.userName, true));
+      }
       case 'finish':
       case 'leave':
         this.saveSetup({ ...state, phase: 'done' });
         return this.helperInfo();
       default:
-        throw new UserError('The action is welcome, claude, again, finish, leave, mark or name.');
+        throw new UserError('The action is welcome, claude, forms, codex-on, again, finish, leave, mark or name.');
     }
   }
 
@@ -4320,10 +4419,18 @@ export class SessionManager {
    * The account is New chat's choice (issue #119): a name, or "default" for the computer's own login; left
    * out, the one chosen for chats in Settings.
    */
-  async startChat(opts: { folder?: string; model?: string; effort?: unknown; profile?: string; permissionMode?: PermissionMode; account?: unknown; text?: string } = {}): Promise<SessionInfo> {
+  /** `provider` 'codex': a chat on Codex (issue #612); left out, Claude Code. */
+  async startChat(opts: { folder?: string; model?: string; effort?: unknown; profile?: string; permissionMode?: PermissionMode; account?: unknown; text?: string; provider?: ProviderId } = {}): Promise<SessionInfo> {
     if (opts.permissionMode !== undefined && !PERMISSION_MODES.includes(opts.permissionMode)) throw new UserError(`Unknown permission mode "${opts.permissionMode}".`);
+    const codex = opts.provider === 'codex';
+    // What a Codex session can't take, refused before anything is made, as a project's Codex session is (start).
+    if (codex && opts.profile && opts.profile !== 'full') throw new UserError('Session profiles are Claude Code\'s; a Codex chat runs without one.');
+    if (codex && opts.model && (MODEL_CHOICES as readonly string[]).includes(opts.model)) throw new UserError(`"${opts.model}" is a Claude model; a Codex chat takes one of Codex's models, or none for Codex's default.`);
+    if (codex && opts.permissionMode && opts.permissionMode !== 'default') throw new UserError('A Codex chat has no permission modes: every command and file change it makes is asked.');
+    if (codex && opts.account !== undefined && opts.account !== null && opts.account !== '' && opts.account !== DEFAULT_ACCOUNT) throw new UserError('A Codex chat signs in with the Codex account, not a Claude one.');
     const effort = chosenEffort(opts.effort);
-    const account = this.chatAccount(opts.account);
+    // A Claude account is Claude Code's: a Codex chat signs in with the computer's Codex account.
+    const account = codex ? null : this.chatAccount(opts.account);
     const workDir = this.chatFolder(opts.folder);
     let profile: string;
     try {
@@ -4342,11 +4449,13 @@ export class SessionManager {
     }
     const info = this.store.createSession({
       id: randomUUID(), project: CHATS, runner: 'local', role: 'session', title: 'New chat', parentId: null,
-      permissionMode: opts.permissionMode ?? project.permissionMode ?? 'auto', requestedModel: opts.model?.trim() || null, requestedEffort: effort, profile, workDir,
+      // A Codex chat has no permission modes: every command and file change is asked (as a Codex session's, #579).
+      permissionMode: codex ? 'default' : opts.permissionMode ?? project.permissionMode ?? 'auto', requestedModel: opts.model?.trim() || null, requestedEffort: effort, profile, workDir,
+      ...(codex ? { provider: 'codex' as const } : {}),
     });
     if (project.account) this.store.updateSession(info.id, { account: project.account });
     // Picked in New chat, the computer's own login included: it keeps it when Settings' account for chats changes (#395).
-    if (opts.account !== undefined) this.store.updateSession(info.id, { accountChosen: true });
+    if (opts.account !== undefined && !codex) this.store.updateSession(info.id, { accountChosen: true });
     this.publish({ type: 'session', session: info });
     const session = new Session({ info, ...this.sessionOptions(project, info) });
     this.noteLaunch(project, info);

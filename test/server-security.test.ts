@@ -1562,6 +1562,9 @@ function helperWords(): { name: string; path: string; body: unknown; then: numbe
     { name: "the helper opened with the person's words", path: '/api/helper-open', body: { text: ' ' }, then: 200 },
     { name: 'the setup started after the Claude check', path: '/api/setup', body: { action: 'claude' }, then: 400, error: /not where the setup is/ },
     { name: 'the setup run again', path: '/api/setup', body: { action: 'again' }, then: -1 },
+    // Without Claude Code (issue #612): Switch Codex on writes the config file, and the steps go on as the page's forms.
+    { name: 'Codex switched on from the agent check', path: '/api/setup', body: { action: 'codex-on' }, then: 400, error: /Codex is switched on in Settings/ },
+    { name: "the setup gone on with the page's forms", path: '/api/setup', body: { action: 'forms' }, then: 400, error: /agent check is not where the setup is/ },
     { name: 'the name given in the step bar', path: '/api/setup', body: { action: 'name', name: 'Mallory' }, then: 400, error: /first step/ },
     { name: 'a setup step marked', path: '/api/setup', body: { action: 'mark', step: 'nope', mark: 'done' }, then: 400, error: /No setup|Name a step/ },
     { name: "a reply's card answered", path: '/api/helper-card-answered', body: { session: 'h1', message: 'x' }, then: 400, error: /Not a card/ },
@@ -1572,7 +1575,7 @@ test("the Ledung Helper's routes need the sign-in and the page's Origin", async 
   const json = { 'content-type': 'application/json' };
   assert.equal((await request({ path: '/api/helper' })).status, 401);
   assert.equal((await request({ path: '/api/helper', headers: { cookie: COOKIE } })).status, 200);
-  for (const path of ['/api/setup', '/api/setup-claude', '/api/helper-open', '/api/helper-card-answered', '/api/helper-model', '/api/sessions/h1/messages']) {
+  for (const path of ['/api/setup', '/api/setup-claude', '/api/setup-agents', '/api/helper-open', '/api/helper-card-answered', '/api/helper-model', '/api/sessions/h1/messages']) {
     assert.equal((await request({ method: 'POST', path, headers: { ...json, origin: ORIGIN }, body: '{}' })).status, 401, `${path} without the cookie`);
     assert.equal((await request({ method: 'POST', path, headers: { ...json, cookie: COOKIE }, body: '{}' })).status, 403, `${path} without an Origin`);
     assert.equal((await request({ method: 'POST', path, headers: { ...json, cookie: COOKIE, origin: 'http://evil.example' }, body: '{}' })).status, 403, `${path} with a foreign Origin`);

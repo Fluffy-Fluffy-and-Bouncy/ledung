@@ -4,7 +4,7 @@ import { trackerToolsWaiting } from '../../src/shared/signature.ts';
 import { CHATS, CODEX_ACCOUNT, HELPER, PERMISSION_MODES, PRIORITIES, projectLabel, type CodexStatus, type ProviderId, type AccountInfoView, type AwayInfo, type BoardStatus, type ChatsInfo, type GitHubBudget, type CompactingInfo, type MachineInfo, type McpServerInfo, type PermissionMode, type Priority, type ProjectInfo, type QuestionInfo, type RemoteControlInfo, type SessionInfo } from '../../src/shared/protocol.ts';
 import { AddProjectView, ProjectSettingsView, ProjectStartView } from './projects/ProjectViews.tsx';
 import { ChatsSettingsView, NewChatView } from './chats/ChatViews.tsx';
-import { HelperCardView, HelperStepBar, SetupScreens, SetupStepCard } from './helper/HelperViews.tsx';
+import { HelperCardView, HelperStepBar, SetupFormsView, SetupScreens, SetupStepCard } from './helper/HelperViews.tsx';
 import type { HelperCard } from '../../src/shared/helper-cards.ts';
 import { helperHasSpoken } from './helper/cardOrder.ts';
 import { backToSetupMarked, clearBackToSetup, helperToolWords, markBackToSetup } from './helper/helperNav.ts';
@@ -151,7 +151,7 @@ const MODE_HINT: Record<PermissionMode, string> = {
  * group of Settings' Ledung tab ("settings:<group>", issue #365) or of the Chats tab ("chats:<group>", #366). "accounts"
  * is the old Accounts page, now in Settings → Claude & usage.
  */
-const VIEWS = ['waiting', 'usage', 'overview', 'board', 'outbox', 'settings', 'add', 'accounts', 'chat', 'chats'];
+const VIEWS = ['waiting', 'usage', 'overview', 'board', 'outbox', 'settings', 'add', 'accounts', 'chat', 'chats', 'setup'];
 
 const isSessionId = (id: string | null) => !!id && !VIEWS.includes(id) && !id.includes(':');
 
@@ -194,7 +194,7 @@ function viewFromHash(): string | null {
   if (question) return `q:${question[1]}`;
   const thread = threadFromHash(location.hash);
   if (thread) return threadOpenId(thread.repo, thread.id);
-  const view = location.hash.match(/^#\/(waiting|usage|overview|board|outbox|settings|add|accounts|chat|chats)$/);
+  const view = location.hash.match(/^#\/(waiting|usage|overview|board|outbox|settings|add|accounts|chat|chats|setup)$/);
   if (view) return view[1]!;
   const group = location.hash.match(/^#\/(settings|chats)\/([a-z]+)$/);
   if (group) return `${group[1]}:${group[2]}`;
@@ -463,22 +463,26 @@ export function App() {
     const info = text || !helper?.sessionId ? await api.openHelper(text) : helper;
     if (info.sessionId) open(info.sessionId);
   });
-  const newProject = () => openHelper('I want to create a new project');
+  // The helper runs on Claude Code (issue #612): without it, New project is the plain form.
+  const noHelper = !!ledung.claudeProblem;
+  const newProject = () => (noHelper ? Promise.resolve(open('add')) : openHelper('I want to create a new project'));
   // While the helper sets up, the page opens on its chat when nothing else is asked for, so leaving and coming back
   // continues there; once per page load.
   const openedSetup = useRef(false);
+  // Without Claude Code the steps are the setup page's forms (issue #612): it opens the same way.
+  const setupPlace = helper?.setup.phase === 'forms' ? 'setup' : helper?.setup.phase === 'helper' ? helper.sessionId : null;
   useEffect(() => {
-    if (openedSetup.current || helper?.setup.phase !== 'helper' || !helper.sessionId) return;
+    if (openedSetup.current || !setupPlace) return;
     openedSetup.current = true;
-    if (openId === null) open(helper.sessionId);
+    if (openId === null) open(setupPlace);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [helper?.setup.phase, helper?.sessionId]);
-  const inSetup = helper?.setup.phase === 'helper';
+  }, [setupPlace]);
+  const inSetup = helper?.setup.phase === 'helper' || helper?.setup.phase === 'forms';
   // Back from "Do it myself instead" (acceptance round 1, check 18): the way back while the setup runs; gone once there.
-  const inHelper = !!helper?.sessionId && openId === helper.sessionId;
+  const inHelper = !!setupPlace && openId === setupPlace;
   if (inHelper || !inSetup) clearBackToSetup();
-  const backToSetup = inSetup && !inHelper && backToSetupMarked() && helper?.sessionId
-    ? <div className="banner install back-to-setup"><button className="small primary" onClick={() => { clearBackToSetup(); open(helper.sessionId!); }}>✦ Back to the setup</button><span className="muted">{`Step ${Math.min(helper.setup.index, helper.setup.total)} of ${helper.setup.total}`}</span></div>
+  const backToSetup = inSetup && !inHelper && backToSetupMarked() && setupPlace
+    ? <div className="banner install back-to-setup"><button className="small primary" onClick={() => { clearBackToSetup(); open(setupPlace); }}>✦ Back to the setup</button><span className="muted">{`Step ${Math.min(helper!.setup.index, helper!.setup.total)} of ${helper!.setup.total}`}</span></div>
     : null;
 
   // The pages inside the Settings frame (issue #365): the Ledung, Chats and project tabs, each with its side menu of
@@ -491,14 +495,14 @@ export function App() {
         accounts={ledung.accounts} accountChoices={ledung.accountChoices} defaultIdentity={ledung.defaultIdentity} accountProblems={ledung.accountProblems} signInCommands={ledung.signInCommands} onThisComputer={ledung.onThisComputer} claudeUpdate={ledung.claudeUpdate} usageStops={ledung.usageStops} codex={ledung.codex} limits={ledung.limits} macros={ledung.macros} canRestart={ledung.canRestart} source={ledung.source} config={ledung.configStatus} hellos={ledung.hellos} notify={notify} onOpen={open} helper={ledung.helper} />
     ) : settingsTab === 'add' ? () => (
       <>
-        <p className="helper-offer">✦ <button className="link-button" onClick={() => void newProject()}>Let the Ledung Helper set it up with you</button> <span className="muted">, or fill in the form below.</span></p>
+        {!noHelper && <p className="helper-offer">✦ <button className="link-button" onClick={() => void newProject()}>Let the Ledung Helper set it up with you</button> <span className="muted">, or fill in the form below.</span></p>}
         <AddProjectView run={run} accounts={ledung.accounts} defaultAccount={ledung.accountChoices.newProjects} profiles={ledung.profiles} lockdownB={ledung.lockdownB} onAdded={(p) => open(p.managerId ?? `p:${p.name}`)} />
       </>
     ) : settingsTab === 'chats' ? () => (
       <ChatsSettingsView view={openId!} chats={ledung.chats} run={run} onOpen={open} />
     ) : settingsProject ? () => (
       // Keyed by the project, not the group, so what is typed stays while moving between the tab's groups.
-      <ProjectSettingsView key={settingsProject.name} view={openId!} board={ledung.board} projects={ledung.projects} project={settingsProject} run={run} accounts={ledung.accounts} profiles={settingsProject.profileNames ?? ledung.profiles} lockdownB={ledung.lockdownB} userName={ledung.userName} onOpen={open} onRemoved={() => open(null)} onRenamed={reopen} onWorkflow={() => open(`wf:${settingsProject.name}`)} />
+      <ProjectSettingsView key={settingsProject.name} view={openId!} board={ledung.board} projects={ledung.projects} project={settingsProject} run={run} accounts={ledung.accounts} profiles={settingsProject.profileNames ?? ledung.profiles} lockdownB={ledung.lockdownB} userName={ledung.userName} codex={!!ledung.codex?.enabled} onOpen={open} onRemoved={() => open(null)} onRenamed={reopen} onWorkflow={() => open(`wf:${settingsProject.name}`)} />
     ) : null;
 
   // The limits strip follows the selected project's account and keeps the last one over views with no project.
@@ -745,7 +749,9 @@ export function App() {
               {settingsBody}
             </SettingsFrame>
           ) : openId === 'chat' ? (
-            <NewChatView chats={ledung.chats} profiles={ledung.profiles} accounts={ledung.accounts} defaultAccount={ledung.accountChoices.chats} run={run} onStarted={open} />
+            <NewChatView chats={ledung.chats} profiles={ledung.profiles} accounts={ledung.accounts} defaultAccount={ledung.accountChoices.chats} codex={ledung.codex} claudeMissing={noHelper} run={run} onStarted={open} />
+          ) : openId === 'setup' && helper ? (
+            <SetupFormsView helper={helper} projects={ledung.projects} run={run} onOpen={open} />
           ) : openId?.startsWith('a:') ? (
             <ArchivedView
               key={openId}
@@ -804,7 +810,7 @@ export function App() {
               <h1>{PRODUCT_NAME}</h1>
               <p>{ledung.projects.length ? 'Open a project on the left to talk to its manager.' : 'No projects yet. Add one to start talking to its manager.'}</p>
               <div className="empty-actions">
-                {!ledung.projects.length && <button className="primary" onClick={() => void newProject()}>✦ New project with the helper</button>}
+                {!ledung.projects.length && !noHelper && <button className="primary" onClick={() => void newProject()}>✦ New project with the helper</button>}
                 {!ledung.projects.length && <button onClick={() => open('add')}>Add a project</button>}
                 <button onClick={() => open('chat')}>New chat</button>
                 <button onClick={() => open('settings')}>Settings</button>
@@ -1038,9 +1044,17 @@ const Sidebar = memo(function Sidebar(props: {
     // The accounts it can run on, as Settings offers them: login folders only on this computer, not in a container.
     const accounts = [{ name: '', label: "This computer's own login" }, ...(project?.runner === 'docker' ? [] : props.accounts.map((a) => ({ name: a.name, label: a.name })))];
     return groupActions(kind, !!project && !!props.workflows[name], all.every((n) => folded.includes(n)), accounts.length, !!props.codex?.enabled).map((a): MenuEntry => {
-      if (a === 'newSession') return { kind: 'item', label: 'New session', onPick: () => newSession(name, project?.profileNames ?? props.profiles) };
-      // No profile to choose: profiles are Claude Code's plugins, MCP servers and settings (issue #580).
-      if (a === 'newCodexSession') return { kind: 'item', label: 'New Codex session', hint: "Runs OpenAI's Codex instead of Claude Code", onPick: () => props.onStart(name, undefined, 'codex') };
+      // New session runs the project's own agent (issue #612), named to the server as always (pageStartProvider); the
+      // other agent is the second entry. No profile to choose for Codex: profiles are Claude Code's (issue #580).
+      const codexProject = project?.agent === 'codex';
+      const claudeSession = () => newSession(name, project?.profileNames ?? props.profiles);
+      const codexSession = () => props.onStart(name, undefined, 'codex');
+      if (a === 'newSession') return codexProject
+        ? { kind: 'item', label: 'New session', hint: "Runs Codex, the project's agent", onPick: codexSession }
+        : { kind: 'item', label: 'New session', onPick: claudeSession };
+      if (a === 'newCodexSession') return codexProject
+        ? { kind: 'item', label: 'New Claude Code session', hint: "Runs Anthropic's Claude Code instead of Codex", onPick: claudeSession }
+        : { kind: 'item', label: 'New Codex session', hint: "Runs OpenAI's Codex instead of Claude Code", onPick: codexSession };
       if (a === 'account' && project) {
         const current = project.account ?? '';
         return {

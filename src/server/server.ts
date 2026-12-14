@@ -2580,11 +2580,15 @@ export class LedungServer {
         return manager.helperInfo();
       case 'POST setup-claude':
         return manager.claudeCheck();
+      // The setup's check of every agent (issue #612): Claude Code and Codex, and which could run a session now.
+      case 'POST setup-agents':
+        return manager.agentsCheck();
       case 'POST setup': {
         const body = await readJson(req);
         // Starting the helper sends it Ledung's first message: from the open page, as a message to it would be.
         // The name and the marks too: the name goes into every session's instructions (review of part 2, finding 1).
-        if (body.action === 'claude' || body.action === 'again' || body.action === 'name' || body.action === 'mark') this.requireOpenPage(req);
+        // Switching Codex on writes the config file (issue #612): from the open page, as the config file's own editor.
+        if (body.action === 'claude' || body.action === 'again' || body.action === 'name' || body.action === 'mark' || body.action === 'codex-on' || body.action === 'forms') this.requireOpenPage(req);
         return manager.setupAction(body.action, { step: body.step, mark: body.mark, name: body.name });
       }
       case 'POST helper-open': {
@@ -2611,6 +2615,8 @@ export class LedungServer {
           permissionMode: text(body.permissionMode) as PermissionMode | undefined,
           // New chat's account (issue #119): checked against the known ones by name, never a token.
           account: body.account,
+          // Its agent (issue #612), always named by the page, as a project's New session (pageStartProvider).
+          provider: pageStartProvider(body),
         });
       }
       case 'POST sessions/:id/messages': {
