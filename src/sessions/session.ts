@@ -97,8 +97,6 @@ let sourcesExercised = false;
 let nudgesExercised = false;
 /** The EXERCISED line of issue #626, once per run. */
 let windowsCodexExercised = false;
-/** The EXERCISED line of issue #649, once per run. */
-let shortLauncherExercised = false;
 /** The EXERCISED line of issues #143 and #144, once per run. */
 let pinnedMergeExercised = false;
 /** The EXERCISED line of issue #145, once per run. */
@@ -2745,12 +2743,7 @@ export class Session {
     }
     if (WINDOWS_PLAIN_PATH.test(launcher)) return hookCommand(process.execPath, codexHookEntry(), { platform: 'win32', launcher });
     const short = await windowsShortPath(launcher);
-    const command = hookCommand(process.execPath, codexHookEntry(), { platform: 'win32', launcher, short });
-    if (!shortLauncherExercised) {
-      shortLauncherExercised = true;
-      exercisedLine(`EXERCISED #649 a Codex manager's hook launcher given by its 8.3 short path (${command})`);
-    }
-    return command;
+    return hookCommand(process.execPath, codexHookEntry(), { platform: 'win32', launcher, short });
   }
 
   /** The hook's state file (issue #631): in Ledung's data folder, which the session's commands can't read or write. */
