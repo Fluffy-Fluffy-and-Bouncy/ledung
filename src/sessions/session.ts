@@ -22,7 +22,7 @@ import { AllowedNotes, describeRule, exactRule, rulesFromSuggestions, type Grant
 import { ClaudeConnection, claudeOptions, claudeProvider, type ClaudeExtra } from '../providers/claude.ts';
 import { PromptQueue, type AgentConnection, type AgentStart, type PermissionAnswer, type PermissionContext, type ProviderId } from '../providers/provider.ts';
 import { APPROVALS_REVIEWER, CODEX_EFFORTS, codexProvider, codexToolsFingerprint, codexShellCommand, codexVersion, codexVersionProblem, readCodexVersion, type CodexExtra } from '../providers/codex.ts';
-import { CODEX_NEWEST, CODEX_VERSIONS } from '../providers/codex-versions.ts';
+import { CODEX_NEWEST } from '../providers/codex-versions.ts';
 import type { LedungToolSet } from '../providers/tools.ts';
 import {
   buildDelivery, CLEAR_NOTE_SOURCE, COMPACT_ALERT_MINUTES, compactCommand, compactRequester, isClear, isCompact, isRestart, parseClear, promptContextLine,
@@ -97,8 +97,6 @@ let sourcesExercised = false;
 let nudgesExercised = false;
 /** The EXERCISED line of issue #626, once per run. */
 let windowsCodexExercised = false;
-/** The EXERCISED line of issue #651, once per run. */
-let codexVersionsExercised = false;
 /** The EXERCISED line of issues #143 and #144, once per run. */
 let pinnedMergeExercised = false;
 /** The EXERCISED line of issue #145, once per run. */
@@ -1762,11 +1760,6 @@ export class Session {
     if (process.platform === 'win32' && !windowsCodexExercised) {
       windowsCodexExercised = true;
       exercisedLine(`EXERCISED #626 a Codex session passed its start checks on Windows (program ${path.basename(program)}, sandbox held under :root)`);
-    }
-    // Past every start check on a version the single pin (0.175.0) refused (issue #651): the tested list let it in.
-    if (version !== CODEX_VERSIONS[0] && !codexVersionsExercised) {
-      codexVersionsExercised = true;
-      exercisedLine(`EXERCISED #651 a Codex ${manager ? 'manager' : 'session'} passed its start checks on Codex ${version}, from the tested list ${CODEX_VERSIONS.join(', ')}`);
     }
     this.update({ claudeProgram: null, effort: null });
   }
