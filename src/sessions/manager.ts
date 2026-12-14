@@ -2590,8 +2590,14 @@ export class SessionManager {
       setting: this.config.claudeExecutable, required: null, program: null, installed: null, bundled: null, problem: `Ledung could not look for Claude Code: ${e.message}`,
     }));
     this.noteCommandClaude(commandClaude(view));
+    // Not found at all (issue #612): only then is Codex taken as this computer's agent. A Claude Code that is too old or
+    // signed out is still the person's, and a new project stays on it.
+    this.claudeNotFound = !!view.problem && !view.installed;
     return { ...view, update: this.claudeUpdate };
   }
+
+  /** Claude Code was not found on this computer at the latest look (issue #612); false before any look. */
+  private claudeNotFound = false;
 
   /** The Claude Code the shown sign-in commands start by its full path (#550), from the last look for it. */
   private commandClaude: CommandClaude = { program: null, app: false };
@@ -3909,12 +3915,12 @@ export class SessionManager {
   }
 
   /**
-   * Codex is the only agent here (issue #612): switched on, and Claude Code missing or signed out by the latest look. A
-   * new project then runs on Codex. Read from what Ledung last saw, never a new look, so adding a project stays quick.
+   * Codex is the only agent here (issue #612): switched on, and Claude Code not found at the latest look (not merely too
+   * old or signed out: a person with Claude Code keeps it, self-check finding 1). A new project then runs on Codex. Read
+   * from what Ledung last saw, never a new look, so adding a project stays quick.
    */
   private codexOnly(): boolean {
-    if (!this.config.codex.enabled) return false;
-    return this.claudeProblem !== null || this.signIns.get(DEFAULT_ACCOUNT)?.state === 'out';
+    return this.config.codex.enabled && this.claudeNotFound;
   }
 
   /**
@@ -3974,10 +3980,11 @@ export class SessionManager {
         return this.helperInfo();
       }
       case 'again': {
-        // The marks start over; what Ledung sees (the name, the notice) still counts. Without Claude Code the helper
-        // can't start (issue #612): the steps are the page's forms.
+        // The marks start over; what Ledung sees (the name, the notice) still counts. With no Claude Code that can run
+        // (missing or too old) the helper can't start (issue #612): the steps are the page's forms. Signed out, the
+        // helper starts as before and its chat says how to sign in.
         const check = await this.claudeCheck();
-        if (check.problem || check.signIn !== 'in') {
+        if (check.problem) {
           this.saveSetup({ phase: 'forms', marks: {}, project: null });
           return this.helperInfo();
         }

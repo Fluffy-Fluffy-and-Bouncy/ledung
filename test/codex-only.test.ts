@@ -128,6 +128,18 @@ test('a new project defaults to Codex only when Codex is on and Claude Code is m
   // A project that names its agent keeps it.
   assert.equal(manager.addProject(parseProject({ name: 'named', runner: 'local', path: folder('named'), agent: 'claude' })).agent, 'claude');
 
+  // Claude Code found, Codex on, after a look (self-check finding 4): new projects stay on Claude Code; so they do
+  // with a Claude Code that is too old, which is still the person's (a stand-in printing its version).
+  for (const [label, version] of [['runnable', '99.0.0'], ['too old', '0.0.1']] as const) {
+    const claude = path.join(root, `claude-${version}.mjs`);
+    fs.writeFileSync(claude, `process.stdout.write('${version} (Claude Code)\\n');\n`);
+    const withClaude = ledung({ enabled: true });
+    withClaude.manager.applyConfig({ ...withClaude.manager.currentConfig, claudeExecutable: claude }, ['claudeExecutable']);
+    const check = await withClaude.manager.agentsCheck();
+    assert.equal(!!check.claude.problem, label === 'too old', `${label}: ${check.claude.problem}`);
+    assert.equal(withClaude.manager.addProject(parseProject({ name: `kept-${version}`, runner: 'local', path: withClaude.shop })).agent ?? null, null, label);
+  }
+
   // With Codex off, no project defaults to it, even without Claude Code.
   const off = ledung({ enabled: false });
   await off.manager.agentsCheck();

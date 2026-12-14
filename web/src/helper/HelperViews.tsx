@@ -122,8 +122,10 @@ export function SetupScreens({ helper, run, here = false }: { helper: HelperInfo
           </li>
           <li className={codex ? (codex.on ? 'good' : codex.problem ? '' : 'bad') : ''}>
             <b>Switched on in Ledung</b>
+            {/* Offered only for a Codex that could run (self-check finding 3): never for one that isn't there. */}
             {!codex ? <span className="muted"> · checking…</span> : codex.on
               ? <span className="muted"> · yes</span>
+              : codex.problem ? <span className="muted"> · off, after Codex is installed</span>
               : <div className="setup-help">
                   <p>Codex sessions are off until you switch them on. Its program then runs on this computer, signed in to your own OpenAI account and plan.</p>
                   <button className="small" onClick={() => void codexOn()}>Switch Codex on</button>
