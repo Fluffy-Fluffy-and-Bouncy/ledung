@@ -675,6 +675,39 @@ test("on Windows a real launcher in a folder whose path has a space runs by its 
   assert.equal(await windowsShortPath(path.join(dir, 'gone.cmd')), null);
 });
 
+test("a pattern added to the sensitive list while a Codex manager runs is held on its next command, and one taken out stops being held, with no restart (#650)", async () => {
+  const t = setup();
+  const j = judgeOf(() => ({ verdict: 'allow', reason: 'ordinary' }));
+  const s = t.make('cm-live', { judge: j.judge });
+  const c = await connect(s);
+  const env = c.extra.hook!.env;
+  const HOSTNAME = String.raw`\bhostname\b`;
+  const list = (commandPatterns: string[]) => ({ commandPatterns, pathPatterns: [String.raw`(^|[\\/])\.env$`], mcpTools: [] });
+  // Before: the command the issue's evidence added mid-run (#648's step 4) passes the hook; the project's deploy is held.
+  assert.equal(runHook(env, 'hostname', 'exec-l1'), null);
+  assert.equal(runHook(env, DEPLOY, 'exec-l2')?.permissionDecision, 'deny');
+  // Added while it runs: held on the next command, by the same hook process line, with no restart of the manager.
+  s.setSensitive(list([MERGE_SENSITIVE, SHIP_SENSITIVE, DEPLOY_SENSITIVE, HOSTNAME]));
+  const held = runHook(env, 'hostname', 'exec-l3');
+  assert.equal(held?.permissionDecision, 'deny');
+  assert.match(held!.permissionDecisionReason, /sensitive list, so only Martin can allow it/);
+  // Ledung's own approval check reads the new list too: the person's prompt, never the judge.
+  const asked = c.approve(zsh('hostname'), 'exec-l4');
+  await tick();
+  const p = t.store.pendingPermissions().find((x) => x.sessionId === 'cm-live');
+  assert.equal(p?.addressedTo, 'user');
+  assert.ok(p?.sensitive);
+  s.decide(p!.id, { behavior: 'deny' }, 'user');
+  assert.equal(await asked.answer(), 'decline');
+  assert.deepEqual(j.seen, [], 'a sensitive command never reaches the judge');
+  // Taken out while it runs: deploy is no longer held by the hook, nor asked of the person; hostname still is.
+  s.setSensitive(list([MERGE_SENSITIVE, SHIP_SENSITIVE, HOSTNAME]));
+  assert.equal(runHook(env, DEPLOY, 'exec-l5'), null);
+  assert.equal(runHook(env, 'hostname', 'exec-l6')?.permissionDecision, 'deny');
+  assert.equal(await c.approve(zsh(DEPLOY), 'exec-l7').answer(), 'accept');
+  assert.deepEqual((j.seen as JudgeRequest[]).map((r) => r.input.command), [DEPLOY], 'taken out, it is an ordinary command the judge decides');
+});
+
 test("the Windows launcher runs Node on the hook's script and prints the deny when that fails, with nothing of cmd.exe's own on stdout (#639)", () => {
   const text = hookLauncher(String.raw`C:\Program Files\nodejs\node.exe`, String.raw`C:\a%b\codex-hook.js`);
   // Batch files read `%` as a variable, so it is doubled; every line ends CRLF; `@echo off` keeps cmd.exe from printing
