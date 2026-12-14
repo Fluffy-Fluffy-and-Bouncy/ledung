@@ -122,14 +122,18 @@ export const HOOK_FAILED_DENY = JSON.stringify({
  * only the path of the launcher (hookLauncher), a batch file in Ledung's data folder that does the same. The path must
  * have nothing cmd.exe or a program's argument quoting reads specially (WINDOWS_PLAIN_PATH): such a path reaches
  * cmd.exe unchanged however Codex quotes it, where a quoted command line could be split wrong, fail to start and so let
- * every command through. A path that isn't plain throws, and the manager does not start.
+ * every command through. A path that isn't plain is replaced by its 8.3 short path (`short`, windowsShortPath) when that
+ * one is plain (issue #649: the data folder is under the user's folder, `C:\Users\Jane Doe\…`); else it throws, saying
+ * why, and the manager does not start.
  */
-export function hookCommand(node: string, entry: string, o: { platform?: NodeJS.Platform; launcher?: string } = {}): string {
+export function hookCommand(node: string, entry: string, o: { platform?: NodeJS.Platform; launcher?: string; short?: string | null } = {}): string {
   if ((o.platform ?? process.platform) === 'win32') {
-    if (!o.launcher || !WINDOWS_PLAIN_PATH.test(o.launcher)) {
-      throw new Error(`its check's launcher ${o.launcher ?? '(none)'} is not in a folder whose path has only letters, digits and . _ - ~ \\ (no spaces), which Codex can run on Windows`);
-    }
-    return o.launcher;
+    if (o.launcher && WINDOWS_PLAIN_PATH.test(o.launcher)) return o.launcher;
+    if (o.launcher && o.short && WINDOWS_PLAIN_PATH.test(o.short)) return o.short;
+    const short = !o.launcher ? '' : o.short
+      ? `, nor is its short (8.3) path ${o.short}`
+      : ', and Windows gave no usable short (8.3) path for it (8.3 names may be off on that drive, or the launcher could not be written or read)';
+    throw new Error(`its check's launcher ${o.launcher ?? '(none)'} is not in a folder whose path has only letters, digits and . _ - ~ \\ (no spaces), which Codex can run on Windows${short}`);
   }
   const q = (s: string) => (/^[\w./:@%+=,-]+$/.test(s) ? s : `'${s.replace(/'/g, `'\\''`)}'`);
   return `/bin/sh -c ${q(`${q(node)} ${q(entry)} || printf '%s' ${q(HOOK_FAILED_DENY)}`)}`;

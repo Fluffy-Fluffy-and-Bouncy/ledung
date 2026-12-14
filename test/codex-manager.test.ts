@@ -626,6 +626,55 @@ test("on Windows a Codex manager's hook is its launcher's plain path, and a path
   assert.match(hookCommand('/usr/bin/node', '/ledung/hook.ts', { platform: 'darwin', launcher: plain }), /^\/bin\/sh -c '\/usr\/bin\/node \/ledung\/hook\.ts \|\| printf/);
 });
 
+test("on Windows a launcher whose path has a space is given by its plain 8.3 short path, and refused, saying why, when it has none (#649)", () => {
+  const node = String.raw`C:\Program Files\nodejs\node.exe`;
+  const entry = String.raw`C:\ledung\dist\codex-hook.js`;
+  // The data folder under a user name with a space, as in the issue's evidence (PR #648, step 3).
+  const spaced = String.raw`C:\Users\Jane Doe\AppData\Roaming\Ledung\codex-hooks\s-1_a.cmd`;
+  const short = String.raw`C:\Users\JANEDO~1\AppData\Roaming\Ledung\codex-hooks\s-1_a.cmd`;
+  assert.equal(hookCommand(node, entry, { platform: 'win32', launcher: spaced, short }), short);
+  // A plain launcher is used as it is, whatever short path is named.
+  const plain = String.raw`C:\Users\m\AppData\Roaming\Ledung\codex-hooks\s-1_a.cmd`;
+  assert.equal(hookCommand(node, entry, { platform: 'win32', launcher: plain, short }), plain);
+  // No short path (8.3 names off on that drive): refused, saying so.
+  for (const none of [null, undefined, '']) {
+    assert.throws(() => hookCommand(node, entry, { platform: 'win32', launcher: spaced, short: none }), /launcher C:\\Users\\Jane Doe\\.* not in a folder whose path has only letters, digits.*no usable short \(8\.3\) path/);
+  }
+  // A short path that still isn't plain (a folder with no short name of its own, cmd.exe's characters): refused, naming it.
+  for (const bad of [String.raw`C:\Users\Jane Doe\AppData\x.cmd`, String.raw`C:\a&b\x.cmd`, String.raw`\\server\share\x.cmd`]) {
+    assert.throws(() => hookCommand(node, entry, { platform: 'win32', launcher: spaced, short: bad }), /nor is its short \(8\.3\) path/, bad);
+  }
+  // No launcher at all: refused, a short path or not.
+  assert.throws(() => hookCommand(node, entry, { platform: 'win32', short }), /launcher \(none\) is not in a folder/);
+});
+
+test("on Windows a real launcher in a folder whose path has a space runs by its short path and its hook still holds a sensitive command (#649)", { skip: process.platform !== 'win32' }, async (t) => {
+  const dir = path.join(folder, 'Jane Doe & co', 'codex-hooks');
+  fs.mkdirSync(dir, { recursive: true });
+  const launcher = path.join(dir, 's-1_a.cmd');
+  writeHookLauncher(launcher, hookLauncher(process.execPath, codexHookEntry(false)));
+  // Imported here, so the other tests' failures on a reverted fix are their own asserts, not a missing export.
+  const { windowsShortPath } = await import('../src/runners/codex-job.ts');
+  const short = await windowsShortPath(launcher);
+  if (!short || short === launcher) {
+    t.skip('this volume makes no 8.3 short names');
+    return;
+  }
+  const command = hookCommand(process.execPath, codexHookEntry(false), { launcher, short });
+  assert.equal(command, short);
+  assert.doesNotMatch(command, / /);
+  // The start check, as Codex runs it through cmd.exe: the hook itself ran and held its call.
+  await codexHookRuns(command);
+  // A session's state: the sensitive command is held, an ordinary one runs (the positive branch).
+  const state = path.join(dir, 's-1_a.json');
+  fs.writeFileSync(state, JSON.stringify({ rules: { commandPatterns: [DEPLOY_SENSITIVE] }, allowed: [], heldMessage: 'held' }));
+  const call = (c: string) => JSON.stringify({ tool_name: 'Bash', tool_input: { command: c }, tool_use_id: 'x' });
+  assert.equal(hookRun(command, { [HOOK_STATE_VAR]: state }, call(DEPLOY))?.permissionDecision, 'deny');
+  assert.equal(hookRun(command, { [HOOK_STATE_VAR]: state }, call('echo hi')), null);
+  // A file that isn't there has no short path.
+  assert.equal(await windowsShortPath(path.join(dir, 'gone.cmd')), null);
+});
+
 test("the Windows launcher runs Node on the hook's script and prints the deny when that fails, with nothing of cmd.exe's own on stdout (#639)", () => {
   const text = hookLauncher(String.raw`C:\Program Files\nodejs\node.exe`, String.raw`C:\a%b\codex-hook.js`);
   // Batch files read `%` as a variable, so it is doubled; every line ends CRLF; `@echo off` keeps cmd.exe from printing

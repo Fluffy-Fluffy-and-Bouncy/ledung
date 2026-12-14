@@ -428,6 +428,32 @@ export async function codexHookRuns(command: string, platform: NodeJS.Platform =
   if (problem) throw new Error(`its check did not run here (${problem})`);
 }
 
+/** The variable windowsShortPath hands cmd.exe the path in, so nothing in the path is read as part of the command. */
+const SHORT_PATH_VAR = 'LEDUNG_SHORT_PATH_OF';
+
+/**
+ * A file's Windows 8.3 short path (issue #649: the hook's launcher in a data folder whose path has a space), or null
+ * when Windows gives none or it can't be read. cmd.exe's `%~s` makes it; the path comes in through a variable read
+ * with delayed expansion, after cmd.exe has parsed the line, so `&`, `^`, `%` or `!` in it are never commands (a `!`
+ * does garble the answer, as delayed expansion reads the echo line too). The answer is only taken when it is the same
+ * file (dev and inode, which Windows gives as its file index), so a garbled one is never run in its place: no short path.
+ */
+export async function windowsShortPath(file: string, baseEnv: NodeJS.ProcessEnv = process.env): Promise<string | null> {
+  const shell = baseEnv.ComSpec || baseEnv.COMSPEC || 'cmd.exe';
+  const line = `/d /v:on /s /c "for %I in ("!${SHORT_PATH_VAR}!") do @echo %~sI"`;
+  const out = await new Promise<string>((resolve) => {
+    execFile(shell, [line], { env: { ...baseEnv, [SHORT_PATH_VAR]: file }, windowsHide: true, windowsVerbatimArguments: true, timeout: HOOK_RUN_TIMEOUT_MS, encoding: 'utf8' }, (e, stdout) => resolve(e ? '' : stdout));
+  });
+  const short = out.trim().split(/\r?\n/)[0]?.trim() ?? '';
+  if (!short) return null;
+  try {
+    const [a, b] = [fs.statSync(file, { bigint: true }), fs.statSync(short, { bigint: true })];
+    return a.dev === b.dev && a.ino === b.ino ? short : null;
+  } catch {
+    return null;
+  }
+}
+
 /** How long reading a hook's trust from Codex may take (issue #631): an app-server's start and one request. */
 export const HOOK_TRUST_TIMEOUT_MS = 30_000;
 
