@@ -9,6 +9,9 @@ together, are in [CHANGELOG.md](CHANGELOG.md). Online: https://projectledung.com
 ([docs/changes/README.md](docs/changes/README.md)); `npm run publish:dev` and `npm run publish:public` fold them in
 here under the version they publish, and push the result to main.
 
+## v6.21 — 2026-12-14 10:53 CET
+- Codex managers on Windows start when Ledung's data folder's path has a space (a user name like `Jane Doe`): the check's launcher is given by its short 8.3 path; with no short path the manager still refuses, saying why (#649)
+
 ## v6.20 — 2026-12-14 09:27 CET
 - Codex sessions and Codex managers now run on Codex 0.175.0 or 0.177.4, the versions Ledung was tested with; another version is refused with a message naming both and how to install 0.177.4. codex_job runs on both too. (#651)
 
