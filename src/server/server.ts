@@ -93,8 +93,6 @@ const WAITING_PUSH_MS = 1000;
 let exercised463 = false;
 /** Logged once, the first time a video goes out by Range (#520). */
 let exercised520 = false;
-/** Logged once, the first time a trusted computer's tab pairs itself again (#663). */
-let exercised663 = false;
 
 /** Why linking refuses through the public name (#245 step 1: on the computer itself only). */
 const LINKED_HERE = 'Computers are linked and unlinked';
@@ -1687,10 +1685,6 @@ export class LedungServer {
     }
     if (paired.auto) {
       console.log(`Devices: "${paired.device.name}" was paired by itself through the link from ${paired.device.pairedVia}, which this computer trusts.`);
-      if (!exercised663) {
-        exercised663 = true;
-        exercisedLine('EXERCISED #663 a trusted computer\'s tab paired itself again through the link');
-      }
     } else if (paired.device.pairedVia !== null) this.linkPairingUsed(paired.device);
     // To the page that checks the cookie came back (issue #466): it says plainly whether this browser is paired, and
     // goes on to Settings, where the passkey is set up in the minutes after pairing.
