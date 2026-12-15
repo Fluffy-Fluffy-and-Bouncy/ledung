@@ -9,10 +9,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { keyFor, LinkedNodes, until, type Node } from './linked-nodes.ts';
 import { HANG_MS } from './limits.ts';
-import { AUTO_CODE_MS, Devices, PAIR_CODE_MS } from '../src/server/devices.ts';
+import { AUTO_CODE_MS, DEVICE_COOKIE, Devices, PAIR_CODE_MS } from '../src/server/devices.ts';
+import { COOKIE_NAME } from '../src/server/security.ts';
 import { openDatabase } from '../src/store/database.ts';
 import { frameWindowKey, pairsByItself, pairsThroughLink } from '../web/src/computerFrame.ts';
-import { writeAtOnce } from '../desktop/cookies.ts';
+import { RENEWED_COOKIES, writeAtOnce } from '../desktop/cookies.ts';
 
 const nodes = new LinkedNodes();
 after(() => nodes.close());
@@ -225,4 +226,6 @@ test('C: the desktop app writes a renewed or new Ledung cookie to disk at once, 
   assert.equal(writeAtOnce({ name: 'ledung_auth' }, false), true, 'the app\'s own sign-in renewed');
   assert.equal(writeAtOnce({ name: '__Host-ledung_device' }, true), false, 'the old value going');
   assert.equal(writeAtOnce({ name: 'something_else' }, false), false);
+  // Every cookie Ledung renews daily, by the server's own names: a renamed one fails here, not in a killed app.
+  assert.deepEqual([...RENEWED_COOKIES].sort(), [COOKIE_NAME, DEVICE_COOKIE].sort());
 });
