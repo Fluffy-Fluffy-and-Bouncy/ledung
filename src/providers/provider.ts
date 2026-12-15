@@ -125,7 +125,8 @@ export interface AgentConnection {
    * translates into them, research for #56 §2). Ends when the agent does; throws when the link to it fails.
    */
   readonly messages: AsyncIterable<unknown>;
-  interrupt(): Promise<void>;
+  /** false: there was no running turn to interrupt (a Codex session, issue #609). */
+  interrupt(): Promise<void | boolean>;
   setModel(model: string): Promise<void>;
   setEffort(effort: string): Promise<void>;
   setPermissionMode(mode: PermissionMode): Promise<void>;
