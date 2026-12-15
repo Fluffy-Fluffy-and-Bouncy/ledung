@@ -44,7 +44,7 @@ import { CONTEXT_TOOLS, instructions, LEDUNG_SERVER, LEDUNG_TOOLS, ledungTools, 
 import type { Boards } from '../board/boards.ts';
 import { commandKinds, detaches, heavyKinds } from '../resources/commands.ts';
 import { RESOURCE_SOURCE, type ReserveArgs } from '../resources/book.ts';
-import { FRESH_FACTS, pauseReason, waitingDeliveries, type IdleState } from './idle.ts';
+import { FRESH_FACTS, isQuiet, pauseReason, waitingDeliveries, type IdleState } from './idle.ts';
 import { skillsFromFiles, skillsOff, withSkillsOff, type SkillChoices } from './skills.ts';
 import { withLearned, type LearnedTools } from './manager-tools.ts';
 import { needsPluginIds, parseSettingsFile, pluginIdsIn, profileOptions, settingsFilePath, type Profile } from './profiles.ts';
@@ -3297,8 +3297,10 @@ export class Session {
     }
     if (status === 'queued') this.record('event', { text: force ? `Started now by ${this.userName}, above the limit.` : 'A place came free; starting.' });
     const userText = [...held, deliveredText].filter(Boolean).join('\n\n');
-    // The side chat's note alone starts this turn: nothing else of the person's, no answer, no message from anyone.
-    this.quietTurn = this.quietNote !== null && held.length === 1 && held[0] === this.quietNote && !answers.length && !inbox.length;
+    // The side chat's note alone starts this turn: nothing else of the person's, no answer, no message from anyone. Ledung's
+    // own notes that went in with it (an instructions refresh, "Ledung allows …", a job's notice) don't make it a turn the
+    // manager must hear about (#575, acceptance round 2); a manager's or session's message, a board post or a workflow step does.
+    this.quietTurn = this.quietNote !== null && held.length === 1 && held[0] === this.quietNote && !answers.length && inbox.every(isLedungNote);
     this.quietNote = null;
     const trigger = held.length ? 'user'
       : answers.some((a) => a.answeredBy === 'user') ? 'answer'
@@ -3976,4 +3978,9 @@ export class Session {
 /** A Ledung tool that runs without a prompt: any but the project tools, and those too when not always asked. */
 export function unaskedTool(toolName: string, alwaysAsked: readonly string[]): boolean {
   return LEDUNG_TOOLS.includes(toolName) || (USER_APPROVED_TOOLS.includes(toolName) && !alwaysAsked.includes(toolName));
+}
+
+/** An inbox item that is Ledung's own note, not a message from a person, manager or session, nor a step to take. */
+function isLedungNote(i: { source: string }): boolean {
+  return i.source === 'ledung' || isQuiet(i.source) || i.source === RESOURCE_SOURCE;
 }

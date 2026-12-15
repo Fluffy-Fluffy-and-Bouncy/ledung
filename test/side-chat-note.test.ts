@@ -6,6 +6,7 @@ import { openDatabase } from '../src/store/database.ts';
 import { Store } from '../src/store/store.ts';
 import { Management } from '../src/sessions/management.ts';
 import { Session } from '../src/sessions/session.ts';
+import { quiet } from '../src/sessions/idle.ts';
 
 function setup() {
   const store = new Store(openDatabase(':memory:'));
@@ -71,6 +72,32 @@ test('a note held with something else for the same turn wakes the manager as usu
   store.updateSession('s', { paused: false });
   session.deliver();
   turn('Looked.');
+  assert.equal(told().length, 1);
+  assert.deepEqual(woken, ['mgr']);
+});
+
+test("Ledung's own notes waiting for the note's turn keep it quiet (acceptance round 2 of #575)", () => {
+  const { store, session, turn, told, woken } = setup();
+  store.addInbox('s', quiet('ledung'), "Ledung's instructions to you changed (6.24.0): …");
+  store.addInbox('s', 'ledung', 'Ledung allows `npm test` only as exactly `npm run check`. Ask for that command, as it is.');
+  session.send('From Simon, after a side chat about your question #4:\n\nWait for my answer.', false, [], true);
+  assert.deepEqual(store.undeliveredInbox('s'), [], 'the notes went in with the note');
+  turn('Noted.');
+  assert.deepEqual(told(), [], 'no turn note for the manager');
+  assert.deepEqual(woken, []);
+
+  session.send('Now carry on.');
+  turn('Carried on.');
+  assert.equal(told().length, 1, 'the next turn tells the manager as usual');
+});
+
+test("a manager's message waiting for the note's turn wakes the manager as usual", () => {
+  const { store, session, turn, told, woken } = setup();
+  store.addInbox('s', quiet('ledung'), "Ledung's instructions to you changed (6.24.0): …");
+  store.addInbox('s', 'manager:mgr', 'Also run the tests.');
+  session.send('From Simon, after a side chat about your question #4:\n\nWait for my answer.', false, [], true);
+  assert.deepEqual(store.undeliveredInbox('s'), []);
+  turn('Ran them.');
   assert.equal(told().length, 1);
   assert.deepEqual(woken, ['mgr']);
 });
