@@ -9,6 +9,12 @@ together, are in [CHANGELOG.md](CHANGELOG.md). Online: https://projectledung.com
 ([docs/changes/README.md](docs/changes/README.md)); `npm run publish:dev` and `npm run publish:public` fold them in
 here under the version they publish, and push the result to main.
 
+## v6.23 — 2026-12-15 11:23 CET
+- Someone with only Codex, and no Claude Code, can set up Ledung: the first check names Claude Code and Codex, passes with either, can switch Codex on, and without Claude Code the setup goes on with Ledung's own forms instead of the Helper (#612)
+- A project's agent is in its settings (General → Its agent): New session in the sidebar and its manager's workers run on it, and its manager's start offers it first; with only Codex here, a new project runs on Codex (#612)
+- Chats can run on Codex: New chat has an agent choice while Codex is on (#612)
+- Without Claude Code, New project opens the plain form, since the Ledung Helper runs on Claude Code (#612)
+
 ## v6.22 — 2026-12-14 14:12 CET
 - A change to a project's sensitive list now reaches its running sessions at once: a running Codex manager holds a newly added pattern on its next command, and stops holding a removed one, without a stop and resume (#650)
 
