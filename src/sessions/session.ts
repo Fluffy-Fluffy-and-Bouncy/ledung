@@ -105,8 +105,6 @@ let kindDroppedExercised = false;
 let byHandExercised = false;
 /** The EXERCISED line of issue #150, once per run. */
 let subagentGrantExercised = false;
-/** The EXERCISED line of issue #625, once per run. */
-let refreshFactsExercised = false;
 /** A merge by GitHub's CLI (sensitive-suggestions.ts): a Codex manager's is never judged (#606). */
 const MERGE_RE = new RegExp(MERGE_PATTERN);
 /** The stale-tools note for a Codex worker (#606): Codex takes tools only when a thread starts, so a resume can't help. */
@@ -1653,10 +1651,6 @@ export class Session {
   async currentInstructions(): Promise<string | null> {
     if (this.helper) return null;
     const facts = await this.instructionFacts((flow) => flow);
-    if (facts.needRefusedCall && !refreshFactsExercised) {
-      refreshFactsExercised = true;
-      exercisedLine(`EXERCISED #625 the instructions refresh check read a Claude session's instructions with its need_refused_call line, as launched`);
-    }
     return instructions(facts as ToolHandlers);
   }
 
