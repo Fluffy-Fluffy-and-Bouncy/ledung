@@ -999,6 +999,33 @@ const MIGRATIONS: Migration[] = [
     const devices = db.prepare('PRAGMA table_info(devices)').all() as { name: string }[];
     if (!devices.some((c) => c.name === 'window_hash')) db.exec('ALTER TABLE devices ADD COLUMN window_hash TEXT');
   },
+  // Ask about this (issue #575, docs/steps/side-chat.md): one side chat per question, a fork of the session that asked,
+  // and its messages as text. No sessions row: a side chat is not a session. `conversation` and `fork_at` are where it
+  // forks from (the asker's Claude Code conversation and the ask_user result's uuid; null: its current state), `fork_id`
+  // the fork's own conversation once started. Only what is missing, as the entries above.
+  (db) => {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS side_chats (
+        question_id INTEGER PRIMARY KEY,
+        asker_id TEXT NOT NULL,
+        conversation TEXT,
+        fork_at TEXT,
+        fork_id TEXT,
+        status TEXT NOT NULL DEFAULT 'open',
+        error TEXT,
+        created_at INTEGER NOT NULL,
+        ended_at INTEGER
+      );
+      CREATE TABLE IF NOT EXISTS side_chat_messages (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        question_id INTEGER NOT NULL,
+        at INTEGER NOT NULL,
+        kind TEXT NOT NULL,
+        text TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS side_chat_messages_by_question ON side_chat_messages(question_id, id);
+    `);
+  },
 ];
 
 const UNPRICED_DAILY = `

@@ -16,6 +16,7 @@ import type {
   QuestionShot,
   SessionInfo,
   SessionStatus,
+  SideChatMessage,
   StoredMessage,
   TurnResource,
 } from '../shared/protocol.ts';
@@ -189,6 +190,19 @@ export interface InboxItem {
   /** 'ledung', 'manager:<id>' (from its manager, or another manager). */
   source: string;
   text: string;
+}
+
+/** A side chat as stored (issue #575). */
+export interface SideChatRow {
+  questionId: number;
+  askerId: string;
+  conversation: string | null;
+  forkAt: string | null;
+  forkId: string | null;
+  status: 'open' | 'ended';
+  error: string | null;
+  createdAt: number;
+  endedAt: number | null;
 }
 
 export class Store {
@@ -990,6 +1004,64 @@ export class Store {
       .all(recent)
       .map(read);
     return refs ? [...open, ...closed].map((q) => this.withOriginal(q)) : [...open, ...closed];
+  }
+
+  // --- Side chats (issue #575, docs/steps/side-chat.md) -----------------------------------------------------------
+
+  /** A question's side chat, or undefined when none was started. */
+  sideChat(questionId: number): SideChatRow | undefined {
+    const r = this.db.prepare('SELECT * FROM side_chats WHERE question_id = ?').get(questionId) as Record<string, any> | undefined;
+    return r ? {
+      questionId: Number(r.question_id), askerId: r.asker_id, conversation: r.conversation ?? null, forkAt: r.fork_at ?? null, forkId: r.fork_id ?? null,
+      status: r.status === 'ended' ? 'ended' : 'open', error: r.error ?? null, createdAt: Number(r.created_at), endedAt: r.ended_at == null ? null : Number(r.ended_at),
+    } : undefined;
+  }
+
+  /** Starts a question's side chat; false when it has one already (one per question, ever: #575 check 10). */
+  createSideChat(c: { questionId: number; askerId: string; conversation: string | null; forkAt: string | null }): boolean {
+    const r = this.db.prepare('INSERT OR IGNORE INTO side_chats (question_id, asker_id, conversation, fork_at, created_at) VALUES (?, ?, ?, ?, ?)')
+      .run(c.questionId, c.askerId, c.conversation, c.forkAt, Date.now());
+    return Number(r.changes) === 1;
+  }
+
+  /** The fork's own conversation, once Claude Code has started it. */
+  setSideChatFork(questionId: number, forkId: string): void {
+    this.db.prepare('UPDATE side_chats SET fork_id = ? WHERE question_id = ?').run(forkId, questionId);
+  }
+
+  /** Ends a side chat; true when it was open. */
+  endSideChat(questionId: number): boolean {
+    const r = this.db.prepare(`UPDATE side_chats SET status = 'ended', ended_at = ? WHERE question_id = ? AND status = 'open'`).run(Date.now(), questionId);
+    return Number(r.changes) === 1;
+  }
+
+  /** Open side chats on a session's questions: ended when it is archived. */
+  openSideChatsOf(askerId: string): number[] {
+    return (this.db.prepare(`SELECT question_id FROM side_chats WHERE asker_id = ? AND status = 'open'`).all(askerId) as { question_id: number }[]).map((r) => Number(r.question_id));
+  }
+
+  addSideChatMessage(questionId: number, kind: SideChatMessage['kind'], text: string): SideChatMessage {
+    const at = Date.now();
+    const shown = this.blank.text(text);
+    const r = this.db.prepare('INSERT INTO side_chat_messages (question_id, at, kind, text) VALUES (?, ?, ?, ?) RETURNING id').get(questionId, at, kind, shown) as { id: number };
+    return { id: Number(r.id), at, kind, text: shown };
+  }
+
+  sideChatMessages(questionId: number): SideChatMessage[] {
+    return (this.db.prepare('SELECT * FROM side_chat_messages WHERE question_id = ? ORDER BY id').all(questionId) as Record<string, any>[])
+      .map((r) => ({ id: Number(r.id), at: Number(r.at), kind: r.kind, text: r.text }));
+  }
+
+  /**
+   * A session's stored messages around its marker for question `questionId`, oldest first: what the fork point is looked
+   * for in (side-chat.ts forkPoint). Empty when there is no marker (a question Ledung wrote for it, or one of a cleared history).
+   */
+  messagesAroundQuestion(sessionId: string, questionId: number, span = 200): StoredMessage[] {
+    const marker = this.db.prepare(`SELECT id FROM messages WHERE session_id = ? AND kind = 'question' AND json_extract(data, '$.questionId') = ? ORDER BY id DESC LIMIT 1`)
+      .get(sessionId, questionId) as { id: number } | undefined;
+    if (!marker) return [];
+    return this.db.prepare('SELECT * FROM messages WHERE session_id = ? AND id BETWEEN ? AND ? ORDER BY id')
+      .all(sessionId, Number(marker.id) - span, Number(marker.id) + span).map(toMessage);
   }
 
   /**

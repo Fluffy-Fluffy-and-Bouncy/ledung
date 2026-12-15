@@ -21,6 +21,7 @@ import { ReviewAnswer, ReviewSections } from './ReviewView.tsx';
 import { EvidenceBlock, MEDIA_OR_LOG, evidenceImages } from './EvidenceBlock.tsx';
 import { OptionsDesk } from './OptionsDesk.tsx';
 import { RequestPage, toAnswerChip } from './RequestPage.tsx';
+import { SideChat } from './SideChat.tsx';
 import { isRequest } from '../../../src/shared/requests.ts';
 import { usePlainTyping } from '../usePlainTyping.ts';
 import { Withdraw } from './Withdraw.tsx';
@@ -641,6 +642,8 @@ function ReviewPage({ ctx, item, list, onAnswered }: { ctx: DeskContext; item: I
           )}
           {evidence.length > 0 && <EvidenceBlock q={q} files={evidence} shown={shown} onShow={show} />}
           <ReviewAnswer q={q} answeredBy={answeredBy} noteFocus={noteFocus} onAnswered={() => onAnswered(q.id)} />
+          {/* Ask about this (issue #575), as on the request page. */}
+          <SideChat questionId={q.id} open={q.status === 'open' && q.addressedTo === 'user'} nameOf={nameOf} userName={props.userName} md={(text) => <Markdown text={text} sessionId={q.sessionId} />} />
           <div className="keys">
             {q.status === 'open' && <span><kbd>N</kbd> note</span>}
             <span><kbd>←</kbd><kbd>→</kbd> previous / next</span><span><kbd>C</kbd> conversation</span><span><kbd>Esc</kbd> queue</span><span><kbd>S</kbd> sidebar</span>

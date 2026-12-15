@@ -2,7 +2,7 @@
 import type { Macro } from '../../src/shared/macros.ts';
 import type { AnswerParts } from '../../src/shared/requests.ts';
 import type { JobActionResult, JobReach } from '../../src/shared/job-notes.ts';
-import type { RefusedCallInfo } from '../../src/shared/protocol.ts';
+import type { RefusedCallInfo, SideChatInfo } from '../../src/shared/protocol.ts';
 import type { SearchAnswer } from '../../src/shared/message-text.ts';
 import type {
   AwayInfo, AwayKind, BoardOwnersView, BoardPeopleView, BoardRepoChoicesView, BoardStatus, BoardThreadsView, BoardThreadView, ProjectBoardView,
@@ -404,6 +404,12 @@ export const api = {
   refusedCalls: (sessionId: string) => call<RefusedCallInfo[]>('GET', `/api/sessions/${sessionId}/refused-calls`),
   /** A request's answer as its parts (issue #502); Ledung writes the text the asker reads. */
   answerRequest: (id: number, parts: AnswerParts) => call<QuestionInfo>('POST', `/api/questions/${id}/answer`, { parts }),
+  /** A question's side chat (issue #575): Ask about this, a read-only fork of the session that asked. */
+  sideChat: (id: number) => call<SideChatInfo>('GET', `/api/questions/${id}/side-chat`),
+  /** The person's message; the first one starts the fork. `again`: the last one again, after an error. */
+  sideChatSend: (id: number, text: string, again = false) => call<SideChatInfo>('POST', `/api/questions/${id}/side-chat`, { text, again }),
+  /** Send to asker: the note goes into the asking session's conversation as the person's message. */
+  sideChatNote: (id: number, text: string) => call<SideChatInfo>('POST', `/api/questions/${id}/side-note`, { text }),
   /** A request's draft, kept in Ledung so it follows the person between devices (issue #502, D4). */
   requestDraft: (id: number) => call<{ data: unknown; at: number | null }>('GET', `/api/questions/${id}/draft`),
   /** Kept only over `base`, the version read last; else `stale` with the newer one (acceptance round 2). */

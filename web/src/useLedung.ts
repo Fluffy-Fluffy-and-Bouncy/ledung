@@ -11,6 +11,7 @@ import { api, connectionHello, openConnection, setReconnect } from './api.ts';
 import { OpenSession, viewFor, type OpenSessionView } from './openSession.ts';
 import { secretsChanged } from './secretLock.ts';
 import { draftChanged } from './requestDraft.ts';
+import { sideChatEvent } from './sideChat.ts';
 import { pollWhileShown } from './pollShown.ts';
 import { retryConnection } from './reconnect.ts';
 import { withArchived, withNamed, withSession, type KnownSessions } from '../../src/shared/hello-sessions.ts';
@@ -298,6 +299,11 @@ export function useLedung(openSessionId: string | null) {
             break;
           case 'requestDraft':
             draftChanged(event.questionId, event.at);
+            break;
+          // Ask about this (issue #575): only the open question page listens.
+          case 'sideChat':
+          case 'sideChatStream':
+            sideChatEvent(event);
             break;
           case 'permission':
             setPermissions((p) => ({ ...p, [event.permission.id]: event.permission }));

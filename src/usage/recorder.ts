@@ -5,7 +5,8 @@ import os from 'node:os';
 import { callCost } from './pricing.ts';
 import { CODEX_ACCOUNT } from '../shared/protocol.ts';
 
-export type Trigger = 'user' | 'answer' | 'manager' | 'ledung' | 'unknown';
+// 'side-chat': a side chat on one of its questions (issue #575), recorded under the session that asked.
+export type Trigger = 'user' | 'answer' | 'manager' | 'ledung' | 'side-chat' | 'unknown';
 
 export interface UsageRecord {
   sessionId: string;

@@ -220,6 +220,112 @@ test('blanking: the exact value becomes 🔑name in text and in JSON, a longer v
   assert.ok(!secrets.holdsValue('nothing'));
 });
 
+test('blanking text still being written: a value is blanked, and an end that could start one is held back (code review round 3 of #575)', async () => {
+  const secrets = Secrets.memory();
+  await secrets.add(S1, 'pass', 'p"ass-word', 'session');
+  await secrets.add(S1, 'short', 'abc', 'session');
+  assert.equal(secrets.blankUnfinished('x p"ass-word y'), 'x 🔑pass y');
+  assert.equal(secrets.blankUnfinished('x p"ass-wo'), 'x ', "a value's start");
+  assert.equal(secrets.blankUnfinished('x p\\"as'), 'x ', 'its start as it reads in JSON');
+  assert.equal(secrets.blankUnfinished('done.'), 'done.');
+  assert.equal(secrets.blankUnfinished('ab'), 'ab', 'values too short to blank are not held back either');
+});
+
+test('blanking text still being written: a value that starts with another shows no part of either at any point (code review round 4 of #575)', async () => {
+  const secrets = Secrets.memory();
+  await secrets.add(S1, 'short', 'hunter2', 'session');
+  await secrets.add(S1, 'long', 'hunter2-prod-xyz9', 'session');
+  const reply = 'Your value is hunter2-prod-xyz9.';
+  const allowed = (frame: string) => 'Your value is '.startsWith(frame) || frame === 'Your value is 🔑long' || frame === 'Your value is 🔑long.';
+  for (let i = 0; i <= reply.length; i++) {
+    const frame = secrets.blankUnfinished(reply.slice(0, i));
+    assert.ok(allowed(frame), `after ${i} characters the page would show ${JSON.stringify(frame)}`);
+  }
+  assert.equal(secrets.blankUnfinished(reply), 'Your value is 🔑long.');
+  assert.equal(secrets.blankUnfinished('Short hunter2 then'), 'Short 🔑short then', 'the shorter one alone is still blanked');
+});
+
+test('blanking text still being written: a complete value whose end looks like a start is never cut through (code review round 5 of #575)', async () => {
+  const secrets = Secrets.memory();
+  await secrets.add(S1, 'zebra', 'Zebra-9931-Z', 'session');
+  await secrets.add(S1, 'alpha', 'alpha-secret-k', 'session');
+  await secrets.add(S1, 'other', 'k9-other-value', 'session');
+  for (const reply of ['Your value is Zebra-9931-Z and more', 'see alpha-secret-k9 and', 'see alpha-secret-k9-other-value.']) {
+    for (let i = 0; i <= reply.length; i++) {
+      const frame = secrets.blankUnfinished(reply.slice(0, i));
+      for (const piece of ['Zebra-9931', 'alpha-secret', 'other-value']) assert.ok(!frame.includes(piece), `after ${i} characters of ${JSON.stringify(reply)} the page would show ${JSON.stringify(frame)}`);
+    }
+  }
+  assert.equal(secrets.blankUnfinished('Your value is Zebra-9931-Z'), 'Your value is ', 'held back while it could still go on as Zebra-9931-Zebra…');
+  assert.equal(secrets.blankUnfinished('Your value is Zebra-9931-Z and more'), 'Your value is 🔑zebra and more');
+  assert.equal(secrets.blank('see alpha-secret-k9-other-value.'), 'see 🔑alpha🔑other.', 'two values that overlap leave no piece of either');
+});
+
+test('blanking text still being written: random values and replies never show 4 characters of a value in any frame (code review round 5 of #575)', async () => {
+  // Values from a few characters (with a quote and a backslash, so the JSON form differs), built to share starts, to
+  // end with another's start and to have the same first and last character. Replies glue them together, overlapping
+  // where they can, between filler that has none of those characters, so any 4 of them left in a frame are a leak.
+  const VALUE_CHARS = 'abk9Z-"\\';
+  const FILLER_CHARS = 'GHJ LMN.,\n';
+  let seed = 0;
+  const rand = () => {
+    seed = (seed + 0x6d2b79f5) | 0;
+    let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+  const int = (n: number) => Math.floor(rand() * n);
+  const pick = <T>(list: readonly T[]): T => list[int(list.length)] as T;
+  const chars = (from: string, n: number) => Array.from({ length: n }, () => from[int(from.length)]).join('');
+  const names = ['mm', 'mn', 'mo', 'mp', 'mq', 'mr', 'ms', 'mt'];
+  for (let run = 0; run < 400; run++) {
+    seed = run + 1;
+    const values: string[] = [];
+    for (let i = 0; i < 2 + int(5); i++) {
+      const base = values.length ? pick(values) : '';
+      const kind = int(5);
+      let v: string;
+      if (kind === 0 && base) v = base + chars(VALUE_CHARS, 1 + int(5)); // starts with another
+      else if (kind === 1 && base) v = base.slice(-1 - int(Math.min(3, base.length))) + chars(VALUE_CHARS, 2 + int(5)); // starts with another's end
+      else if (kind === 2) { const c = chars(VALUE_CHARS, 1); v = c + chars(VALUE_CHARS, 2 + int(6)) + c; } // same first and last
+      else if (kind === 3) v = chars(VALUE_CHARS, 1 + int(3)); // too short to blank
+      else v = chars(VALUE_CHARS, 4 + int(8));
+      if (!values.includes(v)) values.push(v);
+    }
+    const secrets = Secrets.memory();
+    for (const [i, v] of values.entries()) await secrets.add(S1, names[i] as string, v, 'session');
+    const forms = (v: string) => [v, JSON.stringify(v).slice(1, -1)];
+    const blanked = values.filter((v) => v.length >= 4);
+    const pieces = new Set(blanked.flatMap(forms).flatMap((f) => Array.from({ length: f.length - 3 }, (_, i) => f.slice(i, i + 4))));
+    const shortOnes = values.filter((v) => v.length < 4);
+
+    let reply = chars(FILLER_CHARS, int(4));
+    for (let part = 0; part < 3 + int(6); part++) {
+      if (shortOnes.length && int(4) === 0) reply += ' ' + pick(shortOnes) + ' '; // as typed (its JSON form may be 4 long) and never glued to a value
+      else if (blanked.length) {
+        let run = pick(forms(pick(blanked)));
+        for (let more = int(3); more > 0; more--) {
+          const next = pick(forms(pick(blanked)));
+          let overlap = Math.min(run.length, next.length) - 1;
+          while (overlap > 0 && !run.endsWith(next.slice(0, overlap))) overlap--;
+          run += next.slice(int(2) ? overlap : 0);
+        }
+        reply += run;
+      }
+      reply += chars(FILLER_CHARS, 1 + int(4));
+    }
+
+    for (let i = 0; i <= reply.length; i++) {
+      const frame = secrets.blankUnfinished(reply.slice(0, i)).replace(/🔑[m-t]+/g, ' ');
+      for (let j = 0; j + 4 <= frame.length; j++) {
+        assert.ok(!pieces.has(frame.slice(j, j + 4)), `run ${run}, values ${JSON.stringify(values)}: after ${i} characters of ${JSON.stringify(reply)} the page would show ${JSON.stringify(frame)}`);
+      }
+    }
+    const whole = secrets.blank(reply).replace(/🔑[m-t]+/g, ' ');
+    for (let j = 0; j + 4 <= whole.length; j++) assert.ok(!pieces.has(whole.slice(j, j + 4)), `run ${run}: the finished ${JSON.stringify(reply)} shows ${JSON.stringify(whole)}`);
+  }
+});
+
 test('blanking never touches the structure of what is stored: a value that is a number, a key or true changes only strings', async () => {
   const secrets = Secrets.memory();
   await secrets.add(S1, 'pin', '1234', 'session');

@@ -1506,6 +1506,36 @@ test("a manager's request: its draft is read with the cookie and written only fr
   assert.equal((await request({ path: `/api/questions/${managerQuestion}/draft`, headers: { cookie: COOKIE } })).status, 404, 'not a request');
 });
 
+// Ask about this (issue #575): a side chat is read with the sign-in, like its question; a message or a note to the asker
+// needs Ledung's open page, since the fork reads project files on the person's plan and a note reaches a session (a manager
+// too) as the person's own words. Refused here before anything starts: the request (still open) has no session to fork.
+test("a question's side chat: read with the cookie, written only from the live page", async () => {
+  const chat = `/api/questions/${managerRequest}/side-chat`;
+  assert.equal((await request({ path: chat })).status, 401, 'no cookie');
+  const read = await request({ path: chat, headers: { cookie: COOKIE } });
+  assert.equal(read.status, 200, read.body);
+  assert.equal(JSON.parse(read.body).status, 'none', 'reading starts nothing');
+  for (const p of [chat, `/api/questions/${managerRequest}/side-note`]) {
+    const refused = await change(p, { text: 'what does this mean?' });
+    assert.equal(refused.status, 403, p);
+    assert.match(errorOf(refused), /open page/);
+    assert.equal((await change(p, { text: 'x' }, { origin: 'https://evil.example' })).status, 403, `${p} from another origin`);
+  }
+  const page = await livePage();
+  try {
+    // Past the page check: a note before any side chat is the person's mistake, said in words.
+    const note = await change(`/api/questions/${managerRequest}/side-note`, { text: 'x' }, { 'x-ledung-page': page.key });
+    assert.equal(note.status, 400);
+    assert.match(errorOf(note), /Ask something first/);
+    // A question no longer open has no side chat to talk to.
+    const closed = await change(`/api/questions/${managerQuestion}/side-chat`, { text: 'x' }, { 'x-ledung-page': page.key });
+    assert.equal(closed.status, 400);
+    assert.match(errorOf(closed), /withdrawn/);
+  } finally {
+    page.close();
+  }
+});
+
 // Two pages of one request open at once, the PC's and the phone's (issue #502, D4; acceptance round 2: the PC's page
 // left open saved its old copy over the phone's pick). A save is kept only over the version it was made from; one made
 // over an older version is refused with the newer one, and each kept version is told to every open page, number and time

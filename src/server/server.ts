@@ -14,6 +14,7 @@ import { listenAddresses } from '../platform/port-claim.ts';
 import { readRepository, sourceOffer } from './source.ts';
 import type { SessionManager } from '../sessions/manager.ts';
 import { UserError } from '../sessions/manager.ts';
+import { SideChatError } from '../sessions/side-chat.ts';
 import type { Store } from '../store/store.ts';
 import { AWAY_DEFAULT, AWAY_KINDS, EFFORT_LEVELS, HELPER, type AwayKind, type PermissionDecision, type PermissionMode, type RemoteStatus, type ServerEvent, parseWatch } from '../shared/protocol.ts';
 import { browserCookieHeader, deviceCookieHeader, Guard, readCookies, securityHeaders } from './security.ts';
@@ -180,7 +181,7 @@ export const PLAIN_READS = new Set([
   'GET sessions/:id/usage', 'GET overview', 'GET projects', 'GET accounts', 'GET browse', 'GET profiles',
   'GET workflow-check', 'GET projects-folder', 'GET projects/:id/proposals/:id', 'GET projects/:id/runs', 'GET board',
   'GET board-threads', 'GET board-thread', 'GET usage-publish', 'GET machine', 'GET sessions/:id/turns', 'GET typical-costs',
-  'GET sessions/:id/folders', 'GET questions/:id', 'GET question-history', 'GET questions/:id/evidence/:id', 'GET chats', 'GET sessions/:id/shell-check',
+  'GET sessions/:id/folders', 'GET questions/:id', 'GET questions/:id/side-chat', 'GET question-history', 'GET questions/:id/evidence/:id', 'GET chats', 'GET sessions/:id/shell-check',
   'GET sessions/:id/secrets', 'GET update', 'GET checkin', 'GET remote-link', 'GET relay-admin',
   'GET sessions/:id/sent-images/:id', 'GET board-attachment', 'GET outbox', 'GET sessions/:id/refused-calls',
   // The conversation search (issue #446) reads the store only: one session's own messages.
@@ -192,6 +193,16 @@ export const PLAIN_READS = new Set([
  * (test/server-security.test.ts, "a project's flow needs the sign-in"; code review of PR #234, finding 1).
  */
 export const SITE_ONLY_READS = new Set(['GET projects/:id/flow']);
+
+/** A side chat's refusal (issue #575) is the person's to read: a 400 with its words. */
+async function sideChat<T>(f: () => T | Promise<T>): Promise<T> {
+  try {
+    return await f();
+  } catch (e) {
+    if (e instanceof SideChatError) throw new HttpError(400, e.message);
+    throw e;
+  }
+}
 
 /** An API request's route as the switch in api() names it: every second part after /api/ is an id. */
 export function apiRoute(method: string, pathname: string): string {
@@ -2850,6 +2861,21 @@ export class LedungServer {
           // No such order, or already finished: the person's mistake, not Ledung's.
           throw new HttpError(400, (e as Error).message);
         }
+      // Ask about this (issue #575, docs/steps/side-chat.md): a question's side chat, read with the sign-in like the question.
+      // Sending a message or a note needs Ledung's open page: the words are the person's, the fork reads project files
+      // on their plan, and a note reaches a session (a manager too) as their own words, which can allow a merge.
+      case 'GET questions/:id/side-chat':
+        return sideChat(() => manager.sideChats.info(Number(id)));
+      case 'POST questions/:id/side-chat': {
+        this.requireOpenPage(req);
+        const body = await readJson(req);
+        return sideChat(() => manager.sideChats.send(Number(id), String(body.text ?? ''), body.again === true));
+      }
+      case 'POST questions/:id/side-note': {
+        this.requireOpenPage(req);
+        const body = await readJson(req);
+        return sideChat(() => manager.sideChats.note(Number(id), String(body.text ?? ''), !this.guard.isPublic(req)));
+      }
       case 'POST questions/:id/withdraw':
         manager.withdrawQuestion(Number(id));
         return;

@@ -2458,3 +2458,33 @@ button.link-button:hover:not(:disabled) { border: none; }
 .outbox-view button.link-button { text-decoration: none; text-align: left; white-space: nowrap; }
 .outbox-session { display: inline-block; max-width: 14rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: bottom; }
 @media (max-width: 760px) { .outbox-session { max-width: 11rem; } }
+
+/* Ask about this (issue #575): a question's side chat, a read-only fork of the asker. */
+.side-chat .sc-intro { margin: 0; font-size: 0.85em; }
+.sc-list { display: flex; flex-direction: column; gap: 0.45rem; max-height: 420px; overflow: auto; overscroll-behavior: contain; }
+.sc-msg { padding: 0.45rem 0.65rem; border-radius: 8px; max-width: 92%; min-width: 0; overflow-wrap: anywhere; }
+.sc-msg.simon { align-self: flex-end; background: color-mix(in srgb, var(--accent) 18%, var(--panel-2)); }
+.sc-msg.simon .sc-text { white-space: pre-wrap; }
+.sc-msg.claude { align-self: flex-start; background: var(--panel-2); }
+.sc-msg .sc-text > :first-child { margin-top: 0; }
+.sc-msg .sc-text > :last-child { margin-bottom: 0; }
+.sc-who { font-size: 0.75em; color: var(--muted); margin-bottom: 0.1rem; display: flex; justify-content: space-between; align-items: center; gap: 1rem; }
+.sc-who button.small { font-size: 0.95em; padding: 0 0.45rem; }
+.sc-tool { align-self: flex-start; font-size: 0.8em; color: var(--muted); font-family: ui-monospace, Consolas, monospace; padding-left: 0.2rem; overflow-wrap: anywhere; }
+.sc-note-sent { align-self: flex-end; font-size: 0.85em; border-left: 3px solid var(--ok); padding: 0.2rem 0.5rem; max-width: 92%; white-space: pre-wrap; }
+.sc-error { color: var(--danger); font-size: 0.9em; }
+.sc-cursor { display: inline-block; width: 0.5em; height: 1em; vertical-align: text-bottom; background: var(--muted); opacity: 0.6; margin-left: 0.1em; }
+.sc-row { display: flex; gap: 0.5rem; align-items: flex-end; }
+.sc-row button { flex: none; }
+textarea.box.sc-field { flex: 1; min-width: 0; min-height: 2.3rem; height: 2.3rem; resize: none; }
+.sc-note { display: flex; flex-direction: column; gap: 0.3rem; background: color-mix(in srgb, var(--panel-2) 60%, transparent); border: 1px solid var(--border); border-radius: 6px; padding: 0.5rem 0.6rem; }
+.sc-note .lbl { font-size: 0.8em; color: var(--muted); }
+.sc-open-note, .sc-cancel { align-self: flex-start; font-size: 0.85em; text-align: left; }
+.side-chat.done summary { cursor: pointer; color: var(--muted); font-size: 0.85em; }
+.side-chat.done .sc-list { margin-top: 0.5rem; }
+/* On a phone the answer bar sits under the page: what the side chat scrolls into view keeps a little room above it. */
+.side-chat .sc-field, .side-chat .sc-note, .side-chat .sc-open-note { scroll-margin-bottom: 3.5rem; }
+@media (max-width: 600px) {
+  .sc-msg, .sc-note-sent { max-width: 100%; }
+  .sc-list { max-height: 60vh; }
+}

@@ -30,6 +30,7 @@ import { ReviewSections } from './ReviewView.tsx';
 import { EvidenceBlock, MEDIA_OR_LOG, evidenceImages as imagesOf } from './EvidenceBlock.tsx';
 import { evidenceFiles as filesOf, signsOff } from '../../../src/shared/questions.ts';
 import { ScreenshotView } from './ScreenshotView.tsx';
+import { SideChat } from './SideChat.tsx';
 import { Withdraw } from './Withdraw.tsx';
 import type { DeskContext } from './WaitingView.tsx';
 
@@ -538,6 +539,8 @@ Note: `))?.key ?? null
             {q.details?.flowProposal === undefined && m.decisions.map(decisionBlock)}
             {signOffBlock}
             {doneBlock}
+            {/* Ask about this (issue #575): a read-only side chat with a fork of the asker; folded once answered. */}
+            <SideChat questionId={q.id} open={open && q.addressedTo === 'user'} nameOf={nameOf} userName={props.userName} md={md} />
             {/* On a phone the note opens from the bar; on a wide screen it is in the rail. */}
             {open && noteOpen && <section className="req-block req-phone-note"><label className="lbl">Note to the asker</label>{noteBox}</section>}
             {/* The rail's draft line and Withdraw, which a phone hides with the rail (acceptance round 1: Withdraw out of reach at 390 px). */}
