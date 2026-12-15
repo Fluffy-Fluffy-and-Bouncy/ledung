@@ -107,6 +107,8 @@ let byHandExercised = false;
 let subagentGrantExercised = false;
 /** The EXERCISED line of issue #625, once per run. */
 let refreshFactsExercised = false;
+/** The EXERCISED line of issue #655, once per run. */
+let earlyRetryExercised = false;
 /** A merge by GitHub's CLI (sensitive-suggestions.ts): a Codex manager's is never judged (#606). */
 const MERGE_RE = new RegExp(MERGE_PATTERN);
 /** The stale-tools note for a Codex worker (#606): Codex takes tools only when a thread starts, so a resume can't help. */
@@ -2806,12 +2808,15 @@ export class Session {
 
   /**
    * The person's Allow once on a command the hook held (issue #631): used up here, as onceOnTap uses one, and the
-   * command let past the hook, so the manager's retry runs.
+   * command let past the hook, so the manager's retry runs. `delivered`: only answers that already reached the manager
+   * (issue #655): one still on its way is claimed when it goes in (promptContext), so its allow starts with the
+   * manager's word to retry, and a retry made before it is held without a second question (codexHookRoute).
    */
-  private claimHookAnswers(): void {
+  private claimHookAnswers(delivered = false): void {
     if (this.store.getSession(this.id)?.role !== 'manager') return;
     const now = Date.now();
     for (const q of this.store.answeredSince(this.id, now - ONCE_GRANT_MS)) {
+      if (delivered && q.deliveredAt === null) continue;
       const r = refusalOf(q);
       if (!r?.codexHook || typeof r.input.command !== 'string' || !onceGrant([q], this.id, r.toolName, r.input, now)) continue;
       if (!this.store.useWord(this.id, `q${q.id}`, ONCE_ACTION)) continue;
@@ -2830,7 +2835,7 @@ export class Session {
       return;
     }
     if (!held.length) return;
-    this.claimHookAnswers();
+    this.claimHookAnswers(true);
     for (const h of held) await this.codexHookRoute(h).catch((e) => console.error(`Codex manager ${this.id}: a held command was not routed: ${(e as Error).message}`));
   }
 
@@ -2849,6 +2854,18 @@ export class Session {
     };
     this.record('event', { text: `Ledung's check held \`${h.command}\` before Codex ran it: it is on the project's sensitive list.` });
     console.log(`Ledung's hook held a command of Codex manager ${this.id}: ${judgedCall('Bash', input)}`);
+    // The person already allowed it once, and the answer waits for the manager's turn to end (issue #655): a retry made
+    // before the answer reached it (Codex 0.175 and 0.177 both) is held, but asks no second question and keeps the
+    // grant, which the answer's delivery claims (promptContext) as it tells the manager to retry, once.
+    const early = onceGrant(this.store.undeliveredAnswers(this.id).filter((q) => refusalOf(q)?.codexHook), this.id, 'Bash', input, Date.now());
+    if (early) {
+      if (!earlyRetryExercised) {
+        earlyRetryExercised = true;
+        exercisedLine('EXERCISED #655 a Codex manager\'s retry before its Allow once reached it was held without a second question');
+      }
+      this.record('event', { text: `Codex ran \`${h.command}\` again before ${this.userName}'s Allow once (question #${early.id}) reached it; held, and no new question: the answer tells it to retry, and Ledung's check lets that retry run.` });
+      return;
+    }
     const out = await this.grantChain('Bash', input, opts.toolUseID, {}, true);
     const hook = (out as { hookSpecificOutput?: { permissionDecision?: string; permissionDecisionReason?: string; updatedInput?: Record<string, unknown> } }).hookSpecificOutput;
     let why: string | null = null;

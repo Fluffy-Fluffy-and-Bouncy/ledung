@@ -9,6 +9,9 @@ together, are in [CHANGELOG.md](CHANGELOG.md). Online: https://projectledung.com
 ([docs/changes/README.md](docs/changes/README.md)); `npm run publish:dev` and `npm run publish:public` fold them in
 here under the version they publish, and push the result to main.
 
+## v6.25 — 2026-12-15 15:18 CET
+- A Codex manager that runs a held command again just as you answer Allow once no longer brings you a second question for it: the answer tells it to retry, and that retry runs once (#655)
+
 ## v6.24 — 2026-12-15 11:48 CET
 - On a computer that trusts this one's screen, its tab pairs itself again when its pairing is lost, with no code and no press; pairing a window again replaces that window's earlier device in Settings → Phones (#663)
 - The not-paired page and the Pair through the link bar say that each browser, and the Ledung app, pairs on its own (#663)
