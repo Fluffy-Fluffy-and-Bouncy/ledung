@@ -1605,7 +1605,7 @@ export function SessionView(props: {
             {session.workDir
               ? <> · <span className="mono" title={session.project === CHATS ? `Works in ${session.workDir}` : `Works in ${session.workDir}, not the project folder`}>in {session.workDir.split(/[\\/]/).filter(Boolean).pop()}</span></>
               : null}
-            {chip ? <> · <span className="chip account-chip" title={chip.title}>{chip.text}</span></> : null}
+            {chip ? <> · <span className="chip" title={chip.title}>{chip.text}</span></> : null}
             {session.model ? ` · ${session.model}` : ''}
             {effort ? <> · <span title={effort.hint}>{effort.text}</span></> : null}
             {/* Profiles and Remote Control are Claude Code's; a Codex session has neither (issue #580). */}
