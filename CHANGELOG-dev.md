@@ -9,6 +9,9 @@ together, are in [CHANGELOG.md](CHANGELOG.md). Online: https://projectledung.com
 ([docs/changes/README.md](docs/changes/README.md)); `npm run publish:dev` and `npm run publish:public` fold them in
 here under the version they publish, and push the result to main.
 
+## v6.27 — 2026-12-15 16:17 CET
+- Pause on a Codex session that is working interrupts its turn at once; on Resume the session is told it was paused and picks up where it stopped (#609)
+
 ## v6.26 — 2026-12-15 16:04 CET
 - A Codex session's replies are labelled Codex, its message box says "Message Codex", and its header shows the Codex account instead of the project's Claude account (#595)
 
