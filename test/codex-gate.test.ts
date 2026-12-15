@@ -699,3 +699,101 @@ test("a manager's prefix grant covers a PowerShell-wrapped plain command, never 
   assert.match(String(asked[0]!.input.command), /powershell\.exe' -NoProfile -Command 'git log \(Remove-Item/, 'with the whole wrapper');
   assert.equal(c.answered(sub.rid), false);
 });
+
+// ---------------------------------------------------------------- Pause interrupts a running Codex turn (issue #609)
+
+test('Pause interrupts a running Codex turn at once (not an idle one); on Resume the session is told to pick up where it stopped', async () => {
+  const t = setup();
+  const worker = t.make('w');
+  t.store.updateSession('w', { status: 'idle' });
+  const c = await connect(worker);
+  void (worker as unknown as { readLoop(a: unknown): Promise<void> }).readLoop(c.conn);
+  const interrupts = () => c.sent.filter((m) => m.method === 'turn/interrupt');
+  const starts = () => c.sent.filter((m) => m.method === 'turn/start');
+  // An idle session has no turn to end: Pause only holds what comes next.
+  worker.setPaused(true, 'Martin');
+  await tick(100);
+  assert.equal(interrupts().length, 0, 'nothing interrupted while idle');
+  worker.setPaused(false, 'Martin');
+  // A turn runs, and Codex waits on an approval in it.
+  c.start.prompts.push('Work on it.');
+  const turn = await c.nextSent((m) => m.method === 'turn/start');
+  c.codexSays({ id: turn.id, result: { turn: { id: 't1' } } });
+  c.codexSays({ method: 'turn/started', params: { threadId: 'th-1', turn: { id: 't1', status: 'inProgress' } } });
+  beginTurn(worker);
+  t.store.updateSession('w', { status: 'running' });
+  const command = c.approve(zsh('touch made.txt'), 'exec-1');
+  for (let i = 0; i < 50 && !t.store.pendingPermissions().some((p) => p.sessionId === 'w'); i++) await tick(20);
+  assert.equal(t.store.pendingPermissions().filter((p) => p.sessionId === 'w').length, 1, 'the approval is on screen');
+  // Pause: the running turn is interrupted, and the call it waited on doesn't run.
+  worker.setPaused(true, 'Martin');
+  const stop = await c.nextSent((m) => m.method === 'turn/interrupt');
+  assert.deepEqual(stop.params, { threadId: 'th-1', turnId: 't1' });
+  assert.notEqual(await command.answer(), 'accept', 'the held command never runs');
+  assert.equal(t.store.pendingPermissions().filter((p) => p.sessionId === 'w').length, 0, 'no prompt left');
+  c.codexSays({ id: stop.id, result: {} });
+  c.codexSays({ method: 'turn/completed', params: { threadId: 'th-1', turn: { id: 't1', status: 'interrupted' } } });
+  for (let i = 0; i < 50 && t.store.getSession('w')!.status !== 'idle'; i++) await tick(20);
+  await tick(100);
+  // The turn's end is no "done" for its manager: its note waits quietly, as for background work.
+  const notes = t.store.undeliveredInbox('mgr').filter((i) => i.source.includes(':w'));
+  assert.equal(notes.length, 1, `one turn note, got ${JSON.stringify(notes)}`);
+  assert.match(notes[0]!.source, /^quiet:/, 'it does not wake the manager');
+  assert.match(notes[0]!.text, /paused mid-turn/);
+  // Nothing new starts while paused; Resume brings the note, and the session carries on from it.
+  assert.equal(starts().length, 1, 'no new turn while paused');
+  worker.setPaused(false, 'Martin');
+  const next = await c.nextSent((m) => m.method === 'turn/start' && m.id !== turn.id);
+  const said = next.params.input.map((i: any) => i.text).join('\n');
+  assert.match(said, /Martin paused you while you were working, and Ledung interrupted your turn there\..*pick up where you stopped/s);
+  assert.equal(interrupts().length, 1, 'one interrupt, for the one running turn');
+  await worker.stop('Stopped by Martin.', { endsWork: true });
+});
+
+test('Pause just after a Codex turn was sent, before Codex names it, interrupts that turn (self-check of #609, finding 2)', async () => {
+  const t = setup();
+  const worker = t.make('w');
+  t.store.updateSession('w', { status: 'idle' });
+  const c = await connect(worker);
+  c.start.prompts.push('Work on it.');
+  const turn = await c.nextSent((m) => m.method === 'turn/start');
+  beginTurn(worker);
+  t.store.updateSession('w', { status: 'running' });
+  // Codex has neither answered turn/start nor sent turn/started yet.
+  worker.setPaused(true, 'Martin');
+  await tick(100);
+  assert.ok(!c.sent.some((m) => m.method === 'turn/interrupt' || m.method === 'thread/read'), 'it waits for the turn to be named');
+  c.codexSays({ id: turn.id, result: { turn: { id: 't7', status: 'inProgress' } } });
+  const stop = await c.nextSent((m) => m.method === 'turn/interrupt');
+  assert.deepEqual(stop.params, { threadId: 'th-1', turnId: 't7' });
+  await worker.stop('Stopped by Martin.', { endsWork: true });
+});
+
+test('a Codex turn that ended by itself as Pause was pressed still wakes its manager, and no resume note is left (self-check of #609, finding 1)', async () => {
+  const t = setup();
+  const worker = t.make('w');
+  t.store.updateSession('w', { status: 'idle' });
+  const c = await connect(worker);
+  void (worker as unknown as { readLoop(a: unknown): Promise<void> }).readLoop(c.conn);
+  c.start.prompts.push('Work on it.');
+  const turn = await c.nextSent((m) => m.method === 'turn/start');
+  c.codexSays({ id: turn.id, result: { turn: { id: 't1' } } });
+  c.codexSays({ method: 'turn/started', params: { threadId: 'th-1', turn: { id: 't1', status: 'inProgress' } } });
+  beginTurn(worker);
+  t.store.updateSession('w', { status: 'running' });
+  worker.setPaused(true, 'Martin');
+  const stop = await c.nextSent((m) => m.method === 'turn/interrupt');
+  // The turn had finished on its own; Codex then refuses the interrupt.
+  c.codexSays({ method: 'turn/completed', params: { threadId: 'th-1', turn: { id: 't1', status: 'completed' } } });
+  for (let i = 0; i < 50 && t.store.getSession('w')!.status !== 'idle'; i++) await tick(20);
+  c.codexSays({ id: stop.id, error: { message: 'no active turn' } });
+  await tick(150);
+  const notes = t.store.undeliveredInbox('mgr').filter((i) => i.source.includes(':w'));
+  assert.equal(notes.length, 1, `one turn note, got ${JSON.stringify(notes)}`);
+  assert.doesNotMatch(notes[0]!.source, /^quiet:/, 'the manager is woken: the session is done or waits');
+  assert.match(notes[0]!.text, /finished a turn with nothing running/);
+  worker.setPaused(false, 'Martin');
+  await tick(150);
+  assert.ok(!c.sent.some((m) => m.method === 'turn/start' && m.id !== turn.id), 'no note about an interrupted turn on Resume');
+  await worker.stop('Stopped by Martin.', { endsWork: true });
+});

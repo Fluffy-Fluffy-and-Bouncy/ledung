@@ -112,6 +112,10 @@ export const CODEX_STALE_TOOLS_NOTE =
   "Ledung was updated after this Codex thread's tools were loaded, so your Ledung tools may lack new parameters or tools. Codex takes tools only when a thread starts, so a restart or resume keeps the old ones: a clear (clear_self) or a new session brings the new tools.";
 /** A Codex manager's away line about merges (#606): the form away mode runs one in, which Codex must send itself. */
 export const CODEX_AWAY_MERGE_LINE = 'Send a merge as `gh pr merge <PR link> --match-head-commit <head sha>`: away mode runs one only pinned to the head its floors were read at, and Ledung tells you the exact command when yours differs.';
+/** EXERCISED #609, once per run. */
+let exercised609 = false;
+/** Why a Codex turn Pause interrupted is not done (issue #609): the manager's note waits, as for background work. */
+const PAUSED_TURN = 'it was paused mid-turn and picks up where it stopped when resumed';
 /**
  * How long Ledung's allow of a command its hook held lets that exact command past the hook (issue #631): Codex may run
  * it in its sandbox first and then ask to run it outside, two calls the hook sees for one.
@@ -574,6 +578,10 @@ export class Session {
 
   /** Tool calls waiting while the session is paused. */
   private pauseWaiters: (() => void)[] = [];
+  /** Pause interrupted this Codex turn (issue #609): its end is no "done" for the manager. */
+  private pausedTurn = false;
+  /** The reply of a turn whose end was told quietly as paused, until the interrupt is known to have reached it (#609). */
+  private quietedReply: string | null = null;
   private readonly remote: RemoteControl | null;
   private readonly openQuery: typeof query | undefined;
   private readonly board: Boards | null;
@@ -2447,8 +2455,10 @@ export class Session {
       // A real turn ended (not the empty one on resume): tell the manager, unless a question already did.
       if (m.num_turns > 0 && !this.askedThisTurn) {
         // Background work or a wake-up means Claude Code starts the next turn itself: a pause, no wake (2026-10-13).
-        this.management.onTurnFinished(this.id, this.lastReply, pauseReason(this.allBackgroundTasks, this.store.idleFacts(this.id)));
+        if (this.pausedTurn) this.quietedReply = this.lastReply;
+        this.management.onTurnFinished(this.id, this.lastReply, this.pausedTurn ? PAUSED_TURN : pauseReason(this.allBackgroundTasks, this.store.idleFacts(this.id)));
       }
+      this.pausedTurn = false;
       if (m.num_turns > 0) this.refreshBranch();
       this.askedThisTurn = false;
       this.lastReply = '';
@@ -3541,16 +3551,54 @@ export class Session {
     this.deliver(true);
   }
 
-  /** Pause or resume by hand (step 6). Pausing lets the running command finish; the next tool call waits. */
+  /** Pause or resume by hand (step 6). Pausing lets the running command finish; the next tool call waits. A Codex turn is interrupted (#609). */
   setPaused(paused: boolean, by: string): void {
     const info = this.store.getSession(this.id);
     if (!info || info.paused === paused) return;
     this.update({ paused });
     this.record('event', { text: `${paused ? 'Paused' : 'Resumed'} by ${by}.` });
+    if (paused && this.provider === 'codex' && (this.turnOpen || info.status === 'running' || info.status === 'waiting')) void this.pauseCodexTurn(by);
     if (!paused) {
       for (const w of this.pauseWaiters.splice(0)) w();
       this.deliver();
     }
+  }
+
+  /**
+   * Pause ends a running Codex turn at once (issue #609, Martin's choice P "b — Interrupt the turn", Ledung question
+   * #2587): Codex has no hook that holds a call it runs without asking, so only turn/interrupt stops it. A command
+   * already running finishes (seen with Codex 0.175.0), as under a Claude pause; nothing after it runs. The note waits
+   * in the inbox, which a paused session doesn't get, so it arrives with Resume and the session picks up from it.
+   */
+  private async pauseCodexTurn(by: string): Promise<void> {
+    if (!this.agent || this.stopping) return;
+    this.pausedTurn = true;
+    this.quietedReply = null;
+    let why: string | null = null;
+    try {
+      if (!(await this.interrupt())) why = 'no running turn was found';
+    } catch (e) {
+      why = (e as Error).message;
+    }
+    if (why !== null) {
+      // Nothing was interrupted (self-check of #609, finding 1): a turn that ended by itself meanwhile is told to the
+      // manager as it would have been, and the pause holds the next approval or Ledung tool call, as before #609.
+      this.pausedTurn = false;
+      const reply = this.quietedReply;
+      this.quietedReply = null;
+      if (reply !== null) this.management.onTurnFinished(this.id, reply, pauseReason(this.allBackgroundTasks, this.store.idleFacts(this.id)));
+      this.record('event', { text: `The running turn was not interrupted (${why}). Its next command, file change or Ledung tool call waits.` });
+      return;
+    }
+    this.quietedReply = null;
+    // Stopped meanwhile (self-check finding 3): no note about a pause that no longer applies.
+    if (this.stopping) return;
+    if (!exercised609) {
+      exercised609 = true;
+      exercisedLine('EXERCISED #609 a Codex turn interrupted by Pause');
+    }
+    this.store.addInbox(this.id, 'ledung', `${by} paused you while you were working, and Ledung interrupted your turn there. A command that was running then may still have finished. You are going on again now: pick up where you stopped.`);
+    this.deliver();
   }
 
   private whilePaused(): Promise<void> {
@@ -3814,11 +3862,13 @@ export class Session {
     this.publish({ type: 'session', session: this.info });
   }
 
-  async interrupt(): Promise<void> {
-    if (!this.agent) return;
+  /** false: the agent found no running turn (issue #609). */
+  async interrupt(): Promise<boolean> {
+    if (!this.agent) return false;
     for (const id of [...this.pending.keys()]) this.finishPermission(id, 'cancelled', 'ledung', 'Interrupted.');
-    await this.agent.interrupt();
-    this.record('event', { text: 'Interrupted.' });
+    const sent = await this.agent.interrupt();
+    this.record('event', { text: sent === false ? 'Interrupted: no running turn was found.' : 'Interrupted.' });
+    return sent !== false;
   }
 
   /** Its MCP servers and their status, from Claude Code (issue #118). */

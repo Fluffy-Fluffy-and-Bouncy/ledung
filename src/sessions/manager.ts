@@ -5462,8 +5462,8 @@ ${firstMessage}`);
     }
   }
 
-  interrupt(id: string): Promise<void> {
-    return this.liveSession(id).interrupt();
+  async interrupt(id: string): Promise<void> {
+    await this.liveSession(id).interrupt();
   }
 
   // --- "!" commands from the message box (issue #212) ------------------------------------------------

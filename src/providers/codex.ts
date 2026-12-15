@@ -557,6 +557,8 @@ export class CodexConnection implements AgentConnection {
   private readonly answering = new Map<string, AbortController>();
   private threadId: string | null = null;
   private turnId: string | null = null;
+  /** A turn/start sent and not yet answered: its answer names the turn before turn/started may arrive (#609). */
+  private starting: Promise<any> | null = null;
   private model: string | undefined;
   private effort: string | undefined;
   /** Context-only prompts (a `!` command's output, #212), sent with the next prompt that starts a turn. */
@@ -873,23 +875,33 @@ export class CodexConnection implements AgentConnection {
         const input = [...this.told.splice(0).map(text), ...imageInput(p.images), ...(p.text ? [text(p.text)] : []), ...[...this.context.splice(0), extra].filter(Boolean).map(text)];
         // The person as reviewer on every turn too (self-check of #603, finding 1): a thread reattached after a Ledung
         // restart may have been opened before #603, with no reviewer named; turn/start sets it for this turn and the rest.
-        await this.request('turn/start', {
+        this.starting = this.request('turn/start', {
           threadId: this.threadId, input, approvalsReviewer: APPROVALS_REVIEWER, ...(this.model ? { model: this.model } : {}), ...(this.effort ? { effort: this.effort } : {}),
         });
+        try {
+          await this.starting;
+        } finally {
+          this.starting = null;
+        }
       }
     } catch (e) {
       this.ended(e as Error);
     }
   }
 
-  async interrupt(): Promise<void> {
+  /** Whether a turn was found to interrupt (issue #609: a Pause that found none says so). */
+  async interrupt(): Promise<boolean> {
     let turn = this.turnId;
+    // Asked just after turn/start (self-check of #609, finding 2): its answer names the turn.
+    if (!turn && this.starting) turn = (await this.starting.catch(() => null))?.turn?.id ?? this.turnId;
     // Reattached mid-turn: the running turn is asked of Codex.
     if (!turn && this.threadId) {
       const r = await this.request('thread/read', { threadId: this.threadId, includeTurns: true }).catch(() => null);
       turn = (r?.thread?.turns ?? []).findLast((t: any) => t.status === 'inProgress')?.id ?? null;
     }
-    if (turn) await this.request('turn/interrupt', { threadId: this.threadId, turnId: turn });
+    if (!turn) return false;
+    await this.request('turn/interrupt', { threadId: this.threadId, turnId: turn });
+    return true;
   }
 
   /** From the next turn: turn/start carries the model and effort, which stay for the turns after it. */
