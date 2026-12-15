@@ -97,8 +97,6 @@ let sourcesExercised = false;
 let nudgesExercised = false;
 /** The EXERCISED line of issue #626, once per run. */
 let windowsCodexExercised = false;
-/** The EXERCISED line of issue #650, once per run. */
-let liveSensitiveExercised = false;
 /** The EXERCISED line of issues #143 and #144, once per run. */
 let pinnedMergeExercised = false;
 /** The EXERCISED line of issue #145, once per run. */
@@ -2800,10 +2798,6 @@ export class Session {
         });
       }
       return;
-    }
-    if (!liveSensitiveExercised) {
-      liveSensitiveExercised = true;
-      exercisedLine(`EXERCISED #650 a running Codex manager's hook given the project's changed sensitive list (${this.id})`);
     }
   }
 
