@@ -541,7 +541,13 @@ test("a Codex manager's retry made before its Allow once reached it is held with
   assert.equal(runHook(env, `${DEPLOY} --all`, 'exec-e3')?.permissionDecision, 'deny');
   c.codexSays(hookBlocked);
   await waitUntil(() => t.refusals('cm-early').length === 2);
-  // The answer goes in with the manager's next prompt: that exact command passes the hook, and its approval runs once.
+  // The grant waits for the answer's delivery: until then that exact command is still held, so its allow (HOOK_ALLOW_MS)
+  // starts with the manager's word to retry, not at the early retry.
+  assert.equal(runHook(env, DEPLOY, 'exec-e5')?.permissionDecision, 'deny', 'not let past the hook before the answer goes in');
+  takeHeld(env[HOOK_STATE_VAR]!); // that probe's note, not reported here
+  // The answer goes in as delivery sends it (marked delivered, then the prompt): that exact command passes the hook, and
+  // its approval runs once.
+  t.store.markDelivered([q.id]);
   c.start.prompts.push('Martin allowed it once.');
   await c.nextSent((m) => m.method === 'turn/start');
   assert.equal(runHook(env, DEPLOY, 'exec-e4'), null, 'the retry on the answer passes the hook');
