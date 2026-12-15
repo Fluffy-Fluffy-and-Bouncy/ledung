@@ -9,6 +9,9 @@ together, are in [CHANGELOG.md](CHANGELOG.md). Online: https://projectledung.com
 ([docs/changes/README.md](docs/changes/README.md)); `npm run publish:dev` and `npm run publish:public` fold them in
 here under the version they publish, and push the result to main.
 
+## v6.22 — 2026-12-14 14:12 CET
+- A change to a project's sensitive list now reaches its running sessions at once: a running Codex manager holds a newly added pattern on its next command, and stops holding a removed one, without a stop and resume (#650)
+
 ## v6.21 — 2026-12-14 10:53 CET
 - Codex managers on Windows start when Ledung's data folder's path has a space (a user name like `Jane Doe`): the check's launcher is given by its short 8.3 path; with no short path the manager still refuses, saying why (#649)
 

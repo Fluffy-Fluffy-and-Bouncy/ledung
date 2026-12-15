@@ -675,6 +675,81 @@ test("on Windows a real launcher in a folder whose path has a space runs by its 
   assert.equal(await windowsShortPath(path.join(dir, 'gone.cmd')), null);
 });
 
+test("a pattern added to the sensitive list while a Codex manager runs is held on its next command, and one taken out stops being held, with no restart (#650)", async () => {
+  const t = setup();
+  const j = judgeOf(() => ({ verdict: 'allow', reason: 'ordinary' }));
+  const s = t.make('cm-live', { judge: j.judge });
+  const c = await connect(s);
+  const env = c.extra.hook!.env;
+  const HOSTNAME = String.raw`\bhostname\b`;
+  const list = (commandPatterns: string[]) => ({ commandPatterns, pathPatterns: [String.raw`(^|[\\/])\.env$`], mcpTools: [] });
+  // Before: the command the issue's evidence added mid-run (#648's step 4) passes the hook; the project's deploy is held.
+  assert.equal(runHook(env, 'hostname', 'exec-l1'), null);
+  assert.equal(runHook(env, DEPLOY, 'exec-l2')?.permissionDecision, 'deny');
+  // Added while it runs: held on the next command, by the same hook process line, with no restart of the manager.
+  s.setSensitive(list([MERGE_SENSITIVE, SHIP_SENSITIVE, DEPLOY_SENSITIVE, HOSTNAME]));
+  const held = runHook(env, 'hostname', 'exec-l3');
+  assert.equal(held?.permissionDecision, 'deny');
+  assert.match(held!.permissionDecisionReason, /sensitive list, so only Martin can allow it/);
+  // Ledung's own approval check reads the new list too: the person's prompt, never the judge.
+  const asked = c.approve(zsh('hostname'), 'exec-l4');
+  await tick();
+  const p = t.store.pendingPermissions().find((x) => x.sessionId === 'cm-live');
+  assert.equal(p?.addressedTo, 'user');
+  assert.ok(p?.sensitive);
+  s.decide(p!.id, { behavior: 'deny' }, 'user');
+  assert.equal(await asked.answer(), 'decline');
+  assert.deepEqual(j.seen, [], 'a sensitive command never reaches the judge');
+  // Taken out while it runs: deploy is no longer held by the hook, nor asked of the person; hostname still is.
+  s.setSensitive(list([MERGE_SENSITIVE, SHIP_SENSITIVE, HOSTNAME]));
+  assert.equal(runHook(env, DEPLOY, 'exec-l5'), null);
+  assert.equal(runHook(env, 'hostname', 'exec-l6')?.permissionDecision, 'deny');
+  assert.equal(await c.approve(zsh(DEPLOY), 'exec-l7').answer(), 'accept');
+  assert.deepEqual((j.seen as JudgeRequest[]).map((r) => r.input.command), [DEPLOY], 'taken out, it is an ordinary command the judge decides');
+});
+
+test("a new sensitive list the hook's state file can't take holds every command when the file can be taken away, and is said in the transcript when it can't (#650 self-check finding 2)", async (t) => {
+  const tt = setup();
+  const s = tt.make('cm-fail');
+  const c = await connect(s);
+  const env = c.extra.hook!.env;
+  const file = env[HOOK_STATE_VAR]!;
+  const list = (commandPatterns: string[]) => ({ commandPatterns, pathPatterns: [], mcpTools: [] });
+  const said = () => tt.events('cm-fail').filter((e) => /could not give this manager's check of its commands the project's new sensitive list/.test(e));
+  // Premise: an ordinary command passes and nothing is said.
+  assert.equal(runHook(env, 'echo hi', 'exec-f1'), null);
+  // The write fails (its temporary file can't be opened: a folder is in its place), the file is taken away: the hook
+  // holds every command, the ordinary one too, saying it could not read its check.
+  const temp = `${file}.${process.pid}.tmp`;
+  fs.mkdirSync(temp);
+  try {
+    s.setSensitive(list([String.raw`\bhostname\b`]));
+  } finally {
+    fs.rmSync(temp, { recursive: true, force: true });
+  }
+  assert.equal(fs.existsSync(file), false);
+  const held = runHook(env, 'echo hi', 'exec-f2');
+  assert.equal(held?.permissionDecision, 'deny');
+  assert.match(held!.permissionDecisionReason, /could not read its check of this manager's commands/);
+  assert.deepEqual(said(), [], 'taken away, the hook fails closed: nothing to tell');
+  // Written again (positive branch of the write): the new list, and the ordinary command passes.
+  s.setSensitive(list([String.raw`\bhostname\b`]));
+  assert.equal(runHook(env, 'echo hi', 'exec-f3'), null);
+  assert.equal(runHook(env, 'hostname', 'exec-f4')?.permissionDecision, 'deny');
+  // Neither written nor taken away (its folder can't be changed): the old list stays, and the transcript says so.
+  if (process.platform === 'win32') return t.skip('a folder made read-only by its mode is not one on Windows');
+  const dir = path.dirname(file);
+  fs.chmodSync(dir, 0o500);
+  try {
+    s.setSensitive(list([String.raw`\bhostname\b`, DEPLOY_SENSITIVE]));
+  } finally {
+    fs.chmodSync(dir, 0o700);
+  }
+  assert.equal(runHook(env, DEPLOY, 'exec-f5'), null, 'the old list: deploy is not on it');
+  assert.equal(said().length, 1);
+  assert.match(said()[0]!, /until it is stopped and resumed, its commands are checked against the old list/);
+});
+
 test("the Windows launcher runs Node on the hook's script and prints the deny when that fails, with nothing of cmd.exe's own on stdout (#639)", () => {
   const text = hookLauncher(String.raw`C:\Program Files\nodejs\node.exe`, String.raw`C:\a%b\codex-hook.js`);
   // Batch files read `%` as a variable, so it is doubled; every line ends CRLF; `@echo off` keeps cmd.exe from printing
