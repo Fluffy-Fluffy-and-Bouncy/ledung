@@ -95,8 +95,6 @@ let staleToolsExercised = false;
 let sourcesExercised = false;
 /** The EXERCISED line of issue #405, once per run. */
 let nudgesExercised = false;
-/** The EXERCISED line of issue #626, once per run. */
-let windowsCodexExercised = false;
 /** The EXERCISED line of issues #143 and #144, once per run. */
 let pinnedMergeExercised = false;
 /** The EXERCISED line of issue #145, once per run. */
@@ -114,8 +112,6 @@ export const CODEX_STALE_TOOLS_NOTE =
   "Ledung was updated after this Codex thread's tools were loaded, so your Ledung tools may lack new parameters or tools. Codex takes tools only when a thread starts, so a restart or resume keeps the old ones: a clear (clear_self) or a new session brings the new tools.";
 /** A Codex manager's away line about merges (#606): the form away mode runs one in, which Codex must send itself. */
 export const CODEX_AWAY_MERGE_LINE = 'Send a merge as `gh pr merge <PR link> --match-head-commit <head sha>`: away mode runs one only pinned to the head its floors were read at, and Ledung tells you the exact command when yours differs.';
-/** #606's EXERCISED line, once per run: a Codex manager's ordinary approval was decided by the judge. */
-let judgeExercised = false;
 /**
  * How long Ledung's allow of a command its hook held lets that exact command past the hook (issue #631): Codex may run
  * it in its sandbox first and then ask to run it outside, two calls the hook sees for one.
@@ -1758,12 +1754,6 @@ export class Session {
         throw new Error(`Ledung could not set up its check of this Codex manager's sensitive commands (${(e as Error).message}), so the manager did not start.`);
       }
     }
-    // Past every start check on Windows (issue #626): the program found through npm's shim, the sandbox held under
-    // the `:root` profile with the elevated Windows sandbox.
-    if (process.platform === 'win32' && !windowsCodexExercised) {
-      windowsCodexExercised = true;
-      exercisedLine(`EXERCISED #626 a Codex session passed its start checks on Windows (program ${path.basename(program)}, sandbox held under :root)`);
-    }
     this.update({ claudeProgram: null, effort: null });
   }
 
@@ -2717,10 +2707,6 @@ export class Session {
     if (opts.signal.aborted) return { behavior: 'deny', message: 'The request was withdrawn.' };
     const call = judgedCall(toolName, input);
     console.log(`Judge of Codex manager ${this.id}: ${v.verdict === 'allow' ? 'allowed' : 'referred'} ${call}: ${v.reason}`);
-    if (!judgeExercised) {
-      judgeExercised = true;
-      exercisedLine(`EXERCISED #606 a Codex manager's ordinary approval decided by the judge (${v.verdict})`);
-    }
     if (v.verdict === 'allow') {
       this.record('event', { text: `Allowed by the judge: ${call}. ${v.reason}` });
       return { behavior: 'allow', updatedInput: input };
