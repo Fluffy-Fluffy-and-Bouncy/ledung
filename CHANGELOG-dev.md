@@ -9,6 +9,11 @@ together, are in [CHANGELOG.md](CHANGELOG.md). Online: https://projectledung.com
 ([docs/changes/README.md](docs/changes/README.md)); `npm run publish:dev` and `npm run publish:public` fold them in
 here under the version they publish, and push the result to main.
 
+## v6.24 — 2026-12-15 11:48 CET
+- On a computer that trusts this one's screen, its tab pairs itself again when its pairing is lost, with no code and no press; pairing a window again replaces that window's earlier device in Settings → Phones (#663)
+- The not-paired page and the Pair through the link bar say that each browser, and the Ledung app, pairs on its own (#663)
+- The desktop app writes a renewed pairing to disk at once, and when hidden or quit, so a Force Quit right after a renewal no longer loses a computer tab's pairing (#663)
+
 ## v6.23 — 2026-12-15 11:23 CET
 - Someone with only Codex, and no Claude Code, can set up Ledung: the first check names Claude Code and Codex, passes with either, can switch Codex on, and without Claude Code the setup goes on with Ledung's own forms instead of the Helper (#612)
 - A project's agent is in its settings (General → Its agent): New session in the sidebar and its manager's workers run on it, and its manager's start offers it first; with only Codex here, a new project runs on Codex (#612)
