@@ -230,32 +230,68 @@ export class Secrets {
       .map((e) => ({ forms: [...new Set([e.value, JSON.stringify(e.value).slice(1, -1)])], mark: `🔑${e.name}` }));
   }
 
-  /** Text with every secret's exact value replaced by 🔑name, also as it reads inside JSON in the text. */
-  blank(text: string): string {
-    let out = text;
-    for (const b of this.blanks) for (const f of b.forms) if (out.includes(f)) out = out.split(f).join(b.mark);
-    return out;
+  /** Every place a value stands in the text, in either form, overlapping ones included; by start, longest first. */
+  private occurrences(text: string): { start: number; end: number; mark: string }[] {
+    const found: { start: number; end: number; mark: string }[] = [];
+    for (const b of this.blanks) {
+      for (const f of b.forms) {
+        for (let i = text.indexOf(f); i >= 0; i = text.indexOf(f, i + 1)) found.push({ start: i, end: i + f.length, mark: b.mark });
+      }
+    }
+    return found.sort((a, b) => a.start - b.start || b.end - a.end);
   }
 
   /**
-   * Blanked text that is still being written (a streamed reply): an end that could be the start of a value is left
-   * off too, so no frame shows part of a value before the rest arrives and blanks it (code review round 3 of #575).
-   * The end is found on the raw text, before blanking: a value that starts with another would otherwise lose its
-   * start to the shorter value's 🔑name and then stream in the open (code review round 4 of #575).
+   * Text with every secret's exact value replaced by 🔑name, also as it reads inside JSON in the text. Every
+   * character of every occurrence is covered, so values that overlap (one ending with the start of another) leave no
+   * piece of either: replacing one value at a time would break the other and show the rest (code review round 5 of
+   * #575). A value inside a longer one is covered by the longer one's name.
+   */
+  blank(text: string): string {
+    const found = this.occurrences(text);
+    if (!found.length) return text;
+    let out = '';
+    let at = 0;
+    let lastMark = '';
+    for (const o of found) {
+      if (o.end <= at) continue;
+      if (o.start >= at) {
+        out += text.slice(at, o.start);
+        lastMark = '';
+      }
+      if (o.mark !== lastMark) out += o.mark;
+      lastMark = o.mark;
+      at = o.end;
+    }
+    return out + text.slice(at);
+  }
+
+  /**
+   * Blanked text that is still being written (a streamed reply). It is cut where no value can be split, then
+   * blanked, so no frame shows part of a value before the rest arrives (code review rounds 3–5 of #575):
+   * - the cut starts before the longest end that could be the start of a value, found on the raw text (a value that
+   *   starts with another would otherwise lose its start to the shorter one's 🔑name, round 4);
+   * - while a complete value spans the cut, the cut moves back to that value's start, until none does: its end may
+   *   look like a value's start (`Zebra-9931-Z`, or `alpha-secret-k` before `k9-other-value`), and cutting through it
+   *   would leave the rest unblanked (round 5).
    */
   blankUnfinished(text: string): string {
-    let cut = 0;
+    let held = 0;
     for (const b of this.blanks) {
       for (const f of b.forms) {
-        for (let k = Math.min(f.length - 1, text.length); k > cut; k--) {
+        for (let k = Math.min(f.length - 1, text.length); k > held; k--) {
           if (text.endsWith(f.slice(0, k))) {
-            cut = k;
+            held = k;
             break;
           }
         }
       }
     }
-    return this.blank(cut ? text.slice(0, -cut) : text);
+    let cut = text.length - held;
+    // From the last start back, one pass is enough: once passed, an occurrence starts at or after the cut for good.
+    const found = this.occurrences(text);
+    for (const o of found.reverse()) if (o.start < cut && o.end > cut) cut = o.start;
+    return this.blank(text.slice(0, cut));
   }
 
   /**
