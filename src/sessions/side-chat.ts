@@ -152,12 +152,19 @@ export function plainError(message: string): string {
   return `The side chat couldn't reply: ${message}`;
 }
 
-/**
- * The id a question's side chat runs under: its hosts' ids start with it, and in a container it is the tag the fork's
- * processes carry, so stopping the fork never touches the asker's (#575, code review of fix round 2).
- */
+/** What a question's side chat hosts' ids start with (#575, code review of fix round 2). */
 export function sideChatHostId(questionId: number): string {
   return `side-chat-${questionId}`;
+}
+
+/**
+ * The id one turn's fork runs under, from that turn's host id: in a container it is the tag its processes, pid file and
+ * stop go by. One per turn, so a turn's delayed stop can't delete the next turn's pid file; it ends in a separator, as a
+ * `!` command's tag does, since the stop matches the tag as a prefix and side chat 5's must not reach 57's (code review
+ * round 2 of fix round 3).
+ */
+export function sideChatRunId(hostId: string): string {
+  return `${hostId}-`;
 }
 
 /** Deletes the logs of a side chat's earlier hosts, all but `keep`'s; one a host still writes to stays. */
@@ -206,8 +213,8 @@ export interface SideChatDeps {
   /** Why the question's side chat can't be used, or null (a Codex session, the helper, a question Ledung wrote…). */
   unavailable: (q: QuestionInfo, asker: QuestionInfo) => string | null;
   /** What a fork of the session runs with; throws a readable error. */
-  /** `questionId`: the fork runs under an id of its own (sideChatHostId), never the asker's. */
-  launchFor: (askerId: string, questionId: number) => Promise<SideChatLaunch>;
+  /** `runId`: the id this turn's fork runs under (sideChatRunId), never the asker's. */
+  launchFor: (askerId: string, runId: string) => Promise<SideChatLaunch>;
   /** Puts the note into the asker's conversation as the person's own message. */
   sendNote: (askerId: string, text: string, here: boolean) => Promise<void>;
   /** The asker's context in tokens, as Ledung last saw it. */
@@ -339,7 +346,9 @@ export class SideChats {
   private async turn(questionId: number, row: SideChatRow, run: Running, prompt: string): Promise<void> {
     const { store } = this.deps;
     this.changed(questionId);
-    const launch = await this.deps.launchFor(row.askerId, questionId);
+    // A host of its own per turn (the last one may still be closing); the earlier turns' logs go (code review note 1).
+    const hostId = `${sideChatHostId(questionId)}-${Date.now()}`;
+    const launch = await this.deps.launchFor(row.askerId, sideChatRunId(hostId));
     if (run.stopped) return;
     const folder = launch.runner.cwd;
     const local = launch.runner.kind === 'local';
@@ -355,8 +364,6 @@ export class SideChats {
       // Kept open until the result, as a session's input is.
       await ended;
     }
-    // A host of its own per turn (the last one may still be closing); the earlier turns' logs go (code review note 1).
-    const hostId = `${sideChatHostId(questionId)}-${Date.now()}`;
     const connect: typeof connectHost = this.deps.connect ?? ((id, how, handlers) => {
       dropHostLogs(questionId, id);
       return connectHost(id, how, handlers);

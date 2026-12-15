@@ -8,7 +8,7 @@ import type { Options } from '@anthropic-ai/claude-agent-sdk';
 import { openDatabase } from '../src/store/database.ts';
 import { Store } from '../src/store/store.ts';
 import type { ServerEvent } from '../src/shared/protocol.ts';
-import { askingQuestion, forkPoint, SideChatError, sideChatToolProblem, SideChats, toolLine, type SideChatLaunch } from '../src/sessions/side-chat.ts';
+import { askingQuestion, forkPoint, SideChatError, sideChatHostId, sideChatRunId, sideChatToolProblem, SideChats, toolLine, type SideChatLaunch } from '../src/sessions/side-chat.ts';
 import type { Runner } from '../src/runners/runner.ts';
 import { DockerRunner } from '../src/runners/docker-runner.ts';
 import { containerStopScript } from '../src/host/stop.ts';
@@ -229,28 +229,66 @@ test("in a container the fork runs under a tag of its own, so stopping it leaves
   const asker = { id: 'worker', workDir: '/work/.ledung/worktrees/run-7' } as never;
   const input = { command: 'claude', args: ['--print'], env: { PATH: '/x' } } as never;
   const askerSpec = new DockerRunner(project, 'worker', '/work/.ledung/worktrees/run-7').launchSpec(input);
-  const fork = sideChatRunner(project, asker, 4);
+  const fork = sideChatRunner(project, asker, 'side-chat-4-1000-');
   assert.equal(fork.cwd, '/work/.ledung/worktrees/run-7', "the asker's folder");
   const forkSpec = fork.launchSpec(input);
   const tag = (spec: typeof askerSpec) => (spec.stop as { tag: string }).tag;
   assert.equal(tag(askerSpec), 'ledung-worker');
-  assert.equal(tag(forkSpec), 'ledung-side-chat-4');
-  assert.ok(forkSpec.args.includes('LEDUNG_TAG=ledung-side-chat-4'));
+  assert.equal(tag(forkSpec), 'ledung-side-chat-4-1000-');
+  assert.ok(forkSpec.args.includes('LEDUNG_TAG=ledung-side-chat-4-1000-'));
   assert.ok(!forkSpec.args.includes('LEDUNG_TAG=ledung-worker'));
   assert.ok(!forkSpec.args.join(' ').includes('/tmp/ledung-worker.pid'), "the fork doesn't write the asker's pid file");
   const stop = containerStopScript(tag(forkSpec));
   assert.ok(!stop.includes('ledung-worker'), "the fork's stop neither kills by the asker's tag nor deletes its pid file");
 });
 
-test("the fork's launch is asked for with its question, so it gets that question's own id", async () => {
+/** The processes a container stop script for `tag` would end, out of NUL-separated environments as /proc holds them. */
+function stopMatches(tag: string, environs: Record<string, string>): string[] {
+  const pattern = /grep -l "([^"]+)"/.exec(containerStopScript(tag))![1]!;
+  return Object.entries(environs).filter(([, environ]) => environ.includes(pattern)).map(([name]) => name);
+}
+
+test("each turn's fork gets an id of its own, from its question, so quick turns each keep their pid file", async () => {
+  // Code review round 2 of fix round 3 (#575): the turns of a side chat shared one tag and pid file, and a turn's stop,
+  // not awaited, deletes the pid file 2 s later, so a quick next message's could go.
   const { store, q2 } = setup();
-  const asked: [string, number][] = [];
+  const asked: [string, string][] = [];
   const c = new SideChats({
     store, publish: () => {}, userName: () => 'Simon', unavailable: () => null,
-    launchFor: async (id, questionId) => { asked.push([id, questionId]); return launch(); },
+    launchFor: async (id, runId) => { asked.push([id, runId]); return launch(); },
     sendNote: async () => {}, contextOf: () => 1200, query: standIn([], async () => []) as never,
   });
   c.send(q2.id, 'Why?');
   await settle();
-  assert.deepEqual(asked, [['worker', q2.id]]);
+  c.send(q2.id, 'And then?');
+  await settle();
+  assert.equal(asked.length, 2);
+  assert.deepEqual(asked.map(([id]) => id), ['worker', 'worker']);
+  const [first, second] = asked.map(([, runId]) => runId) as [string, string];
+  for (const runId of [first, second]) assert.match(runId, new RegExp(`^side-chat-${q2.id}-\\d+-$`));
+  assert.notEqual(first, second);
+  const project = { name: 'c', runner: 'docker', container: 'box', pathInContainer: '/work' } as never;
+  const asker = { id: 'worker', workDir: null } as never;
+  const input = { command: 'claude', args: [], env: {} } as never;
+  const [one, two] = [first, second].map((runId) => sideChatRunner(project, asker, runId).launchSpec(input)) as [ReturnType<Runner['launchSpec']>, ReturnType<Runner['launchSpec']>];
+  const pidFile = (spec: typeof one) => `/tmp/${(spec.stop as { tag: string }).tag}.pid`;
+  assert.notEqual(pidFile(one), pidFile(two));
+  assert.ok(!containerStopScript((one.stop as { tag: string }).tag).includes(pidFile(two)), "the first turn's stop leaves the second's pid file");
+});
+
+test("a stop for one side chat doesn't reach another whose id starts with the same digits", () => {
+  // Code review round 2 of fix round 3 (#575): the stop finds processes by a prefix of LEDUNG_TAG, so
+  // ledung-side-chat-5 reached ledung-side-chat-57; the separator at the end of each id keeps them apart.
+  const tagOf = (q: number, at: number) => `ledung-${sideChatRunId(`${sideChatHostId(q)}-${at}`)}`;
+  const env = (tag: string) => `PATH=/usr/bin\0LEDUNG_TAG=${tag}\0HOME=/home/dev\0`;
+  const environs = {
+    'side chat 5': env(tagOf(5, 1000)),
+    'side chat 57': env(tagOf(57, 1000)),
+    'side chat 5, a later turn': env(tagOf(5, 10000)),
+    'side chat 50': env(tagOf(50, 1000)),
+    'side chat 512': env(tagOf(512, 1000)),
+  };
+  assert.deepEqual(stopMatches(tagOf(5, 1000), environs), ['side chat 5']);
+  assert.deepEqual(stopMatches(tagOf(57, 1000), environs), ['side chat 57']);
+  assert.deepEqual(stopMatches(tagOf(5, 10000), environs), ['side chat 5, a later turn']);
 });

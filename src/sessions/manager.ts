@@ -144,7 +144,7 @@ import { CODEX_NEWEST } from '../providers/codex-versions.ts';
 import { stepsText } from '../shared/setup-steps.ts';
 import { usageAccount } from '../usage/recorder.ts';
 import { localSecretsDir, oldLocalSecretsDir } from '../secrets/runtime.ts';
-import { SideChats, SideChatError, sideChatHostId, type SideChatLaunch } from './side-chat.ts';
+import { SideChats, SideChatError, type SideChatLaunch } from './side-chat.ts';
 import { boundarySettings, withBoundary } from './boundary.ts';
 import { airgapEnvironment, airgapSettings, withAirgapSettings, withOthersSettings } from '../projects/lockdown.ts';
 import type { ProposeHandlers, RunHandlers } from './tools.ts';
@@ -361,7 +361,7 @@ export class SessionManager {
     this.sideChats = new SideChats({
       store, publish: this.publish, userName: () => this.config.userName,
       unavailable: (q, asker) => this.sideChatUnavailable(q, asker),
-      launchFor: (id, questionId) => this.sideChatLaunch(id, questionId),
+      launchFor: (id, runId) => this.sideChatLaunch(id, runId),
       // As the person's own message, like one typed in its chat (design, "Send to asker").
       sendNote: (id, text, here) => this.send(id, text, here, undefined, true),
       contextOf: (id) => this.store.getSession(id)?.contextTokens ?? null,
@@ -5726,12 +5726,12 @@ ${firstMessage}`);
    * boundary and the lockdown settings it runs under, and its Claude Code program. Nothing of its profile: the fork has
    * no MCP servers, plugins or settings of the person's (side-chat.ts).
    */
-  private async sideChatLaunch(askerId: string, questionId: number): Promise<SideChatLaunch> {
+  private async sideChatLaunch(askerId: string, runId: string): Promise<SideChatLaunch> {
     const info = this.store.getSession(askerId);
     if (!info) throw new SideChatError('The session that asked is gone, so there is nothing to fork.');
     const project = this.configOf(info);
     const account = project.account ? { name: project.account, env: this.accounts.envFor(project.account, placeOf(project)) } : null;
-    const runner = sideChatRunner(project, info, questionId, this.config.claudeExecutable);
+    const runner = sideChatRunner(project, info, runId, this.config.claudeExecutable);
     await runner.prepare();
     const launch = this.launchSettings(project, info.role);
     const boundary = boundarySettings({ dataDir: userDataDir(), ownLoginFolder: account?.env.CLAUDE_CONFIG_DIR ?? process.env.CLAUDE_CONFIG_DIR ?? null, toolsDenied: [localSecretsDir(userDataDir()), oldLocalSecretsDir(userDataDir())] });
@@ -5821,12 +5821,12 @@ export const NO_LOCKDOWN_KEY = JSON.stringify({ others: null, closed: null });
 
 /** An error whose message is meant for Simon, returned to the page as is. */
 /**
- * The runner a side chat's fork runs with: the asker's project and folder under an id of its own. In a container the id
- * is the tag its pid file, environment and stop go by, so ending a reply ends the fork's processes only, never the
- * asker's (#575, code review of fix round 2).
+ * The runner a side chat's turn runs with: the asker's project and folder under the turn's own id (sideChatRunId). In a
+ * container the id is the tag its pid file, environment and stop go by, so ending a reply ends that turn's processes
+ * only, never the asker's or another side chat's (#575, code reviews of fix rounds 2 and 3).
  */
-export function sideChatRunner(project: ProjectConfig, info: SessionInfo, questionId: number, claude?: string): Runner {
-  return project.runner === 'local' ? new LocalRunner(project, info.workDir, claude) : new DockerRunner(project, sideChatHostId(questionId), info.workDir);
+export function sideChatRunner(project: ProjectConfig, info: SessionInfo, runId: string, claude?: string): Runner {
+  return project.runner === 'local' ? new LocalRunner(project, info.workDir, claude) : new DockerRunner(project, runId, info.workDir);
 }
 
 export class UserError extends Error {}

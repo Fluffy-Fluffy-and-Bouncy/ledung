@@ -3441,6 +3441,9 @@ export class Session {
     if (info.clearDue != null) this.cancelClear(`${this.userName} (wrote to the session)`);
     if (info.status === 'running' || info.status === 'waiting') {
       this.usage.startTurn('user');
+      // A message joining a note's quiet turn makes it an ordinary turn, which tells the manager (code review round 2 of
+      // fix round 3, #575); a note joining a running turn leaves it as it was.
+      if (!quiet) this.quietTurn = false;
       // Not pushInput: this joins the turn already running, whose resume guard must stay (review of #24).
       const input = this.withImages(sent.text, images);
       this.input.push(input.text, {}, input.images);

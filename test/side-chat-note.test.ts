@@ -63,6 +63,15 @@ test('a note that joins a turn already running leaves that turn as it was', () =
   assert.deepEqual(woken, ['mgr']);
 });
 
+test("a message typed during a note's turn makes it an ordinary turn, which tells the manager (code review of #575)", () => {
+  const { session, turn, told, woken } = setup();
+  session.send('From Simon, after a side chat about your question #4:\n\nWait for my answer.', false, [], true);
+  session.send('And look at the tests meanwhile.');
+  turn('Looked.');
+  assert.equal(told().length, 1);
+  assert.deepEqual(woken, ['mgr']);
+});
+
 test('a note held with something else for the same turn wakes the manager as usual', () => {
   const { store, session, turn, told, woken } = setup();
   // Paused: what is sent waits, so the note and the person's message go in as one turn.
