@@ -21,9 +21,14 @@ export const isSetupStep = (v: unknown): v is SetupStepId => typeof v === 'strin
 
 /**
  * Where the first start is. none: never in setup (a Ledung that had projects or sessions before the helper existed);
- * welcome and claude: the plain screens; helper: the helper walks the steps; done: finished or left.
+ * welcome and claude: the plain screens, claude being the check of every agent (its stored name from before #612);
+ * helper: the helper walks the steps; forms: the same steps as the page's own forms, without the helper, which needs
+ * Claude Code (issue #612); done: finished or left.
  */
-export type SetupPhase = 'none' | 'welcome' | 'claude' | 'helper' | 'done';
+export type SetupPhase = 'none' | 'welcome' | 'claude' | 'helper' | 'forms' | 'done';
+
+/** The phases in which the steps are under way, with the helper or with the page's forms (issue #612). */
+export const STEPS_PHASES: readonly SetupPhase[] = ['helper', 'forms'];
 
 /** What is kept in Ledung's data (meta), not the config. */
 export interface SetupState {

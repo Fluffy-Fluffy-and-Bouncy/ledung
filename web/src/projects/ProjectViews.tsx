@@ -146,6 +146,26 @@ function ManagerIdleField(f: FieldProps) {
   );
 }
 
+/**
+ * The agent its sessions run on when started without one (issue #612): New session in the sidebar, and its manager's
+ * workers; its manager's own is picked when it starts. Offered while Codex sessions are on, or while it names another.
+ */
+function AgentField(f: FieldProps & { codex: boolean; container: boolean }) {
+  if ((!f.codex || f.container) && !f.value.agent) return null;
+  const known = f.value.agent === '' || f.value.agent === 'codex';
+  return (
+    <Field name="Its agent" hint="(what New session and its manager's workers run on; its manager's own is picked when it starts)">
+      {(id) => (
+        <select id={id} value={f.value.agent} onChange={setter(f, 'agent')}>
+          <option value="">Claude Code (Anthropic)</option>
+          <option value="codex" disabled={f.container}>Codex (OpenAI){f.container ? ': not in a container project yet' : ''}</option>
+          {!known && <option value={f.value.agent}>{f.value.agent}</option>}
+        </select>
+      )}
+    </Field>
+  );
+}
+
 function ModeField(f: FieldProps) {
   return (
     <Field name="Permissions for new sessions" line={inheritLine(f, 'permissionMode', 'Ask')}>
@@ -723,7 +743,7 @@ export function AddProjectView({ run, onAdded, accounts, defaultAccount, profile
   return (
     <div className="page-view">
       <header className="session-head"><div className="session-head-text"><h2>Add a project</h2>
-        <div className="muted">A project is a folder where Claude Code works, with its settings and one manager.</div></div></header>
+        <div className="muted">A project is a folder where your agents work, Claude Code or Codex, with its settings and one manager.</div></div></header>
       <div className="page-body">
         <div className="segmented" role="tablist">
           <button className={kind === 'local' ? 'on' : ''} onClick={() => setKind('local')}>Folder on this computer</button>
@@ -804,13 +824,15 @@ export function AddProjectView({ run, onAdded, accounts, defaultAccount, profile
  * What is typed is kept while moving between the tab's groups. "What always goes to you" is a group of its own, and the
  * name colours, moved here from the manager's ⚙, still save at once.
  */
-export function ProjectSettingsView({ view, project, projects, run, onOpen, onRemoved, onRenamed, onWorkflow, accounts, profiles, board, lockdownB, userName }: {
+export function ProjectSettingsView({ view, project, projects, run, onOpen, onRemoved, onRenamed, onWorkflow, accounts, profiles, board, lockdownB, userName, codex = false }: {
   view: string; board: BoardStatus | null; project: ProjectInfo; projects: ProjectInfo[]; run: Run; onOpen: (view: string) => void; onRemoved: () => void;
   /** After a rename: the view to open, the same group under the new name. */
   onRenamed: (view: string) => void;
   /** Opens the project's workflow page, its drawn process (issue #310). */
   onWorkflow: () => void;
   accounts: AccountInfoView[]; profiles: string[]; lockdownB: string | null;
+  /** Codex sessions are on in the config (issue #612): the agent field is offered. */
+  codex?: boolean;
   /** The person's name, for the signature's preview (issue #513). */
   userName: string;
 }) {
@@ -891,6 +913,7 @@ export function ProjectSettingsView({ view, project, projects, run, onOpen, onRe
           <p className="muted mono tab-where">{project.where}</p>
           <div className="form">
             <NameField {...f} />
+            <AgentField {...f} codex={codex} container={container} />
             <AccountField {...f} accounts={accounts} container={container} />
             <ModelFields {...f} />
             <ModeField {...f} />
@@ -991,8 +1014,9 @@ export function ProjectSettingsView({ view, project, projects, run, onOpen, onRe
 export function ProjectStartView({ project, run, onStarted, codex = false }: { project: ProjectInfo; run: Run; onStarted: (id: string) => void; codex?: boolean }) {
   const typing = usePlainTyping();
   const [text, setText] = useState('');
-  // The manager's agent (#606), offered while Codex sessions are on in the config.
-  const [agent, setAgent] = useState<'claude' | 'codex'>('claude');
+  // The manager's agent (#606), offered while Codex sessions are on in the config; first the project's own agent, so a
+  // project on Codex gets a Codex manager unless the person picks Claude Code (issue #612).
+  const [agent, setAgent] = useState<'claude' | 'codex'>(project.agent === 'codex' ? 'codex' : 'claude');
   return (
     <LockdownFrame level={frameLevel(project)} fill>
       <div className="page-view">
