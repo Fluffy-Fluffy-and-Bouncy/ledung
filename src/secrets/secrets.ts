@@ -240,21 +240,22 @@ export class Secrets {
   /**
    * Blanked text that is still being written (a streamed reply): an end that could be the start of a value is left
    * off too, so no frame shows part of a value before the rest arrives and blanks it (code review round 3 of #575).
+   * The end is found on the raw text, before blanking: a value that starts with another would otherwise lose its
+   * start to the shorter value's 🔑name and then stream in the open (code review round 4 of #575).
    */
   blankUnfinished(text: string): string {
-    const out = this.blank(text);
     let cut = 0;
     for (const b of this.blanks) {
       for (const f of b.forms) {
-        for (let k = Math.min(f.length - 1, out.length); k > cut; k--) {
-          if (out.endsWith(f.slice(0, k))) {
+        for (let k = Math.min(f.length - 1, text.length); k > cut; k--) {
+          if (text.endsWith(f.slice(0, k))) {
             cut = k;
             break;
           }
         }
       }
     }
-    return cut ? out.slice(0, -cut) : out;
+    return this.blank(cut ? text.slice(0, -cut) : text);
   }
 
   /**

@@ -214,6 +214,30 @@ test('a fork that fails says so in plain words, and Try again sends the same wor
   assert.equal(calls.length, 2);
 });
 
+test('Try again sends the words as typed, not the stored text with a locked value blanked (code review round 4 of #575)', async () => {
+  const { store, q2 } = setup();
+  store.setBlanker({ text: (s) => s.split('hunter2-xyz').join('🔑db'), deep: (d) => d });
+  const prompts: string[] = [];
+  let fail = true;
+  const query = ((args: { prompt: AsyncIterable<unknown> }) => {
+    async function* run() {
+      for await (const m of args.prompt) { prompts.push(JSON.stringify(m)); break; }
+      if (fail) throw new Error('boom');
+      yield { type: 'assistant', message: { id: 'y', content: [{ type: 'text', text: 'Here.' }] } };
+      yield { type: 'result', subtype: 'success', is_error: false, num_turns: 1 };
+    }
+    return Object.assign(run(), { close: () => {} });
+  }) as never;
+  const c = chats(store, query);
+  c.send(q2.id, 'Is hunter2-xyz the right one?');
+  await settle();
+  assert.equal(c.info(q2.id).messages[0]?.text, 'Is 🔑db the right one?', 'stored blanked');
+  fail = false;
+  c.send(q2.id, '', true);
+  await settle();
+  assert.ok(prompts[1]!.includes('Is hunter2-xyz the right one?'), 'the retry carries the typed words');
+});
+
 test('only an open question addressed to the person has a side chat', () => {
   const { store, q1, q2 } = setup();
   const c = chats(store, standIn([], async () => []));

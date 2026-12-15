@@ -231,6 +231,20 @@ test('blanking text still being written: a value is blanked, and an end that cou
   assert.equal(secrets.blankUnfinished('ab'), 'ab', 'values too short to blank are not held back either');
 });
 
+test('blanking text still being written: a value that starts with another shows no part of either at any point (code review round 4 of #575)', async () => {
+  const secrets = Secrets.memory();
+  await secrets.add(S1, 'short', 'hunter2', 'session');
+  await secrets.add(S1, 'long', 'hunter2-prod-xyz9', 'session');
+  const reply = 'Your value is hunter2-prod-xyz9.';
+  const allowed = (frame: string) => 'Your value is '.startsWith(frame) || frame === 'Your value is 🔑long' || frame === 'Your value is 🔑long.';
+  for (let i = 0; i <= reply.length; i++) {
+    const frame = secrets.blankUnfinished(reply.slice(0, i));
+    assert.ok(allowed(frame), `after ${i} characters the page would show ${JSON.stringify(frame)}`);
+  }
+  assert.equal(secrets.blankUnfinished(reply), 'Your value is 🔑long.');
+  assert.equal(secrets.blankUnfinished('Short hunter2 then'), 'Short 🔑short then', 'the shorter one alone is still blanked');
+});
+
 test('blanking never touches the structure of what is stored: a value that is a number, a key or true changes only strings', async () => {
   const secrets = Secrets.memory();
   await secrets.add(S1, 'pin', '1234', 'session');

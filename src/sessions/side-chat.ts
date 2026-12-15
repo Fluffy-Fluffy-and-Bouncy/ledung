@@ -245,6 +245,8 @@ interface Running {
 export class SideChats {
   private readonly deps: SideChatDeps;
   private readonly running = new Map<number, Running>();
+  /** The person's last words as typed, kept only while trying them again may be needed. */
+  private readonly typed = new Map<number, string>();
   private readonly line: (() => void)[] = [];
 
   constructor(deps: SideChatDeps) {
@@ -299,7 +301,9 @@ export class SideChats {
       const said = store.sideChatMessages(questionId);
       const last = said.filter((m) => m.kind === 'simon').at(-1);
       if (!last || said.at(-1)?.kind !== 'error') throw new SideChatError('There is nothing to try again.');
-      words = last.text;
+      // The stored text has locked values blanked, so the words as typed are sent again when Ledung still has them
+      // (code review round 4 of #575, small point).
+      words = this.typed.get(questionId) ?? last.text;
     }
     if (!words) throw new SideChatError('The message is empty.');
     if (words.length > SIDE_CHAT_TEXT_MAX) throw new SideChatError(`The message is longer than ${SIDE_CHAT_TEXT_MAX} characters.`);
@@ -316,7 +320,10 @@ export class SideChats {
       store.createSideChat({ questionId, askerId: asker.sessionId, conversation, forkAt: point?.uuid ?? null });
       row = store.sideChat(questionId)!;
     }
-    if (!again) store.addSideChatMessage(questionId, 'simon', words);
+    if (!again) {
+      store.addSideChatMessage(questionId, 'simon', words);
+      this.typed.set(questionId, words);
+    }
     const run: Running = { stage: 'waiting', connection: null, close: null, stopped: false, stream: '', lastStream: 0, streamTimer: null };
     this.running.set(questionId, run);
     const first = !row.forkId;
@@ -326,6 +333,7 @@ export class SideChats {
       .catch((e) => { if (!run.stopped) store.addSideChatMessage(questionId, 'error', plainError((e as Error).message)); })
       .finally(() => {
         this.running.delete(questionId);
+        if (store.sideChatMessages(questionId).at(-1)?.kind !== 'error') this.typed.delete(questionId);
         if (run.streamTimer) clearTimeout(run.streamTimer);
         this.deps.publish({ type: 'sideChatStream', questionId, text: '' });
         this.changed(questionId);
