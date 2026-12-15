@@ -518,6 +518,43 @@ test("a Codex manager's sensitive command that Codex's sandbox would run unasked
   assert.equal(j.seen.length, 0);
 });
 
+test("a Codex manager's retry made before its Allow once reached it is held without a second question, and the answer's retry runs once (#655)", async () => {
+  const t = setup();
+  const c = await connect(t.make('cm-early'));
+  const env = c.extra.hook!.env;
+  const early = (id: string) => t.events(id).filter((e) => e.startsWith(`Codex ran \`${DEPLOY}\` again before Martin's Allow once`));
+  assert.equal(runHook(env, DEPLOY, 'exec-e1')?.permissionDecision, 'deny');
+  c.codexSays(hookBlocked);
+  await waitUntil(() => t.refusals('cm-early').length === 1);
+  const q = t.refusals('cm-early')[0]!;
+  // The person's Allow once, while the manager's turn still runs: the answer waits, undelivered.
+  t.store.answerQuestion(q.id, 'Allow once', 'user');
+  assert.ok(t.store.undeliveredAnswers('cm-early').some((a) => a.id === q.id), 'premise: the answer has not reached the manager');
+  // The manager retries in that moment: still held (the answer hasn't let it past yet), and no second question.
+  assert.equal(runHook(env, DEPLOY, 'exec-e2')?.permissionDecision, 'deny');
+  c.codexSays(hookBlocked);
+  await waitUntil(() => early('cm-early').length === 1 || t.refusals('cm-early').length > 1);
+  assert.equal(t.refusals('cm-early').length, 1, 'no second question for the same command');
+  assert.equal(early('cm-early').length, 1, 'the early retry was routed, and recorded as one');
+  assert.ok(!t.store.undeliveredInbox('cm-early').some((i) => i.text.includes('Run it again')), 'no second word to retry: the answer is that word');
+  // Positive branch of the same probe: another command, which the person did not allow, held in the same moment, is asked.
+  assert.equal(runHook(env, `${DEPLOY} --all`, 'exec-e3')?.permissionDecision, 'deny');
+  c.codexSays(hookBlocked);
+  await waitUntil(() => t.refusals('cm-early').length === 2);
+  // The grant waits for the answer's delivery: until then that exact command is still held, so its allow (HOOK_ALLOW_MS)
+  // starts with the manager's word to retry, not at the early retry.
+  assert.equal(runHook(env, DEPLOY, 'exec-e5')?.permissionDecision, 'deny', 'not let past the hook before the answer goes in');
+  takeHeld(env[HOOK_STATE_VAR]!); // that probe's note, not reported here
+  // The answer goes in as delivery sends it (marked delivered, then the prompt): that exact command passes the hook, and
+  // its approval runs once.
+  t.store.markDelivered([q.id]);
+  c.start.prompts.push('Martin allowed it once.');
+  await c.nextSent((m) => m.method === 'turn/start');
+  assert.equal(runHook(env, DEPLOY, 'exec-e4'), null, 'the retry on the answer passes the hook');
+  assert.equal(await c.approve(zsh(DEPLOY), 'exec-e4').answer(), 'accept');
+  assert.equal(t.refusals('cm-early').length, 2, 'still no question for the allowed command');
+});
+
 test("a Codex manager's hook-held command while away is away mode's: a held one is a question, as any sensitive command of a manager", async () => {
   const t = setup();
   const c = await connect(t.make('cm-away'));

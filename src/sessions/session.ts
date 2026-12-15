@@ -95,8 +95,6 @@ let staleToolsExercised = false;
 let sourcesExercised = false;
 /** The EXERCISED line of issue #405, once per run. */
 let nudgesExercised = false;
-/** The EXERCISED line of issue #626, once per run. */
-let windowsCodexExercised = false;
 /** The EXERCISED line of issues #143 and #144, once per run. */
 let pinnedMergeExercised = false;
 /** The EXERCISED line of issue #145, once per run. */
@@ -114,8 +112,8 @@ export const CODEX_STALE_TOOLS_NOTE =
   "Ledung was updated after this Codex thread's tools were loaded, so your Ledung tools may lack new parameters or tools. Codex takes tools only when a thread starts, so a restart or resume keeps the old ones: a clear (clear_self) or a new session brings the new tools.";
 /** A Codex manager's away line about merges (#606): the form away mode runs one in, which Codex must send itself. */
 export const CODEX_AWAY_MERGE_LINE = 'Send a merge as `gh pr merge <PR link> --match-head-commit <head sha>`: away mode runs one only pinned to the head its floors were read at, and Ledung tells you the exact command when yours differs.';
-/** #606's EXERCISED line, once per run: a Codex manager's ordinary approval was decided by the judge. */
-let judgeExercised = false;
+/** Why a Codex turn Pause interrupted is not done (issue #609): the manager's note waits, as for background work. */
+const PAUSED_TURN = 'it was paused mid-turn and picks up where it stopped when resumed';
 /**
  * How long Ledung's allow of a command its hook held lets that exact command past the hook (issue #631): Codex may run
  * it in its sandbox first and then ask to run it outside, two calls the hook sees for one.
@@ -584,6 +582,10 @@ export class Session {
 
   /** Tool calls waiting while the session is paused. */
   private pauseWaiters: (() => void)[] = [];
+  /** Pause interrupted this Codex turn (issue #609): its end is no "done" for the manager. */
+  private pausedTurn = false;
+  /** The reply of a turn whose end was told quietly as paused, until the interrupt is known to have reached it (#609). */
+  private quietedReply: string | null = null;
   private readonly remote: RemoteControl | null;
   private readonly openQuery: typeof query | undefined;
   private readonly board: Boards | null;
@@ -1627,10 +1629,14 @@ export class Session {
    * What Ledung's instructions to this session are made of (tools.ts instructions()): read on every launch, and by the
    * refresh check (issue #546), so both say the same. `flow` decides what a failed read of the project's flow gives.
    */
-  private async instructionFacts(flow: (read: Promise<string | null>) => Promise<string | null>): Promise<Pick<ToolHandlers, 'userName' | 'role' | 'asksWhom' | 'grant' | 'colours' | 'workflow' | 'board' | 'airgap'>> {
+  private async instructionFacts(flow: (read: Promise<string | null>) => Promise<string | null>): Promise<Pick<ToolHandlers, 'userName' | 'role' | 'asksWhom' | 'grant' | 'colours' | 'workflow' | 'board' | 'airgap' | 'needRefusedCall'>> {
     const role = this.store.getSession(this.id)!.role;
     const manager = this.management.managerOf(this.id);
     return {
+      // Here and not with the other handlers: its line is in the instructions, so the refresh check must see it as the
+      // launch does, or every session is told the line is gone when nothing changed (issue #625).
+      // Claude Code's auto mode refusals only: a Codex session has none in that form (#606).
+      needRefusedCall: this.provider === 'claude' ? (why, which) => this.needRefusedCall(why, which) : undefined,
       userName: this.userName,
       role,
       asksWhom: manager ? `your manager "${manager.title}"` : this.userName,
@@ -1650,7 +1656,8 @@ export class Session {
    */
   async currentInstructions(): Promise<string | null> {
     if (this.helper) return null;
-    return instructions(await this.instructionFacts((flow) => flow) as ToolHandlers);
+    const facts = await this.instructionFacts((flow) => flow);
+    return instructions(facts as ToolHandlers);
   }
 
   /**
@@ -1695,8 +1702,6 @@ export class Session {
       attach: (sources) => attachSources(sources, this.sourceContext()),
       keepFiles: (files) => this.management.keepFiles(this.id, files),
       withdraw: (id, reason) => this.withdraw(id, reason),
-      // Claude Code's auto mode refusals only: a Codex session has none in that form (#606).
-      needRefusedCall: this.provider === 'claude' ? (why, which) => this.needRefusedCall(why, which) : undefined,
       manager: role === 'manager' ? this.managerHandlers() : undefined,
       runs: (this.runs ? await this.runs().catch(() => null) : null) ?? undefined,
       propose: role === 'manager' ? this.propose ?? undefined : undefined,
@@ -1763,12 +1768,6 @@ export class Session {
       } catch (e) {
         throw new Error(`Ledung could not set up its check of this Codex manager's sensitive commands (${(e as Error).message}), so the manager did not start.`);
       }
-    }
-    // Past every start check on Windows (issue #626): the program found through npm's shim, the sandbox held under
-    // the `:root` profile with the elevated Windows sandbox.
-    if (process.platform === 'win32' && !windowsCodexExercised) {
-      windowsCodexExercised = true;
-      exercisedLine(`EXERCISED #626 a Codex session passed its start checks on Windows (program ${path.basename(program)}, sandbox held under :root)`);
     }
     this.update({ claudeProgram: null, effort: null });
   }
@@ -2463,8 +2462,10 @@ export class Session {
       // A real turn ended (not the empty one on resume): tell the manager, unless a question already did.
       if (m.num_turns > 0 && !this.askedThisTurn && !this.quietTurn) {
         // Background work or a wake-up means Claude Code starts the next turn itself: a pause, no wake (2026-10-13).
-        this.management.onTurnFinished(this.id, this.lastReply, pauseReason(this.allBackgroundTasks, this.store.idleFacts(this.id)));
+        if (this.pausedTurn) this.quietedReply = this.lastReply;
+        this.management.onTurnFinished(this.id, this.lastReply, this.pausedTurn ? PAUSED_TURN : pauseReason(this.allBackgroundTasks, this.store.idleFacts(this.id)));
       }
+      this.pausedTurn = false;
       if (m.num_turns > 0) this.refreshBranch();
       this.askedThisTurn = false;
       if (m.num_turns > 0) this.quietTurn = false;
@@ -2724,10 +2725,6 @@ export class Session {
     if (opts.signal.aborted) return { behavior: 'deny', message: 'The request was withdrawn.' };
     const call = judgedCall(toolName, input);
     console.log(`Judge of Codex manager ${this.id}: ${v.verdict === 'allow' ? 'allowed' : 'referred'} ${call}: ${v.reason}`);
-    if (!judgeExercised) {
-      judgeExercised = true;
-      exercisedLine(`EXERCISED #606 a Codex manager's ordinary approval decided by the judge (${v.verdict})`);
-    }
     if (v.verdict === 'allow') {
       this.record('event', { text: `Allowed by the judge: ${call}. ${v.reason}` });
       return { behavior: 'allow', updatedInput: input };
@@ -2818,12 +2815,15 @@ export class Session {
 
   /**
    * The person's Allow once on a command the hook held (issue #631): used up here, as onceOnTap uses one, and the
-   * command let past the hook, so the manager's retry runs.
+   * command let past the hook, so the manager's retry runs. `delivered`: only answers that already reached the manager
+   * (issue #655): one still on its way is claimed when it goes in (promptContext), so its allow starts with the
+   * manager's word to retry, and a retry made before it is held without a second question (codexHookRoute).
    */
-  private claimHookAnswers(): void {
+  private claimHookAnswers(delivered = false): void {
     if (this.store.getSession(this.id)?.role !== 'manager') return;
     const now = Date.now();
     for (const q of this.store.answeredSince(this.id, now - ONCE_GRANT_MS)) {
+      if (delivered && q.deliveredAt === null) continue;
       const r = refusalOf(q);
       if (!r?.codexHook || typeof r.input.command !== 'string' || !onceGrant([q], this.id, r.toolName, r.input, now)) continue;
       if (!this.store.useWord(this.id, `q${q.id}`, ONCE_ACTION)) continue;
@@ -2842,7 +2842,7 @@ export class Session {
       return;
     }
     if (!held.length) return;
-    this.claimHookAnswers();
+    this.claimHookAnswers(true);
     for (const h of held) await this.codexHookRoute(h).catch((e) => console.error(`Codex manager ${this.id}: a held command was not routed: ${(e as Error).message}`));
   }
 
@@ -2861,6 +2861,14 @@ export class Session {
     };
     this.record('event', { text: `Ledung's check held \`${h.command}\` before Codex ran it: it is on the project's sensitive list.` });
     console.log(`Ledung's hook held a command of Codex manager ${this.id}: ${judgedCall('Bash', input)}`);
+    // The person already allowed it once, and the answer waits for the manager's turn to end (issue #655): a retry made
+    // before the answer reached it (Codex 0.175 and 0.177 both) is held, but asks no second question and keeps the
+    // grant, which the answer's delivery claims (promptContext) as it tells the manager to retry, once.
+    const early = onceGrant(this.store.undeliveredAnswers(this.id).filter((q) => refusalOf(q)?.codexHook), this.id, 'Bash', input, Date.now());
+    if (early) {
+      this.record('event', { text: `Codex ran \`${h.command}\` again before ${this.userName}'s Allow once (question #${early.id}) reached it; held, and no new question: the answer tells it to retry, and Ledung's check lets that retry run.` });
+      return;
+    }
     const out = await this.grantChain('Bash', input, opts.toolUseID, {}, true);
     const hook = (out as { hookSpecificOutput?: { permissionDecision?: string; permissionDecisionReason?: string; updatedInput?: Record<string, unknown> } }).hookSpecificOutput;
     let why: string | null = null;
@@ -3562,16 +3570,50 @@ export class Session {
     this.deliver(true);
   }
 
-  /** Pause or resume by hand (step 6). Pausing lets the running command finish; the next tool call waits. */
+  /** Pause or resume by hand (step 6). Pausing lets the running command finish; the next tool call waits. A Codex turn is interrupted (#609). */
   setPaused(paused: boolean, by: string): void {
     const info = this.store.getSession(this.id);
     if (!info || info.paused === paused) return;
     this.update({ paused });
     this.record('event', { text: `${paused ? 'Paused' : 'Resumed'} by ${by}.` });
+    if (paused && this.provider === 'codex' && (this.turnOpen || info.status === 'running' || info.status === 'waiting')) void this.pauseCodexTurn(by);
     if (!paused) {
       for (const w of this.pauseWaiters.splice(0)) w();
       this.deliver();
     }
+  }
+
+  /**
+   * Pause ends a running Codex turn at once (issue #609, Martin's choice P "b — Interrupt the turn", Ledung question
+   * #2587): Codex has no hook that holds a call it runs without asking, so only turn/interrupt stops it. A command
+   * already running finishes (seen with Codex 0.175.0), as under a Claude pause; nothing after it runs. The note waits
+   * in the inbox, which a paused session doesn't get, so it arrives with Resume and the session picks up from it.
+   */
+  private async pauseCodexTurn(by: string): Promise<void> {
+    if (!this.agent || this.stopping) return;
+    this.pausedTurn = true;
+    this.quietedReply = null;
+    let why: string | null = null;
+    try {
+      if (!(await this.interrupt())) why = 'no running turn was found';
+    } catch (e) {
+      why = (e as Error).message;
+    }
+    if (why !== null) {
+      // Nothing was interrupted (self-check of #609, finding 1): a turn that ended by itself meanwhile is told to the
+      // manager as it would have been, and the pause holds the next approval or Ledung tool call, as before #609.
+      this.pausedTurn = false;
+      const reply = this.quietedReply;
+      this.quietedReply = null;
+      if (reply !== null) this.management.onTurnFinished(this.id, reply, pauseReason(this.allBackgroundTasks, this.store.idleFacts(this.id)));
+      this.record('event', { text: `The running turn was not interrupted (${why}). Its next command, file change or Ledung tool call waits.` });
+      return;
+    }
+    this.quietedReply = null;
+    // Stopped meanwhile (self-check finding 3): no note about a pause that no longer applies.
+    if (this.stopping) return;
+    this.store.addInbox(this.id, 'ledung', `${by} paused you while you were working, and Ledung interrupted your turn there. A command that was running then may still have finished. You are going on again now: pick up where you stopped.`);
+    this.deliver();
   }
 
   private whilePaused(): Promise<void> {
@@ -3835,11 +3877,13 @@ export class Session {
     this.publish({ type: 'session', session: this.info });
   }
 
-  async interrupt(): Promise<void> {
-    if (!this.agent) return;
+  /** false: the agent found no running turn (issue #609). */
+  async interrupt(): Promise<boolean> {
+    if (!this.agent) return false;
     for (const id of [...this.pending.keys()]) this.finishPermission(id, 'cancelled', 'ledung', 'Interrupted.');
-    await this.agent.interrupt();
-    this.record('event', { text: 'Interrupted.' });
+    const sent = await this.agent.interrupt();
+    this.record('event', { text: sent === false ? 'Interrupted: no running turn was found.' : 'Interrupted.' });
+    return sent !== false;
   }
 
   /** Its MCP servers and their status, from Claude Code (issue #118). */

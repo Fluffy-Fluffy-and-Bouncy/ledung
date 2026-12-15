@@ -115,6 +115,7 @@ import { suggestSecretName } from '../../src/shared/secrets.ts';
 import { errorText, isStalePageError } from './pageError.ts';
 import { guardFor, heldRecently, noteHeld, setLeaveGuard, workflowFromHash, workflowHash } from './flowNav.ts';
 import { asideCount, badgeTitle, type WaitingFocus } from './waitingFocus.ts';
+import { accountChip, assistantName, composerTo } from './sessionAgent.ts';
 
 /** Shown in a frame on another computer's page (issue #241): fixed for the page's life. */
 const IN_FRAME = inFrame();
@@ -1391,6 +1392,7 @@ export function SessionView(props: {
 }) {
   const { session, ledung, run } = props;
   const isHelper = session.project === HELPER;
+  const chip = accountChip(session);
   // The step's card waits for the helper's words on that step (acceptance round 1, 6.4 and check 14): a step moved on
   // in the page shows its card once the helper has said the new step's message.
   const waitsForPersonNow = session.status === 'idle' || session.status === 'ended';
@@ -1603,7 +1605,7 @@ export function SessionView(props: {
             {session.workDir
               ? <> · <span className="mono" title={session.project === CHATS ? `Works in ${session.workDir}` : `Works in ${session.workDir}, not the project folder`}>in {session.workDir.split(/[\\/]/).filter(Boolean).pop()}</span></>
               : null}
-            {session.account ? <> · <span className="chip" title="The Claude account this session runs under">{session.account}</span></> : null}
+            {chip ? <> · <span className="chip" title={chip.title}>{chip.text}</span></> : null}
             {session.model ? ` · ${session.model}` : ''}
             {effort ? <> · <span title={effort.hint}>{effort.text}</span></> : null}
             {/* Profiles and Remote Control are Claude Code's; a Codex session has neither (issue #580). */}
@@ -1702,7 +1704,7 @@ export function SessionView(props: {
             onOpenBoardThread={boardRepo ? openBoardThread : undefined}
             tint={tint}
             renderCard={isHelper ? renderCard : undefined}
-            assistantName={isHelper ? 'Ledung Helper' : undefined}
+            assistantName={assistantName(session)}
             noPin={isHelper}
             follow={isHelper}
             turnOpen={isHelper && !waitsForPersonNow}
@@ -1713,7 +1715,7 @@ export function SessionView(props: {
           <WorkingIndicator key={session.id} session={session} children={index.childrenOf(session.id)} messages={ledung.messages} waitingToStart={waitingToStart(ledung.machine, session)} plain={isHelper ? helperToolWords : undefined}
             extra={<MacroChips key={session.id} macros={macros} onUse={fireMacro} onEdit={() => (location.hash = '#/settings/macros')}
               actions={[
-                { id: 'secret', label: '🔑 Lock a secret…', title: 'Type or paste it into a masked field; Claude gets only its name', disabled: composerClosed(session), onPick: () => composerActions.current?.secret() },
+                { id: 'secret', label: '🔑 Lock a secret…', title: `Type or paste it into a masked field; ${assistantName(session)} gets only its name`, disabled: composerClosed(session), onPick: () => composerActions.current?.secret() },
                 { id: 'images', label: '📎 Add images…', title: 'PNG, JPEG, GIF or WebP go as images; any other file is saved in the session\'s folder and its path put in the message (or drop them on the box)', disabled: composerClosed(session), onPick: () => composerActions.current?.images() },
               ]} />} />
           <Composer session={session} tint={tint} run={run} quoteInto={quoteInto} actionsInto={composerActions} bangShell={ledung.bangShell} />
@@ -1724,7 +1726,7 @@ export function SessionView(props: {
             sessionId={session.id}
             showTechnical={showTechnical}
             userName={isHelper && ledung.userName === 'the user' ? 'You' : ledung.userName}
-            assistantName={isHelper ? 'Ledung Helper' : 'Claude'}
+            assistantName={assistantName(session)}
             firstLoaded={ledung.messages[0]?.id ?? null}
             hidden={search === 'hidden'}
             loadBackTo={loadBackTo}
@@ -1893,8 +1895,8 @@ function SessionMenu(props: {
               {menu.includes('pause') && (
                 <button
                   title={session.paused ? 'Let it go on' : session.provider === 'codex'
-                    // What a pause holds for a Codex session (#604, #606): what reaches Ledung; Codex's reads aren't asked.
-                    ? 'The command running now finishes; its next command, file change or Ledung tool call waits, and no new turn starts. Reads Codex makes without asking go on until then'
+                    // What a pause does to a Codex session (#609, Martin's choice P "b"): its running turn is interrupted.
+                    ? 'Ends the running turn at once: the command running now finishes, nothing more runs, and no new turn starts. On Resume the session is told to pick up where it stopped'
                     : 'The command running now finishes; the next tool call waits, and no new turn starts'}
                   onClick={thenClose(() => void run(() => api.setPaused(session.id, !session.paused)))}
                 >
@@ -1987,8 +1989,7 @@ function Composer({ session, tint, run, quoteInto, actionsInto, bangShell }: {
   /** Set here to the 🔑 and 📎 actions, which the macros' ＋ menu offers (issue #186). */
   actionsInto: RefObject<ComposerActions | null>;
 }) {
-  // The Ledung Helper's chat is with the helper, not "Claude" (acceptance round 1, check 16).
-  const to = session.project === HELPER ? 'the Ledung Helper' : 'Claude';
+  const to = composerTo(session);
   const typing = usePlainTyping();
   // The box's own text, kept per session in this browser (issues #73, #323).
   const [text, setText, saveNow] = useDraft(session.id);

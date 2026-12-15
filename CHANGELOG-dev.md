@@ -9,6 +9,18 @@ together, are in [CHANGELOG.md](CHANGELOG.md). Online: https://projectledung.com
 ([docs/changes/README.md](docs/changes/README.md)); `npm run publish:dev` and `npm run publish:public` fold them in
 here under the version they publish, and push the result to main.
 
+## v6.28 — 2026-12-15 16:29 CET
+- Claude sessions are no longer told, with nothing changed, that their need_refused_call instruction is gone, after starting and again after every compact or clear (#625)
+
+## v6.27 — 2026-12-15 16:17 CET
+- Pause on a Codex session that is working interrupts its turn at once; on Resume the session is told it was paused and picks up where it stopped (#609)
+
+## v6.26 — 2026-12-15 16:04 CET
+- A Codex session's replies are labelled Codex, its message box says "Message Codex", and its header shows the Codex account instead of the project's Claude account (#595)
+
+## v6.25 — 2026-12-15 15:18 CET
+- A Codex manager that runs a held command again just as you answer Allow once no longer brings you a second question for it: the answer tells it to retry, and that retry runs once (#655)
+
 ## v6.24 — 2026-12-15 11:48 CET
 - On a computer that trusts this one's screen, its tab pairs itself again when its pairing is lost, with no code and no press; pairing a window again replaces that window's earlier device in Settings → Phones (#663)
 - The not-paired page and the Pair through the link bar say that each browser, and the Ledung app, pairs on its own (#663)
