@@ -2,17 +2,30 @@
 // asked it. Nothing starts until the person's first message; replies stream in; a note reaches the asker only through
 // Send to asker. On an answered question its messages stay, folded. Everything the fork wrote goes through Markdown,
 // never as HTML.
-import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import type { SideChatInfo, SideChatMessage } from '../../../src/shared/protocol.ts';
 import { api } from '../api.ts';
 import { contextWords, onSideChat } from '../sideChat.ts';
 import { usePlainTyping } from '../usePlainTyping.ts';
 
-/** A box that grows with what is typed, up to a few lines. */
+/** A box that grows with what is typed, up to a few lines; empty, it is one line again (fix round 1 of #575). */
 function grow(el: HTMLTextAreaElement | null): void {
   if (!el) return;
+  if (!el.value) {
+    el.style.height = '';
+    return;
+  }
   el.style.height = 'auto';
   el.style.height = `${Math.min(el.scrollHeight + 2, 160)}px`;
+}
+
+/**
+ * An untitled session is named after its whole first message: cut to a short name here, whole in the tooltip (fix round
+ * 1 of #575, noticed item 1).
+ */
+export function shortAsker(name: string, max = 40): string {
+  const one = name.replace(/\s+/g, ' ').trim();
+  return one.length <= max ? one : `${one.slice(0, max - 1).trimEnd()}…`;
 }
 
 /**
@@ -61,6 +74,10 @@ export function SideChat(props: {
     return () => { live = false; off(); };
   }, [id]);
 
+  // Every change of the text, the clearing after Send included, sizes the box again.
+  useLayoutEffect(() => grow(box.current), [text, chat !== null]);
+  useLayoutEffect(() => grow(noteBox.current), [note, noteOpen]);
+
   // The newest line in view as replies come, within the list only (the page itself doesn't jump).
   const count = chat?.messages.length ?? 0;
   useEffect(() => {
@@ -69,7 +86,8 @@ export function SideChat(props: {
   }, [count, stream.length > 0, Math.floor(stream.length / 200)]);
 
   if (!chat) return err ? <section className="req-block side-chat"><p className="error">{err}</p></section> : null;
-  const asker = chat.askerId ? props.nameOf(chat.askerId) : 'the session that asked';
+  const askerFull = chat.askerId ? props.nameOf(chat.askerId) : 'the session that asked';
+  const asker = shortAsker(askerFull);
   const messages = chat.messages;
   const busy = chat.busy !== null || sending;
   const notes = messages.filter((m) => m.kind === 'note').length;
@@ -89,17 +107,22 @@ export function SideChat(props: {
   const send = () => {
     const words = text.trim();
     if (!words || busy) return;
-    void say(() => api.sideChatSend(id, words), () => { setText(''); setTimeout(() => grow(box.current)); });
+    void say(() => api.sideChatSend(id, words), () => setText(''));
   };
   const sendNote = () => {
     const words = note.trim();
     if (!words || sending) return;
     void say(() => api.sideChatNote(id, words), () => { setNote(''); setNoteOpen(false); });
   };
+  // The note box in view and focused; on a phone the answer bar is below it, so it is kept clear of that (noticed item 4).
+  const showNote = () => {
+    noteBox.current?.focus({ preventScroll: true });
+    noteBox.current?.closest('.sc-note')?.scrollIntoView({ block: 'nearest' });
+  };
   const toNote = (m: SideChatMessage) => {
     setNote(m.text);
     setNoteOpen(true);
-    setTimeout(() => { grow(noteBox.current); noteBox.current?.focus(); });
+    setTimeout(() => showNote());
   };
 
   const line = (m: SideChatMessage, last: boolean) => {
@@ -109,7 +132,7 @@ export function SideChat(props: {
       case 'claude':
         return (
           <div key={m.id} className="sc-msg claude">
-            <div className="sc-who"><span>Claude (fork of {asker})</span>{open && chat.status === 'open' && <button className="small" title="Copy into the note to the asker, to edit" onClick={() => toNote(m)}>Use this</button>}</div>
+            <div className="sc-who"><span title={askerFull}>Claude (fork of {asker})</span>{open && chat.status === 'open' && <button className="small" title="Copy into the note to the asker, to edit" onClick={() => toNote(m)}>Use this</button>}</div>
             <div className="sc-text prose">{props.md(m.text)}</div>
           </div>
         );
@@ -152,13 +175,13 @@ export function SideChat(props: {
         <>
           <p className="muted sc-intro">
             {chat.status === 'none'
-              ? <>A side chat with a copy of {asker}'s conversation, as it was when it asked. It can only read; {asker} sees nothing of it unless you send a note.{context ? ` Your first message reads its ${context} of context.` : ''}</>
-              : <>Side chat with a copy of {asker}'s conversation, read only.{chat.forkedAt === 'now' ? ' The moment it asked could not be found, so this copy is its conversation as it is now.' : ''}</>}
+              ? <>A side chat with a copy of <span title={askerFull}>{asker}</span>'s conversation, as it was when it asked. It can only read, and the asker sees nothing of it unless you send a note.{context ? ` Your first message reads its ${context} of context.` : ''}</>
+              : <>Side chat with a copy of <span title={askerFull}>{asker}</span>'s conversation, read only.{chat.forkedAt === 'now' ? ' The moment it asked could not be found, so this copy is its conversation as it is now.' : ''}</>}
           </p>
           {(messages.length > 0 || stream || waiting) && (
             <div className="sc-list" ref={list} aria-live="polite">
               {lines}
-              {stream && <div className="sc-msg claude streaming"><div className="sc-who">Claude (fork of {asker})</div><div className="sc-text prose">{props.md(stream)}<span className="sc-cursor" aria-hidden="true" /></div></div>}
+              {stream && <div className="sc-msg claude streaming"><div className="sc-who"><span title={askerFull}>Claude (fork of {asker})</span></div><div className="sc-text prose">{props.md(stream)}<span className="sc-cursor" aria-hidden="true" /></div></div>}
               {!stream && waiting && <div className="sc-tool">{waiting}</div>}
               {!stream && !waiting && chat.busy === 'replying' && <div className="sc-tool">Reading…</div>}
             </div>
@@ -179,7 +202,7 @@ export function SideChat(props: {
               <button className="link sc-cancel" onClick={() => setNoteOpen(false)}>Cancel</button>
             </div>
           ) : (
-            <button className="link sc-open-note" onClick={() => { setNoteOpen(true); setTimeout(() => noteBox.current?.focus()); }}>Send a note to the asker…</button>
+            <button className="link sc-open-note" onClick={() => { setNoteOpen(true); setTimeout(showNote); }}>Send a note to the asker…</button>
           ))}
           {err && <p className="error" role="status">{err}</p>}
         </>
