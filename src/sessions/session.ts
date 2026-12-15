@@ -105,8 +105,6 @@ let kindDroppedExercised = false;
 let byHandExercised = false;
 /** The EXERCISED line of issue #150, once per run. */
 let subagentGrantExercised = false;
-/** The EXERCISED line of issue #655, once per run. */
-let earlyRetryExercised = false;
 /** A merge by GitHub's CLI (sensitive-suggestions.ts): a Codex manager's is never judged (#606). */
 const MERGE_RE = new RegExp(MERGE_PATTERN);
 /** The stale-tools note for a Codex worker (#606): Codex takes tools only when a thread starts, so a resume can't help. */
@@ -2850,10 +2848,6 @@ export class Session {
     // grant, which the answer's delivery claims (promptContext) as it tells the manager to retry, once.
     const early = onceGrant(this.store.undeliveredAnswers(this.id).filter((q) => refusalOf(q)?.codexHook), this.id, 'Bash', input, Date.now());
     if (early) {
-      if (!earlyRetryExercised) {
-        earlyRetryExercised = true;
-        exercisedLine('EXERCISED #655 a Codex manager\'s retry before its Allow once reached it was held without a second question');
-      }
       this.record('event', { text: `Codex ran \`${h.command}\` again before ${this.userName}'s Allow once (question #${early.id}) reached it; held, and no new question: the answer tells it to retry, and Ledung's check lets that retry run.` });
       return;
     }
