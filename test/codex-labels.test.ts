@@ -11,6 +11,7 @@ import { pathToFileURL } from 'node:url';
 import { build, stop } from 'esbuild';
 import { Window } from 'happy-dom';
 import { removeTemp } from './temp.ts';
+import { assistantName, composerTo } from '../web/src/sessionAgent.ts';
 
 const root = path.join(import.meta.dirname, '..');
 let page: any;
@@ -115,4 +116,14 @@ test('a Claude session keeps "Claude", "Message Claude" and its Claude account c
   assert.deepEqual(claude.chips, [{ text: 'work', title: 'The Claude account this session runs under' }]);
   // With no account of its own, no account chip, as before.
   assert.deepEqual((await draw(undefined, null)).chips, []);
+});
+
+test('the Ledung Helper\'s chat still says "the Ledung Helper", whichever agent runs it; other sessions name their agent', () => {
+  // The helper may run on Codex when Codex runs this computer's sessions (issue #612): it is still the helper.
+  for (const provider of [undefined, 'codex'] as const) {
+    assert.equal(composerTo({ project: '~helper', provider }), 'the Ledung Helper');
+    assert.equal(assistantName({ project: '~helper', provider }), 'Ledung Helper');
+  }
+  assert.equal(composerTo({ project: 'demo', provider: 'codex' }), 'Codex');
+  assert.equal(composerTo({ project: 'demo', provider: undefined }), 'Claude');
 });
