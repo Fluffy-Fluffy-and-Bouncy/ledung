@@ -116,6 +116,10 @@ export const CODEX_STALE_TOOLS_NOTE =
 export const CODEX_AWAY_MERGE_LINE = 'Send a merge as `gh pr merge <PR link> --match-head-commit <head sha>`: away mode runs one only pinned to the head its floors were read at, and Ledung tells you the exact command when yours differs.';
 /** #606's EXERCISED line, once per run: a Codex manager's ordinary approval was decided by the judge. */
 let judgeExercised = false;
+/** EXERCISED #609, once per run. */
+let exercised609 = false;
+/** Why a Codex turn Pause interrupted is not done (issue #609): the manager's note waits, as for background work. */
+const PAUSED_TURN = 'it was paused mid-turn and picks up where it stopped when resumed';
 /**
  * How long Ledung's allow of a command its hook held lets that exact command past the hook (issue #631): Codex may run
  * it in its sandbox first and then ask to run it outside, two calls the hook sees for one.
@@ -578,6 +582,8 @@ export class Session {
 
   /** Tool calls waiting while the session is paused. */
   private pauseWaiters: (() => void)[] = [];
+  /** Pause interrupted this Codex turn (issue #609): its end is no "done" for the manager. */
+  private pausedTurn = false;
   private readonly remote: RemoteControl | null;
   private readonly openQuery: typeof query | undefined;
   private readonly board: Boards | null;
@@ -2457,8 +2463,9 @@ export class Session {
       // A real turn ended (not the empty one on resume): tell the manager, unless a question already did.
       if (m.num_turns > 0 && !this.askedThisTurn) {
         // Background work or a wake-up means Claude Code starts the next turn itself: a pause, no wake (2026-10-13).
-        this.management.onTurnFinished(this.id, this.lastReply, pauseReason(this.allBackgroundTasks, this.store.idleFacts(this.id)));
+        this.management.onTurnFinished(this.id, this.lastReply, this.pausedTurn ? PAUSED_TURN : pauseReason(this.allBackgroundTasks, this.store.idleFacts(this.id)));
       }
+      this.pausedTurn = false;
       if (m.num_turns > 0) this.refreshBranch();
       this.askedThisTurn = false;
       this.lastReply = '';
@@ -3544,16 +3551,40 @@ export class Session {
     this.deliver(true);
   }
 
-  /** Pause or resume by hand (step 6). Pausing lets the running command finish; the next tool call waits. */
+  /** Pause or resume by hand (step 6). Pausing lets the running command finish; the next tool call waits. A Codex turn is interrupted (#609). */
   setPaused(paused: boolean, by: string): void {
     const info = this.store.getSession(this.id);
     if (!info || info.paused === paused) return;
     this.update({ paused });
     this.record('event', { text: `${paused ? 'Paused' : 'Resumed'} by ${by}.` });
+    if (paused && this.provider === 'codex' && (this.turnOpen || info.status === 'running' || info.status === 'waiting')) void this.pauseCodexTurn(by);
     if (!paused) {
       for (const w of this.pauseWaiters.splice(0)) w();
       this.deliver();
     }
+  }
+
+  /**
+   * Pause ends a running Codex turn at once (issue #609, Martin's choice P "b — Interrupt the turn", Ledung question
+   * #2587): Codex has no hook that holds a call it runs without asking, so only turn/interrupt stops it. The note waits
+   * in the inbox, which a paused session doesn't get, so it arrives with Resume and the session picks up from it.
+   */
+  private async pauseCodexTurn(by: string): Promise<void> {
+    if (!this.agent || this.stopping) return;
+    this.pausedTurn = true;
+    try {
+      await this.interrupt();
+    } catch (e) {
+      this.pausedTurn = false;
+      this.record('event', { text: `The running turn could not be interrupted: ${(e as Error).message}. Its next command, file change or Ledung tool call waits.` });
+      return;
+    }
+    if (!exercised609) {
+      exercised609 = true;
+      exercisedLine('EXERCISED #609 a Codex turn interrupted by Pause');
+    }
+    this.store.addInbox(this.id, 'ledung', `${by} paused you while you were working, and Ledung interrupted your turn there. You are going on again now: pick up where you stopped.`);
+    this.deliver();
   }
 
   private whilePaused(): Promise<void> {
