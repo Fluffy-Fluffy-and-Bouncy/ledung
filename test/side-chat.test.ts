@@ -13,6 +13,7 @@ import type { Runner } from '../src/runners/runner.ts';
 import { DockerRunner } from '../src/runners/docker-runner.ts';
 import { containerStopScript } from '../src/host/stop.ts';
 import { sideChatRunner } from '../src/sessions/manager.ts';
+import { Secrets } from '../src/secrets/secrets.ts';
 
 const FOLDER = path.resolve('/work/proj');
 
@@ -50,10 +51,10 @@ function standIn(calls: Options[], script: (o: Options) => Promise<unknown[]>, h
 const runner = { kind: 'local', cwd: FOLDER, launchSpec: () => { throw new Error('no host in a test'); } } as unknown as Runner;
 const launch = (): SideChatLaunch => ({ runner, env: {}, facts: { sessionId: 'worker', project: 'p', role: 'session', team: 'boss', branch: null }, contextTokens: 1200, model: 'haiku' });
 
-function chats(store: Store, query: unknown, notes: [string, string][] = [], events: ServerEvent[] = []) {
+function chats(store: Store, query: unknown, notes: [string, string][] = [], events: ServerEvent[] = [], blank = (s: string) => s) {
   return new SideChats({
     store, publish: (e) => events.push(e), userName: () => 'Simon', unavailable: () => null,
-    launchFor: async () => launch(), sendNote: async (id, text) => { notes.push([id, text]); }, contextOf: () => 1200, query: query as never,
+    launchFor: async () => launch(), sendNote: async (id, text) => { notes.push([id, text]); }, contextOf: () => 1200, query: query as never, blank,
   });
 }
 
@@ -256,7 +257,7 @@ test("each turn's fork gets an id of its own, from its question, so quick turns 
   const c = new SideChats({
     store, publish: () => {}, userName: () => 'Simon', unavailable: () => null,
     launchFor: async (id, runId) => { asked.push([id, runId]); return launch(); },
-    sendNote: async () => {}, contextOf: () => 1200, query: standIn([], async () => []) as never,
+    sendNote: async () => {}, contextOf: () => 1200, query: standIn([], async () => []) as never, blank: (s) => s,
   });
   c.send(q2.id, 'Why?');
   await settle();
@@ -291,4 +292,33 @@ test("a stop for one side chat doesn't reach another whose id starts with the sa
   assert.deepEqual(stopMatches(tagOf(5, 1000), environs), ['side chat 5']);
   assert.deepEqual(stopMatches(tagOf(57, 1000), environs), ['side chat 57']);
   assert.deepEqual(stopMatches(tagOf(5, 10000), environs), ['side chat 5, a later turn']);
+});
+
+test('a streamed reply reaches the page with locked secrets blanked, never part of a value (code review round 3 of #575)', async () => {
+  // The fork resumes the asker's conversation, where Claude saw the value in place of its 🔑name.
+  const { store, q2 } = setup();
+  const secrets = Secrets.memory();
+  await secrets.add({ sessionId: 'worker', project: 'p' }, 'db-password', 'hunter2-xyz', 'session');
+  store.setBlanker({ text: (s) => secrets.blank(s), deep: (d) => secrets.blankDeep(d) });
+  const delta = (text: string) => ({ type: 'stream_event', parent_tool_use_id: null, event: { type: 'content_block_delta', delta: { type: 'text_delta', text } } });
+  const query = (() => {
+    async function* run() {
+      yield { type: 'system', subtype: 'init', session_id: 'fork-1' };
+      // Each piece waits out the 150 ms between frames, so every one is sent as it comes.
+      for (const piece of ['You gave me hun', 'ter2-x', 'yz, the database password.']) {
+        yield delta(piece);
+        await new Promise((r) => setTimeout(r, 200));
+      }
+      yield { type: 'assistant', parent_tool_use_id: null, message: { content: [{ type: 'text', text: 'You gave me hunter2-xyz, the database password.' }] } };
+      yield { type: 'result', subtype: 'success', is_error: false, num_turns: 1, result: 'ok' };
+    }
+    return Object.assign(run(), { close: () => {} });
+  }) as never;
+  const events: ServerEvent[] = [];
+  const c = chats(store, query, [], events, (s) => secrets.blankUnfinished(s));
+  c.send(q2.id, 'What did I give you?');
+  for (let i = 0; i < 50 && !store.sideChatMessages(q2.id).some((m) => m.kind === 'claude'); i++) await settle();
+  const frames = events.filter((e) => e.type === 'sideChatStream').map((e) => (e as { text: string }).text).filter((t) => t);
+  assert.deepEqual(frames, ['You gave me ', 'You gave me ', 'You gave me 🔑db-password, the database password.'], 'the start of the value is held back until it is whole and blanked');
+  assert.equal(store.sideChatMessages(q2.id).find((m) => m.kind === 'claude')!.text, 'You gave me 🔑db-password, the database password.');
 });

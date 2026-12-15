@@ -365,6 +365,8 @@ export class SessionManager {
       // As the person's own message, like one typed in its chat (design, "Send to asker").
       sendNote: (id, text, here) => this.send(id, text, here, undefined, true),
       contextOf: (id) => this.store.getSession(id)?.contextTokens ?? null,
+      // A locked secret's value never reaches the page (issue #468), not even part of one mid-stream.
+      blank: (text) => this.secrets?.blankUnfinished(text) ?? text,
     });
     this.projectStore = new ProjectStore(store.database);
     this.accounts = new AccountStore(store.database);

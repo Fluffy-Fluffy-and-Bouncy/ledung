@@ -220,6 +220,17 @@ test('blanking: the exact value becomes 🔑name in text and in JSON, a longer v
   assert.ok(!secrets.holdsValue('nothing'));
 });
 
+test('blanking text still being written: a value is blanked, and an end that could start one is held back (code review round 3 of #575)', async () => {
+  const secrets = Secrets.memory();
+  await secrets.add(S1, 'pass', 'p"ass-word', 'session');
+  await secrets.add(S1, 'short', 'abc', 'session');
+  assert.equal(secrets.blankUnfinished('x p"ass-word y'), 'x 🔑pass y');
+  assert.equal(secrets.blankUnfinished('x p"ass-wo'), 'x ', "a value's start");
+  assert.equal(secrets.blankUnfinished('x p\\"as'), 'x ', 'its start as it reads in JSON');
+  assert.equal(secrets.blankUnfinished('done.'), 'done.');
+  assert.equal(secrets.blankUnfinished('ab'), 'ab', 'values too short to blank are not held back either');
+});
+
 test('blanking never touches the structure of what is stored: a value that is a number, a key or true changes only strings', async () => {
   const secrets = Secrets.memory();
   await secrets.add(S1, 'pin', '1234', 'session');

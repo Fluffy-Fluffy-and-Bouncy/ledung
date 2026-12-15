@@ -219,6 +219,12 @@ export interface SideChatDeps {
   sendNote: (askerId: string, text: string, here: boolean) => Promise<void>;
   /** The asker's context in tokens, as Ledung last saw it. */
   contextOf: (askerId: string) => number | null;
+  /**
+   * A streamed reply's text so far with locked secrets' values blanked, and an end that may be the start of one left
+   * off (code review round 3 of #575): the fork resumes the asker's conversation, where Claude saw the values. What is
+   * stored is blanked by the store.
+   */
+  blank: (text: string) => string;
   /** Opens Claude Code; a test passes a stand-in. */
   query?: typeof sdkQuery;
   /** Starts its host; a test passes a stand-in. */
@@ -455,7 +461,7 @@ export class SideChats {
     const send = () => {
       run.streamTimer = null;
       run.lastStream = Date.now();
-      this.deps.publish({ type: 'sideChatStream', questionId, text: run.stream });
+      this.deps.publish({ type: 'sideChatStream', questionId, text: this.deps.blank(run.stream) });
     };
     if (Date.now() - run.lastStream >= STREAM_EVERY_MS) send();
     else run.streamTimer ??= setTimeout(send, STREAM_EVERY_MS);

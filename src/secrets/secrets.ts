@@ -238,6 +238,26 @@ export class Secrets {
   }
 
   /**
+   * Blanked text that is still being written (a streamed reply): an end that could be the start of a value is left
+   * off too, so no frame shows part of a value before the rest arrives and blanks it (code review round 3 of #575).
+   */
+  blankUnfinished(text: string): string {
+    const out = this.blank(text);
+    let cut = 0;
+    for (const b of this.blanks) {
+      for (const f of b.forms) {
+        for (let k = Math.min(f.length - 1, out.length); k > cut; k--) {
+          if (out.endsWith(f.slice(0, k))) {
+            cut = k;
+            break;
+          }
+        }
+      }
+    }
+    return cut ? out.slice(0, -cut) : out;
+  }
+
+  /**
    * The same for data about to be stored as JSON: only its strings are blanked, never its structure, so a value
    * that is also a number, a key or `true` can't break or change the record (review of #468, finding 1).
    */
