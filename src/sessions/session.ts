@@ -107,6 +107,8 @@ let kindDroppedExercised = false;
 let byHandExercised = false;
 /** The EXERCISED line of issue #150, once per run. */
 let subagentGrantExercised = false;
+/** The EXERCISED line of issue #625, once per run. */
+let refreshFactsExercised = false;
 /** A merge by GitHub's CLI (sensitive-suggestions.ts): a Codex manager's is never judged (#606). */
 const MERGE_RE = new RegExp(MERGE_PATTERN);
 /** The stale-tools note for a Codex worker (#606): Codex takes tools only when a thread starts, so a resume can't help. */
@@ -1621,10 +1623,14 @@ export class Session {
    * What Ledung's instructions to this session are made of (tools.ts instructions()): read on every launch, and by the
    * refresh check (issue #546), so both say the same. `flow` decides what a failed read of the project's flow gives.
    */
-  private async instructionFacts(flow: (read: Promise<string | null>) => Promise<string | null>): Promise<Pick<ToolHandlers, 'userName' | 'role' | 'asksWhom' | 'grant' | 'colours' | 'workflow' | 'board' | 'airgap'>> {
+  private async instructionFacts(flow: (read: Promise<string | null>) => Promise<string | null>): Promise<Pick<ToolHandlers, 'userName' | 'role' | 'asksWhom' | 'grant' | 'colours' | 'workflow' | 'board' | 'airgap' | 'needRefusedCall'>> {
     const role = this.store.getSession(this.id)!.role;
     const manager = this.management.managerOf(this.id);
     return {
+      // Here and not with the other handlers: its line is in the instructions, so the refresh check must see it as the
+      // launch does, or every session is told the line is gone when nothing changed (issue #625).
+      // Claude Code's auto mode refusals only: a Codex session has none in that form (#606).
+      needRefusedCall: this.provider === 'claude' ? (why, which) => this.needRefusedCall(why, which) : undefined,
       userName: this.userName,
       role,
       asksWhom: manager ? `your manager "${manager.title}"` : this.userName,
@@ -1644,7 +1650,12 @@ export class Session {
    */
   async currentInstructions(): Promise<string | null> {
     if (this.helper) return null;
-    return instructions(await this.instructionFacts((flow) => flow) as ToolHandlers);
+    const facts = await this.instructionFacts((flow) => flow);
+    if (facts.needRefusedCall && !refreshFactsExercised) {
+      refreshFactsExercised = true;
+      exercisedLine(`EXERCISED #625 the instructions refresh check read a Claude session's instructions with its need_refused_call line, as launched`);
+    }
+    return instructions(facts as ToolHandlers);
   }
 
   /**
@@ -1689,8 +1700,6 @@ export class Session {
       attach: (sources) => attachSources(sources, this.sourceContext()),
       keepFiles: (files) => this.management.keepFiles(this.id, files),
       withdraw: (id, reason) => this.withdraw(id, reason),
-      // Claude Code's auto mode refusals only: a Codex session has none in that form (#606).
-      needRefusedCall: this.provider === 'claude' ? (why, which) => this.needRefusedCall(why, which) : undefined,
       manager: role === 'manager' ? this.managerHandlers() : undefined,
       runs: (this.runs ? await this.runs().catch(() => null) : null) ?? undefined,
       propose: role === 'manager' ? this.propose ?? undefined : undefined,
