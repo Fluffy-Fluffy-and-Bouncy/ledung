@@ -1194,6 +1194,13 @@ export class LedungServer {
         case '/link/device-pair':
           answer = this.linkDevicePair(from(), body);
           break;
+        // Pair its tab by itself (issue #663, fix A): a route of its own, so an older Ledung answers 404 and changes
+        // nothing, rather than taking it for a press of the button (self-check of #663, finding 1).
+        case '/link/device-pair-auto': {
+          const computer = from();
+          answer = this.linkAutoPair(computer, typeof body.window === 'string' && WINDOW_KEY.test(body.window) ? body.window : null);
+          break;
+        }
         // A linked computer's managers (#245 step 2): trusted as this computer's own; the computer is the key's.
         case '/link/managers':
           this.linkRate(from().id);
@@ -1393,7 +1400,6 @@ export class LedungServer {
   private linkDevicePair(computer: { id: string; name: string }, body: Record<string, unknown> = {}): { code: string; expiresAt: number } {
     // The key of the window whose frame it is (issue #663): pairing that window again removes the device it had.
     const window = typeof body.window === 'string' && WINDOW_KEY.test(body.window) ? body.window : null;
-    if (body.auto === true) return this.linkAutoPair(computer, window);
     const now = this.opts.now?.() ?? Date.now();
     // Kept in the database, so a restart of this Ledung doesn't start the count again (review 275, Minor 1).
     let times: Record<string, number> = {};
@@ -1997,7 +2003,7 @@ export class LedungServer {
         if (body.auto === true && !computer.trustsUs) throw new HttpError(403, `${computer.name} does not trust this computer's screen; pair with the button.`);
         let answer: Record<string, unknown>;
         try {
-          answer = await linked.callLinked(computer.id, '/link/device-pair', { ...(body.auto === true ? { auto: true } : {}), ...(window ? { window } : {}) });
+          answer = await linked.callLinked(computer.id, body.auto === true ? '/link/device-pair-auto' : '/link/device-pair', window ? { window } : {});
         } catch (e) {
           if (e instanceof LinkError) throw new HttpError(502, e.message);
           throw e;

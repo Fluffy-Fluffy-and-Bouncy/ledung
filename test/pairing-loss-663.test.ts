@@ -83,6 +83,11 @@ test('A: a tab the PC trusts pairs itself through the link with no press, goes s
   assert.equal(device.name, 'Ledung app on Mac');
   // No card in Waiting for you: the PC trusts the Mac, and a card for each re-pair is the nagging this ends.
   assert.deepEqual((await pcPage('GET', 'state')).json.linkPairings, []);
+  // The same probe finds the card a press of the button makes (self-check of #663, finding 2).
+  const button = await macPage('POST', 'link-device-pair', { id: pc.name, window: WINDOW_B });
+  assert.equal(button.status, 200, JSON.stringify(button.json));
+  assert.ok((await frameOpens(pc, button.json.url)).cookie);
+  await until(async () => (await pcPage('GET', 'state')).json.linkPairings.length === 1, 'the button\'s card on the PC');
 });
 
 test('A: pairing the same window again removes its earlier device; other windows and the button\'s pairings stay', { timeout: HANG_MS }, async () => {
@@ -125,7 +130,7 @@ test('A: only where the PC trusts the Mac\'s screen; the button still pairs with
   assert.equal(refused.status, 403);
   assert.match(refused.json.error, /does not trust this computer's screen; pair with the button/);
   // Asked of the PC straight over the link with the Mac's key: the PC checks its own trust too.
-  const direct = await nodes.viaTunnel(pc.name, '/link/device-pair', { headers: { authorization: `Bearer ${keyFor(mac, pc)}` }, body: JSON.stringify({ auto: true, window: WINDOW_A }) });
+  const direct = await nodes.viaTunnel(pc.name, '/link/device-pair-auto', { headers: { authorization: `Bearer ${keyFor(mac, pc)}` }, body: JSON.stringify({ window: WINDOW_A }) });
   assert.equal(direct.status, 403, direct.body);
   assert.match(JSON.parse(direct.body).error, /does not trust Mac's screen/);
   // Nothing was made: no card, no code.
@@ -150,9 +155,25 @@ test('A: at most 4 pairings by itself per linked computer in 10 minutes, apart f
   nodes.clock += 10 * 60 * 1000;
   assert.equal((await macPage('POST', 'link-device-pair', { id: pc.name, auto: true, window: WINDOW_A })).status, 200);
   // A window key is needed: without it nothing would be replaced, and each try would add a row.
+  nodes.clock += 10 * 60 * 1000;
   const keyless = await macPage('POST', 'link-device-pair', { id: pc.name, auto: true });
   assert.equal(keyless.status, 502);
   assert.match(keyless.json.error, /400: Send the window's key/);
+});
+
+test('A: pairing by itself has a route of its own; the button\'s route never pairs by itself, whatever the body says', { timeout: HANG_MS }, async () => {
+  // So an older Ledung, which has no such route, answers 404 and makes no code, card or limit use, instead of taking
+  // the page's try for a press of the button (self-check of #663, finding 1).
+  const { mac, pc, pcPage } = await linked(true);
+  const viaButton = await nodes.viaTunnel(pc.name, '/link/device-pair', { headers: { authorization: `Bearer ${keyFor(mac, pc)}` }, body: JSON.stringify({ auto: true, window: WINDOW_A }) });
+  assert.equal(viaButton.status, 200, viaButton.body);
+  const { form } = await frameOpens(pc, `https://${pc.name}/p/${JSON.parse(viaButton.body).code}`);
+  assert.doesNotMatch(form.body, /data-auto/);
+  await until(async () => (await pcPage('GET', 'state')).json.linkPairings.length === 1, 'the button\'s card');
+  nodes.clock += 10 * 60 * 1000;
+  const viaOwn = await nodes.viaTunnel(pc.name, '/link/device-pair-auto', { headers: { authorization: `Bearer ${keyFor(mac, pc)}` }, body: JSON.stringify({ window: WINDOW_A }) });
+  assert.equal(viaOwn.status, 200, viaOwn.body);
+  assert.match((await frameOpens(pc, `https://${pc.name}/p/${JSON.parse(viaOwn.body).code}`)).form.body, /data-auto="1"/);
 });
 
 test('A: a code made by itself never ends the code Settings shows, nor another window\'s, and lasts two minutes', () => {
