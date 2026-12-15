@@ -143,6 +143,10 @@ import { codexHomeOf, codexUserConfig, userConfigRefusal } from '../providers/co
 import { CODEX_NEWEST } from '../providers/codex-versions.ts';
 import { stepsText } from '../shared/setup-steps.ts';
 import { usageAccount } from '../usage/recorder.ts';
+import { localSecretsDir, oldLocalSecretsDir } from '../secrets/runtime.ts';
+import { SideChats, SideChatError, type SideChatLaunch } from './side-chat.ts';
+import { boundarySettings, withBoundary } from './boundary.ts';
+import { airgapEnvironment, airgapSettings, withAirgapSettings, withOthersSettings } from '../projects/lockdown.ts';
 import type { ProposeHandlers, RunHandlers } from './tools.ts';
 import { buildProposal, ProposalStore, proposalSummary, type ProposedChange } from './flow-propose.ts';
 import type { FlowProposal } from '../shared/flow-proposal.ts';
@@ -313,6 +317,8 @@ export class SessionManager {
   readonly away: Away;
   /** Orders on record (issue #105): the person's word, allowing one command in a manager and the session it sent it to. */
   readonly orders: Orders;
+  /** Ask about this (issue #575): side chats on questions, forks of the sessions that asked. */
+  readonly sideChats: SideChats;
   /** The message boards between managers, one per repo the projects name (docs/steps/message-board.md, "Per project"). */
   boards: Boards | null = null;
   /** Locked secrets (issue #468); null: none in this Ledung (tests that don't attach them). */
@@ -348,7 +354,18 @@ export class SessionManager {
       if (event.type === 'limits') this.refreshStops();
       // The helper's turns, for the setup's one-turn-per-step rule (acceptance round 1, 6.4).
       if (event.type === 'session' && event.session.project === HELPER) this.onHelperStatus(event.session);
+      // Answering or withdrawing a question ends its side chat, and archiving the asker ends the ones on its questions (#575 check 8).
+      if (event.type === 'question' && event.question.status !== 'open') this.sideChats?.end(event.question.id);
+      if (event.type === 'session' && event.session.archivedAt !== null) this.sideChats?.endFor(event.session.id);
     };
+    this.sideChats = new SideChats({
+      store, publish: this.publish, userName: () => this.config.userName,
+      unavailable: (q, asker) => this.sideChatUnavailable(q, asker),
+      launchFor: (id) => this.sideChatLaunch(id),
+      // As the person's own message, like one typed in its chat (design, "Send to asker").
+      sendNote: (id, text, here) => this.send(id, text, here),
+      contextOf: (id) => this.store.getSession(id)?.contextTokens ?? null,
+    });
     this.projectStore = new ProjectStore(store.database);
     this.accounts = new AccountStore(store.database);
     this.codexAccounts = new CodexAccounts(store, userDataDir());
@@ -5693,6 +5710,54 @@ ${firstMessage}`);
     }
   }
 
+  /** Why a question has no side chat (issue #575), or null: Ledung's own cards, a Codex session's or the helper's questions. */
+  private sideChatUnavailable(q: QuestionInfo, asker: QuestionInfo): string | null {
+    if (q.aboutRequest || q.details?.refusal || q.details?.order || q.details?.orderCommand) return 'Ask about this is for questions a session wrote; Ledung wrote this one.';
+    const info = this.store.getSession(asker.sessionId);
+    if (!info) return 'The session that asked is gone, so there is nothing to fork.';
+    if (info.provider === 'codex') return 'Ask about this needs Claude Code; this question came from a Codex session.';
+    if (info.project === HELPER) return 'Ask about this is for questions a session wrote; the Ledung Helper asks in its own chat.';
+    return null;
+  }
+
+  /**
+   * What a side chat's fork runs with (issue #575): the asker's runner and folder, account, model and effort, Ledung's
+   * boundary and the lockdown settings it runs under, and its Claude Code program. Nothing of its profile: the fork has
+   * no MCP servers, plugins or settings of the person's (side-chat.ts).
+   */
+  private async sideChatLaunch(askerId: string): Promise<SideChatLaunch> {
+    const info = this.store.getSession(askerId);
+    if (!info) throw new SideChatError('The session that asked is gone, so there is nothing to fork.');
+    const project = this.configOf(info);
+    const account = project.account ? { name: project.account, env: this.accounts.envFor(project.account, placeOf(project)) } : null;
+    const runner = this.runnerFor(project, info);
+    await runner.prepare();
+    const launch = this.launchSettings(project, info.role);
+    const boundary = boundarySettings({ dataDir: userDataDir(), ownLoginFolder: account?.env.CLAUDE_CONFIG_DIR ?? process.env.CLAUDE_CONFIG_DIR ?? null, toolsDenied: [localSecretsDir(userDataDir()), oldLocalSecretsDir(userDataDir())] });
+    // Level B's airgap without its sandbox: a side chat runs no shell, and the sandbox's temp folder is a session's.
+    const settings = withAirgapSettings(
+      withOthersSettings(withBoundary(undefined, boundary), launch.others),
+      launch.airgap && airgapSettings({ network: launch.airgap.network, folders: [runner.cwd, ...launch.airgap.folders], sandbox: false }),
+    );
+    const program = project.runner !== 'local' ? 'claude' : info.claudeProgram && info.claudeProgram.kind !== 'bundled' ? info.claudeProgram.path : undefined;
+    const effort = info.requestedEffort ?? defaultEffortFor(project, info.role);
+    return {
+      runner,
+      // The asker's own model (choice 2): the one it runs on, else the one asked for.
+      model: info.model ?? info.requestedModel ?? defaultModelFor(project, info.role),
+      ...(effort ? { effort } : {}),
+      env: claudeEnvironment(launch.airgap ? airgapEnvironment(process.env) : process.env, account?.env, ''),
+      ...(settings ? { settings } : {}),
+      ...(program ? { program } : {}),
+      facts: {
+        sessionId: info.id, project: info.project, role: info.role,
+        team: info.role === 'manager' ? info.id : this.management.managerOf(info.id)?.id ?? null,
+        branch: info.branch, account: usageAccount(info),
+      },
+      contextTokens: info.contextTokens,
+    };
+  }
+
   /** Lets go of every live session without stopping them; used when Ledung restarts. */
   detachAll(): void {
     this.closing = true;
@@ -5702,6 +5767,8 @@ ${firstMessage}`);
     if (this.idleTimer) clearInterval(this.idleTimer);
     for (const session of this.live.values()) session.detach();
     this.live.clear();
+    // A side chat isn't reattached (choice 3): a reply under way is cut off, and the next message resumes the fork.
+    this.sideChats.stopAll();
   }
 
   /** Stops every live session; used when Ledung is closed. Sessions can be resumed afterwards. */
@@ -5719,6 +5786,7 @@ ${firstMessage}`);
     // Not `endsWork`: their refusal questions stay open for when they resume (review of PR #549, finding 1).
     await Promise.all([...this.live.values()].map((s) => s.stop(reason).catch(() => {})));
     this.live.clear();
+    this.sideChats.stopAll();
   }
 }
 

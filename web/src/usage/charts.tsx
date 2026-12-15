@@ -38,9 +38,9 @@ export function prLabel(pr: NonNullable<SessionInfo['pr']>): string {
 
 /** Models Ledung knows, in palette order; others follow alphabetically. */
 const MODEL_ORDER = ['opus-5-5', 'sonnet-5-5', 'haiku-5-5', 'fable-5-2', 'fable-5-1', 'opus-5', 'sonnet-5', 'haiku-4-5'];
-export const TRIGGERS = ['user', 'answer', 'manager', 'ledung', 'unknown'];
+export const TRIGGERS = ['user', 'answer', 'manager', 'ledung', 'side-chat', 'unknown'];
 export const TRIGGER_LABEL: Record<string, string> = {
-  user: 'You typed', answer: 'Your answer', manager: 'A manager', ledung: 'Ledung update', unknown: 'Unknown',
+  user: 'You typed', answer: 'Your answer', manager: 'A manager', ledung: 'Ledung update', 'side-chat': 'Side chat', unknown: 'Unknown',
 };
 
 /** A stable colour per key: the key's place in the full list, never its rank in the filtered data. */

@@ -1,0 +1,217 @@
+// Ask about this (issue #575, docs/steps/side-chat.md): the fork's asker and fork point, its read-only rule, and a side
+// chat's life with a stand-in Claude Code: one fork per question, a second send refused while busy, the note to the
+// asker, the end on answer, and no session made.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import path from 'node:path';
+import type { Options } from '@anthropic-ai/claude-agent-sdk';
+import { openDatabase } from '../src/store/database.ts';
+import { Store } from '../src/store/store.ts';
+import type { ServerEvent } from '../src/shared/protocol.ts';
+import { askingQuestion, forkPoint, SideChatError, sideChatToolProblem, SideChats, toolLine, type SideChatLaunch } from '../src/sessions/side-chat.ts';
+import type { Runner } from '../src/runners/runner.ts';
+
+const FOLDER = path.resolve('/work/proj');
+
+function setup() {
+  const store = new Store(openDatabase(':memory:'));
+  store.createSession({ id: 'worker', project: 'p', runner: 'local', title: 'Build', parentId: null, permissionMode: 'default' });
+  store.createSession({ id: 'boss', project: 'p', runner: 'local', title: 'Manager', parentId: null, permissionMode: 'default', role: 'manager' });
+  store.updateSession('worker', { claudeSessionId: 'conv-now' });
+  // The worker asked #1 of its manager; the manager passed it on as #2.
+  const q1 = store.createQuestion({ sessionId: 'worker', question: 'Which file?', options: null, addressedTo: 'boss' });
+  store.addMessage('worker', 'sdk', { type: 'assistant', message: { content: [{ type: 'tool_use', id: 'call-1', name: 'mcp__ledung__ask_user', input: {} }] }, session_id: 'conv-asked', uuid: 'a-1' });
+  store.addMessage('worker', 'question', { questionId: q1.id });
+  store.addMessage('worker', 'sdk', { type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'call-1', content: 'asked' }] }, session_id: 'conv-asked', uuid: 'result-1' });
+  const q2 = store.createQuestion({ sessionId: 'boss', question: 'The worker asks which file.', options: null, addressedTo: 'user', aboutQuestion: q1.id });
+  return { store, q1, q2 };
+}
+
+/** A stand-in for the SDK's query: records its options, plays `script` and ends with a result. */
+function standIn(calls: Options[], script: (o: Options) => Promise<unknown[]>, hold?: Promise<void>) {
+  return ((args: { options: Options }) => {
+    calls.push(args.options);
+    let closed = false;
+    async function* run() {
+      yield { type: 'system', subtype: 'init', session_id: args.options.forkSession ? 'fork-1' : args.options.resume };
+      if (hold) await hold;
+      if (closed) return;
+      for (const m of await script(args.options)) yield m;
+      yield { type: 'result', subtype: 'success', is_error: false, num_turns: 1, result: 'ok' };
+    }
+    const it = run();
+    return Object.assign(it, { close: () => { closed = true; } });
+  }) as never;
+}
+
+const runner = { kind: 'local', cwd: FOLDER, launchSpec: () => { throw new Error('no host in a test'); } } as unknown as Runner;
+const launch = (): SideChatLaunch => ({ runner, env: {}, facts: { sessionId: 'worker', project: 'p', role: 'session', team: 'boss', branch: null }, contextTokens: 1200, model: 'haiku' });
+
+function chats(store: Store, query: unknown, notes: [string, string][] = [], events: ServerEvent[] = []) {
+  return new SideChats({
+    store, publish: (e) => events.push(e), userName: () => 'Simon', unavailable: () => null,
+    launchFor: async () => launch(), sendNote: async (id, text) => { notes.push([id, text]); }, contextOf: () => 1200, query: query as never,
+  });
+}
+
+const settle = () => new Promise((r) => setTimeout(r, 20));
+
+test("a manager's passed-on question is followed to the session that wrote it", () => {
+  const { store, q1, q2 } = setup();
+  assert.equal(askingQuestion(q2, (id) => store.getQuestion(id)).id, q1.id);
+  assert.equal(askingQuestion(q2, (id) => store.getQuestion(id)).sessionId, 'worker');
+  // A question about nothing is its own.
+  assert.equal(askingQuestion(q1, (id) => store.getQuestion(id)).id, q1.id);
+});
+
+test('the fork point is the ask_user result of that question, in the conversation it was asked in', () => {
+  const { store, q1 } = setup();
+  assert.deepEqual(forkPoint(store.messagesAroundQuestion('worker', q1.id), q1.id), { conversation: 'conv-asked', uuid: 'result-1' });
+  // A question Ledung wrote for a session has no marker: its current state is forked.
+  assert.equal(forkPoint(store.messagesAroundQuestion('worker', 999), 999), null);
+});
+
+test('a side chat may only read, and only inside the folder', () => {
+  for (const tool of ['Edit', 'Write', 'Bash', 'WebFetch', 'Agent', 'Skill', 'mcp__ledung__ask_user', 'mcp__ledung__start_session']) {
+    assert.match(sideChatToolProblem(tool, {}, FOLDER) ?? '', /can only read/, tool);
+  }
+  assert.equal(sideChatToolProblem('Read', { file_path: path.join(FOLDER, 'src', 'a.ts') }, FOLDER), null);
+  assert.equal(sideChatToolProblem('Read', { file_path: 'src/a.ts' }, FOLDER), null);
+  assert.match(sideChatToolProblem('Read', { file_path: path.resolve('/work/other/secret.txt') }, FOLDER) ?? '', /only inside/);
+  assert.match(sideChatToolProblem('Read', { file_path: '../other/x' }, FOLDER) ?? '', /only inside/);
+  assert.equal(sideChatToolProblem('Grep', { pattern: 'x' }, FOLDER), null);
+  assert.match(sideChatToolProblem('Grep', { pattern: 'x', path: path.resolve('/') }, FOLDER) ?? '', /only inside/);
+  assert.match(sideChatToolProblem('Glob', { pattern: '../**/*.env' }, FOLDER) ?? '', /only inside/);
+  assert.match(sideChatToolProblem('Glob', { pattern: '/etc/*' }, FOLDER) ?? '', /only inside/);
+  assert.match(sideChatToolProblem('Glob', { pattern: 'C:/Users/*' }, FOLDER) ?? '', /only inside/);
+  // A container's folder is a POSIX path.
+  assert.equal(sideChatToolProblem('Read', { file_path: '/workspace/app/x.ts' }, '/workspace/app'), null);
+  assert.match(sideChatToolProblem('Read', { file_path: '/etc/passwd' }, '/workspace/app') ?? '', /only inside/);
+  // A link inside the folder that leads out is refused where it can be resolved.
+  const real = (p: string) => (p.endsWith('link') ? path.resolve('/elsewhere/file') : p);
+  assert.match(sideChatToolProblem('Read', { file_path: 'link' }, FOLDER, real) ?? '', /only inside/);
+  assert.equal(toolLine('Read', { file_path: path.join(FOLDER, 'src', 'a.ts') }, FOLDER), 'Read src/a.ts');
+  assert.match(toolLine('Edit', { file_path: 'a' }, FOLDER), /^Tried Edit: refused/);
+});
+
+test('the first message forks the asker at the moment it asked; the next resumes the fork; usage is the asker\'s', async () => {
+  const { store, q2 } = setup();
+  const sessionsBefore = store.listSessions().length;
+  const calls: Options[] = [];
+  const denied: string[] = [];
+  const query = standIn(calls, async (o) => {
+    // The read-only rule holds whatever the model tries: the permission callback and the hook both refuse.
+    for (const [name, input] of [['Edit', { file_path: 'a' }], ['Bash', { command: 'rm -rf .' }], ['mcp__ledung__ask_user', {}], ['Read', { file_path: path.resolve('/etc/passwd') }]] as const) {
+      const r = await o.canUseTool!(name, input as never, { signal: new AbortController().signal } as never);
+      if (r?.behavior === 'deny') denied.push(name);
+      const hook = await o.hooks!.PreToolUse![0]!.hooks[0]!({ tool_name: name, tool_input: input } as never, undefined, { signal: new AbortController().signal });
+      assert.equal((hook as any).hookSpecificOutput?.permissionDecision, 'deny', `${name} hook`);
+    }
+    return [
+      { type: 'assistant', message: { id: 'm1', model: 'claude-haiku-4-5', content: [{ type: 'tool_use', id: 't1', name: 'Read', input: { file_path: path.join(FOLDER, 'notes.txt') } }], usage: { input_tokens: 10, output_tokens: 5, cache_read_input_tokens: 0, cache_creation_input_tokens: 100 } } },
+      { type: 'assistant', message: { id: 'm2', model: 'claude-haiku-4-5', content: [{ type: 'text', text: 'It is about notes.txt.' }], usage: { input_tokens: 10, output_tokens: 5, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 } } },
+    ];
+  });
+  const notes: [string, string][] = [];
+  const c = chats(store, query, notes);
+  assert.equal(c.info(q2.id).status, 'none', 'opening it starts nothing');
+  const first = c.send(q2.id, 'What file is this about?');
+  assert.equal(first.askerId, 'worker', 'the session that wrote it, not the manager');
+  await settle();
+  assert.deepEqual(denied, ['Edit', 'Bash', 'mcp__ledung__ask_user', 'Read']);
+  const o = calls[0]!;
+  assert.equal(o.resume, 'conv-asked');
+  assert.equal(o.forkSession, true);
+  assert.equal(o.resumeSessionAt, 'result-1');
+  assert.deepEqual(o.tools, ['Read', 'Grep', 'Glob']);
+  assert.equal(o.permissionMode, 'default');
+  assert.deepEqual(o.mcpServers, {});
+  assert.deepEqual(o.settingSources, []);
+  assert.equal(o.strictMcpConfig, true);
+  assert.equal(o.model, 'haiku');
+  assert.match(String((o.systemPrompt as { append?: string }).append), /side chat/);
+  const info = c.info(q2.id);
+  assert.equal(info.status, 'open');
+  assert.equal(info.forkedAt, 'asked');
+  assert.deepEqual(info.messages.map((m) => [m.kind, m.text]), [['simon', 'What file is this about?'], ['tool', 'Read notes.txt'], ['claude', 'It is about notes.txt.']]);
+  assert.equal(store.sideChat(q2.id)?.forkId, 'fork-1');
+
+  c.send(q2.id, 'Thanks. And why?');
+  await settle();
+  assert.equal(calls.length, 2);
+  assert.equal(calls[1]!.resume, 'fork-1', 'the same fork');
+  assert.equal(calls[1]!.forkSession, undefined, 'no second fork');
+  assert.equal(calls[1]!.resumeSessionAt, undefined);
+
+  // Not a session: nothing in the sidebar, the session list or a manager's sessions (#575 check 10).
+  assert.equal(store.listSessions().length, sessionsBefore);
+  // Its use is recorded under the asker, marked as a side chat (choice 4).
+  const usage = store.database.prepare("SELECT session_id, trigger FROM usage").all() as { session_id: string; trigger: string }[];
+  assert.ok(usage.length > 0);
+  assert.ok(usage.every((u) => u.session_id === 'worker' && u.trigger === 'side-chat'));
+
+  // Send to asker: the note goes to the worker, as the person's words; the question stays open.
+  await c.note(q2.id, 'Use the config file.', true);
+  assert.deepEqual(notes, [['worker', 'From Simon, after a side chat about your question #2:\n\nUse the config file.']]);
+  assert.equal(store.getQuestion(q2.id)?.status, 'open');
+  assert.equal(c.info(q2.id).messages.at(-1)?.kind, 'note');
+});
+
+test('a second send while a reply is coming is refused; answering ends it and stops the reply', async () => {
+  const { store, q2 } = setup();
+  const calls: Options[] = [];
+  let release: () => void = () => {};
+  const hold = new Promise<void>((r) => (release = r));
+  const c = chats(store, standIn(calls, async () => [{ type: 'assistant', message: { id: 'x', content: [{ type: 'text', text: 'late' }] } }], hold));
+  c.send(q2.id, 'Hello?');
+  await settle();
+  assert.equal(c.info(q2.id).busy, 'replying');
+  assert.throws(() => c.send(q2.id, 'Hello again?'), SideChatError);
+  assert.equal(calls.length, 1, 'one fork per question');
+  store.answerQuestion(q2.id, 'Fine', 'user');
+  c.end(q2.id);
+  release();
+  await settle();
+  const info = c.info(q2.id);
+  assert.equal(info.status, 'ended');
+  assert.equal(info.busy, null);
+  assert.ok(!info.messages.some((m) => m.text === 'late'), 'the stopped reply adds nothing');
+  // Its messages stay readable; nothing more is sent.
+  assert.equal(info.messages[0]?.text, 'Hello?');
+  assert.throws(() => c.send(q2.id, 'More?'), /answered/);
+  await assert.rejects(c.note(q2.id, 'x', true), /answered/);
+});
+
+test('a fork that fails says so in plain words, and Try again sends the same words once', async () => {
+  const { store, q2 } = setup();
+  const calls: Options[] = [];
+  let fail = true;
+  const query = ((args: { options: Options }) => {
+    calls.push(args.options);
+    async function* run() {
+      if (fail) throw new Error('No conversation found with session ID: conv-asked');
+      yield { type: 'assistant', message: { id: 'y', content: [{ type: 'text', text: 'Here.' }] } };
+      yield { type: 'result', subtype: 'success', is_error: false, num_turns: 1 };
+    }
+    return Object.assign(run(), { close: () => {} });
+  }) as never;
+  const c = chats(store, query);
+  c.send(q2.id, 'Why?');
+  await settle();
+  assert.equal(c.info(q2.id).messages.at(-1)?.text, "The asking session's conversation can't be found, so there is nothing to fork.");
+  fail = false;
+  c.send(q2.id, '', true);
+  await settle();
+  const texts = c.info(q2.id).messages.map((m) => m.kind);
+  assert.deepEqual(texts, ['simon', 'error', 'claude']);
+  assert.equal(calls[1]!.forkSession, true, 'still a fork, since none started');
+});
+
+test('only an open question addressed to the person has a side chat', () => {
+  const { store, q1, q2 } = setup();
+  const c = chats(store, standIn([], async () => []));
+  assert.throws(() => c.send(q1.id, 'x'), /went to a manager/);
+  store.withdrawQuestion(q2.id, 'gone');
+  assert.throws(() => c.send(q2.id, 'x'), /withdrawn/);
+  assert.throws(() => c.send(4242, 'x'), /no such question/);
+});

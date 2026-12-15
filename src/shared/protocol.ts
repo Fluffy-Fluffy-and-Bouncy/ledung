@@ -1743,7 +1743,39 @@ export function parseWatch(text: string): PageEvent | null {
   return { type, sessionId };
 }
 
+/** One line of a side chat (issue #575): the person's words, Claude's reply, a read it did, a note sent to the asker, an error. */
+export interface SideChatMessage {
+  id: number;
+  at: number;
+  kind: 'simon' | 'claude' | 'tool' | 'note' | 'error';
+  text: string;
+}
+
+/**
+ * Ask about this (issue #575, docs/steps/side-chat.md): a side chat on a question, a read-only fork of the session that
+ * asked it. `status` 'none': nothing started yet (nothing starts before the person's first message).
+ */
+export interface SideChatInfo {
+  questionId: number;
+  status: 'none' | 'open' | 'ended';
+  /** The session it forks (or forked): the one that wrote the question, also when a manager passed it on. */
+  askerId: string | null;
+  /** What a reply is doing now: starting the fork, waiting for a free place, writing; null: nothing under way. */
+  busy: 'starting' | 'waiting' | 'replying' | null;
+  /** Where it forks from: the moment it asked, or (when that can't be found) its current state; null before the first message. */
+  forkedAt: 'asked' | 'now' | null;
+  /** The asker's context in tokens as Ledung last saw it: what the first message reads (a full cache miss). */
+  contextTokens: number | null;
+  /** Why it can't be used for this question, in plain words; null: it can. */
+  unavailable: string | null;
+  messages: SideChatMessage[];
+}
+
 export type ServerEvent =
+  /** A side chat changed (issue #575): a message, its state. */
+  | { type: 'sideChat'; chat: SideChatInfo }
+  /** A side chat's reply as it streams (issue #575): the text so far of the message being written; '' when it ends. */
+  | { type: 'sideChatStream'; questionId: number; text: string }
   /** A session's locked secrets changed (issue #468): names and lifetimes, never a value. */
   | { type: 'secrets'; sessionId: string; secrets: SecretInfo[] }
   /** `build` names the running release; when it changes, the page offers a reload. */

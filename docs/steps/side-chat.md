@@ -1,6 +1,6 @@
 # Ask about this: a side chat on a question — proposal
 
-Dec 10, 2026 · **Proposal, not approved.** Issue #575 (run-519). Nothing is built until Simon's go-ahead.
+Dec 10, 2026 · **Approved** by Simon on 2026-12-15 with its six recommended choices ("I'd like this, but I'd like to test it before we merge the pr"). Issue #575 (run-519). Built on the #576 request page: the box is a block of the question's page.
 
 **Done when:** the ten checks in #575 hold. In short: every open question and review in Waiting for you has an **Ask about this** box; Simon's first message there forks the session that wrote the question and that fork answers with its context; it can't change anything; the asking session never sees it except one note Simon chooses to send; answering the question ends it.
 
@@ -74,3 +74,10 @@ Estimate, in session time: spike ≈ 30–45 min, server ≈ 1.5–2.5 h, page �
 4. **Usage: counted with the asking session**, marked as a side chat (recommended) — or not recorded. It is real plan use and belongs to that question.
 5. **Fork point: the moment it asked** (recommended, `resumeSessionAt`) — or the asker's current state. The moment it asked explains what the question meant; the current state also knows what it did since, which can be confusing next to the question. Fallback to current state only when the point can't be found.
 6. **Where the box shows: Waiting for you and the question's page** (recommended), not inside the asker's own chat view, so it is never mistaken for talking to the session itself.
+
+## Build notes (2026-12-15)
+
+- **Spike (part 0):** the SDK (0.3.347) forks at the `ask_user` result with `resume` + `forkSession` + `resumeSessionAt`, with `tools: ['Read', 'Grep', 'Glob']` and no MCP servers while the history holds `mcp__ledung__*` calls; the asker's transcript stayed byte-for-byte the same.
+- **Try-out** (throwaway Ledung, Haiku worker in a throwaway repo): asked "What file is this about?", the fork named both files the question was about; asked to edit one, it tried Edit, was refused, and the repo stayed clean; Send to asker put only the note into the worker's conversation (its transcript's first 60 lines unchanged, none of the side chat's words in it); three calls recorded under the worker as "side-chat"; answering folded it. First turn on a ~31k-token session was a full cache write, as expected.
+- Claude Code allows reads inside its folder without asking, so the folder check is made in a `PreToolUse` hook as well as in `canUseTool`.
+- The fork point is found in the conversation it was asked in (the tool result's own `session_id`), so a `/clear` since doesn't lose it.
