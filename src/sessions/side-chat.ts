@@ -7,7 +7,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { query as sdkQuery, type Options, type SDKUserMessage } from '@anthropic-ai/claude-agent-sdk';
-import { connectHost, type HostConnection } from '../host/client.ts';
+import { connectHost, hostsDir, type HostConnection } from '../host/client.ts';
 import type { Runner } from '../runners/runner.ts';
 import { conversationId, type QuestionInfo, type ServerEvent, type SideChatInfo, type StoredMessage } from '../shared/protocol.ts';
 import { isAskUser } from '../shared/quiet-reply.ts';
@@ -152,6 +152,36 @@ export function plainError(message: string): string {
   return `The side chat couldn't reply: ${message}`;
 }
 
+/**
+ * The id a question's side chat runs under: its hosts' ids start with it, and in a container it is the tag the fork's
+ * processes carry, so stopping the fork never touches the asker's (#575, code review of fix round 2).
+ */
+export function sideChatHostId(questionId: number): string {
+  return `side-chat-${questionId}`;
+}
+
+/** Deletes the logs of a side chat's earlier hosts, all but `keep`'s; one a host still writes to stays. */
+function dropHostLogs(questionId: number, keep?: string): void {
+  const prefix = `${sideChatHostId(questionId)}-`;
+  let dir: string;
+  let names: string[];
+  try {
+    dir = hostsDir();
+    names = fs.readdirSync(dir);
+  } catch {
+    return;
+  }
+  for (const name of names) {
+    if (!name.startsWith(prefix) || !name.endsWith('.log') || name === `${keep}.log`) continue;
+    if (!/^\d+\.log$/.test(name.slice(prefix.length))) continue;
+    try {
+      fs.unlinkSync(path.join(dir, name));
+    } catch {
+      // Still open, or already gone.
+    }
+  }
+}
+
 /** What a fork of one session runs with: the asker's runner, folder, account, model, effort, lockdown and Claude program. */
 export interface SideChatLaunch {
   runner: Runner;
@@ -176,7 +206,8 @@ export interface SideChatDeps {
   /** Why the question's side chat can't be used, or null (a Codex session, the helper, a question Ledung wrote…). */
   unavailable: (q: QuestionInfo, asker: QuestionInfo) => string | null;
   /** What a fork of the session runs with; throws a readable error. */
-  launchFor: (askerId: string) => Promise<SideChatLaunch>;
+  /** `questionId`: the fork runs under an id of its own (sideChatHostId), never the asker's. */
+  launchFor: (askerId: string, questionId: number) => Promise<SideChatLaunch>;
   /** Puts the note into the asker's conversation as the person's own message. */
   sendNote: (askerId: string, text: string, here: boolean) => Promise<void>;
   /** The asker's context in tokens, as Ledung last saw it. */
@@ -251,8 +282,10 @@ export class SideChats {
     if (this.running.has(questionId)) throw new SideChatError('A reply is still coming: wait for it, then send.');
     let words = text.trim();
     if (again) {
-      const last = store.sideChatMessages(questionId).filter((m) => m.kind === 'simon').at(-1);
-      if (!last) throw new SideChatError('There is nothing to try again.');
+      // Only after a reply that failed (code review note 2): a good reply is not asked again.
+      const said = store.sideChatMessages(questionId);
+      const last = said.filter((m) => m.kind === 'simon').at(-1);
+      if (!last || said.at(-1)?.kind !== 'error') throw new SideChatError('There is nothing to try again.');
       words = last.text;
     }
     if (!words) throw new SideChatError('The message is empty.');
@@ -306,7 +339,7 @@ export class SideChats {
   private async turn(questionId: number, row: SideChatRow, run: Running, prompt: string): Promise<void> {
     const { store } = this.deps;
     this.changed(questionId);
-    const launch = await this.deps.launchFor(row.askerId);
+    const launch = await this.deps.launchFor(row.askerId, questionId);
     if (run.stopped) return;
     const folder = launch.runner.cwd;
     const local = launch.runner.kind === 'local';
@@ -322,8 +355,12 @@ export class SideChats {
       // Kept open until the result, as a session's input is.
       await ended;
     }
-    const hostId = `side-chat-${questionId}-${Date.now()}`;
-    const connect = this.deps.connect ?? connectHost;
+    // A host of its own per turn (the last one may still be closing); the earlier turns' logs go (code review note 1).
+    const hostId = `${sideChatHostId(questionId)}-${Date.now()}`;
+    const connect: typeof connectHost = this.deps.connect ?? ((id, how, handlers) => {
+      dropHostLogs(questionId, id);
+      return connectHost(id, how, handlers);
+    });
     const options: Options = {
       cwd: folder,
       ...(launch.model ? { model: launch.model } : {}),
@@ -462,6 +499,7 @@ export class SideChats {
       }
     }
     if (this.deps.store.endSideChat(questionId)) this.changed(questionId);
+    if (!this.deps.connect) dropHostLogs(questionId);
   }
 
   /** Ends the side chats on a session's questions (it was archived). */

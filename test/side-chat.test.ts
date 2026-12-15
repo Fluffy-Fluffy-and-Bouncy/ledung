@@ -10,6 +10,9 @@ import { Store } from '../src/store/store.ts';
 import type { ServerEvent } from '../src/shared/protocol.ts';
 import { askingQuestion, forkPoint, SideChatError, sideChatToolProblem, SideChats, toolLine, type SideChatLaunch } from '../src/sessions/side-chat.ts';
 import type { Runner } from '../src/runners/runner.ts';
+import { DockerRunner } from '../src/runners/docker-runner.ts';
+import { containerStopScript } from '../src/host/stop.ts';
+import { sideChatRunner } from '../src/sessions/manager.ts';
 
 const FOLDER = path.resolve('/work/proj');
 
@@ -205,6 +208,9 @@ test('a fork that fails says so in plain words, and Try again sends the same wor
   const texts = c.info(q2.id).messages.map((m) => m.kind);
   assert.deepEqual(texts, ['simon', 'error', 'claude']);
   assert.equal(calls[1]!.forkSession, true, 'still a fork, since none started');
+  // After a good reply there is nothing to try again: the last message isn't sent twice (code review note 2).
+  assert.throws(() => c.send(q2.id, '', true), /nothing to try again/);
+  assert.equal(calls.length, 2);
 });
 
 test('only an open question addressed to the person has a side chat', () => {
@@ -214,4 +220,37 @@ test('only an open question addressed to the person has a side chat', () => {
   store.withdrawQuestion(q2.id, 'gone');
   assert.throws(() => c.send(q2.id, 'x'), /withdrawn/);
   assert.throws(() => c.send(4242, 'x'), /no such question/);
+});
+
+test("in a container the fork runs under a tag of its own, so stopping it leaves the asker's processes and files alone", () => {
+  // Code review of fix round 2 (#575): the fork ran under the asker's tag, and the stop at the end of each reply TERMed
+  // and KILLed every process carrying it, the asker's Claude Code and commands included, and deleted its pid file.
+  const project = { name: 'c', runner: 'docker', container: 'box', pathInContainer: '/work', user: 'dev' } as never;
+  const asker = { id: 'worker', workDir: '/work/.ledung/worktrees/run-7' } as never;
+  const input = { command: 'claude', args: ['--print'], env: { PATH: '/x' } } as never;
+  const askerSpec = new DockerRunner(project, 'worker', '/work/.ledung/worktrees/run-7').launchSpec(input);
+  const fork = sideChatRunner(project, asker, 4);
+  assert.equal(fork.cwd, '/work/.ledung/worktrees/run-7', "the asker's folder");
+  const forkSpec = fork.launchSpec(input);
+  const tag = (spec: typeof askerSpec) => (spec.stop as { tag: string }).tag;
+  assert.equal(tag(askerSpec), 'ledung-worker');
+  assert.equal(tag(forkSpec), 'ledung-side-chat-4');
+  assert.ok(forkSpec.args.includes('LEDUNG_TAG=ledung-side-chat-4'));
+  assert.ok(!forkSpec.args.includes('LEDUNG_TAG=ledung-worker'));
+  assert.ok(!forkSpec.args.join(' ').includes('/tmp/ledung-worker.pid'), "the fork doesn't write the asker's pid file");
+  const stop = containerStopScript(tag(forkSpec));
+  assert.ok(!stop.includes('ledung-worker'), "the fork's stop neither kills by the asker's tag nor deletes its pid file");
+});
+
+test("the fork's launch is asked for with its question, so it gets that question's own id", async () => {
+  const { store, q2 } = setup();
+  const asked: [string, number][] = [];
+  const c = new SideChats({
+    store, publish: () => {}, userName: () => 'Simon', unavailable: () => null,
+    launchFor: async (id, questionId) => { asked.push([id, questionId]); return launch(); },
+    sendNote: async () => {}, contextOf: () => 1200, query: standIn([], async () => []) as never,
+  });
+  c.send(q2.id, 'Why?');
+  await settle();
+  assert.deepEqual(asked, [['worker', q2.id]]);
 });
