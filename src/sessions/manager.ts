@@ -234,7 +234,6 @@ export function resumedState(info: SessionInfo): {
 let exercised425 = false;
 let exercised96 = false;
 let exercised160 = false;
-let exercised612 = false;
 
 /** How long the sidebar's read of which projects have a flow waits for one project (a container's docker exec). */
 const WORKFLOWS_READ_MS = 5000;
@@ -3268,10 +3267,6 @@ export class SessionManager {
     // With Codex the only agent here, a new project runs on it (issue #612); Codex doesn't run in containers yet.
     if (config?.runner === 'local' && config.agent === undefined && this.codexOnly()) {
       config = { ...config, agent: 'codex' };
-      if (!exercised612) {
-        exercised612 = true;
-        exercisedLine('EXERCISED #612 a new project defaulted to Codex, the only agent on this computer');
-      }
     }
     this.checkAccount(config);
     this.checkProfiles(config);
