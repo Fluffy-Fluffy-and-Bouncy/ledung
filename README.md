@@ -72,6 +72,21 @@ Set `"lan"` in the config to this computer's address on the local network (for e
 
 A relay ([relay/README.md](relay/README.md)) lets your phone reach Ledung from anywhere, end to end encrypted. If whoever runs the relay sends you a **join code**, paste it in **Settings → Remote & devices → Remote access → Join with a code**: Ledung makes its own secret and certificate account, joins and connects at once, with no config edit and no restart (its settings are kept in the data folder's `remote` folder). Once the relay's admin has approved it, Ledung gets its certificate within a minute; then pair your phone in **Settings → Remote & devices → Phones**, where you can also switch on push notifications. **Leave this relay** undoes it. A `"remote"` block in the config file does the same by hand, and while it is there it wins: Join and Leave are off. If you run a relay yourself, **Settings → Remote & devices → Relay** invites other people's computers to it (relay/README.md, Invite a computer).
 
+### Each browser pairs on its own
+
+A pairing is a cookie, so it belongs to one browser: pairing Chrome doesn't pair Safari, the Ledung desktop app, or the
+same browser in another profile. Another computer's tab is paired once per browser and app too, and per address of this
+computer's page (`127.0.0.1` and `localhost` count as two). Where that computer trusts this one's screen (Settings →
+Linked computers), its tab pairs itself again whenever it finds itself not paired, and the device it had in that
+browser is replaced, so its list shows one row per browser; elsewhere press **Pair through the link** above the tab.
+
+**Safari.** Safari may keep no cookie for a page shown inside another site's page, so another computer's tab may not
+stay paired in Safari; open that computer in a tab of its own (middle click on its tab) or use Chrome, Edge or the
+Ledung app for the tabs. **Adding a page to the Dock** (File → Add to Dock) copies Safari's cookies, pairings included,
+into the new web app. The two copies of one pairing then renew apart, and the first time the older one comes back Ledung
+counts it as a copied cookie and removes that device in both. Add the page to the Dock before pairing and pair the Dock
+app on its own; if Safari was already paired, remove that device in Settings → Phones and pair each of them again.
+
 ## Anonymous usage count
 
 Ledung counts how many people use it with an anonymous daily check-in. It is on by default and announced: a notice at the top of the page explains it the first time the page opens (and once to everyone who updates into it), and nothing is sent until that notice is answered.

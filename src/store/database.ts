@@ -992,6 +992,13 @@ const MIGRATIONS: Migration[] = [
     const sessions = db.prepare('PRAGMA table_info(sessions)').all() as { name: string }[];
     if (!sessions.some((c) => c.name === 'clear_kind')) db.exec('ALTER TABLE sessions ADD COLUMN clear_kind TEXT');
   },
+  // The key of the window a computer device's frame is in on the linked computer that paired it (issue #663), as a
+  // hash: pairing that window again removes its earlier device, so Settings lists one row per window. Null: unknown.
+  // Checked first, as the entry before it: tests that wind user_version back run it again on a database that has it.
+  (db) => {
+    const devices = db.prepare('PRAGMA table_info(devices)').all() as { name: string }[];
+    if (!devices.some((c) => c.name === 'window_hash')) db.exec('ALTER TABLE devices ADD COLUMN window_hash TEXT');
+  },
 ];
 
 const UNPRICED_DAILY = `

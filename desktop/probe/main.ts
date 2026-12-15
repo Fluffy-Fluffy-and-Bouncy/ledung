@@ -43,7 +43,20 @@
 //                           frame on Ledung's page, as a computer tab does; a form there answers 303 with a cookie, as
 //                           Pair does. The frame lands on the page the answer names, its cookie comes back there and
 //                           on a reload, and the window itself still refuses a redirect away from Ledung. Needs
-//                           openssl on PATH (a throwaway certificate, in the data folder)
+//                           openssl on PATH (a throwaway certificate, in the data folder). The cookie is Ledung's
+//                           device cookie, with its Max-Age, as a computer tab's is (#663), and the app keeps its
+//                           profile in the data folder, so the next two phases find it again
+//   PROBE_PHASE=frameskill  after "frames" (#663, fix C): the frame still sends the cookie "frames" set; the stand-in
+//                           renews it, as Ledung does daily, and 2 s later the probe kills the app (SIGKILL) without
+//                           writing anything itself. Its pass: the last line says "killing", with no "fail" or
+//                           "done" before it (the exit code is the shell's for a killed process, 1 through npx)
+//   PROBE_PHASE=framesagain after "frames" or "frameskill": a new start of the app; the frame sends the cookie the
+//                           last run left, PROBE_FRAME_COOKIE ("paired" after "frames", "renewed" after "frameskill")
+//
+//   The restart and kill check (#663), from desktop/ with the same LEDUNG_CONFIG and LEDUNG_DATA_DIR each time:
+//     PROBE_PHASE=frames npx electron probe; PROBE_PHASE=framesagain npx electron probe
+//     PROBE_PHASE=frameskill npx electron probe   (killed: its last line says "killing")
+//     PROBE_PHASE=framesagain PROBE_FRAME_COOKIE=renewed npx electron probe
 //   (PROBE_PHASE=child is the second start "window" launches itself)
 //   PROBE_PHASE=start      none runs: presses Start Ledung (#362), which runs LEDUNG_DESKTOP_START's script (the
 //                           worktree's src/cli.ts) as the app's start; the page loads signed in within 15 s, and
@@ -1585,9 +1598,14 @@ async function menuQuit(): Promise<boolean> {
 
 /** The `frames` phase's linked computer (#468): its public name, which the config lists and Chromium maps to loopback. */
 const FRAME_HOST = 'other.example.test';
-const FRAME_COOKIE = '__Host-probe_device=paired';
-/** What the stand-in was asked, in order: each path and whether the request carried the cookie its form set. */
-const frameHostSeen: { path: string; cookie: boolean }[] = [];
+/** Ledung's device cookie (src/server/devices.ts), so the app treats it as it treats a real tab's (#663). */
+const FRAME_COOKIE_NAME = '__Host-ledung_device';
+/** As src/server/security.ts sets a frame's device cookie: a year, partitioned (#663: the probe's had no Max-Age). */
+const frameCookie = (value: string) => `${FRAME_COOKIE_NAME}=${value}; Secure; HttpOnly; SameSite=None; Partitioned; Path=/; Max-Age=31536000`;
+/** What the stand-in was asked, in order: each path and the device cookie the request carried, or null. */
+const frameHostSeen: { path: string; cookie: string | null }[] = [];
+/** The phases that show the stand-in in a frame. */
+const FRAME_PHASES = ['frames', 'frameskill', 'framesagain'];
 
 /**
  * The stand-in for a linked computer: HTTPS on a loopback port, with a throwaway certificate for FRAME_HOST, which
@@ -1603,10 +1621,15 @@ async function startFrameHost(): Promise<number> {
     '-subj', `/CN=${FRAME_HOST}`, '-addext', `subjectAltName=DNS:${FRAME_HOST}`], { stdio: 'ignore' });
   const server = https.createServer({ key: fs.readFileSync(key), cert: fs.readFileSync(cert) }, (req, res) => {
     const where = (req.url ?? '/').replace(/\?.*/, '');
-    frameHostSeen.push({ path: where, cookie: (req.headers.cookie ?? '').split(/;\s*/).includes(FRAME_COOKIE) });
+    const sent = (req.headers.cookie ?? '').split(/;\s*/).find((c) => c.startsWith(`${FRAME_COOKIE_NAME}=`));
+    frameHostSeen.push({ path: where, cookie: sent ? sent.slice(FRAME_COOKIE_NAME.length + 1) : null });
     if (req.method === 'POST' && where === '/pair') {
-      res.writeHead(303, { location: '/landed', 'set-cookie': `${FRAME_COOKIE}; Secure; HttpOnly; SameSite=None; Partitioned; Path=/` });
+      res.writeHead(303, { location: '/landed', 'set-cookie': frameCookie('paired') });
       res.end();
+    } else if (where === '/renew') {
+      // As Ledung's daily renewal: an ordinary page, with the new value in its answer (src/server/server.ts, handle).
+      res.writeHead(200, { 'content-type': 'text/html', 'set-cookie': frameCookie('renewed') });
+      res.end('<p id="at">/renew</p>');
     } else if (where === '/bounce') {
       res.writeHead(303, { location: '/landed-top' });
       res.end();
@@ -1642,7 +1665,7 @@ async function framesPhase(w: BrowserWindow): Promise<void> {
   const landed = await frameAt(w, '/landed');
   out('framed-pair', { landed: landed?.url ?? null, frames: w.webContents.mainFrame.framesInSubtree.map((f) => f.url), seen: [...frameHostSeen] });
   expect(landed !== null, "the form's 303 landed in the frame, on the page it names", frameHostSeen);
-  expect(frameHostSeen.some((s) => s.path === '/landed' && s.cookie), 'the redirected request carried the cookie the answer set', frameHostSeen);
+  expect(frameHostSeen.some((s) => s.path === '/landed' && s.cookie === 'paired'), 'the redirected request carried the cookie the answer set', frameHostSeen);
   if (landed) {
     // Kept, not only sent once: the frame reloaded still sends it.
     const before = frameHostSeen.length;
@@ -1650,7 +1673,7 @@ async function framesPhase(w: BrowserWindow): Promise<void> {
     for (let i = 0; i < 50 && frameHostSeen.length === before; i++) await sleep(200);
     const again = frameHostSeen.slice(before);
     out('framed-reload', { seen: again });
-    expect(again.some((s) => s.path === '/landed' && s.cookie), 'the frame kept its cookie: a reload sends it again', again);
+    expect(again.some((s) => s.path === '/landed' && s.cookie === 'paired'), 'the frame kept its cookie: a reload sends it again', again);
   }
   // The window itself: a redirect away from Ledung's address is still cancelled. loadURL, so will-navigate (which
   // sends a link to the browser) is not what refuses it.
@@ -1663,6 +1686,37 @@ async function framesPhase(w: BrowserWindow): Promise<void> {
   const top = { refused: refusedTop, url: w.webContents.getURL(), seen: frameHostSeen.filter((s) => s.path.endsWith('-top') || s.path === '/bounce') };
   out('window-redirect', top);
   expect(refusedTop && !frameHostSeen.some((s) => s.path === '/landed-top'), "the window's own redirect away from Ledung is still refused", top);
+}
+
+/** Shows the stand-in's `route` in a frame on Ledung's page and returns what it was sent there, or null if it never got there. */
+async function frameVisit(w: BrowserWindow, route: string): Promise<{ path: string; cookie: string | null } | null> {
+  await page(w, `(() => { const f = document.createElement('iframe'); f.src = 'https://${FRAME_HOST}${route}'; document.body.append(f); return 1; })()`);
+  const frame = await frameAt(w, route);
+  return frame ? frameHostSeen.find((s) => s.path === route) ?? null : null;
+}
+
+/**
+ * After "frames" (#663, fix C): the tab's cookie came back after the app ended, then a renewal, then a kill 2 s later.
+ * The app must have written the renewed cookie by then; nothing here writes it (no flushStore in this phase).
+ */
+async function framesKillPhase(w: BrowserWindow): Promise<void> {
+  const before = await frameVisit(w, '/landed');
+  out('frames-kill-before', { seen: before });
+  expect(before?.cookie === 'paired', 'the tab is still paired after the app ended and started again', frameHostSeen);
+  const renewed = await frameVisit(w, '/renew');
+  expect(renewed !== null, 'the frame got the renewal', frameHostSeen);
+  if (failed) return;
+  await sleep(2000);
+  out('killing', { after: '2 s' });
+  process.kill(process.pid, 'SIGKILL');
+}
+
+/** A new start after "frames" or "frameskill" (#663): the tab's frame sends the cookie the last run left. */
+async function framesAgainPhase(w: BrowserWindow): Promise<void> {
+  const want = process.env.PROBE_FRAME_COOKIE ?? 'paired';
+  const seen = await frameVisit(w, '/landed');
+  out('frames-again', { want, seen });
+  expect(seen?.cookie === want, `the tab is still paired after the new start, with the cookie "${want}"`, frameHostSeen);
 }
 
 async function run(): Promise<void> {
@@ -1780,6 +1834,14 @@ async function run(): Promise<void> {
       const w = await showing(`${origin}/`);
       await signedIn(w);
       await framesPhase(w);
+    } else if (phase === 'frameskill') {
+      const w = await showing(`${origin}/`);
+      await signedIn(w);
+      await framesKillPhase(w);
+    } else if (phase === 'framesagain') {
+      const w = await showing(`${origin}/`);
+      await signedIn(w);
+      await framesAgainPhase(w);
     } else if (phase === 'start') {
       const w = await notRunningPage();
       const pressed = Date.now();
@@ -1822,7 +1884,8 @@ async function run(): Promise<void> {
     failed = true;
   }
   if (core) await stopCore(core);
-  await win()?.webContents.session.cookies.flushStore();
+  // The frame phases leave the writing to the app (#663, fix C): the next phase checks what it kept.
+  if (!FRAME_PHASES.includes(phase)) await win()?.webContents.session.cookies.flushStore();
   out('done', { passed: !failed });
   await sleep(500);
   app.exit(failed ? 1 : 0);
@@ -1835,7 +1898,9 @@ if (refused) {
   // The second start "window" launches: the app alone, which should hand over to the first and end.
   void import('../main.ts');
 } else {
-  if (phase === 'frames') {
+  if (FRAME_PHASES.includes(phase)) {
+    // The app's profile in the throwaway data folder (#663): the next phase finds the same cookies, and no other run's.
+    app.setPath('userData', path.join(dataDir(), 'probe-profile'));
     // Before ready, so Chromium takes the switches: the linked computer's name goes to the stand-in, whose throwaway
     // certificate it accepts. Awaited here, before ready, since the switches need its port.
     const framePort = await startFrameHost();

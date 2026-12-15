@@ -560,7 +560,8 @@ export const api = {
   joinLink: (code: string, name: string) => call<LinkedComputerInfo>('POST', '/api/links-join', { code, name }),
   unlink: (id: string) => call('POST', `/api/links/${encodeURIComponent(id)}/remove`, {}),
   /** Pair through the link (issue #273): a linked computer's pairing code for its frame here; this computer's page only. */
-  linkDevicePair: (id: string) => call<{ url: string; expiresAt: number }>('POST', '/api/link-device-pair', { id }),
+  // `window`: this window's key for that computer (issue #663); `auto`: by itself, where that computer trusts this screen.
+  linkDevicePair: (id: string, opts: { auto?: boolean; window?: string } = {}) => call<{ url: string; expiresAt: number }>('POST', '/api/link-device-pair', { id, ...opts }),
   dismissLinkPairing: (id: string) => call('POST', `/api/link-pairings/${encodeURIComponent(id)}/dismiss`, {}),
   /** The card's Remove device (issue #412): the device it names goes, and the card with it; through the public name too. */
   removeLinkPairingDevice: (id: string) => call('POST', `/api/link-pairings/${encodeURIComponent(id)}/remove-device`, {}),

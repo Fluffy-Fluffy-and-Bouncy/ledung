@@ -49,6 +49,9 @@ One window opens with your running Ledung's page, signed in. Nothing opens in th
 - **Closing hides it.** The window's close button and ⌘W (Ctrl+W on Windows) hide the window; the app keeps running,
   so notifications keep coming. Show it again by starting the app again (`npm start` shows the window that's there
   and starts no second app) or, on the Mac, by clicking it in the Dock.
+- **Pairings survive a Force Quit.** The app writes a renewed or new Ledung cookie to disk at once, and all its cookies
+  when a window hides and when it quits (#663). The system batches those writes otherwise, so an app killed in the
+  seconds after a daily renewal came back with the old cookie, and Ledung removed the device as copied.
 - **Quitting.** ⌘Q on the Mac and Alt+F4 on Windows end the app. Ledung itself is another program and
   keeps running. With unsaved changes on the page (a workflow being edited) the app asks first, as a browser does.
 - **Ledung's icon** shows in the window, the Windows taskbar and the Mac Dock instead of Electron's (#384). It is the
@@ -237,7 +240,10 @@ page, so the system need not display them),
 computer with an HTTPS server of its own on loopback and a throwaway certificate made with `openssl`, frames its page
 on Ledung's page as a computer tab does, and submits a form there that answers 303 with a cookie, as Pair does; the
 frame lands on the page the answer names with its cookie, keeps it across a reload, and the window's own redirect away
-from Ledung is still refused),
+from Ledung is still refused; the cookie is Ledung's device cookie with its Max-Age, #663), `frameskill` (after `frames`:
+the tab is still paired after the app ended; the stand-in renews the cookie and the probe kills the app 2 s later,
+writing nothing itself; its last line says `killing`) and `framesagain` (after either, a new start: the frame sends the
+cookie the last run left, `PROBE_FRAME_COOKIE`, `paired` by default, `renewed` after `frameskill`),
 `start` (none runs; with `LEDUNG_DESKTOP_START` set as above and an `ELECTRON_*`
 variable of your own, e.g. `ELECTRON_PROBE=1`: presses Start Ledung, the page signed in within 15 s, no `ELECTRON_*`
 or `npm_*` variable in the started Ledung or its launcher; it leaves that Ledung running, so check it still answers
