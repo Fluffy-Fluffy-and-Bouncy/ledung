@@ -1894,7 +1894,7 @@ function SessionMenu(props: {
                 <button
                   title={session.paused ? 'Let it go on' : session.provider === 'codex'
                     // What a pause does to a Codex session (#609, Martin's choice P "b"): its running turn is interrupted.
-                    ? 'Interrupts the running turn at once, and no new turn starts; on Resume the session is told to pick up where it stopped'
+                    ? 'Ends the running turn at once: the command running now finishes, nothing more runs, and no new turn starts. On Resume the session is told to pick up where it stopped'
                     : 'The command running now finishes; the next tool call waits, and no new turn starts'}
                   onClick={thenClose(() => void run(() => api.setPaused(session.id, !session.paused)))}
                 >

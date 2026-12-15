@@ -3566,7 +3566,8 @@ export class Session {
 
   /**
    * Pause ends a running Codex turn at once (issue #609, Martin's choice P "b — Interrupt the turn", Ledung question
-   * #2587): Codex has no hook that holds a call it runs without asking, so only turn/interrupt stops it. The note waits
+   * #2587): Codex has no hook that holds a call it runs without asking, so only turn/interrupt stops it. A command
+   * already running finishes (seen with Codex 0.175.0), as under a Claude pause; nothing after it runs. The note waits
    * in the inbox, which a paused session doesn't get, so it arrives with Resume and the session picks up from it.
    */
   private async pauseCodexTurn(by: string): Promise<void> {
@@ -3583,7 +3584,7 @@ export class Session {
       exercised609 = true;
       exercisedLine('EXERCISED #609 a Codex turn interrupted by Pause');
     }
-    this.store.addInbox(this.id, 'ledung', `${by} paused you while you were working, and Ledung interrupted your turn there. You are going on again now: pick up where you stopped.`);
+    this.store.addInbox(this.id, 'ledung', `${by} paused you while you were working, and Ledung interrupted your turn there. A command that was running then may still have finished. You are going on again now: pick up where you stopped.`);
     this.deliver();
   }
 
