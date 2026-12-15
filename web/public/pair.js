@@ -19,6 +19,22 @@ if (form) {
     const wait = document.getElementById('pair-wait');
     if (wait) wait.hidden = false;
   });
+  // A code a trusted linked computer asked for by itself (issue #663): the form sends itself, once, with no press.
+  // Not again when the page comes back from history: that is the person's own step back.
+  if (form.dataset.auto) {
+    const seen = 'ledung-auto-pair:' + form.elements.code.value;
+    let first = true;
+    try {
+      first = !sessionStorage.getItem(seen);
+      sessionStorage.setItem(seen, '1');
+    } catch {
+      // No storage in this frame (a browser that blocks it): sent once anyway; the code works once.
+    }
+    if (first) {
+      if (form.requestSubmit) form.requestSubmit();
+      else form.submit();
+    }
+  }
   // Back to this page from the browser's history: the form may be sent again.
   const label = form.querySelector('button')?.textContent ?? 'Pair';
   window.addEventListener('pageshow', () => {

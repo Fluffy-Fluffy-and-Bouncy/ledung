@@ -17,7 +17,7 @@ import { UserError } from '../sessions/manager.ts';
 import type { Store } from '../store/store.ts';
 import { AWAY_DEFAULT, AWAY_KINDS, EFFORT_LEVELS, HELPER, type AwayKind, type PermissionDecision, type PermissionMode, type RemoteStatus, type ServerEvent, parseWatch } from '../shared/protocol.ts';
 import { browserCookieHeader, deviceCookieHeader, Guard, readCookies, securityHeaders } from './security.ts';
-import { browserName, DEVICE_COOKIE, type Device, type DeviceKind, deviceName, Devices, deviceView, LEGACY_BROWSER_NAME, PAIR_CODE_MS, pairedLink, PASSKEY_WINDOW_MS } from './devices.ts';
+import { browserName, DEVICE_COOKIE, type Device, type DeviceKind, deviceName, Devices, deviceView, LEGACY_BROWSER_NAME, PAIR_CODE_MS, type Paired, pairedLink, PASSKEY_WINDOW_MS, WINDOW_KEY } from './devices.ts';
 import { actionOf, DEVICE_LOCKED, ENROL_LINK_GONE, PASSKEY_HEADER, PASSKEY_NEEDED, PASSKEY_ONLY, PasskeyError, Passkeys, SIGN_LOG_ON, VOUCH_HEADER } from './passkeys.ts';
 import { linkedPushItem, Push, PushError, type LinkedPushItem } from './push.ts';
 import type { UsageQueries } from '../usage/queries.ts';
@@ -76,6 +76,13 @@ const LINK_PAIRINGS_KEPT = 20;
 /** When each linked computer last asked for a pairing code, for the 10-minute limit. */
 const LINK_PAIR_TIMES_KEY = 'link-pair-times';
 /**
+ * A trusted linked computer's page pairs its frames here again by itself (issue #663, fix A): at most this many codes
+ * per computer in 10 minutes, so each window there (a browser, the app) can, and a frame whose browser keeps no cookie
+ * can't loop. Kept apart from the button's limit, when each was asked for.
+ */
+const LINK_AUTO_PAIRS = 4;
+const LINK_AUTO_PAIR_TIMES_KEY = 'link-auto-pair-times';
+/**
  * How often the Waiting-for-you counts are exchanged with each linked computer when nothing changed (issue #273): a
  * change is sent at once, so this only notices a computer that went offline, and catches up one that came back.
  */
@@ -86,6 +93,8 @@ const WAITING_PUSH_MS = 1000;
 let exercised463 = false;
 /** Logged once, the first time a video goes out by Range (#520). */
 let exercised520 = false;
+/** Logged once, the first time a trusted computer's tab pairs itself again (#663). */
+let exercised663 = false;
 
 /** Why linking refuses through the public name (#245 step 1: on the computer itself only). */
 const LINKED_HERE = 'Computers are linked and unlinked';
@@ -118,7 +127,9 @@ const PAIR_CODE_FORM = '<form method="get" action="/pair"><p><label>Pairing code
 /** The small pages' wording (issue #481), as Martin passed the mockups (Ledung question #751); minutes from the rules. */
 const PAGE_BRAND = (what = '') => `<p class="muted small">Ledung${what ? ` · ${what}` : ''}</p>`;
 const minutes = (ms: number) => Math.round(ms / 60_000);
+// Each browser, and the desktop app, keeps its own cookies, so each pairs on its own (issue #663, fix B).
 const NOT_PAIRED_PAGE = PAGE_BRAND() + '<h1>Pair this device first</h1><p>This phone or computer isn\'t paired with this Ledung yet.</p>'
+  + '<p>Each browser, and the Ledung app, pairs on its own: pairing one doesn\'t pair the others.</p>'
   + '<ol class="steps"><li>In Ledung on the computer, open <b>Settings → Phones</b> and make a pairing code.</li>'
   + `<li>Type the code, or paste the link, here. It works once, for ${minutes(PAIR_CODE_MS)} minutes.</li></ol>`
   + PAIR_CODE_FORM
@@ -1181,7 +1192,7 @@ export class LedungServer {
         }
         // Pair through the link (issue #273): a pairing code for a browser on the linked computer's own screen.
         case '/link/device-pair':
-          answer = this.linkDevicePair(from());
+          answer = this.linkDevicePair(from(), body);
           break;
         // A linked computer's managers (#245 step 2): trusted as this computer's own; the computer is the key's.
         case '/link/managers':
@@ -1379,7 +1390,10 @@ export class LedungServer {
    * at most one per computer every 10 minutes. The device it pairs is read-only until its passkey and log on, which
    * take Touch ID or Windows Hello checked here (#244). Shown in Waiting for you here, and on the device's row.
    */
-  private linkDevicePair(computer: { id: string; name: string }): { code: string; expiresAt: number } {
+  private linkDevicePair(computer: { id: string; name: string }, body: Record<string, unknown> = {}): { code: string; expiresAt: number } {
+    // The key of the window whose frame it is (issue #663): pairing that window again removes the device it had.
+    const window = typeof body.window === 'string' && WINDOW_KEY.test(body.window) ? body.window : null;
+    if (body.auto === true) return this.linkAutoPair(computer, window);
     const now = this.opts.now?.() ?? Date.now();
     // Kept in the database, so a restart of this Ledung doesn't start the count again (review 275, Minor 1).
     let times: Record<string, number> = {};
@@ -1392,10 +1406,35 @@ export class LedungServer {
     }
     for (const [id, at] of Object.entries(times)) if (now - at >= LINK_PAIR_EVERY_MS) delete times[id];
     this.opts.store.setMeta(LINK_PAIR_TIMES_KEY, JSON.stringify({ ...times, [computer.id]: now }));
-    const { code, expiresAt } = this.devices.newPairCode('computer', { link: computer.id, name: computer.name });
+    const { code, expiresAt } = this.devices.newPairCode('computer', { link: computer.id, name: computer.name, window });
     console.log(`Linked computers: ${computer.name} asked for a pairing code for a browser through the link.`);
     this.setLinkPairings([{ id: crypto.randomUUID(), computer: computer.name, link: computer.id, at: now, expiresAt, device: null }, ...this.linkPairings()].slice(0, LINK_PAIRINGS_KEPT));
     return { code, expiresAt };
+  }
+
+  /**
+   * A trusted linked computer's page pairs its frame of this computer again by itself (issue #663, fix A; Martin,
+   * 2026-12-15, Ledung question #1213 on mack-benack: "a — All four: B, C, E and A"): only while this computer trusts
+   * that one's own screen (#313), for one window's frame there, with no press and no card in Waiting for you. The
+   * device is a computer paired through the link like the button's; it logs on with that screen's vouch.
+   */
+  private linkAutoPair(computer: { id: string; name: string }, window: string | null): { code: string; expiresAt: number } {
+    if (!this.linked?.trusted(computer.id)) throw new HttpError(403, `This computer does not trust ${computer.name}'s screen, so its tab pairs only with the button.`);
+    if (window === null) throw new HttpError(400, 'Send the window\'s key.');
+    const now = this.opts.now?.() ?? Date.now();
+    let times: Record<string, number[]> = {};
+    try {
+      times = JSON.parse(this.opts.store.getMeta(LINK_AUTO_PAIR_TIMES_KEY) ?? '{}') as Record<string, number[]>;
+    } catch { /* unreadable: as none */ }
+    const recent = (Object.hasOwn(times, computer.id) && Array.isArray(times[computer.id]) ? times[computer.id]! : [])
+      .filter((t) => typeof t === 'number' && now - t < LINK_PAIR_EVERY_MS);
+    if (recent.length >= LINK_AUTO_PAIRS) {
+      throw new HttpError(429, `${computer.name} paired its tabs here ${LINK_AUTO_PAIRS} times in 10 minutes; try again at ${new Date(recent[0]! + LINK_PAIR_EVERY_MS).toLocaleTimeString()}, or pair with the button.`);
+    }
+    for (const [id, list] of Object.entries(times)) if (!Array.isArray(list) || list.every((t) => now - t >= LINK_PAIR_EVERY_MS)) delete times[id];
+    this.opts.store.setMeta(LINK_AUTO_PAIR_TIMES_KEY, JSON.stringify({ ...times, [computer.id]: [...recent, now] }));
+    console.log(`Linked computers: ${computer.name}, whose screen this computer trusts, asked to pair its tab here again by itself.`);
+    return this.devices.newAutoCode({ link: computer.id, name: computer.name, window });
   }
 
   /**
@@ -1579,8 +1618,26 @@ export class LedungServer {
       + `<p><button class="primary big">${button}</button></p><p id="pair-wait" hidden>Pairing… this can take a few seconds.</p></form>`
       + '<script src="/pair.js"></script>';
     const here = this.guard.deviceOf(req);
-    if (req.method === 'GET' && check !== null) return this.pairChecked(check, here, page, form);
+    if (req.method === 'GET' && check !== null) {
+      // A tab a trusted computer paired by itself (issue #663) goes straight on to Ledung once its cookie came back.
+      const done = this.devices.pairingChecked(check);
+      if (done?.auto && done.deviceId === here?.id) {
+        res.writeHead(303, { ...this.headersFor(res), Location: '/' });
+        res.end();
+        return;
+      }
+      return this.pairChecked(check, here, page, form);
+    }
+    // The name a frame paired through the link gets at first (issue #273): which browser, or the app, on which
+    // computer, so each window's row in Settings tells which it is (issue #663).
+    const viaName = (via: string) => `${browserName(req.headers['user-agent']).replace(/ on .*$/, '')} on ${via}`.replace(/[^\p{L}\p{N} .'-]/gu, '').slice(0, 60);
     if (req.method === 'GET') {
+      // A code a trusted linked computer asked for by itself (issue #663): the form sends itself (pair.js).
+      const autoVia = this.devices.autoCodeVia(code);
+      if (autoVia !== null) {
+        return page(200, PAGE_BRAND('pairing') + `<h1>Pairing through the link</h1><p>${escapeHtml(autoVia)} trusts this computer's screen, so this tab pairs by itself.</p>`
+          + form(code!, viaName(autoVia)).replace('<form method="post" action="/pair">', '<form method="post" action="/pair" data-auto="1">'));
+      }
       // codeValid matches the code Ledung made itself (letters and digits), so it is safe to put back in the form.
       if (!this.devices.codeValid(code)) {
         // A link used already (issue #466): say when, and whether that pairing reached its browser; looking changes nothing.
@@ -1593,7 +1650,7 @@ export class LedungServer {
       }
       // A code a linked computer asked for (issue #273) pairs a browser on that computer: named after it at first.
       const via = this.devices.codeVia(code);
-      const name = via ? `Browser on ${via}`.replace(/[^\p{L}\p{N} .'-]/gu, '').slice(0, 60) : 'Phone';
+      const name = via ? viaName(via) : 'Phone';
       return page(200, PAGE_BRAND('pairing') + '<h1>Pair this device with Ledung</h1><p>Give it a name you\'ll recognise in Settings → Phones.</p>'
         + form(code!, name) + PAIR_AFTER);
     }
@@ -1604,7 +1661,7 @@ export class LedungServer {
     // Paired inside a frame on another computer's page: a cookie the browser keeps for that frame (issue #241). Only
     // when some page may frame this one; the browser says where the form was posted from.
     const framed = req.headers['sec-fetch-dest'] === 'iframe' && this.frames.ancestors.length > 0;
-    let paired: { device: Device; cookie: string; check: string } | null = this.devices.pair(posted.get('code'), posted.get('name'), framed);
+    let paired: Paired | null = this.devices.pair(posted.get('code'), posted.get('name'), framed);
     if (!paired) {
       // A second press (issue #466). This browser holds the pairing already: say so. Its device came back elsewhere:
       // say the link is used. Its device never came back (the first answer was cut off, or the cookie dropped): pair
@@ -1617,7 +1674,18 @@ export class LedungServer {
       if (!paired) return page(403, pairUsedWords(used, now, used.removed ? 'removed' : 'elsewhere'));
       console.log(`Devices: "${used.name}" never came back with its pairing cookie; removed, and the same link paired "${paired.device.name}" in its place.`);
     }
-    if (paired.device.pairedVia !== null) this.linkPairingUsed(paired.device);
+    // The same window's earlier pairing (issue #663): no browser holds it any more, so it goes, pages and all.
+    for (const old of paired.removed) {
+      this.revokeDevice(old.id);
+      console.log(`Devices: "${old.name}" was removed: the same window on ${paired.device.pairedVia} was paired again as "${paired.device.name}".`);
+    }
+    if (paired.auto) {
+      console.log(`Devices: "${paired.device.name}" was paired by itself through the link from ${paired.device.pairedVia}, which this computer trusts.`);
+      if (!exercised663) {
+        exercised663 = true;
+        exercisedLine('EXERCISED #663 a trusted computer\'s tab paired itself again through the link');
+      }
+    } else if (paired.device.pairedVia !== null) this.linkPairingUsed(paired.device);
     // To the page that checks the cookie came back (issue #466): it says plainly whether this browser is paired, and
     // goes on to Settings, where the passkey is set up in the minutes after pairing.
     res.writeHead(303, { ...this.headersFor(res), 'Set-Cookie': deviceCookieHeader(paired.cookie, framed), Location: `/pair?done=${paired.check}` });
@@ -1923,9 +1991,13 @@ export class LedungServer {
         const body = await readJson(req);
         const computer = linked.list().find((l) => l.publicName === body.id);
         if (!computer) throw new HttpError(400, 'That computer is not linked with this one.');
+        // By itself, with no press, only where that computer trusts this one's screen (issue #663, fix A); it checks too.
+        // The window's key lets it replace the device that window had (issue #663).
+        const window = typeof body.window === 'string' && WINDOW_KEY.test(body.window) ? body.window : null;
+        if (body.auto === true && !computer.trustsUs) throw new HttpError(403, `${computer.name} does not trust this computer's screen; pair with the button.`);
         let answer: Record<string, unknown>;
         try {
-          answer = await linked.callLinked(computer.id, '/link/device-pair', {});
+          answer = await linked.callLinked(computer.id, '/link/device-pair', { ...(body.auto === true ? { auto: true } : {}), ...(window ? { window } : {}) });
         } catch (e) {
           if (e instanceof LinkError) throw new HttpError(502, e.message);
           throw e;

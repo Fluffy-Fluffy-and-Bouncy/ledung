@@ -17,6 +17,7 @@ import { fileURLToPath } from 'node:url';
 import fs from 'node:fs';
 import { dataDir, findRunning } from './attach.ts';
 import { CONTEXT_LABELS, contextItems, type ContextItem } from './context-menu.ts';
+import { writeAtOnce } from './cookies.ts';
 import { dockIconLayout, padBitmap } from './dock-icon.ts';
 import { FindSession, type FindRequest } from './find.ts';
 import { findKey, zoomed, zoomKey, type FindKey } from './keys.ts';
@@ -84,6 +85,24 @@ export function dockIcon(): NativeImage {
 }
 /** One partition for the app's cookies, kept between starts, apart from Electron's default session. */
 const PARTITION = 'persist:ledung';
+
+/**
+ * Writes the partition's cookies to disk now (issue #663, fix C): Chromium batches them, so a kill soon after a renewal
+ * lost it (desktop/cookies.ts). A failure is only logged: the batch still comes.
+ */
+function writeCookies(): void {
+  session.fromPartition(PARTITION).cookies.flushStore().catch((e: Error) => console.error(`Ledung desktop: could not write the cookies (${e.message}).`));
+}
+
+let cookiesWatched = false;
+/** A renewed or new Ledung cookie, in a window or a computer tab's frame, is written at once (issue #663, fix C). */
+function watchCookies(): void {
+  if (cookiesWatched) return;
+  cookiesWatched = true;
+  session.fromPartition(PARTITION).cookies.on('changed', (_event, cookie, _cause, removed) => {
+    if (writeAtOnce(cookie, removed)) writeCookies();
+  });
+}
 
 /** The app's windows, the most recently used last (#414). All show the same Ledung, or all the "not running" page. */
 const windows = new WindowList<BrowserWindow>();
@@ -758,6 +777,7 @@ function newWindow(): BrowserWindow {
  */
 function createWindow(bounds?: { x: number; y: number; width: number; height: number }, hidden = false): BrowserWindow {
   limitPermissions(session.fromPartition(PARTITION));
+  watchCookies();
   const w = new BrowserWindow({
     ...(bounds ?? { width: 1280, height: 860 }),
     show: !hidden,
@@ -858,6 +878,8 @@ function createWindow(bounds?: { x: number; y: number; width: number; height: nu
     if (process.platform !== 'darwin') contents.zoomLevel = zoomed(contents.zoomLevel, direction);
   });
   w.on('closed', () => windows.remove(w));
+  // Out of sight the app may next be quit or killed unseen: its cookies go to disk first (issue #663, fix C).
+  w.on('hide', writeCookies);
   // The last window out of sight lets a waiting update restart the app (#408).
   w.on('hide', restartIfHidden);
   w.on('minimize', restartIfHidden);
@@ -950,6 +972,8 @@ if (shortcutFile) {
   });
   app.on('before-quit', () => {
     quitting = true;
+    // Quitting: the cookies to disk now (issue #663, fix C), in case the end that follows doesn't wait for the batch.
+    writeCookies();
   });
   // Every window has closed and nothing kept the quit: the restart for an update may go (#408).
   app.on('will-quit', () => {

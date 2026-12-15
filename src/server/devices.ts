@@ -37,6 +37,13 @@ export const COOKIE_RENEW_MS = 24 * 60 * 60 * 1000;
  * before it got the new one. Until the new one is used, the old one keeps working (issue #468): see renewCookie.
  */
 export const OLD_COOKIE_GRACE_MS = 60 * 1000;
+/**
+ * How long a code a trusted linked computer asked for by itself lasts (issue #663): its page points the frame at it at
+ * once and the form sends itself, so a minute or two is plenty.
+ */
+export const AUTO_CODE_MS = 2 * 60 * 1000;
+/** At most this many such codes open at once; the oldest goes first. */
+const AUTO_CODES_KEPT = 8;
 /** A browser unused this long is removed, as its cookie (Max-Age a year) is gone from it by then (as #476's sign-ins). */
 export const BROWSER_UNUSED_MS = 365 * 24 * 60 * 60 * 1000;
 /** At most this many live browsers; past it the one used longest ago is removed (as #476's MAX_SIGN_INS). */
@@ -93,6 +100,14 @@ export interface DeviceView {
 type Row = Record<string, any>;
 
 const hash = (secret: string) => crypto.createHash('sha256').update(secret).digest('hex');
+
+/**
+ * The key a linked computer's page keeps for one browser window's frame of this computer (issue #663): random, made by
+ * that page and kept in its own storage, so it lives as long as that browser's (or the app's) cookies do. Kept here
+ * only as a hash under its own label.
+ */
+export const WINDOW_KEY = /^[A-Za-z0-9_-]{16,64}$/;
+const windowHash = (key: string) => hash(`ledung frame window\0${key}`);
 
 /** Is `code` this pairing code, in either case (#194), compared in constant time. */
 function codeMatches(code: unknown, value: Buffer): boolean {
@@ -164,7 +179,12 @@ export function browserName(userAgent: string | undefined): string {
   return os ? `${browser} on ${os}` : browser;
 }
 
-type OpenCode = { value: Buffer; expiresAt: number; kind: DeviceKind; via: string | null; viaLink: string | null };
+/**
+ * `window`: the hash of the frame's window key a linked computer sent with the code (issue #663), so pairing that window
+ * again removes the device it had; null: none. `auto`: made for a trusted linked computer's page by itself, with no
+ * press (issue #663, fix A).
+ */
+type OpenCode = { value: Buffer; expiresAt: number; kind: DeviceKind; via: string | null; viaLink: string | null; window: string | null; auto: boolean };
 
 /**
  * The last pairing a code made (issue #466), kept in memory until that code would have expired: so a second press of
@@ -180,6 +200,8 @@ export interface UsedPairing {
   seen: boolean;
   /** Removed since, in Settings or by Ledung, and not by the page after pairing (which leaves pairAgain open). */
   removed: boolean;
+  /** Made with a code a trusted linked computer asked for by itself (issue #663): its page goes straight on to Ledung. */
+  auto: boolean;
   /** Made by pairAgain: the earlier pairing with the same code, which never reached a browser. */
   replaced: { name: string; at: number } | null;
 }
@@ -212,11 +234,30 @@ export function pairedLink<L extends LinkRef>(device: Pick<Device, 'kind' | 'pai
   return named[0]!;
 }
 
+/** What a pairing gives: see Devices.pair. */
+export interface Paired {
+  device: Device;
+  cookie: string;
+  check: string;
+  auto: boolean;
+  removed: Device[];
+}
+
+/** A pairing code: letters and digits only, PAIR_CODE_LENGTH of them. */
+function newCode(): string {
+  return Array.from({ length: PAIR_CODE_LENGTH }, () => PAIR_CODE_CHARS[crypto.randomInt(PAIR_CODE_CHARS.length)]).join('');
+}
+
 export class Devices {
   private readonly db: DatabaseSync;
   private readonly now: () => number;
   private code: OpenCode | null = null;
   private used: LastPairing | null = null;
+  /**
+   * The codes trusted linked computers asked for by themselves (issue #663), apart from `code`: one made in the
+   * background must never end the code a person is about to type on a phone, nor one end another's.
+   */
+  private autoCodes: OpenCode[] = [];
 
   constructor(db: DatabaseSync, now: () => number = Date.now) {
     this.db = db;
@@ -228,13 +269,37 @@ export class Devices {
    * one code that lives 10 minutes): the QR code carries the link in capitals, in its denser alphanumeric mode,
    * so the code is matched in either case (#194).
    */
-  newPairCode(kind: DeviceKind = 'phone', via: { link: string; name: string } | null = null): { code: string; expiresAt: number; kind: DeviceKind } {
-    const code = Array.from({ length: PAIR_CODE_LENGTH }, () => PAIR_CODE_CHARS[crypto.randomInt(PAIR_CODE_CHARS.length)]).join('');
+  newPairCode(kind: DeviceKind = 'phone', via: { link: string; name: string; window?: string | null } | null = null): { code: string; expiresAt: number; kind: DeviceKind } {
+    const code = newCode();
     const expiresAt = this.now() + PAIR_CODE_MS;
-    this.code = { value: Buffer.from(code), expiresAt, kind, via: via?.name ?? null, viaLink: via?.link ?? null };
+    this.code = { value: Buffer.from(code), expiresAt, kind, via: via?.name ?? null, viaLink: via?.link ?? null, window: via?.window ? windowHash(via.window) : null, auto: false };
     // The last used code stops too (self-check of #466, finding 1): it can no longer pair again in its device's place.
     this.used = null;
     return { code, expiresAt, kind };
+  }
+
+  /**
+   * A code a trusted linked computer's page asked for by itself (issue #663, fix A), for the frame of one window there:
+   * a computer's, for AUTO_CODE_MS, kept apart from the code Settings shows. Pairing with it removes that window's
+   * earlier device. The caller checks the trust.
+   */
+  newAutoCode(via: { link: string; name: string; window: string }): { code: string; expiresAt: number } {
+    const code = newCode();
+    const expiresAt = this.now() + AUTO_CODE_MS;
+    this.autoCodes = [...this.liveAutoCodes(), { value: Buffer.from(code), expiresAt, kind: 'computer' as const, via: via.name, viaLink: via.link, window: windowHash(via.window), auto: true }]
+      .slice(-AUTO_CODES_KEPT);
+    return { code, expiresAt };
+  }
+
+  private liveAutoCodes(): OpenCode[] {
+    const now = this.now();
+    this.autoCodes = this.autoCodes.filter((c) => now < c.expiresAt);
+    return this.autoCodes;
+  }
+
+  /** The linked computer an open code it asked for by itself names (issue #663); null: not such a code. Uses nothing up. */
+  autoCodeVia(code: unknown): string | null {
+    return this.liveAutoCodes().find((c) => codeMatches(code, c.value))?.via ?? null;
   }
 
   /**
@@ -244,6 +309,7 @@ export class Devices {
   closeCodeUnlessLinked(links: ReadonlySet<string>): void {
     if (this.code?.viaLink && !links.has(this.code.viaLink)) this.code = null;
     if (this.used?.viaLink && !links.has(this.used.viaLink)) this.used = null;
+    this.autoCodes = this.autoCodes.filter((c) => c.viaLink && links.has(c.viaLink));
   }
 
   /** The linked computer the open code was made for (issue #273), while `code` is that code; null otherwise. */
@@ -264,22 +330,42 @@ export class Devices {
   /**
    * Pairs a device with the open code, which is then used up, as the kind the code was made for. `partitioned`: paired
    * inside a frame (issue #241). Returns the device's cookie value and the one-time value of the page after pairing
-   * (issue #466), or null.
+   * (issue #466), or null. A code a trusted linked computer asked for by itself pairs too (issue #663). `removed`: the
+   * devices the same window had before, now removed (issue #663), for the server to close their pages.
    */
-  pair(code: unknown, name: unknown, partitioned = false): { device: Device; cookie: string; check: string } | null {
-    if (!this.codeValid(code)) return null;
-    const open = this.code!;
-    this.code = null;
+  pair(code: unknown, name: unknown, partitioned = false): Paired | null {
+    let open: OpenCode;
+    if (this.codeValid(code)) {
+      open = this.code!;
+      this.code = null;
+    } else {
+      const auto = this.liveAutoCodes().find((c) => codeMatches(code, c.value));
+      if (!auto) return null;
+      this.autoCodes = this.autoCodes.filter((c) => c !== auto);
+      open = auto;
+    }
     return this.pairWith(open, name, partitioned);
   }
 
-  private pairWith(open: OpenCode, name: unknown, partitioned: boolean, replaced: UsedPairing | null = null): { device: Device; cookie: string; check: string } {
-    const added = this.add(open.kind, deviceName(name, open.kind === 'browser' ? 'Browser' : 'Phone'), partitioned, open.via, open.viaLink);
+  private pairWith(open: OpenCode, name: unknown, partitioned: boolean, replaced: UsedPairing | null = null): Paired {
+    const added = this.add(open.kind, deviceName(name, open.kind === 'browser' ? 'Browser' : 'Phone'), partitioned, open.via, open.viaLink, open.window);
     const check = crypto.randomBytes(16).toString('hex');
-    const { value, expiresAt, kind, via, viaLink } = open;
-    this.used = { value, expiresAt, kind, via, viaLink, check, deviceId: added.device.id, name: added.device.name, at: added.device.createdAt, partitioned, seen: false, dropped: false,
+    const { value, expiresAt, kind, via, viaLink, window, auto } = open;
+    this.used = { value, expiresAt, kind, via, viaLink, window, auto, check, deviceId: added.device.id, name: added.device.name, at: added.device.createdAt, partitioned, seen: false, dropped: false,
       replaced: replaced ? { name: replaced.name, at: replaced.at } : null };
-    return { ...added, check };
+    return { ...added, check, auto, removed: this.replaceWindow(added.device, open) };
+  }
+
+  /**
+   * The same window paired again through the same link (issue #663): its earlier devices are removed, as no browser
+   * should hold them any more (its cookie was dropped, or came back as an old copy), so Settings lists one row per
+   * window. Only computers paired through that very link with that window's key; never one paired any other way.
+   */
+  private replaceWindow(device: Device, open: OpenCode): Device[] {
+    if (open.window === null || open.viaLink === null) return [];
+    const rows = this.db.prepare("SELECT * FROM devices WHERE revoked_at IS NULL AND kind = 'computer' AND window_hash = ? AND paired_via_link = ? AND id <> ?")
+      .all(open.window, open.viaLink, device.id) as Row[];
+    return rows.map(toDevice).filter((d) => this.revoke(d.id));
   }
 
   /** The last pairing while its code would still be open, null after (issue #466). */
@@ -291,7 +377,7 @@ export class Devices {
   private view(used: LastPairing): UsedPairing {
     return {
       deviceId: used.deviceId, name: used.name, at: used.at, partitioned: used.partitioned, seen: used.seen, replaced: used.replaced,
-      removed: !used.dropped && !this.get(used.deviceId),
+      removed: !used.dropped && !this.get(used.deviceId), auto: used.auto,
     };
   }
 
@@ -325,7 +411,7 @@ export class Devices {
    * code gives no more than it did before its first use. Null when the code is not the last one, or its device was
    * seen, or has been removed since.
    */
-  pairAgain(code: unknown, name: unknown, partitioned = false): { device: Device; cookie: string; check: string; replaced: UsedPairing } | null {
+  pairAgain(code: unknown, name: unknown, partitioned = false): (Paired & { replaced: UsedPairing }) | null {
     const used = this.liveUsed();
     if (!used || used.seen || !codeMatches(code, used.value)) return null;
     // Removed in Settings meanwhile: that was the person's word, and the link stays used.
@@ -369,12 +455,12 @@ export class Devices {
       .run(this.now(), this.now() - BROWSER_UNUSED_MS);
   }
 
-  private add(kind: DeviceKind, name: string, partitioned: boolean, via: string | null, viaLink: string | null = null): { device: Device; cookie: string } {
+  private add(kind: DeviceKind, name: string, partitioned: boolean, via: string | null, viaLink: string | null = null, window: string | null = null): { device: Device; cookie: string } {
     const cookie = crypto.randomBytes(32).toString('hex');
     const id = crypto.randomUUID();
     const at = this.now();
-    this.db.prepare('INSERT INTO devices (id, name, cookie_hash, created_at, last_used_at, kind, partitioned, cookie_at, paired_via, paired_via_link) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
-      .run(id, name, hash(cookie), at, at, kind, partitioned ? 1 : 0, at, via, viaLink);
+    this.db.prepare('INSERT INTO devices (id, name, cookie_hash, created_at, last_used_at, kind, partitioned, cookie_at, paired_via, paired_via_link, window_hash) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+      .run(id, name, hash(cookie), at, at, kind, partitioned ? 1 : 0, at, via, viaLink, window);
     return { device: this.get(id)!, cookie };
   }
 
