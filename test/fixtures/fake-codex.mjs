@@ -28,7 +28,7 @@ if (args[0] === 'login') {
   process.stdout.write(mode === 'signed-out' ? 'Not logged in\n' : 'Logged in using ChatGPT\n');
   process.exit(mode === 'signed-out' ? 1 : 0);
 }
-// `app-server`, as far as Ledung's hook trust reads it (issue #631): initialize, then hooks/list, which lists a hook
+// `app-server`, as far as Ledung's hook trust and a session's thread read it (issues #631, #612): initialize, then hooks/list, which lists a hook
 // given in `-c hooks.PreToolUse=…` as Codex 0.175.0 lists one (source sessionFlags), trusted when a `-c hooks.state=…`
 // names its key and hash. FAKE_CODEX_MODE `no-hooks` lists none, as a Codex that ignored the flag would.
 if (args[0] === 'app-server') {
@@ -41,6 +41,20 @@ if (args[0] === 'app-server') {
   createInterface({ input: process.stdin }).on('line', (line) => {
     const m = JSON.parse(line);
     if (m.method === 'initialize') say({ id: m.id, result: {} });
+    // A session's thread and turns (issue #612's end-to-end test): the thread opened with the person as its reviewer,
+    // as Codex 0.175.0 answers, and each turn one agent message, "FAKE CODEX HEARD: <the prompt>", then completed.
+    if (m.method === 'thread/start') {
+      say({ id: m.id, result: { thread: { id: 'thread-fake-session', cwd: m.params?.cwd, cliVersion: process.env.FAKE_CODEX_VERSION ?? '0.175.0' }, model: 'gpt-fake', cwd: m.params?.cwd, approvalsReviewer: m.params?.approvalsReviewer } });
+    }
+    if (m.method === 'turn/start') {
+      const prompt = (m.params?.input ?? []).map((i) => i?.text ?? '').join(' ').trim();
+      say({ id: m.id, result: { turn: { id: 'turn-fake-1', status: 'inProgress' } } });
+      say({ method: 'turn/started', params: { threadId: m.params?.threadId, turn: { id: 'turn-fake-1', status: 'inProgress' } } });
+      say({ method: 'item/completed', params: { threadId: m.params?.threadId, item: { id: 'msg-fake-1', type: 'agentMessage', text: `FAKE CODEX HEARD: ${prompt}` } } });
+      say({ method: 'turn/completed', params: { threadId: m.params?.threadId, turn: { id: 'turn-fake-1', status: 'completed', durationMs: 5 } } });
+    }
+    if (m.method === 'model/list') say({ id: m.id, result: { data: [] } });
+    if (m.method === 'account/rateLimits/read') say({ id: m.id, error: { code: -32601, message: 'not in the stand-in' } });
     if (m.method === 'hooks/list') {
       const hooks = command && mode !== 'no-hooks'
         ? [{ key, eventName: 'preToolUse', handlerType: 'command', command, source: 'sessionFlags', currentHash: hash, trustStatus: trusted ? 'trusted' : 'untrusted' }]

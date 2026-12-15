@@ -736,6 +736,30 @@ export interface ClaudeCheckView {
   terminal?: string | null;
 }
 
+/**
+ * The setup's check of Codex (issue #612): whether a Codex session could start on this computer now, by the same checks
+ * a Codex session's own start makes (found, a tested version, none of the person's own Codex setup, signed in).
+ */
+export interface CodexCheckView {
+  /** Codex sessions are switched on in Ledung's config. */
+  on: boolean;
+  /** Why no Codex session can start whatever the sign-in: not found, an untested version, the person's own setup; null: none. */
+  problem: string | null;
+  /** The version `codex --version` printed; null: not found or not read. */
+  version: string | null;
+  signIn: 'in' | 'out' | 'unknown';
+  /** How to sign in, as steps (shared/setup-steps.ts); null when signed in or not found. */
+  help: string | null;
+}
+
+/** The setup's first check (issue #612): each agent Ledung runs, and which of them could run a session now. */
+export interface AgentsCheckView {
+  claude: ClaudeCheckView;
+  codex: CodexCheckView;
+  /** The agents installed, signed in and switched on: the check passes with one of them, and names it. */
+  ready: ProviderId[];
+}
+
 /** How an account is signed in (issue #85): a long-lived token, Claude Code's /login, or an API key. */
 export type SignInKind = 'token' | 'login' | 'key';
 
