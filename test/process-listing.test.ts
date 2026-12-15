@@ -214,7 +214,7 @@ test('the monitor reads no process list with no session or only container sessio
 const MB = 1024 ** 2;
 const info = (over: Partial<MachineInfo> = {}): MachineInfo => ({
   at: 1, cpus: 12, cores: 1.2, memTotal: 16e9, memUsed: 8e9, docker: null,
-  sessions: { s1: { cores: 0.01, memBytes: 300 * MB } }, working: 0, limit: 4, line: [], ...over,
+  sessions: { s1: { cores: 0.01, memBytes: 300 * MB } }, working: 0, line: [], ...over,
 });
 /** A sender, and how many it has sent; each `sample` returns whether that one was sent. */
 const sender = () => {
@@ -254,7 +254,7 @@ test("the machine's own meters are sent again only once they move 5 points from 
   assert.equal(d.sample(info({ docker: { ...vm, memUsed: 2.4e9, cores: 0.4 } })), true);
 });
 
-test('per-session figures, the working count, the limit and the line are sent on any change the page shows; a change by hand always', () => {
+test('per-session figures, the working count and the line are sent on any change the page shows; a change by hand always', () => {
   const s = sender();
   s.sample(info());
   // A later time, a session's 0.01 → 0.02 cores (both "0.0 cores") and 300 → 300.4 MB (both "300 MB"): the same on the page.
@@ -264,10 +264,9 @@ test('per-session figures, the working count, the limit and the line are sent on
   const two = { s1: { cores: 0.06, memBytes: 301 * MB }, s2: { cores: 0, memBytes: MB } };
   assert.equal(s.sample(info({ sessions: two })), true, 'a session that joined is sent');
   assert.equal(s.sample(info({ sessions: two, working: 1 })), true, 'the working count is sent');
-  assert.equal(s.sample(info({ sessions: two, working: 1, limit: 5 })), true, 'the limit is sent');
-  assert.equal(s.sample(info({ sessions: two, working: 1, limit: 5, line: ['s2'] })), true, 'a place in line is sent');
-  assert.equal(s.sample(info({ sessions: two, working: 1, limit: 5, line: ['s2'] })), false, 'the same again is not');
+  assert.equal(s.sample(info({ sessions: two, working: 1, line: ['s2'] })), true, 'a place in line is sent');
+  assert.equal(s.sample(info({ sessions: two, working: 1, line: ['s2'] })), false, 'the same again is not');
   const before = s.count();
-  s.byHand(info({ sessions: two, working: 1, limit: 5, line: ['s2'] }));
-  assert.equal(s.count(), before + 1, 'a change by hand (the limit, a pause) is sent even when the figures are the same');
+  s.byHand(info({ sessions: two, working: 1, line: ['s2'] }));
+  assert.equal(s.count(), before + 1, 'a change by hand (a pause) is sent even when the figures are the same');
 });

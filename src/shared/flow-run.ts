@@ -26,23 +26,59 @@ export interface RunStep {
   at: number;
   /** What was handed on, shortened; none: nothing given. */
   note?: string;
+  /** For a step of a fork's branch (#193): the branch, by the fork outcome's word ("Code", "Tests"). */
+  branch?: string;
+  /**
+   * The outcome's check (#497), when it has one: it passed; it was not run, since the project has no command for it;
+   * or it said no and the person took the step anyway.
+   */
+  check?: { name: string; result: 'passed' | 'unchecked' | 'anyway' };
 }
 
 /**
- * How this Ledung asks a run's person steps (#291, Settings → Questions at a workflow step): Ledung's card at once
- * (the default, as before), or the coordinator's own full write-up.
+ * A session's step Ledung refused because the outcome's check said no (#497). Kept on the run, not in its history,
+ * which holds only the steps taken; the latest only, and gone once the run moves on from that block. The person's
+ * Take anyway applies it.
  */
-export type StepQuestions = 'card' | 'write-up';
-export const STEP_QUESTIONS: readonly StepQuestions[] = ['card', 'write-up'];
+export interface RunRefusal {
+  block: string;
+  /** The outcome's word as reported. */
+  word: string;
+  /** What the session handed on with it, shortened, for Take anyway. */
+  note?: string;
+  branch?: string;
+  check: string;
+  /** failed: the check said no; timeout: it ran out of time; start: its command could not start. */
+  why: 'failed' | 'timeout' | 'start';
+  /** What it printed, at most six lines. */
+  lines: string[];
+  /** The outcome the flow says to report instead; none: it names none. */
+  instead?: string;
+  by: string;
+  at: number;
+}
 
 /**
- * Settings → Questions at a workflow step as the page reads it (#291), with the first-run picker (#293): `picker`
- * when the config's testFeatures turns it on, `ask` while this Ledung has neither a saved choice nor a Skip.
+ * One branch of a fork a run is in (#193): Ledung starts every branch at once, and each moves on its own until it
+ * reaches the join, which waits for each.
  */
-export interface StepQuestionsView {
-  choice: StepQuestions;
-  picker: boolean;
-  ask: boolean;
+export interface RunBranch {
+  /** The fork outcome's word that made it: "Code", "Tests". */
+  word: string;
+  /** The block it is at; once it has reached a join, that join. */
+  at: string;
+  atSince: number;
+  /** It has reached the join at `at` and waits there for the other branches. */
+  joined: boolean;
+  /** The outcome's word that took it to the join, and what it handed on; for the join to read. */
+  outcome?: string;
+  note?: string;
+}
+
+/** The fork a run is in (#193): its block, and every branch it holds. */
+export interface RunFork {
+  block: string;
+  branches: RunBranch[];
 }
 
 export interface FlowRun {
@@ -54,8 +90,13 @@ export interface FlowRun {
   ref: string | null;
   /** The flow's name: "main" for flow.json, else its file's name in flows/. */
   flow: string;
-  /** The block it is at; null once it has ended or was stopped before its first block. */
+  /**
+   * The block it is at; null once it has ended or was stopped before its first block. In a fork (`fork`), the fork's
+   * block: the run is at each branch's block.
+   */
   at: string | null;
+  /** The fork it is in, with a position per branch (#193); null or none: one position, `at`. */
+  fork?: RunFork | null;
   /** Since when it is at that block (for a wait: how long). */
   atSince: number;
   /** Per block, per outcome word (endingKey), how many times it has happened. */
@@ -76,6 +117,13 @@ export interface FlowRun {
   worktree: RunWorktree | null;
   /** For a queued run (part 3f): in line for its flow's limit (not started yet) or its block's. Null: not queued. */
   queue: 'flow' | 'block' | null;
+  /**
+   * Its sessions Ledung archived when a new session took their block (#402). The run's end leaves them be: one the
+   * coordinator resumed since stays as it is.
+   */
+  retired: string[];
+  /** The latest step a check refused (#497), while the run is still at that block; null: none. */
+  refused?: RunRefusal | null;
   startedAt: number;
   updatedAt: number;
 }
@@ -143,6 +191,11 @@ export function countBadge(run: Pick<FlowRun, 'counts'>, blockId: string, o: { w
   if (!o.times) return null;
   const n = run.counts[blockId]?.[endingKey(o.word)] ?? 0;
   return n ? `${o.word} ${Math.min(n, o.times)} of ${o.times}` : null;
+}
+
+/** Every block a run is at now: each branch's in a fork (#193), else its one. */
+export function runPositions(run: Pick<FlowRun, 'at' | 'fork'>): string[] {
+  return run.fork ? run.fork.branches.map((b) => b.at) : run.at ? [run.at] : [];
 }
 
 /** The run as one line, for tools and notes: `run-3 "Fix the cart" (#142)`. */

@@ -4,7 +4,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import type { UsagePeriod } from '../../../src/shared/protocol.ts';
 import { api } from '../api.ts';
-import { colorMap, formatCost, formatTokens, Legend, pct, StackedBars } from './charts.tsx';
+import { colorMap, formatCost, formatCostSum, formatTokens, Legend, pct, StackedBars, unpricedNote } from './charts.tsx';
 import { readingAge, shownAge } from './readingAge.ts';
 import { accountCards, dailyStack, periodStart, viewerLogin, visibleFiles, whosWho, type AccountCard, type StackBy } from './sharedModel.ts';
 import type { SharedUsageView } from '../../../src/shared/published-usage.ts';
@@ -117,7 +117,7 @@ export function SharedView({ view, now, initialMine = false }: { view: SharedUsa
                       <td>{samePerson && prev?.fingerprint === r.fingerprint ? '' : r.account}</td>
                       <td className="nowrap"><span className="viz-swatch" style={{ background: computerColor(r.computerId) }} /> {r.computer}</td>
                       <td className="num">{formatTokens(r.tokens)}</td>
-                      <td className="num">{formatCost(r.cost)}</td>
+                      <td className="num" title={unpricedNote(r)}>{formatCostSum(r)}</td>
                       <td className="nowrap">
                         {readingAge({ at: r.asOf, resetsAt: null }, now).replace(/^as of /, '')}
                         {r.stale && <span className="shared-stale-mark" title="No publish for over a day"> · stale</span>}

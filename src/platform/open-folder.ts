@@ -24,6 +24,8 @@ export interface OpenRun {
   /** A folder window is what we are asking for: windowsHide would ask Explorer to open it hidden. */
   windowsHide: boolean;
   stillRunningMs: number;
+  /** The program's environment; left out: Ledung's own. */
+  env?: Record<string, string>;
 }
 
 export function openRun(platform = process.platform): OpenRun {
@@ -33,7 +35,7 @@ export function openRun(platform = process.platform): OpenRun {
 /** Runs the program. Resolves when it worked; rejects with the program's own words when it didn't. */
 export function runOpener(command: string, args: string[], run: OpenRun): Promise<void> {
   return new Promise((resolve, reject) => {
-    const child = spawn(command, args, { stdio: ['ignore', 'ignore', 'pipe'], detached: true, windowsHide: run.windowsHide });
+    const child = spawn(command, args, { stdio: ['ignore', 'ignore', 'pipe'], detached: true, windowsHide: run.windowsHide, ...(run.env ? { env: run.env } : {}) });
     let stderr = '';
     child.stderr.setEncoding('utf8');
     child.stderr.on('data', (text: string) => {

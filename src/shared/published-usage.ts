@@ -29,6 +29,8 @@ export interface PublishedTotals {
   output: number;
   cost: number;
   calls: number;
+  /** Calls without a price, left out of `cost` (#540). Missing in files from before: none known. */
+  unpriced?: number;
 }
 
 /** A day's or an hour's totals for one model in one project. */
@@ -95,7 +97,8 @@ function bucket(b: unknown, daily: boolean): boolean {
   if (!b || typeof b !== 'object') return false;
   const r = b as Record<string, unknown>;
   return (daily ? str(r.t) && /^\d{4}-\d{2}-\d{2}$/.test(r.t) : num(r.t)) && str(r.model) && str(r.project)
-    && ['input', 'cacheWrite', 'cacheRead', 'output', 'cost', 'calls'].every((k) => num(r[k]));
+    && ['input', 'cacheWrite', 'cacheRead', 'output', 'cost', 'calls'].every((k) => num(r[k]))
+    && (r.unpriced === undefined || num(r.unpriced));
 }
 
 /** Checks a downloaded file's shape; anything this Ledung would not have written is refused, not guessed at. */

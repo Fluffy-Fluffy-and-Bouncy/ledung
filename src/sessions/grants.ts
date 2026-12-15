@@ -1,8 +1,10 @@
 // Grants: "allow this for the rest of the session" (step 4, issue #10), in Claude Code's own rule form
 // ({ toolName, ruleContent }), so the same rule both goes to Claude Code (repeats don't prompt) and is
 // checked by Ledung (grants carried down from a manager to the sessions it starts, want 13).
-import type { PermissionUpdate } from '@anthropic-ai/claude-agent-sdk';
+// The rule is Ledung's own, whichever agent runs the session (issue #578): each provider turns it into its own form
+// (Claude Code's session rules in src/providers/claude.ts).
 
+/** A rule that allows a tool call: the tool's name, and for some tools which calls. */
 export interface GrantRule {
   toolName: string;
   /** Claude Code's rule content: for Bash a command or "prefix:*", for file tools a path or glob. */
@@ -13,17 +15,27 @@ export function describeRule(rule: GrantRule): string {
   return rule.ruleContent ? `${rule.toolName}(${rule.ruleContent})` : rule.toolName;
 }
 
+/** A permission change an agent suggests with a request, as Claude Code shapes it; only its allow rules count here. */
+export interface SuggestedUpdate {
+  type: string;
+  behavior?: string;
+  rules?: readonly GrantRule[];
+  [other: string]: unknown;
+}
+
 /** The allow rules Claude Code suggested for "don't ask again", if any. */
-export function rulesFromSuggestions(suggestions: PermissionUpdate[] | undefined): GrantRule[] {
+export function rulesFromSuggestions(suggestions: readonly SuggestedUpdate[] | undefined): GrantRule[] {
   return (suggestions ?? [])
-    .filter((s): s is Extract<PermissionUpdate, { type: 'addRules' }> => s.type === 'addRules' && s.behavior === 'allow')
-    .flatMap((s) => s.rules.map((r) => ({ toolName: r.toolName, ruleContent: r.ruleContent })));
+    .filter((s) => s.type === 'addRules' && s.behavior === 'allow')
+    .flatMap((s) => (s.rules ?? []).map((r) => ({ toolName: r.toolName, ruleContent: r.ruleContent })));
 }
 
 /** A rule for exactly this request, when Claude Code suggested none. */
 export function exactRule(toolName: string, input: Record<string, unknown>): GrantRule {
   if (toolName === 'Bash' && typeof input.command === 'string') return { toolName, ruleContent: input.command.trim() };
-  const file = ['file_path', 'path', 'notebook_path'].map((k) => input[k]).find((v) => typeof v === 'string') as string | undefined;
+  const files = Array.isArray(input.file_paths) ? input.file_paths : [];
+  const file = ['file_path', 'path', 'notebook_path'].map((k) => input[k]).find((v) => typeof v === 'string') as string | undefined
+    ?? (files.length === 1 && typeof files[0] === 'string' ? files[0] : undefined);
   return file ? { toolName, ruleContent: file } : { toolName };
 }
 
@@ -62,14 +74,14 @@ export function ruleMatches(rule: GrantRule, toolName: string, input: Record<str
     }
     return command === rule.ruleContent;
   }
+  // A Codex patch (#579) names several files: a rule covers it only when it covers every one of them.
+  if (Array.isArray(input.file_paths)) {
+    const re = globToRegExp(rule.ruleContent);
+    return input.file_paths.length > 0 && input.file_paths.every((f) => typeof f === 'string' && re.test(f.replace(/\\/g, '/')));
+  }
   const file = ['file_path', 'path', 'notebook_path'].map((k) => input[k]).find((v) => typeof v === 'string') as string | undefined;
   if (!file) return false;
   return globToRegExp(rule.ruleContent).test(file.replace(/\\/g, '/'));
-}
-
-/** As Claude Code session rules, for "allow for this session". */
-export function asSessionUpdate(rules: GrantRule[]): PermissionUpdate[] {
-  return rules.length ? [{ type: 'addRules', rules, behavior: 'allow', destination: 'session' }] : [];
 }
 
 /**

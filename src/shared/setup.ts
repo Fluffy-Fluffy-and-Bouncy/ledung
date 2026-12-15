@@ -4,7 +4,7 @@
 
 export const SETUP_STEPS = [
   { id: 'name', label: 'Your name', skippable: false },
-  { id: 'accounts', label: 'Claude accounts', skippable: true },
+  { id: 'accounts', label: 'Accounts', skippable: true },
   { id: 'project', label: 'First project', skippable: false },
   { id: 'basics', label: 'Model, effort and mode', skippable: true },
   { id: 'sensitive', label: 'Sensitive list', skippable: true },
@@ -21,9 +21,14 @@ export const isSetupStep = (v: unknown): v is SetupStepId => typeof v === 'strin
 
 /**
  * Where the first start is. none: never in setup (a Ledung that had projects or sessions before the helper existed);
- * welcome and claude: the plain screens; helper: the helper walks the steps; done: finished or left.
+ * welcome and claude: the plain screens, claude being the check of every agent (its stored name from before #612);
+ * helper: the helper walks the steps; forms: the same steps as the page's own forms, without the helper, which needs
+ * Claude Code (issue #612); done: finished or left.
  */
-export type SetupPhase = 'none' | 'welcome' | 'claude' | 'helper' | 'done';
+export type SetupPhase = 'none' | 'welcome' | 'claude' | 'helper' | 'forms' | 'done';
+
+/** The phases in which the steps are under way, with the helper or with the page's forms (issue #612). */
+export const STEPS_PHASES: readonly SetupPhase[] = ['helper', 'forms'];
 
 /** What is kept in Ledung's data (meta), not the config. */
 export interface SetupState {
@@ -78,6 +83,8 @@ export interface HelperInfo {
   review?: number | null;
   /** The step the helper's latest turn was for ("through" when all are): its card waits for the helper's words on it. */
   spokeFor?: string;
+  /** The agents switched on (shared/agents.ts, issue #598): the accounts step's card names each, with where to sign in. */
+  agents?: { id: string; name: string; maker: string }[];
 }
 
 /** Steps whose thing Ledung can see: marking them done is refused until it is there. */

@@ -38,7 +38,7 @@ function setup() {
       decided.push({ id, decision, by });
       return true;
     },
-    machine: () => ({ at: 0, cpus: 8, cores: 1, memTotal: 16e9, memUsed: 8e9, docker: null, sessions: {}, working: 1, limit: 10, line: [] }),
+    machine: () => ({ at: 0, cpus: 8, cores: 1, memTotal: 16e9, memUsed: 8e9, docker: null, sessions: {}, working: 1, line: [] }),
     setPriority: (id, priority, note) => store.updateSession(id, { priority, priorityNote: note }),
     setPaused: (id, paused) => store.updateSession(id, { paused }),
     projects: () => projects,
@@ -208,25 +208,30 @@ test('a message or answer to an ended session resumes it; what was sent waits fo
   assert.deepEqual(resumed, ['child', 'child']);
 });
 
-test("message_manager doesn't resume a manager that has ended; start_manager, which the user approves, does (issue #46)", async () => {
+test('message_manager resumes a manager that has ended, stopped by hand or when idle, and then it gets the message (issue #524, replacing #46)', async () => {
   const { store, m, woken, resumed, projects } = setup();
-  projects.push({ ...projectInfo('q'), managerId: 'other-mgr' });
-  store.updateSession('other-mgr', { status: 'idle' });
-  assert.equal(await m.messageManager('mgr', 'other-mgr', 'While you run.'), 'Sent to manager "title-other-mgr".');
-  assert.deepEqual(woken, ['other-mgr'], 'a running manager gets it as before');
-  store.dropInbox(store.undeliveredInbox('other-mgr').map((i) => i.id));
+  store.createSession({ id: 'q-mgr', project: 'q', runner: 'local', title: 'title-q-mgr', parentId: null, permissionMode: 'default', role: 'manager' });
+  projects.push({ ...projectInfo('q'), managerId: 'q-mgr' });
+  store.updateSession('q-mgr', { status: 'idle' });
+  assert.equal(await m.messageManager('mgr', 'q-mgr', 'While you run.'), 'Sent to manager "title-q-mgr".');
+  assert.deepEqual(woken, ['q-mgr'], 'a running manager gets it as before');
+  store.dropInbox(store.undeliveredInbox('q-mgr').map((i) => i.id));
 
-  // Stopped with stop_manager or by Ledung after an idle hour: the same ended session either way.
+  // Stopped with stop_manager, or by Ledung after its idle time: resumed alike (Martin, Ledung question #1315).
   await m.stopManager('mgr', 'q');
-  store.updateSession('other-mgr', { status: 'ended' });
-  await assert.rejects(m.messageManager('mgr', 'other-mgr', 'Wake up.'),
-    /Manager "title-other-mgr" of "p" is not running, so your message was not sent\. To start it with your message, use start_manager, which Simon approves\./);
-  assert.deepEqual(resumed, [], 'not resumed');
-  assert.deepEqual(store.undeliveredInbox('other-mgr'), [], 'nothing kept for later');
+  for (const reason of ['Stopped by manager "title-mgr" with stop_manager.', 'Stopped after 3 h idle.']) {
+    store.updateSession('q-mgr', { status: 'ended', endReason: reason });
+    assert.equal(await m.messageManager('mgr', 'q-mgr', `Wake up: ${reason}`), 'Manager "title-q-mgr" had ended; it is resumed and gets your message once it is up.');
+    assert.match(store.undeliveredInbox('q-mgr').at(-1)!.text, /Wake up: Stopped/);
+  }
+  assert.deepEqual(resumed, ['q-mgr', 'q-mgr']);
+  assert.deepEqual(woken, ['q-mgr'], 'delivered by the resumed manager itself, once it is up');
 
-  assert.match(await m.startManager('mgr', 'q', 'Wake up.'), /runs and gets your message/);
-  assert.deepEqual(resumed, ['other-mgr']);
-  assert.match(store.undeliveredInbox('other-mgr')[0]!.text, /Wake up\./);
+  // One its project no longer uses (here "other-mgr", of "p", whose manager is "mgr") is out of reach once ended.
+  store.updateSession('other-mgr', { status: 'ended' });
+  await assert.rejects(m.messageManager('mgr', 'other-mgr', 'Hello?'), /Manager "title-other-mgr" of "p" has ended and is no longer its project's manager, so your message was not sent\./);
+  assert.deepEqual(store.undeliveredInbox('other-mgr'), [], 'nothing kept for it');
+  assert.deepEqual(resumed, ['q-mgr', 'q-mgr'], 'not resumed');
 });
 
 test('if the resume fails, the manager is told and the message stays waiting', async () => {
@@ -319,7 +324,7 @@ test("start_session passes the manager's model choice on (model per session)", a
       return store.createSession({ id: `w${asked.length}`, project, runner: 'local', title: 'worker', parentId: opts.parentId, permissionMode: 'default', requestedModel: opts.model ?? null });
     },
     stopSession: async () => {}, archiveSession: () => {}, projectNames: () => ['p'], decidePermission: () => true,
-    machine: () => ({ at: 0, cpus: 8, cores: 1, memTotal: 16e9, memUsed: 8e9, docker: null, sessions: {}, working: 1, limit: 10, line: [] }),
+    machine: () => ({ at: 0, cpus: 8, cores: 1, memTotal: 16e9, memUsed: 8e9, docker: null, sessions: {}, working: 1, line: [] }),
     setPriority: () => {}, setPaused: () => {}, handoffProblem: () => null, shotPath: (_id, file) => file,
     projects: () => [], addProject: () => { throw new Error('not used'); }, createProject: async () => { throw new Error('not used'); },
     ensureManager: async () => { throw new Error('not used'); },
@@ -409,7 +414,7 @@ test("stop_manager stops another project's manager, never the caller's own", asy
   const { store, m, projects } = setup();
   projects.push({ ...projectInfo('q'), managerId: 'other-mgr' });
   await assert.rejects(m.stopManager('mgr', 'p'), /your own project/);
-  assert.equal(await m.stopManager('mgr', 'q'), `Stopped manager "title-other-mgr". message_manager doesn't reach it now; start_manager starts it again.`);
+  assert.equal(await m.stopManager('mgr', 'q'), 'Stopped manager "title-other-mgr". The next message to it, message_manager too, resumes it.');
   store.updateSession('other-mgr', { status: 'ended' });
   assert.match(await m.stopManager('mgr', 'q'), /has no manager running/);
 });

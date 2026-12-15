@@ -11,10 +11,10 @@ export function envSetting(name: string): string | undefined {
   return process.env[`LEDUNG_${name}`];
 }
 
-function platformDataDir(): string {
-  return process.platform === 'win32'
+function platformDataDir(platform: NodeJS.Platform = process.platform): string {
+  return platform === 'win32'
     ? path.join(process.env.APPDATA ?? path.join(os.homedir(), 'AppData', 'Roaming'), APP_NAME)
-    : process.platform === 'darwin'
+    : platform === 'darwin'
       ? path.join(os.homedir(), 'Library', 'Application Support', APP_NAME)
       : path.join(process.env.XDG_DATA_HOME ?? path.join(os.homedir(), '.local', 'share'), APP_NAME.toLowerCase());
 }
@@ -71,6 +71,25 @@ export function chatImagesDir(): string {
   return dir;
 }
 
+/**
+ * Files Ledung keeps only while something runs, for the Ledung of this data folder: outside the temp folder, which the
+ * system cleans by itself (Storage Sense on Windows, periodic on macOS, tmpfiles on Linux; issue #337), and outside the
+ * data folder, which a sandboxed shell may not read (#104). The usual data folder's is the platform's place for it; any
+ * other's (LEDUNG_DATA_DIR: a test copy) sits right beside it, `<data folder>-runtime`, so a throwaway Ledung never
+ * writes into the real one's. Not made here: whoever puts something in it makes its own private folder.
+ *
+ * On macOS too the XDG state folder, not ~/Library/Application Support: its space would be in CLAUDE_ENV_FILE's path,
+ * and how Claude Code sources that path can't be checked (closed code; review of #337, finding 2). Ledung's own
+ * scripts quote every path.
+ */
+export function runtimeDir(dataDir: string, platform: NodeJS.Platform = process.platform): string {
+  const own = path.resolve(dataDir);
+  const same = (a: string, b: string) => (platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b);
+  if (!same(own, path.resolve(platformDataDir(platform)))) return `${own}-runtime`;
+  if (platform === 'win32') return path.join(process.env.LOCALAPPDATA ?? path.join(os.homedir(), 'AppData', 'Local'), APP_NAME, 'Runtime');
+  return path.join(process.env.XDG_STATE_HOME ?? path.join(os.homedir(), '.local', 'state'), `${APP_NAME.toLowerCase()}-runtime`);
+}
+
 // This file is src/platform/paths.ts in a clone or a release, and part of dist/main.js or
 // dist/host.js in the npm package, where the code is bundled into plain JavaScript (#105: Node does
 // not strip types under node_modules).
@@ -95,6 +114,16 @@ export function hostEntry(packaged = PACKAGED): string {
   return packaged ? path.join(appDir(), 'dist', 'host.js') : path.join(appDir(), 'src', 'host', 'host.ts');
 }
 
+/** The stand-in gh a local session runs (issue #513): the bundled one in the npm package, the source otherwise. */
+export function ghStandInEntry(packaged = PACKAGED): string {
+  return packaged ? path.join(appDir(), 'dist', 'gh-stand-in.js') : path.join(appDir(), 'src', 'gh', 'stand-in.ts');
+}
+
+/** The PreToolUse hook a Codex manager's Codex runs (issue #631): the bundled one in the npm package, the source otherwise. */
+export function codexHookEntry(packaged = PACKAGED): string {
+  return packaged ? path.join(appDir(), 'dist', 'codex-hook.js') : path.join(appDir(), 'src', 'providers', 'codex-hook-main.ts');
+}
+
 /** The version in the package.json Ledung runs from. */
 export function appVersion(): string {
   try {
@@ -103,4 +132,20 @@ export function appVersion(): string {
   } catch {
     return 'unknown';
   }
+}
+
+let loadedVersion: string | null = null;
+/**
+ * The version this process runs: package.json as it was at the first call, which main.ts makes at start. appVersion()
+ * reads the disk, where an npm update may already have put another version before the restart (#435): Settings →
+ * About and the page's build must name what runs, not what is installed.
+ */
+export function runningVersion(read: () => string = appVersion): string {
+  loadedVersion ??= read();
+  return loadedVersion;
+}
+
+/** The build this process runs, as the page names it: a release by its folder, the npm package by its version (#105). */
+export function runningBuild(): string {
+  return PACKAGED ? `ledung@${runningVersion()}` : path.basename(appDir());
 }

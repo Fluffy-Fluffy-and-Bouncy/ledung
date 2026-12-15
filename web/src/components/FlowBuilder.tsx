@@ -13,7 +13,7 @@ import { BLOCK_KINDS, DEFAULT_BRANCH, DEFAULT_FLOW, DEFAULT_TIDY, STOPPED_ENDING
 import { NAME_COLOURS, type NameColour } from '../../../src/shared/name-colours.ts';
 import { inFolder } from '../../../src/shared/flow-check.ts';
 import { actorLine, BLOCK_HEIGHT, BLOCK_WIDTH, blockSize, flowLine, KIND_LABEL, layoutFlow, outcomeHandles, substepText, substepToText, type PlacedKind, type Point } from '../flowLayout.ts';
-import { addBlock, addEndings, addFlow, addFrame, addOutcome, addOverlay, addSubstep, amendedBy, arrange, boxRound, connect, deleteBlocks, deleteFlow, deleteFrame, deleteOutcome, deleteOverlay, deleteSubstep, flowNameProblem, flowOf, frameMembers, framesInside, moveBlock, moveFrame, moveSubstep, newBrief, newManagerFile, newOverlayFile, newSubstepBrief, outcomeKeys, PALETTE, pinned, renameFlow, setBlock, setCredit, setFollow, setFlowTitle, setFrame, setManager, setOutcome, setOverlay, setSubstep, substepKeys, toggleAmends, wireOutcome, withDraft, withOrigin, workspaceBlocksSaving, workspaceProblems, workspaceWrites, type Draft, type DraftFlow, type Workspace } from '../flowEdit.ts';
+import { addBlock, addEndings, addFlow, addFrame, addOutcome, addOverlay, addSubstep, amendedBy, arrange, boxRound, connect, deleteBlocks, deleteFlow, deleteFrame, deleteOutcome, deleteOverlay, deleteSubstep, flowNameProblem, flowOf, frameMembers, framesInside, moveBlock, moveFrame, moveSubstep, newBrief, newManagerFile, newOverlayFile, newSubstepBrief, outcomeKeys, PALETTE, pinned, renameFlow, setBlock, setCredit, setFollow, setFlowTitle, setFrame, setManager, setOutcome, setOutcomeCheck, setOverlay, setSubstep, substepKeys, toggleAmends, wireOutcome, withDraft, withOrigin, workspaceBlocksSaving, workspaceProblems, workspaceWrites, type Draft, type DraftFlow, type Workspace } from '../flowEdit.ts';
 import { setLeaveGuard } from '../flowNav.ts';
 import { originName, withoutRepo } from '../../../src/shared/flow-origin.ts';
 import { OriginLine } from './OriginLine.tsx';
@@ -740,7 +740,7 @@ function BlockFields({ draft, entry, focus, naming, profiles, narrow, commit, on
           const flowed = kind === 'flow' ? { flow: b.flow ?? choices[0]?.name, model: undefined, profile: undefined, brief: undefined, substeps: undefined, parallel: undefined } : { flow: undefined, session: undefined };
           // A wait (part 3d) waits on something outside: nobody here runs it or starts subagents.
           const waited = kind === 'wait' ? { model: undefined, profile: undefined, substeps: undefined, parallel: undefined } : {};
-          set({ kind, runs, ...(runs === 'continue' ? {} : { continues: undefined, context: undefined }), ...(kind === 'person' ? { ask: b.ask ?? 'question' } : { ask: undefined }), ...(kind === 'timer' ? { timer: b.timer ?? { clock: 'daily' } } : { timer: undefined, guard: undefined }), ...(kind === 'person' ? {} : { person: undefined }), ...flowed, ...waited });
+          set({ kind, runs, ...(runs === 'continue' ? {} : { continues: undefined, context: undefined }), ...(kind === 'person' ? { ask: b.ask ?? 'question' } : { ask: undefined }), ...(kind === 'timer' ? { timer: b.timer ?? { clock: 'daily' } } : { timer: undefined, guard: undefined }), ...(kind === 'person' ? {} : { person: undefined, tier: undefined }), ...flowed, ...waited });
         }}>
           {BLOCK_KINDS.map((k) => <option key={k} value={k}>{KIND_LABEL[k]}</option>)}
         </select>
@@ -757,6 +757,11 @@ function BlockFields({ draft, entry, focus, naming, profiles, narrow, commit, on
       {b.kind === 'person' && (
         <Field label="Whose call" hint="Who decides, e.g. the owner or a code owner. Ledung still asks you; it tells you whose decision you make.">
           <input {...typing} value={b.person ?? ''} placeholder="(yours)" maxLength={80} onChange={(e) => set({ person: optional(e.target.value) }, 'person')} />
+        </Field>
+      )}
+      {b.kind === 'person' && (
+        <Field label="Question tier" hint="Where its question is filed in Waiting for you, as one of the project's tiers. Left empty, or a tier the project doesn't have: a review goes under the first tier, a question under the second.">
+          <input {...typing} value={b.tier ?? ''} placeholder={b.ask === 'review' ? '(the first tier)' : '(the second tier)'} maxLength={80} onChange={(e) => set({ tier: optional(e.target.value) }, 'tier')} />
         </Field>
       )}
       {b.kind === 'wait' && <span className="muted flow-field-hint">The work waits here on something outside the flow (a merge queue, CI, someone else's approval) until the manager reports how it came out; the workflow page shows how long. The brief may say what it waits for.</span>}
@@ -1022,6 +1027,29 @@ function Outcomes({ draft, entry, focus, naming, commit, onFocus }: { draft: Dra
           </select>
           <button className="small deny" onClick={() => { commit(deleteOutcome(draft, key, j)); if (focus !== undefined) onFocus(undefined); }} aria-label={`Remove the outcome ${outcomeName(o)}`} title="Remove this outcome">×</button>
           {o.times && o.word.trim() && <span className="flow-outcome-name">Shown as "{outcomeName(o)}"</span>}
+          {/* #497: a check Ledung runs before it takes this outcome from a session; its command is the project's setting. */}
+          {o.check
+            ? (
+              <div className="flow-outcome-check">
+                <span className="muted">Checked by</span>
+                <input {...typing} className="mono" value={o.check.name} placeholder="check name, e.g. play-check" aria-label={`The check on ${outcomeName(o)}`} aria-invalid={!/^[a-z0-9][a-z0-9-]{0,47}$/.test(o.check.name)}
+                  onChange={(e) => commit(setOutcomeCheck(draft, key, j, { name: e.target.value }), `out-check-name:${key}:${keys[j]}`)} />
+                <input {...typing} value={o.check.pass ?? ''} placeholder="passes when a line starts with… (none: exit code 0)" aria-label="The line that passes the check"
+                  onChange={(e) => commit(setOutcomeCheck(draft, key, j, { pass: e.target.value }), `out-check-pass:${key}:${keys[j]}`)} />
+                <select value={o.check.else ?? ''} aria-label="The outcome to report when the check says no"
+                  onChange={(e) => commit(setOutcomeCheck(draft, key, j, { else: e.target.value }))}>
+                  <option value="">else: no outcome named</option>
+                  {outs.filter((x, k) => k !== j && x.word.trim() && !x.times).map((x, k) => <option key={k} value={x.word}>else: report "{x.word}"</option>)}
+                  {o.check.else && !outs.some((x, k) => k !== j && x.word === o.check!.else) && <option value={o.check.else}>else: "{o.check.else}" (no outcome)</option>}
+                </select>
+                <button className="small deny" onClick={() => commit(setOutcome(draft, key, j, { check: undefined }))} aria-label={`Remove the check on ${outcomeName(o)}`} title="Remove this check">×</button>
+              </div>
+            )
+            : (
+              <div className="flow-outcome-check">
+                <button className="small" title="Ledung runs the project's command for the check when a session reports this outcome, and refuses it on a no. The command is set in the project's settings, Workflow." onClick={() => commit(setOutcome(draft, key, j, { check: { name: '' } }))}>+ check</button>
+              </div>
+            )}
         </div>
       ))}
       <div className={`flow-field-row flow-new-brief${naming ? ' naming' : ''}`}>

@@ -4,12 +4,15 @@
 // counts it, takes the counted outcome on its Nth time and the plain one otherwise, moves the run and says what to do
 // at the next block. Ledung never picks the outcome from text (#1184), and the workflow guides: no locks (#1183).
 import type { QuestionInfo, RunBlock, SessionInfo, StoredMessage } from '../shared/protocol.ts';
-import { DEFAULT_FLOW, DEFAULT_TIDY, endingKey, flowFileOf, ordinal, STOPPED_ENDING, type Flow, type FlowBlock } from '../shared/flow.ts';
+import { DEFAULT_FLOW, DEFAULT_TIDY, endingKey, flowFileOf, ordinal, STOPPED_ENDING, type Flow, type FlowBlock, type FlowOutcomeCheck } from '../shared/flow.ts';
 import { makeWorktree, removeWorktree, type WorktreeHost } from './run-worktrees.ts';
-import { decideStep, OPEN_STATES, outcomeList, runLabel, startBlock, type FlowRun, type RunStep, type StepQuestions } from '../shared/flow-run.ts';
+import { checkSaid, runCheck, type CheckCommand, type CheckResult } from './outcome-check.ts';
+import { FLOW_CHECK_SECONDS } from '../config.ts';
+import { decideStep, OPEN_STATES, outcomeList, runLabel, startBlock, type FlowRun, type RunBranch, type RunFork, type RunRefusal, type RunStep } from '../shared/flow-run.ts';
 import { inFolder, sessionOf } from '../shared/flow-check.ts';
 import { exercisedLine } from '../platform/exercised.ts';
-import { ACCEPTED, CHANGES_NEEDED, optionAnswer, questionText, type QuestionDetails, type QuestionOption, type QuestionRun } from '../shared/questions.ts';
+import { ACCEPTED, CHANGES_NEEDED, optionAnswer, ownDecision, questionText, stepTier, type QuestionDetails, type QuestionOption, type QuestionRun } from '../shared/questions.ts';
+import { isRequest, movingAnswer } from '../shared/requests.ts';
 import type { RunStore } from './run-store.ts';
 
 /** A project's flows as they read now: by name ("main" for flow.json), and the folder they are in. */
@@ -68,22 +71,32 @@ export interface FlowRunsPorts {
   markDelivered(questionId: number): void;
   /** A person block's question no longer needed: the run moved or stopped without its answer. */
   withdraw(questionId: number, reason: string): void;
+  /**
+   * A block's step was reported (issue #548): its sessions' questions about calls the auto mode classifier refused are
+   * no longer needed. Left out: nothing happens.
+   */
+  blockLeft?(project: string, run: string, block: string, reason: string): void;
   /** Stops a block's session that has done its part (an earlier round's). */
   stopSession(id: string, reason: string): Promise<void>;
   /** Archives an ended session (part 3f, a run's tidying). */
   archiveSession(id: string, by: string): void;
+  /** Whether a session waits on the person: an open question of its own or a prompt (#402: never archived then). */
+  waitsOnPerson(id: string): boolean;
   /** How Ledung reaches the project's git (part 3f); null: it can't (a removed project). */
   worktreeHost(project: string): WorktreeHost | null;
   /** The project's setup command for a new worktree (its settings); none: nothing is run. */
   worktreeSetup(project: string): string | undefined;
+  /**
+   * The project's command for an outcome check, by the check's name (#497): run through `worktreeHost`'s shell when a
+   * session reports that outcome. None (or no port): the outcome is taken unchecked, and the reply says so.
+   */
+  flowCheck?(project: string, name: string): CheckCommand | undefined;
   /** Sessions not ended that work in this folder (review of 3f): a worktree is never removed under them. */
   workingIn(project: string, folder: string): string[];
   /** Every session a run's blocks started, a block's earlier ones too (a new session on each visit). */
   sessionsOf(project: string, run: string): string[];
   /** The project's question tiers, in order. */
   tiers(project: string): string[];
-  /** How this Ledung asks a person step (#291, Settings → Questions at a workflow step): Ledung's card, or the manager's write-up. */
-  stepQuestions(): StepQuestions;
   userName: string;
   now?(): number;
 }
@@ -110,7 +123,43 @@ function briefPlace(folder: string, brief: string): string {
 /** EXERCISED #142 is logged once per run of Ledung, not per step. */
 let exercised142 = false;
 
-/** How long a person block waits for its coordinator's write-up before Ledung asks its own card (#291). */
+/** flow_start's and start_run's input. */
+export interface StartArgs {
+  title: string;
+  ref?: string;
+  flow?: string;
+  again?: boolean;
+}
+
+/** A check's name as the flow format allows it (#497): any other names no command. */
+const ID_NAME = /^[a-z0-9][a-z0-9-]{0,47}$/;
+
+/**
+ * The steps that count as the run having moved while a check ran (#497): in a fork, the branch's own, so a sibling
+ * branch's step meanwhile doesn't throw this one's result away (self-check, finding 3); else every step.
+ */
+const stepsOf = (run: FlowRun, branch: string | undefined): number => (branch ? run.history.filter((h) => h.branch === branch).length : run.history.length);
+
+/** What a step records of its outcome's check (#497). */
+type StepCheck = NonNullable<RunStep['check']>;
+
+/** A session's step waiting for its outcome's check (#497): what to run, and what to take or refuse after. */
+interface PendingCheck {
+  run: string;
+  block: string;
+  /** The word as reported, and the outcome's own word it matched. */
+  word: string;
+  said: string;
+  note?: string;
+  by: string;
+  branch?: string;
+  check: FlowOutcomeCheck;
+  command: CheckCommand;
+  /** The run's history length when it was asked: any step since means the run moved. */
+  steps: number;
+}
+
+/** How long a person block waits for its coordinator's write-up before Ledung asks its own card (#291; kept at 10, Simon 2026-11-17, #2032). */
 export const WRITE_UP_MINUTES = 10;
 /** The head of that card (#291, Done looks like). */
 export const LATE_HEAD = 'The manager gave no write-up for this step';
@@ -205,41 +254,94 @@ export class FlowRuns {
   // --- the tools -------------------------------------------------------------------------------------
 
   /** flow_start: a new run at the flow's start block, coordinated by the caller; what to do there. */
-  start(callerId: string, args: { title: string; ref?: string; flow?: string; again?: boolean }): Promise<string> {
+  start(callerId: string, args: StartArgs): Promise<string> {
     const caller = this.p.getSession(callerId);
     if (!caller) return Promise.reject(new FlowRunError('Your session is not known to Ledung.'));
     // Also when it was given a block after its tools were made (final review of part 3, finding 2).
     if (caller.runBlock) return Promise.reject(new FlowRunError(`You do a step of ${caller.runBlock.run}; a block's session starts no runs. If more work is needed, say so in your report, and your coordinator decides.`));
+    return this.startIn(caller.project, callerId, args).then((r) => r.text);
+  }
+
+  /**
+   * The Ledung Helper's start_run (#600): a run the person asked for, coordinated by the project's manager, which is
+   * told what to do at its first block as flow_start would have told it. The Helper gets where the run is and who has
+   * it; it never reports a step.
+   */
+  async startForPerson(project: string, args: StartArgs): Promise<string> {
+    const problem = this.coordinatorProblem(project);
+    if (problem) throw new FlowRunError(problem);
+    const managerId = this.p.managerOf(project)!;
+    const { id, text } = await this.startIn(project, managerId, args);
+    const run = this.p.runs.get(id)!;
+    this.tellCoordinator(run, `Ledung: ${this.p.userName} started ${runLabel(run)} through the Ledung Helper, and you coordinate it. ${text}`);
+    const flows = await this.p.flows(project).catch(() => null);
+    const now = this.p.runs.get(id)!;
+    const titleOf = (b: string | null) => (b && flows?.flows.get(now.flow)?.blocks.find((x) => x.id === b)?.title) || b || '';
+    const waits = this.waitsOn(now, flows);
+    return `Started ${runLabel(now)} in the flow "${flows?.titles.get(now.flow) ?? now.flow}": ${this.stateLine(now, titleOf)}. Its ${this.who(managerId)} coordinates it and was told what to do there.${waits ? ` It waits on ${waits}.` : ''}`;
+  }
+
+  /**
+   * Why the project's manager can't coordinate a run the person starts (#600), or null. The manager reports every step,
+   * so a run nobody coordinates would stand at its first block for good. Asked by start_run's hook too, so no approval
+   * card is shown for a start that would then be refused (self-check, finding 2).
+   */
+  coordinatorProblem(project: string): string | null {
+    const managerId = this.p.managerOf(project);
+    const manager = managerId ? this.p.getSession(managerId) : undefined;
+    return !manager || manager.archivedAt ? `${project} has no manager to coordinate a run: its manager is started first (the project's Manager page), then the run.` : null;
+  }
+
+  /**
+   * Whether a run in this flow may start sessions (#600): a block run by a new or a continued session, in the flow or
+   * in any flow its Run flow blocks run. The whole flow counts, not only its first block, since each later step starts
+   * its block's session without asking again. Refused like a start when the flow can't be used.
+   */
+  async startsSessions(project: string, flowName?: string): Promise<boolean> {
+    const flows = await this.flowsOf(project);
+    const seen = new Set<string>();
+    const walk = (name: string): boolean => {
+      if (seen.has(name)) return false;
+      seen.add(name);
+      const flow = flows.flows.get(name);
+      // A Run flow block whose flow is missing starts nothing: Ledung says so at that block.
+      return !!flow?.blocks.some((b) => b.runs === 'new-session' || b.runs === 'continue' || (b.kind === 'flow' && walk(b.flow ?? '')));
+    };
+    return walk(this.pickFlow(flows, flowName));
+  }
+
+  /** A new run in the project, coordinated by `coordinator`; its id (none: refused) and what to do at its start. */
+  private startIn(project: string, coordinator: string, args: StartArgs): Promise<{ id: string; text: string }> {
     if (!args.title.trim()) return Promise.reject(new FlowRunError('Give the run a title: what the work is.'));
-    return this.one(caller.project, async () => {
-      const flows = await this.flowsOf(caller.project);
+    return this.one(project, async () => {
+      const flows = await this.flowsOf(project);
       const name = this.pickFlow(flows, args.flow);
       const flow = flows.flows.get(name)!;
       const first = startBlock(flow);
       const ref = args.ref?.trim() || null;
       // One run per ref (part 3f), unless the flow allows more or the caller says again.
       if (ref && flow.oneRunPerRef !== false && !args.again) {
-        const already = this.p.runs.list(caller.project, { open: true, limit: 10000 }).find((r) => r.ref?.trim().toLowerCase() === ref.toLowerCase());
+        const already = this.p.runs.list(project, { open: true, limit: 10000 }).find((r) => r.ref?.trim().toLowerCase() === ref.toLowerCase());
         if (already) {
           const titleOf = (id: string | null) => flows.flows.get(already.flow)?.blocks.find((b) => b.id === id)?.title ?? id ?? '';
-          throw new FlowRunError(`${runLabel(already)} is already under way for ${ref} (${this.stateLine(already, titleOf(already.at))}): report on it, or start another with again: true.`);
+          throw new FlowRunError(`${runLabel(already)} is already under way for ${ref} (${this.stateLine(already, titleOf)}): report on it, or start another with again: true.`);
         }
       }
       // Full, or others already in line: a new run never jumps the line (review of 3f).
-      const full = flow.limit !== undefined && (this.working(caller.project, name) >= flow.limit || this.p.runs.queued(caller.project).some((r) => r.flow === name && r.queue === 'flow'));
-      const run = this.p.runs.create({ project: caller.project, title: args.title.trim(), ref, flow: name, at: first.id, coordinator: callerId, parent: null, now: this.now() });
+      const full = flow.limit !== undefined && (this.working(project, name) >= flow.limit || this.p.runs.queued(project).some((r) => r.flow === name && r.queue === 'flow'));
+      const run = this.p.runs.create({ project, title: args.title.trim(), ref, flow: name, at: first.id, coordinator, parent: null, now: this.now() });
       const started = `Started ${runLabel(run)} in the flow "${flows.titles.get(name)}".`;
       if (full) {
         // At most N at once (part 3f): it waits at the start, in line, and Ledung starts it when one ends.
         const queued = this.p.runs.update(run.id, { state: 'queued', queue: 'flow' }, this.now());
-        this.p.changed(caller.project);
-        return `${started} The flow takes ${flow.limit} at once, so it is queued, number ${this.place(queued)} in line: Ledung starts it when one ends, and tells you. ${this.p.userName} can start it anyway from the Runs list.`;
+        this.p.changed(project);
+        return { id: run.id, text: `${started} The flow takes ${flow.limit} at once, so it is queued, number ${this.place(queued)} in line: Ledung starts it when one ends, and tells you. ${this.p.userName} can start it anyway from the Runs list.` };
       }
-      this.p.changed(caller.project);
+      this.p.changed(project);
       try {
-        return `${started} ${await this.begin(flows, run, flow, null, false)}`;
+        return { id: run.id, text: `${started} ${await this.begin(flows, run, flow, null, false)}` };
       } catch (e) {
-        if (e instanceof WorktreeHeld) return `${started} ${e.message}`;
+        if (e instanceof WorktreeHeld) return { id: run.id, text: `${started} ${e.message}` };
         throw e;
       }
     });
@@ -275,7 +377,12 @@ export class FlowRuns {
   step(callerId: string, args: { run: string; outcome: string; note?: string; block?: string; stop?: boolean }): Promise<string> {
     const caller = this.p.getSession(callerId);
     if (!caller) return Promise.reject(new FlowRunError('Your session is not known to Ledung.'));
-    return this.one(caller.project, async () => {
+    // A checked outcome (#497) comes back to be checked outside the project's queue, so a slow check holds no other run.
+    return this.stepIn(callerId, caller.project, args).then((r) => (typeof r === 'string' ? r : this.checkedStep(caller.project, r)));
+  }
+
+  private stepIn(callerId: string, project: string, args: { run: string; outcome: string; note?: string; block?: string; stop?: boolean }): Promise<string | PendingCheck> {
+    return this.one(project, async () => {
       const run = this.ownRun(callerId, args.run);
       if (run.state === 'ended' || run.state === 'stopped') throw new FlowRunError(`${runLabel(run)} has ${run.state === 'ended' ? `ended (${run.ending})` : 'been stopped'}; start a new run for more work.`);
       if (args.stop) {
@@ -283,15 +390,118 @@ export class FlowRuns {
         const stopped = this.stopRun(run, args.outcome.trim() || 'stopped', this.who(callerId), flows);
         return `${stopped} ${await this.afterEnd(flows, this.p.runs.get(run.id)!, STOPPED_ENDING)}`.trim();
       }
-      if (run.state === 'queued') throw new FlowRunError(`${runLabel(run)} is in line (${this.stateLine(run, run.at ?? '')}): it has no step to report yet. Stop it with stop: true, or ${this.p.userName} can start it anyway.`);
+      if (run.state === 'queued') throw new FlowRunError(`${runLabel(run)} is in line (${this.stateLine(run, (b) => b ?? '')}): it has no step to report yet. Stop it with stop: true, or ${this.p.userName} can start it anyway.`);
       const flows = await this.flowsOf(run.project);
       const flow = this.flowOf(flows, run);
+      if (run.fork) {
+        // In a fork (#193): the step is a branch's, the one at the block given.
+        const branch = this.pickBranch(run, flow, args.block);
+        const at = flow.blocks.find((b) => b.id === branch.at);
+        if (!at) throw new FlowRunError(`The "${branch.word}" branch of ${runLabel(run)} is at "${branch.at}", which is no block of the flow any more. Stop it with stop: true, and start it again.`);
+        const pending = this.checkOf(flow, run, at, args, this.who(callerId), branch.word);
+        if (pending && 'command' in pending) return pending;
+        return this.applyStep(flows, flow, run, at, args.outcome, this.who(callerId), args.note, branch.word, pending?.unchecked);
+      }
+      // Only for one position: a run in a fork goes by its branches' blocks, whatever became of the fork's (self-check, 4).
       const block = flow.blocks.find((b) => b.id === run.at);
       if (!block) throw new FlowRunError(`${runLabel(run)} is at "${run.at}", which is no block of the flow any more. Stop it with stop: true, and start it again.`);
       if (args.block?.trim() && args.block.trim().toLowerCase() !== block.id && args.block.trim().toLowerCase() !== block.title.toLowerCase()) {
         throw new FlowRunError(`${runLabel(run)} is at "${block.title}" (${block.id}), not "${args.block.trim()}": nothing was recorded. flow_status shows its history.`);
       }
-      return this.applyStep(flows, flow, run, block, args.outcome, this.who(callerId), args.note);
+      const pending = this.checkOf(flow, run, block, args, this.who(callerId));
+      if (pending && 'command' in pending) return pending;
+      return this.applyStep(flows, flow, run, block, args.outcome, this.who(callerId), args.note, undefined, pending?.unchecked);
+    });
+  }
+
+  // --- outcome checks (#497) -------------------------------------------------------------------------
+
+  /**
+   * The check a session's step must pass first (#497): the outcome it would take names one and the project has a
+   * command for it (a check to run); names one with no command (taken unchecked, and said so); or none (null). A word
+   * that is no outcome of the block is left for applyStep to refuse in its own words.
+   */
+  private checkOf(flow: Flow, run: FlowRun, block: FlowBlock, args: { outcome: string; note?: string }, by: string, branch?: string): PendingCheck | { unchecked: StepCheck } | null {
+    let decision;
+    try {
+      decision = decideStep(flow, block.id, args.outcome, run.counts[block.id]);
+    } catch {
+      return null;
+    }
+    const check = decision.outcome?.check;
+    if (!check) return null;
+    const command = ID_NAME.test(check.name) ? this.p.flowCheck?.(run.project, check.name) : undefined;
+    if (!command) return { unchecked: { name: check.name, result: 'unchecked' } };
+    return {
+      run: run.id, block: block.id, word: args.outcome, said: decision.kind === 'end' ? decision.word : decision.outcome!.word, note: args.note, by,
+      ...(branch ? { branch } : {}), check, command, steps: stepsOf(run, branch),
+    };
+  }
+
+  /**
+   * Runs a step's check outside the project's queue (#497), then, back in it, takes the step when it passed or records
+   * the refusal when not. A run that moved meanwhile (another step, a person's answer, a stop) has nothing recorded.
+   */
+  private async checkedStep(project: string, p: PendingCheck): Promise<string> {
+    const before = this.p.runs.get(p.run);
+    const seconds = p.command.timeoutSeconds ?? FLOW_CHECK_SECONDS;
+    const host = this.p.worktreeHost(project);
+    const env: Record<string, string> = {
+      FLOW_RUN: p.run, FLOW_REF: before?.ref ?? '', FLOW_TITLE: before?.title ?? '', FLOW_NAME: before?.flow ?? '', FLOW_BLOCK: p.block,
+      FLOW_OUTCOME: p.said, FLOW_BRANCH: before?.worktree?.branch ?? '', FLOW_NOTE: p.note?.trim() ?? '',
+    };
+    const result: CheckResult = host
+      ? await runCheck(host, p.command, before?.worktree?.path ?? host.root, env, p.check.pass?.trim() ? p.check.pass : undefined)
+      : { passed: false, why: 'start', lines: ['the project is not there for Ledung to run it in.'], exitCode: null };
+    return this.one(project, async () => {
+      const run = this.p.runs.get(p.run);
+      const flows = await this.flowsOf(project);
+      const flow = run && this.flowOf(flows, run);
+      const block = flow?.blocks.find((b) => b.id === p.block);
+      const there = run && (p.branch ? run.fork?.branches.some((b) => b.word === p.branch && b.at === p.block && !b.joined) : !run.fork && run.at === p.block);
+      if (!run || !flow || !block || !there || stepsOf(run, p.branch) !== p.steps || run.state === 'ended' || run.state === 'stopped' || run.state === 'queued') {
+        throw new FlowRunError(`${run ? runLabel(run) : p.run} moved on while the check "${p.check.name}" of "${p.said}" ran (${run ? this.stateLine(run, (b) => flow?.blocks.find((x) => x.id === b)?.title ?? b ?? '') : 'it is gone'}): nothing was recorded. flow_status shows its history.`);
+      }
+      if (result.passed) {
+        const text = await this.applyStep(flows, flow, run, block, p.word, p.by, p.note, p.branch, { name: p.check.name, result: 'passed' });
+        return `Its check "${p.check.name}" passed${result.lines[0] ? ` (${result.lines[0].trim()})` : ''}. ${text}`;
+      }
+      const instead = p.check.else === undefined ? undefined : (block.outcomes ?? []).find((o) => endingKey(o.word) === endingKey(p.check.else!))?.word ?? p.check.else;
+      const refusal: RunRefusal = {
+        block: block.id, word: p.said, ...(p.note?.trim() ? { note: short(p.note.trim(), NOTE_KEPT) } : {}), ...(p.branch ? { branch: p.branch } : {}),
+        check: p.check.name, why: result.why === 'passed' ? 'failed' : result.why, lines: result.lines, ...(instead ? { instead } : {}), by: p.by, at: this.now(),
+      };
+      this.p.runs.update(run.id, { refused: refusal }, this.now());
+      this.p.changed(project);
+      throw new FlowRunError(`Ledung did not take "${p.said}" for "${block.title}" of ${runLabel(run)}: its check "${p.check.name}" ${checkSaid(result, seconds)}\n\n` +
+        `Nothing was recorded; the run stays at "${block.title}". ${instead ? `Report "${instead}" instead` : 'Report another outcome'}, or ask ${this.p.userName}, who can take "${p.said}" anyway from the Runs list.`);
+    });
+  }
+
+  /**
+   * The person's Take anyway in the Runs list (#497): the step a check refused is applied as the session reported it,
+   * with the person as who took it. The person's word is never checked (Martin, 2026-12-08, question #2076). No session
+   * tool does this.
+   */
+  takeAnyway(project: string, id: string, by: string): Promise<string> {
+    return this.one(project, async () => {
+      const run = this.p.runs.get(id);
+      if (!run || run.project !== project) throw new FlowRunError(`There is no run "${id}" in ${project}.`);
+      const r = run.refused;
+      if (!r || !OPEN_STATES.includes(run.state)) throw new FlowRunError(`${runLabel(run)} has no refused step to take.`);
+      const there = r.branch ? run.fork?.branches.some((b) => b.word === r.branch && b.at === r.block && !b.joined) : !run.fork && run.at === r.block;
+      if (!there || run.state === 'queued') {
+        this.p.runs.update(run.id, { refused: null }, this.now());
+        this.p.changed(project);
+        throw new FlowRunError(`${runLabel(run)} has moved on from where "${r.word}" was refused, so there is nothing to take.`);
+      }
+      const flows = await this.flowsOf(project);
+      const flow = this.flowOf(flows, run);
+      const block = flow.blocks.find((b) => b.id === r.block);
+      if (!block) throw new FlowRunError(`"${r.block}" is no block of ${runLabel(run)}'s flow any more.`);
+      const text = await this.applyStep(flows, flow, run, block, r.word, by, r.note, r.branch, { name: r.check, result: 'anyway' });
+      this.tellCoordinator(run, `Ledung: ${by} took "${r.word}" for "${block.title}" of ${runLabel(run)} anyway, past its check "${r.check}". ${text}`);
+      return text;
     });
   }
 
@@ -299,25 +509,98 @@ export class FlowRuns {
   async status(callerId: string, id?: string): Promise<string> {
     const caller = this.p.getSession(callerId);
     if (!caller) throw new FlowRunError('Your session is not known to Ledung.');
-    const flows = await this.p.flows(caller.project).catch(() => null);
+    return this.statusIn(caller.project, id, false);
+  }
+
+  /**
+   * The Ledung Helper's workflow_runs (#600): flow_status for a project the person names, read only. Its session
+   * lines carry no hint to tools the Helper doesn't have.
+   */
+  statusForPerson(project: string, id?: string): Promise<string> {
+    return this.statusIn(project, id, true);
+  }
+
+  private async statusIn(project: string, id: string | undefined, helper: boolean): Promise<string> {
+    const flows = await this.p.flows(project).catch(() => null);
     const titleOf = (run: FlowRun, block: string | null) => (block && flows?.flows.get(run.flow)?.blocks.find((b) => b.id === block)?.title) || block || '';
+    const where = helper ? `"${project}"` : 'your project';
     if (id?.trim()) {
-      const run = this.p.runs.get(id);
-      if (!run || run.project !== caller.project) throw new FlowRunError(`There is no run "${id}" in your project.`);
+      const run = this.p.runs.get(id.trim());
+      if (!run || run.project !== project) throw new FlowRunError(`There is no run "${id}" in ${where}.`);
+      const waits = this.waitsOn(run, flows);
       const counts = Object.entries(run.counts).flatMap(([b, words]) => Object.entries(words).map(([w, n]) => `${titleOf(run, b)}: "${w}" ×${n}`));
       const sessions = Object.entries(run.sessions).map(([b, s]) => `${b === CALLER ? 'handed by its caller' : titleOf(run, b)}: ${s}`);
+      // An earlier round's sessions too, archived ones said so, so their reports stay reachable (#402).
+      const current = Object.values(run.sessions);
+      const earlier = this.p.sessionsOf(run.project, run.id).filter((s) => !current.includes(s)).map((id) => {
+        const s = this.p.getSession(id);
+        return `${titleOf(run, s?.runBlock?.block ?? null) || '?'}: ${id}${s?.archivedAt ? ' (archived)' : ''}`;
+      });
       return [
-        `${runLabel(run)} in the flow "${flows?.titles.get(run.flow) ?? run.flow}", coordinated by ${this.who(run.coordinator)}: ${this.stateLine(run, titleOf(run, run.at))}.`,
+        `${runLabel(run)} in the flow "${flows?.titles.get(run.flow) ?? run.flow}", coordinated by ${this.who(run.coordinator)}: ${this.stateLine(run, (b) => titleOf(run, b))}.`,
+        waits ? `It waits on ${waits}.` : '',
         run.parent ? `Started by "${run.parent.block}" of ${run.parent.run}, which waits for it.` : '',
         run.worktree ? `Worktree: ${run.worktree.path} (branch ${run.worktree.branch}, from ${run.worktree.base}${run.worktree.own ? '' : `, its parent's`}).` : '',
         counts.length ? `Counts: ${counts.join('; ')}.` : '',
         sessions.length ? `Sessions: ${sessions.join('; ')}.` : '',
-        run.history.length ? `History:\n${run.history.map((h) => `- ${new Date(h.at).toISOString().slice(0, 16).replace('T', ' ')} ${titleOf(run, h.block)}: "${h.word}"${h.n > 1 ? ` (${ordinal(h.n)} time)` : ''} by ${h.by} → ${h.to === null ? 'end' : titleOf(run, h.to)}`).join('\n')}` : 'No steps yet.',
+        earlier.length ? `Earlier rounds' sessions: ${earlier.join('; ')}${helper ? '.' : '; read_session reads one, send_message resumes it.'}` : '',
+        run.history.length ? `History:\n${run.history.map((h) => `- ${new Date(h.at).toISOString().slice(0, 16).replace('T', ' ')} ${titleOf(run, h.block)}${h.branch ? ` ("${h.branch}" branch)` : ''}: "${h.word}"${h.n > 1 ? ` (${ordinal(h.n)} time)` : ''} by ${h.by} → ${h.to === null ? 'end' : titleOf(run, h.to)}`).join('\n')}` : 'No steps yet.',
       ].filter(Boolean).join('\n');
     }
-    const runs = this.p.runs.list(caller.project, { limit: STATUS_LISTED });
-    if (!runs.length) return 'No runs in your project yet; flow_start starts one.';
-    return runs.map((r) => `- ${runLabel(r)}, flow "${flows?.titles.get(r.flow) ?? r.flow}": ${this.stateLine(r, titleOf(r, r.at))}`).join('\n');
+    const runs = this.p.runs.list(project, { limit: STATUS_LISTED });
+    if (!runs.length) return `No runs in ${where} yet; ${helper ? 'start_run' : 'flow_start'} starts one.`;
+    return runs.map((r) => `- ${runLabel(r)}, flow "${flows?.titles.get(r.flow) ?? r.flow}": ${this.stateLine(r, (b) => titleOf(r, b))}`).join('\n');
+  }
+
+  /**
+   * What an open run waits on now, in plain words (#600): a session at work or between turns, the person's answer, its
+   * coordinator's own step, a wait, the runs it started, or its place in line; null: it has ended or was stopped.
+   */
+  private waitsOn(run: FlowRun, flows: ProjectFlows | null): string | null {
+    if (run.state === 'ended' || run.state === 'stopped') return null;
+    const flow = flows?.flows.get(run.flow);
+    const titleOf = (b: string | null) => (b && flow?.blocks.find((x) => x.id === b)?.title) || b || '';
+    if (run.state === 'queued') return run.queue === 'flow' ? 'a free place to start: its flow runs a limited number at once' : `a free place at "${titleOf(run.at)}", which takes a limited number at once`;
+    const coordinator = this.who(run.coordinator);
+    // An outcome its check refused (#497): the session's report waits for a fix or the person's Take anyway.
+    const refused = run.refused ? `; its "${run.refused.word}" for "${titleOf(run.refused.block)}" was refused by the check "${run.refused.check}", and ${this.p.userName} can take it anyway on the workflow page` : '';
+    const at = (block: string): string => {
+      const b = flow?.blocks.find((x) => x.id === block);
+      if (!b) return `its coordinator, ${coordinator}: "${block}" is no block of its flow any more`;
+      if (b.kind === 'person') {
+        return run.question !== null
+          ? `${this.p.userName}'s answer to question #${run.question} (the person step "${b.title}"); the answer moves the run by itself`
+          : `${this.p.userName}'s decision at the person step "${b.title}": ${coordinator} writes the question first, and Ledung asks its own card after ${WRITE_UP_MINUTES} minutes`;
+      }
+      if (b.kind === 'wait') return `something outside the flow (the wait "${b.title}"): ${coordinator} reports how it came out`;
+      if (b.kind === 'flow') {
+        const kids = this.p.runs.children(run.id).filter((c) => OPEN_STATES.includes(c.state));
+        return kids.length ? `the run${kids.length > 1 ? 's' : ''} "${b.title}" started: ${kids.map((c) => runLabel(c)).join(', ')}` : `"${b.title}": ${coordinator} reports how it ended`;
+      }
+      const sessionId = run.sessions[block];
+      if ((b.runs === 'new-session' || b.runs === 'continue') && sessionId) {
+        const s = this.p.getSession(sessionId);
+        if (!s) return `its coordinator, ${coordinator}: the session of "${b.title}" is gone`;
+        const busy = s.status === 'running' || s.status === 'starting' || s.status === 'queued' || s.status === 'stopping';
+        if (s.status === 'waiting' || this.p.waitsOnPerson(s.id)) return `session "${s.title}", which waits on ${this.p.userName} (a question or a permission of its own), at "${b.title}"`;
+        return busy
+          ? `session "${s.title}", at work on "${b.title}"`
+          : `${coordinator}: session "${s.title}" has finished its turn at "${b.title}"${s.status === 'ended' ? ' and ended' : ''}, and ${coordinator} reports its outcome`;
+      }
+      return `its coordinator, ${coordinator}, who does "${b.title}" or sees it through`;
+    };
+    if (run.fork) {
+      return `each branch of the fork "${titleOf(run.fork.block)}": ${run.fork.branches.map((b) => `"${b.word}" ${b.joined ? 'is at the join, waiting for the others' : `waits on ${at(b.at)}`}`).join('; ')}${refused}`;
+    }
+    return run.at ? `${at(run.at)}${refused}` : null;
+  }
+
+  /** A run's name and its flow's title, for a signature's {run} and {workflow} (issue #513); null: no such run. */
+  async signatureFillIns(runId: string): Promise<{ run: string; workflow: string } | null> {
+    const run = this.p.runs.get(runId);
+    if (!run) return null;
+    const flows = await this.p.flows(run.project).catch(() => null);
+    return { run: run.id, workflow: flows?.titles.get(run.flow) ?? run.flow };
   }
 
   /** The project's runs for the page, the latest changed first: the open ones and the latest others. */
@@ -327,24 +610,65 @@ export class FlowRuns {
 
   // --- moving a run ----------------------------------------------------------------------------------
 
-  private stateLine(run: FlowRun, at: string): string {
+  private stateLine(run: FlowRun, titleOf: (block: string | null) => string): string {
+    const since = (t: number) => new Date(t).toISOString().slice(0, 16).replace('T', ' ');
     if (run.state === 'ended') return `ended "${run.ending}"`;
     if (run.state === 'stopped') return `stopped (${run.ending})`;
-    if (run.state === 'queued') return `queued ${run.queue === 'flow' ? 'to start' : `before "${at}"`}, number ${this.place(run)} in line`;
-    return `${run.state === 'waiting' ? 'waiting' : 'at'} "${at}" since ${new Date(run.atSince).toISOString().slice(0, 16).replace('T', ' ')}`;
+    if (run.state === 'queued') return `queued ${run.queue === 'flow' ? 'to start' : `before "${titleOf(run.at)}"`}, number ${this.place(run)} in line`;
+    // Every position it holds (#193): a branch's block, or the join it waits at.
+    if (run.fork) {
+      return `in the fork "${titleOf(run.fork.block)}", with a branch at each of: ${run.fork.branches.map((b) => `"${b.word}" ${b.joined ? `waiting at the join "${titleOf(b.at)}"` : `at "${titleOf(b.at)}"`} since ${since(b.atSince)}`).join('; ')}`;
+    }
+    return `${run.state === 'waiting' ? 'waiting' : 'at'} "${titleOf(run.at)}" since ${since(run.atSince)}`;
+  }
+
+  /**
+   * The branch of a run's fork a step is for (#193): the one at the block given (by id or title), or by its word; none
+   * given, the only one still out. Refused with every branch listed.
+   */
+  private pickBranch(run: FlowRun, flow: Flow, name: string | undefined): RunBranch {
+    const fork = run.fork!;
+    const titleOf = (id: string) => flow.blocks.find((b) => b.id === id)?.title ?? id;
+    const list = `Its branches: ${fork.branches.map((b) => `"${b.word}" ${b.joined ? `waits at the join "${titleOf(b.at)}"` : `at "${titleOf(b.at)}" (${b.at})`}`).join(', ')}. Nothing was recorded.`;
+    const out = fork.branches.filter((b) => !b.joined);
+    const want = name?.trim().toLowerCase();
+    if (!want) {
+      if (out.length === 1) return out[0]!;
+      throw new FlowRunError(`${runLabel(run)} is in the fork "${titleOf(fork.block)}", at several blocks at once: give the block you report on. ${list}`);
+    }
+    const at = (b: RunBranch) => b.at === want || titleOf(b.at).toLowerCase() === want;
+    const found = out.find(at) ?? out.find((b) => b.word.toLowerCase() === want);
+    if (found) return found;
+    if (want === fork.block || titleOf(fork.block).toLowerCase() === want) {
+      throw new FlowRunError(`Ledung started every branch of the fork "${titleOf(fork.block)}" itself: report each branch's outcome at its own block. ${list}`);
+    }
+    const joined = fork.branches.find((b) => b.joined && (at(b) || b.word.toLowerCase() === want));
+    throw new FlowRunError(joined
+      ? `The "${joined.word}" branch of ${runLabel(run)} has reached the join "${titleOf(joined.at)}" and waits there for the others. ${list}`
+      : `No branch of ${runLabel(run)} is at "${name!.trim()}". ${list}`);
   }
 
   /**
    * Records a step and moves the run on; what the coordinator does next. A run a Run flow block started hands its
    * ending to that block (part 3b), which then moves its own run.
    */
-  private async applyStep(flows: ProjectFlows, flow: Flow, run: FlowRun, block: FlowBlock, word: string, by: string, note: string | undefined): Promise<string> {
+  private async applyStep(flows: ProjectFlows, flow: Flow, run: FlowRun, block: FlowBlock, word: string, by: string, note: string | undefined, branch?: string, check?: StepCheck): Promise<string> {
+    const text = await this.takeStep(flows, flow, run, block, word, by, note, branch, check);
+    // Said first, so a lost or never-made setting is not missed under the next block's brief (#497).
+    return check?.result === 'unchecked'
+      ? `Not checked: the outcome names the check "${check.name}", and ${run.project} has no command for it (project → Workflow → Outcome checks). ${text}`
+      : text;
+  }
+
+  private async takeStep(flows: ProjectFlows, flow: Flow, run: FlowRun, block: FlowBlock, word: string, by: string, note: string | undefined, branch: string | undefined, check: StepCheck | undefined): Promise<string> {
     let decision;
     try {
       decision = decideStep(flow, block.id, word, run.counts[block.id]);
     } catch (e) {
       throw new FlowRunError(`${(e as Error).message} Nothing was recorded.`);
     }
+    // A refusal at this block (#497) is over once a step is taken there.
+    if (run.refused && run.refused.block === block.id && (run.refused.branch ?? null) === (branch ?? null)) this.p.runs.update(run.id, { refused: null }, this.now());
     // After the last counted outcome of its word the count starts again, so "two rounds, then a person" holds every
     // time round (#318, review of part 3a: a count that never reset let the 4th, 5th... time take the plain outcome).
     const key = endingKey(word);
@@ -354,21 +678,26 @@ export class FlowRuns {
     const step: RunStep = {
       block: block.id, word: said, n: decision.n, to: decision.kind === 'move' ? decision.to : null, by, at: this.now(),
       ...(note?.trim() ? { note: short(note.trim(), NOTE_KEPT) } : {}),
+      ...(branch ? { branch } : {}),
+      ...(check ? { check } : {}),
     };
     const history = [...run.history, step];
     // Reported without the person's answer (the coordinator's word goes, the workflow guides): the question goes.
     // No lock (Simon, #1183): the history says who stepped, and the person reads why their question went.
     if (run.question !== null) this.p.withdraw(run.question, `${by} reported "${said}" for "${block.title}" of ${run.id} instead of waiting for your answer, and the run went on; its history on the workflow page says so.`);
+    this.p.blockLeft?.(run.project, run.id, block.id, `No longer needed: "${block.title}" of ${run.id} ended ("${said}").`);
     const counted = decision.kind === 'move' && decision.outcome.times ? ` (its ${ordinal(decision.n)} time)` : '';
     const handoff = this.handoff(run, flow, block, note);
     if (decision.kind === 'end') {
-      const ended = this.p.runs.update(run.id, { at: null, atSince: this.now(), counts, history, state: 'ended', ending: decision.word, question: null }, this.now());
+      // A branch that ends the flow ends the whole run, its other branches with it (#193).
+      const ended = this.p.runs.update(run.id, { at: null, atSince: this.now(), counts, history, state: 'ended', ending: decision.word, question: null, fork: null }, this.now());
       this.p.changed(run.project);
       const after = await this.afterEnd(flows, ended, decision.word);
       const done = `Recorded "${said}" for "${block.title}". ${runLabel(ended)} has ended: "${decision.word}".${after ? ` ${after}` : ''}`;
       return ended.parent ? `${done} ${await this.childEnded(flows, ended, handoff)}` : done;
     }
     const next = flow.blocks.find((b) => b.id === decision.to)!;
+    if (branch && run.fork) return this.branchMoved(flows, flow, { ...run, counts, history }, run.fork, branch, next, `Recorded "${said}" for "${block.title}"${counted}, the "${branch}" branch`, said, handoff);
     const moved = this.p.runs.update(run.id, { at: next.id, atSince: this.now(), counts, history, state: 'running', question: null }, this.now());
     this.p.changed(run.project);
     const text = `Recorded "${said}" for "${block.title}"${counted}: ${runLabel(moved)} goes to "${next.title}". ${await this.enterBlock(flows, moved, flow, next, handoff, false)}`;
@@ -505,7 +834,9 @@ export class FlowRuns {
     const others = new Set(this.p.runs.list(run.project, { open: true, limit: 10000 }).filter((r) => r.id !== run.id).flatMap((r) => Object.values(r.sessions)));
     // Its blocks' sessions as they are now, and the ones a block had on an earlier visit (the try-out of 3f: a first
     // review's session was left out).
-    const ids = [...new Set([...Object.entries(run.sessions).filter(([k]) => k !== CALLER).map(([, id]) => id), ...this.p.sessionsOf(run.project, run.id)])].filter((id) => !others.has(id));
+    const current = Object.entries(run.sessions).filter(([k]) => k !== CALLER).map(([, id]) => id);
+    // One archived when a new session took its block was tidied then (#402); resumed since, it is the coordinator's.
+    const ids = [...new Set([...current, ...this.p.sessionsOf(run.project, run.id)])].filter((id) => !others.has(id) && (current.includes(id) || !run.retired.includes(id)));
     const done: string[] = [];
     const working: string[] = [];
     for (const id of ids) {
@@ -630,6 +961,10 @@ export class FlowRuns {
       if (block.kind === 'person') return await this.askPerson(flows, run, flow, block, handoff);
       if (block.kind === 'flow') return await this.startChild(flows, run, block, handoff);
       if (block.kind === 'wait') return await this.waitAt(flows, run, flow, block, handoff);
+      if (block.kind === 'fork') {
+        const forked = await this.forkAt(flows, run, flow, block, handoff);
+        if (forked) return forked;
+      }
       if (block.runs === 'new-session' || block.runs === 'continue') {
         const s = await this.blockSession(flows, run, flow, block, handoff);
         return `At ${at}: ${s}. Ledung tells you when it finishes a turn. ${outs} ${report}`;
@@ -655,6 +990,122 @@ export class FlowRuns {
     const given = handoff ? `\n\n"${handoff.from}" handed on:\n\n${handoff.text}` : '';
     return `At "${block.title}" (${block.id}), a wait: ${run.id} waits there (the workflow page shows how long) until you report how it came out.${given}${brief ? `\n\n${brief}` : ''}\n\n` +
       `Its outcomes: ${outcomeList(flow, block, run.counts[block.id])}. Report with flow_step (run "${run.id}", the outcome's word) when it comes.`;
+  }
+
+  // --- #193: a fork starts every branch at once, and the join waits for each ---------------------------
+
+  /**
+   * A fork (#193): one position per branch, each of the fork's outcomes, and every branch's block acts at once (a session
+   * block gets its session). The run stays at the fork's block while it is in it. Null: a fork with fewer than two
+   * branches to start, which the coordinator goes through as before.
+   */
+  private async forkAt(flows: ProjectFlows, run: FlowRun, flow: Flow, fork: FlowBlock, handoff: Handoff): Promise<string | null> {
+    // One branch per word, its plain outcome (a fork's outcomes are its branches; a count on one means nothing here).
+    const byWord = new Map<string, NonNullable<FlowBlock['outcomes']>[number]>();
+    for (const o of fork.outcomes ?? []) {
+      if (o.end || o.to === undefined || !flow.blocks.some((b) => b.id === o.to)) continue;
+      const k = endingKey(o.word);
+      if (!byWord.has(k) || (byWord.get(k)!.times && !o.times)) byWord.set(k, o);
+    }
+    const outs = [...byWord.values()];
+    // Fewer than two branches, or none that goes anywhere but a join (nothing would ever move it; self-check, 2).
+    if (outs.length < 2 || outs.every((o) => flow.blocks.find((b) => b.id === o.to)!.kind === 'join')) return null;
+    const now = this.now();
+    const blockOf = (id: string) => flow.blocks.find((b) => b.id === id)!;
+    const branches: RunBranch[] = outs.map((o) => (blockOf(o.to!).kind === 'join'
+      ? { word: o.word, at: o.to!, atSince: now, joined: true, outcome: o.word }
+      : { word: o.word, at: o.to!, atSince: now, joined: false }));
+    const history = [...run.history, ...outs.map((o): RunStep => ({ block: fork.id, word: o.word, n: 1, to: o.to!, by: 'Ledung', at: now, branch: o.word }))];
+    this.p.runs.update(run.id, { at: fork.id, atSince: now, history, state: 'running', fork: { block: fork.id, branches } }, now);
+    this.p.changed(run.project);
+    const lines: string[] = [];
+    for (const b of branches) {
+      const block = blockOf(b.at);
+      lines.push(b.joined
+        ? `- "${b.word}" goes straight to the join "${block.title}" (${block.id}).`
+        // Read again for each: the branch before may have recorded its session.
+        : `- ${await this.branchArrive(flows, this.p.runs.get(run.id)!, flow, block, b.word, handoff)}`);
+    }
+    return `At "${fork.title}" (${fork.id}), a fork: Ledung started every branch at once.\n${lines.join('\n')}\n\n` +
+      `Each branch moves on its own: report each one's outcome with flow_step (run "${run.id}"), giving its block. A join moves on only when every branch has reached it.`;
+  }
+
+  /** A branch comes to a block (#193): a session block gets its session; any other step is the coordinator's to see through. */
+  private async branchArrive(flows: ProjectFlows, run: FlowRun, flow: Flow, block: FlowBlock, word: string, handoff: Handoff): Promise<string> {
+    const at = `"${word}" at "${block.title}" (${block.id})`;
+    const outs = `Its outcomes: ${outcomeList(flow, block, run.counts[block.id])}.`;
+    if ((block.kind === 'work' || block.kind === 'check') && (block.runs === 'new-session' || block.runs === 'continue')) {
+      try {
+        return `${at}: ${await this.blockSession(flows, run, flow, block, handoff)}. ${outs}`;
+      } catch (e) {
+        return `${at}, but Ledung could not do it: ${(e as Error).message} Do the step yourself, or stop the run. ${outs}`;
+      }
+    }
+    // A person, a wait, a Run flow block inside a branch is not run by Ledung yet: it holds one question and one wait per
+    // run. The coordinator sees it through and reports it, as at a manager's step.
+    const kind = block.kind === 'person' ? "a person's step" : block.kind === 'wait' ? 'a wait' : block.kind === 'flow' ? 'a Run flow block' : '';
+    const brief = await this.briefOf(flows, block);
+    return `${at}: ${kind ? `${kind}, which Ledung does not run inside a fork's branch yet: see it through yourself` : block.runs === 'manager' ? 'your own step' : 'a step for you to see through'}.${brief ? ` ${brief.replace(/\n+/g, ' ')}` : ''} ${outs}`;
+  }
+
+  /**
+   * A branch's step moved it (#193): to a join, where it waits until every branch is there; back to a fork, which starts
+   * every branch afresh (the others are dropped); to the block another branch is at, where the two go on as one; or on
+   * to its next block. `run` carries the step's counts and history, not yet saved.
+   */
+  private async branchMoved(flows: ProjectFlows, flow: Flow, run: FlowRun, fork: RunFork, word: string, next: FlowBlock, head: string, said: string, handoff: Handoff): Promise<string> {
+    const now = this.now();
+    const titleOf = (id: string) => flow.blocks.find((b) => b.id === id)?.title ?? id;
+    const save = (f: RunFork | null, more: { at?: string; atSince?: number } = {}) => {
+      const saved = this.p.runs.update(run.id, { counts: run.counts, history: run.history, fork: f, state: 'running', ...more }, now);
+      this.p.changed(run.project);
+      return saved;
+    };
+    const others = fork.branches.filter((b) => b.word !== word);
+    if (next.kind === 'fork') {
+      const moved = save(null, { at: next.id, atSince: now });
+      const dropped = others.length ? ` Its other branches (${others.map((b) => `"${b.word}" at "${titleOf(b.at)}"`).join(', ')}) are dropped: the fork starts every branch afresh.` : '';
+      return `${head}: ${runLabel(moved)} goes to "${next.title}".${dropped} ${await this.enterBlock(flows, moved, flow, next, handoff, false)}`;
+    }
+    if (next.kind === 'join') {
+      const branches = fork.branches.map((b) => (b.word === word ? { word, at: next.id, atSince: now, joined: true, outcome: said, ...(handoff ? { note: short(handoff.text, NOTE_KEPT) } : {}) } : b));
+      const waiting = branches.filter((b) => !b.joined || b.at !== next.id);
+      if (waiting.length) {
+        save({ ...fork, branches });
+        return `${head}: it has reached the join "${next.title}", which waits for ${waiting.map((b) => `"${b.word}" (${b.joined ? `at the join "${titleOf(b.at)}"` : `at "${titleOf(b.at)}"`})`).join(', ')}. Report each with flow_step, giving its block.`;
+      }
+      const moved = save(null, { at: next.id, atSince: now });
+      return `${head}: every branch has reached the join "${next.title}". ${await this.joinTaken(flows, flow, moved, next, branches, titleOf(fork.block))}`;
+    }
+    const meeting = others.find((b) => !b.joined && b.at === next.id);
+    if (meeting) {
+      // One position per block: the step there is done once, for both.
+      save({ ...fork, branches: others });
+      return `${head}: it goes to "${next.title}", where the "${meeting.word}" branch already is, so the two go on as one there, as "${meeting.word}"; nothing more was started.` +
+        (handoff ? ` If that step needs what "${handoff.from}" handed on, pass it on yourself:\n\n${handoff.text}` : '');
+    }
+    const moved = save({ ...fork, branches: fork.branches.map((b) => (b.word === word ? { word, at: next.id, atSince: now, joined: false } : b)) });
+    return `${head}: the branch goes to "${next.title}". ${await this.branchArrive(flows, moved, flow, next, word, handoff)}`;
+  }
+
+  /**
+   * Every branch has reached the join (#193): each one's outcome and what it handed on goes to the join. A join with one
+   * outcome (or none, ending the flow) has no choice to make, so Ledung takes it; with several, the coordinator reads
+   * the branches' outcomes and reports which (#1184: Ledung never picks one from text).
+   */
+  private async joinTaken(flows: ProjectFlows, flow: Flow, run: FlowRun, join: FlowBlock, branches: RunBranch[], forkTitle: string): Promise<string> {
+    const each = branches.map((b) => `- "${b.word}": ${b.outcome}${b.note ? `: ${b.note}` : ''}`).join('\n');
+    const given: Handoff = { from: `the branches of "${forkTitle}"`, text: `Each branch's outcome:\n${each}` };
+    const words = FlowRuns.words(join);
+    if (words.length <= 1) {
+      try {
+        return `Each branch's outcome:\n${each}\n\nIt has one way on, so Ledung took it: ${await this.applyStep(flows, flow, run, join, words[0] ?? join.title, 'Ledung (every branch in)', given.text)}`;
+      } catch (e) {
+        // The branch's step is saved and the run is at the join: said as such, not as "nothing was recorded" (self-check, 1).
+        return `Each branch's outcome:\n${each}\n\nLedung could not take the join's way on: ${(e as Error).message.replace(/ Nothing was recorded\.$/, '')} The run is at "${join.title}": report its outcome yourself with flow_step once the flow says where it goes, or stop the run.`;
+      }
+    }
+    return `Each branch's outcome:\n${each}\n\n${await this.arrive(flows, run, flow, join, given)}`;
   }
 
   /** The block's brief as the one doing it reads it: its text, or where it is when it is long or can't be read. */
@@ -687,9 +1138,16 @@ export class FlowRuns {
   /** The step for a block's session: which run and block, the brief, the sub-steps, the handoff, the words to end with. */
   private async handoffText(flows: ProjectFlows, run: FlowRun, block: FlowBlock, handoff: Handoff): Promise<string> {
     const words = [...new Map((block.outcomes ?? []).map((o) => [endingKey(o.word), o.word])).values()];
+    const flow = flows.flows.get(run.flow);
+    const titleOf = (id: string) => flow?.blocks.find((b) => b.id === id)?.title ?? id;
+    const mine = run.fork?.branches.find((b) => !b.joined && b.at === block.id);
+    const branchOf = mine ? { word: mine.word, fork: run.fork!.block } : null;
+    const others = run.fork?.branches.filter((b) => b !== mine).map((b) => `"${b.word}" at "${titleOf(b.at)}"`).join(', ') ?? '';
     return [
       `You run "${block.title}" (block ${block.id}) of ${runLabel(run)}, in the flow "${flows.titles.get(run.flow) ?? run.flow}". Ledung started this from the flow; ${this.who(run.coordinator)} coordinates the run.`,
       run.worktree ? `The run has its own git worktree, ${run.worktree.path}, on branch ${run.worktree.branch} (from ${run.worktree.base}): work and commit there, not in the project folder.` : '',
+      // #193: a branch's session knows the others run beside it.
+      branchOf ? `This is the "${branchOf.word}" branch of the fork "${titleOf(branchOf.fork)}": its other branches (${others}) run at the same time, each in its own step.` : '',
       await this.briefOf(flows, block),
       block.substeps?.length ? this.substepsLine(flows, block) : '',
       handoff ? `What "${handoff.from}" handed on:\n\n${handoff.text}` : '',
@@ -732,13 +1190,41 @@ export class FlowRuns {
     const earlier = run.sessions[block.id];
     // Nor one an open run of its Run flow blocks goes on in (the caller's session, review of 3d).
     const inChildren = (id: string) => this.p.runs.children(run.id).some((c) => OPEN_STATES.includes(c.state) && Object.values(c.sessions).includes(id));
+    let replaced = '';
     if (earlier && earlier !== s.id && !Object.entries(run.sessions).some(([b, id]) => b !== block.id && id === earlier) && !inChildren(earlier)) {
-      await this.p.stopSession(earlier, `A new session took "${block.title}" of ${run.id}.`).catch(() => {});
+      replaced = await this.retire(run, flow, block, earlier);
     }
     this.p.runs.update(run.id, { sessions: { ...run.sessions, [block.id]: s.id } }, this.now());
     this.p.changed(run.project);
     const settings = [s.requestedModel ? `model ${s.requestedModel}` : '', s.profile ? `profile ${s.profile}` : ''].filter(Boolean).join(', ');
-    return `Ledung started session "${s.title}" (${s.id})${settings ? ` with ${settings}` : ''}${block.runs === 'continue' ? `, as no session of "${from.title}" was there to continue` : ''}`;
+    return `Ledung started session "${s.title}" (${s.id})${settings ? ` with ${settings}` : ''}${block.runs === 'continue' ? `, as no session of "${from.title}" was there to continue` : ''}${replaced}`;
+  }
+
+  /**
+   * The session an earlier round of a block had, replaced by a new one: stopped, and archived at once as the flow's
+   * tidying would at the run's end (#402), so a run of many rounds doesn't leave a pile of ended sessions in the
+   * sidebar. Never one that was mid-turn or waits on the person (an open question or a prompt): that one is only
+   * stopped, as before, and the run's end tidies it. What happened, for the coordinator's note; empty: nothing to say.
+   */
+  private async retire(run: FlowRun, flow: Flow, block: FlowBlock, id: string): Promise<string> {
+    const before = this.p.getSession(id);
+    const t = flow.tidy ?? DEFAULT_TIDY;
+    const archiving = (typeof t === 'string' ? t : t.sessions) === 'archive';
+    const busy = !before || !['idle', 'ended'].includes(before.status) || this.p.waitsOnPerson(id);
+    const archive = archiving && !busy && !before.archivedAt;
+    const took = `A new session took "${block.title}" of ${run.id}`;
+    // The "ended" note the coordinator gets says it is archived (#402, Done looks like 2).
+    await this.p.stopSession(id, archive ? `${took}; it is archived (nothing is deleted; a message to it resumes it).` : `${took}.`).catch(() => {});
+    if (!archive || this.p.getSession(id)?.status !== 'ended') return '';
+    try {
+      this.p.archiveSession(id, `Ledung (${took})`);
+    } catch {
+      return '';
+    }
+    // Kept on the run, so its end leaves this one be once the coordinator has resumed it (Done looks like 3).
+    const latest = this.p.runs.get(run.id) ?? run;
+    this.p.runs.update(run.id, { retired: [...new Set([...latest.retired, id])] }, this.now());
+    return `; the session it replaces, "${before.title}" (${id}), is archived`;
   }
 
   /** The outcome words of a block, once each, in the flow's spelling. */
@@ -759,52 +1245,12 @@ export class FlowRuns {
   }
 
   /**
-   * A person block (part 3b): as this Ledung's setting says (#291, Martin 2026-11-12, Ledung questions #873 and #875),
-   * Ledung's card at once (the default, as before), or a hand-off to the coordinator for its own write-up.
+   * A person block (part 3b): Ledung asks nothing itself, always (#351, Simon 2026-11-17, question #2032, replacing the
+   * #291 setting). The coordinator writes the question up and asks it with ask_user, naming the run and block, and the
+   * person's answer moves the run. Ledung's own card comes only when none was asked in time (overdue). The words that
+   * say how, and what a good question holds, are Ledung's own, so every manager gets them whatever its workflow files say.
    */
-  private askPerson(flows: ProjectFlows, run: FlowRun, flow: Flow, block: FlowBlock, handoff: Handoff): Promise<string> {
-    return this.p.stepQuestions() === 'write-up' ? this.handToCoordinator(flows, run, flow, block, handoff) : this.cardNow(flows, run, flow, block, handoff);
-  }
-
-  /** Ledung's card (part 3b), the default: a review page or a question whose answers are its outcomes' words. */
-  private async cardNow(flows: ProjectFlows, run: FlowRun, flow: Flow, block: FlowBlock, handoff: Handoff): Promise<string> {
-    const titleOf = (id: string | undefined) => flow.blocks.find((b) => b.id === id)?.title ?? id;
-    const words = [...new Map((block.outcomes ?? []).map((o) => [endingKey(o.word), o.word])).values()];
-    const where = (block.outcomes ?? []).map((o) => `"${o.word}"${o.times ? ` (${ordinal(o.times)} time)` : ''} → ${o.end ? 'the flow ends' : titleOf(o.to)}`).join('; ') || 'the flow ends';
-    const brief = await this.briefOf(flows, block);
-    const tag = { run: run.id, block: block.id, runTitle: run.title, blockTitle: block.title, flow: run.flow, ...(block.person ? { person: block.person } : {}) };
-    // Part 3d: whose call it is; this computer's person is asked all the same.
-    const whose = block.person ? ` It is ${block.person}'s call.` : '';
-    const refs = run.ref ? { refs: [run.ref] } : {};
-    const title = short(`${block.title}: ${run.title}`, 200);
-    const flowTitle = flows.titles.get(run.flow) ?? run.flow;
-    const details: QuestionDetails = block.ask === 'review'
-      ? {
-        title, tier: this.p.tiers(run.project)[0], ...refs, run: tag,
-        review: {
-          solving: `${run.title}${run.ref ? ` (${run.ref})` : ''}, in the flow "${flowTitle}".`,
-          done: handoff ? `${handoff.from}: ${handoff.text}` : `See ${run.id}'s history on the workflow page.`,
-          notes: `Your answer moves ${run.id} by itself: ${where}.${whose}${brief ? `\n\n${brief}` : ''}`,
-        },
-      }
-      : {
-        title, tier: this.p.tiers(run.project)[0], ...refs, run: tag,
-        issue: [`${run.title}${run.ref ? ` (${run.ref})` : ''} is at "${block.title}" in the flow "${flowTitle}". Your answer moves it: ${where}.${whose}`, handoff ? `"${handoff.from}" handed on:\n\n${handoff.text}` : '', brief].filter(Boolean).join('\n\n'),
-      };
-    const q = this.p.ask({ coordinator: run.coordinator, question: questionText(undefined, details), options: block.ask === 'review' || !words.length ? null : words.slice(0, 8), details });
-    this.p.runs.update(run.id, { state: 'waiting', question: q.id }, this.now());
-    this.p.changed(run.project);
-    return `At "${block.title}" (${block.id}), a person's step: Ledung put it to ${this.p.userName} as ${block.ask === 'review' ? 'review' : 'question'} #${q.id}${block.person ? ` (${block.person}'s call)` : ''}. ` +
-      `The answer moves the run by itself (${where}); you are told then, and need not report it.`;
-  }
-
-  /**
-   * The manager's write-up chosen (#291, Martin 2026-11-12, Ledung question #872): Ledung asks nothing itself. The
-   * coordinator writes it up and asks it with ask_user, naming the run and block, and the person's answer moves the run
-   * as before. Ledung's own card comes only when none was asked in time (overdue). The words that say how, and what a
-   * good write-up holds, are Ledung's own, so every manager gets them whatever its workflow files say.
-   */
-  private async handToCoordinator(flows: ProjectFlows, run: FlowRun, flow: Flow, block: FlowBlock, handoff: Handoff): Promise<string> {
+  private async askPerson(flows: ProjectFlows, run: FlowRun, flow: Flow, block: FlowBlock, handoff: Handoff): Promise<string> {
     this.p.runs.update(run.id, { state: 'waiting', question: null, atSince: this.now() }, this.now());
     this.p.changed(run.project);
     const user = this.p.userName;
@@ -816,11 +1262,13 @@ export class FlowRuns {
       : words.length
         ? `Ask it as a question with options, each option's outcome one of the block's words: ${FlowRuns.whereTo(flow, block)}. An answer that is none of them comes back to you to report.`
         : 'The block has no outcomes, so any answer ends the flow; ask it as a question.';
+    const tier = this.tierOf(run, block);
     return [
-      `At "${block.title}" (${block.id}), a person's step: ${user} decides.${whose} Ledung has asked nothing: write it up and ask it now with ask_user, giving run "${run.id}" and block "${block.id}". ${user}'s answer then moves the run by itself, and you are told where it went; you need not report it.`,
+      `At "${block.title}" (${block.id}), a person's step: ${user} decides.${whose} Ledung has asked nothing: write the question yourself and ask it now with ask_user, giving run "${run.id}" and block "${block.id}". ${user}'s answer then moves the run by itself, and you are told where it went; you need not report it.`,
       how,
-      `Write it for someone who has not followed the work and reads it on a phone: the backstory (what the work is and why, each decision quoted with who made it and when), what was done, the evidence (what ran and its results), the options with their cost, your recommendation as an opinion, and other sessions' views (the reviewers') as their own opinions. Not the flow's process text: that is for you.`,
-      `If you have not asked within ${WRITE_UP_MINUTES} minutes, Ledung asks its own short card instead, marked as having no write-up from you.`,
+      `It is filed under the tier "${tier}", the step's, whatever tier you give.`,
+      `Write it for someone who has not followed the work and reads it on a phone, in plain words: self-contained (what the work is and why, each decision quoted with who made it and when), what was done, the evidence (what ran and its results; attach files or sources where they help), the options with their cost, your recommendation as an opinion, and other sessions' views (the reviewers') as their own opinions. Nothing meant for you goes in it: not the flow's process text, the brief below or this message.`,
+      `If you have not asked within ${WRITE_UP_MINUTES} minutes, Ledung asks ${user} its own short card instead, headed as Ledung's, with no write-up from you.`,
       run.worktree ? `The run's worktree: ${run.worktree.path} (branch ${run.worktree.branch}).` : '',
       handoff ? `"${handoff.from}" handed on:\n\n${handoff.text}` : '',
       brief ? `For you, not for ${user}: ${brief}` : '',
@@ -842,7 +1290,7 @@ export class FlowRuns {
     const head = `**${LATE_HEAD}.** Ledung wrote this card from the run alone, ${WRITE_UP_MINUTES} minutes after the run got here, so it has no backstory, evidence or recommendation.`;
     const details: QuestionDetails = block.ask === 'review'
       ? {
-        title, tier: this.p.tiers(run.project)[0], ...refs, run: tag,
+        title, tier: this.tierOf(run, block), ...refs, run: tag,
         review: {
           solving: `${head}\n\n${run.title}${run.ref ? ` (${run.ref})` : ''}, in the flow "${flowTitle}".`,
           done: handoff ? `${handoff.from}: ${handoff.text}` : `See ${run.id}'s history on the workflow page.`,
@@ -850,10 +1298,15 @@ export class FlowRuns {
         },
       }
       : {
-        title, tier: this.p.tiers(run.project)[0], ...refs, run: tag,
+        title, tier: this.tierOf(run, block), ...refs, run: tag,
         issue: [head, `${run.title}${run.ref ? ` (${run.ref})` : ''} is at "${block.title}" in the flow "${flowTitle}". Your answer moves it: ${where}.${whose}`, handoff ? `"${handoff.from}" handed on:\n\n${handoff.text}` : ''].filter(Boolean).join('\n\n'),
       };
     return this.p.ask({ coordinator: run.coordinator, question: questionText(undefined, details), options: block.ask === 'review' || !words.length ? null : words.slice(0, 8), details });
+  }
+
+  /** The tier a person block's question is filed under (#351): the block's, or the default for its kind (stepTier). */
+  private tierOf(run: FlowRun, block: FlowBlock): string {
+    return stepTier(this.p.tiers(run.project), block.ask, block.tier);
   }
 
   /**
@@ -891,12 +1344,9 @@ export class FlowRuns {
    * the block's outcomes, before anything is stored. The tag goes on the question; the options come back with each
    * outcome in the flow's own spelling. Refused with the valid runs, blocks or words listed.
    */
-  async writeUp(callerId: string, args: { run: string; block: string; review: boolean; options?: (string | QuestionOption)[] }): Promise<{ tag: QuestionRun; options?: (string | QuestionOption)[] }> {
+  async writeUp(callerId: string, args: { run: string; block: string; signOff: boolean; options?: (string | QuestionOption)[] }): Promise<{ tag: QuestionRun; tier: string; options?: (string | QuestionOption)[] }> {
     const caller = this.p.getSession(callerId);
     if (!caller) throw new FlowRunError('Your session is not known to Ledung.');
-    if (this.p.stepQuestions() !== 'write-up') {
-      throw new FlowRunError(`This Ledung asks a run's person steps with Ledung's own card (${this.p.userName}'s Settings, Questions at a workflow step), so there is no write-up to give: Ledung asks its card when a run reaches the step, or within ${WRITE_UP_MINUTES} minutes for one that got there before the setting changed. Nothing was asked.`);
-    }
     const waiting = () => {
       const open = this.p.runs.list(caller.project, { open: true, limit: 10000 })
         .filter((r) => r.state === 'waiting' && r.question === null && (r.coordinator === callerId || this.p.managerOf(r.project) === callerId));
@@ -920,14 +1370,17 @@ export class FlowRuns {
     }
     if (run.question !== null) throw new FlowRunError(`"${block.title}" of ${runLabel(run)} is already asked, as question #${run.question}; its answer moves the run. Nothing was asked.`);
     const review = block.ask === 'review';
-    if (review !== args.review) {
+    // A review step is moved by a sign-off, from review or sign_off; a question step by one decision, with no sign-off
+    // beside it (issue #576, rule 13: the step's kind asks for a block, not for a type of question).
+    if (review !== args.signOff) {
       throw new FlowRunError(review
-        ? `"${block.title}" is a review: give review (solving, done, notes, evidence), not a question. "${ACCEPTED}" takes ${FlowRuns.mapped(block, ACCEPTED)}, "${CHANGES_NEEDED}" takes ${FlowRuns.mapped(block, `${CHANGES_NEEDED} x`)}. Nothing was asked.`
-        : `"${block.title}" is a question, not a review: give issue, evidence, options (each with its outcome) and opinions. Nothing was asked.`);
+        ? `"${block.title}" is a review step: add a sign-off (review, with what we were solving and what was done, or sign_off: true); its answer moves the run. "${ACCEPTED}" takes ${FlowRuns.mapped(block, ACCEPTED)}, "${CHANGES_NEEDED}" takes ${FlowRuns.mapped(block, `${CHANGES_NEEDED} x`)}. Nothing was asked.`
+        : `"${block.title}" is a question step: one decision moves the run, so leave out the sign-off (sign_off, or review without sign_off: false) and give options, each with its outcome. Nothing was asked.`);
     }
     const tag: QuestionRun = { run: run.id, block: block.id, runTitle: run.title, blockTitle: block.title, flow: run.flow, ...(block.person ? { person: block.person } : {}), writeUp: true };
     const words = FlowRuns.words(block);
-    if (review || !words.length) return { tag, options: args.options };
+    const tier = this.tierOf(run, block);
+    if (review || !words.length) return { tag, tier, options: args.options };
     const list = `The block's outcomes: ${FlowRuns.whereTo(flow, block)}.`;
     if (!args.options?.length) throw new FlowRunError(`Give options, each leading to one of the block's outcomes, so the answer can move the run. ${list} Nothing was asked.`);
     const wordOf = (w: string | undefined) => (w === undefined ? undefined : words.find((x) => endingKey(x) === endingKey(w.replace(RECOMMENDED, '').replace(/[.!]+$/, ''))));
@@ -940,7 +1393,7 @@ export class FlowRuns {
       if (!w) throw new FlowRunError(`Option "${o.key}" ${o.outcome ? `leads to "${o.outcome}", which is no outcome of "${block.title}"` : 'has no outcome'}: give each option the outcome its answer leads to. ${list} Nothing was asked.`);
       return { ...o, outcome: w };
     });
-    return { tag, options };
+    return { tag, tier, options };
   }
 
   /**
@@ -1019,14 +1472,20 @@ export class FlowRuns {
         const flow = this.flowOf(flows, now);
         const block = flow.blocks.find((b) => b.id === now.at);
         if (!block) throw new FlowRunError(`it is at "${now.at}", which is no block of its flow any more.`);
-        const word = answerWord(block, answer, q.details?.run?.writeUp ? q.details.options ?? [] : undefined);
+        // A request's answer (issue #502) moves the run by its one moving block, read from the stored parts, so a long
+        // answer can't be misread (D6); an answer without parts is read from its text, as before.
+        const moving = movingAnswer(q);
+        const word = moving
+          ? answerWord(block, moving.answer, q.details?.run?.writeUp ? moving.options ?? [] : undefined)
+          : answerWord(block, answer, q.details?.run?.writeUp ? ownDecision(q.details)?.options ?? [] : undefined);
         if (!word) {
           this.p.runs.update(now.id, { question: null, state: 'running' }, this.now());
           this.p.changed(now.project);
           this.tellCoordinator(now, `Ledung: ${this.p.userName} answered "${block.title}" of ${runLabel(now)} (question #${q.id}) with an answer that is none of its outcomes: read it and report the outcome with flow_step. Its outcomes: ${outcomeList(flow, block, now.counts[block.id])}.\n\nThe answer:\n\n${answer}`);
           return;
         }
-        const note = answer.replace(/^(Accepted\.|Changes needed:)\s*/, '').trim();
+        // A request's whole answer goes on as the note: its other parts are information for the next step.
+        const note = isRequest(q) ? answer : answer.replace(/^(Accepted\.|Changes needed:)\s*/, '').trim();
         const moved = await this.applyStep(flows, flow, { ...now, question: null }, block, word, this.p.userName, note && endingKey(note) !== endingKey(word) ? note : undefined);
         this.tellCoordinator(now, `Ledung: ${this.p.userName} answered "${block.title}" of ${runLabel(now)} (question #${q.id}): ${answer}\n\n${moved}`);
       } catch (e) {
@@ -1054,7 +1513,9 @@ export class FlowRuns {
   onSessionTurn(sessionId: string, lastReply: string): void {
     const s = this.p.getSession(sessionId);
     const run = s?.runBlock ? this.p.runs.get(s.runBlock.run) : undefined;
-    if (!s || !run || run.state === 'ended' || run.state === 'stopped' || run.at !== s.runBlock!.block) return;
+    // In a fork, each branch's session is heard (#193).
+    const here = run?.fork ? run.fork.branches.some((b) => !b.joined && b.at === s!.runBlock!.block) : run?.at === s?.runBlock?.block;
+    if (!s || !run || run.state === 'ended' || run.state === 'stopped' || !here) return;
     const parent = s.parentId ? this.p.getSession(s.parentId) : undefined;
     if (parent?.role === 'manager' && parent.id === run.coordinator) return;
     this.tellCoordinator(run, `Ledung: session "${s.title}" (${s.id}), which runs "${s.runBlock!.block}" of ${runLabel(run)}, finished a turn. Its last reply began:\n\n${short(lastReply, 600) || '(no text)'}\n\nJudge it against the block's outcomes and report with flow_step.`);

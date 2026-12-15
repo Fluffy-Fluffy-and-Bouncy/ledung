@@ -79,8 +79,8 @@ test('off: no workflow configured, or the project switched off, adds nothing', (
   for (const role of ['manager', 'session'] as const) {
     const text = instructions(handlers(role));
     assert.ok(!text.includes('written process'));
-    // The last line is Ledung's own, exactly as before the workflow existed.
-    assert.ok(text.endsWith(role === 'manager' ? 'pause_session and resume_session pause one of your sessions by hand.' : "they are not Simon's words."));
+    // The last line is Ledung's own, exactly as before the workflow existed: a session's is the colour notation's (#537).
+    assert.ok(text.endsWith(role === 'manager' ? 'pause_session and resume_session pause one of your sessions by hand.' : 'and never use HTML.'));
   }
 });
 
@@ -139,7 +139,7 @@ test("the paragraph is part of the instructions Claude Code's tool server limit 
       store, userName: 'Simon', publish: () => {}, wake: () => {}, resume: async () => {},
       startSession: async () => { throw new Error('not used'); },
       stopSession: async () => {}, archiveSession: () => {}, projectNames: () => ['p'], decidePermission: () => true,
-      machine: () => ({ at: 0, cpus: 8, cores: 1, memTotal: 16e9, memUsed: 8e9, docker: null, sessions: {}, working: 1, limit: 10, line: [] }),
+      machine: () => ({ at: 0, cpus: 8, cores: 1, memTotal: 16e9, memUsed: 8e9, docker: null, sessions: {}, working: 1, line: [] }),
       setPriority: () => {}, setPaused: () => {}, handoffProblem: () => null, shotPath: (_id, file) => file,
       projects: () => [], addProject: () => { throw new Error('not used'); }, createProject: async () => { throw new Error('not used'); },
       ensureManager: async () => { throw new Error('not used'); },

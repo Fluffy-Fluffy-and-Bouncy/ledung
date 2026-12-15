@@ -8,19 +8,24 @@ import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { query, type Options, type PermissionResult, type Query, type SDKMessage, type SDKUserMessage } from '@anthropic-ai/claude-agent-sdk';
+import type { Options, Query, query, SDKMessage } from '@anthropic-ai/claude-agent-sdk';
 import { connectHost, type ConnectionHandlers, type HostConnection } from '../host/client.ts';
 import type { Runner } from '../runners/runner.ts';
 import type { SignInContext } from '../accounts/signin.ts';
 import { LOGIN_ENV } from '../accounts/store.ts';
-import type { Store } from '../store/store.ts';
-import type { UsageStopInfo } from '../shared/protocol.ts';
+import type { Store, StoredRefusedCall } from '../store/store.ts';
+import type { CodexModelInfo, UsageStopInfo } from '../shared/protocol.ts';
 import { promptUsageLine, windowName } from '../usage/stops.ts';
-import type { AttachedSource, CompactingInfo, McpServerInfo, PermissionDecision, PermissionMode, PullRequestInfo, ServerEvent, SessionInfo, StoredMessage } from '../shared/protocol.ts';
-import type { McpSdkServerConfigWithInstance, PermissionUpdate } from '@anthropic-ai/claude-agent-sdk';
-import { AllowedNotes, asSessionUpdate, describeRule, exactRule, rulesFromSuggestions } from './grants.ts';
+import type { AttachedSource, CompactingInfo, McpServerInfo, PermissionDecision, PermissionMode, PullRequestInfo, QuestionInfo, ServerEvent, SessionInfo, StoredMessage } from '../shared/protocol.ts';
+import type { McpSdkServerConfigWithInstance } from '@anthropic-ai/claude-agent-sdk';
+import { AllowedNotes, describeRule, exactRule, rulesFromSuggestions, type GrantRule, type SuggestedUpdate } from './grants.ts';
+import { ClaudeConnection, claudeOptions, claudeProvider, type ClaudeExtra } from '../providers/claude.ts';
+import { PromptQueue, type AgentConnection, type AgentStart, type PermissionAnswer, type PermissionContext, type ProviderId } from '../providers/provider.ts';
+import { APPROVALS_REVIEWER, CODEX_EFFORTS, codexProvider, codexToolsFingerprint, codexShellCommand, codexVersion, codexVersionProblem, readCodexVersion, type CodexExtra } from '../providers/codex.ts';
+import { CODEX_NEWEST } from '../providers/codex-versions.ts';
+import type { LedungToolSet } from '../providers/tools.ts';
 import {
-  buildDelivery, CLEAR_NOTE_SOURCE, COMPACT_ALERT_MINUTES, compactCommand, compactRequester, isClear, isCompact, parseClear, promptContextLine,
+  buildDelivery, CLEAR_NOTE_SOURCE, COMPACT_ALERT_MINUTES, compactCommand, compactRequester, isClear, isCompact, isRestart, parseClear, promptContextLine,
   type CompactOutcome, type Management, type ShotInput,
 } from './management.ts';
 import { matchSensitive, mergeAnswered, pinMergeRepo, routePermission, sensitiveHookOutput, type SensitiveRules } from './sensitive.ts';
@@ -28,40 +33,57 @@ import { promptTimeLine } from './elapsed.ts';
 import { settingsAction, wordsFor, type Word } from './word.ts';
 import { promptAwayLine, classify, CLASSIFIER_REFUSED, decide as awayDecide, KIND_NAMES, mergeWithoutReview, FLOOR_TIMEOUT_MS, formatLog, orderedMergeFloors, type Away, type AwayDecision, type Floor, type ViewPr } from './away.ts';
 import type { AwayInfo } from '../shared/protocol.ts';
-import { deskQuestion, questionText, type QuestionDetails } from '../shared/questions.ts';
-import { compactionUsage, contextAfterCompact, UsageRecorder, type SessionFacts } from '../usage/recorder.ts';
+import { deskQuestion, questionText, type QuestionDetails, type RefusalDetails } from '../shared/questions.ts';
+import { CODEX_ACCOUNT, compactionUsage, contextAfterCompact, usageAccount, UsageRecorder, type SessionFacts } from '../usage/recorder.ts';
 import { findTickets } from '../usage/links.ts';
 import { projectRepo, type PullRequestPoller } from './pr-poll.ts';
-import { helperToolServer, type HelperHandlers } from './helper-tools.ts';
+import { helperTools, type HelperHandlers } from './helper-tools.ts';
 import { helperInstructions, helperSkillAllowed } from './helper.ts';
-import { CONTEXT_TOOLS, instructions, LEDUNG_SERVER, LEDUNG_TOOLS, ledungToolServer, MCP_LIMIT_ENV, mcpLimitFor, BASICS_TOOLS, LEDUNG_SETTING_TOOLS, SETTINGS_CHANGE_RULE, SETTINGS_CHANGE_TOOLS, SETTINGS_TOOLS, USAGE_PUBLISH_TOOLS, USER_APPROVED_TOOLS, type BoardHandlers, type ManagerHandlers, type ProposeHandlers, type RunHandlers, type ToolHandlers } from './tools.ts';
+import { REFRESH_REQUESTER, instructionsFingerprint } from './instructions-refresh.ts';
+import { CONTEXT_TOOLS, instructions, LEDUNG_SERVER, LEDUNG_TOOLS, ledungTools, MCP_LIMIT_ENV, mcpLimitFor, BASICS_TOOLS, LEDUNG_SETTING_TOOLS, SETTINGS_CHANGE_RULE, SETTINGS_CHANGE_TOOLS, SETTINGS_TOOLS, USAGE_PUBLISH_TOOLS, USER_APPROVED_TOOLS, RUN_START_TOOLS, type BoardHandlers, type ManagerHandlers, type ProposeHandlers, type RunHandlers, type ToolHandlers } from './tools.ts';
 import type { Boards } from '../board/boards.ts';
-import { commandKinds, heavyKinds } from '../resources/commands.ts';
+import { commandKinds, detaches, heavyKinds } from '../resources/commands.ts';
 import { RESOURCE_SOURCE, type ReserveArgs } from '../resources/book.ts';
-import { FRESH_FACTS, pauseReason, type IdleState } from './idle.ts';
+import { FRESH_FACTS, pauseReason, waitingDeliveries, type IdleState } from './idle.ts';
 import { skillsFromFiles, skillsOff, withSkillsOff, type SkillChoices } from './skills.ts';
+import { withLearned, type LearnedTools } from './manager-tools.ts';
 import { needsPluginIds, parseSettingsFile, pluginIdsIn, profileOptions, settingsFilePath, type Profile } from './profiles.ts';
 import { workflowInstructions, type ProjectWorkflow } from './workflow.ts';
 import { workflowLines } from './flow-files.ts';
 import { promptNudges } from './workflow-nudges.ts';
 import { readInsideProject, readStartReadingFile, sessionStartText } from './start-reading.ts';
 import { RemoteControl } from './remote-control.ts';
-import { McpError, mcpServers, reconnectMcp } from './mcp.ts';
+import { McpError, mcpServerList, mcpServers, mcpToolDescriptions, reconnectMcp } from './mcp.ts';
+import { bodyHash, signTrackerBody, stringFields, targetOf, urlIn, writeToolsOf, type ListedServer, type TrackerPost, type WriteTool } from './trackers.ts';
+import { mcpParts } from '../shared/tool-call.ts';
 import { boundarySettings, withBoundary } from './boundary.ts';
+import { attributionSetting, modelDisplayName, standInTexts, trackerText, type SignatureLaunch } from '../shared/signature.ts';
+import { installStandIn, updateStandIn, withStandIn } from '../gh/install.ts';
+import type { StandInSession } from '../gh/stand-in.ts';
 import { airgapEnvironment, airgapSettings, airgapTempFolder, makeAirgapTempFolder, othersSettings, versionProblem, withAirgapSettings, withOthersSettings } from '../projects/lockdown.ts';
-import { userDataDir } from '../platform/paths.ts';
+import { codexHookEntry, userDataDir } from '../platform/paths.ts';
+import { CODEX_INTERNAL_TYPES, codexMessage } from '../providers/codex.ts';
+import { canaryFile, codexDenied, codexEnv, codexHookRuns, codexHookTrust, codexRefusal, ELEVATED_SANDBOX_MISSING, elevatedSandboxHelp, findCodex, runCodexJob, runCodexJudge, sandboxCheck, signedIn, signInHelp, windowsShortPath, type CodexResult, type CodexSettings } from '../runners/codex-job.ts';
+import {
+  APPROVED_READ, approvedReadManagerRefusal, approvedReadRefusal, CODEX_UNSEEN_NOTE, codexHoldsNote, codexHomeOf, codexSearchCutNote, codexUserConfig, MAX_ENTRIES, SESSION_PROFILE, sensitiveFiles, sessionDenied,
+  sessionProfileArgs, userConfigRefusal,
+} from '../providers/codex-profile.ts';
+import { MERGE_PATTERN } from '../shared/sensitive-suggestions.ts';
+import { HOOK_STATE_VAR, hookCommand, hookFlag, hookLauncher, hookTrustFlag, takeHeld, WINDOWS_PLAIN_PATH, writeHookLauncher, writeHookState, type HeldCommand } from '../providers/codex-hook.ts';
+import { judgedCall, judgeInputCut, judgePrompt, JUDGE_INPUT_MAX, JUDGE_SCHEMA, parseVerdict, type Judge, type JudgeRequest, type JudgeVerdict } from './judge.ts';
+import { claudeAgentsAppend, codexDeveloperInstructions, codexInstructionsNote, codexPassedFiles, type PassedFile } from '../providers/agent-instructions.ts';
 import { startShell, SHELL_TIMEOUT_MS, type ShellKind, type ShellRun } from '../runners/shell-run.ts';
 import { bashModeText } from './bang.ts';
 import type { SessionSecrets } from '../secrets/live.ts';
-import { localSecretsDir } from '../secrets/runtime.ts';
+import { localSecretsDir, oldLocalSecretsDir } from '../secrets/runtime.ts';
 import type { LaunchSecrets } from '../runners/runner.ts';
 import { SECRET_FOR_CLAUDE_START, SECRET_RULE, type SecretInfo } from '../shared/secrets.ts';
 import { conversationBefore } from './earlier.ts';
 import { attachSources, type SourceContext } from './sources.ts';
 import type { SessionRole, ShellBlock } from '../shared/protocol.ts';
-import { effortLevel, type EffortLevel } from '../shared/protocol.ts';
+import { effortLevel, MODEL_CHOICES, type EffortLevel } from '../shared/protocol.ts';
 import { exercisedLine } from '../platform/exercised.ts';
-import { alwaysOffer, classifierReason, guardedWrite, ONCE_ACTION, ONCE_GRANT_MS, onceGrant, refusalOf, refusalQuestion, sameCall } from './refusals.ts';
+import { alwaysOffer, askedMessage, callText, classifierReason, closeRefusalQuestions, declinedMessage, guardedWrite, heldMessage, MANAGER_DECLINED_TOOLS, ONCE_ACTION, ONCE_GRANT_MS, onceGrant, refusalOf, refusalQuestion, sameCall, saysBlocked } from './refusals.ts';
 import { orderNote, type Orders } from './orders.ts';
 import type { ChatImages, ImageBlock } from './chat-images.ts';
 import { heldImageNames, heldText } from '../store/store.ts';
@@ -73,6 +95,8 @@ let staleToolsExercised = false;
 let sourcesExercised = false;
 /** The EXERCISED line of issue #405, once per run. */
 let nudgesExercised = false;
+/** The EXERCISED line of issue #626, once per run. */
+let windowsCodexExercised = false;
 /** The EXERCISED line of issues #143 and #144, once per run. */
 let pinnedMergeExercised = false;
 /** The EXERCISED line of issue #145, once per run. */
@@ -83,6 +107,22 @@ let kindDroppedExercised = false;
 let byHandExercised = false;
 /** The EXERCISED line of issue #150, once per run. */
 let subagentGrantExercised = false;
+/** A merge by GitHub's CLI (sensitive-suggestions.ts): a Codex manager's is never judged (#606). */
+const MERGE_RE = new RegExp(MERGE_PATTERN);
+/** The stale-tools note for a Codex worker (#606): Codex takes tools only when a thread starts, so a resume can't help. */
+export const CODEX_STALE_TOOLS_NOTE =
+  "Ledung was updated after this Codex thread's tools were loaded, so your Ledung tools may lack new parameters or tools. Codex takes tools only when a thread starts, so a restart or resume keeps the old ones: a clear (clear_self) or a new session brings the new tools.";
+/** A Codex manager's away line about merges (#606): the form away mode runs one in, which Codex must send itself. */
+export const CODEX_AWAY_MERGE_LINE = 'Send a merge as `gh pr merge <PR link> --match-head-commit <head sha>`: away mode runs one only pinned to the head its floors were read at, and Ledung tells you the exact command when yours differs.';
+/** #606's EXERCISED line, once per run: a Codex manager's ordinary approval was decided by the judge. */
+let judgeExercised = false;
+/**
+ * How long Ledung's allow of a command its hook held lets that exact command past the hook (issue #631): Codex may run
+ * it in its sandbox first and then ask to run it outside, two calls the hook sees for one.
+ */
+export const HOOK_ALLOW_MS = 10 * 60_000;
+/** The request id a held command's routing carries (issue #631), so its question is marked as the hook's. */
+const HOOK_REQUEST = 'codex-hook:';
 
 /** Notes for after a call, one per line; undefined when there are none. */
 function joinNotes(...notes: (string | undefined)[]): string | undefined {
@@ -101,6 +141,15 @@ function subagentCall(agentId: unknown, grant: string): boolean {
     exercisedLine(`EXERCISED #150 a subagent's call kept off the person's-word grants (first at ${grant})`);
   }
   return true;
+}
+
+/**
+ * The hook's answer when Ledung would allow a call only as another command, for an agent that runs only what it asked
+ * (a Codex session, issue #604): refused, naming the command, with nothing taken or recorded as allowed (self-check
+ * finding 2).
+ */
+function pinnedOnly(command: string): Record<string, unknown> {
+  return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: `Ledung allows this only as exactly \`${command}\`. Ask for that command, as it is.` } };
 }
 
 /**
@@ -140,6 +189,8 @@ export interface TurnGate {
   freed?(): void;
   /** Every usage stop and where it stands, for a manager's prompt line. */
   usageStops?(): UsageStopInfo[];
+  /** The models a Codex session's model/list offered (issue #580), for the page's lists. */
+  codexModels?(models: CodexModelInfo[]): void;
   /** Resource limits (docs/steps/resource-limits.md): the reserve and release tools, for this session only. */
   reserve?(id: string, args: ReserveArgs): string;
   release?(id: string): string;
@@ -147,16 +198,17 @@ export interface TurnGate {
   resourceFacts?(): { threads: number; gpus: string[] };
   /** A job of this session is over its share: no new turn from others, no new reservation (open choice 1). */
   resourceHeld?(id: string): boolean;
-  /** The command kinds a Bash call runs; the reason to refuse it (a known heavy command with no reservation), or null. */
-  commandCheck?(id: string, kinds: string[]): string | null;
-  /** The command kinds of a shell call that ran long or in the background, for learning what is heavy. */
-  noteCommands?(id: string, kinds: string[]): void;
+  /** Stops the session and resumes its conversation in a new process (restart_self, issue #597). */
+  restart?(id: string): void;
+  /** A shell call with these kinds starts and ends: for learning what is heavy and how long a kind takes (R4). */
+  callStarted?(id: string, callId: string, kinds: string[], background: boolean, detached?: boolean, command?: string): void;
+  /** The session's reservation waits in line or has its go unused (round 2): it is never stopped for being idle. */
+  passWaits?(id: string): 'waiting' | 'ready' | null;
+  callEnded?(id: string, callId: string): void;
 }
 
 /** The tools that run shell commands, for the heavy-command check. */
 const SHELL_TOOLS = ['Bash', 'PowerShell', 'Monitor'];
-/** A shell call shorter than this can't be heavy work under the default settings (a minute over its share). */
-const LONG_CALL_MS = 10_000;
 
 export const PERMISSION_MODE_LABELS: Record<PermissionMode, string> = {
   default: 'Ask',
@@ -171,54 +223,21 @@ const NOT_STORED_SYSTEM = new Set(['thinking_tokens']);
 /** Ledung's tool server: in Ledung, never Claude Code's to reconnect (issue #118). */
 const OWN_SERVERS = [LEDUNG_SERVER];
 
-/** Multi-turn input for the SDK: an async iterable fed by push(). */
-class InputQueue implements AsyncIterable<SDKUserMessage> {
-  private readonly queue: SDKUserMessage[] = [];
-  private wake: (() => void) | null = null;
-  private closed = false;
-
-  /** images: the person's, before the text, as the Messages API takes them (issue #128). */
-  push(text: string, opts: { shouldQuery?: false } = {}, images: ImageBlock[] = []): void {
-    const content = images.length ? [...images, ...(text ? [{ type: 'text' as const, text }] : [])] : text;
-    this.queue.push({ type: 'user', message: { role: 'user', content }, parent_tool_use_id: null, ...opts });
-    this.wake?.();
-  }
-
-  close(): void {
-    this.closed = true;
-    this.wake?.();
-  }
-
-  async *[Symbol.asyncIterator](): AsyncIterator<SDKUserMessage> {
-    while (!this.closed) {
-      while (this.queue.length) yield this.queue.shift()!;
-      if (this.closed) return;
-      await new Promise<void>((r) => (this.wake = r));
-      this.wake = null;
-    }
-  }
-}
-
-/** What Claude Code passes with a permission request. */
-interface PermissionOpts {
-  signal: AbortSignal;
-  title?: string;
-  decisionReason?: string;
-  requestId?: string;
-  suggestions?: PermissionUpdate[];
-  toolUseID?: string;
-}
+/** What comes with a permission request (src/providers/provider.ts). */
+type PermissionOpts = PermissionContext;
 
 interface PendingPermission {
   toolName: string;
   input: Record<string, unknown>;
-  resolve: (result: PermissionResult) => void;
-  /** Claude Code's suggested rules for "don't ask again". */
-  suggestions?: PermissionUpdate[];
+  resolve: (result: PermissionAnswer) => void;
+  /** The agent's suggested rules for "don't ask again". */
+  suggestions?: readonly SuggestedUpdate[];
   /** Sensitive requests are allowed once at most. */
   sensitive: boolean;
   /** The call it is about, so the note after it can say who allowed it. */
   toolUseID?: string;
+  /** The agent offers no "allow for this session" for it (a Codex approval, issue #579): Allow once only. */
+  noSession?: boolean;
 }
 
 /** What the skill picker chose for a session (#300): its role, Settings' defaults and its project's own. */
@@ -226,6 +245,16 @@ export interface SessionSkills {
   role: SessionRole;
   defaults: SkillChoices;
   project: SkillChoices | undefined;
+}
+
+/**
+ * The Ledung Helper's start_run hook (#600): refused, asked of the person (a run whose steps start sessions), or let
+ * through; `rule` is what its approval card says, `approved` notes the person's Allow for the tool to check.
+ */
+export interface HelperRunStart {
+  decide(raw: unknown): Promise<{ deny: string } | { ask: string } | { allow: true }>;
+  rule(raw: unknown): string;
+  approved(raw: unknown): void;
 }
 
 export interface SessionOptions {
@@ -262,15 +291,18 @@ export interface SessionOptions {
   ledungPlugins?: string[];
   /**
    * The Ledung Helper (docs/steps/ledung-helper.md): its own tools in place of every session and manager tool, Claude
-   * Code's built-in tools cut to `builtInTools`, and a line at each prompt (the setup's step).
+   * Code's built-in tools cut to `builtInTools`, and a line at each prompt (the setup's step). `runStart`: its
+   * start_run's hook (#600).
    */
-  helper?: { handlers: HelperHandlers; builtInTools: string[]; promptLine: () => string } | null;
+  helper?:{ handlers: HelperHandlers; builtInTools: string[]; promptLine: () => string; runStart?: HelperRunStart } | null;
   /** The project's sensitive patterns (the built-in ones always apply too). */
   sensitive?: Partial<SensitiveRules>;
   /** The managers' project tools run unasked instead of always going to the user (issue #37; opt-in of 2026-10-14). */
   projectToolsUnasked?: boolean;
   /** The project's ticket pattern (step 5c). */
   tickets?: { pattern: string; url: string };
+  /** The project teaches its sessions the colour notation (issue #537); none: on. */
+  chatColours?: boolean;
   /** Away mode (issue #35), and the project's dev ship command it may let through. */
   away?: Away;
   devShip?: string | null;
@@ -279,8 +311,6 @@ export interface SessionOptions {
   gate: TurnGate;
   /** The project's Claude account: its name, and the login it puts in the environment (P3). */
   account?: { name: string; env: Record<string, string> } | null;
-  /** Who Claude Code found itself logged in as, once the session is up. */
-  onAccountInfo?: (info: { email?: string; organization?: string; subscriptionType?: string }) => void;
   /**
    * Whether Claude Code is signed in for its account (issue #333), checked on every start in the session's
    * folder with the settings it gets: refuse with how to sign in, warn and go on when it couldn't tell, or null.
@@ -290,6 +320,12 @@ export interface SessionOptions {
   profile?: Profile;
   /** Plugin ids turned off whatever the profile where installed (the workflow's and the config's pluginsOff, issues #265, #298). */
   pluginsOff?: string[];
+  /**
+   * The tools managers learn (issue #431). `limit`: for a manager whose workflow turns it on, what it leaves out of the
+   * installed plugins and the user's servers, asked at each start and resume (null: nothing). `noteCalls`: its tool
+   * calls go in the record (a manager here). `noteInit`: the user's servers it started with go in the record.
+   */
+  learnedTools?: { limit?: (installed: string[]) => LearnedTools | null; noteCalls?: (content: unknown) => void; noteInit?: (servers: unknown) => void };
   /** Which of the user's own skills it gets (#300); null or none: all of them (chats). */
   skills?: SessionSkills | null;
   /** Remote Control's name in the Claude app, for a manager (#19); null: no Remote Control. */
@@ -312,6 +348,46 @@ export interface SessionOptions {
   secrets?: SessionSecrets | null;
   /** The person's images sent with their messages (issue #128); none: messages carry no images. */
   images?: ChatImages | null;
+  /**
+   * Its project's signature (issue #513), read at each start and when it changes; null or none: Claude Code's own
+   * lines, as before (chats, the Ledung Helper).
+   */
+  signature?: (() => Promise<SignatureLaunch>) | null;
+  /** A tracker tool's field is newly waiting for the person's choice in this project (issue #513 part 3): its badge. */
+  trackerAsked?: ((project: string) => void) | null;
+  /** It ended (issue #513 part 4): the Outbox reads its stand-in gh's journal and removes its folder. */
+  ended?: (() => void) | null;
+  /**
+   * Codex jobs (issue #573): the config's settings as they are now, and the other projects' locked folders a job is
+   * kept from; both read at each call. None: no codex_job tool (the Ledung Helper).
+   */
+  codex?: { settings: () => CodexSettings; lockedFolders: () => string[] } | null;
+  /**
+   * The judge of a Codex manager's ordinary approvals (issue #606, judge.ts); left out: Codex itself, one `codex exec`
+   * per approval (runCodexJudge). Given by tests.
+   */
+  judge?: Judge;
+  /** The system and #603's per-system record the start checks (issue #606); left out: this computer's. Given by tests. */
+  approvedRead?: { platform: NodeJS.Platform; proofs: typeof APPROVED_READ };
+  /** The system a Codex session's commands are read for (issue #633: its PowerShell wrapper only on Windows); left out: this computer's. Given by tests. */
+  codexPlatform?: NodeJS.Platform;
+}
+
+/** A PreToolUse answer that refuses the call. */
+export function isDenial(out: Record<string, unknown>): boolean {
+  return (out.hookSpecificOutput as { permissionDecision?: unknown } | undefined)?.permissionDecision === 'deny';
+}
+
+/**
+ * A PreToolUse answer that carries a tracker call's signed input (issue #513 part 3): an allow or an ask keeps its
+ * decision and gets the signed field (over any input of its own), and no decision becomes the input alone, which
+ * Claude Code's own permission check then sees signed (the design's check 1).
+ */
+export function withSignedInput(out: Record<string, unknown>, signed: { input: Record<string, unknown>; field: string }): Record<string, unknown> {
+  const own = out.hookSpecificOutput as Record<string, unknown> | undefined;
+  if (!own) return { ...out, hookSpecificOutput: { hookEventName: 'PreToolUse', updatedInput: signed.input } };
+  const before = own.updatedInput as Record<string, unknown> | undefined;
+  return { ...out, hookSpecificOutput: { ...own, updatedInput: before ? { ...before, [signed.field]: signed.input[signed.field] } : signed.input } };
 }
 
 /** The environment for Claude Code: Ledung's, with the project's account login instead of any other,
@@ -322,6 +398,11 @@ export function claudeEnvironment(
   const env: Record<string, string> = {};
   for (const [k, v] of Object.entries(base)) if (v !== undefined && !(accountEnv && LOGIN_ENV.includes(k))) env[k] = v;
   return { ...env, ...accountEnv, [MCP_LIMIT_ENV]: mcpLimitFor(ledungInstructions, base[MCP_LIMIT_ENV]) };
+}
+
+/** A model asked of a Codex session, without Claude Code's names (opus, sonnet, haiku), which Codex refuses (#579). */
+function codexModel(model: string | null | undefined): string | undefined {
+  return model && !(MODEL_CHOICES as readonly string[]).includes(model) ? model : undefined;
 }
 
 export class Session {
@@ -342,9 +423,14 @@ export class Session {
   private effortSaid: EffortLevel | null | undefined;
   private readonly resume: string | undefined;
   private readonly attachTo: string | undefined;
+  /** When this session's Claude Code process was launched; 0 when reattached to one launched before (restart_self, #597). */
+  private readonly launchedAt: number;
+  /** The chat was told a restart waits for a "!" command (restart_self, #597). */
+  private restartWaitSaid = false;
   private readonly userName: string;
   private readonly management: Management;
   private readonly grant: string | undefined;
+  private readonly chatColours: boolean;
   private readonly workflow: ProjectWorkflow | null;
   /** The nudges file's problem this session was last told of, so it is told once, not every prompt (issue #405). */
   private nudgesProblemTold: string | null = null;
@@ -355,7 +441,8 @@ export class Session {
   private readonly propose: ProposeHandlers | null;
   private readonly ledungPlugins: string[];
   private readonly helper: SessionOptions['helper'];
-  private readonly sensitiveRules: Partial<SensitiveRules>;
+  /** The project's sensitive list, replaced while it runs when the project's list changes (setSensitive, issue #650). */
+  private sensitiveRules: Partial<SensitiveRules>;
   private readonly alwaysAsked: readonly string[];
   private readonly ticketConfig: { pattern: string; url: string } | undefined;
   private readonly away: Away | undefined;
@@ -366,7 +453,7 @@ export class Session {
   private readonly pullRequests: SessionOptions['pullRequests'];
   /** Ends a clear's countdown (clear_session). */
   private clearTimer: NodeJS.Timeout | null = null;
-  private readonly input = new InputQueue();
+  private readonly input = new PromptQueue();
   /** The last thing the session said this turn, for its manager's update. */
   private lastReply = '';
   /** It asked a question this turn: the question itself already tells the manager. */
@@ -375,6 +462,20 @@ export class Session {
   private readonly allowedBy = new AllowedNotes();
   /** The latest tool calls by id, so a refusal in a tool result can be shown with its exact input (issue #104). */
   private readonly toolCalls = new Map<string, { toolName: string; input: Record<string, unknown> }>();
+  /** Tool results that were no error, counted (issue #548): a refused call with none after it left the session stuck. */
+  private ranSeq = 0;
+  /** The count when each refused call of the turn was refused, by its record's id (issue #548). */
+  private readonly refusedSeq = new Map<number, number>();
+  /** A call has run in this turn (review of PR #549, finding 3): a question it ended an earlier turn stuck on moved on. */
+  private ranInTurn = false;
+  /**
+   * What the session's other MCP servers' tools do, by full tool name, from Claude Code's list (issue #399): asked for
+   * once per server, when the session first calls one of its tools, so a refusal seconds later can say it.
+   */
+  private readonly mcpDescriptions = new Map<string, string>();
+  /** What this session's own Ledung tools do, by short name, from the tool server it built (issue #399). */
+  private ownDescriptions = new Map<string, string>();
+  private readonly mcpDescribed = new Set<string>();
   /**
    * Away mode's decisions on merges taken in the PreToolUse hook (issue #133), by tool use id: onPermission uses a held
    * one rather than asking GitHub and recording it again, and a refusal that comes anyway reads the floors from it.
@@ -394,7 +495,37 @@ export class Session {
   private readonly usage = new UsageRecorder();
   private branch: string | null = null;
   private readonly pending = new Map<string, PendingPermission>();
-  private q: Query | null = null;
+  /** The running agent (issue #578): Claude Code (whose SDK handle serves what only Claude Code has) or Codex (#579). */
+  private agent: AgentConnection | null = null;
+  /** Which agent runs this session (issue #579); fixed for the session's life. */
+  private readonly provider: ProviderId;
+  /** The Codex program this start found (codexPreflight). */
+  private codexProgram: string | null = null;
+  /** The transcript has had this session's note on its approvals (codexHoldsNote, issue #603). */
+  private codexHoldsNoted = false;
+  /** The Codex version this session's start checked (issue #651), for its note on approvals. */
+  private codexVersionRead: string | null = null;
+  /** What this start's Codex thread is refused (codexPreflight, issue #581): its permission profile's deny entries. */
+  private codexDenied: string[] | null = null;
+  /** The files Ledung passed the latest Codex thread itself (issue #605), for the transcript's note at its init. */
+  private codexPassed: PassedFile[] = [];
+
+  /** The running agent when it is Claude Code: what only Claude Code has (MCP status, Remote Control) needs it. */
+  private get claude(): ClaudeConnection | null {
+    return this.agent instanceof ClaudeConnection ? this.agent : null;
+  }
+
+  /**
+   * Claude Code's SDK handle, by the name the session's field had before #578. Tests stand in for a running session by
+   * setting it to a stand-in handle, which then runs behind the same connection as a real one.
+   */
+  private get q(): Query | null {
+    return this.claude?.query ?? null;
+  }
+
+  private set q(handle: Query | null) {
+    this.agent = handle ? new ClaudeConnection(handle) : null;
+  }
   private connection: HostConnection | null = null;
   private stopping = false;
   private detaching = false;
@@ -416,10 +547,10 @@ export class Session {
   private finished: Promise<void> = Promise.resolve();
   private readonly gate: TurnGate;
   private readonly account: { name: string; env: Record<string, string> } | null;
-  private readonly onAccountInfo: SessionOptions['onAccountInfo'];
   private readonly signInRefusal: SessionOptions['signInRefusal'];
   private readonly profile: Profile | undefined;
   private readonly pluginsOff: string[];
+  private readonly learnedTools: SessionOptions['learnedTools'];
   private readonly skills: SessionSkills | null;
   /** The profile's settings file as read at this start or resume (#20 settingsFile). */
   private fileSettings: Record<string, unknown> | undefined;
@@ -437,15 +568,9 @@ export class Session {
   private heldWaiters: (() => void)[] = [];
   /** When the current turn began, whoever started it; null between turns. */
   private turnStartedAt: number | null = null;
-  /** Shell calls under way with their command kinds (resource limits): noted for learning if they ran long. */
-  private readonly longCalls = new Map<string, { at: number; kinds: string[] }>();
-
-  /** A shell call ended: one that ran 10 s or more may have been the heavy work, and its kinds are noted. */
-  private longCallEnded(toolUseId: string | undefined): void {
-    const call = toolUseId ? this.longCalls.get(toolUseId) : undefined;
-    if (!call) return;
-    this.longCalls.delete(toolUseId!);
-    if (Date.now() - call.at >= LONG_CALL_MS) this.gate.noteCommands?.(this.id, call.kinds);
+  /** A shell call ended (resource limits round 2, R4): the book keeps how long it took. */
+  private shellCallEnded(toolUseId: string | undefined): void {
+    if (toolUseId) this.gate.callEnded?.(this.id, toolUseId);
   }
 
   /** A new session waiting for memory to start (resource limits): messages sent to it are held until it runs. */
@@ -454,10 +579,37 @@ export class Session {
   /** Tool calls waiting while the session is paused. */
   private pauseWaiters: (() => void)[] = [];
   private readonly remote: RemoteControl | null;
-  private readonly openQuery: typeof query;
+  private readonly openQuery: typeof query | undefined;
   private readonly board: Boards | null;
   private readonly lockdown: ReturnType<typeof othersSettings>;
+  private readonly signature: (() => Promise<SignatureLaunch>) | null;
+  private readonly trackerAsked: ((project: string) => void) | null;
+  private readonly onEnded: (() => void) | null;
+  /** Other servers' write tools (issue #513 part 3), by full name, and every MCP tool name listed with them. */
+  private trackerWrites = new Map<string, WriteTool>();
+  private trackerListed = new Set<string>();
+  private trackerListedAt = 0;
+  /** A tracker write on its way, by tool use id: recorded by PostToolUse once it ran; a refused one never is. */
+  private readonly trackerCalls = new Map<string, Omit<TrackerPost, 'ok' | 'url'>>();
+  /** The model name its signature was last filled in with (issue #513): a new one in Claude Code's init refills it. */
+  private signatureModel: string | null = null;
+  /** It started with the stand-in gh on PATH (issue #513 part 2), so a changed signature rewrites its file. */
+  private ghStandIn = false;
   private readonly airgap: NonNullable<SessionOptions['airgap']> | null;
+  private readonly codex: NonNullable<SessionOptions['codex']> | null;
+  /** Who decides a Codex manager's ordinary approvals (issue #606). */
+  private readonly judge: Judge;
+  /** The `-c` flags giving and trusting Ledung's hook (issue #631): a Codex manager's, from its start checks. */
+  private codexHookArgs: string[] | null = null;
+  /** Whether this session's hook was given its state file (issue #631), so a new sensitive list is written there too. */
+  private hookStateGiven = false;
+  /** Commands Ledung allowed past its hook, until a time (issue #631, HOOK_ALLOW_MS). */
+  private readonly hookAllowed = new Map<string, number>();
+  /** The one approval each of those may still use, until the same time. */
+  private readonly hookApprovals = new Map<string, number>();
+  /** What the start's approved-read check reads (#603, #606). */
+  private readonly approvedRead: NonNullable<SessionOptions['approvedRead']>;
+  private readonly codexPlatform: NodeJS.Platform;
   /** Level B on this computer: the session's own temp folder, made at each start (lockdown.ts). */
   private airgapTmp: string | null = null;
   /** The Claude Code program to start, when not the SDK's own copy (issue #341); set at every start and resume. */
@@ -486,6 +638,7 @@ export class Session {
 
   constructor(opts: SessionOptions) {
     this.id = opts.info.id;
+    this.provider = opts.info.provider ?? 'claude';
     this.lastPromptAt = opts.store.lastUserMessageAt(opts.info.id);
     this.runner = opts.runner;
     this.store = opts.store;
@@ -499,6 +652,7 @@ export class Session {
     this.effortSaid = opts.attachTo && opts.info.effort ? opts.info.effort : undefined;
     this.resume = opts.resume;
     this.attachTo = opts.attachTo;
+    this.launchedAt = opts.attachTo ? 0 : Date.now();
     this.secrets = opts.secrets ?? null;
     this.images = opts.images ?? null;
     if (this.attachTo) this.secrets?.attached();
@@ -513,6 +667,7 @@ export class Session {
     this.userName = opts.userName;
     this.management = opts.management;
     this.grant = opts.grant;
+    this.chatColours = opts.chatColours !== false;
     this.workflow = opts.workflow ?? null;
     this.runs = opts.runs ?? null;
     this.propose = opts.propose ?? null;
@@ -528,17 +683,24 @@ export class Session {
     this.devShip = opts.devShip ?? null;
     this.gate = opts.gate;
     this.account = opts.account ?? null;
-    this.onAccountInfo = opts.onAccountInfo;
     this.signInRefusal = opts.signInRefusal;
     this.profile = opts.profile;
     this.pluginsOff = opts.pluginsOff ?? [];
+    this.learnedTools = opts.learnedTools;
     this.skills = opts.skills ?? null;
     this.awaitingResumeResult = !!opts.resume && !opts.attachTo;
-    this.openQuery = opts.query ?? query;
+    this.openQuery = opts.query;
     this.board = opts.board ?? null;
     this.pullRequests = opts.pullRequests ?? null;
     this.lockdown = opts.lockdown ?? null;
+    this.signature = opts.signature ?? null;
+    this.trackerAsked = opts.trackerAsked ?? null;
+    this.onEnded = opts.ended ?? null;
     this.airgap = opts.airgap ?? null;
+    this.codex = opts.codex ?? null;
+    this.judge = opts.judge ?? ((req, signal) => this.codexJudge(req, signal));
+    this.approvedRead = opts.approvedRead ?? { platform: process.platform, proofs: APPROVED_READ };
+    this.codexPlatform = opts.codexPlatform ?? process.platform;
     this.remote = opts.remoteControl
       ? new RemoteControl(opts.remoteControl, () => this.publish({ type: 'session', session: this.info }), (text) => this.record('event', { text }))
       : null;
@@ -562,6 +724,7 @@ export class Session {
       stopSession: (sid) => m.stopSession(id, sid),
       clearSession: (sid, then, seconds) => m.clearSession(id, sid, then, seconds),
       compactSession: (sid, note, then) => m.compactSession(id, sid, note, then),
+      restartSelf: (then, seconds) => m.restartSelf(id, then, seconds),
       archiveSession: (sid) => m.archiveSession(id, sid),
       answerQuestion: (q, answer) => m.answerQuestion(id, q, answer),
       forwardAnswer: (from, to) => m.forwardAnswer(id, from, to),
@@ -577,6 +740,7 @@ export class Session {
       listPermissions: () => m.listPermissions(id),
       machineStatus: () => m.machineStatus(id),
       workHistory: (days, limit) => m.workHistory(id, days, limit),
+      waitingForYou: (hours) => m.waitingForYou(id, hours),
       setPriority: (sid, priority, q) => m.setPriority(id, sid, priority, q),
       setPaused: (sid, paused) => m.setPaused(id, sid, paused),
       mcpStatus: (sid) => m.mcpStatus(id, sid),
@@ -599,6 +763,7 @@ export class Session {
       relayAdminKey: () => m.relayAdminKey(id),
       linkCode: () => m.linkCode(id),
       linkComputer: (code, name) => m.linkComputer(id, code, name),
+      unlinkComputer: (computer) => m.unlinkComputer(id, computer),
       inviteComputer: (owner, name) => m.inviteComputer(id, owner, name),
       usagePublish: (args) => m.usagePublish(id, args),
     };
@@ -625,6 +790,13 @@ export class Session {
   private update(fields: Parameters<Store['updateSession']>[1]): void {
     this.store.updateSession(this.id, fields);
     this.publish({ type: 'session', session: this.info });
+    if (fields.status === 'ended' && this.ghStandIn) {
+      try {
+        this.onEnded?.();
+      } catch (e) {
+        console.error(`Outbox for session ${this.id}: ${(e as Error).message}`);
+      }
+    }
   }
 
   private record(kind: StoredMessage['kind'], data: unknown): void {
@@ -650,14 +822,14 @@ export class Session {
    * differs, Claude Code is told the tools changed (MCP notifications/tools/list_changed). That brings it new tools
    * but not changed ones (src/sessions/tool-schema.ts), so the record stays until the next start or resume.
    */
-  private async watchedToolServer(tools: ToolHandlers): Promise<McpSdkServerConfigWithInstance> {
+  private async watchedToolServer(build: () => McpSdkServerConfigWithInstance): Promise<McpSdkServerConfigWithInstance> {
     // A server of its own for the fingerprint: an MCP server takes one connection, and the SDK's comes later.
-    this.toolsCurrent = await toolSchemaHash(this.toolServer(tools)).catch((e: Error) => {
+    this.toolsCurrent = await toolSchemaHash(build()).catch((e: Error) => {
       console.error(`Tool schema of session ${this.id}: ${e.message}`);
       return null;
     });
     if (this.toolsCurrent && !this.attachTo) this.store.setToolsSchema(this.id, this.toolsCurrent);
-    return onToolServerConnected(this.toolServer(tools), (server) => {
+    return onToolServerConnected(build(), (server) => {
       if (!this.attachTo || !this.toolsStale()) return;
       server.sendToolListChanged();
       if (!staleToolsExercised) {
@@ -667,9 +839,10 @@ export class Session {
     });
   }
 
-  /** Ledung's tool server for this session: the helper's own, or the session's and manager's tools. */
-  private toolServer(tools: ToolHandlers): McpSdkServerConfigWithInstance {
-    return this.helper ? helperToolServer(this.userName, this.helper.handlers) : ledungToolServer(tools);
+  /** Ledung's tools for this session: the helper's own, or the session's and manager's tools. */
+  private toolSet(tools: ToolHandlers): LedungToolSet {
+    const describe = (d: Map<string, string>) => { this.ownDescriptions = d; };
+    return this.helper ? helperTools(this.userName, this.helper.handlers, describe) : ledungTools(tools, describe);
   }
 
   /** Whether the session's Claude Code has an older Ledung tool list than this Ledung's; unknown (before #164) counts as older. */
@@ -681,13 +854,25 @@ export class Session {
   private staleToolsNote(toolName: string | undefined): string | undefined {
     if (this.staleToolsTold || !toolName?.startsWith(`mcp__${LEDUNG_SERVER}__`) || !this.toolsStale()) return undefined;
     this.staleToolsTold = true;
-    return STALE_TOOLS_NOTE;
+    // A Codex worker's resume keeps its thread, which keeps its old tools (#606): only a new thread brings them.
+    if (this.provider === 'codex' && this.store.getSession(this.id)?.role !== 'manager') return CODEX_STALE_TOOLS_NOTE;
+    // A manager can do it itself (issue #597).
+    return this.store.getSession(this.id)?.role === 'manager' ? `${STALE_TOOLS_NOTE} As a manager, restart_self does it for you.` : STALE_TOOLS_NOTE;
   }
 
   async start(): Promise<void> {
     if (!this.attachTo) {
       try {
         await this.runner.prepare();
+        if (this.provider === 'codex') await this.codexPreflight();
+      } catch (e) {
+        this.record('event', { text: `Could not start: ${(e as Error).message}` });
+        this.update({ status: 'ended', endedAt: Date.now(), endReason: (e as Error).message });
+        return;
+      }
+    }
+    if (!this.attachTo && this.provider === 'claude') {
+      try {
         // Which Claude Code this start runs (issue #341). None fit to run refuses the start, with how to fix it, after
         // the settings file's and sign-in's own refusals, which say more about this session.
         const claude = await this.runner.claudeProgram?.();
@@ -718,6 +903,8 @@ export class Session {
         this.update({ status: 'ended', endedAt: Date.now(), endReason: (e as Error).message });
         return;
       }
+    }
+    if (!this.attachTo) {
       // A new host numbers its lines from 1.
       this.store.resetHostSeq(this.id);
       // A new Claude Code process has nothing in the background and nothing scheduled yet.
@@ -730,17 +917,18 @@ export class Session {
         this.stderrTail = [...this.stderrTail, text].slice(-20);
       },
     };
-    this.q = this.openQuery({ prompt: this.input, options: await this.claudeOptions(handlers) });
+    if (this.provider === 'codex') {
+      const { start, extra } = await this.codexStart(handlers);
+      this.agent = await codexProvider.start(start, extra);
+    } else {
+      const { start, extra } = await this.claudeStart(handlers);
+      this.agent = await claudeProvider.start(start, { ...extra, query: this.openQuery });
+    }
     // Only once the query is open: a reattach that throws is reported by the manager, not first called a success (review of PR #441, round 2).
     if (this.attachTo) this.record('event', { text: 'Ledung restarted; reconnected to the running session.' });
-    this.finished = this.readLoop(this.q);
+    this.finished = this.readLoop(this.agent);
     this.refreshBranch();
     this.startRemoteControl();
-    // Which account it really is, for the page (accountInfo waits for Claude Code to be up).
-    if (this.onAccountInfo) {
-      const q = this.q;
-      void q.accountInfo().then((info) => this.onAccountInfo?.(info), () => {});
-    }
   }
 
   /**
@@ -749,7 +937,7 @@ export class Session {
    * 2026-10-13; agent-manager's gate did the same with the owner's word in the lead pane). Not a subagent's call
    * (issue #150). Only a merge in the project's own repository (Project-Ledung#475, pinMergeRepo). Null: as before.
    */
-  private async mergeOnAnswer(toolName: string, input: Record<string, unknown>, toolUseId: string | undefined, agentId: unknown): Promise<Record<string, unknown> | null> {
+  private async mergeOnAnswer(toolName: string, input: Record<string, unknown>, toolUseId: string | undefined, agentId: unknown, fixed = false): Promise<Record<string, unknown> | null> {
     if (toolName !== 'Bash' || typeof input.command !== 'string') return null;
     if (this.store.getSession(this.id)?.role !== 'manager') return null;
     const since = Date.now() - 2 * 24 * 3600 * 1000;
@@ -770,6 +958,8 @@ export class Session {
     const inProject = shellAt !== undefined && (await shellFolderInside(this.runner.cwd, shellAt)) !== null;
     const command = pinMergeRepo(input.command, state ? projectRepo(state) : null, inProject);
     if (command === null) return null;
+    // An agent that runs only what it asked (Codex, #604) is told the pinned form, before anything is recorded as allowed.
+    if (fixed && command !== input.command) return pinnedOnly(command);
     const said = hit.questionId < 0
       ? `in what they typed at ${new Date(typed[-hit.questionId - 1]!.at).toLocaleTimeString()}`
       : `in their answer to question #${hit.questionId}`;
@@ -830,10 +1020,14 @@ export class Session {
    * mergeOnAnswer's does. Settings actions keep their own rule (settingsOnWord). Null: as before.
    */
   private onceOnTap(toolName: string, input: Record<string, unknown>, toolUseId: string | undefined, agentId: unknown): Record<string, unknown> | null {
-    if (settingsAction(toolName) || SETTINGS_CHANGE_TOOLS.includes(toolName)) return null;
+    if (SETTINGS_CHANGE_TOOLS.includes(toolName)) return null;
     const now = Date.now();
+    const answered = this.store.answeredSince(this.id, now - ONCE_GRANT_MS);
+    // A Settings action keeps its own rule (settingsOnWord): only the question Ledung asked instead of its prompt
+    // (issue #308) grants one, as the prompt's allow did; a refused call's question never does.
+    const pool = settingsAction(toolName) ? answered.filter((q) => refusalOf(q)?.held === 'prompt') : answered;
     // A subagent's identical call does not use up the session's own Allow once, nor the other way round (issue #146).
-    const q = onceGrant(this.store.answeredSince(this.id, now - ONCE_GRANT_MS), this.id, toolName, input, now, !!agentId);
+    const q = onceGrant(pool, this.id, toolName, input, now, !!agentId);
     // Used up atomically, so two calls racing for one grant can't both run.
     if (!q || !this.store.useWord(this.id, `q${q.id}`, ONCE_ACTION)) return null;
     const why = `${this.userName} allowed this exact call once, at ${new Date(q.answeredAt!).toLocaleTimeString()}, in their answer to question #${q.id}`;
@@ -846,6 +1040,41 @@ export class Session {
       if (this.onceUsedBy.size > 300) this.onceUsedBy.delete(this.onceUsedBy.keys().next().value!);
     }
     return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'allow', permissionDecisionReason: `Allowed by Ledung: ${why}.` } };
+  }
+
+  /**
+   * A manager's settings change the person allowed once on the question Ledung asked instead of its prompt (issue
+   * #308): the hook would ask; the exact call, once, within a day, by the person's own answer, and only while it still
+   * loosens exactly what that question showed. Then noted as approved with that rule, as a prompt's allow is (decide),
+   * so the tool's own check that it loosens no more than was allowed still runs (review of #306, M2). Null: as before.
+   */
+  private settingsOnceOnTap(toolName: string, raw: unknown, out: Record<string, unknown>, toolUseId: string | undefined, agentId: unknown): Record<string, unknown> | null {
+    if ((out as { hookSpecificOutput?: { permissionDecision?: string } }).hookSpecificOutput?.permissionDecision !== 'ask') return null;
+    const input = raw && typeof raw === 'object' ? raw as Record<string, unknown> : {};
+    let rule: string;
+    try {
+      rule = this.promptRule(toolName, input);
+    } catch {
+      return null;
+    }
+    const now = Date.now();
+    const shown = this.store.answeredSince(this.id, now - ONCE_GRANT_MS).filter((q) => refusalOf(q)?.held === 'prompt' && refusalOf(q)!.reason === rule);
+    const q = onceGrant(shown, this.id, toolName, input, now, !!agentId);
+    if (!q || !this.store.useWord(this.id, `q${q.id}`, ONCE_ACTION)) return null;
+    this.noteApproved(toolName, input, rule);
+    const why = `${this.userName} allowed this exact change once, at ${new Date(q.answeredAt!).toLocaleTimeString()}, in their answer to question #${q.id}`;
+    this.record('event', { text: `Settings change allowed once: ${why}.` });
+    this.allowedBy.onceAllowed(toolUseId, this.userName, q.answeredAt!, q.id);
+    if (toolUseId) {
+      this.onceUsedBy.set(toolUseId, q.id);
+      if (this.onceUsedBy.size > 300) this.onceUsedBy.delete(this.onceUsedBy.keys().next().value!);
+    }
+    return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'allow', permissionDecisionReason: `Allowed by Ledung: ${why}.` } };
+  }
+
+  /** The rule a settings change's prompt shows, as onPermission gives it: the project's sensitive list, else what it loosens. */
+  private promptRule(toolName: string, input: Record<string, unknown>): string {
+    return matchSensitive(toolName, input, this.sensitiveRules, this.alwaysAsked)?.rule ?? this.settingsChangeRule(toolName, input);
   }
 
   /**
@@ -881,7 +1110,7 @@ export class Session {
    * reads refused. Either way away_log records it. Settings actions keep their own rule. A subagent's call is not
    * covered, and neither takes nor refuses the order (issue #150). Null: as before.
    */
-  private async onOrder(toolName: string, input: Record<string, unknown>, toolUseId: string | undefined, agentId: unknown): Promise<Record<string, unknown> | null> {
+  private async onOrder(toolName: string, input: Record<string, unknown>, toolUseId: string | undefined, agentId: unknown, fixed = false): Promise<Record<string, unknown> | null> {
     if (!this.orders || settingsAction(toolName) || SETTINGS_CHANGE_TOOLS.includes(toolName)) return null;
     const o = this.orders.covering(this.id, toolName, input);
     if (!o || subagentCall(agentId, 'an order')) return null;
@@ -889,7 +1118,7 @@ export class Session {
     const away = this.away?.current() ?? null;
     const here = o.sessionId === this.id && o.sessionId !== o.managerId ? ` (run by its session "${this.store.getSession(this.id)?.title ?? this.id}")` : '';
     const log = (allowed: boolean, reason: string, merge: { pr: number | null; repo: string | null; floors: Floor[]; command?: string } = { pr: null, repo: null, floors: [] }) =>
-      this.away?.record(o.managerId, command, { kind: 'ordered', allowed, reason: `${reason}${here}`, ...merge });
+      this.awayRecord(o.managerId, command, { kind: 'ordered', allowed, reason: `${reason}${here}`, ...merge });
     if (away && o.awaySince === away.since && !away.allow.includes('ordered')) {
       const reason = `held for ${this.userName}: order #${o.id} was recorded while ${this.userName} was away, and away mode does not allow ordered commands`;
       log(false, reason);
@@ -907,6 +1136,8 @@ export class Session {
       this.orders.refused(o.id, reason);
       return null;
     }
+    // A Codex request can't run the pinned merge (#604): it is told the form, and the order is neither taken nor logged.
+    if (fixed && floors?.command && floors.command !== command) return pinnedOnly(floors.command);
     // Taken atomically: a once-order runs once, whoever races for it.
     if (!this.orders.take(o)) return null;
     if (away) log(true, `Allowed by order #${o.id}: ${this.userName}'s own words, "${o.words.replace(/\s+/g, ' ').trim()}"${floors ? `; PR #${floors.pr} ${floors.floors.map((f) => f.detail).join(', ')}` : ''}`, merge);
@@ -936,11 +1167,11 @@ export class Session {
     const decision = await this.awayDecision(away, input.command, toolUseId);
     if (!decision.allowed) {
       if (!('hookSpecificOutput' in sensitiveHookOutput(toolName, input, this.sensitiveRules, this.alwaysAsked))) return null;
-      this.away?.record(this.id, input.command, decision);
+      this.awayRecord(this.id, input.command, decision);
       this.keepAwayDecision(toolUseId, decision);
       return null;
     }
-    this.away?.record(this.id, input.command, decision);
+    this.awayRecord(this.id, input.command, decision);
     this.keepAwayDecision(toolUseId, decision);
     this.record('event', { text: decision.reason });
     this.allowedBy.away(toolUseId, decision.reason);
@@ -950,6 +1181,11 @@ export class Session {
       exercisedLine('EXERCISED #143 an away merge run pinned to the PR its floors were read for, at that head (#144)');
     }
     return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'allow', permissionDecisionReason: decision.reason, updatedInput: pinnedInput(input, decision) } };
+  }
+
+  /** An away decision into the record, saying when it was about a Codex session (issue #606). */
+  private awayRecord(managerId: string, command: string, d: AwayDecision): void {
+    this.away?.record(managerId, command, this.provider === 'codex' ? { ...d, reason: `${d.reason} [about a Codex session]` } : d);
   }
 
   private keepAwayDecision(toolUseId: string | undefined, decision: AwayDecision): void {
@@ -1016,29 +1252,26 @@ export class Session {
   }
 
   /**
-   * A tool result that is the auto mode classifier's refusal (issue #104): the user is asked at once, Allow once or
-   * Deny, at the top of Waiting for you and with a push (every question addressed to the user pushes). Always the
-   * user's, never a manager's, whoever started the session. Once per refused call; while one such question is open
-   * for the same call, a repeat of it is only noted. When Allow once can't lift the call (Project-Ledung#470), because
-   * it writes a file Claude Code guards or because a retry an Allow once let through was refused again, the person is
-   * asked to make it by hand instead, and Allow once isn't offered.
+   * A tool result that is the auto mode classifier's refusal (issue #104). Since issue #548 it is recorded on the
+   * session ("N refused calls") rather than asked at once: the session usually finds another way, and a question asked
+   * at the refusal stayed in Waiting for you long after it was needed. It goes to the user (always the user, never a
+   * manager) when the session asks for it (need_refused_call), when its turn ends stuck on it (refusalsAtTurnEnd), or
+   * at once when the call is on the sensitive list, repeats a call refused before, or is a retry an Allow once let
+   * through that was refused again (Project-Ledung#470: then made by hand). A repeat while its question is open is only
+   * noted.
    */
   private raiseRefusal(toolUseId: string, reason: string, byAgent = false): void {
     const call = this.toolCalls.get(toolUseId);
     if (!call) return;
+    // A replayed stream line: recorded or asked already.
+    if (this.store.refusedCallKnown(this.id, toolUseId)) return;
     // This session's refusal questions only, by a query (issue #232), not the newest 500 of every session.
     const mine = this.store.refusalQuestions(this.id).filter((q) => refusalOf(q));
     if (mine.some((q) => refusalOf(q)!.toolUseId === toolUseId)) return;
     const retryOf = this.onceUsedBy.get(toolUseId);
     // The grant's note never reaches the session: the call it was for didn't run.
     if (retryOf !== undefined) this.allowedBy.take(toolUseId);
-    const open = mine.find((q) => q.status === 'open' && sameCall(refusalOf(q)!, call.toolName, call.input) && (refusalOf(q)!.byAgent ?? false) === byAgent);
-    if (open) {
-      this.record('event', { text: `The auto mode classifier refused the same call again; it still waits for ${this.userName} as question #${open.id}.` });
-      return;
-    }
     const byHand = retryOf !== undefined ? 'retried' as const : guardedWrite(call.toolName, call.input) ? 'protected' as const : null;
-    const info = this.store.getSession(this.id)!;
     // Allow always (issue #225): for a shell command Allow once could lift; its own button when the command is sensitive.
     let sensitiveRule: string | null;
     try {
@@ -1047,25 +1280,158 @@ export class Session {
       sensitiveRule = 'a list Ledung could not check';
     }
     const always = alwaysOffer(call.toolName, call.input, byHand !== null, sensitiveRule);
-    const refusal = {
+    const refusal: RefusalDetails = {
       ...call, reason, toolUseId, ...(byAgent ? { byAgent } : {}), ...(byHand ? { byHand } : {}), ...(retryOf !== undefined ? { retryOf } : {}),
       ...(always ? { always } : {}), ...(always === 'sensitive' && sensitiveRule ? { sensitiveRule } : {}),
+      ...this.describedTool(call.toolName),
     };
-    const asked = refusalQuestion(refusal, { title: info.title, project: info.project }, this.management.questionTiers(this.id)[0]);
-    const q = this.store.createQuestion({ sessionId: this.id, question: asked.question, options: asked.options, addressedTo: 'user', details: asked.details });
-    if (byHand) {
+    // Made again after an earlier refusal in the last day (issue #548, the safety net): it needs it.
+    const earlier = this.store.refusedCalls(this.id, undefined, 100)
+      .some((c) => c.at > Date.now() - ONCE_GRANT_MS && sameCall(c.refusal, call.toolName, call.input) && (c.refusal.byAgent ?? false) === byAgent);
+    const stored = this.store.addRefusedCall(this.id, toolUseId, refusal);
+    this.refusedSeq.set(stored.id, this.ranSeq);
+    this.publish({ type: 'session', session: this.info });
+    const open = mine.find((q) => q.status === 'open' && sameCall(refusalOf(q)!, call.toolName, call.input) && (refusalOf(q)!.byAgent ?? false) === byAgent);
+    if (open) {
+      this.store.setRefusedCallState([stored.id], 'asked', open.id);
+      this.record('event', { text: `The auto mode classifier refused the same call again; it still waits for ${this.userName} as question #${open.id}.` });
+      return;
+    }
+    const asked = retryOf !== undefined ? 'retried' as const : sensitiveRule !== null ? 'sensitive' as const : earlier ? 'repeated' as const : null;
+    if (asked) {
+      this.askRefusal(stored, asked);
+      return;
+    }
+    this.record('event', { text: `The auto mode classifier refused a ${call.toolName} call. Ledung noted it on the session and did not ask ${this.userName}: the session asks if it can't go on without it.` });
+  }
+
+  /**
+   * Puts a refused call to the user as its question (issue #104), and marks it asked (issue #548). `asked` says why it
+   * comes now; `why` is the session's own reason, when it asked. An open question about the same call is used instead
+   * of a second one.
+   */
+  private askRefusal(c: StoredRefusedCall, asked: RefusalDetails['asked'] | undefined, why?: string): QuestionInfo {
+    const r = c.refusal;
+    const open = this.store.refusalQuestions(this.id).find((q) => {
+      const x = refusalOf(q);
+      return !!x && q.status === 'open' && !x.held && sameCall(x, r.toolName, r.input) && (x.byAgent ?? false) === (r.byAgent ?? false);
+    });
+    if (open) {
+      this.store.setRefusedCallState([c.id], 'asked', open.id);
+      return open;
+    }
+    const info = this.store.getSession(this.id)!;
+    const refusal: RefusalDetails = { ...r, ...(asked ? { asked } : {}), ...(why ? { why } : {}) };
+    const made = refusalQuestion(refusal, { title: info.title, project: info.project }, this.management.questionTiers(this.id)[0]);
+    const q = this.store.createQuestion({ sessionId: this.id, question: made.question, options: made.options, addressedTo: 'user', details: made.details });
+    this.store.setRefusedCallState([c.id], 'asked', q.id);
+    if (r.byHand) {
       this.record('event', {
-        text: byHand === 'retried'
-          ? `The auto mode classifier refused the ${call.toolName} call again after ${this.userName}'s Allow once (question #${retryOf}): Allow once can't get it past Claude Code. Ledung asked ${this.userName} to make it by hand (question #${q.id}).`
-          : `The auto mode classifier refused a ${call.toolName} call that writes a file Claude Code guards itself, which Allow once can't get past. Ledung asked ${this.userName} to make it by hand (question #${q.id}).`,
+        text: r.byHand === 'retried'
+          ? `The auto mode classifier refused the ${r.toolName} call again after ${this.userName}'s Allow once (question #${r.retryOf}): Allow once can't get it past Claude Code. Ledung asked ${this.userName} to make it by hand (question #${q.id}).`
+          : `The auto mode classifier refused a ${r.toolName} call that writes a file Claude Code guards itself, which Allow once can't get past. Ledung asked ${this.userName} to make it by hand (question #${q.id}).`,
       });
       if (!byHandExercised) {
         byHandExercised = true;
-        exercisedLine(`EXERCISED #470 a refusal Allow once can't lift (${byHand}) asked of the person as a change by hand`);
+        exercisedLine(`EXERCISED #470 a refusal Allow once can't lift (${r.byHand}) asked of the person as a change by hand`);
       }
-    } else this.record('event', { text: `The auto mode classifier refused a ${call.toolName} call; Ledung asked ${this.userName} (question #${q.id}).` });
+    } else {
+      const because = asked === 'session' ? 'the session needs it' : asked === 'turn-ended' ? 'the session ended its turn stuck on it'
+        : asked === 'said-blocked' ? "the session said it can't go on" : asked === 'repeated' ? 'the session made the same call again'
+        : asked === 'sensitive' ? "it is on the project's sensitive list" : 'it was refused';
+      this.record('event', { text: `The auto mode classifier refused a ${r.toolName} call; Ledung asked ${this.userName} (question #${q.id}), because ${because}.` });
+    }
     this.record('question', { questionId: q.id });
     this.publish({ type: 'question', question: q });
+    return q;
+  }
+
+  /**
+   * need_refused_call (issue #548): the session can't go on without a call the classifier refused, and says why. The
+   * newest such call in the last day, or the one `which` names (its command, or its tool), goes to the user as the
+   * refused call's question, with the session's reason. Returns what the session is told.
+   */
+  private needRefusedCall(why: string, which?: string): string {
+    const recent = this.store.refusedCalls(this.id, undefined, 100).filter((c) => c.at > Date.now() - ONCE_GRANT_MS);
+    const named = which?.trim();
+    const fits = (c: StoredRefusedCall) => !named || callText(c.refusal).trim() === named || c.refusal.toolName === named || callText(c.refusal).includes(named);
+    const c = recent.find((x) => fits(x) && (x.state === 'pending' || x.state === 'passed')) ?? recent.find((x) => fits(x));
+    if (!c) {
+      return named
+        ? `No call of yours the auto mode classifier refused in the last day matches "${named}". Give its command as it was refused, or leave "call" out for the latest.`
+        : 'No call of yours was refused by the auto mode classifier in the last day, so there is nothing to ask for.';
+    }
+    const before = c.questionId !== null ? this.store.getQuestion(c.questionId) : undefined;
+    if (before?.status === 'open') return `${this.userName} has it already, as question #${before.id}. End your turn now; don't wait or poll. The answer will arrive as a new message.`;
+    const q = this.askRefusal(c, 'session', why.replace(/\s+/g, ' ').trim().slice(0, 300));
+    return `Asked ${this.userName} as question #${q.id}, with the exact call and your reason. End your turn now; don't wait or poll. ` +
+      `When ${this.userName} answers, Ledung tells you: after Allow once, retry exactly that call once. If you get past it another way meanwhile, withdraw question #${q.id} with withdraw_question.`;
+  }
+
+  /**
+   * The safety net at a turn's end (issue #548): a refused call still unasked is put to the user when nothing ran after
+   * it (the session stopped there) or when the last reply says it can't go on; any other has been got past.
+   */
+  private refusalsAtTurnEnd(reply: string): void {
+    if (!(this.store.getSession(this.id)?.refusedCalls ?? 0)) return;
+    const pending = this.store.refusedCalls(this.id, ['pending']);
+    if (!pending.length) return;
+    const said = saysBlocked(reply);
+    const passed: number[] = [];
+    // Oldest first, so the questions come in the order the calls were refused.
+    const began = this.turnStartedAt ?? this.turnBegan;
+    for (const c of [...pending].reverse()) {
+      // Not known after a restart: counted as stuck when refused in this turn, the side that never loses a question; one
+      // left from an earlier turn that never ended (the session stopped mid-turn) is not put to the person days later.
+      const seq = this.refusedSeq.get(c.id);
+      const stuck = seq === undefined ? c.at >= began : seq === this.ranSeq;
+      if (seq === undefined && c.at < began) {
+        passed.push(c.id);
+        continue;
+      }
+      if (said || stuck) this.askRefusal(c, said ? 'said-blocked' : 'turn-ended');
+      else passed.push(c.id);
+      this.refusedSeq.delete(c.id);
+    }
+    this.store.setRefusedCallState(passed, 'passed');
+  }
+
+  /**
+   * A call ran (issue #548): a refused call of the same kind is no longer needed. Its open question is closed, kept in
+   * history, and an unasked one is marked as run.
+   */
+  private refusedCallRan(toolName: string, input: Record<string, unknown>): void {
+    if (!(this.store.getSession(this.id)?.refusedCalls ?? 0)) return;
+    const ran = this.store.refusedCalls(this.id, ['pending', 'passed'], 100).filter((c) => sameCall(c.refusal, toolName, input));
+    this.store.setRefusedCallState(ran.map((c) => c.id), 'ran');
+    const closed = closeRefusalQuestions(this.store, this.publish, this.id, 'No longer needed: the same call ran later without it.', (_q, r) => sameCall(r, toolName, input));
+    if (closed.length) this.record('event', { text: `The same call ran later, so Ledung closed question${closed.length === 1 ? '' : 's'} ${closed.map((id) => `#${id}`).join(', ')} as no longer needed.` });
+  }
+
+  /** The session ended (issue #548): its open refusal questions close as no longer needed, kept in history. */
+  private closeRefusals(reason: string): void {
+    if (!(this.store.getSession(this.id)?.refusedCalls ?? 0)) return;
+    closeRefusalQuestions(this.store, this.publish, this.id, reason);
+  }
+
+  /**
+   * A new turn began (issue #548): a refusal question still open from before it is marked as moved on, so Waiting for
+   * you lists it under "Possibly no longer needed". The question itself stays open. Never one the session asked for
+   * itself (need_refused_call), which it withdraws when no longer needed, one it said it can't go on without, a
+   * sensitive call's or a change by hand after Allow once. One it ended its turn stuck on is marked only once a call
+   * has run in the later turn (`ran`): a manager's "carry on" alone doesn't show it got past (review of PR #549,
+   * finding 3).
+   */
+  private markRefusalsMovedOn(at: number, ran = false): void {
+    if (!(this.store.getSession(this.id)?.refusedCalls ?? 0)) return;
+    for (const q of this.store.refusalQuestions(this.id)) {
+      const r = refusalOf(q);
+      if (!r || q.status !== 'open' || r.held || r.movedOn || q.askedAt > at) continue;
+      if (r.asked === 'session' || r.asked === 'said-blocked' || r.asked === 'sensitive' || r.asked === 'retried') continue;
+      if (r.asked === 'turn-ended' && !ran) continue;
+      this.store.setQuestionDetails(q.id, { ...q.details, refusal: { ...r, movedOn: at } });
+      this.publish({ type: 'question', question: this.store.getQuestion(q.id)! });
+    }
   }
 
   /**
@@ -1113,8 +1479,26 @@ export class Session {
     }
     const floors = decision.floors.map((f) => f.detail).join(', ');
     const why = `${CLASSIFIER_REFUSED} (${reason}); floors met when refused: PR #${decision.pr} ${floors}. Not asked of ${this.userName}; in the away log for the morning report`;
-    this.away?.record(this.id, command, { ...decision, allowed: false, reason: why });
+    this.awayRecord(this.id, command, { ...decision, allowed: false, reason: why });
     this.record('event', { text: `Away merge ${why}.` });
+  }
+
+  /** What a tool does, for a question about a call to it (issue #399): Ledung's own tools, else the session's list. */
+  private describedTool(toolName: string): { description?: string } {
+    const mcp = mcpParts(toolName);
+    const description = !mcp ? null : mcp.server === LEDUNG_SERVER ? this.ownDescriptions.get(mcp.tool) ?? null : this.mcpDescriptions.get(toolName) ?? null;
+    return description ? { description } : {};
+  }
+
+  /** Asks Claude Code once what another MCP server's tools do, when the session first calls one of them (issue #399). */
+  private learnToolDescriptions(toolName: string): void {
+    const mcp = mcpParts(toolName);
+    const claude = this.claude;
+    if (!mcp || mcp.server === LEDUNG_SERVER || this.mcpDescribed.has(mcp.server) || !claude || this.stopping) return;
+    this.mcpDescribed.add(mcp.server);
+    void mcpToolDescriptions(claude.query).then((found) => {
+      for (const [name, description] of found) this.mcpDescriptions.set(name, description);
+    });
   }
 
   /** The tool calls in an assistant message, kept for raiseRefusal; refusals in a user message's tool results. */
@@ -1123,6 +1507,7 @@ export class Session {
     for (const b of content as { type?: string; id?: string; name?: string; input?: unknown; tool_use_id?: string; content?: unknown; is_error?: boolean }[]) {
       if (m.type === 'assistant' && b.type === 'tool_use' && b.id && b.name) {
         this.toolCalls.set(b.id, { toolName: b.name, input: b.input && typeof b.input === 'object' ? b.input as Record<string, unknown> : {} });
+        this.learnToolDescriptions(b.name);
         // The latest few hundred are plenty: a refusal comes right after its call.
         if (this.toolCalls.size > 300) this.toolCalls.delete(this.toolCalls.keys().next().value!);
       }
@@ -1139,6 +1524,20 @@ export class Session {
             this.raiseRefusal(id, reason);
           });
         } else this.raiseRefusal(b.tool_use_id, reason, !!parent);
+      }
+      // A call that ran (issue #548): after a refusal, the session got on; and a refused call of the same kind is no longer needed.
+      if (m.type === 'user' && b.type === 'tool_result' && b.is_error !== true && b.tool_use_id) {
+        this.ranSeq++;
+        const call = this.toolCalls.get(b.tool_use_id);
+        if (call) this.refusedCallRan(call.toolName, call.input);
+        if (this.turnOpen && !this.ranInTurn && this.turnStartedAt !== null) {
+          this.ranInTurn = true;
+          try {
+            this.markRefusalsMovedOn(this.turnStartedAt, true);
+          } catch (e) {
+            console.error(`Refusals for session ${this.id}: ${(e as Error).message}`);
+          }
+        }
       }
     }
   }
@@ -1172,6 +1571,25 @@ export class Session {
       : "Allowed by Ledung: a change to a project's settings that loosens nothing.");
   }
 
+  /**
+   * The PreToolUse hook's answer for the Ledung Helper's start_run (#600): a start that can't work is refused before
+   * anyone is asked; one whose run's steps start sessions is asked of the person as a sensitive call; any other runs.
+   */
+  private async runStartHook(raw: unknown): Promise<Record<string, unknown>> {
+    const out = (permissionDecision: 'allow' | 'ask' | 'deny', permissionDecisionReason: string) => ({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision, permissionDecisionReason } });
+    const runStart = this.helper?.runStart;
+    if (!runStart) return out('deny', 'Starting runs is not available here.');
+    let decision: Awaited<ReturnType<HelperRunStart['decide']>>;
+    try {
+      decision = await runStart.decide(raw);
+    } catch (e) {
+      return out('ask', `Ledung could not check this start (${(e as Error).message}), so it asks.`);
+    }
+    if ('deny' in decision) return out('deny', decision.deny);
+    if ('ask' in decision) return out('ask', `Sensitive: ${decision.ask}`);
+    return out('allow', 'Allowed by Ledung: a run whose steps start no session.');
+  }
+
   /** What the settings hook makes of a call: by tool, usage_publish, set_project_basics or set_project_settings. */
   private settingsDecision(toolName: string, raw: unknown, note: boolean): ReturnType<Management['settingsChange']> {
     if (USAGE_PUBLISH_TOOLS.includes(toolName)) return this.management.usagePublishChange(this.id, raw, note);
@@ -1196,46 +1614,86 @@ export class Session {
    *  SDK 0.3.295, 2026-10-13: the link at 1.8 s, the first result at 9.6 s). It used to wait for a new
    *  manager's first result (#19's first probe), which kept a manager stuck on a prompt out of the Claude app. */
   private startRemoteControl(): void {
-    if (this.remote && this.q) void this.remote.enable(this.q);
+    if (this.remote && this.claude) void this.remote.enable(this.claude.query);
   }
 
-  /** Claude Code's options for this session: its profile's (#20), then Ledung's own, with Ledung's tool server last. */
-  async claudeOptions(handlers: ConnectionHandlers): Promise<Options> {
-    // The profile's options (#20). Plugins go off one by one, by the ids the session's own settings name;
-    // a running process being reattached already has its plugins, so it isn't asked again.
-    const pluginIds = this.profile && needsPluginIds(this.profile, this.pluginsOff) && !this.attachTo
-      ? pluginIdsIn(await this.runner.pluginSettingsTexts(this.loginFolder()))
-      : [];
-    const profile = this.profile ? profileOptions(this.profile, pluginIds, this.fileSettings, this.pluginsOff) : {};
-    // The user's own skills its project's picker turns off (#300), by the ones found where it runs, so a skill
-    // added since is covered by its role's default; a reattached process already has its skills.
-    if (this.skills && !this.attachTo) {
-      const found = skillsFromFiles(await this.runner.skillFiles(this.loginFolder())).map((k) => k.name);
-      const off = skillsOff(found, this.skills.role, this.skills.defaults, this.skills.project);
-      profile.settings = withSkillsOff(profile.settings as Record<string, unknown> | undefined, off) as Options['settings'];
-    }
-    // A new process starts with the list owed; a running one being reattached already has it (#469).
-    this.startReadingPending = !this.attachTo;
+  /**
+   * What Ledung's instructions to this session are made of (tools.ts instructions()): read on every launch, and by the
+   * refresh check (issue #546), so both say the same. `flow` decides what a failed read of the project's flow gives.
+   */
+  private async instructionFacts(flow: (read: Promise<string | null>) => Promise<string | null>): Promise<Pick<ToolHandlers, 'userName' | 'role' | 'asksWhom' | 'grant' | 'colours' | 'workflow' | 'board' | 'airgap'>> {
     const role = this.store.getSession(this.id)!.role;
     const manager = this.management.managerOf(this.id);
-    const tools: ToolHandlers = {
+    return {
       userName: this.userName,
       role,
       asksWhom: manager ? `your manager "${manager.title}"` : this.userName,
       grant: this.grant,
-      tiers: () => this.management.questionTiers(this.id),
+      colours: this.chatColours,
       // Part of Ledung's instructions, so the length limit worked out from them covers it (#32).
       // ledung#115: with both, which says what.
-      workflow: workflowLines(this.workflow ? workflowInstructions(this.workflow, role) : null, this.flow ? await this.flow().catch(() => null) : null),
-      ask: (question, options, about, aboutRequest, details, shots, sources) => this.ask(question, options, about, aboutRequest, details, shots, sources),
+      workflow: workflowLines(this.workflow ? workflowInstructions(this.workflow, role) : null, this.flow ? await flow(this.flow()) : null),
+      board: role === 'manager' ? this.boardHandlers() : undefined,
+      airgap: !!this.airgap,
+    };
+  }
+
+  /**
+   * The instructions this session would get if it were launched now (issue #546); null for the Ledung Helper, which
+   * has its own. Throws when the project's flow can't be read, so a passing read problem is never taken for a change.
+   */
+  async currentInstructions(): Promise<string | null> {
+    if (this.helper) return null;
+    return instructions(await this.instructionFacts((flow) => flow) as ToolHandlers);
+  }
+
+  /**
+   * A new process brings in the instructions it is launched with at its next compact or clear; a fresh conversation
+   * holds them from the start (issue #546). A reattached process keeps what it was launched with, so nothing changes.
+   */
+  private noteInstructionsLaunched(text: string | null): void {
+    if (text === null || this.attachTo) return;
+    this.store.setInstructionsState(this.id, this.resume ? { launched: text } : { launched: text, held: text });
+  }
+
+  /** A compact or clear went in: the conversation now holds what the process was launched with (issue #546). */
+  private instructionsReloaded(compacted: boolean): void {
+    const { launched, acted } = this.store.instructionsState(this.id);
+    if (launched !== null) {
+      // A compact or clear brings back the text the process was launched with. When that isn't the text Ledung last
+      // sent it (a run's session told by note, its process still on the older text), the change counts as not handled,
+      // so the next quiet check tells it again, counting from what it now holds (code review of PR #547, finding 1).
+      // No loop: a note never compacts.
+      const stale = acted !== null && acted !== instructionsFingerprint(launched);
+      this.store.setInstructionsState(this.id, { held: launched, notebase: null, ...(stale ? { acted: null } : {}) });
+    }
+    const refreshed = this.store.instructionsRefreshing(this.id);
+    if (refreshed === null) return;
+    this.store.setInstructionsRefreshing(this.id, null);
+    if (compacted) this.record('event', { text: refreshed.event });
+  }
+
+  /** Claude Code's options for this session: its profile's (#20), then Ledung's own, with Ledung's tool server last. */
+  async claudeOptions(handlers: ConnectionHandlers): Promise<Options> {
+    const { start, extra } = await this.claudeStart(handlers);
+    return claudeOptions(start, extra);
+  }
+
+  /** Ledung's tools for this session (ask_user and the rest), whichever agent runs it. */
+  private async toolHandlers(): Promise<ToolHandlers> {
+    const role = this.store.getSession(this.id)!.role;
+    return {
+      ...(await this.instructionFacts((flow) => flow.catch(() => null))),
+      tiers: () => this.management.questionTiers(this.id),
+      ask: (question, options, about, aboutRequest, details, shots, sources, written) => this.ask(question, options, about, aboutRequest, details, shots, sources, written),
       attach: (sources) => attachSources(sources, this.sourceContext()),
       keepFiles: (files) => this.management.keepFiles(this.id, files),
       withdraw: (id, reason) => this.withdraw(id, reason),
+      // Claude Code's auto mode refusals only: a Codex session has none in that form (#606).
+      needRefusedCall: this.provider === 'claude' ? (why, which) => this.needRefusedCall(why, which) : undefined,
       manager: role === 'manager' ? this.managerHandlers() : undefined,
-      board: role === 'manager' ? this.boardHandlers() : undefined,
       runs: (this.runs ? await this.runs().catch(() => null) : null) ?? undefined,
       propose: role === 'manager' ? this.propose ?? undefined : undefined,
-      airgap: !!this.airgap,
       self: role === 'manager' ? undefined : {
         compact: (note, then) => this.management.compactSelf(this.id, note, then),
         clear: (file, then, seconds) => this.management.clearSelf(this.id, file, then, seconds),
@@ -1246,56 +1704,275 @@ export class Session {
         release: () => this.gate.release!(this.id),
         ...(this.gate.resourceFacts?.() ?? { threads: 0, gpus: [] }),
       } : undefined,
+      // Only while the config has Codex jobs on (issue #573): off, the session has no such tool, nor has a Codex session.
+      codex: this.provider === 'claude' && this.codex?.settings().enabled ? { run: (args, signal) => this.codexJob(args, signal) } : undefined,
     };
+  }
+
+  /**
+   * Whether a Codex session may start here (issue #579), with how to fix it when not. What v1 leaves out is refused, not
+   * run half-way (research for #56 §3.3): a container, lockdown level B, the Ledung Helper, and a manager where #603's
+   * check has not passed (#606). Then Codex itself: switched on in
+   * Ledung's config, found, the version Ledung speaks to, and signed in (by its own `login status`; Ledung never reads
+   * its sign-in file).
+   */
+  private async codexPreflight(): Promise<void> {
+    const settings = this.codex?.settings();
+    if (!settings?.enabled) throw new Error('Codex is switched off in Ledung\'s config ("codex": {"enabled": true} turns it on).');
+    if (this.runner.kind === 'docker') throw new Error('Codex sessions do not run in a container project yet.');
+    if (this.airgap) throw new Error('Codex sessions are not available in a project in lockdown level B.');
+    // The Ledung Helper stays on Claude Code (#606, out of scope); a manager may run on Codex since #606.
+    if (this.helper) throw new Error('The Ledung Helper runs on Claude Code.');
+    const manager = this.store.getSession(this.id)?.role === 'manager';
+    const program = findCodex(settings.program);
+    if (!program) throw new Error(`Codex was not found${settings.program ? ` at ${settings.program}` : ' on the PATH'}. Install it with \`npm install -g @openai/codex@${CODEX_NEWEST}\`, or set "codex": {"program": "<full path>"} in Ledung's config.`);
+    const env = codexEnv(process.env, settings.home);
+    const version = codexVersion(await readCodexVersion(program, env));
+    const problem = codexVersionProblem(version);
+    if (problem) throw new Error(problem);
+    if (!(await signedIn(program, env))) throw new Error(`Codex is not signed in${settings.home ? ` (sign-in folder ${settings.home})` : ''}. ${signInHelp(settings).replace(/, then call it again\.$/, ', then resume this session.')}`);
+    // None of the person's own Codex setup, as a Codex job loads none (issue #603, D1 (a)); app-server can't skip it.
+    const home = codexHomeOf(env);
+    const own = codexUserConfig(home);
+    if (own.length) throw new Error(userConfigRefusal(home, own));
+    // An approved command must keep the deny list: refused where Ledung's real-Codex check showed it doesn't (#603).
+    // A manager, with no manager above it reading its commands, only where that check has passed (#606).
+    const { platform, proofs } = this.approvedRead;
+    // By version too (issue #651): each tested version is proven on each system on its own.
+    const approved = manager ? approvedReadManagerRefusal(platform, version, proofs) : approvedReadRefusal(platform, version, proofs);
+    if (approved) throw new Error(approved);
+    this.codexProgram = program;
+    this.codexVersionRead = version;
+    this.codexDenied = await this.codexDeny(env, settings.home);
+    // A manager's sensitive commands meet Ledung's check before Codex runs them (issue #631): its hook, trusted with the
+    // hash Codex itself gives it. Without it the manager doesn't start, as its sensitive commands would run unchecked.
+    if (manager) {
+      try {
+        // A hook that can't start lets every command through (self-check of #631), so it is run once here as Codex runs
+        // it, on Windows through its launcher and cmd.exe (issue #639), and must hold a call it can't check.
+        const command = await this.codexHookCommand();
+        await codexHookRuns(command);
+        const trust = await codexHookTrust({ program, home: settings.home, cwd: this.runner.cwd, hookArgs: hookFlag(command), command });
+        this.codexHookArgs = [...hookFlag(command), ...hookTrustFlag(trust.key, trust.hash)];
+      } catch (e) {
+        throw new Error(`Ledung could not set up its check of this Codex manager's sensitive commands (${(e as Error).message}), so the manager did not start.`);
+      }
+    }
+    // Past every start check on Windows (issue #626): the program found through npm's shim, the sandbox held under
+    // the `:root` profile with the elevated Windows sandbox.
+    if (process.platform === 'win32' && !windowsCodexExercised) {
+      windowsCodexExercised = true;
+      exercisedLine(`EXERCISED #626 a Codex session passed its start checks on Windows (program ${path.basename(program)}, sandbox held under :root)`);
+    }
+    this.update({ claudeProgram: null, effort: null });
+  }
+
+  /** What the Codex provider is given for this start (issue #579): what any agent needs, and Codex's program and sign-in. */
+  private async codexStart(handlers: ConnectionHandlers): Promise<{ start: AgentStart; extra: CodexExtra }> {
+    // A new process starts with the list owed, which its first prompt carries (#469); a reattached one has it.
+    this.startReadingPending = !this.attachTo;
+    const tools = await this.toolHandlers();
+    this.noteInstructionsLaunched(instructions(tools));
+    const settings = this.codex?.settings();
+    const env: Record<string, string> = {};
+    for (const [k, v] of Object.entries(process.env)) if (v !== undefined) env[k] = v;
+    // The project's model and effort are Claude Code's names: a Codex session takes only its own, else Codex's config.
+    const effort = this.effort && CODEX_EFFORTS.has(this.effort) ? this.effort : undefined;
+    const set = this.toolSet(tools);
+    this.toolsCurrent = codexToolsFingerprint(set);
+    const resume = this.attachTo ? undefined : this.codexResume(this.toolsCurrent);
+    const start: AgentStart = {
+      cwd: this.runner.cwd,
+      model: codexModel(this.model) ?? settings?.model,
+      ...(effort ? { effort } : {}),
+      env,
+      resume,
+      permissionMode: this.store.getSession(this.id)!.permissionMode,
+      prompts: this.input,
+      tools: set,
+      launch: (o) => {
+        // Through the runner like every launch, so Codex gets no LEDUNG_* (sessionEnv).
+        this.connection = connectHost(this.id, this.attachTo ? { attachTo: this.attachTo, fromSeq: this.store.hostSeq(this.id) } : { launch: this.runner.launchSpec(o) }, handlers);
+        return this.connection;
+      },
+      // Every approval and every call of a Ledung tool passes one gate, as a Claude session's calls pass its hook (#604).
+      onPermission: (toolName, input, opts) => this.codexGate(toolName, input, opts),
+    };
+    const extra: CodexExtra = {
+      gateTool: (toolName, input, opts) => this.codexGate(toolName, input, opts),
+      // After a Ledung call while the thread's tools are older than this Ledung's, as a Claude session's (#164, #606).
+      toolNote: (toolName) => this.staleToolsNote(toolName),
+      threadStarted: () => { if (this.toolsCurrent) this.store.setToolsSchema(this.id, this.toolsCurrent); },
+      program: this.codexProgram ?? '',
+      askedInput: (requestId) => this.store.pendingPermissionByRequest(this.id, requestId)?.input,
+      home: settings?.home,
+      ...(this.attachTo ? { reattachThread: this.store.getSession(this.id)?.threadId ?? undefined } : {}),
+      promptContext: (text) => this.promptContext(text),
+      // What Codex's loader can't reach, read again for each thread (issue #605): the preamble, Ledung's instructions,
+      // the user's CLAUDE.md and the project's CLAUDE.local.md. Codex reads CLAUDE.md itself (CODEX_FALLBACK_DOCS).
+      instructions: async () => {
+        this.codexPassed = await codexPassedFiles(this.runner.cwd, extra.denied ?? []);
+        return codexDeveloperInstructions(LEDUNG_SERVER, start.tools.instructions, this.codexPassed);
+      },
+    };
+    if (this.attachTo && !extra.reattachThread) throw new Error('The Codex thread this session ran is not known, so it cannot be reconnected.');
+    // A manager's commands pass Ledung's hook (issue #631). A reattached app-server keeps the hook it started with; the
+    // state is written again here, so a Ledung restart keeps the list current.
+    if (this.store.getSession(this.id)?.role === 'manager') {
+      this.writeHookState();
+      this.hookStateGiven = true;
+      extra.hook = {
+        args: this.attachTo ? [] : this.codexHookArgs ?? [], env: { [HOOK_STATE_VAR]: this.hookStateFile() }, command: await this.codexHookCommand(),
+        held: () => void this.codexHookHeld(),
+      };
+    }
+    // A new process gets the list codexPreflight checked (#581). A reattached thread keeps the profile it was opened
+    // with, but a clear opens a new thread, so it gets the list too (self-check finding 1); its sandbox was checked at
+    // the start, on this computer.
+    extra.denied = this.attachTo ? await this.codexDenyList(settings?.home, false) : this.codexDenied ?? undefined;
+    // A reattached manager's judge runs with the same program and list (#606); its preflight ran at its start.
+    if (this.attachTo) {
+      this.codexDenied = extra.denied ?? null;
+      this.codexProgram ??= settings ? findCodex(settings.program) : null;
+    }
+    return { start, extra };
+  }
+
+  /**
+   * The thread a new Codex process resumes, or undefined for a new thread, with the tool list's fingerprint kept as the
+   * thread's (issue #606). Codex takes tools only when a thread starts (thread/resume has no dynamicTools), so a resumed
+   * thread can never get the tools of a Ledung updated since it began. A manager's restart then opens a new thread for
+   * the same session, saying so in the transcript, so restart_self (#597) brings it the new list. A worker keeps its
+   * thread and conversation, and is told its tools are old (STALE_TOOLS_NOTE). Each thread Codex starts (a start, this
+   * new thread, a clear) records the fingerprint as the session's (CodexExtra.threadStarted).
+   */
+  private codexResume(fingerprint: string): string | undefined {
+    const resume = this.resume ?? undefined;
+    const stale = !!resume && this.store.toolsSchema(this.id) !== fingerprint;
+    if (stale && this.store.getSession(this.id)?.role === 'manager') {
+      this.record('event', { text: "Ledung's tools changed since this Codex thread began, and Codex takes tools only when a thread starts, so this restart opened a new Codex thread for the session. The conversation above stays here but is not in the new thread: the manager starts from its instructions and start-reading list." });
+      return undefined;
+    }
+    return resume;
+  }
+
+  /**
+   * What a Codex session's commands are refused (issue #581, codex-profile.ts). The search for sensitive files stops
+   * at MAX_ENTRIES; then the transcript says files past it are not kept from Codex (`tell`; self-check finding 2).
+   */
+  private async codexDenyList(home: string | undefined, tell: boolean): Promise<string[]> {
+    const found = await sensitiveFiles(this.runner.cwd, this.sensitiveRules.pathPatterns ?? []);
+    if (found.cut) {
+      console.error(`Codex session ${this.id}: the search for sensitive files stopped after ${MAX_ENTRIES} entries in ${this.runner.cwd}.`);
+      if (tell) this.record('event', { text: codexSearchCutNote(MAX_ENTRIES) });
+    }
+    return sessionDenied({ dataDir: userDataDir(), lockedFolders: this.codex?.lockedFolders() ?? [], codexHome: home, sensitive: found.paths });
+  }
+
+  /**
+   * codexDenyList, after checking that this computer's Codex sandbox, under that profile, keeps a file in Ledung's data
+   * folder unread: otherwise the session is refused, as a Codex job is, since nothing else would stop a command
+   * reading the sign-in token.
+   */
+  private async codexDeny(env: Record<string, string>, home: string | undefined): Promise<string[]> {
+    const dataDir = userDataDir();
+    const denied = await this.codexDenyList(home, true);
+    const check = await sandboxCheck(this.codexProgram ?? '', env, this.runner.cwd, denied, canaryFile(dataDir), undefined, { args: sessionProfileArgs(denied), name: SESSION_PROFILE });
+    if (!check.holds) {
+      // Codex's elevated Windows sandbox not set up yet (issue #626): the step that sets it up, not a failed check.
+      if (ELEVATED_SANDBOX_MISSING.test(check.said)) throw new Error(elevatedSandboxHelp('Codex sessions', home));
+      throw new Error("Codex's sandbox on this computer did not keep Ledung's data folder unread, so Codex sessions can't run here.");
+    }
+    // The page can't show what the sandbox stops (spike change 3): said once, where the session's calls are shown.
+    if (!this.resume) this.record('event', { text: CODEX_UNSEEN_NOTE });
+    return denied;
+  }
+
+  /** What the provider is given for this start (issue #578): what any agent needs, and what only Claude Code takes. */
+  private async claudeStart(handlers: ConnectionHandlers): Promise<{ start: AgentStart; extra: ClaudeExtra }> {
+    // The profile's options (#20). Plugins go off one by one, by the ids the session's own settings name;
+    // a running process being reattached already has its plugins, so it isn't asked again.
+    const limit = this.learnedTools?.limit && !this.attachTo ? this.learnedTools.limit : null;
+    const pluginIds = this.profile && (needsPluginIds(this.profile, this.pluginsOff) || limit) && !this.attachTo
+      ? pluginIdsIn(await this.runner.pluginSettingsTexts(this.loginFolder()))
+      : [];
+    // A manager's learned tools (issue #431): the plugins and servers no manager here called lately go too.
+    let learned: LearnedTools | null = null;
+    try {
+      learned = limit && this.profile ? limit(pluginIds) : null;
+    } catch (e) {
+      // The record couldn't be read: the manager starts with its profile's tools, as with the switch off.
+      console.error(`Learned tools for session ${this.id}: ${(e as Error).message}`);
+    }
+    const profile = this.profile ? profileOptions(learned ? withLearned(this.profile, learned) : this.profile, pluginIds, this.fileSettings, [...this.pluginsOff, ...(learned?.pluginsOff ?? [])]) : {};
+    // The user's own skills its project's picker turns off (#300), by the ones found where it runs, so a skill
+    // added since is covered by its role's default; a reattached process already has its skills.
+    if (this.skills && !this.attachTo) {
+      const found = skillsFromFiles(await this.runner.skillFiles(this.loginFolder())).map((k) => k.name);
+      const off = skillsOff(found, this.skills.role, this.skills.defaults, this.skills.project);
+      profile.settings = withSkillsOff(profile.settings as Record<string, unknown> | undefined, off) as Options['settings'];
+    }
+    // A new process starts with the list owed; a running one being reattached already has it (#469).
+    this.startReadingPending = !this.attachTo;
+    const tools = await this.toolHandlers();
+    const instructionsText = this.helper ? null : instructions(tools);
+    this.noteInstructionsLaunched(instructionsText);
     // Level B's own temp folder; a reattached session already runs with it.
     const tmp = this.airgap?.sandbox ? this.airgapTmp ?? airgapTempFolder(this.id) : null;
     // Ledung's data folder and the hosts' sockets are out of every session's reach (#104).
     // And every local session's file of locked secrets, to the file tools (review of #468, finding 3).
-    const boundary = boundarySettings({ dataDir: userDataDir(), ownLoginFolder: this.loginFolder() ?? process.env.CLAUDE_CONFIG_DIR ?? null, toolsDenied: [localSecretsDir(userDataDir())] });
+    const boundary = boundarySettings({ dataDir: userDataDir(), ownLoginFolder: this.loginFolder() ?? process.env.CLAUDE_CONFIG_DIR ?? null, toolsDenied: [localSecretsDir(userDataDir()), oldLocalSecretsDir(userDataDir())] });
     // Its locked secrets (issue #468), written for this launch; a reattached process already has its env file.
     const launched = this.secrets && !this.attachTo ? await this.secrets.launch(tmp) : null;
     this.launchSecrets = launched?.secrets;
-    return {
-      ...profile,
-      // And another project's locked folders, while one is (issue #109); none locked: unchanged. Level B's
-      // airgap last, so nothing before it keeps a way out.
-      settings: withAirgapSettings(
-        withOthersSettings(withBoundary(profile.settings as Record<string, unknown> | undefined, boundary), this.lockdown),
-        this.airgap && airgapSettings({ network: this.airgap.network, folders: [this.runner.cwd, ...this.airgap.folders], sandbox: this.airgap.sandbox, tmp }),
-      ) as Options['settings'],
+    // Not written: it starts without them, and the person is told, not left to find out from a failing command (#337).
+    if (this.secrets?.problem && !this.attachTo) this.secretsProblemSaid(this.secrets.problem);
+    // And another project's locked folders, while one is (issue #109); none locked: unchanged. Level B's
+    // airgap last, so nothing before it keeps a way out.
+    const settings = withAirgapSettings(
+      withOthersSettings(withBoundary(profile.settings as Record<string, unknown> | undefined, boundary), this.lockdown),
+      this.airgap && airgapSettings({ network: this.airgap.network, folders: [this.runner.cwd, ...this.airgap.folders], sandbox: this.airgap.sandbox, tmp }),
+    );
+    // The project's signature in place of Claude Code's lines (issue #513), over the person's own `attribution`.
+    const signed = await this.signatureNow();
+    const attribution = signed?.attribution;
+    const effort = this.askedEffort();
+    // Not for the Ledung Helper, which reads nothing from its folder; nor for a running process being reattached,
+    // which keeps the system prompt it was launched with (and must not wait on file reads: chats.test.ts #226).
+    const agentsMd = this.helper || this.attachTo ? null : await claudeAgentsAppend((f) => this.projectFileForAgent(f), (f) => this.projectFileExists(f));
+    const start: AgentStart = {
       cwd: this.runner.cwd,
       // Claude Code's own option beats the settings file's model, so the project's default is left out when the file names one.
       model: this.model ?? (this.fileSettings?.model === undefined ? this.defaultModel : undefined),
-      // Claude Code's own --effort (issue #202), a launch argument like the model, so nothing changes in the host.
-      // None: left out, and Claude Code takes its own default as before.
-      ...(this.askedEffort() ? { effort: this.askedEffort() } : {}),
+      // None: left out, and Claude Code takes its own default as before (issue #202).
+      ...(effort ? { effort } : {}),
       // Level B keeps only what Claude Code and a shell need of Ledung's environment (issue #109).
-      env: { ...claudeEnvironment(this.airgap ? airgapEnvironment(process.env, tmp) : process.env, this.account?.env, this.helper ? helperInstructions(this.userName) : instructions(tools)), ...launched?.env },
+      env: this.withGhStandIn({ ...claudeEnvironment(this.airgap ? airgapEnvironment(process.env, tmp) : process.env, this.account?.env, instructionsText ?? helperInstructions(this.userName)), ...launched?.env }, signed?.standIn),
       resume: this.attachTo ? undefined : this.resume,
-      // Always explicit: without it a session may pick a mode from its settings (spike finding 1).
       permissionMode: this.store.getSession(this.id)!.permissionMode,
-      systemPrompt: { type: 'preset', preset: 'claude_code' },
+      prompts: this.input,
+      tools: this.toolSet(tools),
+      launch: (o) => {
+        this.connection = connectHost(this.id, this.attachTo ? { attachTo: this.attachTo, fromSeq: this.store.hostSeq(this.id) } : { launch: this.runner.launchSpec(o, this.launchSecrets) }, handlers);
+        return this.connection;
+      },
+      onPermission: (toolName, input, opts) =>
+        // Ledung's own tools never need a prompt; the project tools only when the project opted in (2026-10-14).
+        // The Ledung Helper's Skill loads only Ledung's own two skills (review of part 1, finding 3); any other is asked.
+        unaskedTool(toolName, this.alwaysAsked) || (this.helper && toolName === 'Skill' && helperSkillAllowed(input)) ? Promise.resolve({ behavior: 'allow' as const, updatedInput: input }) : this.onPermission(toolName, input, opts),
+    };
+    const options: ClaudeExtra['options'] = {
+      ...profile,
+      settings: (attribution === undefined ? settings : { ...settings, attribution }) as Options['settings'],
+      // A project with only AGENTS.md gets it appended, since Claude Code reads only CLAUDE.md (issue #605).
+      systemPrompt: { type: 'preset', preset: 'claude_code', ...(agentsMd ? { append: agentsMd } : {}) },
       // The Ledung Helper keeps only the built-in tools it needs (Skill): no file, shell, web or agent tools; and no
       // settings, skills, commands or CLAUDE.md from its folder or above it (review of part 1, finding 3).
       ...(this.helper ? { tools: this.helper.builtInTools, settingSources: [] } : {}),
       // Ledung's own plugins (part 3e, #1577): passed for this session alone, whatever the profile turns off of the user's.
       ...(this.ledungPlugins.length ? { plugins: [...(profile.plugins ?? []), ...this.ledungPlugins.map((p) => ({ type: 'local' as const, path: p }))] } : {}),
-      mcpServers: {
-        ...profile.mcpServers,
-        // Ledung's own server last, so no profile can replace it (validateProfiles refuses the name too).
-        [LEDUNG_SERVER]: await this.watchedToolServer(tools),
-      },
-      canUseTool: (toolName, input, opts) =>
-        // Ledung's own tools never need a prompt; the project tools only when the project opted in (2026-10-14).
-        // The Ledung Helper's Skill loads only Ledung's own two skills (review of part 1, finding 3); any other is asked.
-        unaskedTool(toolName, this.alwaysAsked) || (this.helper && toolName === 'Skill' && helperSkillAllowed(input)) ? Promise.resolve({ behavior: 'allow' as const, updatedInput: input }) : this.onPermission(toolName, input, opts),
       // The user's own Claude Code, or the SDK's copy when the config says "bundled" (issue #341).
       pathToClaudeCodeExecutable: this.programPath(),
-      spawnClaudeCodeProcess: (o) => {
-        this.connection = connectHost(this.id, this.attachTo ? { attachTo: this.attachTo, fromSeq: this.store.hostSeq(this.id) } : { launch: this.runner.launchSpec(o, this.launchSecrets) }, handlers);
-        // Shaped like the process the SDK expects; see HostConnection.
-        return this.connection as never;
-      },
       hooks: {
         // Pause (step 6): the next tool call waits until resumed; the command already running finishes.
         // Then the sensitive check (sensitive-always): Claude Code allows some things itself (Accept edits,
@@ -1308,29 +1985,38 @@ export class Session {
           await this.whileHeld();
           // A pause or a usage stop is no work: work_history leaves the span out (issue #254, review of PR #260, finding 1).
           if (Date.now() - waitFrom >= 1000) this.turnWaits.push([waitFrom, Date.now()]);
+          // A stop releases the waits above so the turn can end, but the call they held must not run: the pause promised
+          // it waits, and Claude Code is still alive for up to the host's grace while it stops (issue #217).
+          if (this.stopping) {
+            return { hookSpecificOutput: { hookEventName: 'PreToolUse' as const, permissionDecision: 'deny' as const, permissionDecisionReason: 'The session is stopping.' } };
+          }
           const i = input as { tool_name?: string; tool_input?: unknown };
           const toolName = i.tool_name ?? '';
-          // Resource limits: a known heavy command needs a reservation, and none while held (docs/steps/resource-limits.md).
-          if (SHELL_TOOLS.includes(toolName) && this.gate.commandCheck) {
+          // Its locked secrets' files, written again if something removed them, before the command sources them (#337).
+          if (SHELL_TOOLS.includes(toolName)) await this.secretsBeforeCommand(toolUseId);
+          // Resource limits: no shell call is refused or held by its command's name (issue #500, Simon 2026-11-23, "Go with
+          // B"): names are a guess. What actually runs is measured and judged (book.ts); the call is only followed here.
+          if (SHELL_TOOLS.includes(toolName) && this.gate.callStarted) {
             const input = (i.tool_input ?? {}) as { command?: unknown; run_in_background?: unknown };
-            const kinds = heavyKinds(String(input.command ?? ''));
-            const why = this.gate.commandCheck(this.id, kinds);
-            if (why) return { hookSpecificOutput: { hookEventName: 'PreToolUse' as const, permissionDecision: 'deny' as const, permissionDecisionReason: why } };
-            // Only a call that runs long or in the background can be the heavy work: it is noted when it has (finding 7).
-            if (kinds.length && toolUseId) {
-              if (input.run_in_background === true || toolName === 'Monitor') this.gate.noteCommands?.(this.id, kinds);
-              else {
-                this.longCalls.set(toolUseId, { at: Date.now(), kinds });
-                if (this.longCalls.size > 100) this.longCalls.delete(this.longCalls.keys().next().value!);
-              }
-            }
+            const command = String(input.command ?? '');
+            const kinds = heavyKinds(command);
+            // A job learns a kind only from calls under way while it is busy (R4, finding 7): the book follows each call.
+            // A call that detaches (`python train.py &`) is followed like a background one: its quick return is no duration,
+            // and what it starts is taken as the session's even if its parent is gone before a sample sees it (round 2).
+            const detached = detaches(command);
+            if (kinds.length && toolUseId) this.gate.callStarted(this.id, toolUseId, kinds, input.run_in_background === true || toolName === 'Monitor' || detached, detached, command);
           }
           // Compacting or clearing is for the main session only, never a subagent (decided 2026-10-13).
           if (CONTEXT_TOOLS.includes(toolName) && (input as { agent_id?: string }).agent_id) {
             return { hookSpecificOutput: { hookEventName: 'PreToolUse' as const, permissionDecision: 'deny' as const, permissionDecisionReason: 'Only the main session can compact or clear, not a subagent.' } };
           }
           if (unaskedTool(toolName, this.alwaysAsked)) return {};
-          if (SETTINGS_CHANGE_TOOLS.includes(toolName)) return this.settingsChangeHook(toolName, i.tool_input);
+          if (SETTINGS_CHANGE_TOOLS.includes(toolName)) {
+            const out = this.settingsChangeHook(toolName, i.tool_input);
+            return this.settingsOnceOnTap(toolName, i.tool_input, out, toolUseId, (input as { agent_id?: string }).agent_id) ?? out;
+          }
+          // The helper's start_run (#600): asked only when the run's steps start sessions, refused when it can't start.
+          if (this.helper && RUN_START_TOOLS.includes(toolName)) return await this.runStartHook(i.tool_input);
           // The helper's project tools are checked before the person is asked: an approval that can't work is never shown.
           const projectProblem = this.helper ? this.management.helperProjectProblem(this.id, toolName, i.tool_input) : null;
           if (projectProblem) return { hookSpecificOutput: { hookEventName: 'PreToolUse' as const, permissionDecision: 'deny' as const, permissionDecisionReason: projectProblem } };
@@ -1343,43 +2029,31 @@ export class Session {
             return { hookSpecificOutput: { hookEventName: 'PreToolUse' as const, permissionDecision: 'deny' as const, permissionDecisionReason: 'This project is nearly air-gapped (lockdown level B): no remote agents.' } };
           }
           const toolInput = i.tool_input && typeof i.tool_input === 'object' ? i.tool_input as Record<string, unknown> : {};
-          const shellAt = (input as { cwd?: unknown }).cwd;
-          if (toolName === 'Bash' && toolUseId && typeof shellAt === 'string') {
-            this.shellFolders.set(toolUseId, shellAt);
-            // A prompt or a refusal comes right after its call: the latest few hundred are plenty.
-            if (this.shellFolders.size > 300) this.shellFolders.delete(this.shellFolders.keys().next().value!);
-          }
-          // A subagent's call: every grant on the person's word below is the session's own (issues #146, #150).
-          const agentId = (input as { agent_id?: string }).agent_id;
-          const merge = await this.mergeOnAnswer(toolName, toolInput, toolUseId, agentId);
-          if (merge) return merge;
-          const named = this.settingsOnWord(toolName, toolInput, toolUseId, agentId);
-          if (named) return named;
-          const once = this.onceOnTap(toolName, toolInput, toolUseId, agentId);
-          if (once) return once;
-          const always = this.alwaysOnRule(toolName, toolInput, toolUseId);
-          if (always) return always;
-          const ordered = await this.onOrder(toolName, toolInput, toolUseId, agentId);
-          if (ordered) return ordered;
-          const awayMerge = await this.awayMergeHook(toolName, toolInput, toolUseId, agentId);
-          if (awayMerge) return awayMerge;
-          return sensitiveHookOutput(toolName, toolInput, this.sensitiveRules, this.alwaysAsked);
+          // Another server's write tool (issue #513 part 3): its signed input is worked out first and carried by every
+          // allow and ask below, so the person approves the text that goes out; a refusal stays one, unsigned.
+          const signed = await this.trackerStep(toolName, toolInput, toolUseId);
+          const out = await this.grantChain(toolName, toolInput, toolUseId, input);
+          if (!isDenial(out)) return signed ? withSignedInput(out, signed) : out;
+          if (toolUseId) this.trackerCalls.delete(toolUseId);
+          return out;
         }] }],
         // After a call someone in Ledung allowed: say who, so the session never guesses. A call that
         // failed was allowed all the same, and without its note would read as allowed by the session's mode.
         PostToolUse: [{ hooks: [async (input) => {
+          this.trackerRan((input as { tool_use_id?: string }).tool_use_id, true, (input as { tool_response?: unknown }).tool_response);
           this.orderRunEnded((input as { tool_use_id?: string }).tool_use_id, true, null);
-          this.longCallEnded((input as { tool_use_id?: string }).tool_use_id);
+          this.shellCallEnded((input as { tool_use_id?: string }).tool_use_id);
           // And, after a Ledung call, that its Ledung tools are old (issue #164).
-          const note = joinNotes(this.allowedBy.take((input as { tool_use_id?: string }).tool_use_id), this.staleToolsNote((input as { tool_name?: string }).tool_name));
+          const note = joinNotes(this.allowedBy.take((input as { tool_use_id?: string }).tool_use_id), this.staleToolsNote((input as { tool_name?: string }).tool_name), this.secretsNote((input as { tool_use_id?: string }).tool_use_id));
           return note === undefined ? {} : { hookSpecificOutput: { hookEventName: 'PostToolUse' as const, additionalContext: note } };
         }] }],
         PostToolUseFailure: [{ hooks: [async (input) => {
           const failed = input as { tool_use_id?: string; tool_name?: string; error?: unknown };
+          this.trackerRan(failed.tool_use_id, false, null);
           this.orderRunEnded(failed.tool_use_id, false, typeof failed.error === 'string' ? failed.error : null);
-          this.longCallEnded(failed.tool_use_id);
+          this.shellCallEnded(failed.tool_use_id);
           // A refused new parameter is the likeliest way old tools show (issue #164's evidence), so here too.
-          const note = joinNotes(this.allowedBy.take(failed.tool_use_id), this.staleToolsNote(failed.tool_name));
+          const note = joinNotes(this.allowedBy.take(failed.tool_use_id), this.staleToolsNote(failed.tool_name), this.secretsNote(failed.tool_use_id));
           return note === undefined ? {} : { hookSpecificOutput: { hookEventName: 'PostToolUseFailure' as const, additionalContext: note } };
         }] }],
         // Idle stop: at the end of each turn Claude Code says what still runs in the background and what
@@ -1396,6 +2070,7 @@ export class Session {
             this.store.setIdleFacts(this.id, {
               backgroundTasks: Array.isArray(i.background_tasks) ? i.background_tasks.length : 0,
               crons: Array.isArray(i.session_crons) ? i.session_crons.length : null,
+              ...(Array.isArray(i.session_crons) ? { repeating: i.session_crons.filter((c) => (c as { recurring?: unknown })?.recurring === true).length } : {}),
             });
           } catch (e) {
             console.error(`Idle facts for session ${this.id}: ${(e as Error).message}`);
@@ -1412,46 +2087,73 @@ export class Session {
         }] }],
         // Sessions know the time, without Ledung changing what Simon typed (want 9).
         // Delivered messages carry their context here, not in the user's words (step 4).
-        UserPromptSubmit: [{ hooks: [async (input) => {
-          const prompt = (input as { prompt?: string }).prompt ?? '';
-          const attached = this.contextFor.get(prompt);
-          if (attached !== undefined) this.contextFor.delete(prompt);
-          // How full its context is, every turn (a manager otherwise sees it only in list_sessions).
-          const info = this.store.getSession(this.id);
-          // The workflow's nudges that apply at this size, right under it (issue #405).
-          const nudges = promptNudges(this.workflow?.nudgesFile, info, this.nudgesProblemTold);
-          this.nudgesProblemTold = nudges.told;
-          if (nudges.lines.length && !nudgesExercised) {
-            nudgesExercised = true;
-            exercisedLine('EXERCISED #405 a workflow nudge or its file\'s problem added to a prompt');
-          }
-          const context = [promptContextLine(info), ...nudges.lines].filter(Boolean).join('\n');
-          // A manager sees the plan's windows every turn, so it can plan around them (issue #278).
-          const usage = info?.role === 'manager'
-            ? promptUsageLine(this.store.latestLimits(), this.gate.usageStops?.() ?? [], info.account ?? 'default', Date.now())
-            : '';
-          // A manager is told every turn while the user is away, next to its context (issue #35).
-          const away = promptAwayLine(info, this.away?.current() ?? null, this.userName);
-          // How much time has passed, not only what time it is (issue #265).
-          const now = new Date();
-          // A message with a locked secret carries the rule for it (issue #468).
-          const secret = prompt.includes(SECRET_FOR_CLAUDE_START) ? SECRET_RULE : '';
-          // The Ledung Helper's setup step, which Ledung keeps (docs/steps/ledung-helper.md).
-          const helperLine = this.helper?.promptLine() ?? '';
-          const time = [promptTimeLine(now, this.lastPromptAt, info?.createdAt ?? null), context, usage, away, secret, helperLine].filter(Boolean).join('\n');
-          this.lastPromptAt = now.getTime();
-          // A launch's own SessionStart never reaches Ledung's hook (Claude Code runs the startup hooks before the
-          // SDK's are registered; loopback of #469), so the launch's first prompt carries the list instead.
-          const start = this.startReadingPending ? (this.startReadingPending = false, await this.startReadingContext()) : null;
-          return {
-            hookSpecificOutput: {
-              hookEventName: 'UserPromptSubmit' as const,
-              additionalContext: [time, start, attached ? `Delivered by Ledung (not from ${this.userName}):\n\n${attached}` : null].filter(Boolean).join('\n\n'),
-            },
-          };
-        }] }],
+        UserPromptSubmit: [{ hooks: [async (input) => ({
+          hookSpecificOutput: { hookEventName: 'UserPromptSubmit' as const, additionalContext: await this.promptContext((input as { prompt?: string }).prompt ?? '') },
+        })] }],
       },
     };
+    return { start, extra: { options, toolServer: (build) => this.watchedToolServer(build) } };
+  }
+
+  /**
+   * Ledung's lines for a prompt, whichever agent gets it (issue #579): the time, the context, a manager's usage and away
+   * lines, a secret's rule, the helper's step, the start-reading list a launch owes, and a delivery's own context.
+   * Claude Code takes them through its UserPromptSubmit hook, Codex with the prompt.
+   */
+  private async promptContext(prompt: string): Promise<string> {
+    // The person's Allow once on a command Ledung's hook held reaches the hook before the manager's retry (issue #631).
+    if (this.provider === 'codex') this.claimHookAnswers();
+    const attached = this.contextFor.get(prompt);
+    if (attached !== undefined) this.contextFor.delete(prompt);
+    // How full its context is, every turn (a manager otherwise sees it only in list_sessions).
+    const info = this.store.getSession(this.id);
+    // The workflow's nudges that apply at this size, right under it (issue #405).
+    const nudges = promptNudges(this.workflow?.nudgesFile, info, this.nudgesProblemTold);
+    this.nudgesProblemTold = nudges.told;
+    if (nudges.lines.length && !nudgesExercised) {
+      nudgesExercised = true;
+      exercisedLine('EXERCISED #405 a workflow nudge or its file\'s problem added to a prompt');
+    }
+    const context = [promptContextLine(info), ...nudges.lines].filter(Boolean).join('\n');
+    // A manager sees the plan's windows every turn, so it can plan around them (issue #278).
+    const usage = info?.role === 'manager'
+      // The account the session's agent spends: a Codex manager's plan is the Codex account's (#606).
+      ? promptUsageLine(this.store.latestLimits(), this.gate.usageStops?.() ?? [], usageAccount(info), Date.now())
+      : '';
+    // A manager is told every turn while the user is away, next to its context (issue #35).
+    const awayNow = this.away?.current() ?? null;
+    const away = [
+      promptAwayLine(info, awayNow, this.userName),
+      // Codex runs only the command it sent, and away mode runs a merge only pinned (#606): the manager is told the form.
+      info?.role === 'manager' && info.provider === 'codex' && awayNow?.allow.includes('merge') ? CODEX_AWAY_MERGE_LINE : '',
+    ].filter(Boolean).join(' ');
+    // How much time has passed, not only what time it is (issue #265).
+    const now = new Date();
+    // A message with a locked secret carries the rule for it (issue #468).
+    const secret = prompt.includes(SECRET_FOR_CLAUDE_START) ? SECRET_RULE : '';
+    // The Ledung Helper's setup step, which Ledung keeps (docs/steps/ledung-helper.md).
+    const helperLine = this.helper?.promptLine() ?? '';
+    const time = [promptTimeLine(now, this.lastPromptAt, info?.createdAt ?? null), context, usage, away, secret, helperLine].filter(Boolean).join('\n');
+    this.lastPromptAt = now.getTime();
+    // A launch's own SessionStart never reaches Ledung's hook (Claude Code runs the startup hooks before the
+    // SDK's are registered; loopback of #469), so the launch's first prompt carries the list instead.
+    const start = this.startReadingPending ? (this.startReadingPending = false, await this.startReadingContext()) : null;
+    return [time, start, attached ? `Delivered by Ledung (not from ${this.userName}):\n\n${attached}` : null].filter(Boolean).join('\n\n');
+  }
+
+  /**
+   * A file of the project folder for the agent's instructions (issue #605), by its path from there: on this computer by
+   * its real path, never one a link leads outside the folder to (audit L17); in a container through the runner.
+   */
+  private async projectFileForAgent(relative: string): Promise<string | null> {
+    if (this.runner.kind === 'docker') return this.runner.readProjectFile(relative);
+    return readInsideProject(this.runner.cwd, path.join(this.runner.cwd, relative)).catch(() => null);
+  }
+
+  /** Whether the project folder has this file as the agent would find it, through a link too (issue #605). */
+  private async projectFileExists(relative: string): Promise<boolean> {
+    if (this.runner.kind === 'docker') return (await this.runner.readProjectFile(relative)) !== null;
+    return fs.promises.access(path.join(this.runner.cwd, relative)).then(() => true, () => false);
   }
 
   /** The start-reading list's text for this session now (#469), its problem's notice at every start, or null: none. Never throws. */
@@ -1478,13 +2180,71 @@ export class Session {
     return this.runner.readProjectFile(path.posix.relative(this.runner.cwd, file));
   }
 
+  /**
+   * codex_job (issue #573): refused when switched off since the session started, in lockdown level B or in a
+   * container; otherwise one read-only job in the session's folder, kept from Ledung's data folder, the hosts' sockets
+   * and other projects' locked folders (as the session itself is, #104 and #109). The job and its tokens go in the
+   * session's history and usage, marked as Codex, whether it answered or failed.
+   */
+  private async codexJob(args: { prompt: string; outputSchema?: Record<string, unknown> }, signal?: AbortSignal): Promise<string> {
+    const settings = this.codex!.settings();
+    const refused = codexRefusal({ enabled: settings.enabled, runner: this.runner.kind, lockdownB: !!this.airgap });
+    if (refused) throw new Error(refused);
+    // A job spends the Codex account's plan, as Codex sessions do: its usage stop holds jobs too (issue #580, self-check
+    // finding 2). Refused, not waited for: the calling session goes on with its own work.
+    const held = (this.gate.usageStops?.() ?? []).find((s) => s.holding && s.account === CODEX_ACCOUNT);
+    if (held) throw new Error(`The Codex account's usage stop holds Codex work (${held.kind.replace(/_/g, ' ')} at ${held.percent}%); nothing was run. It lifts when the window resets, or with Lift in the usage sidebar.`);
+    const dataDir = userDataDir();
+    const denied = codexDenied(dataDir, this.codex!.lockedFolders());
+    const started = Date.now();
+    this.record('event', { text: `Codex job started${settings.model ? ` (${settings.model})` : ''}.` });
+    let result: CodexResult | null = null;
+    let failure: string | null = null;
+    try {
+      result = await runCodexJob({ settings, cwd: this.runner.cwd, prompt: args.prompt, outputSchema: args.outputSchema, denied, dataDir, signal });
+      return result.answer || '(Codex gave no answer.)';
+    } catch (e) {
+      const failed = e as Error & Partial<Pick<CodexResult, 'usage' | 'threadId'>>;
+      result = { answer: '', usage: failed.usage ?? null, threadId: failed.threadId ?? null };
+      failure = failed.message.split(/(?<=\.) /)[0] ?? failed.message;
+      throw e;
+    } finally {
+      const seconds = Math.round((Date.now() - started) / 1000);
+      const u = result?.usage;
+      const tokens = u ? `, ${(u.input + u.output).toLocaleString('en')} tokens` : '';
+      this.record('event', { text: failure ? `Codex job failed after ${seconds} s${tokens}: ${failure}` : `Codex job answered after ${seconds} s${tokens}.` });
+      if (u) this.recordCodexUsage(u, result!.threadId, settings.model);
+    }
+  }
+
+  /**
+   * A Codex job's tokens as one usage record of the calling session (issue #573): model "codex/<model>", kind "codex"
+   * and account CODEX_ACCOUNT, so it is told apart from Claude's calls and never counts towards a Claude account's plan.
+   * Codex counts cached input inside its input, as OpenAI does; the record keeps them apart, as Claude's are.
+   */
+  private recordCodexUsage(u: NonNullable<CodexResult['usage']>, threadId: string | null, model: string | undefined): void {
+    try {
+      const facts = this.usageFacts();
+      this.store.addUsage({
+        ...facts, account: CODEX_ACCOUNT, kind: 'codex',
+        messageId: `codex:${threadId ?? randomUUID()}`, at: Date.now(), model: `codex/${model ?? 'default'}`,
+        input: Math.max(0, u.input - u.cachedInput), cacheRead: u.cachedInput, cacheWrite: 0, output: u.output,
+        thinking: u.reasoning || null, cost: null, subagent: null, trigger: this.usage.currentTrigger, machine: os.hostname(),
+      });
+    } catch (e) {
+      console.error(`Codex usage for session ${this.id}: ${(e as Error).message}`);
+    }
+  }
+
   private usageFacts(): SessionFacts {
     const info = this.store.getSession(this.id)!;
     return {
       sessionId: this.id, project: info.project, role: info.role,
       team: info.role === 'manager' ? this.id : this.management.managerOf(this.id)?.id ?? null,
       branch: this.branch,
-      account: info.account ?? 'default',
+      // A Codex session's calls and limits are the Codex account's, not its project's Claude account's (issue #580).
+      account: usageAccount(info),
+      ...(this.provider === 'codex' ? { codexModel: info.requestedModel ?? info.model } : {}),
     };
   }
 
@@ -1537,7 +2297,7 @@ export class Session {
     if (m.num_turns !== 0) return;
     const before = this.store.listMessages(this.id, { limit: 400 }).filter((x) => x.kind === 'sdk').map((x) => x.data);
     const c = this.store.getSession(this.id)?.compacting;
-    const trigger = c && c.requester !== this.id ? 'manager' : 'ledung';
+    const trigger = c && c.requester !== this.id && c.requester !== REFRESH_REQUESTER ? 'manager' : 'ledung';
     const records = compactionUsage(before, m, at, { ...this.usageFacts(), trigger });
     if (records === null) this.record('event', { text: 'The cost of this compact is not known.' });
     for (const r of records ?? []) this.store.addUsage(r);
@@ -1547,8 +2307,11 @@ export class Session {
   private onHostLine(seq: number, at: number, json: string): void {
     let data: any = null;
     try {
-      const m = JSON.parse(json);
-      if (m.type !== 'keep_alive') this.lastActivity = Date.now();
+      const parsed = JSON.parse(json);
+      // A Codex line is stored as the message it shows (issue #579), and a line that shows nothing as nothing; either way
+      // the session was heard from.
+      const m = this.provider === 'codex' ? codexMessage(parsed, LEDUNG_SERVER) ?? { type: 'keep_alive' } : parsed;
+      if (m.type !== 'keep_alive' || this.provider === 'codex') this.lastActivity = Date.now();
       // The empty result a `!` command's output gives: not stored, not counted, not a turn's end (#212).
       const shellResult = m.type === 'result' && m.num_turns === 0 && this.shellResultsDue > 0;
       if (shellResult) {
@@ -1560,7 +2323,8 @@ export class Session {
       // A turn's result: every `!` message sent before it has had its empty result, or Claude Code merged it into
       // this turn and gives none (sdk.d.ts: "merged into the next user message that does query"), so none is due.
       if (m.type === 'result' && m.num_turns > 0) this.shellResultsDue = 0;
-      if (!shellResult && !NOT_STORED_TYPES.has(m.type) && !(m.type === 'system' && NOT_STORED_SYSTEM.has(m.subtype))) data = m;
+      if (m.type === 'codex_models' && Array.isArray(m.models)) this.gate.codexModels?.(m.models);
+      if (!shellResult && !NOT_STORED_TYPES.has(m.type) && !CODEX_INTERNAL_TYPES.has(m.type) && !(m.type === 'system' && NOT_STORED_SYSTEM.has(m.subtype))) data = m;
       if (m.type === 'system' && m.subtype === 'init') {
         // Each turn repeats the init message; keep it only when something changed (spike finding 8).
         const key = JSON.stringify([m.session_id, m.model, m.claude_code_version, m.cwd, m.permissionMode]);
@@ -1574,10 +2338,10 @@ export class Session {
     if (stored) this.publish({ type: 'message', message: stored });
   }
 
-  private async readLoop(q: Query): Promise<void> {
+  private async readLoop(agent: AgentConnection): Promise<void> {
     let error: string | null = null;
     try {
-      for await (const m of q) this.onMessage(m);
+      for await (const m of agent.messages) this.onMessage(m as SDKMessage);
     } catch (e) {
       error = (e as Error).message;
     }
@@ -1591,13 +2355,25 @@ export class Session {
     this.pullRequests?.forget(this.id);
     const exit = this.connection?.exitInfo;
     const tail = (exit?.stderr || this.stderrTail.join('\n')).split('\n').slice(-5).join('\n');
+    const agentName = this.provider === 'codex' ? 'Codex' : 'Claude Code';
     const reason = exit
-      ? `Claude Code exited${exit.code ? ` with code ${exit.code}` : ''}.${exit.code && tail ? `\n${tail}` : ''}`
+      ? `${agentName} exited${exit.code ? ` with code ${exit.code}` : ''}.${exit.code && tail ? `\n${tail}` : ''}`
       : `The session's host stopped unexpectedly${error ? `: ${error}` : '.'}`;
     this.record('event', { text: reason });
     this.backgroundTasks = 0;
     this.update({ status: 'ended', endedAt: Date.now(), endReason: reason });
+    // Its refusal questions stay open (review of PR #549, finding 1): a session that ended unexpectedly can be resumed,
+    // and one it asked for (need_refused_call) still waits for the answer.
     this.management.onEnded(this.id, reason);
+  }
+
+  /** Records for the tools managers learn (issue #431); a failure there never stops the session's messages. */
+  private noteTools(note: () => void): void {
+    try {
+      note();
+    } catch (e) {
+      console.error(`Learned tools for session ${this.id}: ${(e as Error).message}`);
+    }
   }
 
   private onMessage(m: SDKMessage): void {
@@ -1607,7 +2383,23 @@ export class Session {
       console.error(`Refusals for session ${this.id}: ${(e as Error).message}`);
     }
     if (m.type === 'system' && m.subtype === 'init') {
-      this.update({ claudeSessionId: m.session_id, model: m.model, claudeVersion: m.claude_code_version, cwd: m.cwd });
+      this.noteTools(() => this.learnedTools?.noteInit?.(m.mcp_servers));
+      // A Codex thread is its own id, kept apart from Claude Code's (issue #579); a clear starts a new one.
+      if (this.provider === 'codex') {
+        this.update({ threadId: m.session_id, model: m.model, cwd: m.cwd });
+        // Once, at a new session's first thread (issue #603): its approvals come to Ledung. A thread with another
+        // reviewer never gets here as a working session: the provider ends it with the reason.
+        const reviewer = (m as { approvals_reviewer?: unknown }).approvals_reviewer;
+        if (!this.codexHoldsNoted && !this.resume && !this.attachTo && reviewer === APPROVALS_REVIEWER) {
+          this.record('event', { text: codexHoldsNote(reviewer, this.approvedRead.platform, this.codexVersionRead, this.approvedRead.proofs) });
+        }
+        this.codexHoldsNoted = true;
+        // At each thread's start (a start, a resume, a clear): the instruction files it has (issue #605).
+        this.record('event', { text: codexInstructionsNote((m as { instruction_sources?: string[] }).instruction_sources ?? [], this.codexPassed) });
+      }
+      else this.update({ claudeSessionId: m.session_id, model: m.model, claudeVersion: m.claude_code_version, cwd: m.cwd });
+      // The model Claude Code runs is known now (an alias or none at the start), or was switched: {model} refilled.
+      if (this.signature && modelDisplayName(m.model) !== this.signatureModel) void this.refreshSignature();
     }
     if (m.type === 'system' && m.subtype === 'background_tasks_changed') {
       this.backgroundTasks = m.tasks.filter((t) => !t.ambient).length;
@@ -1615,6 +2407,7 @@ export class Session {
       this.publish({ type: 'session', session: this.info });
     }
     if (m.type === 'assistant') {
+      this.noteTools(() => this.learnedTools?.noteCalls?.(m.message.content));
       // A turn Claude Code started itself (a queued message, a finished background task): measure it too.
       if (!this.turnOpen) this.beginTurn(this.usage.currentTrigger);
       for (const b of m.message.content) {
@@ -1633,6 +2426,15 @@ export class Session {
       this.remote?.onBridgeState(m as { state?: unknown });
     }
     this.followCompact(m);
+    // Any compact (Ledung's, the person's /compact, Claude Code's own) or clear brings the launched instructions in (#546).
+    const sys = m as { type: string; subtype?: string; parent_tool_use_id?: string | null };
+    if (sys.type === 'system' && sys.subtype === 'compact_boundary' && !sys.parent_tool_use_id) this.instructionsReloaded(true);
+    else if (sys.type === 'conversation_reset') this.instructionsReloaded(false);
+    // A Codex session has no SessionStart hook: its next prompt carries the start-reading list after a clear or a
+    // compact, as a Claude session gets it after each (issue #605).
+    if (this.provider === 'codex' && ((sys.type === 'system' && sys.subtype === 'compact_boundary' && !sys.parent_tool_use_id) || sys.type === 'conversation_reset')) {
+      this.startReadingPending = true;
+    }
     if (m.type === 'result' && m.num_turns === 0 && this.shellResultsToSkip > 0) {
       this.shellResultsToSkip--;
       return;
@@ -1643,6 +2445,15 @@ export class Session {
       this.awaitingResumeResult = false;
       if (emptyResume && this.turnOpen) return;
       if (status !== 'idle' && this.pending.size === 0) this.update({ status: 'idle' });
+      // A refused call the session stopped at reaches the person now (issue #548). Only a turn that ended by itself:
+      // one stopped or failed is looked at when the next turn ends.
+      if (m.num_turns > 0 && m.subtype === 'success') {
+        try {
+          this.refusalsAtTurnEnd(this.lastReply);
+        } catch (e) {
+          console.error(`Refusals for session ${this.id}: ${(e as Error).message}`);
+        }
+      }
       // A real turn ended (not the empty one on resume): tell the manager, unless a question already did.
       if (m.num_turns > 0 && !this.askedThisTurn) {
         // Background work or a wake-up means Claude Code starts the next turn itself: a pause, no wake (2026-10-13).
@@ -1704,6 +2515,18 @@ export class Session {
     else if (outcome.kind === 'nothing') this.record('event', { text: 'Nothing to compact yet; the context is unchanged.' });
     else if (outcome.kind === 'ended') this.record('event', { text: 'The session ended during the compact; the context is unchanged.' });
     this.update({ compacting: null });
+    // Ledung's own refresh (issue #546) that didn't go in: said, and not tried again for the same change (no loop).
+    // Then it gets the changed lines as a note, as a working session does (live test: a manager compacted shortly
+    // before had "Not enough messages to compact"). The refresh began at a quiet moment, so the note goes in now.
+    const refreshing = c.requester === REFRESH_REQUESTER && outcome.kind !== 'success' ? this.store.instructionsRefreshing(this.id) : null;
+    if (refreshing) {
+      this.store.setInstructionsRefreshing(this.id, null);
+      this.store.addInbox(this.id, 'ledung', refreshing.note);
+      // The next change is counted from here, as after a note to a working session.
+      const { launched } = this.store.instructionsState(this.id);
+      if (launched !== null) this.store.setInstructionsState(this.id, { held: launched });
+      this.record('event', { text: "Ledung's updated instructions could not be loaded with a compact; the session gets the changed lines as a note instead." });
+    }
     this.management.onCompactEnded(this.id, c, outcome);
   }
 
@@ -1716,6 +2539,81 @@ export class Session {
   }
 
   /**
+   * The one gate every Codex request passes (issue #604): an approval, and a call of a Ledung tool. A Codex session has
+   * no PreToolUse hook, so the hook's checks run here, in its order: the pause and the usage stop hold it, a stop
+   * refuses it, Ledung's unasked tools run, a settings change meets the settings check, then the grants on the person's
+   * word (grantChain), and last the prompt (onPermission). A request the host re-sent after a restart is a prompt
+   * already on screen, and goes straight to it.
+   */
+  private async codexGate(toolName: string, asked: Record<string, unknown>, opts: PermissionOpts): Promise<PermissionAnswer> {
+    // Judged as when it was first asked, so its prompt and any grant from it name the same command (self-check finding 4).
+    if (opts.requestId && this.store.pendingPermissionByRequest(this.id, opts.requestId)) return this.onPermission(toolName, this.codexJudged(toolName, asked).input, opts);
+    const waitFrom = Date.now();
+    await this.whilePaused();
+    await this.whileHeld();
+    if (Date.now() - waitFrom >= 1000) this.turnWaits.push([waitFrom, Date.now()]);
+    // As in the hook (issue #217): a stop releases the waits so the turn can end, but the call they held never runs.
+    if (this.stopping) return { behavior: 'deny', message: 'The session is stopping.' };
+    // Codex settled it itself, or Ledung let go of it while it waited: no prompt for a request nobody waits on.
+    if (opts.signal.aborted) return { behavior: 'deny', message: 'The request was withdrawn.' };
+    if (unaskedTool(toolName, this.alwaysAsked)) return { behavior: 'allow', updatedInput: asked };
+    const { input, cwd } = this.codexJudged(toolName, asked);
+    // A command Ledung allowed after its hook held it (issue #631): its one approval to run outside the sandbox goes on
+    // that decision, not asked again; only in the session's own folder, as the hook saw it.
+    const hookAllowed = toolName === 'Bash' && typeof input.command === 'string' && !('cwd' in input) ? this.hookApprovals.get(input.command) : undefined;
+    if (hookAllowed !== undefined && hookAllowed > Date.now()) {
+      this.hookApprovals.delete(input.command as string);
+      this.record('event', { text: `Allowed on the decision that let it past Ledung's check: ${judgedCall(toolName, input)}.` });
+      return { behavior: 'allow', updatedInput: asked };
+    }
+    let out: Record<string, unknown>;
+    if (SETTINGS_CHANGE_TOOLS.includes(toolName)) {
+      const checked = this.settingsChangeHook(toolName, input);
+      out = this.settingsOnceOnTap(toolName, input, checked, opts.toolUseID, opts.agentID) ?? checked;
+    } else {
+      out = await this.grantChain(toolName, input, opts.toolUseID, { ...(cwd ? { cwd } : {}), ...(opts.agentID ? { agent_id: opts.agentID } : {}) }, true);
+    }
+    // The grants may read GitHub or git for seconds: a stop or a withdrawal meanwhile still opens no prompt (finding 3).
+    if (this.stopping) return { behavior: 'deny', message: 'The session is stopping.' };
+    if (opts.signal.aborted) return { behavior: 'deny', message: 'The request was withdrawn.' };
+    const hook = (out as { hookSpecificOutput?: { permissionDecision?: string; permissionDecisionReason?: string; updatedInput?: Record<string, unknown> } }).hookSpecificOutput;
+    if (hook?.permissionDecision === 'deny') return { behavior: 'deny', message: hook.permissionDecisionReason || 'Ledung refused this call.' };
+    if (hook?.permissionDecision === 'allow') {
+      // Codex runs what it asked, never an input Ledung changed (a merge pinned to the project's repository or a PR's
+      // head): that is refused, saying what would run, rather than allowed and run unpinned.
+      const run = hook.updatedInput?.command;
+      if (typeof run === 'string' && run !== input.command) {
+        this.record('event', { text: `Ledung would allow this ${toolName} call only as \`${run}\`, which Codex can't be made to run instead; declined.` });
+        return { behavior: 'deny', message: `Ledung allows this only as exactly \`${run}\`. Ask for that command, as it is.` };
+      }
+      return { behavior: 'allow', updatedInput: asked };
+    }
+    const answer = await this.onPermission(toolName, input, opts);
+    // The same on the prompt's path, as a second line: awayPermission already refuses a Codex manager's merge that away
+    // mode would pin (#606), so such an allow is never run unpinned.
+    const pinned = answer.behavior === 'allow' ? answer.updatedInput?.command : undefined;
+    if (typeof pinned === 'string' && typeof input.command === 'string' && pinned !== input.command) {
+      return { behavior: 'deny', message: `Ledung allows this only as exactly \`${pinned}\`. Ask for that command, as it is.` };
+    }
+    return answer;
+  }
+
+  /**
+   * What the gate judges of a Codex request (issue #604): a command as its shell wrapper runs it (codexShellCommand), and
+   * its folder apart, as Claude Code gives a call's folder beside its input, so an order or Allow once that names the
+   * command covers it. A folder other than the session's own stays in the input, shown and matched: nothing granted
+   * for a command covers it run elsewhere.
+   */
+  private codexJudged(toolName: string, asked: Record<string, unknown>): { input: Record<string, unknown>; cwd: string | undefined } {
+    if (toolName !== 'Bash' || typeof asked.command !== 'string') return { input: asked, cwd: undefined };
+    const cwd = typeof asked.cwd === 'string' ? asked.cwd : undefined;
+    const unwrapped = codexShellCommand(asked.command, this.codexPlatform);
+    const command = unwrapped ?? asked.command;
+    const own = cwd === undefined || path.resolve(cwd) === path.resolve(this.runner.cwd);
+    return { input: own ? { command } : { command, cwd }, cwd };
+  }
+
+  /**
    * A permission prompt (step 4): covered by a grant → allowed, unless sensitive; otherwise → the
    * session's manager, or the user if it has none. A sensitive one goes to the manager too (issue #51),
    * but only the user allows it, directly or through the manager's question about it.
@@ -1724,10 +2622,25 @@ export class Session {
     toolName: string,
     input: Record<string, unknown>,
     opts: PermissionOpts,
-  ): Promise<PermissionResult> {
+  ): Promise<PermissionAnswer> {
+    // A manager's own call, not a request the host re-sent after a restart (that one is already a prompt on screen):
+    // since issue #308 none of the prompts below may stop its turn and its inbox. Not the Ledung Helper's, whose
+    // approvals stay the card it shows; workers' prompts stay their manager's (Martin 2026-11-13, question #2183).
+    const resent = !!(opts.requestId && this.store.pendingPermissionByRequest(this.id, opts.requestId));
+    const ownManager = !resent && !this.helper && this.store.getSession(this.id)?.role === 'manager';
+    if (ownManager && MANAGER_DECLINED_TOOLS.includes(toolName)) {
+      this.record('event', { text: `Ledung declined ${toolName} from this manager: it asks ${this.userName} with ask_user, so its turn and messages go on.` });
+      return Promise.resolve({ behavior: 'deny', message: declinedMessage(toolName, this.userName) });
+    }
     let route = routePermission(toolName, input, this.sensitiveRules, this.alwaysAsked, () => this.management.grantFor(this.id, toolName, input));
     // A projects' settings change comes here only when the hook asked: the user's alone, never a grant's (issue #306).
     if (SETTINGS_CHANGE_TOOLS.includes(toolName) && !('sensitive' in route)) route = { sensitive: { rule: this.settingsChangeRule(toolName, input) } };
+    // The helper's start_run comes here only when its hook asked: the person's alone, never a grant's or a mode's (#600).
+    if (this.helper?.runStart && RUN_START_TOOLS.includes(toolName) && !('sensitive' in route)) route = { sensitive: { rule: this.helper.runStart.rule(input) } };
+    // A Codex manager's merge is never the judge's, whatever the project's list says (#606): the person's, or away mode's.
+    if (!('sensitive' in route) && ownManager && this.provider === 'codex' && toolName === 'Bash' && typeof input.command === 'string' && MERGE_RE.test(input.command)) {
+      route = { sensitive: { rule: 'a merge is never left to the judge of a Codex manager\'s calls' } };
+    }
     if ('grant' in route) {
       const { grant } = route;
       const who = grant.grantedBy === 'user' ? this.userName : `manager "${this.management.title(grant.grantedBy)}"`;
@@ -1739,15 +2652,244 @@ export class Session {
     // Away mode (issue #35): only a manager's sensitive Bash call, only while the user is away, and not
     // a request the host re-sent after a restart (that one is already a prompt on screen).
     const away = sensitive ? this.away?.current() : null;
-    if (sensitive && away && toolName === 'Bash' && typeof input.command === 'string'
+    if (sensitive && away && (toolName === 'Bash' || toolName === 'PowerShell') && typeof input.command === 'string'
       && !(opts.requestId && this.store.pendingPermissionByRequest(this.id, opts.requestId))) {
       const info = this.store.getSession(this.id);
-      if (info?.role === 'manager') return this.awayPermission(away, input.command, toolName, input, opts, sensitive, null);
+      if (info?.role === 'manager') {
+        // A retry onceOnTap already let through on the person's Allow once, which Claude Code still brings here (its own
+        // checks come first): their Allow, not judged or held again, so no GitHub read and no false "held" away record
+        // (issue #262, code review Minor 1).
+        const granted = opts.toolUseID === undefined ? undefined : this.onceUsedBy.get(opts.toolUseID);
+        if (granted !== undefined) {
+          this.record('event', { text: `A call ${this.userName} allowed (question #${granted}) was asked again by Claude Code; allowed on that answer, not held again.` });
+          return Promise.resolve({ behavior: 'allow', updatedInput: input });
+        }
+        if (toolName === 'Bash') return this.awayPermission(away, input.command, toolName, input, opts, sensitive, null);
+        // Away mode judges Bash only, so a manager's own PowerShell call is always held; since issue #262 it returns at
+        // once too, saying so (Martin 2026-11-13, Ledung question #2179, C: "Bash + PowerShell").
+        const decision: AwayDecision = {
+          kind: 'other', allowed: false, pr: null, repo: null, floors: [],
+          reason: `held for ${this.userName}: away mode judges only Bash commands, so a PowerShell command is always held; a merge or dev ship away mode allows goes through only as one plain Bash command`,
+        };
+        this.awayRecord(this.id, input.command, decision);
+        return Promise.resolve(this.holdForUser(toolName, input, opts, sensitive, decision.reason));
+      }
       // A session its manager started: its dev ship too, recorded in the manager's record (issue #408).
-      const manager = this.shipManager(info, away, input.command);
+      const manager = toolName === 'Bash' ? this.shipManager(info, away, input.command) : null;
       if (manager) return this.awayPermission(away, input.command, toolName, input, opts, sensitive, { managerId: manager, title: info!.title });
     }
+    // A manager's own settings change or sensitive non-shell call (issue #308; Martin 2026-11-13, question #2183 "a — Fix
+    // both kinds"): asked as a question at once, away or present, not a prompt. Its shell calls keep the prompt while
+    // the person is here (#262 returns them only when away mode holds them).
+    if (sensitive && ownManager && toolName !== 'Bash' && toolName !== 'PowerShell') {
+      // A retry the person's Allow once already let through in the hook, which Claude Code still brings here: their
+      // allow, not asked again (as for #262).
+      const granted = opts.toolUseID === undefined ? undefined : this.onceUsedBy.get(opts.toolUseID);
+      if (granted !== undefined) {
+        this.record('event', { text: `A call ${this.userName} allowed (question #${granted}) was asked again by Claude Code; allowed on that answer, not asked again.` });
+        return Promise.resolve({ behavior: 'allow', updatedInput: input });
+      }
+      return Promise.resolve(this.holdForUser(toolName, input, opts, sensitive, sensitive.rule, 'prompt'));
+    }
+    // A Codex manager's own ordinary call: the judge, never a prompt (issue #606, choice A (b)). Only what is not
+    // sensitive, always asked or a settings change gets here: those took the paths above, and the judge never sees one.
+    if (!sensitive && ownManager && this.provider === 'codex') return this.judged(toolName, input, opts);
     return this.askPermission(toolName, input, opts, sensitive);
+  }
+
+  /**
+   * The judge's verdict on a Codex manager's ordinary approval (issue #606): allowed, or referred to the person as a
+   * question at once, so the manager's turn and inbox go on (#262, #308). Either way logged with the call and the
+   * reason, and shown in the transcript. A judge that fails or is stopped refers the call; the request withdrawn
+   * meanwhile (Codex settled it, the session stopping) asks nothing.
+   */
+  private async judged(toolName: string, input: Record<string, unknown>, opts: PermissionOpts): Promise<PermissionAnswer> {
+    const info = this.store.getSession(this.id)!;
+    const req: JudgeRequest = { toolName, input, cwd: this.runner.cwd, project: info.project, title: info.title };
+    let v: JudgeVerdict;
+    try {
+      // A call too long to show the judge whole is the person's: a verdict on part of it would cover the rest (self-check 4).
+      v = judgeInputCut(req) ? { verdict: 'refer', reason: `it is too long for the judge to read whole (over ${JUDGE_INPUT_MAX} characters)` } : await this.judge(req, opts.signal);
+    } catch (e) {
+      v = { verdict: 'refer', reason: `the judge could not decide (${(e as Error).message})` };
+    }
+    if (this.stopping) return { behavior: 'deny', message: 'The session is stopping.' };
+    if (opts.signal.aborted) return { behavior: 'deny', message: 'The request was withdrawn.' };
+    const call = judgedCall(toolName, input);
+    console.log(`Judge of Codex manager ${this.id}: ${v.verdict === 'allow' ? 'allowed' : 'referred'} ${call}: ${v.reason}`);
+    if (!judgeExercised) {
+      judgeExercised = true;
+      exercisedLine(`EXERCISED #606 a Codex manager's ordinary approval decided by the judge (${v.verdict})`);
+    }
+    if (v.verdict === 'allow') {
+      this.record('event', { text: `Allowed by the judge: ${call}. ${v.reason}` });
+      return { behavior: 'allow', updatedInput: input };
+    }
+    this.record('event', { text: `Referred by the judge: ${call}. ${v.reason}` });
+    const rule = `the judge of a Codex manager's ordinary calls referred it to ${this.userName}: ${v.reason}`;
+    // Not sensitive: its question offers the plain Allow always, not "though sensitive" (self-check finding 3).
+    return this.holdForUser(toolName, input, opts, null, rule, 'prompt');
+  }
+
+  /**
+   * The hook's command line (issue #631): this Node running Ledung's hook script. On Windows (issue #639) the path of its
+   * launcher beside the state file, written again here so it names this Node and release; a write that fails leaves
+   * the old launcher, which holds every command if its Node or script is gone, and the start check catches. A launcher
+   * path with a space (the data folder under `C:\Users\Jane Doe`, issue #649) is given by its 8.3 short path.
+   */
+  private async codexHookCommand(): Promise<string> {
+    if (process.platform !== 'win32') return hookCommand(process.execPath, codexHookEntry());
+    const launcher = this.hookStateFile().replace(/\.json$/, '.cmd');
+    try {
+      writeHookLauncher(launcher, hookLauncher(process.execPath, codexHookEntry()));
+    } catch (e) {
+      console.log(`Codex manager ${this.id}: its hook's launcher was not written again (${(e as Error).message})`);
+    }
+    if (WINDOWS_PLAIN_PATH.test(launcher)) return hookCommand(process.execPath, codexHookEntry(), { platform: 'win32', launcher });
+    const short = await windowsShortPath(launcher);
+    return hookCommand(process.execPath, codexHookEntry(), { platform: 'win32', launcher, short });
+  }
+
+  /** The hook's state file (issue #631): in Ledung's data folder, which the session's commands can't read or write. */
+  private hookStateFile(): string {
+    return path.join(userDataDir(), 'codex-hooks', `${this.id.replace(/[^A-Za-z0-9_-]/g, '_')}.json`);
+  }
+
+  /** The hook's state now: the project's sensitive list and the commands still allowed. */
+  private writeHookState(): void {
+    const now = Date.now();
+    for (const [command, until] of this.hookAllowed) if (until <= now) this.hookAllowed.delete(command);
+    writeHookState(this.hookStateFile(), {
+      rules: this.sensitiveRules,
+      allowed: [...this.hookAllowed].map(([command, until]) => ({ command, until })),
+      heldMessage: `Ledung held this command before it ran: it is on the project's sensitive list, so only ${this.userName} can allow it. `
+        + `Ledung asks ${this.userName} and tells you the answer as a message; don't run it another way meanwhile.`,
+    });
+  }
+
+  /**
+   * The project's sensitive list changed (issue #650): every check of this session reads the new one from its next
+   * call, and a Codex manager's hook from its next command, as its state file is written again here. Before, the hook's
+   * file was written only at the start and on an allow, so a pattern added while the manager ran was not held until it
+   * was stopped and resumed. A file that can't be written is taken away instead, so the hook holds every command (it
+   * fails closed) rather than miss a pattern just added; the next write (an allow) brings it back. One that can't be
+   * taken away either leaves the old list, which the manager's transcript says.
+   */
+  setSensitive(rules: Partial<SensitiveRules>): void {
+    this.sensitiveRules = rules;
+    if (!this.hookStateGiven) return;
+    try {
+      this.writeHookState();
+    } catch (e) {
+      let gone = true;
+      try {
+        fs.rmSync(this.hookStateFile(), { force: true });
+      } catch {
+        gone = false;
+      }
+      console.error(`Codex manager ${this.id}: its hook's state file was not written with the new sensitive list (${(e as Error).message}), `
+        + (gone ? 'so the hook holds every command' : 'nor taken away, so the hook keeps the old list'));
+      // Neither: the hook still reads the old list, so a pattern just added is not held. Said where the person reads it
+      // (self-check finding 2), with what applies it.
+      if (!gone) {
+        this.record('event', {
+          text: `Ledung could not give this manager's check of its commands the project's new sensitive list (${(e as Error).message}): `
+            + `until it is stopped and resumed, its commands are checked against the old list.`,
+        });
+      }
+      return;
+    }
+  }
+
+  /** Lets exactly this command past the hook for HOOK_ALLOW_MS, and its one approval to run outside the sandbox. */
+  private allowForHook(command: string): void {
+    const until = Date.now() + HOOK_ALLOW_MS;
+    this.hookAllowed.set(command, until);
+    this.hookApprovals.set(command, until);
+    this.writeHookState();
+  }
+
+  /**
+   * The person's Allow once on a command the hook held (issue #631): used up here, as onceOnTap uses one, and the
+   * command let past the hook, so the manager's retry runs.
+   */
+  private claimHookAnswers(): void {
+    if (this.store.getSession(this.id)?.role !== 'manager') return;
+    const now = Date.now();
+    for (const q of this.store.answeredSince(this.id, now - ONCE_GRANT_MS)) {
+      const r = refusalOf(q);
+      if (!r?.codexHook || typeof r.input.command !== 'string' || !onceGrant([q], this.id, r.toolName, r.input, now)) continue;
+      if (!this.store.useWord(this.id, `q${q.id}`, ONCE_ACTION)) continue;
+      this.record('event', { text: `${this.userName} allowed \`${r.input.command}\` once (question #${q.id}): Ledung's check lets the retry run.` });
+      this.allowForHook(r.input.command);
+    }
+  }
+
+  /** What the hook held since the last look (issue #631): each routed as the approval of a sensitive command would be. */
+  private async codexHookHeld(): Promise<void> {
+    let held: HeldCommand[];
+    try {
+      held = takeHeld(this.hookStateFile());
+    } catch (e) {
+      console.error(`Codex manager ${this.id}: could not read what Ledung's hook held: ${(e as Error).message}`);
+      return;
+    }
+    if (!held.length) return;
+    this.claimHookAnswers();
+    for (const h of held) await this.codexHookRoute(h).catch((e) => console.error(`Codex manager ${this.id}: a held command was not routed: ${(e as Error).message}`));
+  }
+
+  /**
+   * A command the hook held: the grants on the person's word first (an Allow once or Allow always on it, an order, a
+   * merge on the person's answer), then away mode as for any sensitive command of a manager, else a question to the
+   * person at once (#308), since the hook already answered Codex and its turn goes on. An allow lets the command past
+   * the hook and tells the manager to run it again; a hold tells it the question.
+   */
+  private async codexHookRoute(h: HeldCommand): Promise<void> {
+    if (this.stopping) return;
+    const input = { command: h.command };
+    const opts: PermissionOpts = {
+      signal: new AbortController().signal, toolUseID: h.toolUseId || undefined, requestId: `${HOOK_REQUEST}${h.toolUseId || randomUUID()}`,
+      choices: { session: false, denyEndsTurn: false },
+    };
+    this.record('event', { text: `Ledung's check held \`${h.command}\` before Codex ran it: it is on the project's sensitive list.` });
+    console.log(`Ledung's hook held a command of Codex manager ${this.id}: ${judgedCall('Bash', input)}`);
+    const out = await this.grantChain('Bash', input, opts.toolUseID, {}, true);
+    const hook = (out as { hookSpecificOutput?: { permissionDecision?: string; permissionDecisionReason?: string; updatedInput?: Record<string, unknown> } }).hookSpecificOutput;
+    let why: string | null = null;
+    if (hook?.permissionDecision === 'allow') {
+      // Codex runs only what it sent (#604): a grant that would run another command is no allow for this one.
+      const run = hook.updatedInput?.command;
+      if (typeof run === 'string' && run !== h.command) {
+        this.store.addInbox(this.id, 'ledung', `Ledung allows \`${h.command}\` only as exactly \`${run}\`. Ask for that command, as it is.`);
+        return;
+      }
+      why = hook.permissionDecisionReason ?? 'allowed by Ledung';
+    } else {
+      const sensitive = matchSensitive('Bash', input, this.sensitiveRules, this.alwaysAsked) ?? { rule: "the project's sensitive list" };
+      const away = this.away?.current();
+      const answer = away
+        ? await this.awayPermission(away, h.command, 'Bash', input, opts, sensitive, null)
+        : this.holdForUser('Bash', input, opts, sensitive, sensitive.rule, 'prompt');
+      if (answer.behavior === 'deny') {
+        this.store.addInbox(this.id, 'ledung', answer.message);
+        return;
+      }
+      why = `allowed by ${away ? 'away mode' : this.userName}`;
+    }
+    this.allowForHook(h.command);
+    this.store.addInbox(this.id, 'ledung', `Ledung's check held \`${h.command}\`, and it is now ${why.replace(/^Allowed by Ledung: /, '').replace(/\.$/, '')}. Run it again, exactly as it is.`);
+  }
+
+  /** Codex as the judge (issue #606): one `codex exec` with the program, sign-in folder and deny list this start checked. */
+  private async codexJudge(req: JudgeRequest, signal: AbortSignal): Promise<JudgeVerdict> {
+    const settings = this.codex?.settings();
+    if (!settings || !this.codexProgram || !this.codexDenied) return { verdict: 'refer', reason: 'the judge is not available in this session' };
+    const answer = await runCodexJudge({
+      program: this.codexProgram, home: settings.home, model: settings.model, cwd: this.runner.cwd, denied: this.codexDenied,
+      prompt: judgePrompt(req), schema: JUDGE_SCHEMA as unknown as Record<string, unknown>, signal,
+    });
+    return parseVerdict(answer);
   }
 
   /**
@@ -1774,22 +2916,80 @@ export class Session {
     opts: PermissionOpts,
     sensitive: { rule: string },
     fromSession: { managerId: string; title: string } | null,
-  ): Promise<PermissionResult> {
+  ): Promise<PermissionAnswer> {
     // A merge the PreToolUse hook already decided and recorded (issue #133): not asked of GitHub, nor recorded, twice.
     // Only a held one: one the hook allowed is judged again here, in case Back was pressed since.
     const kept = !fromSession && opts.toolUseID ? this.awayDecided.get(opts.toolUseID) : undefined;
     const held = kept && !kept.allowed ? kept : undefined;
-    const decision = held ?? await this.awayDecision(away, command, opts.toolUseID);
+    let decision = held ?? await this.awayDecision(away, command, opts.toolUseID);
+    // Codex runs only the command it asked (#604), never the pinned one: an allowed merge runs for a Codex manager only
+    // when it was sent pinned already, to the PR's link and the head its floors were read at; otherwise it is refused,
+    // saying that command, and recorded as held (issue #606, away-mode Done bullets).
+    const pinnedOnlyAs = decision.allowed && this.provider === 'codex' && decision.command && decision.command !== command ? decision.command : null;
+    if (pinnedOnlyAs) {
+      decision = { ...decision, allowed: false, reason: `held for ${this.userName}: away mode runs this merge only pinned, and Codex runs only the command it sent; send exactly \`${pinnedOnlyAs}\`` };
+    }
     if (!held) {
-      if (fromSession) this.away?.record(fromSession.managerId, command, { ...decision, reason: `${decision.reason} (run by its session "${fromSession.title}")` });
-      else this.away?.record(this.id, command, decision);
+      if (fromSession) this.awayRecord(fromSession.managerId, command, { ...decision, reason: `${decision.reason} (run by its session "${fromSession.title}")` });
+      else this.awayRecord(this.id, command, decision);
+    }
+    if (pinnedOnlyAs) {
+      this.record('event', { text: `Away mode would allow this merge only as \`${pinnedOnlyAs}\`, which Codex can't be made to run instead; declined, and the manager told that command.` });
+      return { behavior: 'deny', message: `Ledung allows this only as exactly \`${pinnedOnlyAs}\`. Ask for that command, as it is.` };
     }
     if (decision.allowed) {
       this.record('event', { text: decision.reason });
       this.allowedBy.away(opts.toolUseID, decision.reason);
       return { behavior: 'allow', updatedInput: pinnedInput(input, decision) };
     }
+    // A manager's own held call returns at once as a question (issue #262), so its turn and inbox go on. Not when the
+    // person came back meanwhile (the floor read takes up to 20 s): then they are here, and get the prompt as before.
+    // A session's held dev ship stays a prompt to its manager (#408), whose turn it doesn't hold.
+    if (!fromSession && this.away?.current()) return this.holdForUser(toolName, input, opts, sensitive, decision.reason);
     return this.askPermission(toolName, input, { ...opts, decisionReason: [opts.decisionReason, `Away mode ${decision.reason}.`].filter(Boolean).join(' · ') }, sensitive);
+  }
+
+  /**
+   * A manager's own sensitive call away mode held (issue #262; Martin 2026-11-13, Ledung questions #2174 and #2179):
+   * denied at once, so the manager's turn goes on and ends and its inbox is delivered, instead of a prompt that holds
+   * both until the person answers (nine nights, about 37 hours, in the issue's evidence). The person is asked the
+   * refusal's question (#104, #225): Allow once, Allow always though sensitive, Deny, signed with the passkey on the
+   * phone like any refusal question (server: details.refusal). On Allow once, onceOnTap lets the manager's exact retry
+   * through, once. The same call while its question is open raises no second one. (A retry onceOnTap already let
+   * through never gets here: onPermission allows it before away mode judges it.)
+   * Since issue #308 also a manager's own settings change or sensitive non-shell call (`held` 'prompt'), away or
+   * present, with the rule its prompt would have shown as the reason.
+   */
+  private holdForUser(toolName: string, input: Record<string, unknown>, opts: PermissionOpts, sensitive: { rule: string } | null, reason: string, held: 'away' | 'prompt' = 'away'): PermissionAnswer {
+    const byAgent = !!opts.agentID;
+    // The manager is told what the question is (issue #308: a call that would have been a prompt) or why it was held.
+    const told = (id: number, again = false) => (held === 'prompt' ? askedMessage(id, reason, this.userName, again) : heldMessage(id, reason, this.userName, again));
+    const open = this.store.refusalQuestions(this.id).find((q) => {
+      const r = refusalOf(q);
+      return !!r && q.status === 'open' && !r.byHand && sameCall(r, toolName, input) && (r.byAgent ?? false) === byAgent;
+    });
+    if (open) {
+      this.record('event', { text: held === 'prompt'
+        ? `The same call again; it still waits for ${this.userName}'s allow as question #${open.id}.`
+        : `Away mode held the same call again; it still waits for ${this.userName} as question #${open.id}.` });
+      return { behavior: 'deny', message: told(open.id, true) };
+    }
+    const info = this.store.getSession(this.id)!;
+    const always = alwaysOffer(toolName, input, false, sensitive?.rule ?? null);
+    const refusal: RefusalDetails = {
+      toolName, input, reason, toolUseId: opts.toolUseID ?? '', held,
+      ...(opts.requestId?.startsWith(HOOK_REQUEST) ? { codexHook: true } : {}),
+      ...(byAgent ? { byAgent } : {}), ...(always ? { always } : {}), ...(always === 'sensitive' && sensitive ? { sensitiveRule: sensitive.rule } : {}),
+      ...this.describedTool(toolName),
+    };
+    const asked = refusalQuestion(refusal, { title: info.title, project: info.project }, this.management.questionTiers(this.id)[0]);
+    const q = this.store.createQuestion({ sessionId: this.id, question: asked.question, options: asked.options, addressedTo: 'user', details: asked.details });
+    this.record('event', { text: held === 'prompt'
+      ? `A ${toolName} call that needs ${this.userName}'s allow did not run; Ledung asked ${this.userName} (question #${q.id}) instead of a prompt.`
+      : `Away mode held a ${toolName} call; it did not run, and Ledung asked ${this.userName} (question #${q.id}).` });
+    this.record('question', { questionId: q.id });
+    this.publish({ type: 'question', question: q });
+    return { behavior: 'deny', message: told(q.id) };
   }
 
   /** The prompt: to the manager, or the user if it has none; a sensitive one only the user allows (issue #51). */
@@ -1798,7 +2998,7 @@ export class Session {
     input: Record<string, unknown>,
     opts: PermissionOpts,
     sensitive: { rule: string } | null,
-  ): Promise<PermissionResult> {
+  ): Promise<PermissionAnswer> {
     // A request the host re-sent after a restart is the one already on screen.
     const existing = opts.requestId ? this.store.pendingPermissionByRequest(this.id, opts.requestId) : undefined;
     const id = existing?.id ?? randomUUID();
@@ -1807,15 +3007,15 @@ export class Session {
     } else {
       const permission = this.store.createPermission({
         id, sessionId: this.id, toolName, input, title: opts.title ?? null, reason: opts.decisionReason ?? null, requestId: opts.requestId,
-        addressedTo: this.management.addresseeFor(this.id), sensitive: sensitive?.rule ?? null,
+        addressedTo: this.management.addresseeFor(this.id), sensitive: sensitive?.rule ?? null, choices: opts.choices,
       });
       this.record('permission', { permissionId: id, toolName, input, title: permission.title, reason: permission.reason });
       this.publish({ type: 'permission', permission });
       this.management.onPermissionAsked(permission);
     }
     this.update({ status: 'waiting' });
-    return new Promise<PermissionResult>((resolve) => {
-      this.pending.set(id, { toolName, input, resolve, suggestions: opts.suggestions, sensitive: !!sensitive, toolUseID: opts.toolUseID });
+    return new Promise<PermissionAnswer>((resolve) => {
+      this.pending.set(id, { toolName, input, resolve, suggestions: opts.suggestions, sensitive: !!sensitive, toolUseID: opts.toolUseID, noSession: opts.choices?.session === false });
       opts.signal.addEventListener('abort', () => {
         // On a restart the request stays waiting: the host re-sends it to the next Ledung.
         if (this.detaching) this.pending.delete(id);
@@ -1834,21 +3034,18 @@ export class Session {
     if (!p) return false;
     if (decision.behavior === 'allow') {
       // What the user allowed, with what its prompt showed, so the tool saves only that (review of #306, M2).
-      if (SETTINGS_CHANGE_TOOLS.includes(p.toolName)) {
-        const shown = this.store.getPermission(permissionId)?.sensitive ?? null;
-        if (USAGE_PUBLISH_TOOLS.includes(p.toolName)) this.management.noteApprovedUsagePublish(this.id, p.input, shown);
-        else if (BASICS_TOOLS.includes(p.toolName)) this.management.noteApprovedBasics(this.id, p.input, shown);
-        else if (LEDUNG_SETTING_TOOLS.includes(p.toolName)) this.management.noteApprovedLedungSetting(this.id, p.input, shown);
-        else this.management.noteApprovedSettings(this.id, p.input, shown);
-      }
+      if (SETTINGS_CHANGE_TOOLS.includes(p.toolName)) this.noteApproved(p.toolName, p.input, this.store.getPermission(permissionId)?.sensitive ?? null);
+      // The start the person allowed, so start_run may start exactly that one (#600).
+      if (RUN_START_TOOLS.includes(p.toolName)) this.helper?.runStart?.approved(p.input);
       const updatedInput = decision.answers ? { ...p.input, answers: decision.answers } : p.input;
-      const scope = decision.scope === 'session' && !p.sensitive && !decision.answers ? 'session' : 'once';
-      let updatedPermissions: PermissionUpdate[] | undefined;
+      // Not where the agent offers no "this session" (a Codex approval without one, #579): Allow once.
+      const scope = decision.scope === 'session' && !p.sensitive && !p.noSession && !decision.answers ? 'session' : 'once';
+      let updatedPermissions: GrantRule[] | undefined;
       if (scope === 'session') {
         const suggested = rulesFromSuggestions(p.suggestions);
         const rules = suggested.length ? suggested : [exactRule(p.toolName, p.input)];
         for (const r of rules) this.store.addGrant(this.id, r.toolName, r.ruleContent, by);
-        updatedPermissions = asSessionUpdate(rules);
+        updatedPermissions = rules;
         this.record('event', { text: `Allowed for the rest of this session: ${rules.map(describeRule).join(', ')}` });
       }
       return this.finishPermission(permissionId, 'allowed', by, null, { behavior: 'allow', updatedInput, updatedPermissions }, decision.answers, scope);
@@ -1857,12 +3054,20 @@ export class Session {
     return this.finishPermission(permissionId, 'denied', by, message, { behavior: 'deny', message });
   }
 
+  /** The person allowed this settings change, as `shown` named it: the tool may then loosen exactly that (#306, M2). */
+  private noteApproved(toolName: string, input: unknown, shown: string | null): void {
+    if (USAGE_PUBLISH_TOOLS.includes(toolName)) this.management.noteApprovedUsagePublish(this.id, input, shown);
+    else if (BASICS_TOOLS.includes(toolName)) this.management.noteApprovedBasics(this.id, input, shown);
+    else if (LEDUNG_SETTING_TOOLS.includes(toolName)) this.management.noteApprovedLedungSetting(this.id, input, shown);
+    else this.management.noteApprovedSettings(this.id, input, shown);
+  }
+
   private finishPermission(
     id: string,
     status: 'allowed' | 'denied' | 'cancelled',
     by: string,
     message: string | null,
-    result?: PermissionResult,
+    result?: PermissionAnswer,
     answers?: Record<string, string>,
     scope: 'once' | 'session' | null = null,
   ): boolean {
@@ -1899,7 +3104,7 @@ export class Session {
    */
   private ask(
     question: string, options: string[] | null, aboutQuestion: number | null, aboutRequest: string | null = null, details: QuestionDetails | null = null, shotInput?: ShotInput[],
-    sources: AttachedSource[] | null = null,
+    sources: AttachedSource[] | null = null, written = false,
   ) {
     // Checked first, so a question without a valid tier is refused before anything else happens (issue #96).
     details = this.management.withTier(this.id, details);
@@ -1910,13 +3115,15 @@ export class Session {
       ({ question, options } = this.management.requestQuestion(this.id, aboutRequest, question));
       details = { tier, ...(rank !== undefined ? { rank } : {}), ...(refs?.length ? { refs } : {}) };
     }
-    // A review's evidence files are checked like screenshots, and its text names them as stored (docs/steps/pr-review.md).
-    const review = aboutRequest ? undefined : details.review;
-    if (review?.evidence) {
-      details = { ...details, review: { ...review, evidence: this.management.reviewEvidence(this.id, review.evidence) } };
-      question = questionText(undefined, details);
+    // Evidence files are checked like screenshots (docs/steps/pr-review.md; any question's since issue #576), and a text
+    // Ledung wrote from the fields names them as stored. An older stored shape (review.evidence) never comes here.
+    const files = aboutRequest ? [] : details.evidenceFiles ?? [];
+    if (files.length) {
+      details = { ...details, evidenceFiles: this.management.evidence(this.id, files) };
+      if (written) question = questionText(undefined, details);
     }
-    const shots = aboutRequest || review ? null : this.management.screenshots(this.id, shotInput, aboutQuestion);
+    // A review keeps its screenshots: since #502 the two make one request (acceptance round 1 found them dropped here).
+    const shots = aboutRequest ? null : this.management.screenshots(this.id, shotInput, aboutQuestion);
     // What it had just before asking, kept with the question so "the points above" stay on its page (issue #368);
     // left out when it attached what it points at (issue #369), unless none of that could be fetched.
     const attached = !!sources?.some((s) => !('error' in s));
@@ -1973,6 +3180,12 @@ export class Session {
     this.turnWaits = [];
     this.store.setTurnStart(this.id, this.turnStartedAt);
     this.gate.started(this.id, trigger, this.turnStartedAt);
+    this.ranInTurn = false;
+    try {
+      this.markRefusalsMovedOn(this.turnStartedAt);
+    } catch (e) {
+      console.error(`Refusals for session ${this.id}: ${(e as Error).message}`);
+    }
   }
 
   private endTurn(): void {
@@ -1996,7 +3209,7 @@ export class Session {
    * its turn ends (onMessage calls this on every result).
    */
   deliver(force = false): void {
-    if (!this.q || this.stopping || this.detaching || this.pending.size) return;
+    if (!this.agent || this.stopping || this.detaching || this.pending.size) return;
     // 'starting' counts as free: a session that hasn't had its first message yet is waiting for one.
     const info = this.store.getSession(this.id);
     const status = info?.status;
@@ -2006,8 +3219,10 @@ export class Session {
     // arrives in the fresh conversation.
     const waiting = this.store.undeliveredInbox(this.id);
     // A compact waits in line the same way, with no countdown (decided 2026-10-13).
-    const clearAt = waiting.findIndex((i) => isClear(i.source) || isCompact(i.source));
+    // A restart (restart_self, issue #597) waits in line the same way, with the clear's countdown.
+    const clearAt = waiting.findIndex((i) => isClear(i.source) || isCompact(i.source) || isRestart(i.source));
     const compacting = clearAt === 0 && isCompact(waiting[0]!.source);
+    const restarting = clearAt === 0 && isRestart(waiting[0]!.source);
     const clearing = clearAt === 0 && !compacting;
     const heldEntries = clearAt >= 0 ? [] : this.store.heldMessages(this.id);
     const held = heldEntries.map(heldText);
@@ -2050,6 +3265,10 @@ export class Session {
       this.startCompact(waiting[0]!);
       return;
     }
+    if (restarting && !heldByJob) {
+      this.restartNow(waiting[0]!);
+      return;
+    }
     if (clearing && !heldByJob) {
       this.store.markInboxDelivered([waiting[0]!.id]);
       this.record('event', { text: 'Conversation cleared.' });
@@ -2061,13 +3280,13 @@ export class Session {
       this.beginTurn('manager');
       return;
     }
-    const { userText: deliveredText, context } = buildDelivery(this.userName, answers, inbox, (id) => this.management.title(id), (id) => this.store.getOrder(id));
+    const { userText: deliveredText, context, quotable } = buildDelivery(this.userName, answers, inbox, (id) => this.management.title(id), (id) => this.store.getOrder(id));
     this.store.markDelivered(answers.map((a) => a.id));
     this.store.markInboxDelivered(inbox.map((i) => i.id));
     this.store.setHeldMessages(this.id, []);
     // Simon's held messages are already in the history (send() stored them); only Ledung's part is new.
     if (answers.length || inbox.length) {
-      this.record('user', { text: deliveredText, from: 'ledung', answerTo: answers.map((a) => a.id), context: context || undefined });
+      this.record('user', { text: deliveredText, from: 'ledung', answerTo: answers.map((a) => a.id), context: context || undefined, ...(quotable !== undefined ? { quotable } : {}) });
     }
     if (status === 'queued') this.record('event', { text: force ? `Started now by ${this.userName}, above the limit.` : 'A place came free; starting.' });
     const userText = [...held, deliveredText].filter(Boolean).join('\n\n');
@@ -2085,15 +3304,49 @@ export class Session {
     for (const a of answers) this.publish({ type: 'question', question: this.store.getQuestion(a.id)! });
   }
 
+  /**
+   * A restart's countdown is over (restart_self, issue #597): the gate stops this process and resumes the conversation in a
+   * new one, which loads the tool list, profile and settings as they are now; the note after it waits for that one. A
+   * restart asked before this process was launched (the person stopped and resumed it meanwhile) is already done.
+   */
+  private restartNow(item: { id: number; createdAt: number }): void {
+    // A person's "!" command would be ended by the stop: the restart waits for it, as a lockdown restart does (code
+    // review of #395, finding 2; self-check of #597). Its end delivers again.
+    if (this.shellRun) {
+      if (!this.restartWaitSaid) this.record('event', { text: 'The restart waits for the running "!" command to end.' });
+      this.restartWaitSaid = true;
+      return;
+    }
+    this.restartWaitSaid = false;
+    this.store.markInboxDelivered([item.id]);
+    if (this.clearTimer) clearTimeout(this.clearTimer);
+    this.clearTimer = null;
+    this.update({ clearDue: null, clearKind: null });
+    if (item.createdAt < this.launchedAt) {
+      this.record('event', { text: 'Restart not needed: the session was started again since it asked.' });
+      this.deliver();
+      return;
+    }
+    if (!this.gate.restart) {
+      this.record('event', { text: 'Restart not possible here; the session keeps running as it is.' });
+      this.deliver();
+      return;
+    }
+    this.record('event', { text: 'Restarting at its own request; the conversation is kept.' });
+    this.gate.restart(this.id);
+  }
+
   /** Pushes /compact (with the note, labelled) as if typed; the note after it waits for the outcome. */
   private startCompact(item: { id: number; source: string; text: string }): void {
     const requester = compactRequester(item.source);
     const note = item.text.trim() || null;
-    const who = requester === this.id ? 'the session itself' : `manager "${this.management.title(requester)}"`;
+    const who = requester === this.id ? 'the session itself'
+      : requester === REFRESH_REQUESTER ? 'Ledung, to load its updated instructions (#546)'
+        : `manager "${this.management.title(requester)}"`;
     const compacting: CompactingInfo = { requester, startedAt: Date.now(), note };
     this.store.markInboxDelivered([item.id]);
     this.record('event', { text: `Compact requested by ${who}.${note ? ` Note for the summary: ${note}` : ''}` });
-    const trigger = requester === this.id ? 'ledung' : 'manager';
+    const trigger = requester === this.id || requester === REFRESH_REQUESTER ? 'ledung' : 'manager';
     this.usage.startTurn(trigger);
     this.pushInput(compactCommand(note, who, this.userName));
     this.lastActivity = Date.now();
@@ -2124,9 +3377,10 @@ export class Session {
     let due = info.clearDue;
     if (due == null) {
       const { seconds } = parseClear(item.source);
+      const restart = isRestart(item.source);
       due = Date.now() + seconds * 1000;
-      this.update({ clearDue: due });
-      this.record('event', { text: `${item.text} Clearing in ${seconds} s; Cancel keeps the conversation.` });
+      this.update({ clearDue: due, clearKind: restart ? 'restart' : null });
+      this.record('event', { text: restart ? `${item.text} Restarting in ${seconds} s; Cancel keeps it running as it is.` : `${item.text} Clearing in ${seconds} s; Cancel keeps the conversation.` });
     }
     const left = due - Date.now();
     if (left <= 0) return false;
@@ -2135,19 +3389,20 @@ export class Session {
     return true;
   }
 
-  /** Cancels a waiting clear and the note meant for after it; whoever asked is told. False if none waits. */
+  /** Cancels a waiting clear or restart and the note meant for after it; whoever asked is told. False if none waits. */
   cancelClear(by: string): boolean {
     const waiting = this.store.undeliveredInbox(this.id);
-    const at = waiting.findIndex((i) => isClear(i.source));
+    const at = waiting.findIndex((i) => isClear(i.source) || isRestart(i.source));
     if (at < 0) return false;
+    const restart = isRestart(waiting[at]!.source);
     const drop = [waiting[at]!.id];
     if (waiting[at + 1]?.source === CLEAR_NOTE_SOURCE) drop.push(waiting[at + 1]!.id);
     this.store.markInboxDelivered(drop);
     if (this.clearTimer) clearTimeout(this.clearTimer);
     this.clearTimer = null;
-    this.update({ clearDue: null });
-    this.record('event', { text: `Clear cancelled by ${by}; the conversation is kept.` });
-    this.management.onClearCancelled(this.id, parseClear(waiting[at]!.source).requester, by);
+    this.update({ clearDue: null, clearKind: null });
+    this.record('event', { text: restart ? `Restart cancelled by ${by}; the session keeps running as it is.` : `Clear cancelled by ${by}; the conversation is kept.` });
+    this.management.onClearCancelled(this.id, parseClear(waiting[at]!.source).requester, by, restart ? 'restart' : 'clear');
     this.deliver();
     return true;
   }
@@ -2160,7 +3415,7 @@ export class Session {
   /** images: names of the person's images uploaded for this message (issue #128), checked by the manager. */
   send(text: string, here = false, images: string[] = []): void {
     // A new session waiting for memory to start holds the person's messages for its start (acceptance test, finding 3).
-    if (this.stopping || (!this.q && !this.waitingToStart)) throw new Error('The session is not running.');
+    if (this.stopping || (!this.agent && !this.waitingToStart)) throw new Error('The session is not running.');
     const info = this.store.getSession(this.id)!;
     // A chat starts as "New chat" (issue #211); either is named after the first message.
     // Claude reads a locked secret's token as its name and variable, never the value (issue #468).
@@ -2188,7 +3443,7 @@ export class Session {
    * during a turn, when that turn ends. Throws at once when it can't start; the promise is its end.
    */
   runShell(command: string, kind: ShellKind, timeoutMs = SHELL_TIMEOUT_MS): Promise<void> {
-    if (!this.q || this.stopping || this.detaching) throw new Error('The session is not running.');
+    if (!this.agent || this.stopping || this.detaching) throw new Error('The session is not running.');
     if (this.shellRun) throw new Error('A "!" command is still running in this session; wait for it or stop it.');
     // A locked secret's token is its variable there, and its value is in the environment (issue #468).
     const powershell = this.runner.kind === 'local' && process.platform === 'win32' && kind === 'powershell';
@@ -2204,6 +3459,8 @@ export class Session {
   private async shellEnded(command: string, shellName: string, run: ShellRun, timeoutMs: number): Promise<void> {
     const r = await run.done;
     this.shellRun = null;
+    // A restart that waited for this command may go now (restart_self, #597).
+    if (this.restartWaitSaid) setImmediate(() => this.deliver());
     const toClaude = r.cut !== 'restart' && !this.stopping && !this.detaching;
     const block: ShellBlock = {
       command, shell: shellName, cwd: this.runner.cwd, stdout: r.stdout, stderr: r.stderr, exitCode: r.exitCode, cut: r.cut,
@@ -2306,10 +3563,174 @@ export class Session {
 
   /** Changes how permission prompts are handled, immediately, even mid-turn. */
   async setPermissionMode(mode: PermissionMode, by: string): Promise<void> {
-    if (!this.q || this.stopping) throw new Error('The session is not running.');
-    await this.q.setPermissionMode(mode);
+    if (!this.agent || this.stopping) throw new Error('The session is not running.');
+    await this.agent.setPermissionMode(mode);
     this.record('event', { text: `Permission mode set to ${PERMISSION_MODE_LABELS[mode]} by ${by === 'user' ? this.userName : by}.` });
     this.update({ permissionMode: mode });
+  }
+
+  /**
+   * The PreToolUse hook's grants, after its checks: a merge on the person's answer, their word, Allow once, Allow
+   * always, an order, away mode's merge; else the sensitive check. Each returns the hook's answer.
+   */
+  private async grantChain(toolName: string, toolInput: Record<string, unknown>, toolUseId: string | undefined, input: unknown, fixed = false): Promise<Record<string, unknown>> {
+    const shellAt = (input as { cwd?: unknown }).cwd;
+    if (toolName === 'Bash' && toolUseId && typeof shellAt === 'string') {
+      this.shellFolders.set(toolUseId, shellAt);
+      // A prompt or a refusal comes right after its call: the latest few hundred are plenty.
+      if (this.shellFolders.size > 300) this.shellFolders.delete(this.shellFolders.keys().next().value!);
+    }
+    // A subagent's call: every grant on the person's word below is the session's own (issues #146, #150).
+    const agentId = (input as { agent_id?: string }).agent_id;
+    const merge = await this.mergeOnAnswer(toolName, toolInput, toolUseId, agentId, fixed);
+    if (merge) return merge;
+    const named = this.settingsOnWord(toolName, toolInput, toolUseId, agentId);
+    if (named) return named;
+    const once = this.onceOnTap(toolName, toolInput, toolUseId, agentId);
+    if (once) return once;
+    const always = this.alwaysOnRule(toolName, toolInput, toolUseId);
+    if (always) return always;
+    const ordered = await this.onOrder(toolName, toolInput, toolUseId, agentId, fixed);
+    if (ordered) return ordered;
+    // Not for Codex (#604): the hook pins what it allows, which Codex can't run. A Codex manager's merge is decided on the
+    // prompt's path instead (awayPermission, #606), which has no classifier to get ahead of.
+    const awayMerge = fixed ? null : await this.awayMergeHook(toolName, toolInput, toolUseId, agentId);
+    if (awayMerge) return awayMerge;
+    return sensitiveHookOutput(toolName, toolInput, this.sensitiveRules, this.alwaysAsked);
+  }
+
+  // --- Other trackers (issue #513 part 3) ----------------------------------------------------------------------
+
+  /** A write tool of another server, by full name; the list is asked again for a tool it didn't name, at most every 30 s. */
+  private async trackerWrite(toolName: string): Promise<WriteTool | null> {
+    const known = this.trackerWrites.get(toolName);
+    const claude = this.claude;
+    if (known || this.trackerListed.has(toolName) || !claude || Date.now() - this.trackerListedAt < 30_000) return known ?? null;
+    this.trackerListedAt = Date.now();
+    const list = await mcpServerList(claude.query, 5000) as ListedServer[];
+    this.trackerWrites = writeToolsOf(list, [LEDUNG_SERVER]);
+    this.trackerListed = new Set(list.flatMap((sv) => (Array.isArray(sv?.tools) ? sv.tools as { name?: unknown }[] : [])
+      .map((t) => `mcp__${String(sv.name).replace(/[^a-zA-Z0-9_-]/g, '_')}__${String(t?.name)}`)));
+    return this.trackerWrites.get(toolName) ?? null;
+  }
+
+  /**
+   * Another server's write tool passing (design, "Other trackers"): noted for recording while the project records,
+   * and its chosen field signed with the other-trackers text. The tool's first call with that text set is asked
+   * about afterwards, in the project's settings, and goes through unsigned (open choice 1a). The signed input, or
+   * null. Any failure: null, and the call goes as it was.
+   */
+  private async trackerStep(toolName: string, input: Record<string, unknown>, toolUseId: string | undefined): Promise<{ input: Record<string, unknown>; field: string } | null> {
+    if (!this.signature || !toolUseId || !toolName.startsWith('mcp__') || toolName.startsWith(`mcp__${LEDUNG_SERVER}__`)) return null;
+    try {
+      const write = await this.trackerWrite(toolName);
+      if (!write) return null;
+      const launch = await this.signature();
+      const project = this.store.getSession(this.id)!.project;
+      const record = launch.record !== false;
+      const text = trackerText(launch, this.signatureModel ?? modelDisplayName(this.model ?? this.defaultModel));
+      const run = launch.values.run || null;
+      let field: string | null = null;
+      let signedBody: string | null = null;
+      // Nothing is asked or signed with the text empty or Off; the tool needs a string field to sign.
+      const fields = stringFields(input);
+      if (text && fields.length) {
+        const known = this.store.trackerTool(project, toolName);
+        if (!known?.answered) {
+          if (this.store.noteTrackerTool(project, toolName, write.label, fields)) this.trackerAsked?.(project);
+        } else if (known.field && typeof input[known.field] === 'string') field = known.field;
+      }
+      const target = targetOf(input, field);
+      const hash = field ? bodyHash(input[field] as string) : null;
+      if (field && hash && !this.store.trackerRepeat(project, toolName, target, hash, Date.now() - 24 * 3600 * 1000)) {
+        signedBody = signTrackerBody(input[field] as string, text, run, write.marker);
+      }
+      if (!record && !signedBody) return null;
+      if (this.trackerCalls.size > 300) this.trackerCalls.delete(this.trackerCalls.keys().next().value!);
+      this.trackerCalls.set(toolUseId, { project, sessionId: this.id, run, server: write.server, tool: toolName, target, signed: !!signedBody, bodyHash: hash, listed: record });
+      return signedBody && field ? { input: { ...input, [field]: signedBody }, field } : null;
+    } catch (e) {
+      console.error(`Tracker signature for session ${this.id}: ${(e as Error).message}`);
+      return null;
+    }
+  }
+
+  /** A tracker write ran (or failed: it may still have reached the site): recorded, with any link in its result. */
+  private trackerRan(toolUseId: string | undefined, ok: boolean, response: unknown): void {
+    const call = toolUseId ? this.trackerCalls.get(toolUseId) : undefined;
+    if (!call) return;
+    this.trackerCalls.delete(toolUseId!);
+    try {
+      this.store.addTrackerPost({ ...call, url: ok ? urlIn(response) : null, ok });
+    } catch (e) {
+      console.error(`Tracker post of session ${this.id} not recorded: ${(e as Error).message}`);
+    }
+  }
+
+  /**
+   * Claude Code's `attribution` for this session from its project's signature (issue #513), and the stand-in gh's
+   * file (part 2), {model} filled with the model it runs: Claude Code's init names it; before that, the one asked
+   * for. undefined: no signature here (chats, the Helper), or it couldn't be read, and Claude Code's own lines stay.
+   */
+  private async signatureNow(): Promise<{ attribution: false | { commit: string; pr: string }; standIn: Omit<StandInSession, 'real'> } | undefined> {
+    if (!this.signature) return undefined;
+    try {
+      const launch = await this.signature();
+      const ran = this.store.getSession(this.id)?.model ?? undefined;
+      const name = modelDisplayName(this.agent ? ran ?? this.model : this.model ?? this.defaultModel ?? ran);
+      const setting = attributionSetting(launch, name);
+      this.signatureModel = name;
+      const standIn = { texts: standInTexts(launch, name), record: launch.record !== false, run: launch.values.run || null };
+      return { attribution: setting, standIn };
+    } catch (e) {
+      console.error(`Signature for session ${this.id}: ${(e as Error).message}`);
+      return undefined;
+    }
+  }
+
+  /**
+   * The environment with the stand-in gh first on PATH (issue #513 part 2): local sessions of a project (not chats,
+   * the Helper, containers, or Level B's sandbox, whose reach to a temp folder isn't Ledung's to assume). Left out
+   * when the project neither records nor signs on GitHub, or there is no real gh; a failure to write it, too: the
+   * session then simply has the real gh.
+   */
+  private withGhStandIn(env: Record<string, string>, standIn: Omit<StandInSession, 'real'> | undefined): Record<string, string> {
+    this.ghStandIn = false;
+    if (!standIn || this.airgap || this.store.getSession(this.id)!.runner !== 'local') return env;
+    const t = standIn.texts;
+    if (!standIn.record && !t.newIssue && !t.issueComment && !t.prComment) return env;
+    try {
+      const dir = installStandIn({ dataDir: userDataDir(), sessionId: this.id, env, session: standIn });
+      if (!dir) return env;
+      this.ghStandIn = true;
+      return withStandIn(env, dir);
+    } catch (e) {
+      console.error(`Stand-in gh for session ${this.id} not written: ${(e as Error).message}`);
+      return env;
+    }
+  }
+
+  /**
+   * The signature again, into the running Claude Code (issue #513): its project's texts changed, or {model} did.
+   * applyFlagSettings merges top-level keys, so only `attribution` changes (sdk.d.ts); checked live 2026-11-27.
+   */
+  async refreshSignature(): Promise<void> {
+    if (!this.claude || !this.signature || this.stopping) return;
+    const signed = await this.signatureNow();
+    if (signed === undefined || !this.claude) return;
+    // The stand-in gh reads its file at each call: the new texts apply from the next one.
+    if (this.ghStandIn) {
+      try {
+        updateStandIn(userDataDir(), this.id, signed.standIn);
+      } catch (e) {
+        console.error(`Stand-in gh for session ${this.id} not updated: ${(e as Error).message}`);
+      }
+    }
+    try {
+      await this.claude.query.applyFlagSettings({ attribution: signed.attribution });
+    } catch (e) {
+      console.error(`Signature for session ${this.id} not updated: ${(e as Error).message}`);
+    }
   }
 
   /**
@@ -2320,13 +3741,17 @@ export class Session {
   async setModel(model: string | null, by: string): Promise<void> {
     if (this.stopping) throw new Error('The session is stopping.');
     const fileModel = typeof this.fileSettings?.model === 'string' ? this.fileSettings.model : undefined;
-    const named = model ?? fileModel ?? this.defaultModel;
+    // A Codex session's default is Codex's own (codexStart): the project's default is a Claude Code name.
+    const named = this.provider === 'codex' ? codexModel(model) ?? this.codex?.settings().model : model ?? fileModel ?? this.defaultModel;
     // Still starting, Claude Code isn't there yet: it starts with this.model (claudeOptions). And a default that only
     // the project's own Claude settings name can't be given by name, so it waits for the resume, which reads them.
-    const now = !!this.q && named !== undefined;
-    if (now) await this.q!.setModel(named);
+    const now = !!this.agent && named !== undefined;
+    if (now) await this.agent!.setModel(named);
+    // Codex sends no new init for it: the model it now runs is noted here, for its usage and efforts (issue #580,
+    // self-check round 2).
+    if (now && this.provider === 'codex') this.update({ model: named });
     this.model = model ?? undefined;
-    const when = now || !this.q ? 'it applies from the next reply' : 'it applies when the session is resumed';
+    const when = now || !this.agent ? 'it applies from the next reply' : 'it applies when the session is resumed';
     this.record('event', { text: `Model set to ${model ?? "the project's default"} by ${by === 'user' ? this.userName : by}; ${when}.` });
     // Kept for a resume, as start_session's model is.
     this.store.updateSession(this.id, { requestedModel: model });
@@ -2376,13 +3801,16 @@ export class Session {
    */
   async setEffort(effort: EffortLevel | null, by: string): Promise<void> {
     if (this.stopping) throw new Error('The session is stopping.');
-    const named = effort ?? effortLevel(this.fileSettings?.effortLevel) ?? this.defaultEffort;
+    // A Codex session's default is Codex's own, and a level Codex lacks (max) is not sent: a turn/start Codex refuses
+    // would end the session (self-check finding 3).
+    const named = this.provider === 'codex' ? (effort && CODEX_EFFORTS.has(effort) ? effort : undefined)
+      : effort ?? effortLevel(this.fileSettings?.effortLevel) ?? this.defaultEffort;
     // Still starting: it starts with this.effort (claudeOptions). A default nothing names waits for the resume.
-    const now = !!this.q && named !== undefined;
-    if (now) await this.q!.applyFlagSettings({ effortLevel: named });
+    const now = !!this.agent && named !== undefined;
+    if (now) await this.agent!.setEffort(named);
     this.effort = effort ?? undefined;
     this.effortSaid = undefined;
-    const when = now || !this.q ? 'it applies from the next reply' : 'it applies when the session is resumed';
+    const when = now || !this.agent ? 'it applies from the next reply' : 'it applies when the session is resumed';
     this.record('event', { text: `Effort set to ${effort ?? "the project's default"} by ${by === 'user' ? this.userName : by}; ${when}.` });
     // Kept for a resume, as start_session's effort is.
     this.store.updateSession(this.id, { requestedEffort: effort });
@@ -2390,55 +3818,68 @@ export class Session {
   }
 
   async interrupt(): Promise<void> {
-    if (!this.q) return;
+    if (!this.agent) return;
     for (const id of [...this.pending.keys()]) this.finishPermission(id, 'cancelled', 'ledung', 'Interrupted.');
-    await this.q.interrupt();
+    await this.agent.interrupt();
     this.record('event', { text: 'Interrupted.' });
   }
 
   /** Its MCP servers and their status, from Claude Code (issue #118). */
   async mcpServers(): Promise<McpServerInfo[]> {
-    if (!this.q || this.stopping) throw new McpError('The session is not running.');
-    return mcpServers(this.q, OWN_SERVERS);
+    if (!this.agent || this.stopping) throw new McpError('The session is not running.');
+    if (!this.claude) throw new McpError('A Codex session\'s MCP servers are not listed here yet.');
+    return mcpServers(this.claude.query, OWN_SERVERS);
   }
 
   /** Restarts one of its MCP servers in the running Claude Code; the conversation stays (issue #118). */
   async reconnectMcp(name: string, by: string): Promise<McpServerInfo[]> {
-    if (!this.q || this.stopping) throw new McpError('The session is not running.');
-    const after = await reconnectMcp(this.q, name, OWN_SERVERS);
+    if (!this.agent || this.stopping) throw new McpError('The session is not running.');
+    if (!this.claude) throw new McpError('A Codex session\'s MCP servers are not listed here yet.');
+    const after = await reconnectMcp(this.claude.query, name, OWN_SERVERS);
     const now = after.find((s) => s.name === name);
     this.record('event', { text: `MCP server "${name}" reconnected by ${by === 'user' ? this.userName : by}${now ? `: ${now.status}` : ''}.` });
     return after;
   }
 
+  /** Background subagents and commands under way, not ambient ones (a pass lasts while any runs, resource limits round 2). */
+  get backgroundCount(): number {
+    return this.backgroundTasks;
+  }
+
   /** What the idle check needs to know about this session now. */
   idleState(): IdleState | null {
     const info = this.store.getSession(this.id);
-    if (!info || !this.q || this.stopping || this.detaching) return null;
+    if (!info || !this.agent || this.stopping || this.detaching) return null;
     return {
       info, turnOpen: this.turnOpen, pendingPermissions: this.pending.size,
       openQuestions: this.store.openQuestionCount(this.id),
-      waitingDeliveries: this.store.heldMessages(this.id).length + this.store.undeliveredAnswers(this.id).length + this.store.undeliveredInbox(this.id).length,
+      // A quiet note waits for its next wake-up by design, so it doesn't count (code review of #524, Important 1).
+      waitingDeliveries: waitingDeliveries(this.store, this.id),
       backgroundTasks: this.allBackgroundTasks, facts: this.store.idleFacts(this.id), lastActivity: this.lastActivity,
+      reservation: this.gate.passWaits?.(this.id) ?? null,
+      shellRunning: this.shellRun !== null,
     };
   }
 
   /**
    * Ends the session: the host stops Claude Code and everything it started. `quiet`: the manager is
    * told without being woken (an idle stop). `restart`: it is resumed straight after, so it isn't told at all.
+   * `endsWork`: a stop that ends its work (by the person, a manager or a removed project), so its open refusal
+   * questions close as no longer needed (issue #548). Any other stop keeps them, as a resumed session still waits for
+   * their answers: Ledung closed or restarted, an idle stop (review of PR #549, finding 1).
    */
-  async stop(reason = 'Stopped.', opts: { quiet?: boolean; restart?: boolean } = {}): Promise<void> {
-    if (this.stopping || this.detaching || !this.q) return;
+  async stop(reason = 'Stopped.', opts: { quiet?: boolean; restart?: boolean; endsWork?: boolean } = {}): Promise<void> {
+    if (this.stopping || this.detaching || !this.agent) return;
     this.stopping = true;
     this.pullRequests?.forget(this.id);
     if (this.clearTimer) clearTimeout(this.clearTimer);
-    if (this.store.getSession(this.id)?.clearDue != null) this.update({ clearDue: null });
+    if (this.store.getSession(this.id)?.clearDue != null) this.update({ clearDue: null, clearKind: null });
     for (const w of [...this.pauseWaiters.splice(0), ...this.heldWaiters.splice(0)]) w();
     await this.stopShell('stopped');
     this.endTurn();
     this.update({ status: 'stopping' });
     this.endPermissions('The session is stopping.');
-    if (this.remote) await this.remote.disable(this.q);
+    if (this.remote && this.claude) await this.remote.disable(this.claude.query);
     const connection = this.connection;
     if (connection && connection.exitCode === null) {
       const exited = new Promise<void>((resolve) => connection.once('exit', () => resolve()));
@@ -2447,7 +3888,7 @@ export class Session {
       await Promise.race([exited, new Promise((r) => setTimeout(r, 20000))]);
     }
     this.input.close();
-    this.q.close();
+    this.agent.close();
     await Promise.race([this.finished, new Promise((r) => setTimeout(r, 3000))]);
     this.endCompact({ kind: 'ended' });
     // After Claude Code is gone: a result that could still come has had its chance.
@@ -2456,6 +3897,8 @@ export class Session {
     this.record('event', { text: reason });
     this.backgroundTasks = 0;
     this.update({ status: 'ended', endedAt: Date.now(), endReason: reason });
+    // Its refused calls are no longer needed (issue #548) only when its work ends; a resumed session waits for them.
+    if (opts.endsWork && !opts.restart) this.closeRefusals('No longer needed: the session was stopped.');
     // Stopped only to start again with new settings (issue #109): nothing for its manager.
     if (!opts.restart) this.management.onEnded(this.id, reason, opts.quiet);
   }
@@ -2466,14 +3909,43 @@ export class Session {
   }
 
   /** Its secrets changed (issue #468): the running Claude Code's next command has them. */
-  secretsChanged(): Promise<void> {
-    return this.secrets?.refresh() ?? Promise.resolve();
+  async secretsChanged(): Promise<void> {
+    if (!this.secrets) return;
+    const r = await this.secrets.check(true);
+    if (r.changed && r.problem) this.secretsProblemSaid(r.problem);
+  }
+
+  /** Tool use ids whose result carries the note that the session's secrets didn't reach the command (issue #337). */
+  private readonly secretsNoteDue = new Set<string>();
+
+  /**
+   * Before a shell command: its secrets' files there, written again if they went (issue #337). One that can't be
+   * written is said on the session once, and the command's result tells Claude why its variables are empty.
+   */
+  private async secretsBeforeCommand(toolUseId: string | undefined): Promise<void> {
+    if (!this.secrets || this.stopping) return;
+    const r = await this.secrets.check();
+    if (r.changed) {
+      if (r.problem) this.secretsProblemSaid(r.problem);
+      this.publish({ type: 'secrets', sessionId: this.id, secrets: this.secretList() });
+    }
+    if (r.problem && toolUseId) this.secretsNoteDue.add(toolUseId);
+  }
+
+  private secretsNote(toolUseId: string | undefined): string | undefined {
+    if (!toolUseId || !this.secretsNoteDue.delete(toolUseId)) return undefined;
+    return `Ledung could not write this session's locked secrets for its commands, so their variables may be empty in this command. Don't keep trying commands that need them: tell ${this.userName} to restart the session.`;
+  }
+
+  /** The notice on the session, in its chat. */
+  private secretsProblemSaid(problem: string): void {
+    this.record('event', { text: problem });
   }
 
   /** The secrets this session may use, for the page: never a value. */
   secretList(): SecretInfo[] {
     const status = this.store.getSession(this.id)?.status;
-    return this.secrets?.list(!!this.q && !this.stopping && status !== 'ended') ?? [];
+    return this.secrets?.list(!!this.agent && !this.stopping && status !== 'ended') ?? [];
   }
 
   /** Lets go of the session without stopping it, for a Ledung restart. The host keeps it running. */
@@ -2484,7 +3956,7 @@ export class Session {
     if (this.clearTimer) clearTimeout(this.clearTimer);
     this.connection?.kill();
     this.input.close();
-    this.q?.close();
+    this.agent?.close();
   }
 }
 

@@ -9,7 +9,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { readProjectBytes, readProjectImage, FileError } from '../sessions/files.ts';
+import { motionKind, MOTION_NAME, readProjectBytes, readProjectImage, FileError, type MotionKind } from '../sessions/files.ts';
 
 export type AttachmentKind = 'png' | 'jpeg' | 'text';
 
@@ -147,6 +147,46 @@ export function readEvidence(root: string, link: string): { path: string; kind: 
   const kind = kindOrThrow(f.bytes, f.path);
   if (kind === 'text' && f.bytes.length > MAX_TEXT_BYTES) throw new FileError(`${f.path} is too large (${Math.round(f.bytes.length / 1024)} KB; a text file is at most 512 KB).`);
   return { path: f.path, kind, bytes: f.bytes };
+}
+
+/**
+ * The kinds a question's evidence file may be, as ask_user's description gives them (issue #576): audio and video are
+ * checked by name before this file's kinds (manager.ts, evidenceFile) and played from the project folder.
+ */
+export const EVIDENCE_KINDS = 'a PNG, JPEG, GIF or WebP image; a .txt, .log or .md text file; audio (WAV, MP3, Ogg, Opus, FLAC, M4A, AAC); or video (MP4, M4V, MOV, WebM, OGV)';
+
+/** A review's evidence kind: an attachment's, or a GIF or WebP (issue #552). */
+export type EvidenceKind = AttachmentKind | MotionKind;
+
+/**
+ * A review's evidence file from a project folder: readEvidence's kinds and limits, and a GIF or WebP too (issue #552),
+ * by its first bytes and name, at most an image's size. Board posts still take only readEvidence's kinds.
+ */
+export function readQuestionEvidence(root: string, link: string): { path: string; kind: EvidenceKind; bytes: Buffer } {
+  const f = readProjectBytes(root, link, MAX_IMAGE_BYTES);
+  return { path: f.path, kind: evidenceKindOrThrow(f.bytes, f.path), bytes: f.bytes };
+}
+
+/**
+ * A review's evidence kind by its first bytes and name, or the reason it is none (issue #552); text over its limit is
+ * refused here too. Shared by a project folder's file and a container's.
+ */
+export function evidenceKindOrThrow(bytes: Buffer, name: string): EvidenceKind {
+  if (MOTION_NAME.test(name)) {
+    const kind = motionKind(bytes, name);
+    if (!kind) throw new FileError(`${name} is not really a ${/\.gif$/i.test(name) ? 'GIF' : 'WebP'} image.`);
+    return kind;
+  }
+  const kind = bytesKind(bytes, name);
+  if (!kind) {
+    const named = /\.png$/i.test(name) ? 'PNG' : /\.jpe?g$/i.test(name) ? 'JPEG' : null;
+    if (named) throw new FileError(`${name} is not really a ${named} image.`);
+    // One plain sentence that callers wrap in "Evidence N (file) can't be attached: …", so it doesn't say that again, and
+    // names audio and video, which a question takes from a project folder (issue #576, acceptance round 1, point 5).
+    throw new FileError(TEXT_FILE.test(name) ? `${name} is not a text file.` : `${name} is none of the kinds evidence takes: ${EVIDENCE_KINDS}.`);
+  }
+  if (kind === 'text' && bytes.length > MAX_TEXT_BYTES) throw new FileError(`${name} is too large (${Math.round(bytes.length / 1024)} KB; a text file is at most 512 KB).`);
+  return kind;
 }
 
 /**

@@ -6,8 +6,10 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { api } from '../api.ts';
 import type { ComputerInfo } from '../../../src/shared/computers.ts';
-import { computerStyle, FRAME_ANSWER_MS, frameAsk, pairsThroughLink, showsHere, tabWaiting, type ComputerFrame, type FramePairing } from '../computerFrame.ts';
+import { computerStyle, FRAME_ANSWER_MS, frameAsk, frameWindowKey, pairsByItself, pairsThroughLink, showsHere, tabWaiting, type ComputerFrame, type FramePairing } from '../computerFrame.ts';
 import { frameMessage, type FrameSettingsMessage } from '../frameSettings.ts';
+import { vouchAnswer, vouchAsked } from '../vouch.ts';
+import { framedNewWindow, type NewWindowHost } from '../newWindow.ts';
 
 const globe = (
   <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
@@ -44,7 +46,11 @@ export function ComputerTabs({ frame, shown = null, onShow, waiting: hereWaiting
         // computer's own tab shows what waits here while another computer's page shows (issue #291).
         const count = tabWaiting(c, shown, hereWaiting);
         const waiting = count ? <span className="badge" title={`${count} waiting for you on ${c.name}`} aria-label={`${count} waiting for you`}>{count}</span> : null;
-        const body = <><span className="sw" aria-hidden="true" /><span className="nm">{c.name}</span>{waiting}</>;
+        // That computer trusts this one's own screen (issue #313; Martin, 2026-11-13, question #890: "with a key on the tab").
+        const trusted = !c.here && c.trustsUs
+          ? <span className="ctab-key" title={`Trusted — ${c.name} trusts this computer's screen: changes from here need no passkey there`} aria-label="trusts this screen">🔑</span>
+          : null;
+        const body = <><span className="sw" aria-hidden="true" /><span className="nm">{c.name}</span>{trusted}{waiting}</>;
         const on = c.here ? shown === null : shown === c.id;
         // This computer is not a link: it is the page you are on. While another one shows, it switches back.
         if (c.here) {
@@ -80,6 +86,9 @@ export function ComputerFrames({ computers, opened, shown, throughPublicName = f
   const [pairing, setPairing] = useState<Record<string, string>>({});
   // Whether each frame's page is paired (issue #286): asked on each load, so Pair through the link shows only when not.
   const [paired, setPaired] = useState<Record<string, FramePairing>>({});
+  // Pairing a frame by itself where that computer trusts this screen (issue #663): tried once per frame on this page;
+  // a failure is shown on the bar with the button.
+  const [auto, setAuto] = useState<Record<string, { problem: string | null } | 'trying'>>({});
   const frames = useRef<Record<string, HTMLIFrameElement | null>>({});
   const timers = useRef<Record<string, ReturnType<typeof setTimeout>>>({});
   const framed = computers.filter((c) => !c.here && c.url && opened.includes(c.id));
@@ -89,6 +98,17 @@ export function ComputerFrames({ computers, opened, shown, throughPublicName = f
         const msg = { data: e.data, origin: e.origin, fromFrame: e.source === frames.current[c.id]?.contentWindow };
         // That computer's Settings → Look, kept here where an iPhone keeps them (#459), and its "paired" (#286).
         const reply = (answer: FrameSettingsMessage) => (e.source as Window).postMessage(answer, e.origin);
+        // Its New window (#454): this page is the app's, and opens the window here, on a click in that frame only.
+        const active = (navigator as { userActivation?: { isActive: boolean } }).userActivation?.isActive ?? true;
+        if (framedNewWindow(msg, c.url!, window as unknown as NewWindowHost, (answer) => (e.source as Window).postMessage(answer, e.origin), active)) continue;
+        // Its page asks this screen to vouch instead of a passkey, where that computer trusts this one (issue #313).
+        const ask = vouchAsked(msg, { url: c.url!, trustsUs: c.trustsUs });
+        if (ask) {
+          const source = e.source as Window;
+          api.linkVouch(c.id, ask.challenge).then(() => null, (err: Error) => err.message)
+            .then((error) => source.postMessage(vouchAnswer(ask.id, error), e.origin));
+          continue;
+        }
         if (!frameMessage(msg, { id: c.id, url: c.url! }, localStorage, reply)) continue;
         clearTimeout(timers.current[c.id]);
         setPaired((p) => ({ ...p, [c.id]: 'paired' }));
@@ -98,6 +118,17 @@ export function ComputerFrames({ computers, opened, shown, throughPublicName = f
     return () => window.removeEventListener('message', onMessage);
   });
   useEffect(() => () => Object.values(timers.current).forEach(clearTimeout), []);
+  useEffect(() => {
+    for (const c of framed) {
+      if (pairing[c.id] || !pairsByItself(c, throughPublicName, inAFrame, paired[c.id] ?? 'unknown', auto[c.id] !== undefined)) continue;
+      setAuto((a) => ({ ...a, [c.id]: 'trying' }));
+      const key = frameWindowKey(localStorage, c.id);
+      api.linkDevicePair(c.id, { auto: true, ...(key ? { window: key } : {}) }).then(({ url }) => {
+        setPairing((p) => ({ ...p, [c.id]: url }));
+        setAuto((a) => ({ ...a, [c.id]: { problem: null } }));
+      }, (e: Error) => setAuto((a) => ({ ...a, [c.id]: { problem: e.message } })));
+    }
+  });
   const loaded = (c: ComputerInfo) => {
     clearTimeout(timers.current[c.id]);
     setPaired((p) => ({ ...p, [c.id]: 'unknown' }));
@@ -109,12 +140,20 @@ export function ComputerFrames({ computers, opened, shown, throughPublicName = f
     <>
       {framed.map((c) => (
         <div key={c.id} className="cframe-box" hidden={shown !== c.id}>
-          {pairsThroughLink(c, throughPublicName, inAFrame, paired[c.id] ?? 'unknown') && !pairing[c.id] && (
-            <PairThroughLink computer={c} onCode={(url) => setPairing((p) => ({ ...p, [c.id]: url }))} />
+          {auto[c.id] === 'trying' && !pairing[c.id] ? (
+            <div className="cframe-bar" style={computerStyle(c)} role="status">
+              <span>Pairing this browser with {c.name} through the link: {c.name} trusts this computer's screen.</span>
+            </div>
+          ) : pairsThroughLink(c, throughPublicName, inAFrame, paired[c.id] ?? 'unknown') && !pairing[c.id] && (
+            <PairThroughLink computer={c} onCode={(url) => setPairing((p) => ({ ...p, [c.id]: url }))}
+              problem={typeof auto[c.id] === 'object' ? (auto[c.id] as { problem: string | null }).problem : null} />
           )}
           {pairing[c.id]
+            // The same handle as the page's frame: after pairing through the link this frame goes on as that computer's
+            // page, and its messages (a vouch, #313; its settings) are told apart by it (browser check of PR #315).
             ? <iframe key="pairing" className="cframe" style={computerStyle(c)} src={pairing[c.id]}
-              title={`${c.name}'s Ledung`} allow="publickey-credentials-get; publickey-credentials-create" />
+              title={`${c.name}'s Ledung`} allow="publickey-credentials-get; publickey-credentials-create"
+              ref={(el) => { frames.current[c.id] = el; }} />
             : <iframe key="page" className="cframe" style={computerStyle(c)} src={c.url!}
               title={`${c.name}'s Ledung`} allow="publickey-credentials-get; publickey-credentials-create"
               ref={(el) => { frames.current[c.id] = el; }} onLoad={() => loaded(c)} />}
@@ -130,13 +169,15 @@ export function ComputerFrames({ computers, opened, shown, throughPublicName = f
  * frame opens its pairing form, so this browser's frame pairs with no code to carry over. The new device is read-only
  * until it sets up its passkey and logs on there with Touch ID or Windows Hello; that computer shows the pairing.
  */
-function PairThroughLink({ computer, onCode }: { computer: ComputerInfo; onCode: (url: string) => void }) {
+function PairThroughLink({ computer, onCode, problem: autoProblem = null }: { computer: ComputerInfo; onCode: (url: string) => void; problem?: string | null }) {
   const [step, setStep] = useState<'offer' | 'confirm' | 'busy'>('offer');
-  const [problem, setProblem] = useState<string | null>(null);
+  // Pairing by itself failed (issue #663): why, until the button is pressed.
+  const [problem, setProblem] = useState<string | null>(autoProblem);
   const pair = () => {
     setStep('busy');
     setProblem(null);
-    api.linkDevicePair(computer.id).then(({ url }) => onCode(url), (e: Error) => {
+    const key = frameWindowKey(localStorage, computer.id);
+    api.linkDevicePair(computer.id, key ? { window: key } : {}).then(({ url }) => onCode(url), (e: Error) => {
       setProblem(e.message);
       setStep('offer');
     });
@@ -145,7 +186,8 @@ function PairThroughLink({ computer, onCode }: { computer: ComputerInfo; onCode:
     <div className="cframe-bar" style={computerStyle(computer)} role={step === 'offer' ? undefined : 'alertdialog'} aria-label={`Pair through the link with ${computer.name}`}>
       {step === 'offer' ? (
         <>
-          <span>Not paired with {computer.name} in this tab? It is linked with this computer.</span>
+          {/* Each browser and the app keep their own cookies (issue #663, fix B). */}
+          <span>Not paired with {computer.name} in this tab? Each browser, and the Ledung app, pairs on its own. {computer.name} is linked with this computer.</span>
           <button type="button" className="small" onClick={() => setStep('confirm')}>Pair through the link</button>
         </>
       ) : (

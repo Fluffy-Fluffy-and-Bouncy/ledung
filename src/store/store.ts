@@ -5,7 +5,9 @@ import type {
   AllowedCall,
   LimitInfo,
   GrantInfo,
+  PermissionChoices,
   PermissionInfo,
+  ProviderId,
   PermissionStatus,
   AttachedSource,
   ConversationLine,
@@ -18,17 +20,35 @@ import type {
   TurnResource,
 } from '../shared/protocol.ts';
 import type { IdleFacts } from '../sessions/idle.ts';
+import type { TrackerPost, TrackerToolInfo } from '../sessions/trackers.ts';
 import type { AwayRecord } from '../sessions/away.ts';
 import { isAskUser, quietTexts, type TurnEntry } from '../shared/quiet-reply.ts';
 import { elevates, raisesUac } from '../shared/elevation.ts';
-import type { QuestionDetails } from '../shared/questions.ts';
+import { COPY_REFS, lightQuestion, type QuestionDetails, type RefusalDetails } from '../shared/questions.ts';
+import { toBlocks } from '../shared/blocks.ts';
+import type { AnswerParts } from '../shared/requests.ts';
 import type { OrderInfo, OrderStatus } from '../shared/orders.ts';
+import type { WaitingLine } from '../shared/waiting-line.ts';
 import { trimForStorage } from './trim.ts';
 import { exercisedLine } from '../platform/exercised.ts';
 
 type Row = Record<string, any>;
 
 /** Permission rows with their session's runner, which decides whether an elevation raises UAC here (#213). */
+/** How long refused calls are kept (issue #548). */
+const REFUSED_CALLS_KEPT_MS = 30 * 24 * 3600 * 1000;
+
+/** A refused call as stored (issue #548): the page's RefusedCallInfo is made from it. */
+export interface StoredRefusedCall {
+  id: number;
+  sessionId: string;
+  toolUseId: string;
+  at: number;
+  refusal: RefusalDetails;
+  state: 'pending' | 'passed' | 'ran' | 'asked';
+  questionId: number | null;
+}
+
 const PERMISSION_ROWS = 'SELECT *, (SELECT runner FROM sessions WHERE sessions.id = permissions.session_id) AS session_runner FROM permissions';
 
 function toSession(r: Row): SessionInfo {
@@ -41,6 +61,8 @@ function toSession(r: Row): SessionInfo {
     role: r.role ?? 'session',
     permissionMode: r.permission_mode ?? 'default',
     claudeSessionId: r.claude_session_id ?? null,
+    provider: r.provider === 'codex' ? 'codex' : 'claude',
+    threadId: r.thread_id ?? null,
     model: r.model ?? null,
     claudeVersion: r.claude_version ?? null,
     claudeProgram: r.claude_program ? JSON.parse(r.claude_program) : null,
@@ -66,6 +88,7 @@ function toSession(r: Row): SessionInfo {
     effort: r.effort ?? null,
     profile: r.profile ?? null,
     clearDue: r.clear_due == null ? null : Number(r.clear_due),
+    clearKind: r.clear_kind === 'restart' ? 'restart' : null,
     clearedAt: r.cleared_at == null ? null : Number(r.cleared_at),
     compacting: r.compacting ? JSON.parse(r.compacting) : null,
     archivedAt: r.archived_at == null ? null : Number(r.archived_at),
@@ -74,6 +97,9 @@ function toSession(r: Row): SessionInfo {
     statusSince: r.status_since == null ? null : Number(r.status_since),
     uac: raisesUac(r.runner, process.platform),
     runBlock: r.run_block ? JSON.parse(r.run_block) : null,
+    accountSwitch: r.account_switch ? JSON.parse(r.account_switch) : null,
+    accountChosen: !!r.account_chosen,
+    refusedCalls: Number(r.refused_calls ?? 0),
   };
 }
 
@@ -99,6 +125,7 @@ function toPermission(r: Row): PermissionInfo {
     decidedAt: r.decided_at == null ? null : Number(r.decided_at),
     message: r.message ?? null,
     uac: raisesUac(r.session_runner, process.platform) && elevates(r.tool_name, input),
+    ...(r.choices ? { choices: JSON.parse(r.choices) } : {}),
   };
 }
 
@@ -107,6 +134,18 @@ function toAllowedCall(r: Row): AllowedCall {
     id: Number(r.id), project: r.project, toolName: r.tool_name, command: r.command, sensitive: r.sensitive === 1,
     allowedBy: r.allowed_by, questionId: Number(r.question_id), createdAt: Number(r.created_at),
   };
+}
+
+function toTrackerTool(r: Row): TrackerToolInfo {
+  let fields: string[] = [];
+  try {
+    const parsed = JSON.parse(r.fields);
+    if (Array.isArray(parsed)) fields = parsed.filter((f): f is string => typeof f === 'string');
+  } catch {
+    // An unreadable list offers None only.
+  }
+  const answered = r.answered === 1;
+  return { tool: r.tool, label: r.label, fields, answered, ...(answered ? { field: r.field ?? null } : {}) };
 }
 
 function toQuestion(r: Row): QuestionInfo {
@@ -127,6 +166,7 @@ function toQuestion(r: Row): QuestionInfo {
     forwardedFrom: r.forwarded_from == null ? null : Number(r.forwarded_from),
     aboutRequest: r.about_request ?? null,
     details: r.details ? JSON.parse(r.details) : null,
+    ...(r.answer_parts ? { answerParts: JSON.parse(r.answer_parts) } : {}),
     shots: r.shots ? JSON.parse(r.shots) : null,
     original: null,
     earlier: r.earlier ? JSON.parse(r.earlier) : null,
@@ -176,12 +216,12 @@ export class Store {
   }
 
   createSession(
-    s: Pick<SessionInfo, 'id' | 'project' | 'runner' | 'title' | 'parentId' | 'permissionMode'> & { role?: SessionInfo['role']; requestedModel?: string | null; requestedEffort?: SessionInfo['requestedEffort']; profile?: string | null; workDir?: string | null },
+    s: Pick<SessionInfo, 'id' | 'project' | 'runner' | 'title' | 'parentId' | 'permissionMode'> & { role?: SessionInfo['role']; requestedModel?: string | null; requestedEffort?: SessionInfo['requestedEffort']; profile?: string | null; workDir?: string | null; provider?: ProviderId },
   ): SessionInfo {
     const now = Date.now();
     this.db
-      .prepare('INSERT INTO sessions (id, project, runner, title, status, permission_mode, created_at, status_since, parent_id, role, requested_model, requested_effort, profile, work_dir) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
-      .run(s.id, s.project, s.runner, s.title, 'starting', s.permissionMode, now, now, s.parentId, s.role ?? 'session', s.requestedModel ?? null, s.requestedEffort ?? null, s.profile ?? null, s.workDir ?? null);
+      .prepare('INSERT INTO sessions (id, project, runner, title, status, permission_mode, created_at, status_since, parent_id, role, requested_model, requested_effort, profile, work_dir, provider) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+      .run(s.id, s.project, s.runner, s.title, 'starting', s.permissionMode, now, now, s.parentId, s.role ?? 'session', s.requestedModel ?? null, s.requestedEffort ?? null, s.profile ?? null, s.workDir ?? null, s.provider ?? 'claude');
     return this.getSession(s.id)!;
   }
 
@@ -210,8 +250,8 @@ export class Store {
   updateSession(
     id: string,
     fields: Partial<Pick<SessionInfo,
-      'status' | 'title' | 'permissionMode' | 'claudeSessionId' | 'model' | 'claudeVersion' | 'claudeProgram' | 'cwd' | 'endedAt' | 'endReason' | 'branch' | 'contextTokens' | 'contextWindow' | 'pr'
-      | 'priority' | 'priorityNote' | 'paused' | 'queuedAt' | 'account' | 'archivedAt' | 'clearDue' | 'clearedAt' | 'compacting' | 'runBlock' | 'requestedModel' | 'requestedEffort' | 'effort'>>,
+      'status' | 'title' | 'permissionMode' | 'claudeSessionId' | 'threadId' | 'model' | 'claudeVersion' | 'claudeProgram' | 'cwd' | 'endedAt' | 'endReason' | 'branch' | 'contextTokens' | 'contextWindow' | 'pr'
+      | 'priority' | 'priorityNote' | 'paused' | 'queuedAt' | 'account' | 'archivedAt' | 'clearDue' | 'clearKind' | 'clearedAt' | 'compacting' | 'runBlock' | 'requestedModel' | 'requestedEffort' | 'effort' | 'accountSwitch' | 'accountChosen' | 'refusedCalls'>>,
   ): void {
     const columns: Record<string, string> = {
       pr: 'pr',
@@ -219,9 +259,13 @@ export class Store {
       account: 'account',
       archivedAt: 'archived_at',
       clearDue: 'clear_due',
+      clearKind: 'clear_kind',
       clearedAt: 'cleared_at',
       compacting: 'compacting',
       runBlock: 'run_block',
+      accountSwitch: 'account_switch',
+      accountChosen: 'account_chosen',
+      refusedCalls: 'refused_calls',
       priorityNote: 'priority_note',
       paused: 'paused',
       queuedAt: 'queued_at',
@@ -232,6 +276,7 @@ export class Store {
       title: 'title',
       permissionMode: 'permission_mode',
       claudeSessionId: 'claude_session_id',
+      threadId: 'thread_id',
       model: 'model',
       claudeVersion: 'claude_version',
       claudeProgram: 'claude_program',
@@ -247,7 +292,7 @@ export class Store {
     // A status that changes restarts its clock (issue #265); the same status set again keeps it.
     const since = fields.status !== undefined ? ', status_since = CASE WHEN status IS ? THEN status_since ELSE ? END' : '';
     const sql = `UPDATE sessions SET ${entries.map(([k]) => `${columns[k]} = ?`).join(', ')}${since} WHERE id = ?`;
-    const values = entries.map(([k, v]) => ((k === 'pr' || k === 'compacting' || k === 'claudeProgram' || k === 'runBlock') && v ? JSON.stringify(v) : typeof v === 'boolean' ? Number(v) : v ?? null) as string | number | null);
+    const values = entries.map(([k, v]) => ((k === 'pr' || k === 'compacting' || k === 'claudeProgram' || k === 'runBlock' || k === 'accountSwitch') && v ? JSON.stringify(v) : typeof v === 'boolean' ? Number(v) : v ?? null) as string | number | null);
     if (since) values.push(fields.status!, Date.now());
     this.db.prepare(sql).run(...values, id);
   }
@@ -377,18 +422,93 @@ export class Store {
   }
 
   /**
+   * A "Waiting for you" line (issue #350): added to `sessionId`'s chat unless the item already has one, in one write, so
+   * the same item never gets two (Done looks like 8). Null: it had one.
+   */
+  addWaitingLine(sessionId: string, line: WaitingLine, at = Date.now()): StoredMessage | null {
+    if (this.db.prepare('SELECT 1 FROM waiting_lines WHERE item = ? AND ref = ?').get(line.item, line.ref)) return null;
+    // A savepoint, not BEGIN: this runs from Ledung's publish, which may be inside another write's transaction.
+    this.db.exec('SAVEPOINT waiting_line');
+    try {
+      const m = this.addMessage(sessionId, 'waiting', line, at);
+      this.db.prepare('INSERT INTO waiting_lines (item, ref, message_id) VALUES (?, ?, ?)').run(line.item, line.ref, m.id);
+      this.db.exec('RELEASE waiting_line');
+      return m;
+    } catch (e) {
+      this.db.exec('ROLLBACK TO waiting_line');
+      this.db.exec('RELEASE waiting_line');
+      throw e;
+    }
+  }
+
+  /** An item's "Waiting for you" line, if it has one. */
+  waitingLineOf(item: WaitingLine['item'], ref: string): StoredMessage | null {
+    const r = this.db.prepare('SELECT m.* FROM waiting_lines w JOIN messages m ON m.id = w.message_id WHERE w.item = ? AND w.ref = ?').get(item, ref);
+    return r ? toMessage(r) : null;
+  }
+
+  /**
+   * A chat's "Waiting for you" lines from message `fromId` on, oldest first: a page that reconnects reads them again,
+   * since a line decided while it was away was changed in place and is older than what it catches up on (code review
+   * of #350, finding 1). At most the newest 500 (re-review: the newest are the likelier to be waiting).
+   */
+  waitingLinesIn(sessionId: string, fromId: number): StoredMessage[] {
+    return this.db.prepare('SELECT m.* FROM waiting_lines w JOIN messages m ON m.id = w.message_id WHERE m.session_id = ? AND m.id >= ? ORDER BY m.id DESC LIMIT 500')
+      .all(sessionId, fromId).map(toMessage).reverse();
+  }
+
+  /** A "Waiting for you" line says how its item ended: the same message, changed in place (Done looks like 3). */
+  updateWaitingLine(messageId: number, line: WaitingLine): StoredMessage {
+    const r = this.db.prepare(`UPDATE messages SET data = ? WHERE id = ? AND kind = 'waiting' RETURNING *`).get(this.json(line), messageId);
+    return toMessage(r!);
+  }
+
+  /**
    * The newest `limit` messages of a session, oldest first; with `beforeId`, the ones before it; with `afterId`,
    * the first `limit` after it, so a page that reconnects adds what it missed instead of reloading (issue #178).
    */
-  listMessages(sessionId: string, opts: { beforeId?: number; afterId?: number; limit?: number } = {}): StoredMessage[] {
+  listMessages(sessionId: string, opts: { beforeId?: number; afterId?: number; fromId?: number; limit?: number } = {}): StoredMessage[] {
     const limit = Math.min(opts.limit ?? 500, 5000);
     if (opts.afterId) {
       return this.db.prepare('SELECT * FROM messages WHERE session_id = ? AND id > ? ORDER BY id ASC LIMIT ?').all(sessionId, opts.afterId, limit).map(toMessage);
+    }
+    // From `fromId` up to before `beforeId`, the newest `limit` of them: a search hit's jump loads back to it in one go
+    // instead of one page and one redraw per 500 (issue #446).
+    if (opts.fromId && opts.beforeId) {
+      return this.db.prepare('SELECT * FROM messages WHERE session_id = ? AND id >= ? AND id < ? ORDER BY id DESC LIMIT ?')
+        .all(sessionId, opts.fromId, opts.beforeId, limit).map(toMessage).reverse();
     }
     const rows = opts.beforeId
       ? this.db.prepare('SELECT * FROM messages WHERE session_id = ? AND id < ? ORDER BY id DESC LIMIT ?').all(sessionId, opts.beforeId, limit)
       : this.db.prepare('SELECT * FROM messages WHERE session_id = ? ORDER BY id DESC LIMIT ?').all(sessionId, limit);
     return rows.map(toMessage).reverse();
+  }
+
+  /** How many of a session's messages there are, or from `fromId` up to before `beforeId` (issue #446). */
+  countMessages(sessionId: string, opts: { fromId?: number; beforeId?: number } = {}): number {
+    const r = this.db.prepare('SELECT COUNT(*) AS n FROM messages WHERE session_id = ? AND id >= ? AND id < ?')
+      .get(sessionId, opts.fromId ?? 0, opts.beforeId ?? Number.MAX_SAFE_INTEGER) as { n: number };
+    return Number(r.n);
+  }
+
+  /**
+   * One slice of a session's messages for the conversation search (issue #446): the `size` newest before `beforeId`
+   * (`low`, the oldest id of it, and `count` how many), and of those the rows whose stored JSON holds `needle` once
+   * lower-cased, newest first. SQLite's lower() folds ASCII only; a null needle returns every row of the slice.
+   * `cutCheck`: also say whether a tool result of the slice was stored cut (src/store/trim.ts).
+   */
+  searchSlice(sessionId: string, beforeId: number, size: number, needle: string | null, cutCheck = false): { low: number; count: number; rows: StoredMessage[]; cut: boolean } {
+    const slice = this.db.prepare('SELECT MIN(id) AS low, COUNT(*) AS n FROM (SELECT id FROM messages WHERE session_id = ? AND id < ? ORDER BY id DESC LIMIT ?)')
+      .get(sessionId, beforeId, size) as { low: number | null; n: number };
+    const count = Number(slice.n);
+    if (!count) return { low: 0, count: 0, rows: [], cut: false };
+    const low = Number(slice.low);
+    const cut = cutCheck && !!this.db.prepare(`SELECT 1 AS x FROM messages WHERE session_id = ? AND id >= ? AND id < ? AND kind = 'sdk' AND instr(data, '"ledung_cut":') > 0 LIMIT 1`)
+      .get(sessionId, low, beforeId);
+    const rows = needle === null
+      ? this.db.prepare('SELECT * FROM messages WHERE session_id = ? AND id >= ? AND id < ? ORDER BY id DESC').all(sessionId, low, beforeId)
+      : this.db.prepare('SELECT * FROM messages WHERE session_id = ? AND id >= ? AND id < ? AND instr(lower(data), ?) > 0 ORDER BY id DESC').all(sessionId, low, beforeId, needle);
+    return { low, count, rows: rows.map(toMessage), cut };
   }
 
   /**
@@ -452,7 +572,9 @@ export class Store {
          ON CONFLICT (session_id, message_id) DO UPDATE SET
            input = MAX(input, excluded.input), cache_write = MAX(cache_write, excluded.cache_write),
            cache_read = MAX(cache_read, excluded.cache_read), output = MAX(output, excluded.output),
-           thinking = COALESCE(thinking, excluded.thinking), cost = MAX(COALESCE(cost, 0), COALESCE(excluded.cost, 0))`,
+           thinking = COALESCE(thinking, excluded.thinking),
+           -- A call without a price stays without one when recorded again, rather than becoming $0 (#540).
+           cost = CASE WHEN cost IS NULL AND excluded.cost IS NULL THEN NULL ELSE MAX(COALESCE(cost, 0), COALESCE(excluded.cost, 0)) END`,
       )
       .run(u.sessionId, u.messageId, u.at, u.model, u.input, u.cacheWrite, u.cacheRead, u.output, u.thinking, u.cost,
         u.project, u.role, u.team, u.subagent, u.branch, u.trigger, u.machine, u.account ?? 'default', u.kind ?? 'call');
@@ -570,6 +692,42 @@ export class Store {
     this.setMeta(`lockdown-launch:${sessionId}`, key);
   }
 
+  /** Ledung's instructions as a session holds them, was launched with and was last refreshed to (issue #546). */
+  instructionsState(sessionId: string): { held: string | null; launched: string | null; acted: string | null } {
+    return {
+      held: this.getMeta(`instructions-held:${sessionId}`),
+      launched: this.getMeta(`instructions-launched:${sessionId}`),
+      acted: this.getMeta(`instructions-acted:${sessionId}`),
+    };
+  }
+
+  /** What a working session held before the note that still waits for it was added (issue #546): a newer note starts there. */
+  instructionsNoteBase(sessionId: string): string | null {
+    return this.getMeta(`instructions-notebase:${sessionId}`);
+  }
+
+  /** null forgets that value. */
+  setInstructionsState(sessionId: string, state: { held?: string | null; launched?: string | null; acted?: string | null; notebase?: string | null }): void {
+    for (const [k, v] of Object.entries(state)) {
+      if (v === null) this.deleteMeta(`instructions-${k}:${sessionId}`);
+      else if (v !== undefined) this.setMeta(`instructions-${k}:${sessionId}`, v);
+    }
+  }
+
+  /**
+   * A refresh compact under way (issue #546): the chat line it shows once it went in, and the note the session gets
+   * instead if it doesn't; null: none under way.
+   */
+  instructionsRefreshing(sessionId: string): { event: string; note: string } | null {
+    const v = this.getMeta(`instructions-refreshing:${sessionId}`);
+    return v === null ? null : JSON.parse(v) as { event: string; note: string };
+  }
+
+  setInstructionsRefreshing(sessionId: string, value: { event: string; note: string } | null): void {
+    if (value === null) this.deleteMeta(`instructions-refreshing:${sessionId}`);
+    else this.setMeta(`instructions-refreshing:${sessionId}`, JSON.stringify(value));
+  }
+
   getMeta(key: string): string | null {
     const r = this.db.prepare('SELECT value FROM meta WHERE key = ?').get(key) as { value: string } | undefined;
     return r?.value ?? null;
@@ -583,6 +741,59 @@ export class Store {
     this.db.prepare('INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value').run(key, value);
   }
 
+  /**
+   * The tools managers learn (issue #431): a small map of key → latest time, kept as JSON in meta (a few dozen keys
+   * at most), so it needs no table of its own. Each note keeps the latest time per key.
+   */
+  private timesIn(key: string): Map<string, number> {
+    try {
+      const j = JSON.parse(this.getMeta(key) ?? '{}');
+      return new Map(Object.entries(j && typeof j === 'object' ? j : {}).filter((e): e is [string, number] => typeof e[1] === 'number'));
+    } catch {
+      return new Map();
+    }
+  }
+
+  private noteTimes(key: string, keys: string[], at: number): void {
+    const times = this.timesIn(key);
+    let changed = false;
+    for (const k of keys) {
+      if ((times.get(k) ?? -Infinity) >= at) continue;
+      times.set(k, at);
+      changed = true;
+    }
+    if (changed) this.setMeta(key, JSON.stringify(Object.fromEntries(times)));
+  }
+
+  /** Manager tool uses, as "server:<key>" or "plugin:<name>" (issue #431). */
+  noteToolUses(keys: string[], at: number): void {
+    this.noteTimes('manager-tool-uses', keys, at);
+  }
+
+  toolUses(): Map<string, number> {
+    return this.timesIn('manager-tool-uses');
+  }
+
+  /** The user's own MCP servers sessions started with (issue #431). */
+  noteServersSeen(keys: string[], at: number): void {
+    this.noteTimes('mcp-servers-seen', keys, at);
+  }
+
+  serversSeen(): string[] {
+    return [...this.timesIn('mcp-servers-seen').keys()].sort();
+  }
+
+  /**
+   * A session's stored SDK lines from `since` on, for seeding the tools managers learn (issue #431): its assistant
+   * messages with a tool call, or its init messages. Through the session's index, so it reads that session's rows only.
+   */
+  sdkLines(sessionId: string, since: number, kind: 'calls' | 'init'): { at: number; data: string }[] {
+    const [start, has] = kind === 'calls' ? ['{"type":"assistant"%', '%"type":"tool_use"%'] : ['{"type":"system"%', '%"subtype":"init"%'];
+    return (this.db
+      .prepare(`SELECT at, data FROM messages WHERE session_id = ? AND kind = 'sdk' AND at >= ? AND data LIKE ? AND data LIKE ?`)
+      .all(sessionId, since, start, has) as { at: number; data: string }[]).map((r) => ({ at: Number(r.at), data: r.data }));
+  }
+
   /** Every stored message of a session, oldest first (for filling in usage from history). */
   allMessages(sessionId: string): StoredMessage[] {
     return this.db.prepare('SELECT * FROM messages WHERE session_id = ? ORDER BY id').all(sessionId).map(toMessage);
@@ -592,10 +803,12 @@ export class Store {
     sessionId: string; question: string; options: string[] | null; addressedTo: string; aboutQuestion?: number | null; aboutRequest?: string | null;
     details?: QuestionDetails | null; shots?: QuestionShot[] | null; earlier?: ConversationLine[] | null; sources?: AttachedSource[] | null;
   }): QuestionInfo {
+    // Stored in blocks, whatever fields it was asked with (#509): one shape for the page, the line, runs and tools.
+    const details = toBlocks({ question: q.question, options: q.options, details: q.details ?? null, aboutRequest: q.aboutRequest }) ?? q.details;
     const r = this.db
       .prepare('INSERT INTO questions (session_id, asked_at, question, options, addressed_to, status, about_question, about_request, details, shots, earlier, sources) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *')
       .get(q.sessionId, Date.now(), this.blank.text(q.question), q.options ? this.json(q.options) : null, q.addressedTo, 'open', q.aboutQuestion ?? null, q.aboutRequest ?? null,
-        q.details ? this.json(q.details) : null, q.shots?.length ? this.json(q.shots) : null, q.earlier ? this.json(q.earlier) : null,
+        details ? this.json(details) : null, q.shots?.length ? this.json(q.shots) : null, q.earlier ? this.json(q.earlier) : null,
         q.sources?.length ? this.json(q.sources) : null);
     return this.withOriginal(toQuestion(r!));
   }
@@ -665,6 +878,11 @@ export class Store {
     for (const id of ids) this.db.prepare('DELETE FROM inbox WHERE id = ? AND delivered_at IS NULL').run(id);
   }
 
+  /** Hands a session's waiting inbox items to another, in their order (issue #514: a fresh manager gets a dead one's). */
+  moveInbox(fromId: string, toId: string): number {
+    return Number(this.db.prepare('UPDATE inbox SET session_id = ? WHERE session_id = ? AND delivered_at IS NULL').run(toId, fromId).changes);
+  }
+
   markInboxDelivered(ids: number[]): void {
     const now = Date.now();
     for (const id of ids) this.db.prepare('UPDATE inbox SET delivered_at = ? WHERE id = ?').run(now, id);
@@ -681,6 +899,46 @@ export class Store {
       .all(sessionId, since).map((r) => toQuestion({ ...(r as Row), earlier: null, sources: null }));
   }
 
+  /** Every question answered since `since`, newest first, without its stored context: waiting_for_you's answered window (issue #338). */
+  answeredAfter(since: number): QuestionInfo[] {
+    return this.db.prepare(`SELECT * FROM questions WHERE status = 'answered' AND answered_at > ? ORDER BY answered_at DESC, id DESC`)
+      .all(since).map((r) => toQuestion({ ...(r as Row), earlier: null, sources: null }));
+  }
+
+  /**
+   * Records a call the auto mode classifier refused (issue #548) and counts it on the session. Records older than
+   * 30 days go at the same time: the list is for what happened lately, and a refused Write can carry a whole file.
+   */
+  addRefusedCall(sessionId: string, toolUseId: string, refusal: RefusalDetails, at = Date.now()): StoredRefusedCall {
+    this.db.prepare('DELETE FROM refused_calls WHERE at < ?').run(at - REFUSED_CALLS_KEPT_MS);
+    const r = this.db.prepare('INSERT INTO refused_calls (session_id, tool_use_id, at, refusal) VALUES (?, ?, ?, ?)').run(sessionId, toolUseId, at, JSON.stringify(refusal));
+    this.db.prepare('UPDATE sessions SET refused_calls = refused_calls + 1 WHERE id = ?').run(sessionId);
+    return { id: Number(r.lastInsertRowid), sessionId, toolUseId, at, refusal, state: 'pending', questionId: null };
+  }
+
+  /** A session's refused calls (issue #548), newest first; `states` narrows them. */
+  refusedCalls(sessionId: string, states?: StoredRefusedCall['state'][], limit = 200): StoredRefusedCall[] {
+    const where = states?.length ? ` AND state IN (${states.map(() => '?').join(', ')})` : '';
+    return (this.db.prepare(`SELECT * FROM refused_calls WHERE session_id = ?${where} ORDER BY at DESC, id DESC LIMIT ?`).all(sessionId, ...(states ?? []), limit) as Row[])
+      .map((r) => ({ id: Number(r.id), sessionId: r.session_id, toolUseId: r.tool_use_id, at: Number(r.at), refusal: JSON.parse(r.refusal), state: r.state, questionId: r.question_id == null ? null : Number(r.question_id) }));
+  }
+
+  /** Whether this refusal (its tool call's id) is recorded already: a replayed stream line records nothing new. */
+  refusedCallKnown(sessionId: string, toolUseId: string): boolean {
+    return this.db.prepare('SELECT 1 FROM refused_calls WHERE session_id = ? AND tool_use_id = ?').get(sessionId, toolUseId) !== undefined;
+  }
+
+  /** Moves refused calls on (issue #548): passed, ran, or asked as a question. */
+  setRefusedCallState(ids: number[], state: StoredRefusedCall['state'], questionId: number | null = null): void {
+    const set = this.db.prepare('UPDATE refused_calls SET state = ?, question_id = COALESCE(?, question_id) WHERE id = ?');
+    for (const id of ids) set.run(state, questionId, id);
+  }
+
+  /** Rewrites a question's stored details (issue #548: a refusal question marked as moved on). */
+  setQuestionDetails(id: number, details: QuestionDetails): void {
+    this.db.prepare('UPDATE questions SET details = ? WHERE id = ?').run(JSON.stringify(details), id);
+  }
+
   /**
    * A session's questions about an auto mode classifier refusal (issue #104), open ones first (oldest first), then
    * the rest newest first, without their stored context: read when a refusal comes in (issue #232). The match on
@@ -692,12 +950,31 @@ export class Store {
       .all(sessionId).map((r) => toQuestion({ ...(r as Row), earlier: null, sources: null }));
   }
 
-  /** The hashes of the container file copies any question names (issue #122): its screenshots or review evidence. */
-  containerCopyRefs(): Set<string> {
-    const rows = this.db.prepare(`SELECT details, shots FROM questions WHERE details LIKE '%container:%' OR shots LIKE '%container:%'`).all() as { details: string | null; shots: string | null }[];
+  /**
+   * The hashes of the file copies any question names: its screenshots or review evidence, a container's (issue #122)
+   * or, since issue #306, any project's.
+   */
+  keptCopyRefs(): Set<string> {
+    const rows = this.db.prepare(`SELECT details, shots FROM questions WHERE details LIKE '%container:%' OR shots LIKE '%container:%' OR details LIKE '%kept:%' OR shots LIKE '%kept:%'`)
+      .all() as { details: string | null; shots: string | null }[];
     const refs = new Set<string>();
-    for (const r of rows) for (const m of `${r.details ?? ''} ${r.shots ?? ''}`.matchAll(/container:([0-9a-f]{32})\//g)) refs.add(m[1]!);
+    for (const r of rows) for (const m of `${r.details ?? ''} ${r.shots ?? ''}`.matchAll(COPY_REFS)) refs.add(m[1]!);
     return refs;
+  }
+
+  /**
+   * Waiting for you history (issue #306): per project, the `perProject` most recently answered questions and as many
+   * withdrawn ones, and every closed question since `since` besides, newest first. A question's project is its asking
+   * session's, as the page groups them. Light (lightQuestion): the page reads them when Waiting for you opens, not with
+   * every page load, and asks for one whole when it is opened (code review of PR #307: a busy Ledung closes about 95
+   * questions a day, so 30 days is some 2,800 questions).
+   */
+  questionHistory(perProject: number, since: number): QuestionInfo[] {
+    const rows = this.db.prepare(`SELECT * FROM (
+        SELECT q.*, ROW_NUMBER() OVER (PARTITION BY s.project, q.status = 'answered' ORDER BY COALESCE(q.answered_at, q.asked_at) DESC, q.id DESC) AS place
+        FROM questions q LEFT JOIN sessions s ON s.id = q.session_id WHERE q.status != 'open')
+      WHERE place <= ? OR COALESCE(answered_at, asked_at) >= ? ORDER BY COALESCE(answered_at, asked_at) DESC, id DESC`).all(perProject, since) as Row[];
+    return rows.map((r) => lightQuestion(toQuestion({ ...r, earlier: null, sources: null })));
   }
 
   /**
@@ -720,11 +997,41 @@ export class Store {
    * verbatim by a manager. `here`: the user answered on this computer, not through the public name (issue #263).
    * Returns false if the question was no longer open.
    */
-  answerQuestion(id: number, answer: string, by: string, forwardedFrom: number | null = null, here = false): boolean {
+  answerQuestion(id: number, answer: string, by: string, forwardedFrom: number | null = null, here = false, parts: AnswerParts | null = null): boolean {
     const r = this.db
-      .prepare(`UPDATE questions SET status = 'answered', answer = ?, answered_at = ?, answered_by = ?, forwarded_from = ?, answered_here = ? WHERE id = ? AND status = 'open'`)
-      .run(this.blank.text(answer), Date.now(), by, forwardedFrom, here ? 1 : 0, id);
+      .prepare(`UPDATE questions SET status = 'answered', answer = ?, answered_at = ?, answered_by = ?, forwarded_from = ?, answered_here = ?, answer_parts = ? WHERE id = ? AND status = 'open'`)
+      .run(this.blank.text(answer), Date.now(), by, forwardedFrom, here ? 1 : 0, parts ? this.json(parts) : null, id);
+    if (Number(r.changes) === 1) this.dropRequestDraft(id);
     return Number(r.changes) === 1;
+  }
+
+  // --- Request drafts (issue #502, D4) ------------------------------------------------------------------------
+
+  /** The person's draft of an open request, as the page left it; blanked like everything stored. Null: none. */
+  requestDraft(questionId: number): { data: unknown; at: number } | null {
+    const r = this.db.prepare('SELECT data, at FROM request_drafts WHERE question_id = ?').get(questionId) as { data: string; at: number } | undefined;
+    return r ? { data: JSON.parse(r.data), at: Number(r.at) } : null;
+  }
+
+  /**
+   * Keeps the draft of an open request and returns its new version (its time, always later than the one it replaces);
+   * false when the question is not open any more (nothing kept). With `base`, the version the page read (null: none
+   * yet), it is kept only over that version, else 'stale' and nothing changes: a page left open on one device must
+   * never save its old copy over what another device did since (acceptance round 2).
+   */
+  saveRequestDraft(questionId: number, data: unknown, base?: number | null, now = Date.now()): number | false | 'stale' {
+    const open = this.db.prepare(`SELECT 1 FROM questions WHERE id = ? AND status = 'open'`).get(questionId);
+    if (!open) return false;
+    const prev = this.db.prepare('SELECT at FROM request_drafts WHERE question_id = ?').get(questionId) as { at: number } | undefined;
+    if (base !== undefined && (prev ? Number(prev.at) : null) !== base) return 'stale';
+    const at = prev ? Math.max(now, Number(prev.at) + 1) : now;
+    this.db.prepare('INSERT INTO request_drafts (question_id, data, at) VALUES (?, ?, ?) ON CONFLICT(question_id) DO UPDATE SET data = excluded.data, at = excluded.at')
+      .run(questionId, this.json(data), at);
+    return at;
+  }
+
+  dropRequestDraft(questionId: number): void {
+    this.db.prepare('DELETE FROM request_drafts WHERE question_id = ?').run(questionId);
   }
 
   // --- Allow always (issue #225) -------------------------------------------------------------------------------
@@ -762,6 +1069,62 @@ export class Store {
     return Number(this.db.prepare('DELETE FROM allowed_calls WHERE id = ? AND project = ?').run(id, project).changes) === 1;
   }
 
+  // --- Other trackers (issue #513 part 3) ----------------------------------------------------------------------
+
+  /** A project's tracker write tools, the ones still to be asked first, then by name. */
+  trackerTools(project: string): TrackerToolInfo[] {
+    return this.db.prepare('SELECT * FROM tracker_tools WHERE project = ? ORDER BY answered, label').all(project).map((r) => toTrackerTool(r as Row));
+  }
+
+  trackerTool(project: string, tool: string): TrackerToolInfo | null {
+    const r = this.db.prepare('SELECT * FROM tracker_tools WHERE project = ? AND tool = ?').get(project, tool) as Row | undefined;
+    return r ? toTrackerTool(r) : null;
+  }
+
+  /**
+   * A write tool's first call in a project: it waits for the person's choice of field. One already known keeps its
+   * answer; one still waiting adds the fields this call had. True when it is new (the project's badge appears).
+   */
+  noteTrackerTool(project: string, tool: string, label: string, fields: string[]): boolean {
+    const known = this.trackerTool(project, tool);
+    if (known) {
+      const more = fields.filter((f) => !known.fields.includes(f));
+      if (!known.answered && more.length) this.db.prepare('UPDATE tracker_tools SET fields = ? WHERE project = ? AND tool = ?').run(JSON.stringify([...known.fields, ...more].slice(0, 50)), project, tool);
+      return false;
+    }
+    this.db.prepare('INSERT INTO tracker_tools (project, tool, label, fields, at) VALUES (?, ?, ?, ?, ?)').run(project, tool, label, JSON.stringify(fields.slice(0, 50)), Date.now());
+    return true;
+  }
+
+  /** The person's choice for a tool: a field it offered, or null for None. False when the project has no such tool. */
+  setTrackerField(project: string, tool: string, field: string | null): boolean {
+    return Number(this.db.prepare('UPDATE tracker_tools SET field = ?, answered = 1 WHERE project = ? AND tool = ?').run(field, project, tool).changes) === 1;
+  }
+
+  /** A write that went out; posts older than 30 days go at the same time (the Outbox keeps 30 days). */
+  addTrackerPost(p: TrackerPost, at = Date.now()): void {
+    this.db.prepare(`INSERT INTO tracker_posts (at, project, session_id, run, server, tool, target, url, signed, body_hash, ok, listed)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      .run(at, p.project, p.sessionId, p.run, p.server, p.tool, p.target, p.url, p.signed ? 1 : 0, p.bodyHash, p.ok ? 1 : 0, p.listed ? 1 : 0);
+    this.db.prepare('DELETE FROM tracker_posts WHERE at < ?').run(at - 30 * 24 * 3600 * 1000);
+  }
+
+  /**
+   * The same tool, target and body went out from the project since `since`: a repeat, not signed again. A call that
+   * failed doesn't count, so trying it again is signed.
+   */
+  trackerRepeat(project: string, tool: string, target: string, hash: string, since: number): boolean {
+    return !!this.db.prepare('SELECT 1 FROM tracker_posts WHERE project = ? AND tool = ? AND target = ? AND body_hash = ? AND ok = 1 AND at >= ? LIMIT 1').get(project, tool, target, hash, since);
+  }
+
+  /** A project's recorded tracker writes, newest first (the Outbox in part 4). */
+  trackerPosts(project: string, limit = 200): (TrackerPost & { at: number })[] {
+    return (this.db.prepare('SELECT * FROM tracker_posts WHERE project = ? AND listed = 1 ORDER BY at DESC, id DESC LIMIT ?').all(project, limit) as Row[]).map((r) => ({
+      at: Number(r.at), project: r.project, sessionId: r.session_id, run: r.run ?? null, server: r.server, tool: r.tool, target: r.target,
+      url: r.url ?? null, signed: r.signed === 1, bodyHash: r.body_hash ?? null, ok: r.ok === 1, listed: true,
+    }));
+  }
+
   /** The user answered this question on this computer (issue #263); false for any other answer. */
   answeredHere(id: number): boolean {
     const r = this.db.prepare('SELECT answered_here FROM questions WHERE id = ?').get(id) as { answered_here: number } | undefined;
@@ -785,6 +1148,7 @@ export class Store {
     const r = this.db
       .prepare(`UPDATE questions SET status = 'withdrawn', withdrawn_reason = ?, answered_at = ? WHERE id = ? AND status = 'open'`)
       .run(reason, Date.now(), id);
+    if (Number(r.changes) === 1) this.dropRequestDraft(id);
     return Number(r.changes) === 1;
   }
 
@@ -803,11 +1167,11 @@ export class Store {
 
   createPermission(
     p: Pick<PermissionInfo, 'id' | 'sessionId' | 'toolName' | 'input' | 'title' | 'reason'> &
-      { requestId?: string | null; addressedTo?: string; sensitive?: string | null },
+      { requestId?: string | null; addressedTo?: string; sensitive?: string | null; choices?: PermissionChoices },
   ): PermissionInfo {
     this.db
-      .prepare('INSERT INTO permissions (id, session_id, at, tool_name, input, title, reason, status, request_id, addressed_to, sensitive) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
-      .run(p.id, p.sessionId, Date.now(), p.toolName, this.json(p.input), p.title && this.blank.text(p.title), p.reason && this.blank.text(p.reason), 'pending', p.requestId ?? null, p.addressedTo ?? 'user', p.sensitive ?? null);
+      .prepare('INSERT INTO permissions (id, session_id, at, tool_name, input, title, reason, status, request_id, addressed_to, sensitive, choices) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+      .run(p.id, p.sessionId, Date.now(), p.toolName, this.json(p.input), p.title && this.blank.text(p.title), p.reason && this.blank.text(p.reason), 'pending', p.requestId ?? null, p.addressedTo ?? 'user', p.sensitive ?? null, p.choices ? JSON.stringify(p.choices) : null);
     return this.getPermission(p.id)!;
   }
 

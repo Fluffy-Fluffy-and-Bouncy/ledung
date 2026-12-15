@@ -27,6 +27,7 @@ Nov 12, 2026 · **Building locally for Simon's try-out (Simon, 2026-11-12).** No
   - `project_settings`, `set_project_settings`: the managers' own tools and hook: a change that loosens what reaches the person (grant, dev ship command, a sensitive pattern removed, usage) asks them with before and after; others run.
   - `set_project_basics`: model, manager's model, effort, permission mode, account, which a manager may not change. A looser permission mode (Plan < Ask < Accept edits < Auto) or another account asks the person; model and effort run.
   - `workflow_files` and `propose_workflow`: read a project's `.ledung/workflow` files (only those), and propose the project's workflow through **the same proposal and review path** as a manager's `flow_propose` (the person's review with before and after diagrams; Accepted saves it). A card in the helper chat opens the review.
+  - `workflow_runs` and `start_run` (#600; Martin, 2026-12-12, Ledung question #2354: "c — Both a and b", where a was "Runs too"): `workflow_runs` gives a project's runs as a manager's `flow_status` does, and one run in full with **what it waits on now** in plain words (a session at work or between turns, the person's answer, the coordinator's own step, a wait, its place in line). `start_run` starts a run the way `flow_start` does, **coordinated by the project's manager**, which is told what to do at its first block; with no manager (or an archived one) it is refused. A run whose flow has a block run by a new or continued session (in it, or in a flow a Run flow block runs) **waits for the person's approval card**, checked again by the tool; any other starts at once. It never reports a step, stops a run or answers a person step: those stay with the manager and the person. A locked project's runs stay hidden, as its workflow files are.
   - `show_card`: inline cards in the helper chat (below).
   - **Locked projects are refused** by every tool that reads or changes a project (lockdown A or B): only the person changes those, in the page. Creating a project with lockdown on is allowed (tightening).
 - **Knowledge**: a `ledung-help` skill (plugin `plugins/ledung-help`), built from the README and docs, so only its one-line description is in context; the helper also gets the existing `workflow-building` skill.
@@ -46,7 +47,7 @@ Kept in Ledung's data (`meta`), not the config: phase (welcome, claude, helper, 
 2. **The name is kept in Ledung's data**, not written into the config file: no API writes the config (config-watch.ts). A `userName` in the config still wins.
 3. **Shortcuts, check-in, phone and accounts are the person's presses on cards**, not helper tools: shortcuts and check-in are page-only actions on this computer by design, opening Ledung to the network is a security setting no AI should change, and adding an account needs a sign-in in a browser. The helper explains and shows the control; the step is done when Ledung sees it done (shortcuts added or declined, notice seen) or the person skips it.
 4. **One helper conversation**, which "Run setup again" continues; archiving it starts a fresh one next time.
-5. **The helper is a chat, not a manager**: it starts no sessions, can't message managers or read other sessions, and has no board or Remote Control.
+5. **The helper is a chat, not a manager**: it starts no sessions itself, can't message managers or read other sessions, and has no board or Remote Control. A run it starts (#600) is its project's manager's to coordinate, and its sessions start only after the person's approval card.
 
 ## Parts
 
@@ -74,7 +75,8 @@ Simon: "The plan is that it should be able to help me with all settings if I ask
 | profiles, defaultProfiles | config (live) | b (what sessions may use) |
 | workflow, workflows | config (live) | b (what managers are told to follow) |
 | remoteControl | config (live) | b when switched on |
-| claudeExecutable | config (live) | b (another program runs the sessions) |
+| claudeExecutable | config (live) | b (another program runs the sessions); listed as `agent.claude.program` since #598, the old id still works |
+| `agent.<id>.on`, `agent.<id>.program`, `agent.<id>.home` (#598) | config (live) | b to switch an agent on or change its program or sign-in folder; a to switch one off. The agents come from one list in the core (`src/shared/agents.ts`): a new agent needs only its entry there. Claude Code can't be switched off. Sign-in stays d (a link card to Accounts) |
 | chats | config (live) | b when it loosens (mode, a sensitive pattern removed, a folder outside the folders Ledung may use); else a |
 | board | config | b (posts leave this computer), c |
 | computers | config | b when any page that may frame Ledung is added (a public name, or a computer's local port), c |
@@ -99,7 +101,9 @@ Simon: "The plan is that it should be able to help me with all settings if I ask
 | project.projectToolsUnasked, project.projectSettingsTools | project → Manager's powers | b when switched on |
 | project.lockdown | project → Manager's powers | a to tighten; loosening is refused (only the person, in the page) |
 | project.worktreeSetup | project → Workflow | b when new or changed |
+| project.flowChecks | project → Workflow | b when a command is new or changed (#497) |
 | project.followFlow | project → Workflow | b when switched off; a when on |
 | project.name (rename) | project | a |
+| A project's workers' agent (`set_project_basics` agent, #598) | project | b on any change, as another account; only an agent that is switched on, and in a container project one that runs there |
 
 Nothing bypasses the page's own checks: the config file is written by Ledung's config writer (`src/config-write.ts`: the file's own keys, `$comment`s and unknown keys kept, validated with the same schema before an atomic write, then read back by the watcher); everything else calls the manager methods the page's routes call. When in doubt, a setting is class b (code review round 3). Values shown to the helper or on a card have an MCP server's `env` and `headers`, the values after key, token or secret flags in its `args`, and its `url`'s query masked; a change of a masked value alone is said as such. The helper can't loosen lockdown, can't handle secrets, and can't change who may answer its cards (devices, passkeys, sign-in links are class d).

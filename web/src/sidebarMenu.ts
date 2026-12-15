@@ -1,18 +1,23 @@
 // The sidebar's right-click menu (Simon, 2026-11-06): on a chat, session or manager row, and on a project's heading.
 // It offers only what makes sense for that row, each item the action the page already has for it. Shift+right-click
 // keeps the browser's own menu; a long press opens it on a phone, the menu key or Shift+F10 from the keyboard.
-import { EFFORT_LEVELS, MODEL_CHOICES, type EffortLevel, type ModelChoice, type ProjectInfo, type SessionInfo } from '../../src/shared/protocol.ts';
+import { conversationId } from '../../src/shared/protocol.ts';
+import { EFFORT_LEVELS, MODEL_CHOICES, type CodexModelInfo, type EffortLevel, type ModelChoice, type ProjectInfo, type SessionInfo } from '../../src/shared/protocol.ts';
 
 /** In the order the menu shows them. */
 export type SessionAction =
   | 'rename' | 'workflow' | 'model' | 'priority' | 'pause' | 'unpause' | 'stop' | 'resume' | 'compact' | 'clear' | 'copyId' | 'archive' | 'stopArchive';
 /** newProject: with the Ledung Helper (docs/steps/ledung-helper.md), on every project's heading. */
-export type GroupAction = 'newSession' | 'newChat' | 'newProject' | 'account' | 'settings' | 'workflow' | 'collapseAll' | 'expandAll';
+export type GroupAction = 'newSession' | 'newCodexSession' | 'newChat' | 'newProject' | 'account' | 'settings' | 'workflow' | 'collapseAll' | 'expandAll';
 
-type Shown = Pick<SessionInfo, 'role' | 'status' | 'paused' | 'claudeSessionId' | 'archivedAt' | 'compacting' | 'clearDue'>;
+type Shown = Pick<SessionInfo, 'role' | 'status' | 'paused' | 'claudeSessionId' | 'provider' | 'threadId' | 'archivedAt' | 'compacting' | 'clearDue'> & {
+  /** A manager its project no longer uses, as another is its manager now (issue #515): it can be archived once ended. */
+  replaced?: boolean;
+};
 
 /**
- * What a session's, chat's or manager's row offers. A manager is the same minus Archive (it can't be archived), plus
+ * What a session's, chat's or manager's row offers. A manager is the same minus Archive (its project's current
+ * manager can't be archived; an ended one a newer manager replaced can, issue #515), plus
  * its project's workflow when there is one. Priority is a session's only: a manager never waits in line (manager.ts,
  * mayStart), as in its ⚙ menu.
  */
@@ -20,12 +25,13 @@ export function sessionActions(s: Shown, hasWorkflow: boolean): SessionAction[] 
   const ended = s.status === 'ended';
   const live = !ended && s.status !== 'stopping';
   // Claude Code's session id: a conversation to resume, compact or clear.
-  const talked = !!s.claudeSessionId;
+  const talked = !!conversationId(s);
   const busy = !!s.compacting || s.clearDue != null;
   return [
     'rename',
     ...(s.role === 'manager' && hasWorkflow ? ['workflow' as const] : []),
-    // Running: from the next reply; ended: for its resume, so only one that can be resumed.
+    // Running: from the next reply; ended: for its resume, so only one that can be resumed. A Codex session's lists
+    // are Codex's own (issue #580, modelChoices).
     ...(live || (ended && talked) ? ['model' as const] : []),
     ...(s.role === 'session' && !ended ? ['priority' as const] : []),
     ...(live ? [s.paused ? 'unpause' as const : 'pause' as const, 'stop' as const] : []),
@@ -35,7 +41,18 @@ export function sessionActions(s: Shown, hasWorkflow: boolean): SessionAction[] 
     // Ended: archived at once, as nothing is deleted; running: stopped first, asked first.
     // Not while starting: a stop then may come before Claude Code is up and leave it unended (review finding 6).
     ...(s.role === 'session' && !s.archivedAt ? (ended ? ['archive' as const] : live && s.status !== 'starting' ? ['stopArchive' as const] : []) : []),
+    // A replaced manager only once ended, no Stop and archive: stopping a manager stays its own step.
+    ...(s.role === 'manager' && s.replaced && ended && !s.archivedAt ? ['archive' as const] : []),
   ];
+}
+
+/**
+ * Whether a manager is one its project replaced (issue #515): the project names another as its manager. One whose
+ * project the page doesn't know is not, as the server sees it.
+ */
+export function isReplacedManager(s: Pick<SessionInfo, 'id' | 'role' | 'project'>, projects: Pick<ProjectInfo, 'name' | 'managerId'>[]): boolean {
+  const current = projects.find((p) => p.name === s.project)?.managerId;
+  return s.role === 'manager' && !!current && current !== s.id;
 }
 
 /**
@@ -43,18 +60,27 @@ export function sessionActions(s: Shown, hasWorkflow: boolean): SessionAction[] 
  * 2026-11-08), Settings and Workflow, Chats' New chat and Settings, and folding every group at once. The heading has
  * no + or ⚙ of its own any more: they are here. No model: the project's default stays in its Settings (2026-11-06).
  */
-export function groupActions(kind: 'project' | 'chats' | 'removed', hasWorkflow: boolean, allFolded: boolean, accountChoices = 0): GroupAction[] {
+export function groupActions(kind: 'project' | 'chats' | 'removed', hasWorkflow: boolean, allFolded: boolean, accountChoices = 0, codex = false): GroupAction[] {
   return [
     ...(kind === 'project'
-      ? ['newSession' as const, ...(accountChoices > 1 ? ['account' as const] : []), 'settings' as const, ...(hasWorkflow ? ['workflow' as const] : []), 'newProject' as const]
+      // New Codex session only while Codex sessions are on in the config (issue #580).
+      ? ['newSession' as const, ...(codex ? ['newCodexSession' as const] : []),...(accountChoices > 1 ? ['account' as const] : []), 'settings' as const, ...(hasWorkflow ? ['workflow' as const] : []), 'newProject' as const]
       : []),
     ...(kind === 'chats' ? ['newChat' as const, 'settings' as const] : []),
     allFolded ? 'expandAll' : 'collapseAll',
   ];
 }
 
-/** The models offered, the project's default (null) first; one it was started with outside these is listed too, ticked. */
-export function modelChoices(requested: string | null): { model: string | null; label: string }[] {
+/**
+ * The models offered, the project's default (null) first; one it was started with outside these is listed too, ticked.
+ * A Codex session's (codexModels given) are Codex's own (issue #580): the ones its last session listed, after
+ * "Codex's default" (null); with none known yet, only that.
+ */
+export function modelChoices(requested: string | null, codexModels?: readonly CodexModelInfo[]): { model: string | null; label: string }[] {
+  if (codexModels) {
+    const own: { model: string | null; label: string }[] = [{ model: null, label: "Codex's default" }, ...codexModels.map((m) => ({ model: m.id, label: m.name || m.id }))];
+    return requested && !codexModels.some((m) => m.id === requested) ? [...own, { model: requested, label: requested }] : own;
+  }
   const offered = [null, ...MODEL_CHOICES].map((m) => ({ model: m, label: m ? m[0]!.toUpperCase() + m.slice(1) : "Project's default" }));
   return requested && !MODEL_CHOICES.includes(requested as ModelChoice) ? [...offered, { model: requested, label: requested }] : offered;
 }
@@ -62,9 +88,19 @@ export function modelChoices(requested: string | null): { model: string | null; 
 /** The effort levels as the page names them (issue #202). */
 export const EFFORT_LABEL: Record<EffortLevel, string> = { low: 'Low', medium: 'Medium', high: 'High', xhigh: 'Extra high', max: 'Max' };
 
-/** The efforts offered beside the models, the project's default (null) first. */
-export function effortChoices(): { effort: EffortLevel | null; label: string }[] {
-  return [null, ...EFFORT_LEVELS].map((e) => ({ effort: e, label: e ? EFFORT_LABEL[e] : "Project's default" }));
+/** The efforts Ledung passes to Codex (issue #580): Claude Code's without max. */
+export const CODEX_EFFORT_LEVELS: readonly EffortLevel[] = ['low', 'medium', 'high', 'xhigh'];
+
+/**
+ * The efforts offered beside the models, the project's default (null) first. A Codex session's (codex given, issue
+ * #580) are Codex's, after "Codex's default": narrowed to what its model takes when that model is listed (no model
+ * chosen: Codex's default model).
+ */
+export function effortChoices(codex?: { models: readonly CodexModelInfo[]; model: string | null }): { effort: EffortLevel | null; label: string }[] {
+  if (!codex) return [null, ...EFFORT_LEVELS].map((e) => ({ effort: e, label: e ? EFFORT_LABEL[e] : "Project's default" }));
+  const model = codex.models.find((m) => (codex.model ? m.id === codex.model : m.isDefault));
+  const levels = model ? CODEX_EFFORT_LEVELS.filter((e) => model.efforts.includes(e)) : CODEX_EFFORT_LEVELS;
+  return [null, ...levels].map((e) => ({ effort: e, label: e ? EFFORT_LABEL[e] : "Codex's default" }));
 }
 
 /** The project's effort for a session of this role, as the server works it out (defaultEffortFor); null: Claude Code's own. */

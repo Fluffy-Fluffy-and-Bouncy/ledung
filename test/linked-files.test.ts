@@ -13,6 +13,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { Secrets } from '../src/secrets/secrets.ts';
 import type { Management } from '../src/sessions/management.ts';
+import { Session } from '../src/sessions/session.ts';
+import { LEDUNG_SERVER } from '../src/sessions/tools.ts';
+import { shownFile } from '../src/shared/questions.ts';
 import { COOKIE, keyFor, LinkedNodes, type Node } from './linked-nodes.ts';
 import { removeTemp } from './temp.ts';
 import { HANG_MS } from './limits.ts';
@@ -81,7 +84,7 @@ test('ledung#158: a PNG and a log go with a message to the other computer; its m
   const text = item.text;
   assert.match(text, /^Message from manager "Manager: Alpha" \(mac-alpha\) of Alpha on your computer "Mac":\n\nScreenshot and log attached\./);
   const image = /- shot\.png \(PNG, 1 KB\): to show it to Martin, give ask_user's screenshots file "(linked:[0-9a-f]{16}\/shot\.png)"/.exec(text);
-  const logLine = /- run\.log \(text, 4 KB\), in a review its evidence file "(linked:[0-9a-f]{16}\/run\.log)":\n```\na{4000}\n\[cut by Ledung: 504 more characters in the file\]\n```/.exec(text);
+  const logLine = /- run\.log \(text, 4 KB\), an evidence file for ask_user's evidence\.files "(linked:[0-9a-f]{16}\/run\.log)":\n```\na{4000}\n\[cut by Ledung: 504 more characters in the file\]\n```/.exec(text);
   assert.ok(image, text);
   assert.ok(logLine, text);
   assert.doesNotMatch(text, /TAIL/, 'inline text is cut at 4,000 characters');
@@ -96,7 +99,7 @@ test('ledung#158: a PNG and a log go with a message to the other computer; its m
   assert.equal(shown.status, 200);
   assert.equal(shown.headers['content-type'], 'image/png');
   // The whole log as a review's evidence: accepted when asked, and read back whole for the review page.
-  const evidence = management(p.pc).reviewEvidence('pc-beta', [{ file: logLine[1]!, caption: 'the log' }]);
+  const evidence = management(p.pc).evidence('pc-beta', [{ file: logLine[1]!, caption: 'the log' }]);
   assert.deepEqual(evidence, [{ file: logLine[1], caption: 'the log', kind: 'text' }]);
   const q = p.pc.store.createQuestion({ sessionId: 'pc-beta', question: 'review', options: null, addressedTo: 'user', details: { title: 'T', tier: 'Process', review: { solving: 's', done: 'd', evidence } } });
   assert.equal(p.pc.manager.readEvidenceText(q.id, 0).content, log);
@@ -268,6 +271,86 @@ test('ledung#158: copies are pruned after the config\'s board.evidenceDays, read
   p.pc.db.prepare('UPDATE linked_files SET received_at = ? WHERE id = ?').run(Date.now() - 1 * day, fresh.slice(7, 23));
   p.pc.manager.linkedFiles.prune(true);
   assert.throws(() => management(p.pc).screenshots('pc-beta', [{ file: old, look_for: 'x' }], null), /was pruned/);
-  assert.equal(management(p.pc).reviewEvidence('pc-beta', [{ file: fresh, caption: 'c' }])[0]!.kind, 'text', 'one day old: kept');
+  assert.equal(management(p.pc).evidence('pc-beta', [{ file: fresh, caption: 'c' }])[0]!.kind, 'text', 'one day old: kept');
   assert.equal(copies(p.pcFiles).length, 1);
+});
+
+// Issue #306 (test review of PR #307, finding 2): a linked computer's file given to ask_user is kept as the question's
+// own copy, as WebP, so the question still shows it once the linked copy is pruned (after evidenceDays).
+test("ledung#306: a linked computer's screenshot given to ask_user is kept as Ledung's own copy and shown after the linked copy is gone", { timeout: HANG_MS }, async () => {
+  const p = await pair('keep');
+  const shot = fs.readFileSync(new URL('../docs/steps/pinned-message-226/menu-wide-after-dark.png', import.meta.url));
+  fs.writeFileSync(path.join(p.alpha, 'shot.png'), shot);
+  await p.toPc('mac-alpha', 'pc-beta', 'A screenshot.', ['shot.png']);
+  const handle = /give ask_user's screenshots file "(linked:[0-9a-f]{16}\/shot\.png)"/.exec(p.pc.store.undeliveredInbox('pc-beta')[0]!.text)?.[1];
+  assert.ok(handle, 'the PC manager got a linked: handle');
+  const kept = temp('keep-copies');
+  p.pc.manager.containerCopiesDir = () => kept;
+
+  // The real chain on the PC: the manager's own ask_user tool → Session.ask → Management → the session manager.
+  const session = new Session({
+    info: p.pc.store.getSession('pc-beta')!, store: p.pc.store, publish: () => {}, userName: 'Martin', management: management(p.pc),
+    runner: { cwd: p.beta, currentBranch: async () => null } as never,
+    gate: { mayStart: () => true, started: () => {}, ended: () => {} },
+  });
+  const options = await session.claudeOptions({ onLine: () => {}, onStderr: () => {} });
+  const ask = (options.mcpServers![LEDUNG_SERVER] as unknown as {
+    instance: { _registeredTools: Record<string, { handler(a: unknown, extra: unknown): Promise<{ content: { text: string }[]; isError?: boolean }> }> };
+  }).instance._registeredTools.ask_user!;
+  const asked = await ask.handler({ question: 'Does it show?', tier: 'Process', screenshots: [{ file: handle, look_for: 'the menu' }] }, {});
+  assert.equal(asked.isError, undefined, asked.content[0]!.text);
+  const stored = p.pc.store.listQuestions().find((q) => q.sessionId === 'pc-beta')!.shots![0]!.path;
+  assert.match(stored, /^kept:[0-9a-f]{32}\/linked: shot\.png$/);
+  // It keeps its mark where it is shown (Martin, Ledung question #2148: "a — Keep the mark"), as the linked copy did.
+  assert.equal(shownFile(stored), 'linked: shot.png');
+  assert.equal(shownFile(handle), 'linked: shot.png');
+  const served = () => nodes.local(p.pc, { path: `/api/sessions/pc-beta/image?path=${encodeURIComponent(stored)}`, headers: { cookie: COOKIE } });
+  const before = await served();
+  assert.equal(before.status, 200);
+  assert.equal(before.headers['content-type'], 'image/webp');
+
+  // The linked copy goes (pruned after evidenceDays; here removed): the handle no longer shows, the kept copy does.
+  assert.equal(copies(p.pcFiles).length, 1);
+  for (const f of copies(p.pcFiles)) fs.rmSync(path.join(p.pcFiles, f));
+  const viaHandle = await nodes.local(p.pc, { path: `/api/sessions/pc-beta/image?path=${encodeURIComponent(handle)}`, headers: { cookie: COOKIE } });
+  assert.notEqual(viaHandle.status, 200, 'the linked copy itself is gone');
+  const after = await served();
+  assert.equal(after.status, 200);
+  assert.equal(after.headers['content-type'], 'image/webp');
+  assert.equal(after.body, before.body);
+});
+
+// Issue #576 (acceptance round 1): a linked computer's log and image given in ask_user's new evidence.files form, through
+// the real chain, are kept as the question's own copies with their "linked:" mark, and the log reads back whole.
+test("ledung#576: a linked computer's log and image work in ask_user's evidence.files", { timeout: HANG_MS }, async () => {
+  const p = await pair('evfiles');
+  fs.writeFileSync(path.join(p.alpha, 'shot.png'), PNG);
+  const log = `${'a'.repeat(4000)}TAIL`;
+  fs.writeFileSync(path.join(p.alpha, 'run.log'), log);
+  await p.toPc('mac-alpha', 'pc-beta', 'Two files.', ['shot.png', 'run.log']);
+  const text = p.pc.store.undeliveredInbox('pc-beta')[0]!.text;
+  const [image, logFile] = [/"(linked:[0-9a-f]{16}\/shot\.png)"/, /"(linked:[0-9a-f]{16}\/run\.log)"/].map((re) => re.exec(text)?.[1]);
+  assert.ok(image && logFile, text);
+  const kept = temp('evfiles-copies');
+  p.pc.manager.containerCopiesDir = () => kept;
+
+  const session = new Session({
+    info: p.pc.store.getSession('pc-beta')!, store: p.pc.store, publish: () => {}, userName: 'Martin', management: management(p.pc),
+    runner: { cwd: p.beta, currentBranch: async () => null } as never,
+    gate: { mayStart: () => true, started: () => {}, ended: () => {} },
+  });
+  const options = await session.claudeOptions({ onLine: () => {}, onStderr: () => {} });
+  const ask = (options.mcpServers![LEDUNG_SERVER] as unknown as {
+    instance: { _registeredTools: Record<string, { handler(a: unknown, extra: unknown): Promise<{ content: { text: string }[]; isError?: boolean }> }> };
+  }).instance._registeredTools.ask_user!;
+  const asked = await ask.handler({
+    title: 'Does the export run?', tier: 'Process', options: ['Yes', 'No'],
+    evidence: { text: 'Run on the Mac.', files: [{ file: logFile, caption: 'the run' }, { file: image, caption: 'the page' }] },
+  }, {});
+  assert.equal(asked.isError, undefined, asked.content[0]!.text);
+  const q = p.pc.store.listQuestions().find((x) => x.sessionId === 'pc-beta')!;
+  const files = q.details!.evidenceFiles!;
+  assert.deepEqual(files.map((f) => [shownFile(f.file), f.kind, f.caption]), [['linked: run.log', 'text', 'the run'], ['linked: shot.png', 'image', 'the page']]);
+  for (const f of files) assert.match(f.file, /^kept:[0-9a-f]{32}\/linked: /, 'kept as the question\'s own copy');
+  assert.equal(p.pc.manager.readEvidenceText(q.id, 0).content, log);
 });

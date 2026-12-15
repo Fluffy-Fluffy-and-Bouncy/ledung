@@ -4,11 +4,10 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
-import type { SpawnOptions } from '@anthropic-ai/claude-agent-sdk';
 import type { LocalProjectConfig } from '../config.ts';
 import { chooseClaude, type ClaudeChoice, type ClaudeSetting } from './claude-program.ts';
 import type { LaunchSpec } from '../host/protocol.ts';
-import { failureReason, ghApiAnswer, PLUGIN_FILES, sessionEnv, type Runner } from './runner.ts';
+import { failureReason, ghApiAnswer, PLUGIN_FILES, sessionEnv, type LaunchInput, type Runner } from './runner.ts';
 import { GIT_STATE, type GhAnswer, type GitState } from '../sessions/pr-poll.ts';
 import { localShell, type ShellKind, type ShellSpawn } from './shell-run.ts';
 import { SKILL_HEAD_BYTES, type SkillFile } from '../sessions/skills.ts';
@@ -115,7 +114,7 @@ export class LocalRunner implements Runner {
     }
   }
 
-  launchSpec(options: SpawnOptions): LaunchSpec {
+  launchSpec(options: LaunchInput): LaunchSpec {
     return { command: options.command, args: options.args, cwd: options.cwd ?? this.cwd, env: sessionEnv(options), stop: { kind: 'local' } };
   }
 

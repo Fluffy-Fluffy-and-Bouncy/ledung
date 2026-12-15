@@ -1,7 +1,7 @@
 // Claude's replies as Markdown. Every code block gets a copy button that copies its plain text (want 12).
 import { createContext, memo, useContext, useMemo, useState, type ReactNode } from 'react';
 import ReactMarkdown, { type Components } from 'react-markdown';
-import remarkGfm from 'remark-gfm';
+import { MARKDOWN_PLUGINS } from './markdownPlugins.ts';
 import { isImagePath, ProjectImage } from './ProjectImage.tsx';
 import { useStableCallback } from '../useStableCallback.ts';
 
@@ -67,11 +67,12 @@ function resolveLink(baseDir: string, href: string): string {
 /**
  * `onOpenFile`: when given, links to files open in the file viewer instead of navigating away.
  * `baseDir`: the project-relative folder links are relative to (empty for chat messages).
+ * `noFileLinks`: a link to a file is shown as its text and not followed (a question's Markdown evidence, issue #576).
  */
-export const Markdown = memo(function Markdown({ text, baseDir = '', onOpenFile, sessionId }: { text: string; baseDir?: string; onOpenFile?: (path: string) => void; sessionId?: string }) {
+export const Markdown = memo(function Markdown({ text, baseDir = '', onOpenFile, sessionId, noFileLinks = false }: { text: string; baseDir?: string; onOpenFile?: (path: string) => void; sessionId?: string; noFileLinks?: boolean }) {
   // Callers often pass a new closure each render; the links only call it on a click.
   const open = useStableCallback((path: string) => onOpenFile?.(path));
-  const where = useMemo(() => ({ baseDir, sessionId, onOpenFile: onOpenFile ? open : undefined }), [baseDir, sessionId, !!onOpenFile, open]);
+  const where = useMemo(() => ({ baseDir, sessionId, onOpenFile: onOpenFile ? open : undefined, noFileLinks }), [baseDir, sessionId, !!onOpenFile, open, noFileLinks]);
   return (
     <div className="markdown">
       <Where.Provider value={where}>
@@ -84,7 +85,7 @@ export const Markdown = memo(function Markdown({ text, baseDir = '', onOpenFile,
 });
 
 /** What the links and images in a Markdown text need: where it is, and how to open a file. */
-const Where = createContext<{ baseDir: string; sessionId?: string; onOpenFile?: (path: string) => void }>({ baseDir: '' });
+const Where = createContext<{ baseDir: string; sessionId?: string; onOpenFile?: (path: string) => void; noFileLinks?: boolean }>({ baseDir: '' });
 
 function CodeBlock({ children }: { children?: ReactNode }) {
   const code = textOf(children).replace(/\n$/, '');
@@ -97,7 +98,8 @@ function CodeBlock({ children }: { children?: ReactNode }) {
 }
 
 function Link({ href, children }: { href?: string; children?: ReactNode }) {
-  const { baseDir, onOpenFile } = useContext(Where);
+  const { baseDir, onOpenFile, noFileLinks } = useContext(Where);
+  if (noFileLinks && href && isFileLink(href)) return <span className="file-link-off" title={`A link to ${href}: not followed here`}>{children}</span>;
   return onOpenFile && href && isFileLink(href) ? (
     <a
       href={href}
@@ -142,4 +144,6 @@ function Table({ children }: { children?: ReactNode }) {
 // away for a new one on every redraw. Every live update then drew each code block and table anew, back at the left
 // of their sideways scroll, and loaded each image again (issue #200).
 const COMPONENTS: Components = { pre: CodeBlock, a: Link, img: Image, table: Table };
-const PLUGINS = [remarkGfm];
+// Colour notation (issue #537) in every place that shows Markdown: chat, files, question and review pages alike. It is
+// rendered whether or not the project teaches it (Simon, 2026-12-01): switching it off only stops teaching it.
+const PLUGINS = MARKDOWN_PLUGINS;

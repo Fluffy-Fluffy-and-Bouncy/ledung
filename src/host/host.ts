@@ -1,4 +1,4 @@
-// The session host: owns one Claude Code process and keeps it running while Ledung restarts.
+// The session host: owns one agent process (Claude Code, or Codex's app-server) and keeps it running while Ledung restarts.
 //
 //   node host.ts <spec file>
 //
@@ -42,7 +42,10 @@ const child = spawn(spec.command, spec.args, { cwd: spec.cwd, env: process.env, 
 log(`started Claude Code, pid ${child.pid}`);
 
 const lines: Line[] = [];
-/** Control requests from Claude Code still waiting for an answer, by request_id. */
+/**
+ * Requests from the agent still waiting for an answer: Claude Code's control requests by request_id, Codex's JSON-RPC
+ * requests by `rpc:` and their id (issue #579, spike change 1), so the two kinds can never take each other's key.
+ */
 const pending = new Map<string, Line>();
 let seq = 0;
 let client: net.Socket | null = null;
@@ -62,6 +65,25 @@ function controlMessage(text: string, type: string): any {
   }
 }
 
+/**
+ * JSON-RPC (Codex's app-server, issue #579; docs/steps/codex-spike.md Q1): from the agent, a line with "method" and "id"
+ * is a request waiting for Ledung; from Ledung, a line with "id" and "result" or "error" but no "method" answers one.
+ * The key, or null for anything else: no Claude Code line has a top-level "id", and a line without the words is not
+ * parsed at all, so Claude Code's lines cost a substring check.
+ */
+function jsonRpcKey(text: string, kind: 'request' | 'response'): string | null {
+  if (!text.includes('"id"') || (kind === 'request' ? !text.includes('"method"') : !text.includes('"result"') && !text.includes('"error"'))) return null;
+  try {
+    const m = JSON.parse(text);
+    if (m?.id === undefined || m.id === null || typeof m.id === 'object') return null;
+    const isRequest = typeof m.method === 'string';
+    if (kind === 'request' ? !isRequest : isRequest || !('result' in m || 'error' in m)) return null;
+    return `rpc:${JSON.stringify(m.id)}`;
+  } catch {
+    return null;
+  }
+}
+
 const send = (text: string) => {
   if (client && !client.destroyed) client.write(text + '\n');
 };
@@ -71,6 +93,8 @@ readline.createInterface({ input: child.stdout }).on('line', (text) => {
   lines.push(line);
   const request = controlMessage(text, 'control_request');
   if (request?.request_id) pending.set(request.request_id, line);
+  const rpc = jsonRpcKey(text, 'request');
+  if (rpc) pending.set(rpc, line);
   send(`${line.seq}\t${line.at}\t${text}`);
 });
 
@@ -181,6 +205,8 @@ const server = net.createServer((socket) => {
     if (text.startsWith('#')) return;
     const response = controlMessage(text, 'control_response');
     if (response?.response?.request_id) pending.delete(response.response.request_id);
+    const rpc = jsonRpcKey(text, 'response');
+    if (rpc) pending.delete(rpc);
     if (!child.stdin.destroyed) child.stdin.write(text + '\n');
   });
   socket.on('close', () => {

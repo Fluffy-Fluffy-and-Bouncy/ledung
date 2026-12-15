@@ -277,9 +277,9 @@ test('a post with a screenshot and a log: in the board repo by path and SHA-256,
   await poll(b);
   const delivered = b.inbox.find((i) => i.source.startsWith('board:'))!;
   assert.match(delivered.text, /evil-name-1-\.png \(PNG, 1 KB\): to show it to Sam, give ask_user's screenshots file "board:org\/board\/1\/issue-1-1\.png"/);
-  assert.match(delivered.text, /issue-1-1\.png", or in a review its evidence file\./);
+  assert.match(delivered.text, /issue-1-1\.png", or an evidence file in ask_user's evidence\.files\./);
   // A text file is named too, so a review over the board shows it on the review page (docs/steps/pr-review.md).
-  assert.match(delivered.text, /run\.log \(text, 1 KB\), in a review its evidence file "board:org\/board\/1\/issue-1-2\.txt":\n```\nstep 1 ok\nstep 2 ok\n/);
+  assert.match(delivered.text, /run\.log \(text, 1 KB\), an evidence file for ask_user's evidence\.files "board:org\/board\/1\/issue-1-2\.txt":\n```\nstep 1 ok\nstep 2 ok\n/);
   // Named by Ledung: <thread>/<post id>-<n>.<ext>, whatever the sender called them; nothing in a project folder.
   assert.deepEqual(fs.readdirSync(path.join(b.cache, 'org', 'board', '1')).sort(), ['issue-1-1.png', 'issue-1-2.txt']);
   assert.deepEqual(fs.readdirSync(b.root), []);

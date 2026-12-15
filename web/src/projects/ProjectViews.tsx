@@ -16,13 +16,14 @@ import { frameLevel } from '../lockdownFrame.ts';
 import { usePlainTyping } from '../usePlainTyping.ts';
 import { SkillPicker, skillCounts, useSkillList } from '../components/SkillPicker.tsx';
 import { NameColourPickers } from '../components/ProjectName.tsx';
+import { SignatureSettings } from './SignatureSettings.tsx';
 import { InheritLine, SaveBar, SettingsSplit, useNarrow } from '../components/SettingsFrame.tsx';
 import { NARROW_QUERY } from '../sidebarSize.ts';
 import { PROJECT_GROUPS, tabGroupOf, tabGroupView, tabView } from '../settingsGroups.ts';
 import { useEdited } from '../useEdited.ts';
 import { EFFORT_LABEL } from '../sidebarMenu.ts';
 import {
-  FIELD_GROUP, RESET, changedFields, chooseWorkflow, emptySettings, followsWorkflow, inherit, profileDefaults, settingsOf, tierLines, toApi, type Settings,
+  FIELD_GROUP, MANAGER_IDLE_DEFAULT_MINUTES, RESET, changedFields, chooseWorkflow, emptySettings, followsWorkflow, inherit, profileDefaults, settingsOf, tierLines, toApi, type FlowCheckRow, type Settings,
 } from './projectSettings.ts';
 
 type Run = (action: () => Promise<unknown>) => Promise<void>;
@@ -73,13 +74,13 @@ function NameField(f: FieldProps) {
 
 function AccountField(f: FieldProps & { accounts: AccountInfoView[]; container?: boolean }) {
   return (
-    <Field name="Claude account" hint="(for its manager and all its sessions)" line={inheritLine(f, 'account', "this computer's own login")}>
+    <Field name="Claude account" hint="(for its manager and all its sessions; running ones switch to a new one when their turn ends)" line={inheritLine(f, 'account', "this computer's own login")}>
       {(id) => (
         <select id={id} value={f.value.account} onChange={setter(f, 'account')}>
           <option value="">default: this computer's own login</option>
           {f.accounts.map((a) => (
             <option key={a.name} value={a.name} disabled={f.container && a.kind === 'folder'}>
-              {a.name}{a.email ? ` (${a.email})` : ''}{f.container && a.kind === 'folder' ? ' — login folders work only on this computer' : ''}
+              {a.name}{f.container && a.kind === 'folder' ? ' — login folders work only on this computer' : ''}
             </option>
           ))}
         </select>
@@ -120,6 +121,48 @@ function ModelFields(f: FieldProps) {
         )}
       </Field>
     </>
+  );
+}
+
+/**
+ * Its manager stops when idle, as sessions do (issue #524): off by default; on, after 3 h unless changed. Any wake-up
+ * resumes it, so it is asleep rather than gone.
+ */
+function ManagerIdleField(f: FieldProps) {
+  const typing = usePlainTyping();
+  const on = f.value.managerIdleStopMinutes !== '';
+  return (
+    <>
+      <label className="toggle">
+        <input type="checkbox" checked={on} onChange={(e) => f.onChange({ ...f.value, managerIdleStopMinutes: e.target.checked ? String(MANAGER_IDLE_DEFAULT_MINUTES) : '' })} />
+        {' '}<span><span className="field-name">Stop its manager when idle</span> <span className="muted">(frees its memory; any message, answer or note to it resumes it first)</span></span>
+      </label>
+      {on && (
+        <Field name="Minutes idle before its manager stops" hint="(with nothing waiting, running in the background or scheduled)">
+          {(id) => <input id={id} {...typing} type="number" min={1} max={7 * 24 * 60} step={1} value={f.value.managerIdleStopMinutes} onChange={setter(f, 'managerIdleStopMinutes')} />}
+        </Field>
+      )}
+    </>
+  );
+}
+
+/**
+ * The agent its sessions run on when started without one (issue #612): New session in the sidebar, and its manager's
+ * workers; its manager's own is picked when it starts. Offered while Codex sessions are on, or while it names another.
+ */
+function AgentField(f: FieldProps & { codex: boolean; container: boolean }) {
+  if ((!f.codex || f.container) && !f.value.agent) return null;
+  const known = f.value.agent === '' || f.value.agent === 'codex';
+  return (
+    <Field name="Its agent" hint="(what New session and its manager's workers run on; its manager's own is picked when it starts)">
+      {(id) => (
+        <select id={id} value={f.value.agent} onChange={setter(f, 'agent')}>
+          <option value="">Claude Code (Anthropic)</option>
+          <option value="codex" disabled={f.container}>Codex (OpenAI){f.container ? ': not in a container project yet' : ''}</option>
+          {!known && <option value={f.value.agent}>{f.value.agent}</option>}
+        </select>
+      )}
+    </Field>
   );
 }
 
@@ -178,6 +221,32 @@ function WorktreeSetupField(f: FieldProps) {
       <input {...typing} className="mono" value={f.value.worktreeSetup} placeholder="none" onChange={(e) => f.onChange({ ...f.value, worktreeSetup: e.target.value })} />
       <span className="muted">Run in each run's new worktree when the flow gives runs one, as a "!" command would (installing, copying caches). It belongs to this project, not the workflow, which stays shareable.</span>
     </label>
+  );
+}
+
+/**
+ * The commands for the outcome checks the project's flows name (#497): a flow says "Merged" is checked by
+ * "play-check", and this list says what play-check runs on this computer. Ledung runs it itself when a session
+ * reports that outcome, so a new or changed command asks for the open page's key, as the worktree setup command does.
+ */
+function FlowChecksField(f: FieldProps) {
+  const typing = usePlainTyping();
+  const rows = f.value.flowChecks;
+  const set = (i: number, patch: Partial<FlowCheckRow>) => f.onChange({ ...f.value, flowChecks: rows.map((r, j) => (j === i ? { ...r, ...patch } : r)) });
+  return (
+    <div className="field">
+      <span className="field-name">Outcome checks</span>
+      <span className="muted">Commands for the checks the workflow names on an outcome. When a session reports that outcome, Ledung runs the command in the run's folder, with the run's values as FLOW_RUN, FLOW_REF, FLOW_TITLE, FLOW_NAME, FLOW_BLOCK, FLOW_OUTCOME, FLOW_BRANCH and FLOW_NOTE, and takes the step only if it passes. Your own answers are never checked, and you can take a refused step anyway from the Runs list. A check the workflow names with no command here is not checked. The check is as honest as its command: a script inside the repository can be changed by a session.</span>
+      {rows.map((r, i) => (
+        <div key={i} className="flow-check-row">
+          <input {...typing} className="mono" value={r.name} placeholder="name, e.g. play-check" aria-label="The check's name, as the workflow names it" onChange={(e) => set(i, { name: e.target.value })} />
+          <input {...typing} className="mono" value={r.command} placeholder="the command it runs" aria-label="The command the check runs" onChange={(e) => set(i, { command: e.target.value })} />
+          <input {...typing} type="number" min={5} max={300} value={r.timeout} placeholder="60" aria-label="Its time limit in seconds (5 to 300)" title="Its time limit in seconds, 5 to 300; empty: 60" onChange={(e) => set(i, { timeout: e.target.value })} />
+          <button className="small deny" onClick={() => f.onChange({ ...f.value, flowChecks: rows.filter((_, j) => j !== i) })} aria-label={`Remove the check ${r.name}`} title="Remove this check">×</button>
+        </div>
+      ))}
+      <div><button className="small" onClick={() => f.onChange({ ...f.value, flowChecks: [...rows, { name: '', command: '', timeout: '' }] })}>+ check</button></div>
+    </div>
   );
 }
 
@@ -317,6 +386,16 @@ function TiersField(f: FieldProps) {
   );
 }
 
+/** Whether the project's sessions are taught the colour notation (issue #537). Messages already written keep their colours. */
+function ChatColoursField(f: FieldProps) {
+  return (
+    <label className="toggle">
+      <input type="checkbox" checked={f.value.chatColours} onChange={(e) => f.onChange({ ...f.value, chatColours: e.target.checked })} />
+      {' '}<span><span className="field-name">Colours in messages</span> <span className="muted">(its sessions may mark status with coloured chips, highlights and boxes, each with a marker: ✓ done, ! attention, ✕ problem, i information. Off: they are not told how and write plain text; colours already in messages stay)</span></span>
+    </label>
+  );
+}
+
 /**
  * The commands the person allowed always after the classifier refused them (issue #225): each exact command, who
  * allowed it, when and on which question. Removing one saves at once, as the name colours do: it only takes a
@@ -446,6 +525,7 @@ function SettingsForm({ value, onChange, accounts, profiles, container, workflow
       <AccountField {...f} accounts={accounts} container={container} />
       <ModelFields {...f} />
       <ModeField {...f} />
+      <ManagerIdleField {...f} />
       <GrantField {...f} />
       <ToolSwitches {...f} />
       <ProjectUsagePublish value={value} onChange={onChange} />
@@ -455,11 +535,12 @@ function SettingsForm({ value, onChange, accounts, profiles, container, workflow
       <ProjectSkills {...f} project={undefined} />
       {!!workflow?.workflows.length && <WorkflowFields {...f} workflow={workflow} container={!!container} />}
       <details>
-        <summary>More: actions that always go to you, tickets, question tiers{container ? '' : ' and extra folders'}</summary>
+        <summary>More: actions that always go to you, tickets, question tiers, colours{container ? '' : ' and extra folders'}</summary>
         <SensitiveList value={value} onChange={onChange} />
         <DevShipField {...f} />
         <TicketFields {...f} />
         <TiersField {...f} />
+        <ChatColoursField {...f} />
         {!container && <ExtraFoldersField {...f} />}
       </details>
     </div>
@@ -491,6 +572,7 @@ function LockdownChoice({ value, onChange, levelB, container }: { value: Setting
             Other projects' managers see only its name: they can't message it (except, at level A, to answer each of its messages once), start or stop its manager,
             or use its folders. While a project is locked, every other session on this computer is kept out of its folders: file tools on every system,
             and shell commands run in Claude Code's sandbox on macOS and Linux (not on Windows, where only the file tools are stopped).
+            A Codex session's commands run in Codex's sandbox, which keeps them out too; Codex doesn't report a command its sandbox refuses, so the page can't show one.
             Running sessions take it when Ledung restarts them, which it does as soon as each is free; their conversations are kept.
           </p>
           {b && (
@@ -661,7 +743,7 @@ export function AddProjectView({ run, onAdded, accounts, defaultAccount, profile
   return (
     <div className="page-view">
       <header className="session-head"><div className="session-head-text"><h2>Add a project</h2>
-        <div className="muted">A project is a folder where Claude Code works, with its settings and one manager.</div></div></header>
+        <div className="muted">A project is a folder where your agents work, Claude Code or Codex, with its settings and one manager.</div></div></header>
       <div className="page-body">
         <div className="segmented" role="tablist">
           <button className={kind === 'local' ? 'on' : ''} onClick={() => setKind('local')}>Folder on this computer</button>
@@ -742,13 +824,17 @@ export function AddProjectView({ run, onAdded, accounts, defaultAccount, profile
  * What is typed is kept while moving between the tab's groups. "What always goes to you" is a group of its own, and the
  * name colours, moved here from the manager's ⚙, still save at once.
  */
-export function ProjectSettingsView({ view, project, projects, run, onOpen, onRemoved, onRenamed, onWorkflow, accounts, profiles, board, lockdownB }: {
+export function ProjectSettingsView({ view, project, projects, run, onOpen, onRemoved, onRenamed, onWorkflow, accounts, profiles, board, lockdownB, userName, codex = false }: {
   view: string; board: BoardStatus | null; project: ProjectInfo; projects: ProjectInfo[]; run: Run; onOpen: (view: string) => void; onRemoved: () => void;
   /** After a rename: the view to open, the same group under the new name. */
   onRenamed: (view: string) => void;
   /** Opens the project's workflow page, its drawn process (issue #310). */
   onWorkflow: () => void;
   accounts: AccountInfoView[]; profiles: string[]; lockdownB: string | null;
+  /** Codex sessions are on in the config (issue #612): the agent field is offered. */
+  codex?: boolean;
+  /** The person's name, for the signature's preview (issue #513). */
+  userName: string;
 }) {
   const narrow = useNarrow(NARROW_QUERY);
   const group = tabGroupOf(tabView(view) ?? { project: project.name, group: null }, narrow);
@@ -783,6 +869,7 @@ export function ProjectSettingsView({ view, project, projects, run, onOpen, onRe
     safety: String(settings.commandPatterns.length + settings.pathPatterns.length),
     powers: settings.lockdownLevel === 'off' ? '' : `lockdown ${settings.lockdownLevel}`,
     board: boardEdit.saved.enabled ? '' : 'off',
+    signature: edited.saved.signatureOff ? 'off' : '',
   };
   // The board first, under the name it is saved under now; then the project, which a new name goes with in one
   // request (issue #116): refused, nothing changes and the tab keeps what was typed; saved, it moves to the new name.
@@ -807,9 +894,15 @@ export function ProjectSettingsView({ view, project, projects, run, onOpen, onRe
   });
   const discard = () => { edited.discard(); boardEdit.discard(); };
   const blocked = (boardCount ? boardBlocked(boardEdit.value) : null) ?? (settings.name.trim() ? null : 'The project needs a name.');
+  // A changed signature reaches running sessions at once (issue #513), unlike the other settings.
+  const signing = changed.some((k) => k === 'signature' || k === 'signatureOff');
   const note = renaming
-    ? 'saving renames the project; its sessions, manager and questions stay with it, and its folder is not moved'
-    : 'running sessions keep theirs; new and resumed ones get these';
+    ? `saving renames the project; its sessions, manager and questions stay with it, and its folder is not moved${signing ? '; the signature reaches running sessions at once' : ''}`
+    : signing
+      ? changed.every((k) => FIELD_GROUP[k] === 'signature') && !boardCount
+        ? 'the signature reaches running sessions at once'
+        : 'the signature reaches running sessions at once; for the rest, running sessions keep theirs and new and resumed ones get these'
+      : 'running sessions keep theirs; new and resumed ones get these';
   return (
     <SettingsSplit groups={PROJECT_GROUPS} current={group} words={words} marked={marked} narrow={narrow}
       onOpen={(g) => onOpen(g === null ? `ps:${project.name}` : tabGroupView(project.name, g))}
@@ -820,9 +913,11 @@ export function ProjectSettingsView({ view, project, projects, run, onOpen, onRe
           <p className="muted mono tab-where">{project.where}</p>
           <div className="form">
             <NameField {...f} />
+            <AgentField {...f} codex={codex} container={container} />
             <AccountField {...f} accounts={accounts} container={container} />
             <ModelFields {...f} />
             <ModeField {...f} />
+            <ManagerIdleField {...f} />
             {!container && <ExtraFoldersField {...f} />}
             <ProjectUsagePublish value={settings} onChange={f.onChange} />
           </div>
@@ -869,7 +964,7 @@ export function ProjectSettingsView({ view, project, projects, run, onOpen, onRe
         <section>
           <h3>Workflow</h3>
           <p><button className="small" title="The project's process as a diagram, to see and edit (issue #310)" onClick={onWorkflow}>Show the drawn workflow</button></p>
-          <div className="form"><FollowFlowField {...f} /><WorktreeSetupField {...f} /></div>
+          <div className="form"><FollowFlowField {...f} /><WorktreeSetupField {...f} /><FlowChecksField {...f} /></div>
           {workflow?.workflows.length
             ? <div className="form"><WorkflowFields {...f} workflow={workflow} container={container} /></div>
             : <p><span className="field-name">Workflow</span>: <span className="muted">{workflow ? 'none is configured in Ledung\'s config ("workflow" or "workflows").' : 'looking…'}</span></p>}
@@ -882,7 +977,15 @@ export function ProjectSettingsView({ view, project, projects, run, onOpen, onRe
           <div className="form">
             <TicketFields {...f} />
             <TiersField {...f} />
+            <ChatColoursField {...f} />
           </div>
+        </section>
+      )}
+      {group === 'signature' && (
+        <section>
+          <h3>Signature</h3>
+          <SignatureSettings value={settings} onChange={f.onChange} userName={userName} project={project.name}
+            trackers={project.trackerTools ?? []} onTrackerField={(tool, field) => void run(async () => { await api.setTrackerField(project.name, tool, field); })} />
         </section>
       )}
       {group === 'board' && (
@@ -908,9 +1011,12 @@ export function ProjectSettingsView({ view, project, projects, run, onOpen, onRe
 }
 
 /** A project whose manager hasn't started yet: writing to it starts it. */
-export function ProjectStartView({ project, run, onStarted }: { project: ProjectInfo; run: Run; onStarted: (id: string) => void }) {
+export function ProjectStartView({ project, run, onStarted, codex = false }: { project: ProjectInfo; run: Run; onStarted: (id: string) => void; codex?: boolean }) {
   const typing = usePlainTyping();
   const [text, setText] = useState('');
+  // The manager's agent (#606), offered while Codex sessions are on in the config; first the project's own agent, so a
+  // project on Codex gets a Codex manager unless the person picks Claude Code (issue #612).
+  const [agent, setAgent] = useState<'claude' | 'codex'>(project.agent === 'codex' ? 'codex' : 'claude');
   return (
     <LockdownFrame level={frameLevel(project)} fill>
       <div className="page-view">
@@ -920,8 +1026,16 @@ export function ProjectStartView({ project, run, onStarted }: { project: Project
           <p>This project's manager hasn't started yet. Write to it and it starts: give it a task, or ask where things stand.</p>
           <div className="composer">
             <textarea {...typing} rows={4} value={text} onChange={(e) => setText(e.target.value)} placeholder={`Message the manager of ${project.name}`} />
-            <button className="primary" disabled={!text.trim()} onClick={() => void run(async () => onStarted((await api.messageManager(project.name, text)).id))}>Start manager</button>
+            <button className="primary" disabled={!text.trim()} onClick={() => void run(async () => onStarted((await api.messageManager(project.name, text, codex ? agent : undefined)).id))}>Start manager</button>
           </div>
+          {codex && (
+            <fieldset className="manager-agent">
+              <legend>Its agent</legend>
+              <label className="radio"><input type="radio" checked={agent === 'claude'} onChange={() => setAgent('claude')} /> Claude Code</label>
+              <label className="radio"><input type="radio" checked={agent === 'codex'} onChange={() => setAgent('codex')} /> Codex</label>
+              {agent === 'codex' && <p className="muted">Its sensitive calls come to you as always. Ledung asks a second Codex, the judge, about its other commands and file changes: each one is allowed, or comes to you as a question while the manager goes on. While you're away, a merge runs only when the manager sends it pinned to the PR's head, as Ledung tells it.</p>}
+            </fieldset>
+          )}
         </div>
       </div>
     </LockdownFrame>

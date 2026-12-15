@@ -15,13 +15,15 @@ import { parseProject } from '../src/config.ts';
 import { ProjectStore } from '../src/projects/store.ts';
 import { flowInstructions, flowPlaces, FOLLOW_LINE, readFlows } from '../src/sessions/flow-files.ts';
 import { decideStep, countBadge } from '../src/shared/flow-run.ts';
-import { checkFlow, checkFlowCalls, parseFlow } from '../src/shared/flow-check.ts';
+import { checkFlow, checkFlowCalls, parseFlow, uncheckedHints } from '../src/shared/flow-check.ts';
 import { answerWord, FlowRuns, LATE_HEAD, lastReplyOf, WRITE_UP_MINUTES, type BlockSessionStart, type FlowRunsPorts } from '../src/sessions/flow-runs.ts';
-import type { StepQuestions } from '../src/shared/flow-run.ts';
 import type { WorktreeHost } from '../src/sessions/run-worktrees.ts';
+import { readCheck } from '../src/sessions/outcome-check.ts';
 import { RunStore, runNumber } from '../src/sessions/run-store.ts';
 import { ledungToolServer, type RunHandlers, type ToolHandlers } from '../src/sessions/tools.ts';
 import type { SessionInfo } from '../src/shared/protocol.ts';
+import { movingAnswer, requestAnswer } from '../src/shared/requests.ts';
+import { optionAnswer } from '../src/shared/questions.ts';
 
 const FIXTURE = path.join(import.meta.dirname, 'fixtures', 'flow-ledung');
 const project = parseProject({ name: 'shop', runner: 'local', path: FIXTURE });
@@ -64,7 +66,7 @@ test('part 3a: a counted word with no plain one says the flow has nothing for th
 });
 
 /** A run engine on the example flow with a real database, a manager and one of its sessions. */
-async function engine(opts: { following?: boolean; flows?: Awaited<ReturnType<typeof example>>; host?: WorktreeHost | null; setup?: string; questions?: StepQuestions } = {}) {
+async function engine(opts: { following?: boolean; flows?: Awaited<ReturnType<typeof example>>; host?: WorktreeHost | null; setup?: string } = {}) {
   const store = new Store(openDatabase(':memory:'));
   const flows = opts.flows ?? await example();
   const told: { id: string; text: string }[] = [];
@@ -115,13 +117,12 @@ async function engine(opts: { following?: boolean; flows?: Awaited<ReturnType<ty
       archived.push(id);
       store.updateSession(id, { archivedAt: Date.now() });
     },
+    waitsOnPerson: (id) => store.openQuestionCount(id) > 0,
     worktreeHost: () => opts.host ?? null,
     worktreeSetup: () => opts.setup,
     sessionsOf: (_p, run) => store.listSessions().filter((x) => x.runBlock?.run === run).map((x) => x.id),
     workingIn: (_p, folder) => store.listSessions().filter((x) => x.status !== 'ended' && x.workDir === folder).map((x) => x.title),
     tiers: () => ['Blocks a finished PR', 'Process'],
-    // Settings → Questions at a workflow step (#291): Ledung's card unless a test chooses the write-up.
-    stepQuestions: () => opts.questions ?? 'card',
     userName: 'Simon',
     now: () => (clock += 1000),
   };
@@ -168,7 +169,7 @@ test('part 3a: a run started by the manager moves through the example flow, the 
     assert.match(await runs.step('manager-1', { run: 'run-1', outcome: 'Fixed', block: 'fix' }), /goes to "Code review"/);
   }
   const third = await runs.step('manager-1', { run: 'run-1', outcome: 'changes requested' });
-  assert.match(third, /Recorded "Changes requested" for "Code review" \(its 3rd time\): run-1 "Fix the cart total" \(#142\) goes to "Person decides"\. At "Person decides" \(decide\), a person's step: Ledung put it to Simon as question #1\./);
+  assert.match(third, /Recorded "Changes requested" for "Code review" \(its 3rd time\): run-1 "Fix the cart total" \(#142\) goes to "Person decides"\. At "Person decides" \(decide\), a person's step: Simon decides\. Ledung has asked nothing/);
   const run = ports.runs.get('run-1')!;
   // Taken its last counted time, the word's count starts again (review of 3a).
   assert.deepEqual(run.counts['code-review'], { 'changes requested': 0 });
@@ -289,7 +290,7 @@ test('part 3a: a session remembers the run and block it serves', () => {
 });
 
 test('part 3b: blocks act: Build gets a new session with its settings, Fix continues it, the person answers move the run', async () => {
-  const { runs, ports, store, told, started, continued, replies, withdrawn, answer } = await engine();
+  const { runs, ports, store, told, started, continued, replies, withdrawn, answer, askUser } = await engine();
   await runs.start('manager-1', { title: 'Fix the cart total', ref: '#142' });
   await runs.step('manager-1', { run: 'run-1', outcome: 'Ready', note: 'The total adds VAT twice.' });
   // Build: a new session under the coordinator, with the block's model, its brief, sub-steps, the handoff and the words.
@@ -317,30 +318,37 @@ test('part 3b: blocks act: Build gets a new session with its settings, Fix conti
   // Back to Code review: a new-session block starts a session each time it is reached.
   await runs.step('manager-1', { run: 'run-1', outcome: 'Fixed' });
   assert.equal(started.length, 3);
-  // The 3rd "Changes requested" puts "Person decides" to Simon as a question with its words as the answers.
+  // The 3rd "Changes requested" hands "Person decides" to the manager (#351): nothing is asked until it asks.
   await runs.step('manager-1', { run: 'run-1', outcome: 'Changes requested' });
   await runs.step('manager-1', { run: 'run-1', outcome: 'Fixed' });
   const third = await runs.step('manager-1', { run: 'run-1', outcome: 'Changes requested' });
-  assert.match(third, /Ledung put it to Simon as question #1\. The answer moves the run by itself \("Go on" → Functional review; "Fix again" → Fix\); you are told then/);
+  assert.match(third, /Ledung has asked nothing: write the question yourself and ask it now with ask_user, giving run "run-1" and block "decide"/);
+  assert.equal(store.listQuestions().length, 0);
+  // The manager asks it, giving a PR tier: the step's tier wins (#351), as a question step is no finished PR.
+  const asked = await askUser('manager-1', {
+    run: 'run-1', block: 'decide', tier: 'Blocks a finished PR', refs: ['#142'], title: 'Code review: go on or fix again?', issue: 'Three rounds.',
+    options: [{ key: 'a', text: '**Go on**', outcome: 'Go on' }, { key: 'b', text: '**Fix again**', outcome: 'Fix again' }],
+  });
+  assert.equal(asked.error, false, asked.text);
   const q = store.getQuestion(1)!;
   assert.equal(q.addressedTo, 'user');
   assert.equal(q.sessionId, 'manager-1');
-  assert.deepEqual(q.options, ['Go on', 'Fix again']);
-  assert.deepEqual(q.details!.run, { run: 'run-1', block: 'decide', runTitle: 'Fix the cart total', blockTitle: 'Person decides', flow: 'main' });
+  assert.deepEqual(q.details!.run, { run: 'run-1', block: 'decide', runTitle: 'Fix the cart total', blockTitle: 'Person decides', flow: 'main', writeUp: true });
   assert.deepEqual(q.details!.refs, ['#142']);
-  assert.equal(q.details!.tier, 'Blocks a finished PR');
+  assert.equal(q.details!.tier, 'Process');
   assert.equal(ports.runs.get('run-1')!.state, 'waiting');
+  assert.equal(ports.runs.get('run-1')!.question, 1);
   // Simon answers: the run moves by itself, the coordinator is told, and the answer isn't delivered again as a plain one.
-  await answer(1, 'Go on');
+  await answer(1, 'a — Go on');
   let run = ports.runs.get('run-1')!;
   assert.equal(run.at, 'functional-review');
   assert.equal(run.history.at(-1)!.by, 'Simon');
   assert.ok(store.getQuestion(1)!.deliveredAt);
-  assert.match(told.at(-1)!.text, /^Ledung: Simon answered "Person decides" of run-1 "Fix the cart total" \(#142\) \(question #1\): Go on\n\nRecorded "Go on" .* goes to "Functional review"\. At "Functional review" \(functional-review\), a person's step: Ledung put it to Simon as review #2/);
-  // The functional review is a review page; "Changes needed:" takes the "Changes needed" outcome, the note handed on.
+  assert.match(told.at(-1)!.text, /^Ledung: Simon answered "Person decides" of run-1 "Fix the cart total" \(#142\) \(question #1\): a — Go on\n\nRecorded "Go on" .* goes to "Functional review"\. At "Functional review" \(functional-review\), a person's step: Simon decides\. Ledung has asked nothing/);
+  // The functional review is a review page, under the first tier; "Changes needed:" takes the "Changes needed" outcome, the note handed on.
+  assert.equal((await askUser('manager-1', { run: 'run-1', block: 'functional-review', tier: 'Process', title: 'Sign off the cart total', review: { solving: 'The total.', done: 'Rounded.' } })).error, false);
   const review = store.getQuestion(2)!;
-  assert.equal(review.details!.review!.solving, `Fix the cart total (#142), in the flow "Ledung's own process".`);
-  assert.match(review.details!.review!.notes!, /^Your answer moves run-1 by itself: "Accepted" → Merge \+ release; "Changes needed" → Fix\./);
+  assert.equal(review.details!.tier, 'Blocks a finished PR');
   await answer(2, 'Changes needed: the total is still off by a cent.');
   run = ports.runs.get('run-1')!;
   assert.equal(run.at, 'fix');
@@ -349,6 +357,7 @@ test('part 3b: blocks act: Build gets a new session with its settings, Fix conti
   // The manager reports a person block itself (the person's word in chat): the open question is withdrawn.
   await runs.step('manager-1', { run: 'run-1', outcome: 'Fixed' });
   await runs.step('manager-1', { run: 'run-1', outcome: 'Approved' });
+  await askUser('manager-1', { run: 'run-1', block: 'functional-review', title: 'Sign off again', review: { solving: 'The total.', done: 'Rounded to the cent.' } });
   const open = ports.runs.get('run-1')!.question!;
   await runs.step('manager-1', { run: 'run-1', outcome: 'Accepted' });
   assert.deepEqual(withdrawn, [open]);
@@ -359,7 +368,7 @@ test('part 3b: blocks act: Build gets a new session with its settings, Fix conti
 });
 
 test(`part 3b: a Run flow block runs its flow as a child run; the way that ends is the block's outcome`, async () => {
-  const { runs, ports, store, started, answer, told } = await engine();
+  const { runs, ports, store, started, answer, told, late } = await engine();
   await runs.start('manager-1', { title: 'New logo' });
   const at = await runs.step('manager-1', { run: 'run-1', outcome: 'Needs an asset' });
   assert.match(at, /At "Make the asset" \(asset\): Ledung started run-2 in the flow "Asset" for it, and run-1 waits; the way run-2 ends is "Make the asset"'s outcome\.\n\nrun-2: At "Produce" \(produce\): Ledung started session "Produce: New logo"/);
@@ -370,6 +379,8 @@ test(`part 3b: a Run flow block runs its flow as a child run; the way that ends 
   assert.equal(ports.runs.get('run-1')!.state, 'waiting');
   await runs.step('manager-1', { run: 'run-2', outcome: 'Done', note: 'logo.svg' });
   // The asset review has no "Accepted": Accepted takes its first outcome, Ready, which ends the child; the parent goes on.
+  // Asked by Ledung's own card here, no write-up having come (#351).
+  await late();
   const q = ports.runs.get('run-2')!.question!;
   await answer(q, 'Accepted.');
   assert.equal(ports.runs.get('run-2')!.state, 'ended');
@@ -384,9 +395,10 @@ test(`part 3b: a Run flow block runs its flow as a child run; the way that ends 
 });
 
 test('part 3b: an answer that is none of the words is left for the coordinator; a session coordinator hears of block turns', async () => {
-  const { runs, ports, answer, told } = await engine();
+  const { runs, ports, answer, told, late } = await engine();
   await runs.start('session-1', { title: 'Decide', flow: 'asset' });
   await runs.step('session-1', { run: 'run-1', outcome: 'Done' });
+  await late();
   const q = ports.runs.get('run-1')!.question!;
   await answer(q, 'Let me think about the colours first');
   assert.equal(ports.runs.get('run-1')!.at, 'review');
@@ -429,34 +441,65 @@ async function toDecide(e: Awaited<ReturnType<typeof engine>>): Promise<string> 
   return e.runs.step('manager-1', { run: 'run-1', outcome: 'Changes requested' });
 }
 
-test('#291 card (the default): a person step is asked at once by Ledung as before, and there is no write-up to give', async () => {
+test('#351: a person step asks nothing until the manager does, nor the minute check before 10 minutes; a stored #291 setting is ignored', async () => {
   const e = await engine();
+  // A Ledung that had chosen "card" under the old setting (#291): the value stays in its data and means nothing now.
+  e.store.setMeta('step-questions', 'card');
   const third = await toDecide(e);
-  assert.match(third, /At "Person decides" \(decide\), a person's step: Ledung put it to Simon as question #1\./);
+  assert.match(third, /a person's step: Simon decides\. Ledung has asked nothing/);
+  assert.equal(e.ports.runs.get('run-1')!.question, null);
+  assert.equal(e.ports.runs.get('run-1')!.state, 'waiting');
+  // Before the 10 minutes, the minute check asks nothing.
+  await e.runs.overdue();
+  assert.equal(e.store.listQuestions().length, 0);
+  const asked = await e.askUser('manager-1', { run: 'run-1', block: 'decide', tier: 'Process', issue: 'Why.', options: ['Go on (recommended)', 'Fix again'] });
+  assert.equal(asked.error, false, asked.text);
   assert.equal(e.ports.runs.get('run-1')!.question, 1);
-  // Its options are the words; a note under one is the coordinator's to read, as before #291.
-  assert.deepEqual(e.store.getQuestion(1)!.options, ['Go on', 'Fix again']);
-  const refused = await e.askUser('manager-1', { run: 'run-1', block: 'decide', tier: 'Process', issue: 'Why.', options: ['Go on', 'Fix again'] });
-  assert.equal(refused.error, true);
-  assert.match(refused.text, /This Ledung asks a run's person steps with Ledung's own card \(Simon's Settings, Questions at a workflow step\)/);
   // No late card on top of it.
   await e.late();
   assert.equal(e.store.listQuestions().length, 1);
-  await e.answer(1, 'Go on\n\nNote: rounding later.');
-  assert.equal(e.ports.runs.get('run-1')!.at, 'decide');
-  assert.match(e.told.at(-1)!.text, /with an answer that is none of its outcomes/);
+  await e.answer(1, 'Fix again');
+  assert.equal(e.ports.runs.get('run-1')!.at, 'fix');
 });
 
-test('#291 write-up: Ledung hands the step to the manager, which asks it as written; the answer moves the run (a question and a review)', async () => {
-  const e = await engine({ questions: 'write-up' });
+test("#351: the step says the tier: a question's fallback goes under the second tier with its words and no brief; a block's own tier wins", async () => {
+  const e = await engine();
+  await toDecide(e);
+  await e.late();
+  const card = e.store.getQuestion(e.ports.runs.get('run-1')!.question!)!;
+  assert.equal(card.details!.tier, 'Process');
+  assert.deepEqual(card.options, ['Go on', 'Fix again']);
+  assert.match(card.details!.issue!, /^\*\*The manager gave no write-up for this step\.\*\* Ledung wrote this card/);
+  assert.match(card.details!.issue!, /"Code review" handed on:\n\nTwo findings still open: rounding, and the VAT line\./);
+  // The brief is there for the manager, and never on Ledung's card.
+  assert.match((await (await example()).text('briefs/decide.md')) ?? '', /Two review rounds ended without a pass/);
+  assert.doesNotMatch(JSON.stringify(card), /Two review rounds ended without a pass|briefs\/decide/);
+  // A person block naming its tier, in any case: the manager is told it, and it is the tier whatever the manager gives.
+  const flows = await phases();
+  const named = parseFlow(JSON.stringify({ ...PHASES, blocks: PHASES.blocks.map((b) => (b.id === 'owner' ? { ...b, tier: 'blocks a finished pr' } : b)) }));
+  assert.deepEqual(named.problems, []);
+  flows.flows.set('main', named.flow!);
+  const f = await engine({ flows });
+  await f.runs.start('manager-1', { title: 'Speed up the cart' });
+  for (const w of ['Pushed', 'Green', 'Approved']) await f.runs.step('manager-1', { run: 'run-1', outcome: w });
+  assert.match(await f.runs.step('manager-1', { run: 'run-2', outcome: 'Polished' }), /It is filed under the tier "Blocks a finished PR", the step's/);
+  const asked = await f.askUser('manager-1', { run: 'run-1', block: 'owner', tier: 'Process', issue: 'Ship?', options: ['Ship it', 'Not yet'] });
+  assert.equal(asked.error, false, asked.text);
+  assert.equal(f.store.getQuestion(f.ports.runs.get('run-1')!.question!)!.details!.tier, 'Blocks a finished PR');
+});
+
+test('#291/#351 write-up: Ledung hands the step to the manager, which asks it as written; the answer moves the run (a question and a review)', async () => {
+  const e = await engine();
   const { runs, ports, store, told, continued, answer, askUser } = e;
   // Reaching "Person decides": no question; the manager is told how to ask, with the words its answer must lead to,
   // what a write-up holds, the handoff, and the brief for itself.
   const third = await toDecide(e);
-  assert.match(third, /At "Person decides" \(decide\), a person's step: Simon decides\. Ledung has asked nothing: write it up and ask it now with ask_user, giving run "run-1" and block "decide"\. Simon's answer then moves the run by itself/);
+  assert.match(third, /At "Person decides" \(decide\), a person's step: Simon decides\. Ledung has asked nothing: write the question yourself and ask it now with ask_user, giving run "run-1" and block "decide"\. Simon's answer then moves the run by itself/);
   assert.match(third, /each option's outcome one of the block's words: "Go on" → Functional review; "Fix again" → Fix\./);
-  assert.match(third, /the backstory .*what was done, the evidence .*the options with their cost, your recommendation as an opinion, and other sessions' views/);
-  assert.match(third, /If you have not asked within 10 minutes, Ledung asks its own short card instead/);
+  assert.match(third, /It is filed under the tier "Process", the step's/);
+  // Ledung's own quality floor (#351, point 5): self-contained, plain words, evidence where it helps, nothing meant for the manager.
+  assert.match(third, /in plain words: self-contained .*what was done, the evidence .*attach files or sources where they help.*the options with their cost, your recommendation as an opinion, and other sessions' views.*Nothing meant for you goes in it/);
+  assert.match(third, /If you have not asked within 10 minutes, Ledung asks Simon its own short card instead, headed as Ledung's/);
   assert.match(third, /"Code review" handed on:\n\nTwo findings still open: rounding, and the VAT line\./);
   assert.match(third, /For you, not for Simon: The brief \(briefs\/decide\.md\):\n\n# Person decides\n\nTwo review rounds ended without a pass\./);
   assert.equal(store.listQuestions().length, 0);
@@ -479,9 +522,12 @@ test('#291 write-up: Ledung hands the step to the manager, which asks it as writ
   assert.equal(q.sessionId, 'manager-1');
   assert.equal(q.details!.issue, write.issue);
   assert.equal(q.details!.evidence, write.evidence);
-  assert.deepEqual(q.details!.opinions, write.opinions);
+  // Stored in blocks (#509): the options and opinions are the question's own decision's.
+  assert.equal(q.details!.options, undefined);
+  assert.deepEqual(q.details!.decisions!.map((x) => x.key), ['']);
+  assert.deepEqual(q.details!.decisions![0]!.opinions, write.opinions);
   // Each outcome in the flow's own spelling; the brief (process text, present in the reply above) nowhere on the question.
-  assert.deepEqual(q.details!.options!.map((o) => [o.key, o.outcome]), [['a', 'Go on'], ['b', 'Fix again']]);
+  assert.deepEqual(q.details!.decisions![0]!.options.map((o) => [o.key, o.outcome]), [['a', 'Go on'], ['b', 'Fix again']]);
   assert.doesNotMatch(JSON.stringify(q), /Two review rounds ended without a pass/);
   assert.deepEqual(q.details!.run, { run: 'run-1', block: 'decide', runTitle: 'Fix the cart total', blockTitle: 'Person decides', flow: 'main', writeUp: true });
   assert.equal(ports.runs.get('run-1')!.question, 1);
@@ -499,7 +545,7 @@ test('#291 write-up: Ledung hands the step to the manager, which asks it as writ
   assert.match(told.at(-1)!.text, /Ask it as a review .*"Accepted\." takes "Accepted", "Changes needed: …" takes "Changes needed"\./);
   // The functional review is a review: a question there is refused, a review asked as written; "Changes needed:" takes
   // the "Changes needed" outcome, the note handed on.
-  assert.match((await askUser('manager-1', { ...write, block: 'functional-review' })).text, /"Functional review" is a review: give review/);
+  assert.match((await askUser('manager-1', { ...write, block: 'functional-review' })).text, /"Functional review" is a review step: add a sign-off \(review, .* or sign_off: true\)/);
   const signOff = await askUser('manager-1', {
     run: 'run-1', block: 'Functional review', tier: 'Blocks a finished PR', title: 'Cart total',
     review: { solving: 'The cart added VAT twice.', done: 'VAT is added once; rounding filed as #150.' },
@@ -536,7 +582,7 @@ test(`#291 write-up: an option leads to its outcome, with or without the page's 
 });
 
 test('#291 write-up: ask_user at a person step is refused for a wrong run, block or outcome, with the valid ones named', async () => {
-  const { runs, ports, store, askUser } = await engine({ questions: 'write-up' });
+  const { runs, ports, store, askUser } = await engine();
   await runs.start('manager-1', { title: 'Cart', ref: '#142' });
   await runs.step('manager-1', { run: 'run-1', outcome: 'Ready' });
   const base = { tier: 'Process', issue: 'Why.', options: [{ key: 'a', text: '**On**', outcome: 'Go on' }, { key: 'b', text: '**Again**', outcome: 'Fix again' }] };
@@ -557,7 +603,7 @@ test('#291 write-up: ask_user at a person step is refused for a wrong run, block
   await refused({ run: 'run-1', block: 'decide', options: [{ key: 'a', text: '**On**' }, { key: 'b', text: '**Again**', outcome: 'Fix again' }] }, /Option "a" has no outcome/);
   await refused({ run: 'run-1', block: 'decide', options: ['Go on', 'Later'] }, /Option 2, "Later", is not one of the block's outcome words/);
   await refused({ run: 'run-1', block: 'decide', options: undefined }, /Give options, each leading to one of the block's outcomes/);
-  await refused({ run: 'run-1', block: 'decide', review: { solving: 's', done: 'd' }, options: undefined, issue: undefined, title: 'T' }, /"Person decides" is a question, not a review/);
+  await refused({ run: 'run-1', block: 'decide', review: { solving: 's', done: 'd' }, options: undefined, issue: undefined, title: 'T' }, /"Person decides" is a question step: one decision moves the run, so leave out the sign-off/);
   // Another session is not its coordinator.
   assert.match((await askUser('session-2', { ...base, run: 'run-1', block: 'decide' })).text, /run-1 "Cart" \(#142\) is coordinated by manager "Manager: shop", not by you\./);
   // An outcome without a run is refused, so a manager never thinks an ordinary question moves a run.
@@ -571,7 +617,7 @@ test('#291 write-up: ask_user at a person step is refused for a wrong run, block
 });
 
 test('#291 write-up: none within 10 minutes: Ledung asks its own card, headed so, without the brief, linked to the run', async () => {
-  const { runs, ports, store, told, answer, late, askUser } = await engine({ questions: 'write-up' });
+  const { runs, ports, store, told, answer, late, askUser } = await engine();
   await runs.start('manager-1', { title: 'Logo', ref: '#7', flow: 'asset' });
   await runs.step('manager-1', { run: 'run-1', outcome: 'Done', note: 'logo.svg is in the PR.' });
   // Before the 10 minutes: nothing.
@@ -586,6 +632,9 @@ test('#291 write-up: none within 10 minutes: Ledung asks its own card, headed so
   assert.equal(card.details!.title, `${LATE_HEAD}: Review the asset, Logo`);
   assert.match(card.details!.review!.solving, /^\*\*The manager gave no write-up for this step\.\*\* Ledung wrote this card from the run alone/);
   assert.equal(card.details!.review!.done, 'Produce: logo.svg is in the PR.');
+  // A review's fallback is a review, under the first tier (#351).
+  assert.equal(card.details!.tier, 'Blocks a finished PR');
+  assert.equal(card.options, null);
   assert.deepEqual(card.details!.run, { run: 'run-1', block: 'review', runTitle: 'Logo', blockTitle: 'Review the asset', flow: 'asset' });
   assert.deepEqual(card.details!.refs, ['#7']);
   // Linked as a write-up is; the coordinator told, and its own write-up now refused.
@@ -599,7 +648,7 @@ test('#291 write-up: none within 10 minutes: Ledung asks its own card, headed so
 });
 
 test('#291 write-up: the late card leaves the block brief out, and a write-up linked while the check reads the flow keeps its place', async () => {
-  const e = await engine({ questions: 'write-up' });
+  const e = await engine();
   await e.runs.start('manager-1', { title: 'Cart' });
   for (const w of ['Ready', 'PR opened', 'Approved']) await e.runs.step('manager-1', { run: 'run-1', outcome: w });
   assert.equal(e.ports.runs.get('run-1')!.at, 'functional-review');
@@ -653,7 +702,7 @@ test('#291 write-up: the late card leaves the block brief out, and a write-up li
 });
 
 test('#291 write-up: an answer that is none of its outcomes goes to the manager, and the run waits', async () => {
-  const e = await engine({ questions: 'write-up' });
+  const e = await engine();
   await toDecide(e);
   const asked = await e.askUser('manager-1', { run: 'run-1', block: 'decide', tier: 'Process', issue: 'Why.', options: [{ key: 'a', text: '**On**', outcome: 'Go on' }, { key: 'b', text: '**Again**', outcome: 'Fix again' }] });
   assert.equal(asked.error, false, asked.text);
@@ -678,9 +727,10 @@ test(`part 3b: a session's last reply is its last text of its own, not a subagen
 });
 
 test('part 3b review: the answer is delivered at once, only in the run note; a withdrawn person question goes back to the coordinator', async () => {
-  const { runs, ports, store, answer, told } = await engine();
+  const { runs, ports, store, answer, told, askUser, late } = await engine();
   await runs.start('manager-1', { title: 'Logo', flow: 'asset' });
   await runs.step('manager-1', { run: 'run-1', outcome: 'Done' });
+  await askUser('manager-1', { run: 'run-1', block: 'review', title: 'The logo', review: { solving: 'A logo.', done: 'logo.svg' } });
   const q = ports.runs.get('run-1')!.question!;
   store.answerQuestion(q, 'Accepted.', 'user');
   const moving = runs.onAnswered(store.getQuestion(q)!);
@@ -691,11 +741,13 @@ test('part 3b review: the answer is delivered at once, only in the run note; a w
   // An answer none of the words is still said in full in the note, as it no longer arrives on its own.
   await runs.start('manager-1', { title: 'Logo 2', flow: 'asset' });
   await runs.step('manager-1', { run: 'run-2', outcome: 'Done' });
+  await late();
   await answer(ports.runs.get('run-2')!.question!, 'Make it bluer first');
   assert.match(told.at(-1)!.text, /The answer:\n\nMake it bluer first$/);
   // Withdrawn on the page: the run is running again and its coordinator told.
   await runs.step('manager-1', { run: 'run-2', outcome: 'Changes needed' });
   await runs.step('manager-1', { run: 'run-2', outcome: 'Done' });
+  await late();
   const again = store.getQuestion(ports.runs.get('run-2')!.question!)!;
   store.withdrawQuestion(again.id, 'Withdrawn by Simon.');
   runs.onWithdrawn(store.getQuestion(again.id)!);
@@ -736,12 +788,13 @@ test('part 3b review: stopping a run stops its child runs; a child stopped leave
 });
 
 test('part 3b review: a person block answered with its word alone passes on what it was handed', async () => {
-  const { runs, ports, replies, answer, told } = await engine();
+  const { runs, ports, replies, answer, told, late } = await engine();
   await runs.start('manager-1', { title: 'Cart' });
   await runs.step('manager-1', { run: 'run-1', outcome: 'Ready' });
   await runs.step('manager-1', { run: 'run-1', outcome: 'PR opened' });
   replies.set(ports.runs.get('run-1')!.sessions['code-review']!, 'Approved: PR #143 reads well.');
   await runs.step('manager-1', { run: 'run-1', outcome: 'Approved' });
+  await late();
   await answer(ports.runs.get('run-1')!.question!, 'Accepted.');
   assert.equal(ports.runs.get('run-1')!.at, 'merge');
   assert.match(told.at(-1)!.text, /At "Merge \+ release" \(merge\): your own step\.\n\n"Code review" handed on:\n\nApproved: PR #143 reads well\./);
@@ -785,14 +838,14 @@ test('part 3d: the checks: each field only where it means something', () => {
   const bad = parseFlow(JSON.stringify({
     version: 1,
     blocks: [
-      { id: 'a', kind: 'work', title: 'A', runs: 'manager', person: 'the owner', session: 'caller', parallel: true, outcomes: [{ word: 'Go', to: 'w' }] },
+      { id: 'a', kind: 'work', title: 'A', runs: 'manager', person: 'the owner', tier: 'Process', session: 'caller', parallel: true, outcomes: [{ word: 'Go', to: 'w' }] },
       { id: 'w', kind: 'wait', title: 'W', runs: 'manager', model: 'opus', outcomes: [{ word: 'Done', to: 'f' }] },
       { id: 'f', kind: 'flow', title: 'F', flow: 'main', parallel: true },
       { id: 'one', kind: 'work', title: 'One', runs: 'manager', parallel: true, substeps: [{ id: 's', kind: 'check', title: 'S' }] },
     ],
   })).flow!;
   const said = checkFlow(bad, () => true).map((p) => `${p.at}${p.hint ? ' (hint)' : ''}`);
-  for (const at of ['blocks.a.person', 'blocks.a.session', 'blocks.a.parallel', 'blocks.w.runs', 'blocks.w.model', 'blocks.f.parallel', 'blocks.one.parallel (hint)']) {
+  for (const at of ['blocks.a.person', 'blocks.a.tier', 'blocks.a.session', 'blocks.a.parallel', 'blocks.w.runs', 'blocks.w.model', 'blocks.f.parallel', 'blocks.one.parallel (hint)']) {
     assert.ok(said.includes(at), `${at} in ${said.join(', ')}`);
   }
   // A field of the wrong shape is said and the flow doesn't read.
@@ -809,7 +862,7 @@ async function phases() {
 }
 
 test('part 3d: followed: a wait waits, sub-steps at once, the caller\'s session goes on in the called flow, the owner\'s call is said', async () => {
-  const { runs, ports, store, started, continued, answer } = await engine({ flows: await phases() });
+  const { runs, ports, store, started, continued, answer, late } = await engine({ flows: await phases() });
   await runs.start('manager-1', { title: 'Speed up the cart' });
   assert.equal(started[0]!.title, 'Build: Speed up the cart');
   // The wait: the run waits there, with what it waits for, until the coordinator reports how it came out.
@@ -833,8 +886,10 @@ test('part 3d: followed: a wait waits, sub-steps at once, the caller\'s session 
   assert.match(await runs.status('manager-1', 'run-2'), new RegExp(`Sessions: handed by its caller: ${builder}; Tidy: ${builder}\\.`));
   const before = started.length;
   // Polish ends; the owner is asked, the question saying whose call it is.
-  await runs.step('manager-1', { run: 'run-2', outcome: 'Polished' });
+  const owner = await runs.step('manager-1', { run: 'run-2', outcome: 'Polished' });
   assert.equal(started.length, before);
+  assert.match(owner, /a person's step: Simon decides\. It is the owner's call; Simon is asked all the same\./);
+  await late();
   const q = store.getQuestion(ports.runs.get('run-1')!.question!)!;
   assert.equal(q.details!.run!.person, 'the owner');
   assert.match(q.details!.issue!, /It is the owner's call\./);
@@ -843,33 +898,29 @@ test('part 3d: followed: a wait waits, sub-steps at once, the caller\'s session 
   assert.equal(ports.runs.get('run-1')!.ending, 'Ship it');
 });
 
-test('#291: a run waiting at a wait or a Run flow block gets no late card, whichever way person steps are asked; one at a person step does with the write-up', async () => {
-  // Test review of PR #294, finding 1: those runs wait with no question too, and the minute check runs in both modes.
-  for (const questions of ['card', 'write-up'] as const) {
-    const { runs, ports, store, late } = await engine({ flows: await phases(), questions });
-    await runs.start('manager-1', { title: 'Speed up the cart' });
-    // At the CI wait, more than 10 minutes.
-    await runs.step('manager-1', { run: 'run-1', outcome: 'Pushed' });
-    assert.deepEqual([ports.runs.get('run-1')!.at, ports.runs.get('run-1')!.state], ['ci', 'waiting'], questions);
-    await late();
-    assert.equal(store.listQuestions().length, 0, `${questions}: a wait`);
-    assert.equal(ports.runs.get('run-1')!.question, null);
-    // At Polish, a Run flow block, waiting for its child run, more than 10 minutes.
-    for (const w of ['Green', 'Approved']) await runs.step('manager-1', { run: 'run-1', outcome: w });
-    assert.deepEqual([ports.runs.get('run-1')!.at, ports.runs.get('run-1')!.state], ['polish', 'waiting'], questions);
-    await late();
-    assert.equal(store.listQuestions().length, 0, `${questions}: a Run flow block`);
-    assert.equal(ports.runs.get('run-1')!.question, null);
-    // The person step after it: with the write-up the same check does ask its card; with the card it was asked at once.
-    await runs.step('manager-1', { run: 'run-2', outcome: 'Polished' });
-    assert.equal(ports.runs.get('run-1')!.at, 'owner');
-    if (questions === 'write-up') {
-      assert.equal(store.listQuestions().length, 0);
-      await late();
-    }
-    assert.equal(store.listQuestions().length, 1, questions);
-    assert.equal(ports.runs.get('run-1')!.question, store.listQuestions()[0]!.id);
-  }
+test('#291: a run waiting at a wait or a Run flow block gets no late card; one at a person step does', async () => {
+  // Test review of PR #294, finding 1: those runs wait with no question too.
+  const { runs, ports, store, late } = await engine({ flows: await phases() });
+  await runs.start('manager-1', { title: 'Speed up the cart' });
+  // At the CI wait, more than 10 minutes.
+  await runs.step('manager-1', { run: 'run-1', outcome: 'Pushed' });
+  assert.deepEqual([ports.runs.get('run-1')!.at, ports.runs.get('run-1')!.state], ['ci', 'waiting']);
+  await late();
+  assert.equal(store.listQuestions().length, 0, 'a wait');
+  assert.equal(ports.runs.get('run-1')!.question, null);
+  // At Polish, a Run flow block, waiting for its child run, more than 10 minutes.
+  for (const w of ['Green', 'Approved']) await runs.step('manager-1', { run: 'run-1', outcome: w });
+  assert.deepEqual([ports.runs.get('run-1')!.at, ports.runs.get('run-1')!.state], ['polish', 'waiting']);
+  await late();
+  assert.equal(store.listQuestions().length, 0, 'a Run flow block');
+  assert.equal(ports.runs.get('run-1')!.question, null);
+  // The person step after it: the same check asks its card.
+  await runs.step('manager-1', { run: 'run-2', outcome: 'Polished' });
+  assert.equal(ports.runs.get('run-1')!.at, 'owner');
+  assert.equal(store.listQuestions().length, 0);
+  await late();
+  assert.equal(store.listQuestions().length, 1);
+  assert.equal(ports.runs.get('run-1')!.question, store.listQuestions()[0]!.id);
 });
 
 test('part 3c review: the page gets every open run and only the latest others', () => {
@@ -995,11 +1046,13 @@ test('part 3f: tidy at the end: archived by default, stopped or kept as the flow
   await a.runs.step('manager-1', { run: 'run-1', outcome: 'Done' });
   assert.match(await a.runs.step('manager-1', { run: 'run-1', outcome: 'Merged' }), /has ended: "Merged"\. Its sessions: 2 archived\./);
   assert.deepEqual(a.archived.sort(), ['block-1', 'block-2']);
-  // A block visited twice had a session each time: both are tidied, not only its latest.
+  // A block visited twice had a session each time: the first was archived when the second took over (#402), the
+  // rest at the end.
   const twice = await engine({ flows: flowsOf3({ ...F3, limit: undefined }) });
   await twice.runs.start('manager-1', { title: 'Two' });
   for (const outcome of ['Done', 'Changes', 'Fixed']) await twice.runs.step('manager-1', { run: 'run-1', outcome });
-  assert.match(await twice.runs.step('manager-1', { run: 'run-1', outcome: 'Merged' }), /Its sessions: 3 archived\./);
+  assert.deepEqual(twice.archived, ['block-2']);
+  assert.match(await twice.runs.step('manager-1', { run: 'run-1', outcome: 'Merged' }), /Its sessions: 2 archived\./);
   assert.deepEqual(twice.archived.sort(), ['block-1', 'block-2', 'block-3']);
   const stop = await engine({ flows: flowsOf3({ ...F3, limit: undefined, tidy: 'stop' }) });
   await stop.runs.start('manager-1', { title: 'One' });
@@ -1151,6 +1204,7 @@ test('final review of part 3: who may start runs, who is told, and runs held rat
   await assert.rejects(e.runs.stopByPerson('shop', 'run-2', 'Simon'), /been stopped already/);
   // An answer that comes after the coordinator moved the run: still told, nothing recorded from it.
   for (const outcome of ['Done', 'Changes', 'Fixed', 'Changes', 'Fixed', 'Changes']) await e.runs.step('manager-1', { run: 'run-1', outcome });
+  await e.late();
   const q = e.ports.runs.get('run-1')!.question!;
   assert.ok(q);
   const stepped = e.runs.step('manager-1', { run: 'run-1', outcome: 'Fix' });
@@ -1206,4 +1260,813 @@ test('ledung#142: a sub-step brief is named where it is, a plain one in the work
   assert.equal(lines.length, 2);
   assert.ok(lines.some((l) => l.includes('process/briefs/security.md')));
   assert.ok(!lines.some((l) => l.includes('folder:')));
+});
+
+// #193: a fork starts every branch at once, and the join waits for each. Shaped as the flow the issue was found in:
+// Build → fork "Both reviews" → Code review and Test review → join "Both approved"; findings go to Route, then Fix.
+const FORKED = {
+  version: 1, title: 'Reviews at once', start: 'build',
+  blocks: [
+    { id: 'build', kind: 'work', title: 'Build', runs: 'new-session', outcomes: [{ word: 'PR opened', to: 'fork' }] },
+    { id: 'fork', kind: 'fork', title: 'Both reviews', outcomes: [{ word: 'Code', to: 'code-review' }, { word: 'Tests', to: 'test-review' }] },
+    { id: 'code-review', kind: 'check', title: 'Code review', runs: 'new-session', outcomes: [{ word: 'Approved', to: 'join' }, { word: 'Changes requested', to: 'route' }, { word: 'Reject', end: true }] },
+    { id: 'test-review', kind: 'check', title: 'Test review', runs: 'new-session', outcomes: [{ word: 'Tests hold', to: 'join' }, { word: 'Needs better test', to: 'route' }] },
+    { id: 'route', kind: 'check', title: 'Route', runs: 'manager', outcomes: [{ word: 'Needs fixes', to: 'fix' }] },
+    { id: 'fix', kind: 'work', title: 'Fix', runs: 'continue', continues: 'build', outcomes: [{ word: 'PR updated', to: 'fork' }, { word: 'Test fix', to: 'test-review' }] },
+    { id: 'join', kind: 'join', title: 'Both approved', outcomes: [{ word: 'Both approved', to: 'merge' }] },
+    { id: 'merge', kind: 'work', title: 'Merge', runs: 'manager', outcomes: [{ word: 'Merged', end: true }] },
+  ],
+};
+
+async function forked(join?: object) {
+  const flow = parseFlow(JSON.stringify(join ? { ...FORKED, blocks: FORKED.blocks.map((b) => (b.id === 'join' ? { ...b, ...join } : b)) } : FORKED)).flow;
+  assert.ok(flow);
+  return { folder: '/work/.ledung/workflow', flows: new Map([['main', flow]]), titles: new Map([['main', 'Reviews at once']]), text: async () => null };
+}
+
+test('#193: at a fork Ledung starts every branch at once, flow_status shows each, a branch steps while the other runs, and the join waits for both', async () => {
+  const { runs, ports, started, replies } = await engine({ flows: await forked() });
+  await runs.start('manager-1', { title: 'Fix the cart', ref: '#7' });
+  const at = await runs.step('manager-1', { run: 'run-1', outcome: 'PR opened', note: 'PR #8' });
+  // Both branches' sessions, at once, from one step; each told which branch it is and given what Build handed on.
+  assert.deepEqual(started.map((s) => s.title), ['Build: Fix the cart', 'Code review: Fix the cart', 'Test review: Fix the cart']);
+  assert.match(at, /At "Both reviews" \(fork\), a fork: Ledung started every branch at once\.\n- "Code" at "Code review" \(code-review\): Ledung started session "Code review: Fix the cart"[^\n]*\n- "Tests" at "Test review" \(test-review\): Ledung started session "Test review: Fix the cart"/);
+  assert.match(started[1]!.task, /This is the "Code" branch of the fork "Both reviews": its other branches \("Tests" at "Test review"\) run at the same time/);
+  assert.match(started[2]!.task, /What "Build" handed on:\n\nPR #8/);
+  const run = ports.runs.get('run-1')!;
+  assert.deepEqual(run.fork!.branches.map((b) => [b.word, b.at, b.joined]), [['Code', 'code-review', false], ['Tests', 'test-review', false]]);
+  assert.equal(run.sessions['code-review'], 'block-2');
+  assert.equal(run.sessions['test-review'], 'block-3');
+  // flow_status: every position the run holds.
+  assert.match(await runs.status('manager-1', 'run-1'), /in the fork "Both reviews", with a branch at each of: "Code" at "Code review" since [^;]+; "Tests" at "Test review" since/);
+  assert.match(await runs.status('manager-1'), /run-1 "Fix the cart" \(#7\), flow "Reviews at once": in the fork "Both reviews", with a branch at each of: "Code" at "Code review"/);
+  // Several branches out: the block must be named; the fork itself is not reported on.
+  await assert.rejects(runs.step('manager-1', { run: 'run-1', outcome: 'Tests hold' }), /at several blocks at once: give the block you report on\. Its branches: "Code" at "Code review" \(code-review\), "Tests" at "Test review" \(test-review\)\. Nothing was recorded\./);
+  await assert.rejects(runs.step('manager-1', { run: 'run-1', outcome: 'Code', block: 'fork' }), /Ledung started every branch of the fork "Both reviews" itself/);
+  // The second branch's step is accepted while the first still runs; the join waits for the other.
+  replies.set('block-3', 'The cart test fails without the fix.');
+  const tests = await runs.step('manager-1', { run: 'run-1', outcome: 'Tests hold', block: 'Test review' });
+  assert.match(tests, /Recorded "Tests hold" for "Test review", the "Tests" branch: it has reached the join "Both approved", which waits for "Code" \(at "Code review"\)\./);
+  const waiting = ports.runs.get('run-1')!;
+  assert.equal(waiting.at, 'fork');
+  assert.equal(waiting.state, 'running');
+  assert.deepEqual(waiting.fork!.branches.map((b) => [b.word, b.at, b.joined]), [['Code', 'code-review', false], ['Tests', 'join', true]]);
+  assert.match(await runs.status('manager-1', 'run-1'), /"Tests" waiting at the join "Both approved"/);
+  // A report for the block that branch has left, or for the branch at the join, records nothing.
+  await assert.rejects(runs.step('manager-1', { run: 'run-1', outcome: 'Tests hold', block: 'test-review' }), /No branch of run-1 "Fix the cart" \(#7\) is at "test-review"\. Its branches: "Code" at "Code review" \(code-review\), "Tests" waits at the join "Both approved"\. Nothing was recorded\./);
+  await assert.rejects(runs.step('manager-1', { run: 'run-1', outcome: 'Both approved', block: 'Tests' }), /The "Tests" branch of run-1 "Fix the cart" \(#7\) has reached the join "Both approved" and waits there for the others/);
+  assert.equal(ports.runs.get('run-1')!.history.length, waiting.history.length);
+  // The last branch in: the join moves on, with each branch's outcome; its one way on is taken.
+  const code = await runs.step('manager-1', { run: 'run-1', outcome: 'Approved', block: 'code-review', note: 'No findings.' });
+  assert.match(code, /every branch has reached the join "Both approved"\. Each branch's outcome:\n- "Code": Approved: No findings\.\n- "Tests": Tests hold: The cart test fails without the fix\.\n\nIt has one way on, so Ledung took it: Recorded "Both approved" for "Both approved": run-1 "Fix the cart" \(#7\) goes to "Merge"\./);
+  const merged = ports.runs.get('run-1')!;
+  assert.equal(merged.at, 'merge');
+  assert.equal(merged.fork, null);
+  assert.deepEqual(merged.history.map((h) => [h.block, h.word, h.branch ?? '', h.to]), [
+    ['build', 'PR opened', '', 'fork'], ['fork', 'Code', 'Code', 'code-review'], ['fork', 'Tests', 'Tests', 'test-review'],
+    ['test-review', 'Tests hold', 'Tests', 'join'], ['code-review', 'Approved', 'Code', 'join'], ['join', 'Both approved', '', 'merge'],
+  ]);
+  assert.match(merged.history.at(-1)!.by, /every branch in/);
+  // One position again: a step needs no block.
+  assert.match(await runs.step('manager-1', { run: 'run-1', outcome: 'Merged' }), /has ended: "Merged"/);
+});
+
+test('#193: a branch with findings goes on alone while the other waits at the join; back at the fork every branch starts afresh', async () => {
+  const { runs, ports, started, continued } = await engine({ flows: await forked() });
+  await runs.start('manager-1', { title: 'Fix the cart' });
+  await runs.step('manager-1', { run: 'run-1', outcome: 'PR opened' });
+  await runs.step('manager-1', { run: 'run-1', outcome: 'Approved', block: 'code-review' });
+  // The test review's findings: that branch goes to Route, the coordinator's own step; the code branch keeps waiting.
+  const route = await runs.step('manager-1', { run: 'run-1', outcome: 'Needs better test', block: 'test-review' });
+  assert.match(route, /the "Tests" branch: the branch goes to "Route"\. "Tests" at "Route" \(route\): your own step\./);
+  assert.deepEqual(ports.runs.get('run-1')!.fork!.branches.map((b) => [b.word, b.at, b.joined]), [['Code', 'join', true], ['Tests', 'route', false]]);
+  // Only one branch out: its step needs no block.
+  await runs.step('manager-1', { run: 'run-1', outcome: 'Needs fixes' });
+  assert.equal(continued.at(-1)!.id, 'block-1');
+  // The fix asked for the test review only: that one runs again, and the join takes both.
+  await runs.step('manager-1', { run: 'run-1', outcome: 'Test fix' });
+  assert.equal(started.at(-1)!.title, 'Test review: Fix the cart');
+  const both = await runs.step('manager-1', { run: 'run-1', outcome: 'Tests hold' });
+  assert.match(both, /Each branch's outcome:\n- "Code": Approved[^\n]*\n- "Tests": Tests hold/);
+  assert.equal(ports.runs.get('run-1')!.at, 'merge');
+
+  // A second run: findings from the code review, the fix goes back to the fork, and both reviews start again.
+  await runs.start('manager-1', { title: 'Fix the till' });
+  await runs.step('manager-1', { run: 'run-2', outcome: 'PR opened' });
+  const before = started.length;
+  await runs.step('manager-1', { run: 'run-2', outcome: 'Changes requested', block: 'code-review' });
+  await runs.step('manager-1', { run: 'run-2', outcome: 'Needs fixes', block: 'route' });
+  const again = await runs.step('manager-1', { run: 'run-2', outcome: 'PR updated', block: 'fix' });
+  assert.match(again, /goes to "Both reviews"\. Its other branches \("Tests" at "Test review"\) are dropped: the fork starts every branch afresh\. At "Both reviews" \(fork\), a fork: Ledung started every branch at once\./);
+  assert.deepEqual(started.slice(before).map((s) => s.title), ['Code review: Fix the till', 'Test review: Fix the till']);
+  assert.deepEqual(ports.runs.get('run-2')!.fork!.branches.map((b) => [b.word, b.at, b.joined]), [['Code', 'code-review', false], ['Tests', 'test-review', false]]);
+});
+
+test("#193: two branches meeting at one block go on as one; a branch that ends the flow ends the run; a join with a choice is the coordinator's", async () => {
+  const { runs, ports, started } = await engine({ flows: await forked({ outcomes: [{ word: 'Merge', to: 'merge' }, { word: 'Hold', end: true }] }) });
+  await runs.start('manager-1', { title: 'Fix the cart' });
+  await runs.step('manager-1', { run: 'run-1', outcome: 'PR opened' });
+  await runs.step('manager-1', { run: 'run-1', outcome: 'Changes requested', block: 'code-review' });
+  const met = await runs.step('manager-1', { run: 'run-1', outcome: 'Needs better test', block: 'test-review' });
+  assert.match(met, /it goes to "Route", where the "Code" branch already is, so the two go on as one there, as "Code"; nothing more was started\./);
+  assert.deepEqual(ports.runs.get('run-1')!.fork!.branches.map((b) => [b.word, b.at]), [['Code', 'route']]);
+  // Back through the fork, both in: the join has two ways on, so the coordinator is told each branch's outcome and picks.
+  await runs.step('manager-1', { run: 'run-1', outcome: 'Needs fixes' });
+  await runs.step('manager-1', { run: 'run-1', outcome: 'PR updated' });
+  await runs.step('manager-1', { run: 'run-1', outcome: 'Approved', block: 'code-review' });
+  const choice = await runs.step('manager-1', { run: 'run-1', outcome: 'Tests hold', block: 'test-review' });
+  assert.match(choice, /Each branch's outcome:\n- "Code": Approved\n- "Tests": Tests hold\n\nAt "Both approved" \(join\): a step for you to see through\.[\s\S]*Its outcomes: "Merge" → Merge; "Hold" ends the flow\./);
+  const atJoin = ports.runs.get('run-1')!;
+  assert.equal(atJoin.at, 'join');
+  assert.equal(atJoin.fork, null);
+  assert.match(await runs.step('manager-1', { run: 'run-1', outcome: 'Hold' }), /has ended: "Hold"/);
+
+  // A branch whose outcome ends the flow ends the whole run, the other branch with it.
+  await runs.start('manager-1', { title: 'Fix the till' });
+  await runs.step('manager-1', { run: 'run-2', outcome: 'PR opened' });
+  const n = started.length;
+  assert.match(await runs.step('manager-1', { run: 'run-2', outcome: 'Reject', block: 'code-review' }), /run-2 "Fix the till" has ended: "Reject"/);
+  const ended = ports.runs.get('run-2')!;
+  assert.equal(ended.state, 'ended');
+  assert.equal(ended.fork, null);
+  assert.equal(started.length, n);
+});
+
+test('#193 self-check: a join whose way on is not drawn yet keeps the branch step and says so; a fork with only joins to go to is the coordinator\'s', async () => {
+  // The join's one outcome leads nowhere yet: the last branch's step is recorded, and the run waits at the join.
+  const { runs, ports } = await engine({ flows: await forked({ outcomes: [{ word: 'Both approved' }] }) });
+  await runs.start('manager-1', { title: 'Fix the cart' });
+  await runs.step('manager-1', { run: 'run-1', outcome: 'PR opened' });
+  await runs.step('manager-1', { run: 'run-1', outcome: 'Tests hold', block: 'test-review' });
+  const last = await runs.step('manager-1', { run: 'run-1', outcome: 'Approved', block: 'code-review' });
+  assert.match(last, /Ledung could not take the join's way on: "Both approved" of "Both approved" leads nowhere yet[^\n]* The run is at "Both approved": report its outcome yourself/);
+  assert.doesNotMatch(last, /Nothing was recorded/);
+  const run = ports.runs.get('run-1')!;
+  assert.equal(run.at, 'join');
+  assert.equal(run.fork, null);
+  assert.deepEqual(run.history.at(-1)!.block, 'code-review');
+
+  // Every fork outcome goes straight to the join: no branch to start, so the fork is the coordinator's step as before.
+  const only = await forked();
+  only.flows.get('main')!.blocks.find((b) => b.id === 'fork')!.outcomes = [{ word: 'Code', to: 'join' }, { word: 'Tests', to: 'join' }];
+  const e = await engine({ flows: only });
+  await e.runs.start('manager-1', { title: 'Fix the cart' });
+  const at = await e.runs.step('manager-1', { run: 'run-1', outcome: 'PR opened' });
+  assert.match(at, /At "Both reviews" \(fork\): a step for you to see through\./);
+  assert.equal(e.ports.runs.get('run-1')!.fork, null);
+  // Positive branch of the same probe: a fork with somewhere to go does start its branches.
+  const both = await engine({ flows: await forked() });
+  await both.runs.start('manager-1', { title: 'Fix the cart' });
+  assert.match(await both.runs.step('manager-1', { run: 'run-1', outcome: 'PR opened' }), /a fork: Ledung started every branch at once/);
+  assert.match(await e.runs.step('manager-1', { run: 'run-1', outcome: 'Code' }), /goes to "Both approved"/);
+});
+
+test('#402: a new session taking a block archives the one it replaces at once, said to the coordinator; the run lists it', async () => {
+  const e = await engine({ flows: flowsOf3({ ...F3, limit: undefined }) });
+  await e.runs.start('manager-1', { title: 'Rounds' });
+  await e.runs.step('manager-1', { run: 'run-1', outcome: 'Done' });
+  await e.runs.step('manager-1', { run: 'run-1', outcome: 'Changes' });
+  const said = await e.runs.step('manager-1', { run: 'run-1', outcome: 'Fixed' });
+  // The first reviewer: stopped with a reason that says it is archived (the coordinator's "ended" note), then archived.
+  assert.deepEqual(e.stopped, ['block-2']);
+  assert.match(e.store.getSession('block-2')!.endReason!, /^A new session took "Review" of run-1; it is archived \(nothing is deleted; a message to it resumes it\)\.$/);
+  assert.deepEqual(e.archived, ['block-2']);
+  assert.match(said, /Ledung started session "Review: Rounds" \(block-3\) with profile full; the session it replaces, "Review: Rounds" \(block-2\), is archived/);
+  // Nothing deleted: the session is there, and flow_status names it among the earlier rounds'.
+  assert.ok(e.store.getSession('block-2'));
+  assert.match(await e.runs.status('manager-1', 'run-1'), /Earlier rounds' sessions: Review: block-2 \(archived\); read_session reads one, send_message resumes it\./);
+  assert.deepEqual(e.ports.runs.get('run-1')!.retired, ['block-2']);
+});
+
+test('#402: a replaced session that is mid-turn or waits on the person is stopped as before but never archived; the end tidies it', async () => {
+  for (const kind of ['running', 'question'] as const) {
+    const e = await engine({ flows: flowsOf3({ ...F3, limit: undefined }) });
+    await e.runs.start('manager-1', { title: 'Busy' });
+    await e.runs.step('manager-1', { run: 'run-1', outcome: 'Done' });
+    if (kind === 'running') e.store.updateSession('block-2', { status: 'running' });
+    else e.store.createQuestion({ sessionId: 'block-2', question: 'Which?', options: null, addressedTo: 'user', details: null });
+    await e.runs.step('manager-1', { run: 'run-1', outcome: 'Changes' });
+    const said = await e.runs.step('manager-1', { run: 'run-1', outcome: 'Fixed' });
+    assert.deepEqual(e.stopped, ['block-2'], kind);
+    assert.equal(e.store.getSession('block-2')!.endReason, 'A new session took "Review" of run-1.', kind);
+    assert.deepEqual(e.archived, [], kind);
+    assert.doesNotMatch(said, /is archived/, kind);
+    assert.deepEqual(e.ports.runs.get('run-1')!.retired, [], kind);
+  }
+});
+
+test('#402: one the coordinator resumed since is not archived again at the end; the current ones are, as before', async () => {
+  const e = await engine({ flows: flowsOf3({ ...F3, limit: undefined }) });
+  await e.runs.start('manager-1', { title: 'Resumed' });
+  for (const outcome of ['Done', 'Changes', 'Fixed']) await e.runs.step('manager-1', { run: 'run-1', outcome });
+  // A message to it resumes and unarchives it (resumeIfEnded in manager.ts); here it is idle again.
+  e.store.updateSession('block-2', { archivedAt: null, status: 'idle' });
+  assert.match(await e.runs.step('manager-1', { run: 'run-1', outcome: 'Merged' }), /Its sessions: 2 archived\./);
+  assert.deepEqual([e.archived[0], e.archived.slice(1).sort()], ['block-2', ['block-1', 'block-3']]);
+  assert.equal(e.store.getSession('block-2')!.archivedAt, null);
+  assert.equal(e.store.getSession('block-2')!.status, 'idle');
+});
+
+test('#402: a flow that keeps or only stops its sessions has none archived when a new session takes a block', async () => {
+  for (const tidy of ['keep', 'stop'] as const) {
+    const e = await engine({ flows: flowsOf3({ ...F3, limit: undefined, tidy }) });
+    await e.runs.start('manager-1', { title: 'Kept' });
+    for (const outcome of ['Done', 'Changes', 'Fixed']) await e.runs.step('manager-1', { run: 'run-1', outcome });
+    assert.deepEqual(e.stopped, ['block-2'], tidy);
+    assert.deepEqual(e.archived, [], tidy);
+  }
+});
+
+test('#502 requests at run steps: exactly one block moves the run, by its stored part; the rest reaches the coordinator', async () => {
+  const e = await engine();
+  const { ports, store, told, askUser, runs } = e;
+  await toDecide(e);
+  const base = { run: 'run-1', block: 'decide', tier: 'Process', title: 'Cart total: on, and two follow-ups', issue: 'Three rounds; rounding still open.' };
+  const moving = { key: 'next', title: 'Go on or fix again?', options: [{ key: 'a', text: '**Go on**', outcome: 'Go on' }, { key: 'b', text: '**Fix again**', outcome: 'Fix again' }] };
+  const info = { key: 'rounding', title: 'File rounding apart?', options: [{ key: 'a', text: '**File it**' }, { key: 'b', text: '**Leave it**' }] };
+  // None, or two, decisions with outcomes: refused before anything is stored (D6).
+  assert.match((await askUser('manager-1', { ...base, decisions: [{ ...info, key: 'x' }, info] })).text, /At a question step one decision moves the run/);
+  assert.match((await askUser('manager-1', { ...base, decisions: [moving, { ...moving, key: 'again' }] })).text, /Only one decision may move the run, but "next" and "again"/);
+  assert.equal(store.listQuestions().length, 0);
+  const asked = await askUser('manager-1', { ...base, decisions: [info, moving] });
+  assert.equal(asked.error, false, asked.text);
+  assert.match(asked.text, /^Request #1, "Person decides" of run-1/);
+  const q = store.getQuestion(1)!;
+  assert.deepEqual(q.details!.decisions!.map((x) => x.key), ['rounding', 'next']);
+  // The moving decision's outcomes in the flow's own spelling, from the run's check.
+  assert.deepEqual(q.details!.decisions![1]!.options.map((o) => o.outcome), ['Go on', 'Fix again']);
+  // Simon answers on the request page: the run moves by "next", read from the parts, not the text.
+  const built = requestAnswer(q, { decisions: [{ key: 'rounding', pick: 'b' }, { key: 'next', pick: 'b' }], note: 'One more round.' }, 'Simon');
+  assert.ok('answer' in built);
+  store.answerQuestion(1, built.answer, 'user', null, false, built.parts);
+  await runs.onAnswered(store.getQuestion(1)!);
+  const run = ports.runs.get('run-1')!;
+  assert.equal(run.at, 'fix');
+  assert.equal(run.history.at(-1)!.word, 'Fix again');
+  // The whole answer goes on: the other decision and the note are the coordinator's to read.
+  assert.match(told.at(-1)!.text, /Decision rounding — File rounding apart\?: b — Leave it/);
+  assert.match(run.history.at(-1)!.note ?? '', /Simon's note: One more round\./);
+});
+
+test('#502/#576 at a question step a sign-off is refused; screenshots beside one deciding decision, or beside the own options, move the run by the pick', async () => {
+  const e = await engine();
+  const { ports, store, askUser, runs } = e;
+  await toDecide(e);
+  const base = { run: 'run-1', block: 'decide', tier: 'Process', title: 'Cart total', issue: 'Round three.' };
+  const moving = { key: 'next', title: 'Go on or fix again?', options: [{ key: 'a', text: '**Go on**', outcome: 'Go on' }, { key: 'b', text: '**Fix again**', outcome: 'Fix again' }] };
+  const shot = { file: 'a.png', look_for: 'the total' };
+  // Code review of PR #504, finding 1: a sign-off beside the deciding decision passed, and its "Accepted." then held the run.
+  assert.match((await askUser('manager-1', { ...base, sign_off: true, decisions: [moving] })).text, /^With a sign-off the sign-off moves the run \(a review step\): decision "next" gives its options outcomes/);
+  // Without outcomes the sign-off reaches writeUp, which says what a question step needs (rule 13 of #576).
+  assert.match((await askUser('manager-1', { ...base, sign_off: true, options: [{ key: 'a', text: 'A' }, { key: 'b', text: 'B' }] })).text, /is a question step: one decision moves the run, so leave out the sign-off/);
+  assert.equal(store.listQuestions().length, 0, 'nothing stored');
+  const asked = await askUser('manager-1', { ...base, screenshots: [shot], decisions: [moving] });
+  assert.equal(asked.error, false, asked.text);
+  const q = store.getQuestion(1)!;
+  const built = requestAnswer(q, { decisions: [{ key: 'next', pick: 'b' }] }, 'Simon');
+  assert.ok('answer' in built, JSON.stringify(built));
+  store.answerQuestion(1, built.answer, 'user', null, false, built.parts);
+  await runs.onAnswered(store.getQuestion(1)!);
+  assert.equal(ports.runs.get('run-1')!.at, 'fix');
+  assert.equal(ports.runs.get('run-1')!.history.at(-1)!.word, 'Fix again');
+  // One stored before the refusal (or written by hand) with both: the decision moves it, never the sign-off's verdict.
+  assert.deepEqual(movingAnswer({ details: { ...q.details!, signOff: true }, answerParts: { signOff: { verdict: 'accept' }, decisions: [{ key: 'next', pick: 'b' }] } }),
+    { answer: optionAnswer(moving.options[1]!), options: q.details!.decisions![0]!.options });
+});
+
+test('#576 at a question step screenshots beside the own options make one request; the own pick moves the run', async () => {
+  const e = await engine();
+  const { ports, store, askUser, runs } = e;
+  await toDecide(e);
+  const options = [{ key: 'a', text: '**Go on**', outcome: 'Go on' }, { key: 'b', text: '**Fix again**', outcome: 'Fix again' }];
+  // Rule 15 of #576: top-level outcome options beside screenshots are the own decision, answered beside the verdicts.
+  const asked = await askUser('manager-1', { run: 'run-1', block: 'decide', tier: 'Process', title: 'Cart total', issue: 'Round three.', screenshots: [{ file: 'a.png', look_for: 'the total' }], options });
+  assert.equal(asked.error, false, asked.text);
+  // The test harness keeps no shots, so they are put back on the stored question for the answer below.
+  const q = store.getQuestion(1)!;
+  assert.equal(q.details!.v, 2);
+  const built = requestAnswer({ ...q, shots: [{ path: 'a.png', group: 'g', lookFor: 'x', doneWhen: null, facts: [], opinions: [] }] }, { decisions: [{ key: '', pick: 'b' }], shots: [{ verdict: 'fail', note: 'cut off' }] }, 'Simon');
+  assert.ok('answer' in built, JSON.stringify(built));
+  assert.match(built.answer, /^Answer to request #1 "Cart total" \(2 parts\)\n\nQuestion — Cart total: b — Fix again\nScreenshot verdicts:/);
+  store.answerQuestion(1, built.answer, 'user', null, false, built.parts);
+  await runs.onAnswered(store.getQuestion(1)!);
+  assert.equal(ports.runs.get('run-1')!.at, 'fix', 'moved by the pick, not by the answer text');
+});
+
+test('#576 at a question step plain outcome words beside screenshots move the run by the pick (review of PR #577, finding 1)', async () => {
+  const e = await engine();
+  const { ports, store, askUser, runs } = e;
+  await toDecide(e);
+  const asked = await askUser('manager-1', { run: 'run-1', block: 'decide', tier: 'Process', title: 'Cart total', issue: 'Round three.', screenshots: [{ file: 'a.png', look_for: 'the total' }], options: ['Go on (recommended)', 'Fix again'] });
+  assert.equal(asked.error, false, asked.text);
+  const q = store.getQuestion(1)!;
+  assert.equal(q.details!.v, 2);
+  const own = q.details!.decisions![0]!;
+  assert.equal(own.key, '');
+  assert.deepEqual(own.options.map((o) => [o.key, o.text, o.outcome]), [['1', 'Go on', 'Go on'], ['2', 'Fix again', 'Fix again']]);
+  assert.deepEqual(own.opinions, [{ who: '', pick: '1' }], '"(recommended)" stays the asker\'s pick');
+  const built = requestAnswer({ ...q, shots: [{ path: 'a.png', group: 'g', lookFor: 'x', doneWhen: null, facts: [], opinions: [] }] }, { decisions: [{ key: '', pick: '2' }], shots: [{ verdict: 'fail', note: 'cut off' }] }, 'Simon');
+  assert.ok('answer' in built, JSON.stringify(built));
+  assert.match(built.answer, /^Answer to request #1 "Cart total" \(2 parts\)\n\nQuestion — Cart total: Fix again\nScreenshot verdicts:/);
+  store.answerQuestion(1, built.answer, 'user', null, false, built.parts);
+  await runs.onAnswered(store.getQuestion(1)!);
+  const run = ports.runs.get('run-1')!;
+  assert.equal(run.at, 'fix', 'moved by the pick, not by the answer text');
+  assert.equal(run.history.at(-1)!.word, 'Fix again');
+});
+
+test('#576 sign_off without review moves a review step, and options beside it are information', async () => {
+  const e = await engine();
+  const { ports, store, askUser, runs } = e;
+  await toDecide(e);
+  await askUser('manager-1', { run: 'run-1', block: 'decide', tier: 'Process', title: 'On?', issue: 'i', options: [{ key: 'a', text: '**Go on**', outcome: 'Go on' }, { key: 'b', text: '**Fix again**', outcome: 'Fix again' }] });
+  await e.answer(1, 'a — Go on');
+  assert.equal(ports.runs.get('run-1')!.at, 'functional-review');
+  // Rule 14 of #576: sign_off moves a review step like review does; options with outcomes there are still refused.
+  const outcomes = await askUser('manager-1', { run: 'run-1', block: 'functional-review', tier: 'Process', title: 'Cart total', sign_off: true, options: [{ key: 'a', text: 'A', outcome: 'Accepted' }, { key: 'b', text: 'B' }] });
+  assert.match(outcomes.text, /^With a sign-off the sign-off moves the run \(a review step\): your options give its options outcomes/);
+  const asked = await askUser('manager-1', { run: 'run-1', block: 'functional-review', tier: 'Process', title: 'Cart total', sign_off: true, options: [{ key: 'a', text: '**Today**' }, { key: 'b', text: '**Tomorrow**' }] });
+  assert.equal(asked.error, false, asked.text);
+  const q = store.getQuestion(2)!;
+  const built = requestAnswer(q, { signOff: { verdict: 'changes', note: 'The total is cut off.' }, decisions: [{ key: '', pick: 'a' }] }, 'Simon');
+  assert.ok('answer' in built, JSON.stringify(built));
+  assert.match(built.answer, /\nSign-off: Changes needed: The total is cut off\.\nQuestion — Cart total: a — Today$/);
+  store.answerQuestion(2, built.answer, 'user', null, false, built.parts);
+  await runs.onAnswered(store.getQuestion(2)!);
+  assert.equal(ports.runs.get('run-1')!.history.at(-1)!.word, 'Changes needed');
+});
+
+test('#502 a review step may carry decisions and screenshots; its sign-off moves the run, a decision with outcomes is refused', async () => {
+  const e = await engine();
+  const { ports, store, askUser, runs } = e;
+  await toDecide(e);
+  // The decide step first, as a plain write-up.
+  await askUser('manager-1', { run: 'run-1', block: 'decide', tier: 'Process', title: 'On?', issue: 'i', options: [{ key: 'a', text: '**Go on**', outcome: 'Go on' }, { key: 'b', text: '**Fix again**', outcome: 'Fix again' }] });
+  await e.answer(1, 'a — Go on');
+  assert.equal(ports.runs.get('run-1')!.at, 'functional-review');
+  const review = { run: 'run-1', block: 'functional-review', tier: 'Blocks a finished PR', title: 'Cart total', review: { solving: 'VAT twice.', done: 'Once now.' } };
+  const withOutcome = await askUser('manager-1', { ...review, decisions: [{ key: 'd1', title: 'Ship?', options: [{ key: 'a', text: 'A', outcome: 'Accepted' }, { key: 'b', text: 'B' }] }] });
+  assert.match(withOutcome.text, /^With a sign-off the sign-off moves the run \(a review step\)/);
+  const asked = await askUser('manager-1', {
+    ...review, opinions: [{ who: 'Manager', why: 'Checked at 390 px.' }],
+    decisions: [{ key: 'd1', title: 'Release today?', options: [{ key: 'a', text: '**Today**' }, { key: 'b', text: '**Tomorrow**' }] }],
+    screenshots: [{ file: 'a.png', look_for: 'the total' }],
+  });
+  assert.equal(asked.error, false, asked.text);
+  const q = store.getQuestion(2)!;
+  // The test harness keeps no shots; the parts here are the sign-off and the decision.
+  const built = requestAnswer(q, { signOff: { verdict: 'accept' }, decisions: [{ key: 'd1', pick: 'b' }] }, 'Simon');
+  assert.ok('answer' in built, JSON.stringify(built));
+  assert.match(built.answer, /^Answer to request #2 "Cart total" \(2 parts\)\n\nSign-off: Accepted\.\nDecision d1 — Release today\?: b — Tomorrow$/);
+  store.answerQuestion(2, built.answer, 'user', null, false, built.parts);
+  await runs.onAnswered(store.getQuestion(2)!);
+  assert.equal(ports.runs.get('run-1')!.history.at(-1)!.word, 'Accepted');
+});
+
+test("issue #548: a block's step reported tells Ledung the block was left, so its sessions' refused-call questions close", async () => {
+  const { runs, ports } = await engine();
+  const left: string[][] = [];
+  ports.blockLeft = (project, run, block, reason) => left.push([project, run, block, reason]);
+  await runs.start('manager-1', { title: 'Fix the cart total', ref: '#142' });
+  await runs.step('manager-1', { run: 'run-1', outcome: 'Ready' });
+  await runs.step('manager-1', { run: 'run-1', outcome: 'PR opened', note: 'PR #143' });
+  assert.deepEqual(left.map((l) => l.slice(0, 3)), [['shop', 'run-1', 'issue'], ['shop', 'run-1', 'build']]);
+  assert.match(left[1]![3]!, /^No longer needed: "Build" of run-1 ended \("PR opened"\)\.$/);
+});
+
+// --- #497: an outcome Ledung refuses unless the project's check passes --------------------------------------------
+
+/**
+ * A flow whose "Merged" is checked by "play-check" (#497, design B): Build → Merge, which ends on "Merged" or sends the
+ * work to a play check; and a second flow "ask" whose person block's "Go" names a check too.
+ */
+function checkedFlows() {
+  const main = parseFlow(JSON.stringify({
+    version: 1, title: 'Checked',
+    blocks: [
+      { id: 'build', kind: 'work', title: 'Build', runs: 'manager', outcomes: [{ word: 'PR opened', to: 'merge' }] },
+      { id: 'merge', kind: 'work', title: 'Merge', runs: 'manager', outcomes: [
+        { word: 'Merged', end: true, check: { name: 'play-check', pass: 'play check: not needed', else: 'Needs a play check' } },
+        { word: 'Needs a play check', to: 'play' },
+      ] },
+      { id: 'play', kind: 'work', title: 'Play check', runs: 'manager', outcomes: [{ word: 'Held', end: true }] },
+    ],
+  }));
+  const ask = parseFlow(JSON.stringify({
+    version: 1, title: 'Ask',
+    blocks: [{ id: 'decide', kind: 'person', title: 'Decide', ask: 'question', outcomes: [{ word: 'Go', end: true, check: { name: 'play-check' } }, { word: 'Back', end: true }] }],
+  }), 'flows/ask.json');
+  assert.ok(main.flow && ask.flow, JSON.stringify([...main.problems, ...ask.problems]));
+  assert.deepEqual([...main.problems, ...ask.problems], [], 'the format takes "check"');
+  return { folder: FIXTURE, flows: new Map([['main', main.flow], ['ask', ask.flow]]), titles: new Map([['main', 'Checked'], ['ask', 'Ask']]), text: async () => null };
+}
+
+/**
+ * A project host whose shell runs the command as Node code, so the tests run the same on every computer: the command
+ * text as the setting has it, the run's folder, and the FLOW_* values added to the environment, as the real host does.
+ */
+function nodeHost(root: string) {
+  const calls: { command: string; cwd: string; env: Record<string, string> }[] = [];
+  const host: WorktreeHost = {
+    root, join: (...p) => path.join(...p), git: async () => '', exclude: async () => {},
+    shell: (command, cwd, env = {}) => {
+      calls.push({ command, cwd, env });
+      return { command: process.execPath, args: ['-e', command], cwd, env: { ...process.env as Record<string, string>, ...env } };
+    },
+  };
+  return { host, calls };
+}
+
+/** An engine on the checked flows, with a project command per check name (none: no command). */
+async function checkedEngine(commands: Record<string, { command: string; timeoutSeconds?: number }>) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ledung-check-'));
+  const e = await engine({ flows: checkedFlows() as never });
+  const { host, calls } = nodeHost(root);
+  e.ports.worktreeHost = () => host;
+  e.ports.flowCheck = (_p, name) => commands[name];
+  const toMerge = async (run = 'run-1') => {
+    await e.runs.step('manager-1', { run, outcome: 'PR opened' });
+    assert.equal(e.ports.runs.get(run)!.at, 'merge');
+  };
+  return { ...e, root, calls, toMerge, done: () => removeTemp(root) };
+}
+
+const SAYS = (line: string, code = 0) => `console.log(${JSON.stringify(line)}); process.exit(${code})`;
+
+test('#497: the format takes a check on an outcome, and the checks say when its name is no id or "else" is no outcome of the block', () => {
+  const flow = (outcomes: unknown[], kind = 'work') => {
+    const p = parseFlow(JSON.stringify({ version: 1, blocks: [{ id: 'm', kind, title: 'Merge', ...(kind === 'person' ? { ask: 'question' } : { runs: 'manager' }), outcomes }] }));
+    assert.ok(p.flow, `the file still loads: ${JSON.stringify(p.problems)}`);
+    return { parsed: p, problems: checkFlow(p.flow, () => true) };
+  };
+  const good = flow([{ word: 'Merged', end: true, check: { name: 'play-check', pass: 'ok', else: 'needs a play check' } }, { word: 'Needs a play check', end: true }]);
+  assert.deepEqual(good.parsed.flow!.blocks[0]!.outcomes![0]!.check, { name: 'play-check', pass: 'ok', else: 'needs a play check' });
+  assert.deepEqual(good.problems, [], 'an "else" matched as an outcome word is, letter case aside');
+  const bad = flow([{ word: 'Merged', end: true, check: { name: 'Play Check', else: 'Nope' } }, { word: 'Held', end: true }]);
+  assert.deepEqual(bad.problems.map((p) => [p.at, !!p.hint]), [['blocks.m.outcomes.1.check.name', false], ['blocks.m.outcomes.1.check.else', false]]);
+  assert.match(bad.problems[0]!.message, /needs a name of lower case letters, digits and "-"/);
+  assert.match(bad.problems[1]!.message, /names "Nope" to report when its check says no, but that is no other outcome of "Merge"/);
+  // "else" may not name the checked outcome itself.
+  assert.match(flow([{ word: 'Merged', end: true, check: { name: 'c', else: 'Merged' } }]).problems.map((p) => p.message).join(' '), /no other outcome/);
+  // A field of the check this Ledung doesn't know is said and left out; a check that isn't an object is the format's.
+  const typo = parseFlow(JSON.stringify({ version: 1, blocks: [{ id: 'm', kind: 'work', title: 'M', outcomes: [{ word: 'X', end: true, check: { name: 'c', run: 'rm -rf /' } }] }] }));
+  assert.deepEqual(typo.problems.map((p) => p.at), ['blocks.m.outcomes.1.check.run']);
+  assert.deepEqual(typo.flow!.blocks[0]!.outcomes![0]!.check, { name: 'c' }, 'no command is ever read from the flow');
+  assert.equal(parseFlow(JSON.stringify({ version: 1, blocks: [{ id: 'm', kind: 'work', title: 'M', outcomes: [{ word: 'X', end: true, check: 'play-check' }] }] })).flow, null);
+  // On a person block: a hint that the person's answer is never checked.
+  const person = flow([{ word: 'Go', end: true, check: { name: 'c' } }], 'person');
+  assert.deepEqual(person.problems.map((p) => [p.at, p.hint]), [['blocks.m.outcomes.1.check', true]]);
+  assert.match(person.problems[0]!.message, /the person's own answer is never checked/);
+});
+
+test('#497: a check with an empty or over-long name, or an empty pass, still loads and the checks say so', () => {
+  const load = (check: unknown) => {
+    const p = parseFlow(JSON.stringify({ version: 1, blocks: [{ id: 'm', kind: 'work', title: 'M', runs: 'manager', outcomes: [{ word: 'X', end: true, check }, { word: 'Y', end: true }] }] }));
+    assert.ok(p.flow, `the file still loads: ${JSON.stringify(p.problems)}`);
+    return checkFlow(p.flow, () => true).filter((x) => !x.hint).map((x) => x.at);
+  };
+  assert.deepEqual(load({ name: '' }), ['blocks.m.outcomes.1.check.name']);
+  assert.deepEqual(load({ name: 'a'.repeat(60) }), ['blocks.m.outcomes.1.check.name']);
+  assert.deepEqual(load({ name: 'ok', pass: '' }), ['blocks.m.outcomes.1.check.pass']);
+  assert.deepEqual(load({ name: 'ok', else: '' }), ['blocks.m.outcomes.1.check.else']);
+  assert.deepEqual(load({ name: 'ok', pass: 'p'.repeat(300), else: 'Y' }), [], 'a long pass text is no fault');
+});
+
+test('#497: a pass line on the output is found however much the check writes to its error stream', () => {
+  const warnings = Array.from({ length: 400 }, (_, i) => `warning ${i}: something deprecated`).join('\n');
+  const r = readCheck({ stdout: 'building\nplay check: not needed — test\n', stderr: warnings, exitCode: 1, cut: null }, 'play check: not needed');
+  assert.equal(r.passed, true);
+  assert.deepEqual(r.lines, ['play check: not needed — test']);
+  // And the same output without the line says no, quoting its last lines.
+  const no = readCheck({ stdout: 'building\n', stderr: warnings, exitCode: 1, cut: null }, 'play check: not needed');
+  assert.equal(no.passed, false);
+  assert.deepEqual(no.lines, ['warning 394: something deprecated', 'warning 395: something deprecated', 'warning 396: something deprecated', 'warning 397: something deprecated', 'warning 398: something deprecated', 'warning 399: something deprecated']);
+});
+
+test('#497: the workflow page hints at a check the project has no command for, and not at one it has', () => {
+  const main = checkedFlows().flows.get('main')!;
+  const none = uncheckedHints(main, new Set());
+  assert.deepEqual(none.map((p) => [p.at, p.hint]), [['blocks.merge.outcomes.1.check', true]]);
+  assert.match(none[0]!.message, /"Merged" of "Merge" names the check "play-check", but this project has no command for it .* so Ledung takes it unchecked/);
+  assert.deepEqual(uncheckedHints(main, new Set(['play-check'])), []);
+});
+
+test('#497: a passing check takes the step, runs in the run\'s folder with FLOW_* values and none of them in the command, and the history says it passed', async () => {
+  const command = 'console.log("building…"); console.log("  play check: not needed — " + [process.env.FLOW_RUN, process.env.FLOW_REF, process.env.FLOW_OUTCOME, process.env.FLOW_BLOCK, process.env.FLOW_NAME, process.env.FLOW_NOTE].join("|"))';
+  const e = await checkedEngine({ 'play-check': { command } });
+  try {
+    // A ref and note a shell would read as commands: they only ever reach the check as values.
+    await e.runs.start('manager-1', { title: 'Fix the cart', ref: '#142 $(touch x)' });
+    await e.toMerge();
+    const reply = await e.runs.step('manager-1', { run: 'run-1', outcome: 'merged', note: 'PR #143; rm -rf ~' });
+    assert.match(reply, /^Its check "play-check" passed \(play check: not needed — run-1\|#142 \$\(touch x\)\|Merged\|merge\|main\|PR #143; rm -rf ~\)\. Recorded "Merged" for "Merge"\. run-1 .* has ended: "Merged"/);
+    assert.equal(e.calls.length, 1);
+    assert.equal(e.calls[0]!.command, command, 'the command exactly as the setting has it');
+    assert.equal(e.calls[0]!.cwd, e.root, 'the project folder, the run having no worktree');
+    assert.equal(e.calls[0]!.env.FLOW_TITLE, 'Fix the cart');
+    const run = e.ports.runs.get('run-1')!;
+    assert.equal(run.state, 'ended');
+    assert.deepEqual(run.history.at(-1)!.check, { name: 'play-check', result: 'passed' });
+    assert.equal(run.history.at(-1)!.by, 'manager "Manager: shop"');
+    assert.equal(run.refused ?? null, null);
+  } finally {
+    e.done();
+  }
+});
+
+test('#497: a failing check moves nothing, quotes at most six lines, names the else outcome, and the Runs list has the refusal', async () => {
+  const lines = Array.from({ length: 8 }, (_, i) => `line ${i + 1}`);
+  const e = await checkedEngine({ 'play-check': { command: `${lines.map((l) => `console.log(${JSON.stringify(l)})`).join(';')}; console.log("play check: needed — the PR has Try it steps"); process.exit(1)` } });
+  try {
+    await e.runs.start('manager-1', { title: 'Fix the cart', ref: '#142' });
+    await e.toMerge();
+    const before = e.ports.runs.get('run-1')!;
+    const changes = e.changed.length;
+    await assert.rejects(e.runs.step('manager-1', { run: 'run-1', outcome: 'Merged', note: 'PR #143' }), (err: Error) => {
+      assert.match(err.message, /^Ledung did not take "Merged" for "Merge" of run-1 "Fix the cart" \(#142\): its check "play-check" says no \(exit code 1\):\n {2}line 4\n {2}line 5\n {2}line 6\n {2}line 7\n {2}line 8\n {2}play check: needed — the PR has Try it steps\n\nNothing was recorded; the run stays at "Merge"\. Report "Needs a play check" instead, or ask Simon, who can take "Merged" anyway from the Runs list\.$/);
+      assert.doesNotMatch(err.message, /line 3/, 'six lines at most');
+      return true;
+    });
+    const run = e.ports.runs.get('run-1')!;
+    assert.equal(run.at, 'merge');
+    assert.equal(run.state, before.state);
+    assert.deepEqual(run.history, before.history, 'nothing recorded');
+    assert.deepEqual(run.counts, before.counts, 'nothing counted');
+    assert.deepEqual({ ...run.refused!, at: 0 }, {
+      block: 'merge', word: 'Merged', note: 'PR #143', check: 'play-check', why: 'failed', instead: 'Needs a play check', by: 'manager "Manager: shop"', at: 0,
+      lines: ['line 4', 'line 5', 'line 6', 'line 7', 'line 8', 'play check: needed — the PR has Try it steps'],
+    });
+    assert.ok(e.changed.length > changes, 'the page is told');
+    // The flow's own answer goes through, unchecked, and the refusal is over.
+    assert.match(await e.runs.step('manager-1', { run: 'run-1', outcome: 'Needs a play check' }), /goes to "Play check"/);
+    assert.equal(e.ports.runs.get('run-1')!.refused, null);
+    assert.equal(e.calls.length, 1, 'only the checked outcome ran the check');
+  } finally {
+    e.done();
+  }
+});
+
+test('#497: a check passes on exit code 0 when it names no line, and says no on another', async () => {
+  for (const [code, passed] of [[0, true], [3, false]] as const) {
+    const e = await checkedEngine({ 'play-check': { command: SAYS('done', code) } });
+    try {
+      const flows = checkedFlows();
+      delete flows.flows.get('main')!.blocks[1]!.outcomes![0]!.check!.pass;
+      e.ports.flows = async () => flows as never;
+      await e.runs.start('manager-1', { title: 'T' });
+      await e.toMerge();
+      const step = e.runs.step('manager-1', { run: 'run-1', outcome: 'Merged' });
+      if (passed) assert.match(await step, /^Its check "play-check" passed \(done\)\./);
+      else await assert.rejects(step, /says no \(exit code 3\):\n {2}done\n/);
+    } finally {
+      e.done();
+    }
+  }
+});
+
+test('#497: a check that times out is ended with everything it started, and refused saying so; one that cannot start is refused saying that', async () => {
+  const markDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ledung-check-mark-'));
+  const marker = path.join(markDir, 'left-behind');
+  // It starts a process of its own that would write the marker later, then hangs.
+  const hang = `require("child_process").spawn(process.execPath, ["-e", ${JSON.stringify(`setTimeout(() => require("fs").writeFileSync(${JSON.stringify(marker)}, "x"), 2500)`)}], { stdio: "ignore" }); console.log("waiting for CI"); setInterval(() => {}, 1000)`;
+  const e = await checkedEngine({ 'play-check': { command: hang, timeoutSeconds: 1 } });
+  try {
+    await e.runs.start('manager-1', { title: 'T' });
+    await e.toMerge();
+    await assert.rejects(e.runs.step('manager-1', { run: 'run-1', outcome: 'Merged' }), /its check "play-check" did not answer within 1 s and was stopped, with everything it started:\n {2}waiting for CI\n/);
+    assert.equal(e.ports.runs.get('run-1')!.refused!.why, 'timeout');
+    assert.equal(e.ports.runs.get('run-1')!.at, 'merge');
+    await new Promise((r) => setTimeout(r, 3000));
+    assert.equal(fs.existsSync(marker), false, 'what the check started was ended too');
+    // A program that isn't there: the shell can't be started at all.
+    e.ports.worktreeHost = () => ({ ...nodeHost(e.root).host, shell: () => ({ command: path.join(e.root, 'no-such-program'), args: [], env: {} }) });
+    await assert.rejects(e.runs.step('manager-1', { run: 'run-1', outcome: 'Merged' }), /its check "play-check" could not start/);
+    assert.equal(e.ports.runs.get('run-1')!.refused!.why, 'start');
+    // No project to run it in: refused the same way, never taken.
+    e.ports.worktreeHost = () => null;
+    await assert.rejects(e.runs.step('manager-1', { run: 'run-1', outcome: 'Merged' }), /could not start:\n {2}the project is not there/);
+    assert.equal(e.ports.runs.get('run-1')!.state, 'running');
+  } finally {
+    e.done();
+    removeTemp(markDir);
+  }
+});
+
+test('#497: a project with no command for the check takes the step, and the reply and history say it was not checked', async () => {
+  const e = await checkedEngine({});
+  try {
+    await e.runs.start('manager-1', { title: 'T' });
+    await e.toMerge();
+    const reply = await e.runs.step('manager-1', { run: 'run-1', outcome: 'Merged' });
+    assert.match(reply, /^Not checked: the outcome names the check "play-check", and shop has no command for it \(project → Workflow → Outcome checks\)\. Recorded "Merged" for "Merge"\./);
+    assert.deepEqual(e.ports.runs.get('run-1')!.history.at(-1)!.check, { name: 'play-check', result: 'unchecked' });
+    assert.equal(e.ports.runs.get('run-1')!.state, 'ended');
+    assert.equal(e.calls.length, 0, 'nothing ran');
+    // The same step with a command set does run it: the absence above is the missing setting's.
+    e.ports.flowCheck = () => ({ command: SAYS('play check: not needed') });
+    await e.runs.start('manager-1', { title: 'T2' });
+    await e.toMerge('run-2');
+    assert.match(await e.runs.step('manager-1', { run: 'run-2', outcome: 'Merged' }), /^Its check "play-check" passed/);
+    assert.equal(e.calls.length, 1);
+  } finally {
+    e.done();
+  }
+});
+
+test("#497: the person's answer at a person block is never checked; a session reporting the same outcome is", async () => {
+  const e = await checkedEngine({ 'play-check': { command: SAYS('no', 1) } });
+  try {
+    await e.runs.start('manager-1', { title: 'Ask it', flow: 'ask' });
+    const asked = await e.askUser('manager-1', {
+      run: 'run-1', block: 'decide', tier: 'Process', title: 'Go?', issue: 'Go or back.',
+      options: [{ key: 'a', text: '**Go**', outcome: 'Go' }, { key: 'b', text: '**Back**', outcome: 'Back' }],
+    });
+    assert.equal(asked.error, false, asked.text);
+    await e.answer(1, 'a — Go');
+    const run = e.ports.runs.get('run-1')!;
+    assert.equal(run.state, 'ended');
+    assert.equal(run.ending, 'Go');
+    assert.equal(run.history.at(-1)!.by, 'Simon');
+    assert.equal(run.history.at(-1)!.check, undefined);
+    assert.equal(e.calls.length, 0, 'no check ran for the answer');
+    // The manager reporting "Go" at the same block instead is a session's word: checked, and refused.
+    await e.runs.start('manager-1', { title: 'Ask again', flow: 'ask' });
+    await assert.rejects(e.runs.step('manager-1', { run: 'run-2', outcome: 'Go' }), /its check "play-check" says no/);
+    assert.equal(e.calls.length, 1);
+    assert.equal(e.ports.runs.get('run-2')!.state, 'waiting');
+  } finally {
+    e.done();
+  }
+});
+
+test('#497: Take anyway applies a refused step with the person\'s name, and is refused when there is nothing to take; no session tool does it', async () => {
+  const e = await checkedEngine({ 'play-check': { command: SAYS('play check: needed — test', 1) } });
+  try {
+    await e.runs.start('manager-1', { title: 'T', ref: '#9' });
+    await e.toMerge();
+    await assert.rejects(e.runs.takeAnyway('shop', 'run-1', 'Simon'), /run-1 "T" \(#9\) has no refused step to take\./);
+    await assert.rejects(e.runs.step('manager-1', { run: 'run-1', outcome: 'Merged', note: 'PR #5' }), /did not take "Merged"/);
+    const told = e.told.length;
+    const text = await e.runs.takeAnyway('shop', 'run-1', 'Simon');
+    assert.match(text, /^Recorded "Merged" for "Merge"\. run-1 "T" \(#9\) has ended: "Merged"/);
+    const run = e.ports.runs.get('run-1')!;
+    assert.equal(run.state, 'ended');
+    assert.deepEqual({ ...run.history.at(-1)!, at: 0 }, { block: 'merge', word: 'Merged', n: 1, to: null, by: 'Simon', at: 0, note: 'PR #5', check: { name: 'play-check', result: 'anyway' } });
+    assert.equal(e.calls.length, 1, 'taking it anyway runs no check');
+    assert.match(e.told.slice(told).map((t) => t.text).join('\n'), /Ledung: Simon took "Merged" for "Merge" of run-1 "T" \(#9\) anyway, past its check "play-check"\./);
+    await assert.rejects(e.runs.takeAnyway('shop', 'run-1', 'Simon'), /has no refused step to take/);
+    // The session tools have no way to it: no tool of that name, and flow_step takes no such field.
+    const handlers = { userName: 'Simon', role: 'manager', asksWhom: 'Simon', ask: () => { throw new Error('unused'); }, withdraw: () => '', runs: { step: async () => '', status: async () => '' } };
+    const tools = (ledungToolServer(handlers as unknown as ToolHandlers).instance as unknown as { _registeredTools: Record<string, { inputSchema?: unknown }> })._registeredTools;
+    assert.ok(tools.flow_step, 'flow_step is there');
+    assert.deepEqual(Object.keys(tools).filter((n) => /anyway|take/i.test(n)), []);
+    assert.doesNotMatch(JSON.stringify(Object.keys((tools.flow_step!.inputSchema as { shape?: object } | undefined)?.shape ?? {})), /anyway|take|force|skip/i);
+  } finally {
+    e.done();
+  }
+});
+
+test("#497: in a fork, a sibling branch's step while a check runs doesn't throw that check's result away", async () => {
+  const parsed = parseFlow(JSON.stringify({
+    version: 1, title: 'Forked',
+    blocks: [
+      { id: 'split', kind: 'fork', title: 'Split', outcomes: [{ word: 'Code', to: 'code' }, { word: 'Docs', to: 'docs' }] },
+      { id: 'code', kind: 'work', title: 'Code', runs: 'manager', outcomes: [{ word: 'Merged', to: 'join', check: { name: 'play-check', pass: 'play check: not needed' } }] },
+      { id: 'docs', kind: 'work', title: 'Docs', runs: 'manager', outcomes: [{ word: 'Written', to: 'join' }] },
+      { id: 'join', kind: 'join', title: 'Join', outcomes: [{ word: 'Done', end: true }] },
+    ],
+  }));
+  assert.ok(parsed.flow, JSON.stringify(parsed.problems));
+  const e = await checkedEngine({ 'play-check': { command: 'setTimeout(() => console.log("play check: not needed"), 1500)' } });
+  try {
+    e.ports.flows = async () => ({ folder: FIXTURE, flows: new Map([['main', parsed.flow!]]), titles: new Map([['main', 'Forked']]), text: async () => null }) as never;
+    await e.runs.start('manager-1', { title: 'Both' });
+    assert.ok(e.ports.runs.get('run-1')!.fork, 'the run is in the fork');
+    const checking = e.runs.step('manager-1', { run: 'run-1', outcome: 'Merged', block: 'code' });
+    await new Promise((r) => setTimeout(r, 200));
+    // The other branch steps while the Code branch's check runs.
+    await e.runs.step('manager-1', { run: 'run-1', outcome: 'Written', block: 'docs' });
+    assert.match(await checking, /^Its check "play-check" passed \(play check: not needed\)\. Recorded "Merged" for "Code"/);
+    const run = e.ports.runs.get('run-1')!;
+    // Each branch's arrival is in the history too ("Code", "Docs"); after it, the two steps in the order they landed.
+    assert.deepEqual(run.history.filter((h) => h.branch).map((h) => [h.branch, h.word, h.check?.result ?? null]), [['Code', 'Code', null], ['Docs', 'Docs', null], ['Docs', 'Written', null], ['Code', 'Merged', 'passed']]);
+  } finally {
+    e.done();
+  }
+});
+
+test('#497: a check that runs a while holds no other run of the project, and a run that moved meanwhile has nothing recorded', async () => {
+  const slow = 'setTimeout(() => { console.log("play check: not needed"); }, 1500)';
+  const e = await checkedEngine({ 'play-check': { command: slow } });
+  try {
+    await e.runs.start('manager-1', { title: 'One' });
+    await e.toMerge('run-1');
+    await e.runs.start('manager-1', { title: 'Two' });
+    const order: string[] = [];
+    const checking = e.runs.step('manager-1', { run: 'run-1', outcome: 'Merged' }).finally(() => order.push('run-1'));
+    // While run-1's check runs: run-2 moves, and run-1 itself is moved by another report.
+    await new Promise((r) => setTimeout(r, 200));
+    await e.runs.step('manager-1', { run: 'run-2', outcome: 'PR opened' }).then(() => order.push('run-2'));
+    assert.deepEqual(order, ['run-2'], "run-2's step did not wait for run-1's check");
+    await e.runs.step('manager-1', { run: 'run-1', outcome: 'Needs a play check' });
+    await assert.rejects(checking, /run-1 "One" moved on while the check "play-check" of "Merged" ran \(at "Play check" since .*\): nothing was recorded\./);
+    const run = e.ports.runs.get('run-1')!;
+    assert.equal(run.at, 'play');
+    assert.equal(run.history.length, 2, 'the check passed, but its step was not recorded over the one taken meanwhile');
+    assert.equal(run.refused ?? null, null);
+  } finally {
+    e.done();
+  }
+});
+
+// --- #600: the Ledung Helper reads a project's runs and starts one for the person -----------------------
+
+test('#600: a run the Helper starts for the person is coordinated by the manager, which is told what to do there', async () => {
+  const { runs, ports, told } = await engine();
+  const out = await runs.startForPerson('shop', { title: 'Fix the cart total', ref: '#142' });
+  assert.match(out, /^Started run-1 "Fix the cart total" \(#142\) in the flow "Ledung's own process": at "Issue" since [^.]+\. Its manager "Manager: shop" coordinates it and was told what to do there\. It waits on its coordinator, manager "Manager: shop", who does "Issue" or sees it through\.$/);
+  assert.equal(ports.runs.get('run-1')!.coordinator, 'manager-1');
+  // The manager gets what flow_start would have told it: the first block's brief and outcomes.
+  assert.equal(told.length, 1);
+  assert.equal(told[0]!.id, 'manager-1');
+  assert.match(told[0]!.text, /^Ledung: Simon started run-1 "Fix the cart total" \(#142\) through the Ledung Helper, and you coordinate it\. Started run-1 .* At "Issue" \(issue\): your own step\./);
+  assert.match(told[0]!.text, /"Ready" → Build/);
+  // One run per ref holds for it as for flow_start.
+  await assert.rejects(runs.startForPerson('shop', { title: 'Again', ref: '#142' }), /run-1 "Fix the cart total" \(#142\) is already under way for #142/);
+});
+
+test('#600: with no manager to coordinate it, the Helper starts no run', async () => {
+  const e = await engine();
+  e.ports.managerOf = () => null;
+  await assert.rejects(e.runs.startForPerson('shop', { title: 'One' }), /shop has no manager to coordinate a run/);
+  e.ports.managerOf = () => 'manager-1';
+  e.store.updateSession('manager-1', { archivedAt: Date.now() });
+  await assert.rejects(e.runs.startForPerson('shop', { title: 'One' }), /shop has no manager to coordinate a run/);
+  assert.equal(e.ports.runs.list('shop', { limit: 10 }).length, 0);
+});
+
+test('#600: a run whose flow has a session block starts sessions; one with only the manager\'s and the person\'s steps does not', async () => {
+  const { runs } = await engine();
+  assert.equal(await runs.startsSessions('shop'), true, 'the main flow builds in a new session');
+  assert.equal(await runs.startsSessions('shop', 'Asset'), true, 'the asset flow produces in one');
+  const read = await example();
+  const calm = parseFlow(JSON.stringify({ version: 1, title: 'Calm', blocks: [
+    { id: 'plan', kind: 'work', title: 'Plan', runs: 'manager', outcomes: [{ word: 'Ready', to: 'sign' }] },
+    { id: 'sign', kind: 'person', title: 'Sign off', ask: 'question', outcomes: [{ word: 'Yes', end: true }] },
+  ] })).flow!;
+  // A Run flow block counts what the flow it runs starts.
+  const caller = parseFlow(JSON.stringify({ version: 1, title: 'Caller', blocks: [
+    { id: 'go', kind: 'flow', title: 'Go', flow: 'asset', outcomes: [{ word: 'Done', end: true }] },
+  ] })).flow!;
+  const flows = { ...read, flows: new Map([['main', calm], ['caller', caller], ['asset', read.flows.get('asset')!]]), titles: new Map([['main', 'Calm'], ['caller', 'Caller'], ['asset', 'Asset']]) };
+  const e = await engine({ flows });
+  assert.equal(await e.runs.startsSessions('shop'), false);
+  assert.equal(await e.runs.startsSessions('shop', 'Caller'), true);
+  await assert.rejects(e.runs.startsSessions('shop', 'nope'), /There is no flow "nope"/);
+});
+
+test('#600: workflow_runs lists a project\'s runs and says in plain words what one waits on: a session, the person, their answer', async () => {
+  const { runs, store, askUser } = await engine();
+  assert.equal(await runs.statusForPerson('shop'), 'No runs in "shop" yet; start_run starts one.');
+  await runs.startForPerson('shop', { title: 'Fix the cart total', ref: '#142' });
+  await runs.step('manager-1', { run: 'run-1', outcome: 'Ready' });
+  assert.match(await runs.statusForPerson('shop'), /^- run-1 "Fix the cart total" \(#142\), flow "Ledung's own process": at "Build" since /);
+  // The block's session between turns: its report is the manager's to judge.
+  let one = await runs.statusForPerson('shop', 'run-1');
+  assert.match(one, /^run-1 "Fix the cart total" \(#142\) in the flow "Ledung's own process", coordinated by manager "Manager: shop": at "Build" since [^\n]+\.\nIt waits on manager "Manager: shop": session "Build: Fix the cart total" has finished its turn at "Build", and manager "Manager: shop" reports its outcome\.\n/);
+  assert.match(one, /History:\n- .* Issue: "Ready" by manager "Manager: shop" → Build/);
+  // At work.
+  store.updateSession('block-1', { status: 'running' });
+  assert.match(await runs.statusForPerson('shop', 'run-1'), /\nIt waits on session "Build: Fix the cart total", at work on "Build"\.\n/);
+  // Waiting on the person itself (a question or permission of its own).
+  store.updateSession('block-1', { status: 'waiting' });
+  assert.match(await runs.statusForPerson('shop', 'run-1'), /\nIt waits on session "Build: Fix the cart total", which waits on Simon \(a question or a permission of its own\), at "Build"\.\n/);
+  // A person step: the manager writes the question first; once asked, the person's answer moves it.
+  await runs.step('manager-1', { run: 'run-1', outcome: 'PR opened' });
+  await runs.step('manager-1', { run: 'run-1', outcome: 'Approved' });
+  one = await runs.statusForPerson('shop', 'run-1');
+  assert.match(one, /: waiting "Functional review" since [^\n]+\.\nIt waits on Simon's decision at the person step "Functional review": manager "Manager: shop" writes the question first, and Ledung asks its own card after 10 minutes\.\n/);
+  assert.equal((await askUser('manager-1', { run: 'run-1', block: 'functional-review', title: 'Sign off the cart total', review: { solving: 'The total.', done: 'Rounded.' } })).error, false);
+  assert.match(await runs.statusForPerson('shop', 'run-1'), /\nIt waits on Simon's answer to question #1 \(the person step "Functional review"\); the answer moves the run by itself\.\n/);
+  // The manager's own flow_status says it too, and names the run tools the Helper has none of.
+  assert.match(await runs.status('manager-1', 'run-1'), /\nIt waits on Simon's answer to question #1/);
+  // Another project's run is not found under this one's name.
+  await assert.rejects(runs.statusForPerson('other', 'run-1'), /There is no run "run-1" in "other"\./);
+});
+
+test('#600: an ended run waits on nothing, and the Helper\'s view names no tool it lacks', async () => {
+  const { runs, store } = await engine();
+  await runs.startForPerson('shop', { title: 'Asset only', flow: 'Asset' });
+  // An earlier round's session, archived: the manager is pointed at read_session, the Helper is not.
+  store.updateSession('block-1', { archivedAt: Date.now() });
+  store.createSession({ id: 'block-9', project: 'shop', runner: 'local', title: 'Old', parentId: 'manager-1', permissionMode: 'default', role: 'session' });
+  store.updateSession('block-9', { runBlock: { run: 'run-1', block: 'produce' } });
+  const helperView = await runs.statusForPerson('shop', 'run-1');
+  assert.match(helperView, /Earlier rounds' sessions: Produce: block-9\./);
+  assert.doesNotMatch(helperView, /read_session|send_message/);
+  assert.match(await runs.status('manager-1', 'run-1'), /Earlier rounds' sessions: Produce: block-9; read_session reads one, send_message resumes it\./);
+  await runs.step('manager-1', { run: 'run-1', outcome: 'dropped', stop: true });
+  const stopped = await runs.statusForPerson('shop', 'run-1');
+  assert.match(stopped, /: stopped \(dropped\)\./);
+  assert.doesNotMatch(stopped, /It waits on/);
 });

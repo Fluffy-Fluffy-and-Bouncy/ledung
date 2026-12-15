@@ -72,8 +72,12 @@ function AwayForm({ initial, submit, run, close }: { initial: { until: string; a
   );
 }
 
-export function AwayPanel({ away, run }: { away: AwayInfo | null; run: Run }) {
+/** What holds for a Codex manager while away (#606): its merges must come pinned, since Codex runs only what it sent. */
+const CODEX_NOTE = 'This manager runs on Codex: a merge runs only when it sends it pinned to the PR\'s head (Ledung tells it the exact command); its other calls go through the same checks as a Claude manager\'s, and every decision is in its away log.';
+
+export function AwayPanel({ away, run, codex = false }: { away: AwayInfo | null; run: Run; codex?: boolean }) {
   const [open, setOpen] = useState(false);
+  const note = codex ? <p className="muted away-codex">{CODEX_NOTE}</p> : null;
 
   if (away) {
     const allowed = away.allow.length ? away.allow.map((k) => KIND_LABEL[k]).join(', ') : 'nothing';
@@ -89,6 +93,7 @@ export function AwayPanel({ away, run }: { away: AwayInfo | null; run: Run }) {
           </span>
         </div>
         {open && <AwayForm initial={{ until: timeValue(away.until), allow: away.allow }} submit="Change" run={run} close={() => setOpen(false)} />}
+        {note}
       </div>
     );
   }
@@ -99,6 +104,7 @@ export function AwayPanel({ away, run }: { away: AwayInfo | null; run: Run }) {
     <div className="away-entry">
       {entry}
       {open && <AwayForm initial={{ until: '08:00', allow: AWAY_DEFAULT }} submit="Start" run={run} close={() => setOpen(false)} />}
+      {open && note}
     </div>
   );
 }
