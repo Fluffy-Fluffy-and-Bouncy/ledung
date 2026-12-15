@@ -12,6 +12,7 @@ import { parseConfig } from '../src/config.ts';
 import { SessionManager } from '../src/sessions/manager.ts';
 import { Management } from '../src/sessions/management.ts';
 import { Session } from '../src/sessions/session.ts';
+import { instructions, type ToolHandlers } from '../src/sessions/tools.ts';
 import { openDatabase } from '../src/store/database.ts';
 import { Store } from '../src/store/store.ts';
 import { CHATS, type SessionInfo } from '../src/shared/protocol.ts';
@@ -55,7 +56,7 @@ test('the changes are whole lines; the chat names only the version, the note car
 
 // --- The session: what it launched with and what its conversation holds ---------------------------
 
-function sessionSetup(opts: { resume?: string; attachTo?: string; helper?: boolean } = {}) {
+function sessionSetup(opts: { resume?: string; attachTo?: string; helper?: boolean; provider?: 'claude' | 'codex'; role?: 'manager' | 'session' } = {}) {
   const store = new Store(openDatabase(':memory:'));
   const management = new Management({
     store, userName: 'Simon', publish: () => {}, wake: () => {}, resume: async () => {},
@@ -67,7 +68,7 @@ function sessionSetup(opts: { resume?: string; attachTo?: string; helper?: boole
     ensureManager: async () => { throw new Error('not used'); },
     handoffProblem: () => null, shotPath: (_id, file) => file,
   });
-  const info = store.createSession({ id: 'm', project: 'p', runner: 'local', title: 'Manager', parentId: null, permissionMode: 'default', role: 'manager' });
+  const info = store.createSession({ id: 'm', project: 'p', runner: 'local', title: 'Manager', parentId: null, permissionMode: 'default', role: opts.role ?? 'manager', provider: opts.provider });
   const pushed: string[] = [];
   const session = new Session({
     info, store, publish: () => {}, userName: 'Simon', management, grant: 'merge docs PRs', resume: opts.resume, attachTo: opts.attachTo,
@@ -105,6 +106,27 @@ test("the instructions a session would get now are tools.ts's, with its own fact
   assert.match(text, /^You run inside Ledung, which manages several Claude Code sessions for Simon\./);
   assert.match(text, /Your standing grant: merge docs PRs\./);
   assert.equal(await sessionSetup({ helper: true }).session.currentInstructions(), null);
+});
+
+/** The text a session's process is launched with: what claudeStart and codexStart record, from its tool handlers. */
+async function launchText(session: Session): Promise<string> {
+  return instructions(await (session as unknown as { toolHandlers(): Promise<ToolHandlers> }).toolHandlers());
+}
+
+const REFUSED_LINE = /call need_refused_call with a one-line reason/;
+
+test('the refresh check reads the same instructions a session is launched with, for a Claude and a Codex session (issue #625)', async () => {
+  // A Claude session's launch text has the need_refused_call line; the check's text didn't, so every Claude session was
+  // told the line was gone with nothing changed, and told again after each compact or clear (#625's loopback).
+  for (const provider of ['claude', 'codex'] as const) {
+    for (const role of ['manager', 'session'] as const) {
+      const { session } = sessionSetup({ provider, role });
+      const launched = await launchText(session);
+      assert.equal(await session.currentInstructions(), launched, `${provider} ${role}`);
+      // The probe sees the line where it is: only a Claude session has the tool (#606).
+      assert.equal(REFUSED_LINE.test(launched), provider === 'claude', `${provider} ${role}: the line where the tool is`);
+    }
+  }
 });
 
 test("any compact or clear brings the launched text in; Ledung's own says what changed, once", () => {
@@ -238,7 +260,7 @@ function ledung() {
 }
 
 /** A live session, as if its process was launched (and its conversation began) with `launched`. */
-function running(m: ReturnType<typeof ledung>, id: string, extra: Partial<SessionInfo> & { project?: string } = {}, launched: string | null = OLD): void {
+function running(m: ReturnType<typeof ledung>, id: string, extra: Partial<SessionInfo> & { project?: string } = {}, launched: string | null = OLD, now: () => Promise<string | null> = async () => current): void {
   const { project = 'shop', ...rest } = extra;
   m.store.createSession({ id, project, runner: 'local', title: id, parentId: null, permissionMode: 'default', workDir: project === CHATS ? home : null, profile: 'full', role: rest.role });
   m.store.updateSession(id, { status: 'idle', claudeSessionId: `claude-${id}`, ...rest });
@@ -247,7 +269,7 @@ function running(m: ReturnType<typeof ledung>, id: string, extra: Partial<Sessio
     id,
     get info() { return m.store.getSession(id)!; },
     idleState: () => fakeIdle(m.store, id),
-    currentInstructions: async () => current,
+    currentInstructions: now,
     deliver: () => delivered.push(id),
     stop: (reason: string) => {
       stops.push({ id, reason });
@@ -400,4 +422,29 @@ test("a run's session that compacts after its note, back to its process's older 
   assert.deepEqual(stops, []);
   await checks(m);
   assert.equal(m.store.undeliveredInbox('builder').length, 1, 'and only once until the next compact');
+});
+
+test('two turns with nothing changed send a Codex or a Claude session no note; a real change, one (issue #625)', async () => {
+  // Real sessions' texts, read as Ledung reads them: launched as their start records it, now as the refresh check does.
+  const m = ledung();
+  const runBlock = { run: 'run-1', block: 'build', runTitle: 'x', blockTitle: 'Build', flow: 'main' };
+  for (const provider of ['codex', 'claude'] as const) {
+    const { session } = sessionSetup({ provider, role: 'session' });
+    const now = () => original.currentInstructions.call(session);
+    running(m, provider, { provider, runBlock } as never, await launchText(session), now);
+    // And one launched with older text: the same probe finds that change.
+    running(m, `${provider}-changed`, { provider, runBlock } as never, `${await launchText(session)}\nA rule since removed.`, now);
+  }
+  stops.length = 0;
+  // Each turn's end runs the check, as does the minute's timer between them.
+  for (let turn = 1; turn <= 2; turn++) await checks(m);
+  for (const provider of ['codex', 'claude']) {
+    assert.deepEqual(m.store.undeliveredInbox(provider), [], `${provider}: nothing changed, nothing sent`);
+    assert.ok(!events(m.store, provider).some((e) => e.startsWith('Updated instructions')), `${provider}: nothing in the chat`);
+    const notes = m.store.undeliveredInbox(`${provider}-changed`);
+    assert.equal(notes.length, 1, `${provider}: a change is sent once`);
+    assert.match(notes[0]!.text, /No longer there:\n- A rule since removed\.$/);
+    assert.equal(events(m.store, `${provider}-changed`).filter((e) => e.startsWith('Updated instructions')).length, 1, `${provider}: once in the chat`);
+  }
+  assert.deepEqual(stops, []);
 });
