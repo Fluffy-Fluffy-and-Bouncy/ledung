@@ -9,6 +9,11 @@ together, are in [CHANGELOG.md](CHANGELOG.md). Online: https://projectledung.com
 ([docs/changes/README.md](docs/changes/README.md)); `npm run publish:dev` and `npm run publish:public` fold them in
 here under the version they publish, and push the result to main.
 
+## v6.29 — 2026-12-15 18:38 CET
+- Ask about this: an open question, review or request in Waiting for you that a Claude Code session wrote has a side chat that asks a read-only copy of that session, forked when it asked; questions Ledung wrote, a Codex session's and the Ledung Helper's say instead why they have none. Nothing reaches the session unless you press Send to asker, and the side chat stays readable, folded, once the question is answered (#575)
+- Usage shows a side chat's use under the session that asked, as "Side chat" (#575)
+- Two locked values written so that one runs into the other are both hidden in full, where part of the second could show before (#575)
+
 ## v6.28 — 2026-12-15 16:29 CET
 - Claude sessions are no longer told, with nothing changed, that their need_refused_call instruction is gone, after starting and again after every compact or clear (#625)
 
