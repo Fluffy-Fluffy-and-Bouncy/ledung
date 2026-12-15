@@ -9,6 +9,9 @@ together, are in [CHANGELOG.md](CHANGELOG.md). Online: https://projectledung.com
 ([docs/changes/README.md](docs/changes/README.md)); `npm run publish:dev` and `npm run publish:public` fold them in
 here under the version they publish, and push the result to main.
 
+## v6.28 — 2026-12-15 16:29 CET
+- Claude sessions are no longer told, with nothing changed, that their need_refused_call instruction is gone, after starting and again after every compact or clear (#625)
+
 ## v6.27 — 2026-12-15 16:17 CET
 - Pause on a Codex session that is working interrupts its turn at once; on Resume the session is told it was paused and picks up where it stopped (#609)
 
