@@ -112,8 +112,6 @@ export const CODEX_STALE_TOOLS_NOTE =
   "Ledung was updated after this Codex thread's tools were loaded, so your Ledung tools may lack new parameters or tools. Codex takes tools only when a thread starts, so a restart or resume keeps the old ones: a clear (clear_self) or a new session brings the new tools.";
 /** A Codex manager's away line about merges (#606): the form away mode runs one in, which Codex must send itself. */
 export const CODEX_AWAY_MERGE_LINE = 'Send a merge as `gh pr merge <PR link> --match-head-commit <head sha>`: away mode runs one only pinned to the head its floors were read at, and Ledung tells you the exact command when yours differs.';
-/** EXERCISED #609, once per run. */
-let exercised609 = false;
 /** Why a Codex turn Pause interrupted is not done (issue #609): the manager's note waits, as for background work. */
 const PAUSED_TURN = 'it was paused mid-turn and picks up where it stopped when resumed';
 /**
@@ -3596,10 +3594,6 @@ export class Session {
     this.quietedReply = null;
     // Stopped meanwhile (self-check finding 3): no note about a pause that no longer applies.
     if (this.stopping) return;
-    if (!exercised609) {
-      exercised609 = true;
-      exercisedLine('EXERCISED #609 a Codex turn interrupted by Pause');
-    }
     this.store.addInbox(this.id, 'ledung', `${by} paused you while you were working, and Ledung interrupted your turn there. A command that was running then may still have finished. You are going on again now: pick up where you stopped.`);
     this.deliver();
   }
