@@ -21,6 +21,7 @@ import { accountName, composerClosed, reasonParts, switchState, switchTooltip } 
 import { FileViewer } from './components/FileViewer.tsx';
 import { FilesPane } from './components/FilesPane.tsx';
 import type { PaneFolderKey } from '../../src/shared/files-pane.ts';
+import { BannerFold } from './components/BannerFold.tsx';
 import { WaitingView, waitingCount } from './components/WaitingView.tsx';
 import { PRODUCT_NAME, pageTitle } from './pageTitle.ts';
 import { ArchivedView } from './components/ArchivedView.tsx';
@@ -551,8 +552,9 @@ export function App() {
   const sidebarNewProject = useStableCallback(() => void newProject());
   const sidebarStart = useStableCallback((project: string, profile?: string, provider?: ProviderId) => run(async () => open((await api.start(project, profile, provider)).id)));
 
+  // On a phone they fold to one line you can tap (issue #692); elsewhere they show as before.
   const banners = (
-    <>
+    <BannerFold>
       {/* In the made desktop app after an update (#408) the window restarts instead: a reload would keep the old app. */}
       {desktopUpdate ? (
         <div className="banner updated">
@@ -635,7 +637,7 @@ export function App() {
           {error} <span className="muted">(click to dismiss)</span>
         </div>
       )}
-    </>
+    </BannerFold>
   );
 
   // The computer tabs, and the remote frame when this page came through the public name (issue #232). Another
@@ -729,6 +731,7 @@ export function App() {
               onGoToConversation={goToConversation}
               onGoToMessage={goToMessage}
               onClose={closeDesk}
+              onList={toList}
               onLeaveShots={leaveShotsView}
               sidebarHidden={sidebarHidden}
               onToggleSidebar={toggleSidebar}

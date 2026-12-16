@@ -57,6 +57,8 @@ export function WaitingView(props: {
   /** A session's conversation at one of its messages: an attached reply's link (issue #369). */
   onGoToMessage?: (sessionId: string, messageId: number) => void;
   onClose: () => void;
+  /** A phone's "← List" (issue #692): the session list, which a phone shows in place of the sidebar. */
+  onList?: () => void;
   /** A question with screenshots answered or withdrawn: back to the view it was opened from (issue #92). */
   onLeaveShots: () => void;
   sidebarHidden: boolean;
@@ -123,6 +125,10 @@ export function WaitingView(props: {
       <button className="icon sidebar-toggle" title={`${props.sidebarHidden ? 'Show' : 'Hide'} the sidebar (S)`} aria-label={`${props.sidebarHidden ? 'Show' : 'Hide'} the sidebar`} aria-pressed={props.sidebarHidden} onClick={props.onToggleSidebar}>
         <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" aria-hidden="true"><rect x="1.5" y="2.5" width="13" height="11" rx="2" /><path d="M6 2.5v11" /></svg>
       </button>
+      {/* A question's header is one row on a phone (issue #692, Martin's mockup on Ledung question #2641): "← List",
+          the arrows round "N of M waiting", then the conversation and Close. This button only shows there; the CSS
+          finds a question's header by it, and App hides its own "← List" bar under such a header. */}
+      {conv && props.onList && <button className="phone-list" onClick={props.onList}>← List</button>}
       <div className="head-main">
         <div className="head-text"><h2>Waiting for you</h2><div className="muted">{sub}</div></div>
         <div className="head-controls">{controls}</div>

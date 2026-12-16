@@ -1,0 +1,134 @@
+<!doctype html>
+<!-- Issue #690, option (b), a mockup only, not built: a smaller phone header all the time. "← List", the queue arrows
+     and "1 of 1" in one row, and the banners folded to one line you can tap to open. Dark mode, the page's own colours
+     and type copied from web/src/styles.css; no scripts, no network. The question is the same made-up one as in the
+     (a) screenshots. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>#690 (b) mockup — a smaller phone header</title>
+<style>
+  :root {
+    color-scheme: dark;
+    --bg: #16181d; --panel: #1d2026; --panel-2: #252932; --text: #e3e6eb; --muted: #9aa1ad; --border: #333844;
+    --accent: #7aa2f7; --accent-text: #10131a; --user-bg: #23304a; --warn-bg: #3a2f17; --warn-border: #a37a1f;
+    --ok: #81c995; --dot-waiting: #f2b84b;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: #0b0c0f; }
+  body { font: 14px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; color: var(--text); display: flex; gap: 2rem; justify-content: center; padding: 1.5rem; flex-wrap: wrap; }
+  button { font: inherit; color: inherit; background: var(--panel-2); border: 1px solid var(--border); border-radius: 6px; padding: 0.35rem 0.8rem; min-height: 44px; }
+  .caption { width: 100%; text-align: center; color: var(--muted); font-size: 13px; margin: 0; }
+  .caption b { color: var(--text); }
+
+  /* The phone: 390 × 844, the size of the (a) screenshots. */
+  .phone { width: 390px; height: 844px; background: var(--bg); display: flex; flex-direction: column; overflow: hidden; border-radius: 28px; border: 3px solid #81c995; }
+  .status { height: 44px; flex: none; display: flex; align-items: center; justify-content: space-between; padding: 0 1.6rem; font-weight: 600; font-size: 15px; }
+
+  /* The computer tabs, as today. */
+  .ctabs { flex: none; display: flex; align-items: stretch; gap: 2px; height: 30px; padding: 0 0.5rem; background: var(--panel-2); border-bottom: 1px solid var(--border); font-size: 0.85em; overflow: hidden; }
+  .ctab { display: inline-flex; align-items: center; gap: 0.4rem; padding: 0 0.7rem; margin-top: 4px; border: 1px solid transparent; border-bottom: none; border-radius: 6px 6px 0 0; color: var(--muted); white-space: nowrap; }
+  .ctab .sw { width: 9px; height: 9px; border-radius: 2px; background: var(--cc); }
+  .ctab.on { background: var(--panel); color: var(--text); font-weight: 600; border-color: var(--border); margin-bottom: -1px; box-shadow: inset 0 3px 0 var(--cc); }
+
+  /* (b) 1: the banners folded to one line; a tap opens them (a <details>, so it works without a script). */
+  .notices { flex: none; background: var(--warn-bg); border-bottom: 1px solid var(--warn-border); }
+  .notices > summary { list-style: none; display: flex; align-items: center; gap: 0.5rem; min-height: 36px; padding: 0.2rem 0.75rem; cursor: pointer; font-size: 0.9em; }
+  .notices > summary::-webkit-details-marker { display: none; }
+  .notices .count { display: inline-grid; place-items: center; min-width: 1.4rem; height: 1.4rem; padding: 0 0.35rem; border-radius: 999px; background: var(--warn-border); color: var(--accent-text); font-weight: 700; font-size: 0.85em; }
+  .notices .first { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .notices .chev { color: var(--muted); transition: transform 0.15s; }
+  .notices[open] .chev { transform: rotate(180deg); }
+  .notice { padding: 0.5rem 0.75rem; border-top: 1px solid var(--warn-border); display: flex; flex-wrap: wrap; gap: 0.5rem 0.75rem; align-items: center; }
+  .notice button { min-height: 36px; padding: 0.2rem 0.75rem; }
+  .notice button.primary { background: var(--accent); color: var(--accent-text); border-color: var(--accent); font-weight: 600; }
+
+  /* (b) 2: one header row: ← List, the queue arrows and "1 of 1"; the conversation and close stay at its end. */
+  .head { flex: none; display: flex; align-items: center; gap: 0.4rem; padding: 0.35rem 0.6rem; background: var(--panel); border-bottom: 1px solid var(--border); }
+  .head .pos { flex: 1; min-width: 0; text-align: center; color: var(--muted); font-size: 0.9em; white-space: nowrap; }
+  .head .pos b { color: var(--text); }
+  .head .icon { width: 44px; padding: 0; display: grid; place-items: center; }
+  .head .icon svg { width: 16px; height: 16px; }
+  .head button:disabled { opacity: 0.45; }
+
+  /* The question, as the request page draws it today. */
+  .desk { flex: 1; min-height: 0; overflow: hidden; position: relative; padding: 0.75rem 0.6rem 0; display: flex; flex-direction: column; gap: 0.75rem; }
+  .qhead { border: 1px solid var(--border); border-left: 4px solid var(--accent); border-radius: 8px; background: var(--panel); padding: 0.8rem 0.9rem 0.7rem; display: flex; flex-direction: column; gap: 0.3rem; }
+  .qhead .tier { color: var(--accent); font-weight: 600; font-size: 0.85em; }
+  .qhead .meta { display: flex; gap: 0.5rem; align-items: center; font-size: 0.85em; }
+  .qhead .meta b { font-size: 1.05em; }
+  .chip { border: 1px solid var(--border); border-radius: 999px; padding: 0 0.5rem; font-size: 0.9em; }
+  .qhead h3 { margin: 0; font-size: 1.15rem; line-height: 1.3; }
+  .req-head { margin: 0; font-size: 0.8rem; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); }
+  .block { background: var(--panel); border: 1px solid var(--border); border-radius: 8px; padding: 0.7rem 0.9rem; }
+  .block p { margin: 0 0 0.5rem; } .block p:last-child { margin: 0; }
+  .opt { display: grid; grid-template-columns: 1.9rem 1fr; gap: 0.15rem 0.7rem; background: var(--panel); border: 1.5px solid var(--border); border-radius: 8px; padding: 0.6rem 0.8rem; }
+  .opt .k { display: grid; place-items: center; width: 1.9rem; height: 1.9rem; border-radius: 6px; border: 1px solid var(--border); background: var(--bg); font-family: ui-monospace, Consolas, monospace; }
+  .opt .lab { font-weight: 600; align-self: center; }
+  .opt.picked { border-color: var(--ok); }
+  .opt .by { grid-column: 2; color: var(--ok); font-size: 0.9em; }
+
+  /* The answer bar, as today on a phone (#682). */
+  .req-bar { position: absolute; left: 0; right: 0; bottom: 0; }
+  .req-bar-card { background: var(--panel); border-top: 2px solid var(--accent); border-radius: 10px 10px 0 0; padding: 0.5rem 0.75rem 1.4rem; display: flex; flex-direction: column; gap: 0.45rem; box-shadow: 0 -6px 24px rgb(0 0 0 / 0.45); }
+  .top { display: flex; align-items: center; gap: 0.6rem; }
+  .part { border-radius: 999px; padding: 0.05rem 0.6rem; font-size: 0.88em; background: var(--panel-2); border: 1px solid var(--warn-border); }
+  .part span { color: var(--dot-waiting); }
+  .row { display: flex; gap: 0.5rem; align-items: flex-end; }
+  .note { flex: 1; min-width: 0; height: 2.6rem; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); color: var(--muted); padding: 0.42rem 0.6rem; font-size: 16px; }
+  .send { height: 2.6rem; min-height: 0; padding: 0 1rem; font-weight: 600; background: var(--accent); color: var(--accent-text); border-color: var(--accent); opacity: 0.5; }
+  .more { height: 2.6rem; width: 2.6rem; min-height: 0; padding: 0; font-weight: 700; }
+</style>
+</head>
+<body>
+<p class="caption"><b>#690 option (b), a mockup only, not built:</b> a smaller phone header all the time. Keyboard closed. Tap the yellow line to open the banners.</p>
+
+<div class="phone" aria-label="Phone, 390 px wide">
+  <div class="status"><span>20:59</span><span>●●● 80%</span></div>
+  <nav class="ctabs">
+    <span class="ctab on" style="--cc:#f2b84b"><i class="sw"></i>Mac mini</span>
+    <span class="ctab" style="--cc:#81c995"><i class="sw"></i>This Mac</span>
+    <span class="ctab" style="--cc:#c4a7f5"><i class="sw"></i>Desk PC</span>
+    <span class="ctab" style="--cc:#4fd1c5"><i class="sw"></i>Laptop</span>
+  </nav>
+
+  <details class="notices">
+    <summary><span class="count">3</span><span class="first">Ledung can run as an app, in a window of its own · and 2 more</span><span class="chev" aria-hidden="true">▾</span></summary>
+    <div class="notice"><span>Ledung can run as an app, in a window of its own.</span><button class="primary">Install as app</button><button>Not now</button></div>
+    <div class="notice"><span>Add a Ledung icon to Applications? It opens this page, and starts Ledung first if it isn't running.</span><button class="primary">Yes</button><button>No</button></div>
+    <div class="notice"><span>claude update finished at 20:58: Claude Code 2.1.349 → 2.1.350. New sessions use it; running ones keep theirs.</span></div>
+  </details>
+
+  <header class="head">
+    <button>← List</button>
+    <button class="icon" disabled aria-label="Previous">←</button>
+    <span class="pos"><b>1 of 1</b> waiting</span>
+    <button class="icon" disabled aria-label="Next">→</button>
+    <button class="icon" aria-label="Go to conversation"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M2.5 3.5h11v7h-6l-3 2.5v-2.5h-2z"/></svg></button>
+    <button class="icon" aria-label="Close"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M3.5 3.5l9 9M12.5 3.5l-9 9"/></svg></button>
+  </header>
+
+  <div class="desk">
+    <div class="qhead">
+      <span class="tier">Blocks a card from Ready – Demo</span>
+      <div class="meta"><b>Question #1</b><span class="chip">Demo</span></div>
+      <h3>The export page lists every file twice. Which list should it keep?</h3>
+    </div>
+    <h4 class="req-head">The issue</h4>
+    <div class="block">
+      <p>The export page lists every file twice when a folder is opened from two places. Which list should it keep?</p>
+      <p>The first list is sorted by name, the second by the time each file changed. Keeping one halves the page; the other order stays one tap away under "Sort".</p>
+    </div>
+    <h4 class="req-head">Options</h4>
+    <div class="opt picked"><span class="k">1</span><span class="lab">a — Keep the list sorted by name</span><span class="by">Picked by Build: tidy the export page</span></div>
+    <div class="opt"><span class="k">2</span><span class="lab">b — Keep the list sorted by time changed</span></div>
+
+    <div class="req-bar"><div class="req-bar-card">
+      <div class="top"><span class="part"><span>○</span> Your pick</span><span style="color:var(--muted);font-size:0.85em">needs 1 more</span></div>
+      <div class="row"><div class="note">Note (optional)</div><button class="send">Send answer</button><button class="more">…</button></div>
+    </div></div>
+  </div>
+</div>
+</body>
+</html>

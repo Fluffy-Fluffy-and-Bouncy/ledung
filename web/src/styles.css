@@ -772,6 +772,38 @@ a.file-link { text-decoration-style: dotted; }
   .phone-bar { display: flex; align-items: center; padding: 0.3rem 0.6rem; border-bottom: 1px solid var(--border); background: var(--panel); }
 }
 
+/* A smaller phone header all the time (issue #692, #690 option (b); Martin, Ledung question #2641: "a — Build (b) too,
+   as mocked"). 1: the banners fold to one line you can tap (BannerFold.tsx); off a phone the fold adds no box and
+   the banners show as before. 2: a question's header is one row: "← List", ←, "N of M waiting", →, the conversation
+   and Close, every button 44 px tall. The "← List" inside it marks a question's header (WaitingView.tsx); the title,
+   "← Queue" and App's own "← List" bar give their room to the question. Width only, like the rest of the phone. */
+.banner-fold, .banner-fold-body { display: contents; }
+.banner-fold-line, .desk-head > .phone-list { display: none; }
+@media (max-width: 760px) {
+  .banner-fold { display: block; flex: none; }
+  .banner-fold-body { display: block; }
+  .banner-fold:not(.open) > .banner-fold-body { display: none; }
+  .banner-fold-line { display: flex; align-items: center; gap: 0.5rem; width: 100%; min-height: 44px; padding: 0.2rem 0.75rem; background: var(--warn-bg); color: var(--text); border: none; border-bottom: 1px solid var(--warn-border); border-radius: 0; font-size: 0.9em; text-align: left; cursor: pointer; }
+  .banner-fold-count { flex: none; display: inline-grid; place-items: center; min-width: 1.4rem; height: 1.4rem; padding: 0 0.35rem; border-radius: 999px; background: var(--warn-border); color: var(--accent-text); font-weight: 700; font-size: 0.85em; }
+  .banner-fold-first { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .banner-fold-chev { flex: none; color: var(--muted); transition: transform 0.15s; }
+  .banner-fold.open .banner-fold-chev { transform: rotate(180deg); }
+
+  .desk-head:has(> .phone-list) { align-items: center; gap: 0.4rem; padding: 0.35rem 0.6rem; }
+  .desk-head:has(> .phone-list) :is(.head-main, .head-text, .head-controls, .qbar) { display: contents; }
+  .desk-head:has(> .phone-list) h2, .desk-head:has(> .phone-list) .qbar > button:first-child { display: none; }
+  .desk-head > .phone-list { display: block; flex: none; order: 1; }
+  .desk-head:has(> .phone-list) .qbar > button:nth-child(2) { order: 2; }
+  .desk-head:has(> .phone-list) .head-text > .muted { order: 3; flex: 1; min-width: 0; text-align: center; font-size: 0.9em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .desk-head:has(> .phone-list) .qbar > button:nth-child(3) { order: 4; }
+  .desk-head:has(> .phone-list) > button.conv { order: 5; }
+  .desk-head:has(> .phone-list) > button.icon:last-child { order: 6; }
+  .desk-head:has(> .phone-list) button { min-height: 44px; }
+  .desk-head:has(> .phone-list) :is(.qbar > button, button.conv, button.icon) { flex: none; width: 44px; height: 44px; padding: 0; justify-content: center; }
+  .main:has(.desk-head > .phone-list) > .phone-bar { display: none; }
+  .typing-answer .banner-fold { display: none; }
+}
+
 /* --- Usage, Overview and limits (step 5) --- */
 button.on { border-color: var(--accent); background: var(--user-bg); }
 .usage-line { font-variant-numeric: tabular-nums; }
