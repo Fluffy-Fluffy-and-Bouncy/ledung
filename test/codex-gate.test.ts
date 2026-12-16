@@ -15,7 +15,7 @@ import { z } from 'zod';
 import { openDatabase } from '../src/store/database.ts';
 import { Store } from '../src/store/store.ts';
 import { Management } from '../src/sessions/management.ts';
-import { Session } from '../src/sessions/session.ts';
+import { pausedTurnNote, Session } from '../src/sessions/session.ts';
 import { Away } from '../src/sessions/away.ts';
 import { Orders } from '../src/sessions/orders.ts';
 import { askedQuestion, SETTINGS_CHANGE_TOOLS, SETTINGS_TOOLS, USER_APPROVED_TOOLS } from '../src/sessions/tools.ts';
@@ -748,6 +748,67 @@ test('Pause interrupts a running Codex turn at once (not an idle one); on Resume
   assert.match(said, /Martin paused you while you were working, and Ledung interrupted your turn there\..*pick up where you stopped/s);
   assert.equal(interrupts().length, 1, 'one interrupt, for the one running turn');
   await worker.stop('Stopped by Martin.', { endsWork: true });
+});
+
+/**
+ * Pause in a running Codex turn, with or without an approval on screen, through to Resume: what the session is told
+ * then (issue #679). Codex answers the interrupt and ends the turn as 0.175.0 does.
+ */
+async function pauseAndResume(withPrompt: boolean): Promise<{ said: string; shown: string | null; answer: string | null }> {
+  const t = setup();
+  const worker = t.make('w');
+  t.store.updateSession('w', { status: 'idle' });
+  const c = await connect(worker);
+  void (worker as unknown as { readLoop(a: unknown): Promise<void> }).readLoop(c.conn);
+  c.start.prompts.push('Write first.txt, then second.txt.');
+  const turn = await c.nextSent((m) => m.method === 'turn/start');
+  c.codexSays({ id: turn.id, result: { turn: { id: 't1' } } });
+  c.codexSays({ method: 'turn/started', params: { threadId: 'th-1', turn: { id: 't1', status: 'inProgress' } } });
+  beginTurn(worker);
+  t.store.updateSession('w', { status: 'running' });
+  let command: { answer: () => Promise<string> } | null = null;
+  let shown: string | null = null;
+  if (withPrompt) {
+    command = c.approve(zsh('echo one > first.txt'), 'exec-1');
+    for (let i = 0; i < 50 && !t.store.pendingPermissions().some((p) => p.sessionId === 'w'); i++) await tick(20);
+    const asked = t.store.pendingPermissions().filter((p) => p.sessionId === 'w');
+    assert.equal(asked.length, 1, 'the approval is on screen');
+    shown = String(asked[0]!.input.command);
+  }
+  worker.setPaused(true, 'Martin');
+  const stop = await c.nextSent((m) => m.method === 'turn/interrupt');
+  const answer = command ? await command.answer() : null;
+  c.codexSays({ id: stop.id, result: {} });
+  c.codexSays({ method: 'turn/completed', params: { threadId: 'th-1', turn: { id: 't1', status: 'interrupted' } } });
+  for (let i = 0; i < 50 && t.store.getSession('w')!.status !== 'idle'; i++) await tick(20);
+  await tick(100);
+  worker.setPaused(false, 'Martin');
+  const next = await c.nextSent((m) => m.method === 'turn/start' && m.id !== turn.id);
+  await worker.stop('Stopped by Martin.', { endsWork: true });
+  return { said: next.params.input.map((i: any) => i.text).join('\n'), shown, answer };
+}
+
+test('Resume after Pause at an open Codex approval names that command as not run, withdrawn by the pause (issue #679)', async () => {
+  const { said, shown, answer } = await pauseAndResume(true);
+  assert.notEqual(answer, 'accept', 'the withdrawn command never ran');
+  // The command as its prompt showed it (the login-shell wrapper read off), named in the note as not run.
+  assert.equal(shown, 'echo one > first.txt');
+  assert.match(said, /The call `echo one > first\.txt` was waiting for approval then and did not run: the pause withdrew its prompt\. Run it again if still needed\./);
+  // Not the running command's note for it: that one Codex read as "done" and skipped the command (the issue's evidence).
+  assert.doesNotMatch(said, /A command that was running then may still have finished/);
+  assert.match(said, /Martin paused you while you were working, and Ledung interrupted your turn there\..*pick up where you stopped/s);
+});
+
+test('Resume after Pause with no approval open keeps the running command note, naming nothing as not run (issue #679)', async () => {
+  const { said, shown } = await pauseAndResume(false);
+  assert.equal(shown, null, 'no prompt was open');
+  assert.match(said, /Martin paused you while you were working, and Ledung interrupted your turn there\. A command that was running then may still have finished\. You are going on again now: pick up where you stopped\./);
+  assert.doesNotMatch(said, /did not run/);
+});
+
+test('two prompts open at the Pause are both named as not run (issue #679)', () => {
+  const note = pausedTurnNote('Martin', ['`echo one > first.txt`', 'apply_patch on notes.md']);
+  assert.match(note, /These were waiting for approval then and did not run, since the pause withdrew their prompts: `echo one > first\.txt`; apply_patch on notes\.md\. Run them again if still needed\./);
 });
 
 test('Pause just after a Codex turn was sent, before Codex names it, interrupts that turn (self-check of #609, finding 2)', async () => {

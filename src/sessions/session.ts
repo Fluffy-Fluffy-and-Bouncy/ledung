@@ -105,6 +105,8 @@ let kindDroppedExercised = false;
 let byHandExercised = false;
 /** The EXERCISED line of issue #150, once per run. */
 let subagentGrantExercised = false;
+/** The EXERCISED line of issue #679, once per run. */
+let pausedPromptExercised = false;
 /** A merge by GitHub's CLI (sensitive-suggestions.ts): a Codex manager's is never judged (#606). */
 const MERGE_RE = new RegExp(MERGE_PATTERN);
 /** The stale-tools note for a Codex worker (#606): Codex takes tools only when a thread starts, so a resume can't help. */
@@ -126,6 +128,21 @@ const HOOK_REQUEST = 'codex-hook:';
 function joinNotes(...notes: (string | undefined)[]): string | undefined {
   const given = notes.filter((n): n is string => !!n);
   return given.length ? given.join('\n') : undefined;
+}
+
+/**
+ * What a Codex session is told on Resume after Pause interrupted its turn (#609). A call whose approval prompt the
+ * pause withdrew never ran, and is named so: told only "may still have finished", a real Codex took it as done and
+ * skipped it (issue #679). A command that was running may have finished, as before.
+ */
+export function pausedTurnNote(by: string, withdrawn: readonly string[]): string {
+  const start = `${by} paused you while you were working, and Ledung interrupted your turn there.`;
+  const end = 'You are going on again now: pick up where you stopped.';
+  if (!withdrawn.length) return `${start} A command that was running then may still have finished. ${end}`;
+  const what = withdrawn.length === 1
+    ? `The call ${withdrawn[0]} was waiting for approval then and did not run: the pause withdrew its prompt.`
+    : `These were waiting for approval then and did not run, since the pause withdrew their prompts: ${withdrawn.join('; ')}.`;
+  return `${start} ${what} Run ${withdrawn.length === 1 ? 'it' : 'them'} again if still needed. Any other command that was running then may still have finished. ${end}`;
 }
 
 /**
@@ -3593,6 +3610,9 @@ export class Session {
     if (!this.agent || this.stopping) return;
     this.pausedTurn = true;
     this.quietedReply = null;
+    // The prompts open now are the ones the interrupt withdraws (interrupt cancels them before it awaits anything), so
+    // those calls never ran; Codex read "may still have finished" as done and skipped one (issue #679).
+    const withdrawn = [...this.pending.values()].map((p) => judgedCall(p.toolName, p.input));
     let why: string | null = null;
     try {
       if (!(await this.interrupt())) why = 'no running turn was found';
@@ -3612,7 +3632,11 @@ export class Session {
     this.quietedReply = null;
     // Stopped meanwhile (self-check finding 3): no note about a pause that no longer applies.
     if (this.stopping) return;
-    this.store.addInbox(this.id, 'ledung', `${by} paused you while you were working, and Ledung interrupted your turn there. A command that was running then may still have finished. You are going on again now: pick up where you stopped.`);
+    this.store.addInbox(this.id, 'ledung', pausedTurnNote(by, withdrawn));
+    if (withdrawn.length && !pausedPromptExercised) {
+      pausedPromptExercised = true;
+      exercisedLine('EXERCISED #679 a Codex resume note named the call whose prompt the pause withdrew');
+    }
     this.deliver();
   }
 
