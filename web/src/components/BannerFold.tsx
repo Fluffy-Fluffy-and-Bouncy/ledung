@@ -21,6 +21,8 @@ export function BannerFold({ children }: { children: ReactNode }) {
       setLine((was) => (was.count === next.count && was.first === next.first ? was : next));
     };
     read();
+    // A test's DOM may have none; every browser the page runs in has it.
+    if (typeof MutationObserver === 'undefined') return;
     const watch = new MutationObserver(read);
     watch.observe(el, { childList: true, subtree: true, characterData: true });
     return () => watch.disconnect();

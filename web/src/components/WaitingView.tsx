@@ -128,7 +128,7 @@ export function WaitingView(props: {
       {/* A question's header is one row on a phone (issue #692, Martin's mockup on Ledung question #2641): "← List",
           the arrows round "N of M waiting", then the conversation and Close. This button only shows there; the CSS
           finds a question's header by it, and App hides its own "← List" bar under such a header. */}
-      {conv && props.onList && <button className="phone-list" onClick={props.onList}>← List</button>}
+      {conv && props.onList && <button className="head-to-list" onClick={props.onList}>← List</button>}
       <div className="head-main">
         <div className="head-text"><h2>Waiting for you</h2><div className="muted">{sub}</div></div>
         <div className="head-controls">{controls}</div>

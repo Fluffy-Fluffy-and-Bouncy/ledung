@@ -48,7 +48,7 @@ function valueFor(text: string, selector: string, property: string): string | un
 }
 
 const phone = () => mediaBodies(PHONE).join('\n');
-const QHEAD = '.desk-head:has(> .phone-list)';
+const QHEAD = '.desk-head:has(> .head-to-list)';
 
 test('the folded line says the first banner and how many more there are', () => {
   assert.equal(foldLine('Ledung can run as an app, in a window of its own.', 3), 'Ledung can run as an app, in a window of its own. · and 2 more');
@@ -84,20 +84,20 @@ test('off a phone the fold adds no box and no line: the banners show as before',
   assert.equal(valueFor(any, '.banner-fold', 'display'), 'contents');
   assert.equal(valueFor(any, '.banner-fold-body', 'display'), 'contents');
   assert.equal(valueFor(any, '.banner-fold-line', 'display'), 'none');
-  assert.equal(valueFor(any, '.desk-head > .phone-list', 'display'), 'none', 'the header\'s "← List" is a phone\'s only');
+  assert.equal(valueFor(any, '.desk-head > .head-to-list', 'display'), 'none', 'the header\'s "← List" is a phone\'s only');
 });
 
 test('on a phone a question\'s header is one row: ← List, ←, N of M waiting, →, conversation, Close', () => {
   const wv = read('web/src/components/WaitingView.tsx');
-  assert.match(wv, /\{conv && props\.onList && <button className="phone-list" onClick=\{props\.onList\}>← List<\/button>\}/, 'only a question\'s header has it');
+  assert.match(wv, /\{conv && props\.onList && <button className="head-to-list" onClick=\{props\.onList\}>← List<\/button>\}/, 'only a question\'s header has it');
   assert.match(read('web/src/App.tsx'), /onList=\{toList\}/, 'the same ← List as the phone bar');
   const p = phone();
   assert.equal(valueFor(p, `${QHEAD} h2`, 'display'), 'none', 'no "Waiting for you" title');
   assert.equal(valueFor(p, `${QHEAD} .qbar > button:first-child`, 'display'), 'none', 'no "← Queue"');
-  assert.equal(valueFor(p, '.main:has(.desk-head > .phone-list) > .phone-bar', 'display'), 'none', 'no separate ← List bar');
+  assert.equal(valueFor(p, '.main:has(.desk-head > .head-to-list) > .phone-bar', 'display'), 'none', 'no separate ← List bar');
   // The order in the row.
   const order = [
-    ['.desk-head > .phone-list', '1'],
+    ['.desk-head > .head-to-list', '1'],
     [`${QHEAD} .qbar > button:nth-child(2)`, '2'],
     [`${QHEAD} .head-text > .muted`, '3'],
     [`${QHEAD} .qbar > button:nth-child(3)`, '4'],
