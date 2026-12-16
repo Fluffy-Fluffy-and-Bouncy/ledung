@@ -9,6 +9,9 @@ together, are in [CHANGELOG.md](CHANGELOG.md). Online: https://projectledung.com
 ([docs/changes/README.md](docs/changes/README.md)); `npm run publish:dev` and `npm run publish:public` fold them in
 here under the version they publish, and push the result to main.
 
+## v6.30 — 2026-12-16 19:10 CET
+- Waiting for you: "Your answer" is one bar floating at the bottom of a question, review or request at every width: what's left as a short checklist, the note, Send with "needs N more", and Withdraw under "…"; the right-hand column is gone and the question uses the full width (#682)
+
 ## v6.29 — 2026-12-15 18:38 CET
 - Ask about this: an open question, review or request in Waiting for you that a Claude Code session wrote has a side chat that asks a read-only copy of that session, forked when it asked; questions Ledung wrote, a Codex session's and the Ledung Helper's say instead why they have none. Nothing reaches the session unless you press Send to asker, and the side chat stays readable, folded, once the question is answered (#575)
 - Usage shows a side chat's use under the session that asked, as "Side chat" (#575)
