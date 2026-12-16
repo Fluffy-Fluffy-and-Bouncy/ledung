@@ -17,7 +17,7 @@ import { UserError } from '../sessions/manager.ts';
 import { SideChatError } from '../sessions/side-chat.ts';
 import type { Store } from '../store/store.ts';
 import { AWAY_DEFAULT, AWAY_KINDS, EFFORT_LEVELS, HELPER, type AwayKind, type PermissionDecision, type PermissionMode, type RemoteStatus, type ServerEvent, parseWatch } from '../shared/protocol.ts';
-import { browserCookieHeader, deviceCookieHeader, Guard, readCookies, securityHeaders } from './security.ts';
+import { browserCookieHeader, deviceCookieHeader, Guard, pageHeaders, readCookies, securityHeaders } from './security.ts';
 import { browserName, DEVICE_COOKIE, type Device, type DeviceKind, deviceName, Devices, deviceView, LEGACY_BROWSER_NAME, PAIR_CODE_MS, type Paired, pairedLink, PASSKEY_WINDOW_MS, WINDOW_KEY } from './devices.ts';
 import { actionOf, DEVICE_LOCKED, ENROL_LINK_GONE, PASSKEY_HEADER, PASSKEY_NEEDED, PASSKEY_ONLY, PasskeyError, Passkeys, SIGN_LOG_ON, VOUCH_HEADER } from './passkeys.ts';
 import { linkedPushItem, Push, PushError, type LinkedPushItem } from './push.ts';
@@ -94,6 +94,8 @@ const WAITING_PUSH_MS = 1000;
 let exercised463 = false;
 /** Logged once, the first time a video goes out by Range (#520). */
 let exercised520 = false;
+/** Logged once, the first time a session's HTML page goes out (#683). */
+let exercised683 = false;
 
 /** Why linking refuses through the public name (#245 step 1: on the computer itself only). */
 const LINKED_HERE = 'Computers are linked and unlinked';
@@ -1087,6 +1089,16 @@ export class LedungServer {
       if (evidenceMedia) {
         const media = this.opts.manager.openEvidenceMedia(Number(evidenceMedia[1]), Number(evidenceMedia[2]));
         await this.serveMedia(req, res, media, url.searchParams.get('download') === '1');
+        return;
+      }
+      // An HTML page a session wrote (issue #683), from the file viewer or as a question's evidence: only ever into a
+      // sandboxed frame, with headers of its own (pageHeaders). The evidence one is only a file the question lists as a page.
+      const page = req.method === 'GET' ? /^\/api\/sessions\/([^/]+)\/page$/.exec(url.pathname) : null;
+      const evidencePage = req.method === 'GET' ? /^\/api\/questions\/(\d+)\/evidence\/(\d+)\/page$/.exec(url.pathname) : null;
+      if (page || evidencePage) {
+        this.servePage(res, () => page
+          ? this.opts.manager.readPage(decodeURIComponent(page[1]!), url.searchParams.get('path') ?? '', paneFolder(url))
+          : this.opts.manager.readEvidencePage(Number(evidencePage![1]), Number(evidencePage![2])));
         return;
       }
       const result = await this.api(req.method ?? 'GET', url, req);
@@ -3182,6 +3194,32 @@ export class LedungServer {
     }
     // A failed read after the head went out can only cut the answer short; pipeline ends both sides either way.
     await pipeline(fs.createReadStream(media.real, { start, end, highWaterMark: 64 * 1024 }), res).catch(() => {});
+  }
+
+  /**
+   * A session's HTML page (issue #683) with pageHeaders, never Ledung's own headers. A file it can't show (outside the
+   * folder, not a page) is said in plain text under the same headers, so the frame shows the sentence; Ledung's own
+   * headers would forbid the frame and leave it blank.
+   */
+  private servePage(res: ServerResponse, read: () => { path: string; bytes: Buffer }): void {
+    const headers = pageHeaders(this.publicResponses.has(res) ? this.frames.ancestors : []);
+    let found: { path: string; bytes: Buffer };
+    try {
+      found = read();
+    } catch (e) {
+      const status = e instanceof HttpError ? e.status : e instanceof UserError ? 400 : 500;
+      if (status === 500) console.error(e);
+      const said = Buffer.from(e instanceof Error ? e.message : String(e));
+      res.writeHead(status, { ...headers, 'Content-Type': 'text/plain; charset=utf-8', 'Content-Length': said.length });
+      res.end(said);
+      return;
+    }
+    if (!exercised683) {
+      exercised683 = true;
+      exercisedLine('EXERCISED #683 served a session\'s HTML page with the sandbox headers');
+    }
+    res.writeHead(200, { ...headers, 'Content-Type': 'text/html; charset=utf-8', 'Content-Length': found.bytes.length });
+    res.end(found.bytes);
   }
 
   /** The security headers for this response: through the public name, the other computers' pages may frame it. */

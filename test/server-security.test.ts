@@ -642,6 +642,175 @@ test('project audio (issue #569): the sign-in, this host and the own page, then 
   assert.equal((await request({ path: '/api/sessions/s2/audio?path=../beep.wav', headers: { cookie: COOKIE } })).status, 400, "outside s2's folder");
 });
 
+/** A response's Content-Security-Policy as its directives: name → sources, in order. */
+function cspOf(header: string | string[] | undefined): Map<string, string[]> {
+  const found = new Map<string, string[]>();
+  for (const part of String(header ?? '').split(';')) {
+    const [name, ...sources] = part.trim().split(/\s+/);
+    if (name) found.set(name, sources);
+  }
+  return found;
+}
+
+/**
+ * What every answer a session's page comes in must hold (issue #683), from how browsers read these headers (CSP 3,
+ * HTML's sandboxing): the sandbox flag with scripts alone, so the page has an opaque origin (no allow-same-origin) and
+ * no forms, pop-ups or top navigation; nothing fetched from anywhere (connect-src and default-src 'none'), only what
+ * the file holds inline; framed only by Ledung's own page.
+ */
+function assertPageHeaders(res: { headers: Record<string, string | string[] | undefined> }, what: string): void {
+  const csp = cspOf(res.headers['content-security-policy']);
+  assert.deepEqual(csp.get('sandbox'), ['allow-scripts'], `${what}: sandboxed, scripts only`);
+  assert.deepEqual(csp.get('default-src'), ["'none'"], what);
+  assert.deepEqual(csp.get('connect-src'), ["'none'"], `${what}: no fetch, XHR, WebSocket or beacon`);
+  assert.deepEqual(csp.get('script-src'), ["'unsafe-inline'"], `${what}: inline scripts only, none loaded`);
+  assert.deepEqual(csp.get('style-src'), ["'unsafe-inline'"], what);
+  assert.deepEqual(csp.get('img-src'), ['data:', 'blob:'], `${what}: no picture loaded from Ledung or outside`);
+  assert.deepEqual(csp.get('form-action'), ["'none'"], what);
+  assert.deepEqual(csp.get('frame-ancestors'), ["'self'"], `${what}: framed by Ledung's page only`);
+  for (const [name, sources] of csp) {
+    assert.ok(!sources.some((s) => /^(https?:|wss?:|\*|'self'$)/.test(s)) || name === 'frame-ancestors', `${what}: ${name} names no place to load from`);
+  }
+  assert.equal(res.headers['x-content-type-options'], 'nosniff', what);
+  assert.equal(res.headers['set-cookie'], undefined, `${what}: no cookie set`);
+  assert.equal(res.headers['access-control-allow-origin'], undefined, `${what}: no other origin may read it`);
+}
+
+test("a session's HTML page (issue #683): the sign-in, this host and the own page, served sandboxed, only from inside the folder", async (t) => {
+  const PAGE = '<!doctype html><title>mock</title><button onclick="this.textContent++">0</button><script>document.title = "ran"</script>';
+  fs.writeFileSync(path.join(projectRoot, 'mock.html'), PAGE);
+  fs.writeFileSync(path.join(projectRoot, 'old.htm'), '<p>old</p>');
+  fs.writeFileSync(path.join(projectRoot, 'nul.html'), Buffer.from('<p>\u0000</p>', 'latin1'));
+  fs.writeFileSync(path.join(path.dirname(projectRoot), 'ledung-secret.html'), '<p>SECRET-BESIDE</p>');
+  fs.mkdirSync(path.join(projectRoot, 'wt'), { recursive: true });
+  fs.writeFileSync(path.join(projectRoot, 'wt', 'own.html'), '<p>in wt</p>');
+  let linked = true;
+  try {
+    fs.symlinkSync(path.join(path.dirname(projectRoot), 'ledung-secret.html'), path.join(projectRoot, 'out.html'));
+  } catch {
+    linked = false;
+    t.diagnostic('this machine does not allow file links; the link step did not run');
+  }
+  const url = '/api/sessions/s1/page?path=mock.html';
+  // The frame's own load, as a browser sends it from Ledung's page: same-origin, as an iframe, the cookie with it.
+  const framed = { cookie: COOKIE, 'sec-fetch-site': 'same-origin', 'sec-fetch-dest': 'iframe' };
+  assert.equal((await request({ path: url })).status, 401, 'no cookie');
+  assert.equal((await request({ path: url, headers: { host: 'evil.example:80', cookie: COOKIE } })).status, 403, 'another host');
+  assert.equal((await request({ path: url, headers: { cookie: COOKIE, 'sec-fetch-site': 'cross-site' } })).status, 403, 'another site framing it');
+  assert.equal((await request({ path: url, headers: { cookie: COOKIE, origin: 'null', 'sec-fetch-site': 'cross-site' } })).status, 403, 'a sandboxed page loading another');
+
+  const page = await request({ path: url, headers: framed });
+  assert.equal(page.status, 200);
+  assert.equal(page.headers['content-type'], 'text/html; charset=utf-8');
+  assert.equal(page.body, PAGE, 'the file as it is, scripts and all');
+  assertPageHeaders(page, 'the page');
+  const old = await request({ path: '/api/sessions/s1/page?path=old.htm', headers: framed });
+  assert.equal(old.status, 200, '.htm too');
+  assert.equal(old.body, '<p>old</p>');
+  // The Files pane's folder choice, and a session's own folder: links are relative to it.
+  assert.equal((await request({ path: '/api/sessions/s1/page?path=mock.html&in=project', headers: framed })).status, 200, 'from the Files pane');
+  assert.equal((await request({ path: '/api/sessions/s2/page?path=own.html', headers: framed })).body, '<p>in wt</p>');
+
+  // Outside the folder (beside it, climbed to, encoded, absolute, through a link inside), not a page, not text, missing,
+  // and a session's own folder's outside: refused with the reason in plain text, under the same sandbox headers.
+  const beside = path.join(path.dirname(projectRoot), 'ledung-secret.html');
+  for (const [bad, session] of [
+    ['../ledung-secret.html', 's1'], [encodeURIComponent('../ledung-secret.html'), 's1'], [encodeURIComponent(beside), 's1'], ...(linked ? [['out.html', 's1']] : []),
+    ['a.png', 's1'], ['a.svg', 's1'], ['nul.html', 's1'], ['missing.html', 's1'], ['../mock.html', 's2'],
+  ] as [string, string][]) {
+    const res = await request({ path: `/api/sessions/${session}/page?path=${bad}`, headers: framed });
+    assert.equal(res.status, 400, bad);
+    assert.equal(res.headers['content-type'], 'text/plain; charset=utf-8', bad);
+    assert.ok(!res.body.includes('SECRET-BESIDE'), bad);
+    assertPageHeaders(res, bad);
+  }
+  assert.match((await request({ path: '/api/sessions/s1/page?path=../ledung-secret.html', headers: framed })).body, /Only files inside the project folder/);
+  assert.match((await request({ path: '/api/sessions/s1/page?path=a.png', headers: framed })).body, /is not an HTML page/);
+  assert.equal((await request({ path: '/api/sessions/nope/page?path=mock.html', headers: framed })).status, 400, 'no such session');
+  // Read-only: no other method serves it.
+  assert.notEqual((await request({ method: 'POST', path: url, headers: { cookie: COOKIE, origin: ORIGIN } })).status, 200);
+
+  // What the page's own requests carry in a browser: Origin "null" (its opaque origin), Sec-Fetch-Site cross-site, and
+  // no sign-in cookie (SameSite=Strict, and the page is another site). Without the cookie nothing answers; changes and
+  // work reads are refused even with it. (Its connect-src 'none' stops these in the browser before they go.)
+  const fromPage = { origin: 'null', 'sec-fetch-site': 'cross-site' };
+  for (const p of ['/api/state', '/api/sessions/s1/file?path=mock.html', url]) {
+    assert.equal((await request({ path: p, headers: fromPage })).status, 401, `${p} from the page`);
+  }
+  assert.equal((await request({ method: 'POST', path: '/api/sessions/s1/interrupt', headers: fromPage, body: '{}' })).status, 401, 'a change from the page');
+  assert.equal((await request({ path: '/api/sessions/s1/file?path=mock.html', headers: { ...fromPage, cookie: COOKIE } })).status, 403, 'a work read, even with the cookie');
+  assert.equal((await request({ method: 'POST', path: '/api/sessions/s1/interrupt', headers: { ...fromPage, cookie: COOKIE }, body: '{}' })).status, 403, 'a change, even with the cookie');
+  // The premise: the same read from Ledung's own page answers, so the refusals above are the page's origin's.
+  assert.equal((await request({ path: '/api/sessions/s1/file?path=mock.html', headers: { cookie: COOKIE, 'sec-fetch-site': 'same-origin' } })).status, 200, "from Ledung's own page");
+});
+
+test("a question's HTML page evidence (issue #683): checked when asked, kept, served sandboxed, only a file the question lists as a page", async () => {
+  const store = (sessions as unknown as { store: Store }).store;
+  const before = sessions.containerCopiesDir;
+  const copies = fs.mkdtempSync(path.join(runRoot, 'copies-'));
+  sessions.containerCopiesDir = () => copies;
+  const mgmt = (sessions as unknown as { management: { evidence(id: string, e: { file: string; caption: string }[]): { file: string; caption: string; kind?: string }[] } }).management;
+  const keep = (sessions as unknown as { keepContainerFiles(id: string, f: { file: string; as: 'shot' | 'evidence' }[]): Promise<string[]> }).keepContainerFiles.bind(sessions);
+  try {
+    const ASKED = '<!doctype html><title>mockup</title><script>document.title = "ran"</script>';
+    fs.writeFileSync(path.join(projectRoot, 'mockup.html'), ASKED);
+    fs.writeFileSync(path.join(projectRoot, 'nul-page.html'), Buffer.from('<p>\u0000</p>', 'latin1'));
+    fs.writeFileSync(path.join(path.dirname(projectRoot), 'ledung-secret-page.html'), '<p>SECRET-BESIDE</p>');
+    // Asked as ask_user asks: kept first, then checked, and its kind is a page.
+    const [kept] = await keep('s1', [{ file: 'mockup.html', as: 'evidence' }]);
+    assert.match(kept!, /^kept:[0-9a-f]{32}\/mockup\.html$/);
+    assert.deepEqual(mgmt.evidence('s1', [{ file: kept!, caption: 'the mockup' }])[0], { file: kept, caption: 'the mockup', kind: 'html' });
+    assert.equal(mgmt.evidence('s1', [{ file: 'mockup.html', caption: 'x' }])[0]!.kind, 'html', 'the project file itself too');
+    // Outside the folder and a page that is not text are refused when asked, as any evidence file is.
+    assert.throws(() => mgmt.evidence('s1', [{ file: '../ledung-secret-page.html', caption: 'x' }]), /Only files inside the project folder/);
+    assert.throws(() => mgmt.evidence('s1', [{ file: 'nul-page.html', caption: 'x' }]), /nul-page\.html is not a text file/);
+    await assert.rejects(keep('s1', [{ file: '../ledung-secret-page.html', as: 'evidence' }]), /Only files inside the project folder/);
+
+    // Stored as asked, plus entries no check would have let in, as if the database were changed behind Ledung's back.
+    const q = store.createQuestion({
+      sessionId: 's1', question: 'try it', options: null, addressedTo: 'user',
+      details: {
+        title: 'T', tier: 'Process',
+        evidenceFiles: [
+          { file: kept!, caption: 'the mockup', kind: 'html' },
+          { file: 'a.png', caption: 'a picture', kind: 'image' },
+          { file: '../ledung-secret-page.html', caption: 'outside', kind: 'html' },
+          { file: 'a.png', caption: 'a picture called a page', kind: 'html' },
+          { file: 'nul-page.html', caption: 'not text', kind: 'html' },
+        ],
+      },
+    });
+    const url = (n: string | number) => `/api/questions/${q.id}/evidence/${n}/page`;
+    const framed = { cookie: COOKIE, 'sec-fetch-site': 'same-origin', 'sec-fetch-dest': 'iframe' };
+    assert.equal((await request({ path: url(0) })).status, 401, 'no cookie');
+    assert.equal((await request({ path: url(0), headers: { host: 'evil.example:80', cookie: COOKIE } })).status, 403, 'another host');
+    assert.equal((await request({ path: url(0), headers: { cookie: COOKIE, 'sec-fetch-site': 'cross-site' } })).status, 403, 'another site');
+
+    // The page as asked, from the copy: changing the file since changes nothing shown.
+    fs.writeFileSync(path.join(projectRoot, 'mockup.html'), '<p>changed after asking</p>');
+    const page = await request({ path: url(0), headers: framed });
+    assert.equal(page.status, 200);
+    assert.equal(page.headers['content-type'], 'text/html; charset=utf-8');
+    assert.equal(page.body, ASKED);
+    assertPageHeaders(page, 'the evidence page');
+
+    for (const bad of [1, 2, 3, 4, 99]) {
+      const res = await request({ path: url(bad), headers: framed });
+      assert.equal(res.status, 400, String(bad));
+      assert.ok(!res.body.includes('SECRET-BESIDE') && !res.body.includes('PNG'), String(bad));
+      assertPageHeaders(res, String(bad));
+    }
+    // Not a number: no such route at all.
+    for (const bad of ['x', -1]) assert.equal((await request({ path: url(bad), headers: framed })).status, 404, String(bad));
+    assert.equal((await request({ path: `/api/questions/${managerQuestion}/evidence/0/page`, headers: framed })).status, 400, 'a question with no evidence files');
+    // A page is not text evidence: the text route gives none of it.
+    assert.equal((await request({ path: `/api/questions/${q.id}/evidence/0`, headers: { cookie: COOKIE } })).status, 400);
+    assert.notEqual((await request({ method: 'POST', path: url(0), headers: { cookie: COOKIE, origin: ORIGIN } })).status, 200);
+  } finally {
+    sessions.containerCopiesDir = before;
+  }
+});
+
 test('images for a message (issue #128): uploaded with the sign-in and Ledung\'s own origin, PNG, JPEG, GIF or WebP only, within the size', async () => {
   const png = fs.readFileSync(path.join(projectRoot, 'a.png'));
   const upload = (headers: Record<string, string>, body: Buffer = png) =>

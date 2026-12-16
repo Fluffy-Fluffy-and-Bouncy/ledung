@@ -4,7 +4,7 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { hiddenProblem, openProjectAudio, openProjectVideo, readProjectBytes, readProjectFile, readProjectImage } from '../src/sessions/files.ts';
+import { hiddenProblem, MAX_PAGE_BYTES, openProjectAudio, openProjectVideo, readProjectBytes, readProjectFile, readProjectImage, readProjectPage } from '../src/sessions/files.ts';
 import { readCachedImage, readEvidence } from '../src/board/attachments.ts';
 import { removeTemp } from './temp.ts';
 import { parseConfig } from '../src/config.ts';
@@ -58,6 +58,41 @@ fs.writeFileSync(path.join(root, 'logo.svg'), '<svg xmlns="http://www.w3.org/200
 fs.writeFileSync(path.join(root, 'anim.gif'), 'GIF89a');
 fs.writeFileSync(path.join(root, 'pic.webp'), 'RIFFxxxxWEBP');
 fs.writeFileSync(path.join(base, 'outside.png'), PNG);
+
+test('HTML pages (issue #683): .html and .htm inside the project as they are; outside it, through a link out, not a page, not text or too large, refused', (t) => {
+  const page = '<!doctype html><script>document.title = "x"</script>';
+  fs.writeFileSync(path.join(root, 'docs', 'mock.html'), page);
+  fs.writeFileSync(path.join(root, 'OLD.HTM'), '<p>old</p>');
+  fs.writeFileSync(path.join(base, 'outside.html'), '<p>outside</p>');
+  fs.writeFileSync(path.join(root, 'nul.html'), Buffer.from('<p>\u0000</p>', 'latin1'));
+  fs.writeFileSync(path.join(root, 'huge.html'), Buffer.alloc(MAX_PAGE_BYTES + 1, 0x61));
+  fs.writeFileSync(path.join(root, 'limit.html'), Buffer.alloc(MAX_PAGE_BYTES, 0x61));
+  // Inside: relative, encoded, absolute, any case of the extension; the bytes as they are.
+  assert.deepEqual(readProjectPage(root, 'docs/mock.html'), { path: 'docs/mock.html', bytes: Buffer.from(page) });
+  assert.equal(readProjectPage(root, 'docs%2Fmock.html#top').path, 'docs/mock.html');
+  assert.equal(readProjectPage(root, path.join(root, 'docs', 'mock.html')).path, 'docs/mock.html');
+  assert.equal(readProjectPage(root, 'OLD.HTM').bytes.toString(), '<p>old</p>');
+  assert.equal(readProjectPage(root, 'limit.html').bytes.length, MAX_PAGE_BYTES, 'at the limit');
+  // Outside the folder, however it is written.
+  for (const outside of ['../outside.html', '..%2Foutside.html', path.join(base, 'outside.html'), 'docs/../../outside.html']) {
+    assert.throws(() => readProjectPage(root, outside), /Only files inside the project folder can be shown/, outside);
+  }
+  // A session's own folder is the root: the project folder around it is outside too.
+  assert.throws(() => readProjectPage(path.join(root, 'docs'), '../OLD.HTM'), /Only files inside the project folder/);
+  try {
+    fs.symlinkSync(path.join(base, 'outside.html'), path.join(root, 'out.html'));
+    assert.throws(() => readProjectPage(root, 'out.html'), /Only files inside the project folder/, 'a link out');
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== 'EPERM') throw e;
+    t.diagnostic('this machine does not allow file links: the link case was not run');
+  }
+  assert.throws(() => readProjectPage(root, 'CLAUDE.md'), /CLAUDE\.md is not an HTML page/);
+  assert.throws(() => readProjectPage(root, 'image.png'), /is not an HTML page/);
+  assert.throws(() => readProjectPage(root, 'nul.html'), /nul\.html is not a text file/);
+  assert.throws(() => readProjectPage(root, 'huge.html'), /huge\.html is too large to show/);
+  assert.throws(() => readProjectPage(root, 'missing.html'), /There is no file missing\.html/);
+  assert.throws(() => readProjectPage(root, 'docs'), /is a folder/);
+});
 
 test('reads PNG and JPEG images inside the project, with the type from the extension in any case', () => {
   const png = readProjectImage(root, 'docs/real.png');

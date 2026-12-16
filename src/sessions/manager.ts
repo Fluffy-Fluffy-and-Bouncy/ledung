@@ -75,7 +75,7 @@ import {
 import { resolveWorkFolder, WorkFolderError } from './work-folder.ts';
 import { saveIntoWorktree, type Saved } from './save-file.ts';
 import { saveDrop, type Dropped } from './drops.ts';
-import { FileError, handoffProblem, hiddenProblem, openProjectAudio, openProjectVideo, readProjectFile, readProjectImage, type ProjectAudio, type ProjectFile, type ProjectImage, type ProjectMedia, type ProjectVideo } from './files.ts';
+import { FileError, handoffProblem, hiddenProblem, openProjectAudio, openProjectVideo, PAGE_NAME, readProjectFile, readProjectImage, readProjectPage, type ProjectAudio, type ProjectFile, type ProjectImage, type ProjectMedia, type ProjectVideo } from './files.ts';
 import { listTree, type TreeListing } from './tree.ts';
 import type { PaneFolderKey, PaneFolders } from '../shared/files-pane.ts';
 import { sessionChanges, type SessionChanges } from './changes.ts';
@@ -488,7 +488,7 @@ export class SessionManager {
           return { file: file.startsWith(LINKED_FILE_PREFIX) ? file : m.path, kind: media, size: m.size, mtime: m.mtime, type: m.type };
         }
         const ev = this.readEvidenceFile(id, file, true);
-        return { file: ev.file, kind: ev.kind === 'text' ? 'text' : 'image' };
+        return { file: ev.file, kind: ev.kind === 'text' || ev.kind === 'html' ? ev.kind : 'image' };
       },
     });
     this.proposals = new ProposalStore(store.database);
@@ -903,7 +903,7 @@ export class SessionManager {
       return { file, kind: copy.kind, bytes: copy.bytes };
     }
     if (isCopyRef(file)) {
-      const copy = this.readContainerCopy(sessionId, file, [...QUESTION_IMAGE_KINDS, 'text']);
+      const copy = this.readContainerCopy(sessionId, file, [...QUESTION_IMAGE_KINDS, 'text', 'html']);
       if (copy.kind === 'text' && copy.bytes.length > EVIDENCE_TEXT_MAX_BYTES) throw new UserError(`${copy.path} is too large.`);
       return { file, kind: copy.kind, bytes: copy.bytes };
     }
@@ -942,6 +942,19 @@ export class SessionManager {
     const f = this.readEvidenceFile(q.sessionId, ev.file, false);
     if (f.kind !== 'text') throw new UserError(`${ev.file} is no longer a text file.`);
     return { file: f.file, content: f.bytes.toString('utf8') };
+  }
+
+  /**
+   * A question's HTML page (GET /api/questions/:id/evidence/:n/page, issue #683), for the sandboxed frame only: only a
+   * file the question lists as a page, read again now from the copy Ledung kept when it was asked.
+   */
+  readEvidencePage(questionId: number, n: number): { path: string; bytes: Buffer } {
+    const q = this.store.getQuestion(questionId);
+    const ev = Number.isInteger(n) ? evidenceFiles(q?.details)[n] : undefined;
+    if (!q || !ev || ev.kind !== 'html') throw new UserError('That question has no such page.');
+    const f = this.readEvidenceFile(q.sessionId, ev.file, false);
+    if (f.kind !== 'html') throw new UserError(`${shownFile(ev.file)} is no longer an HTML page.`);
+    return { path: shownFile(f.file), bytes: f.bytes };
   }
 
   /**
@@ -4907,6 +4920,16 @@ ${firstMessage}`);
   }
 
   /**
+   * An HTML page from the session's folder for the file viewer's sandboxed frame (issue #683): the file viewer's rules
+   * (readFrom), served only with the page's own headers. Not from a container project yet, as video isn't.
+   */
+  readPage(sessionId: string, link: string, folder?: PaneFolderKey): { path: string; bytes: Buffer } {
+    const { project } = this.paneRoot(sessionId, folder);
+    if (project.runner === 'docker') throw new UserError("Showing an HTML page from a container project's files is not available yet.");
+    return this.readFrom(sessionId, link, readProjectPage, folder);
+  }
+
+  /**
    * An audio file (WAV, MP3, Ogg, Opus, FLAC, M4A or AAC) from the session's folder for the page's player (issue #569),
    * by openVideo's rules: the file viewer's, only opened here, streamed by the server, not from a container project yet.
    */
@@ -5182,6 +5205,7 @@ ${firstMessage}`);
     }
     // Evidence: the kinds and limits of an attachment (src/board/attachments.ts) and a GIF or WebP (issue #552), by the
     // real file's name and first bytes; a text file named as one is read only up to its own limit.
+    if (PAGE_NAME.test(f.file)) throw new UserError("An HTML page can't be attached from a container project yet.");
     const max = /\.(md|txt|log)$/i.test(f.file) ? EVIDENCE_TEXT_MAX_BYTES : EVIDENCE_IMAGE_MAX_BYTES;
     const ev = await readContainerBytes(access, root, f.file, max, (inside) => (/\.(png|jpe?g|gif|webp|md|txt|log)$/i.test(inside) ? null : `${inside} is not a PNG, JPEG, GIF or WebP image or a .txt, .log or .md text file.`));
     const kind = evidenceKindOrThrow(ev.bytes, ev.path);
@@ -5194,7 +5218,7 @@ ${firstMessage}`);
    * #552): the converter decodes one frame, so a clip would be flattened to a still.
    */
   private async keptBytes(bytes: Buffer, kind: EvidenceKind, name: string): Promise<Buffer> {
-    if (kind === 'text' || kind === 'gif' || kind === 'webp') return bytes;
+    if (kind === 'text' || kind === 'html' || kind === 'gif' || kind === 'webp') return bytes;
     try {
       return await toWebp(bytes, kind);
     } catch (e) {
