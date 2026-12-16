@@ -2443,6 +2443,9 @@ button.link-button:hover:not(:disabled) { border: none; }
   .typing-answer .ctabs, .typing-answer .banner, .typing-answer .phone-bar, .typing-answer .request-view > .desk-head { display: none; }
   .typing-answer .req-bar-top:not(:has(.error)), .typing-answer .req-left-top, .typing-answer .req-more { display: none; }
   .typing-answer .req-left-send { display: inline; font-size: 0.75em; }
+  /* The room kept for the bar goes too (#693): the caret is in the bar, so it always lies in that room, and a browser
+     that brings the caret into view clear of the scroll-padding (iOS) moved the question on every key. */
+  .typing-answer .request-view .desk { scroll-padding-bottom: 0; }
 }
 /* Decisions stack as the question desk's options (Simon, 2026-11-24): no card of their own, a rule between them. */
 .req-decision { display: flex; flex-direction: column; gap: 0.7rem; min-width: 0; }
