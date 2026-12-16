@@ -289,7 +289,8 @@ test('on Windows an allowed Codex command runs with a folder grant in the projec
 
 test('on macOS Codex gets no folder grant by default: a write outside the project still reaches the person as before (#634, self-check finding 1)', async () => {
   const { conn, thread } = await session('darwin', '/w');
-  assert.equal(thread.params.config.features, undefined, 'the feature stays off off Windows');
+  // Changed by issue #610: `features` now always turns Codex's apps off, so the folder grant's own key is read.
+  assert.equal(thread.params.config.features[CODEX_FOLDER_GRANT_FEATURE], undefined, 'the feature stays off off Windows');
   assert.equal(codexFolderGrant('darwin'), false);
   assert.equal(codexFolderGrant('linux'), false);
   assert.equal(codexFolderGrant('win32'), true);

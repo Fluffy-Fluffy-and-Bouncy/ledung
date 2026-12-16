@@ -185,7 +185,7 @@ test('the setup\'s Codex check says what a Codex session\'s start would: not fou
 
 test('a chat runs on Codex when asked, and refuses what only Claude Code has', async () => {
   const { manager, store, started, shop } = ledung({ enabled: true });
-  await assert.rejects(manager.startChat({ provider: 'codex', profile: 'lean' }), /profiles are Claude Code's/);
+  // Changed by issue #610: a Codex chat takes a profile (its MCP servers), so a profile is no longer refused here.
   await assert.rejects(manager.startChat({ provider: 'codex', model: 'opus' }), /is a Claude model/);
   await assert.rejects(manager.startChat({ provider: 'codex', permissionMode: 'auto' }), /no permission modes/);
   await assert.rejects(manager.startChat({ provider: 'codex', account: 'work' }), /Codex account, not a Claude one/);

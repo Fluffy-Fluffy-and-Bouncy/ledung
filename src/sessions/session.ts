@@ -62,7 +62,8 @@ import { installStandIn, updateStandIn, withStandIn } from '../gh/install.ts';
 import type { StandInSession } from '../gh/stand-in.ts';
 import { airgapEnvironment, airgapSettings, airgapTempFolder, makeAirgapTempFolder, othersSettings, versionProblem, withAirgapSettings, withOthersSettings } from '../projects/lockdown.ts';
 import { codexHookEntry, userDataDir } from '../platform/paths.ts';
-import { CODEX_INTERNAL_TYPES, codexMessage } from '../providers/codex.ts';
+import { CODEX_INTERNAL_TYPES, CodexConnection, codexMessage } from '../providers/codex.ts';
+import { CODEX_RELOAD_NOTE, codexMcpServers } from '../providers/codex-mcp.ts';
 import { canaryFile, codexDenied, codexEnv, codexHookRuns, codexHookTrust, codexRefusal, ELEVATED_SANDBOX_MISSING, elevatedSandboxHelp, findCodex, runCodexJob, runCodexJudge, sandboxCheck, signedIn, signInHelp, windowsShortPath, type CodexResult, type CodexSettings } from '../runners/codex-job.ts';
 import {
   APPROVED_READ, approvedReadManagerRefusal, approvedReadRefusal, CODEX_UNSEEN_NOTE, codexHoldsNote, codexHomeOf, codexSearchCutNote, codexUserConfig, MAX_ENTRIES, SESSION_PROFILE, sensitiveFiles, sessionDenied,
@@ -1821,6 +1822,10 @@ export class Session {
       },
     };
     if (this.attachTo && !extra.reattachThread) throw new Error('The Codex thread this session ran is not known, so it cannot be reconnected.');
+    // Its profile's MCP servers (issue #610), each tool asked; given at each thread's start, resume and clear.
+    const mcp = codexMcpServers(this.profile?.mcpServers, LEDUNG_SERVER);
+    extra.mcpServers = mcp.servers;
+    if (!this.attachTo) this.noteCodexMcp(mcp);
     // A manager's commands pass Ledung's hook (issue #631). A reattached app-server keeps the hook it started with; the
     // state is written again here, so a Ledung restart keeps the list current.
     if (this.store.getSession(this.id)?.role === 'manager') {
@@ -1841,6 +1846,18 @@ export class Session {
       this.codexProgram ??= settings ? findCodex(settings.program) : null;
     }
     return { start, extra };
+  }
+
+  /** What the transcript says at a Codex start about its profile's MCP servers (issue #610), when it names any. */
+  private noteCodexMcp(mcp: ReturnType<typeof codexMcpServers>): void {
+    const given = Object.keys(mcp.servers);
+    if (!given.length && !mcp.left.length) return;
+    const name = this.store.getSession(this.id)?.profile ?? 'full';
+    const parts = [
+      given.length ? `MCP servers from its profile "${name}": ${given.join(', ')}. Every tool of theirs asks before it runs, and the call goes where a Claude session's would.` : '',
+      ...mcp.left.map((l) => `Left out: "${l.name}", since ${l.why}.`),
+    ];
+    this.record('event', { text: parts.filter(Boolean).join(' ') });
   }
 
   /**
@@ -3886,17 +3903,40 @@ export class Session {
     return sent !== false;
   }
 
-  /** Its MCP servers and their status, from Claude Code (issue #118). */
+  /** Its MCP servers and their status, from Claude Code (issue #118), or from Codex (issue #610). */
   async mcpServers(): Promise<McpServerInfo[]> {
     if (!this.agent || this.stopping) throw new McpError('The session is not running.');
-    if (!this.claude) throw new McpError('A Codex session\'s MCP servers are not listed here yet.');
+    if (this.agent instanceof CodexConnection) return this.codexMcp(() => (this.agent as CodexConnection).mcpServers());
+    if (!this.claude) throw new McpError('This session\'s agent does not list its MCP servers.');
     return mcpServers(this.claude.query, OWN_SERVERS);
+  }
+
+  /** A Codex call about its MCP servers, its error in the words the page and a manager get. */
+  private async codexMcp<T>(call: () => Promise<T>): Promise<T> {
+    try {
+      return await call();
+    } catch (e) {
+      throw new McpError(`Codex could not say: ${(e as Error).message}`);
+    }
+  }
+
+  /**
+   * A Codex session's reconnect (issue #610): only a server it has, then Codex reloads them all, which start again at
+   * its next turn (config/mcpServer/reload takes no name). Each tool still asks after it: checked with a real Codex.
+   */
+  private async reconnectCodexMcp(conn: CodexConnection, name: string, by: string): Promise<McpServerInfo[]> {
+    const before = await this.codexMcp(() => conn.mcpServers());
+    if (!before.some((s) => s.name === name)) throw new McpError(`This session has no MCP server named "${name}". Its servers: ${before.map((s) => s.name).join(', ') || 'none'}.`);
+    await this.codexMcp(() => conn.reloadMcpServers());
+    this.record('event', { text: `MCP servers reloaded by ${by === 'user' ? this.userName : by}, for "${name}". ${CODEX_RELOAD_NOTE}` });
+    return this.codexMcp(() => conn.mcpServers());
   }
 
   /** Restarts one of its MCP servers in the running Claude Code; the conversation stays (issue #118). */
   async reconnectMcp(name: string, by: string): Promise<McpServerInfo[]> {
     if (!this.agent || this.stopping) throw new McpError('The session is not running.');
-    if (!this.claude) throw new McpError('A Codex session\'s MCP servers are not listed here yet.');
+    if (this.agent instanceof CodexConnection) return this.reconnectCodexMcp(this.agent, name, by);
+    if (!this.claude) throw new McpError('This session\'s agent does not list its MCP servers.');
     const after = await reconnectMcp(this.claude.query, name, OWN_SERVERS);
     const now = after.find((s) => s.name === name);
     this.record('event', { text: `MCP server "${name}" reconnected by ${by === 'user' ? this.userName : by}${now ? `: ${now.status}` : ''}.` });
