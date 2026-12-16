@@ -2,7 +2,8 @@
 // docs/steps/pr-review.md): the files a question shows its point with, in a fixed order. Pictures as thumbnails that
 // open large, video and audio in the browser's own players (streamed from the project file, as the side panel's are,
 // #520 and #569), Markdown rendered with its source a click away, and text and logs folded to their first lines.
-// Everything a session wrote is shown as text or through Markdown, never as HTML.
+// Everything a session wrote is shown as text or through Markdown, never as HTML in the page itself; an .html file
+// (issue #683) is shown live only in its own sandboxed frame (ProjectPage.tsx), apart from Ledung's page.
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import type { QuestionInfo } from '../../../src/shared/protocol.ts';
 import { shownFile, type ReviewEvidence } from '../../../src/shared/questions.ts';
@@ -12,6 +13,8 @@ import { imageUrl } from './ProjectImage.tsx';
 import { CANT_PLAY_AUDIO } from './ProjectAudio.tsx';
 import { CANT_PLAY, mediaProblem, NO_PICTURE } from './ProjectVideo.tsx';
 import { ZoomImage } from './ZoomImage.tsx';
+import { PageFrame } from './ProjectPage.tsx';
+import { evidencePageUrl } from '../pages.ts';
 import { useRoving } from '../roving.ts';
 
 /**
@@ -26,14 +29,15 @@ const FOLDED_LINES = 8;
 type Asked = Pick<QuestionInfo, 'id' | 'sessionId'>;
 
 /** What a file is shown as: a picture unless Ledung found otherwise (an older review's has no kind); .md is rendered (D5). */
-export function shownAs(e: ReviewEvidence): 'image' | 'video' | 'audio' | 'markdown' | 'text' {
+export function shownAs(e: ReviewEvidence): 'image' | 'page' | 'video' | 'audio' | 'markdown' | 'text' {
   if (e.kind === 'video' || e.kind === 'audio') return e.kind;
+  if (e.kind === 'html') return 'page';
   if (e.kind === 'text') return /\.md$/i.test(shownFile(e.file)) ? 'markdown' : 'text';
   return 'image';
 }
 
-/** The order the block shows them in (design section 4): pictures, video, audio, Markdown, text and logs. */
-const ORDER = ['image', 'video', 'audio', 'markdown', 'text'] as const;
+/** The order the block shows them in (design section 4): pictures, pages (issue #683), video, audio, Markdown, text and logs. */
+const ORDER = ['image', 'page', 'video', 'audio', 'markdown', 'text'] as const;
 
 /** The pictures of a question's files, in the order the block shows them: what the large view steps through. */
 export const evidenceImages = (files: readonly ReviewEvidence[]): ReviewEvidence[] => files.filter((e) => shownAs(e) === 'image');
@@ -65,6 +69,7 @@ export function EvidenceBlock(props: { q: Asked; files: readonly ReviewEvidence[
           ))}
         </div>
       )}
+      {of('page').map(({ e, n }) => <PageEvidence key={n} q={q} n={n} ev={e} />)}
       {of('video').map(({ e, n }) => <MediaEvidence key={n} q={q} n={n} ev={e} />)}
       {of('audio').map(({ e, n }) => <MediaEvidence key={n} q={q} n={n} ev={e} />)}
       {of('markdown').map(({ e, n }) => <MarkdownEvidence key={n} q={q} n={n} ev={e} />)}
@@ -132,6 +137,19 @@ function FileHead({ ev, children }: { ev: ReviewEvidence; children?: ReactNode }
       <span className="rev-text-caption">{ev.caption}</span>
       {fileChip(ev.file)}
       {children}
+    </div>
+  );
+}
+
+/**
+ * An HTML page (issue #683), live in its sandboxed frame, so a mockup can be tried from the question, on a phone too: the
+ * copy Ledung kept when it was asked, so it is the page as asked, whatever the folder holds now.
+ */
+function PageEvidence({ q, n, ev }: { q: Asked; n: number; ev: ReviewEvidence }) {
+  return (
+    <div className="rev-text ev-page">
+      <FileHead ev={ev} />
+      <PageFrame src={evidencePageUrl(q.id, n)} title={ev.caption} />
     </div>
   );
 }

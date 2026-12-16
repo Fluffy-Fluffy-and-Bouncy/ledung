@@ -525,6 +525,16 @@ button.conv svg, .conv-row svg { width: 16px; height: 16px; }
 .project-image.full { max-width: none; cursor: zoom-out; }
 /* The browser's own player (issue #520), fitted to the panel; full screen is its own button. */
 .project-video { display: block; width: 100%; max-height: 80vh; background: #000; }
+/* A session's HTML page (issue #683), live in its sandboxed frame. White behind it, as a browser tab has, so a page with
+   no background of its own reads as its author saw it, not dark text on Ledung's dark. In the file viewer it fills the
+   panel; on a question it is 70 % of the window high. Phone width centres it at a phone's width, so it can be tried so. */
+.page-frame { display: flex; flex-direction: column; gap: 0.35rem; }
+.page-frame.fill { height: 100%; }
+.page-frame-bar { display: flex; align-items: center; gap: 0.5rem; justify-content: space-between; font-size: 0.85em; }
+.page-frame-stage { display: flex; justify-content: center; min-height: 0; }
+.page-frame:not(.fill) .page-frame-stage { height: 70vh; }
+.page-frame.fill .page-frame-stage { flex: 1; }
+.page-frame iframe { width: 100%; max-width: 100%; height: 100%; border: 1px solid var(--border); border-radius: 6px; background: #fff; }
 /* An audio file's player (issue #569): the browser's own, as wide as the panel. */
 .project-audio { display: block; width: 100%; }
 .image-note { color: var(--muted); font-style: italic; }

@@ -8,7 +8,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { SECRET_RUNTIME_PATTERN } from '../shared/secrets.ts';
 import { bytesKind, type AttachmentKind } from '../board/attachments.ts';
-import { FileError, imageKindsWords, motionKind, MOTION_NAME, type MotionKind, type ProjectFile, type ProjectImage } from './files.ts';
+import { FileError, imageKindsWords, motionKind, MOTION_NAME, PAGE_NAME, pageBytesOk, type MotionKind, type ProjectFile, type ProjectImage } from './files.ts';
 import type { TreeEntry, TreeListing } from '../shared/files-pane.ts';
 import { GIT_READ_MAX_BYTES, type GitRead } from './git-read.ts';
 import { isWebp } from './webp.ts';
@@ -364,7 +364,7 @@ export function isCopyRef(file: string): boolean {
  * What a kept copy is: as an attachment, a WebP made from a PNG or JPEG (issue #306), or a GIF or WebP kept as it came
  * (issue #552).
  */
-export type CopyKind = AttachmentKind | MotionKind;
+export type CopyKind = AttachmentKind | MotionKind | 'html';
 
 /** Removes the project's copies no question names (`named`: their hashes) that were kept before `before`. */
 export function pruneCopies(dir: string, project: string, named: ReadonlySet<string>, before: number): void {
@@ -444,10 +444,12 @@ export function readCopy(dir: string, project: string, ref: string, kinds: reado
   const named = /\.png$/i.test(m[2]!) ? 'png' : /\.jpe?g$/i.test(m[2]!) ? 'jpeg' : null;
   const converted = named !== null && kinds.includes(named) && isWebp(bytes);
   // A GIF or WebP named as one was kept as it came (issue #552): it counts only where `kinds` takes it.
-  const kind: CopyKind | null = converted ? 'webp' : motionKind(bytes, m[2]!) ?? bytesKind(bytes, m[2]!);
+  // A page (issue #683) by its name and its bytes being text, as evidenceKindOrThrow took it.
+  const page = PAGE_NAME.test(m[2]!) && pageBytesOk(bytes) ? 'html' : null;
+  const kind: CopyKind | null = converted ? 'webp' : page ?? motionKind(bytes, m[2]!) ?? bytesKind(bytes, m[2]!);
   if (!kind || (!converted && !kinds.includes(kind))) {
     const images = imageKindsWords(kinds.includes('gif') || kinds.includes('webp'));
-    throw new FileError(`${m[2]} is not ${kinds.includes('text') ? `a ${images} image or a .txt, .log or .md file` : `a ${images} image`}.`);
+    throw new FileError(`${m[2]} is not ${kinds.includes('text') ? `a ${images} image or a .txt, .log or .md file${kinds.includes('html') ? ' or an .html page' : ''}` : `a ${images} image`}.`);
   }
   return { path: m[2]!, kind, bytes };
 }

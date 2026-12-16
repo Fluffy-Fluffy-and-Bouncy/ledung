@@ -270,6 +270,29 @@ export function openProjectAudio(root: string, link: string): ProjectAudio {
   return openProjectMedia(root, link, AUDIO_KINDS, 12, 'is not an audio file Ledung plays (WAV, MP3, Ogg, Opus, FLAC, M4A or AAC).', 'audio file');
 }
 
+/**
+ * An HTML page a session wrote (issue #683; Martin, 2026-12-16 16:53, Ledung question #2614: "a — Ready, as described"):
+ * a mockup or a report, shown live, its scripts running, but only ever in a sandboxed frame with the page's own strict
+ * headers (pageHeaders in src/server/security.ts), so it can't reach Ledung or send anything out.
+ */
+export const PAGE_NAME = /\.html?$/i;
+/** As large as a text file the viewer shows: a mockup with its pictures inline as data: URLs fits. */
+export const MAX_PAGE_BYTES = MAX_BYTES;
+
+/** A page's bytes are text: no NUL in its first 8 KB, as for any text file the viewer shows. */
+export const pageBytesOk = (bytes: Buffer): boolean => !bytes.subarray(0, 8192).includes(0);
+
+/** An .html or .htm file from the project folder, with readProjectFile's path rules, for the sandboxed frame only. */
+export function readProjectPage(root: string, link: string): { path: string; bytes: Buffer } {
+  const { real, inside } = resolveInside(root, link);
+  if (!PAGE_NAME.test(inside)) throw new FileError(`${inside} is not an HTML page (.html or .htm).`);
+  const size = fs.statSync(real).size;
+  if (size > MAX_PAGE_BYTES) throw new FileError(`${inside} is too large to show (${Math.round(size / 1024)} KB; the limit is ${MAX_PAGE_BYTES / 1048576} MB).`);
+  const bytes = fs.readFileSync(real);
+  if (!pageBytesOk(bytes)) throw new FileError(`${inside} is not a text file.`);
+  return { path: inside, bytes };
+}
+
 /** A handoff must be fresh, so an old file can't stand in for one (clear_self, docs/steps/clear-and-compact.md). */
 export const HANDOFF_MAX_AGE_MS = 60 * 60 * 1000;
 
