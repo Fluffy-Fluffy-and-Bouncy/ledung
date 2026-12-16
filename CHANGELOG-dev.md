@@ -9,6 +9,9 @@ together, are in [CHANGELOG.md](CHANGELOG.md). Online: https://projectledung.com
 ([docs/changes/README.md](docs/changes/README.md)); `npm run publish:dev` and `npm run publish:public` fold them in
 here under the version they publish, and push the result to main.
 
+## v6.33 — 2026-12-16 21:50 CET
+- On a phone, while you type a note on a question, the computer tabs, banners and the question's header step aside and the answer bar shrinks to one row, so the question shows above the keyboard (#690)
+
 ## v6.32 — 2026-12-16 20:50 CET
 - The note in the "Your answer" bar and the sign-off note open as plain text fields on a phone, not as phone-number fields (#685)
 
