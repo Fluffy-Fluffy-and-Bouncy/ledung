@@ -2321,10 +2321,12 @@ button.link-button:hover:not(:disabled) { border: none; }
 .desk-body .focus-line { padding: 0.45rem 0.7rem; border: 1px solid var(--border); border-radius: 6px; background: var(--panel); }
 .desk-body .focus-first { outline: 2px solid var(--accent); outline-offset: 1px; }
 
-/* One request page built from blocks (issue #502): the blocks in one column, a rail on the right that stays in view
-   while scrolling and holds the note and Send; on a phone the rail is a bar at the bottom, above the keyboard. */
-.req { display: grid; grid-template-columns: minmax(0, 820px) 260px; gap: 1rem; align-items: start; padding: 1rem 1rem 3rem; }
-.app.no-sidebar .req { justify-content: center; }
+/* One request page built from blocks (issue #502): the blocks in one column, the full width up to 900 px, and "Your
+   answer" as one bar floating at the bottom of it at every width (issue #682, the mockup Martin approved, question
+   #2612). The bar sticks to the bottom of the scrolling page and rests under the last block at the end; the page keeps
+   its height free (scroll-padding), so what is scrolled or tabbed to never lands under it. */
+.req { max-width: 900px; margin: 0 auto; padding: 1rem 1rem 0; }
+.request-view .desk { scroll-padding-bottom: calc(var(--req-bar-h, 0px) + 0.5rem); }
 .req-blocks { display: flex; flex-direction: column; gap: 0.75rem; min-width: 0; }
 .req-block { display: flex; flex-direction: column; gap: 0.5rem; background: var(--panel); border: 1px solid var(--border); border-radius: 8px; padding: 0.75rem 0.9rem; min-width: 0; }
 .req-block .block { margin: 0; }
@@ -2337,7 +2339,7 @@ button.link-button:hover:not(:disabled) { border: none; }
 /* A chosen Accepted keeps allow's colours; button.on would give it the dark user background (PR #504 review, point A). */
 .req-block button.allow.on { background: var(--accent); color: var(--accent-text); border-color: var(--accent); }
 /* Send stays tappable while parts are open, so a tap can say what is left, but looks disabled (point D). */
-.req-rail button.primary[aria-disabled="true"], .req-bar button.primary[aria-disabled="true"] { opacity: 0.5; }
+.req-bar button.primary[aria-disabled="true"] { opacity: 0.5; }
 .req-block button.deny.on { background: var(--danger); color: var(--accent-text); border-color: var(--danger); }
 .req-shots-row { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 0.8rem; }
 .req-shot-thumbs { display: flex; flex-wrap: wrap; gap: 0.35rem; }
@@ -2345,30 +2347,48 @@ button.link-button:hover:not(:disabled) { border: none; }
 .req-shot-thumbs .thumb img { width: 100%; height: 58px; object-fit: cover; display: block; border-radius: 4px; }
 .req-shot-thumbs .thumb:focus-visible { border-color: var(--accent); }
 .to-answer-chip { border-color: var(--warn-border); color: var(--text); font-weight: 600; }
-.req-rail { position: sticky; top: 1rem; display: flex; flex-direction: column; gap: 0.5rem; background: var(--panel); border: 1px solid var(--border); border-radius: 8px; padding: 0.75rem 0.9rem; }
-.req-rail .box { min-height: 4.5rem; }
-.req-parts { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 0.2rem; font-size: 0.9em; }
-.req-parts li { color: var(--muted); }
-.req-parts li.done { color: var(--text); }
-.req-parts li button.link { text-align: left; color: inherit; }
-.req-parts li.done span[aria-hidden] { color: var(--ok); }
-.req-saved { font-size: 0.8em; }
-.req-rail .send { display: flex; align-items: center; gap: 0.6rem; flex-wrap: wrap; }
-.req-rail .status.error { margin: 0; }
-.req-bar, .req-phone-note, .req-phone-only { display: none; }
+.req-bar { position: sticky; bottom: 0; z-index: 5; margin: 1.2rem -0.4rem 0; padding: 0 0 0.75rem; background: linear-gradient(to bottom, transparent, var(--bg) 1rem); }
+.req-bar-card { display: flex; flex-direction: column; gap: 0.45rem; background: var(--panel); border: 1px solid var(--border); border-top: 2px solid var(--accent); border-radius: 10px; padding: 0.55rem 0.75rem; box-shadow: 0 -6px 24px rgb(0 0 0 / 0.45); }
+.req-bar-top { display: flex; align-items: center; gap: 0.4rem 0.6rem; flex-wrap: wrap; }
+.req-bar-top .req-head { font-size: 0.72rem; letter-spacing: 0.06em; font-weight: 600; }
+/* What is still open, as chips: amber ring while open, a green tick once done; each jumps to its part. */
+.req-parts { display: flex; flex-wrap: wrap; gap: 0.3rem; list-style: none; margin: 0; padding: 0; min-width: 0; max-width: 100%; }
+.req-parts li { min-width: 0; max-width: 100%; }
+.req-part { max-width: 100%; border-radius: 999px; padding: 0.05rem 0.6rem; font-size: 0.88em; background: var(--panel-2); border: 1px solid var(--warn-border); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.req-part span[aria-hidden] { color: var(--dot-waiting); }
+.req-parts li.done .req-part { border-color: var(--border); }
+.req-parts li.done .req-part span[aria-hidden] { color: var(--ok); }
+.req-bar-top .req-saved { margin-left: auto; font-size: 0.8em; }
+.req-bar-row { display: flex; align-items: flex-end; gap: 0.5rem; }
+.req-bar-row textarea.box { flex: 1; min-width: 0; min-height: 0; height: 2.3rem; resize: none; line-height: 1.4; padding: 0.42rem 0.6rem; }
+.req-bar-send { display: flex; align-items: center; gap: 0.5rem; flex: none; }
+.req-bar-send button.primary { height: 2.3rem; padding: 0 1rem; font-weight: 600; }
+.req-left { font-size: 0.85em; white-space: nowrap; }
+.req-left-top { display: none; }
+.req-more { position: relative; }
+.req-more-button { height: 2.3rem; width: 2.3rem; padding: 0; font-weight: 700; }
+/* Withdraw sits under "…", and still asks first (issue #173). */
+.req-more-menu { position: absolute; right: 0; bottom: calc(100% + 0.35rem); z-index: 6; width: max-content; max-width: min(22rem, 90vw); background: var(--panel-2); border: 1px solid var(--border); border-radius: 8px; padding: 0.4rem; box-shadow: 0 6px 24px rgb(0 0 0 / 0.5); }
+.req-more-menu .withdraw-row { margin: 0; }
+.req-bar .status.error { margin: 0; font-size: 0.85em; }
+.req-bar .send-hint { font-size: 0.78em; }
 /* The large view of the request's screenshots: today's screenshot view over the page; Esc comes back to the same place. */
 .req-large { position: fixed; inset: 0; z-index: 40; display: flex; flex-direction: column; background: var(--bg); }
 /* It takes the focus when it opens (#558), only so the keys reach the judge: no ring around the whole view. */
 .req-large:focus { outline: none; }
 @media (max-width: 760px) {
-  .req { grid-template-columns: minmax(0, 1fr); padding: 0.75rem 0.6rem 2rem; }
-  .req-rail { display: none; }
-  .req-phone-note { display: flex; }
-  .req-phone-only { display: flex; flex-direction: column; align-items: flex-start; gap: 0.5rem; }
-  .req-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 0.3rem 0.6rem; padding: 0.5rem 0.75rem calc(0.5rem + env(safe-area-inset-bottom, 0px)); border-top: 1px solid var(--border); background: var(--panel); }
-  .req-bar .send-pick { flex: 1; min-width: 0; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .req-bar .send-pick.muted { font-weight: 400; }
-  .req-bar .status { flex-basis: 100%; font-size: 0.85em; color: var(--danger); }
+  .req { padding: 0.75rem 0.6rem 0; }
+  /* On a phone the bar runs edge to edge at the bottom, clear of the safe area; the shell already ends above the
+     on-screen keyboard (--kb, issue #174), so the bar does too. */
+  .req-bar { margin: 1rem -0.6rem 0; padding: 0; }
+  .req-bar-card { border-radius: 10px 10px 0 0; border-left: 0; border-right: 0; border-bottom: 0; padding: 0.5rem 0.75rem calc(0.5rem + env(safe-area-inset-bottom, 0px)); }
+  /* The label and "Draft saved" go on a phone, to keep the bar low (the group keeps the label as its name for a screen
+     reader); a draft that couldn't be saved or read still shows. */
+  .req-bar-top .req-saved:not(.error), .req-bar-top .req-head, .req-left-send { display: none; }
+  .req-left-top { display: inline; }
+  .req-bar-row textarea.box { height: 2.6rem; }
+  .req-bar-send button.primary { height: 2.6rem; }
+  .req-more-button { height: 2.6rem; width: 2.6rem; }
   .req-shot-thumbs .thumb { width: 72px; }
   .req-shot-thumbs .thumb img { height: 46px; }
 }
@@ -2482,8 +2502,9 @@ textarea.box.sc-field { flex: 1; min-width: 0; min-height: 2.3rem; height: 2.3re
 .sc-open-note, .sc-cancel { align-self: flex-start; font-size: 0.85em; text-align: left; }
 .side-chat.done summary { cursor: pointer; color: var(--muted); font-size: 0.85em; }
 .side-chat.done .sc-list { margin-top: 0.5rem; }
-/* On a phone the answer bar sits under the page: what the side chat scrolls into view keeps a little room above it. */
-.side-chat .sc-field, .side-chat .sc-note, .side-chat .sc-open-note { scroll-margin-bottom: 3.5rem; }
+/* The page keeps the answer bar's height free (scroll-padding, issue #682): what the side chat scrolls into view keeps
+   a little room above the bar as well. */
+.side-chat .sc-field, .side-chat .sc-note, .side-chat .sc-open-note { scroll-margin-bottom: 0.5rem; }
 @media (max-width: 600px) {
   .sc-msg, .sc-note-sent { max-width: 100%; }
   .sc-list { max-height: 60vh; }

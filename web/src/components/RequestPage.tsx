@@ -1,13 +1,13 @@
 // One request page built from blocks (issue #502, docs/steps/request-blocks.md; Simon approved the design 2026-11-23,
 // question #2262). Blocks in a fixed order (D1): Context, Evidence, Decisions, Sign-off. Each decision is the question
-// desk's options, stacked (Simon, 2026-11-24); a rail on the right (a bar at the bottom on a phone) says what is still
-// open and holds the note, Send and Withdraw. Since D2 (2026-11-24) every question, review and screenshot question opens
+// desk's options, stacked (Simon, 2026-11-24); one bar floating at the bottom of the question, at every width, says what
+// is still open and holds the note, Send and Withdraw (issue #682, replacing the rail on the right). Since D2 (2026-11-24) every question, review and screenshot question opens
 // here, not only requests. Everything is sent at once (D3: every decision and the sign-off first); the
 // draft is kept in Ledung as the person goes (D4). Everything a session wrote is shown as text or through Markdown,
 // never as HTML (design section 8).
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { projectLabel, type QuestionInfo } from '../../../src/shared/protocol.ts';
-import { isRequest, requestKinds, requestModel, type RequestDecision } from '../../../src/shared/requests.ts';
+import { isRequest, requestModel, type RequestDecision } from '../../../src/shared/requests.ts';
 import { VERDICT_LABEL, VERDICTS } from '../../../src/shared/shots.ts';
 import { findTickets } from '../../../src/shared/tickets.ts';
 import { plainColours } from '../../../src/shared/chat-colours.ts';
@@ -16,6 +16,7 @@ import { questionLabel } from '../nameTint.ts';
 import { draftParts, emptyRequestDraft, isEmptyDraft, nextOpen, onDraftChanged, openParts, readDraft, rebaseDraft, requestDrafts, sameDraft, type RequestDraft } from '../requestDraft.ts';
 import { emptyDraft as emptyShotDraft, type ShotDraft } from '../shotDrafts.ts';
 import { requestKey } from '../requestKeys.ts';
+import { NARROW_QUERY } from '../sidebarSize.ts';
 import { usePlainTyping } from '../usePlainTyping.ts';
 import { useRoving } from '../roving.ts';
 import { onMac } from './MacroChips.tsx';
@@ -53,6 +54,28 @@ function useKeys(handler: (e: KeyboardEvent, inText: boolean) => void) {
 
 const partId = (key: string) => `d:${key}`;
 
+/** Whether the screen is phone-narrow, following it as it changes (the bar's note says less there, issue #682). */
+function useNarrow(): boolean {
+  const [narrow, setNarrow] = useState(() => typeof matchMedia === 'function' && matchMedia(NARROW_QUERY).matches);
+  useEffect(() => {
+    if (typeof matchMedia !== 'function') return;
+    const mq = matchMedia(NARROW_QUERY);
+    const on = () => setNarrow(mq.matches);
+    mq.addEventListener('change', on);
+    return () => mq.removeEventListener('change', on);
+  }, []);
+  return narrow;
+}
+
+/** The bar's note starts at one line and grows with what is typed, up to about seven, then scrolls (issue #682). */
+function growNote(el: HTMLTextAreaElement | null): void {
+  if (!el) return;
+  el.style.height = '';
+  if (!el.value) return;
+  el.style.height = 'auto';
+  el.style.height = `${Math.min(el.scrollHeight + 2, 168)}px`;
+}
+
 export function RequestPage({ ctx, item, list, onAnswered }: { ctx: DeskContext; item: Item; list: Item[]; onAnswered: (id: number) => void }) {
   const typing = usePlainTyping();
   const { props, nameOf, titleOf, tintOf, settingsOf, header } = ctx;
@@ -77,10 +100,14 @@ export function RequestPage({ ctx, item, list, onAnswered }: { ctx: DeskContext;
   const saveRef = useRef<() => void>(() => {});
   const [shotsAt, setShotsAt] = useState<number | null>(null);
   const [evidenceShown, setEvidenceShown] = useState<number | null>(null);
-  const [noteOpen, setNoteOpen] = useState(false);
+  // The bar's "…" menu, which holds Withdraw (issue #682).
+  const [moreOpen, setMoreOpen] = useState(false);
   const [err, setErr] = useState('');
   const [busy, setBusy] = useState(false);
   const noteRef = useRef<HTMLTextAreaElement>(null);
+  const barRef = useRef<HTMLDivElement>(null);
+  const deskRef = useRef<HTMLDivElement>(null);
+  const narrow = useNarrow();
   const idx = list.findIndex((i) => i.q.id === q.id);
   const step = (d: number) => { const t = list[idx + d]; if (idx >= 0 && t) props.onOpenQuestion(t.q.id); };
 
@@ -153,6 +180,25 @@ export function RequestPage({ ctx, item, list, onAnswered }: { ctx: DeskContext;
     return () => clearTimeout(t);
   }, [draft, loaded]);
 
+  useLayoutEffect(() => growNote(noteRef.current), [draft.note, narrow]);
+  // The scroll area keeps the bar's height free at its bottom (scroll-padding), so a part jumped to, a control tabbed
+  // to or the last option scrolled into view never ends up under the bar (issue #682, Done 2).
+  useEffect(() => {
+    const bar = barRef.current;
+    const desk = deskRef.current;
+    if (!bar || !desk || typeof ResizeObserver !== 'function') return;
+    const ro = new ResizeObserver(() => desk.style.setProperty('--req-bar-h', `${bar.offsetHeight}px`));
+    ro.observe(bar);
+    return () => { ro.disconnect(); desk.style.removeProperty('--req-bar-h'); };
+  }, [open, q.id]);
+  // The "…" menu closes on a click anywhere outside it.
+  useEffect(() => {
+    if (!moreOpen) return;
+    const away = (e: PointerEvent) => { if (!(e.target as Element | null)?.closest('.req-more')) setMoreOpen(false); };
+    document.addEventListener('pointerdown', away);
+    return () => document.removeEventListener('pointerdown', away);
+  }, [moreOpen]);
+
   const left = openParts(m, draft);
   const order = [...m.decisions.map((x) => partId(x.key)), ...(m.signOff ? ['sign-off'] : [])];
   const judged = Object.values(draft.judged).filter((j) => j?.verdict).length;
@@ -217,8 +263,7 @@ export function RequestPage({ ctx, item, list, onAnswered }: { ctx: DeskContext;
     if (next) jump(next);
     else setTimeout(focusSend);
   };
-  // The rail's Send on a wide screen, the bar's on a phone: whichever is shown.
-  const focusSend = () => [...document.querySelectorAll<HTMLElement>('.req-rail button.primary, .req-bar button.primary')].find((b) => b.offsetParent !== null)?.focus();
+  const focusSend = () => document.querySelector<HTMLElement>('.req-bar button.primary')?.focus();
   const focusBox = (part: string) => setTimeout(() => document.querySelector<HTMLElement>(`[data-part="${CSS.escape(part)}"] textarea`)?.focus());
   /** Opens or closes an evidence image large; closing puts the focus back on its thumbnail (as the review page did). */
   const showEvidence = (i: number | null) => {
@@ -229,6 +274,8 @@ export function RequestPage({ ctx, item, list, onAnswered }: { ctx: DeskContext;
   const evidenceImages = imagesOf(filesOf(q.details)).length;
 
   useKeys((e, inText) => {
+    // Esc closes the bar's "…" menu before it goes back to the queue.
+    if (moreOpen && e.key === 'Escape') { e.preventDefault(); setMoreOpen(false); return; }
     const active = document.activeElement as HTMLElement | null;
     // An unfolded text file scrolls with the arrow keys: they move in it, not to another request.
     const inLog = !!active?.closest(MEDIA_OR_LOG);
@@ -279,7 +326,7 @@ export function RequestPage({ ctx, item, list, onAnswered }: { ctx: DeskContext;
         setShotsAt(first < 0 ? 0 : first);
         return;
       }
-      case 'note': setNoteOpen(true); setTimeout(() => (noteRef.current?.offsetParent ? noteRef.current : document.querySelector<HTMLElement>('.req-phone-note textarea'))?.focus()); return;
+      case 'note': noteRef.current?.focus(); return;
       case 'sidebar': props.onToggleSidebar(); return;
       case 'conversation': props.onGoToConversation(q.id); return;
       case 'step': step(a.dir); return;
@@ -325,7 +372,6 @@ export function RequestPage({ ctx, item, list, onAnswered }: { ctx: DeskContext;
   const review = q.details?.review ?? null;
   // Any question's files since #576; an older review's in review.evidence.
   const evidenceFiles = filesOf(q.details);
-  const kinds = requestKinds(q);
   const signOffOpinions = signsOff(q.details) ? q.details?.opinions ?? [] : [];
 
   // The shots' large view works on a screenshot draft; its verdicts are the request's (judged by the shot's place).
@@ -477,49 +523,61 @@ Note: `))?.key ?? null
 
   const mac = onMac();
   const sendShortcut = mac ? 'Meta+Enter' : 'Control+Enter';
-  const sendButton = (cls = '') => (
-    <button className={`primary${cls}`} disabled={busy} aria-disabled={left.length > 0} aria-keyshortcuts={sendShortcut} aria-label={left.length ? `Send answer (${left.length} still to answer)` : 'Send answer'} onClick={() => void send()}>Send answer</button>
-  );
-  const noteBox = (
-    <textarea {...typing} className="box" aria-label="Note to the asker" placeholder="Anything to go with the answer" value={draft.note} onChange={(e) => setDraft({ ...draft, note: e.target.value })} />
-  );
   const draftStatus: ReactNode = kept && open && readError ? (
     <div className="error req-saved" role="alert">
       {loaded ? "The draft couldn't be saved" : "The draft kept in Ledung couldn't be read, so nothing here is saved yet"}: {readError}{' '}
       {!loaded && <button type="button" className="link" onClick={() => { setReadError(''); setReadTry(readTry + 1); }}>Try again</button>}
     </div>
   ) : kept && <div className="muted req-saved">{savedAt ? `${savedAt.elsewhere ? 'Draft updated from another device' : 'Draft saved'} ${formatTime(savedAt.at)}` : loaded ? 'Draft kept as you go' : 'Reading the draft…'}</div>;
-  const rail: ReactNode = open && (
-    <aside className="req-rail" aria-label="Your answer">
-      <h4 className="req-head">Your answer</h4>
-      <ul className="req-parts">
-        {shots.length > 0 && <li className={judged === shots.length ? 'done' : ''}><span aria-hidden="true">{judged === shots.length ? '✓' : '○'}</span> Screenshots {judged} of {shots.length}</li>}
-        {m.decisions.map((x, n) => {
-          const done = !left.includes(partId(x.key));
-          const a = draft.decisions[x.key];
-          return (
-            <li key={x.key} className={done ? 'done' : ''}>
-              <button className="link" onClick={() => jump(partId(x.key))}><span aria-hidden="true">{done ? '✓' : '○'}</span> {m.preset === 'question' ? 'Your pick' : plainColours(x.title)}{done && a?.pick ? `: ${a.pick}` : done ? ': other' : ''}</button>
-            </li>
-          );
-        })}
-        {m.signOff && (
-          <li className={left.includes('sign-off') ? '' : 'done'}>
-            <button className="link" onClick={() => jump('sign-off')}><span aria-hidden="true">{left.includes('sign-off') ? '○' : '✓'}</span> Sign-off{draft.signOff.verdict && !left.includes('sign-off') ? `: ${draft.signOff.verdict === 'accept' ? 'Accepted' : 'Changes needed'}` : ''}</button>
-          </li>
-        )}
-      </ul>
-      <label className="lbl" htmlFor={`req-note-${q.id}`}>Note to the asker</label>
-      <textarea {...typing} id={`req-note-${q.id}`} ref={noteRef} className="box" placeholder="Optional" value={draft.note} onChange={(e) => setDraft({ ...draft, note: e.target.value })} />
-      {draftStatus}
-      <div className="send">
-        {sendButton()}
-        {left.length > 0 && <span className="muted">needs {left.length} more</span>}
+  // "Your answer" as one bar floating at the bottom of the question, at every width (issue #682; Martin approved the
+  // mockup, question #2612): what is still open as a short checklist that jumps to each part, the note, Send with
+  // "needs N more", and Withdraw under "…". It sticks to the bottom of the scrolling question, so it stays in view, and
+  // comes to rest under the last block at the end; the scroll area keeps its height free (below) so nothing that is
+  // scrolled or tabbed to lands under it.
+  const bar: ReactNode = open && (
+    <div ref={barRef} className="req-bar" role="group" aria-label="Your answer">
+      <div className="req-bar-card">
+        <div className="req-bar-top">
+          <h4 className="req-head">Your answer</h4>
+          <ul className="req-parts">
+            {shots.length > 0 && (
+              <li className={judged === shots.length ? 'done' : ''}>
+                <button className="req-part" onClick={() => { const first = shots.findIndex((_, i) => !draft.judged[i]?.verdict); setShotsAt(first < 0 ? 0 : first); }}><span aria-hidden="true">{judged === shots.length ? '✓' : '○'}</span> Screenshots {judged} of {shots.length}</button>
+              </li>
+            )}
+            {m.decisions.map((x) => {
+              const done = !left.includes(partId(x.key));
+              const a = draft.decisions[x.key];
+              return (
+                <li key={x.key} className={done ? 'done' : ''}>
+                  <button className="req-part" onClick={() => jump(partId(x.key))}><span aria-hidden="true">{done ? '✓' : '○'}</span> {m.preset === 'question' ? 'Your pick' : plainColours(x.title)}{done && a?.pick ? `: ${a.pick}` : done ? ': other' : ''}</button>
+                </li>
+              );
+            })}
+            {m.signOff && (
+              <li className={left.includes('sign-off') ? '' : 'done'}>
+                <button className="req-part" onClick={() => jump('sign-off')}><span aria-hidden="true">{left.includes('sign-off') ? '○' : '✓'}</span> Sign-off{draft.signOff.verdict && !left.includes('sign-off') ? `: ${draft.signOff.verdict === 'accept' ? 'Accepted' : 'Changes needed'}` : ''}</button>
+              </li>
+            )}
+          </ul>
+          {/* On a phone "needs N more" moves up here, to leave the note its width; wider it stays beside Send. */}
+          {left.length > 0 && <span className="muted req-left req-left-top">needs {left.length} more</span>}
+          {draftStatus}
+        </div>
+        <div className="req-bar-row">
+          <textarea {...typing} id={`req-note-${q.id}`} ref={noteRef} rows={1} className="box" aria-label="Note to the asker" placeholder={narrow ? 'Note (optional)' : 'Note to the asker (optional)'} value={draft.note} onChange={(e) => setDraft({ ...draft, note: e.target.value })} />
+          <div className="req-bar-send">
+            {left.length > 0 && <span className="muted req-left req-left-send">needs {left.length} more</span>}
+            <button className="primary" disabled={busy} aria-disabled={left.length > 0} aria-keyshortcuts={sendShortcut} aria-label={left.length ? `Send answer (${left.length} still to answer)` : 'Send answer'} onClick={() => void send()}>Send answer</button>
+            <div className="req-more">
+              <button className="req-more-button" aria-label="More" title="More" aria-haspopup="true" aria-expanded={moreOpen} onClick={() => setMoreOpen(!moreOpen)}>…</button>
+              {moreOpen && <div className="req-more-menu"><Withdraw busy={busy} onWithdraw={() => void withdraw()} /></div>}
+            </div>
+          </div>
+        </div>
+        {err ? <p className="status error" role="status">{err}</p> : <span className="muted send-hint"><kbd>{mac ? '⌘' : 'Ctrl'}</kbd>+<kbd>Enter</kbd> sends · <kbd>N</kbd> note</span>}
       </div>
-      <span className="muted send-hint"><kbd>{mac ? '⌘' : 'Ctrl'}</kbd>+<kbd>Enter</kbd> sends</span>
-      {err && <p className="status error" role="status">{err}</p>}
-      <Withdraw busy={busy} onWithdraw={() => void withdraw()} />
-    </aside>
+    </div>
   );
 
   return (
@@ -531,7 +589,7 @@ Note: `))?.key ?? null
           <button disabled={idx < 0 || idx >= list.length - 1} aria-label="Next" title="Next (→)" onClick={() => step(1)}>→</button>
         </div>
       ), q)}
-      <div className={`desk${shotsAt !== null || evidenceShown !== null ? ' locked' : ''}`}>
+      <div ref={deskRef} className={`desk${shotsAt !== null || evidenceShown !== null ? ' locked' : ''}`}>
         <div className="req">
           <div className="req-blocks">
             {contextBlock}
@@ -541,10 +599,6 @@ Note: `))?.key ?? null
             {doneBlock}
             {/* Ask about this (issue #575): a read-only side chat with a fork of the asker; folded once answered. */}
             <SideChat questionId={q.id} open={open && q.addressedTo === 'user'} nameOf={nameOf} userName={props.userName} md={md} />
-            {/* On a phone the note opens from the bar; on a wide screen it is in the rail. */}
-            {open && noteOpen && <section className="req-block req-phone-note"><label className="lbl">Note to the asker</label>{noteBox}</section>}
-            {/* The rail's draft line and Withdraw, which a phone hides with the rail (acceptance round 1: Withdraw out of reach at 390 px). */}
-            {open && <div className="req-phone-only">{draftStatus}<Withdraw busy={busy} onWithdraw={() => void withdraw()} /></div>}
             {/* The short line first (issue #542, Done 5); the rest under it. Both hidden on a touch screen. */}
             {open && (
               <div className="keys req-keys" aria-hidden="true">
@@ -560,17 +614,9 @@ Note: `))?.key ?? null
               <span><kbd>←</kbd><kbd>→</kbd> previous / next request</span><span><kbd>C</kbd> conversation</span><span><kbd>S</kbd> sidebar</span>
             </div>
           </div>
-          {rail}
+          {bar}
         </div>
       </div>
-      {open && (
-        <div className="req-bar" role="group" aria-label="Your answer">
-          <span className={`send-pick${left.length ? '' : ' muted'}`}>{left.length ? `${left.length} to answer` : 'All answered'}{kinds.length ? <span className="muted"> · {kinds.join(', ')}</span> : null}</span>
-          <button className={`small${noteOpen ? ' on' : ''}`} aria-pressed={noteOpen} onClick={() => setNoteOpen(!noteOpen)}>Note</button>
-          {sendButton()}
-          {err && <span className="status" role="status">{err}</span>}
-        </div>
-      )}
       {judging && (
         <div ref={shotsView} className="req-large" role="dialog" aria-modal="true" aria-label="Screenshots" tabIndex={-1}>
           <ScreenshotView
