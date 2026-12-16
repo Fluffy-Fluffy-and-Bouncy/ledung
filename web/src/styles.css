@@ -2358,12 +2358,13 @@ button.link-button:hover:not(:disabled) { border: none; }
 .req-part span[aria-hidden] { color: var(--dot-waiting); }
 .req-parts li.done .req-part { border-color: var(--border); }
 .req-parts li.done .req-part span[aria-hidden] { color: var(--ok); }
-.req-bar-top .req-saved { margin-left: auto; }
+.req-bar-top .req-saved { margin-left: auto; font-size: 0.8em; }
 .req-bar-row { display: flex; align-items: flex-end; gap: 0.5rem; }
 .req-bar-row textarea.box { flex: 1; min-width: 0; min-height: 0; height: 2.3rem; resize: none; line-height: 1.4; padding: 0.42rem 0.6rem; }
 .req-bar-send { display: flex; align-items: center; gap: 0.5rem; flex: none; }
 .req-bar-send button.primary { height: 2.3rem; padding: 0 1rem; font-weight: 600; }
 .req-left { font-size: 0.85em; white-space: nowrap; }
+.req-left-top { display: none; }
 .req-more { position: relative; }
 .req-more-button { height: 2.3rem; width: 2.3rem; padding: 0; font-weight: 700; }
 /* Withdraw sits under "…", and still asks first (issue #173). */
@@ -2383,7 +2384,8 @@ button.link-button:hover:not(:disabled) { border: none; }
   .req-bar-card { border-radius: 10px 10px 0 0; border-left: 0; border-right: 0; border-bottom: 0; padding: 0.5rem 0.75rem calc(0.5rem + env(safe-area-inset-bottom, 0px)); }
   /* The label and "Draft saved" go on a phone, to keep the bar low (the group keeps the label as its name for a screen
      reader); a draft that couldn't be saved or read still shows. */
-  .req-bar-top .req-saved:not(.error), .req-bar-top .req-head, .req-left { display: none; }
+  .req-bar-top .req-saved:not(.error), .req-bar-top .req-head, .req-left-send { display: none; }
+  .req-left-top { display: inline; }
   .req-bar-row textarea.box { height: 2.6rem; }
   .req-bar-send button.primary { height: 2.6rem; }
   .req-more-button { height: 2.6rem; width: 2.6rem; }

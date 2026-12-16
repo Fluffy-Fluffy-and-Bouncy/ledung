@@ -560,12 +560,14 @@ Note: `))?.key ?? null
               </li>
             )}
           </ul>
+          {/* On a phone "needs N more" moves up here, to leave the note its width; wider it stays beside Send. */}
+          {left.length > 0 && <span className="muted req-left req-left-top">needs {left.length} more</span>}
           {draftStatus}
         </div>
         <div className="req-bar-row">
           <textarea {...typing} id={`req-note-${q.id}`} ref={noteRef} rows={1} className="box" aria-label="Note to the asker" placeholder={narrow ? 'Note (optional)' : 'Note to the asker (optional)'} value={draft.note} onChange={(e) => setDraft({ ...draft, note: e.target.value })} />
           <div className="req-bar-send">
-            {left.length > 0 && <span className="muted req-left">needs {left.length} more</span>}
+            {left.length > 0 && <span className="muted req-left req-left-send">needs {left.length} more</span>}
             <button className="primary" disabled={busy} aria-disabled={left.length > 0} aria-keyshortcuts={sendShortcut} aria-label={left.length ? `Send answer (${left.length} still to answer)` : 'Send answer'} onClick={() => void send()}>Send answer</button>
             <div className="req-more">
               <button className="req-more-button" aria-label="More" title="More" aria-haspopup="true" aria-expanded={moreOpen} onClick={() => setMoreOpen(!moreOpen)}>…</button>

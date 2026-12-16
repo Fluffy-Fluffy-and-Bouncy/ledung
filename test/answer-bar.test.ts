@@ -131,11 +131,11 @@ test('a question has one "Your answer" bar, inside the scrolling question, and n
 test('the bar shows what is left: "○ Your pick" and "needs 1 more", then "✓ Your pick: a" once picked', () => {
   open(plain, (view) => {
     assert.deepEqual(parts(view), ['○ Your pick']);
-    assert.equal(view.querySelector('.req-bar .req-left')?.textContent, 'needs 1 more');
+    assert.equal(view.querySelector('.req-bar .req-left-send')?.textContent, 'needs 1 more');
     assert.equal(view.querySelector('.req-bar button.primary')?.getAttribute('aria-disabled'), 'true');
     click(view.querySelector('.opts .opt'));
     assert.deepEqual(parts(view), ['✓ Your pick: a']);
-    assert.equal(has(view, '.req-bar .req-left'), false, 'nothing left to answer');
+    assert.equal(has(view, '.req-bar .req-left'), false, 'nothing left to answer, in either place');
     assert.equal(view.querySelector('.req-bar button.primary')?.getAttribute('aria-disabled'), 'false');
   });
 });
@@ -143,11 +143,11 @@ test('the bar shows what is left: "○ Your pick" and "needs 1 more", then "✓ 
 test('several decisions, a sign-off and screenshots each have a line in the bar\'s checklist', () => {
   open(mixed, (view) => {
     assert.deepEqual(parts(view), ['○ Screenshots 0 of 2', '○ Badge colour', '○ Where the list goes', '○ Sign-off']);
-    assert.equal(view.querySelector('.req-bar .req-left')?.textContent, 'needs 3 more');
+    assert.equal(view.querySelector('.req-bar .req-left-send')?.textContent, 'needs 3 more');
     click(view.querySelector('[data-part="d:list"] .opt:nth-child(2)'));
     click([...view.querySelectorAll('[data-part="sign-off"] button')].find((b) => b.textContent?.includes('Accepted')));
     assert.deepEqual(parts(view), ['○ Screenshots 0 of 2', '○ Badge colour', '✓ Where the list goes: b', '✓ Sign-off: Accepted']);
-    assert.equal(view.querySelector('.req-bar .req-left')?.textContent, 'needs 1 more');
+    assert.equal(view.querySelector('.req-bar .req-left-send')?.textContent, 'needs 1 more');
   });
 });
 
@@ -170,7 +170,12 @@ test('the bar floats: stuck to the bottom of the scrolling page, shown at every 
   const css = readFileSync(path.join(root, 'web', 'src', 'styles.css'), 'utf8');
   const rule = (selector: string) => [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].filter((m) => m[1]!.split(',').some((s) => s.trim() === selector)).map((m) => m[2]!);
   assert.ok(rule('.req-bar').some((body) => /position:\s*sticky/.test(body) && /bottom:\s*0/.test(body)), '.req-bar sticks to the bottom');
-  assert.ok(!rule('.req-bar').some((body) => /display:\s*none/.test(body)), 'no width hides the bar');
+  // Any rule whose selector ends in the bar, at any width: none hides it. The same probe finds the phone's hidden
+  // "needs N more" beside Send, so it can see a hidden rule when there is one.
+  const ending = (last: string) => [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].filter((m) => m[1]!.split(',').some((s) => s.trim().split(/\s+/).pop() === last)).map((m) => m[2]!);
+  const hides = (bodies: string[]) => bodies.some((body) => /display:\s*none/.test(body));
+  assert.equal(hides(ending('.req-left-send')), true, 'the probe finds a hidden rule where there is one');
+  assert.equal(hides(ending('.req-bar')), false, 'no width hides the bar');
   assert.deepEqual(rule('.req-rail'), [], 'no rail rules are left');
   assert.ok(rule('.request-view .desk').some((body) => /scroll-padding-bottom:[^;]*var\(--req-bar-h/.test(body)), 'the page keeps the bar\'s height free');
 });
