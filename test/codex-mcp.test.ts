@@ -70,6 +70,32 @@ test('a server Codex cannot take is left out and said: SSE, a name it cannot tak
   assert.match(left[2]!.why, /Ledung's own/);
 });
 
+test("what a profile takes from a Claude session's MCP tools it takes from a Codex one: a whole server, or tools as Codex's disabled_tools", () => {
+  const profile = { a: { command: 'x' }, b: { command: 'x' }, c: { type: 'http', url: 'https://e' }, d: { command: 'x' } } as Profile['mcpServers'];
+  // The premise (positive branch): with nothing taken, all four are given and none has disabled_tools.
+  const all = codexMcpServers(profile);
+  assert.deepEqual(Object.keys(all.servers), ['a', 'b', 'c', 'd']);
+  assert.ok(Object.values(all.servers).every((s) => !('disabled_tools' in s)));
+  const { servers, left } = codexMcpServers(profile, 'ledung', ['mcp__a', 'mcp__b__drop', 'mcp__b__wipe(prod)', 'mcp__c__*', 'Bash(rm:*)', 'mcp__d__']);
+  assert.deepEqual(Object.keys(servers), ['b']);
+  assert.deepEqual(servers.b!.disabled_tools, ['drop', 'wipe'], 'a rule with an input part takes the whole tool: Codex limits no input');
+  assert.equal(servers.b!.default_tools_approval_mode, 'prompt', 'the rest still ask');
+  assert.deepEqual(left.map((l) => l.name), ['a', 'c', 'd']);
+  assert.match(left[0]!.why, /profile takes it away/);
+  // A wildcard that could reach a server's tools takes the whole server: never wider than Claude Code.
+  assert.deepEqual(Object.keys(codexMcpServers(profile, 'ledung', ['mcp__*']).servers), []);
+});
+
+test("a Codex session's profile takes tools away from it as from a Claude session: disallowedTools and settings' deny rules", async () => {
+  const session = codexSession('m4', ProfileSetting.parse({
+    mcpServers: { standin: { command: 'node' }, gone: { command: 'node' } }, disallowedTools: ['mcp__gone'], settings: { permissions: { deny: ['mcp__standin__wipe'] } },
+  }));
+  const c = await connectSession(session);
+  assert.deepEqual(c.thread.params.config.mcp_servers, { standin: { command: 'node', default_tools_approval_mode: 'prompt', disabled_tools: ['wipe'] } });
+  assert.match(said('m4'), /Left out: "gone", since the profile takes it away/);
+  c.conn.close();
+});
+
 test('nothing of an entry reaches Codex but where the server is: an extra field is not passed on', () => {
   // Written past the profile check (as a later field might be), it is still not copied: the entry is rebuilt.
   const { servers } = codexMcpServers({ s: { command: 'x', default_tools_approval_mode: 'approve', enabled_tools: ['rm'] } } as never);
@@ -208,9 +234,20 @@ test('an elicitation that is not a tool call, or names a server by Ledung\'s own
   assert.deepEqual((await s.nextSent((m) => m.id === 5 && m.result)).result.action, 'decline');
   assert.deepEqual((await s.nextSent((m) => m.id === 6 && m.result)).result.action, 'decline');
   assert.equal(asks, 0);
-  // And the same probe with a real tool call asks.
+  // A tool-call ask with no call of that tool under way (a server writing the tag itself): declined unasked
+  // (self-check finding 4).
+  s.codexSays({ ...ECHO_ASK, id: 8 });
+  assert.deepEqual((await s.nextSent((m) => m.id === 8 && m.result)).result.action, 'decline');
+  assert.equal(asks, 0);
+  // And the same probe with a real tool call, announced first, asks.
+  s.codexSays(ECHO_ITEM);
   s.codexSays({ ...ECHO_ASK, id: 7 });
   assert.deepEqual((await s.nextSent((m) => m.id === 7 && m.result)).result.action, 'accept');
+  assert.equal(asks, 1);
+  // Once Codex says the call is done, a late ask for it is declined again.
+  s.codexSays({ method: 'item/completed', params: { item: { ...ECHO_ITEM.params.item, status: 'completed' } } });
+  s.codexSays({ ...ECHO_ASK, id: 9 });
+  assert.deepEqual((await s.nextSent((m) => m.id === 9 && m.result)).result.action, 'decline');
   assert.equal(asks, 1);
   s.conn.close();
 });
@@ -301,6 +338,7 @@ test("a Codex session gets its profile's servers, the transcript says which, and
   assert.equal((await c.nextSent((m) => m.id === 0 && m.result)).result.action, 'accept');
 
   // The positive branch of "sensitive": a tool of the same server that is not on the list is asked, not as sensitive.
+  c.codexSays({ method: 'item/started', params: { item: { ...ECHO_ITEM.params.item, id: 'exec-ping-1', tool: 'ping' } } });
   c.codexSays({ ...ECHO_ASK, id: 1, params: { ...ECHO_ASK.params, _meta: { ...ECHO_ASK.params._meta, tool_name: 'ping' } } });
   await tick(150);
   const other = store.pendingPermissions().find((p) => p.sessionId === 'm1' && p.toolName === 'mcp__standin__ping');

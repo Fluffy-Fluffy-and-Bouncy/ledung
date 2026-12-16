@@ -723,6 +723,7 @@ export class CodexConnection implements AgentConnection {
     if (m.method === 'item/started' && m.params?.item?.type === 'fileChange') this.patches.set(m.params.item.id, m.params.item.changes);
     if (m.method === 'item/fileChange/patchUpdated' && m.params?.itemId) this.patches.set(m.params.itemId, m.params.changes);
     // An MCP call's item comes before its approval, which names only the server and the tool (issue #610).
+    if (m.method === 'item/completed' && m.params?.item?.type === 'mcpToolCall') this.mcpCalls.delete(`${m.params.item.server}\u0000${m.params.item.tool}`);
     if (m.method === 'item/started' && m.params?.item?.type === 'mcpToolCall') this.mcpCalls.set(`${m.params.item.server}\u0000${m.params.item.tool}`, m.params.item.id);
     // Codex settled a request itself (an interrupted turn): the prompt for it goes.
     if (m.method === 'serverRequest/resolved') this.answering.get(JSON.stringify(m.params?.requestId))?.abort();
@@ -811,6 +812,14 @@ export class CodexConnection implements AgentConnection {
         const call = mcpToolApproval(p);
         // A server by Ledung's tools' own name would pass as them, unasked (unaskedTool): never one of theirs.
         if (!call || call.server.toLowerCase() === this.start.tools.name.toLowerCase()) return { result: elicitationAnswer(false) };
+        // Only for a call Codex announced (self-check finding 4): a server's own elicitation could carry the same tag
+        // and name any tool, so one with no started call of that tool is declined unasked. After a Ledung restart the
+        // announcement is gone, and the waiting call is declined: the session is told at its next prompt.
+        const itemId = this.mcpCalls.get(`${call.server}\u0000${call.tool}`);
+        if (!itemId) {
+          this.told.push(`Ledung declined the call of ${ledungToolName(call.server, call.tool)} unasked: Codex asked about it with no call of it under way (after a Ledung restart, ask again).`);
+          return { result: elicitationAnswer(false) };
+        }
         const toolName = ledungToolName(call.server, call.tool);
         if (!exercised610) {
           exercised610 = true;
@@ -818,7 +827,7 @@ export class CodexConnection implements AgentConnection {
         }
         const answer = await this.start.onPermission(toolName, call.input, {
           signal, decisionReason: call.message || undefined, requestId: `codex-mcp:${p.turnId ?? ''}:${requestKey}`,
-          toolUseID: this.mcpCalls.get(`${call.server}\u0000${call.tool}`), choices: { session: false, denyEndsTurn: false },
+          toolUseID: itemId, choices: { session: false, denyEndsTurn: false },
         });
         this.tellDeclined(answer, `the call of ${toolName}`, signal);
         return { result: elicitationAnswer(answer.behavior === 'allow') };

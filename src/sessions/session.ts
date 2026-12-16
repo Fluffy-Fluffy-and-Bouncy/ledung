@@ -1823,7 +1823,8 @@ export class Session {
     };
     if (this.attachTo && !extra.reattachThread) throw new Error('The Codex thread this session ran is not known, so it cannot be reconnected.');
     // Its profile's MCP servers (issue #610), each tool asked; given at each thread's start, resume and clear.
-    const mcp = codexMcpServers(this.profile?.mcpServers, LEDUNG_SERVER);
+    const denyRules = (this.profile?.settings as { permissions?: { deny?: unknown } } | undefined)?.permissions?.deny;
+    const mcp = codexMcpServers(this.profile?.mcpServers, LEDUNG_SERVER, [...(this.profile?.disallowedTools ?? []), ...(Array.isArray(denyRules) ? denyRules.filter((r): r is string => typeof r === 'string') : [])]);
     extra.mcpServers = mcp.servers;
     if (!this.attachTo) this.noteCodexMcp(mcp);
     // A manager's commands pass Ledung's hook (issue #631). A reattached app-server keeps the hook it started with; the

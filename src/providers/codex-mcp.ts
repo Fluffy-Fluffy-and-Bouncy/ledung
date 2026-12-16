@@ -31,9 +31,10 @@ export interface CodexMcpServers {
  * person's own setup, and for Codex that is their Codex folder, which card 1 (#603) keeps out. A server Codex can't
  * run (SSE, which Codex doesn't speak, or a name it can't take) is left out, and said.
  */
-export function codexMcpServers(profileServers: Profile['mcpServers'] | undefined, ledung = 'ledung'): CodexMcpServers {
+export function codexMcpServers(profileServers: Profile['mcpServers'] | undefined, ledung = 'ledung', taken: readonly string[] = []): CodexMcpServers {
   const out: CodexMcpServers = { servers: {}, left: [] };
   if (!profileServers || typeof profileServers !== 'object') return out;
+  const off = takenTools(taken);
   for (const [name, s] of Object.entries(profileServers)) {
     if (!SERVER_NAME.test(name)) {
       out.left.push({ name, why: 'Codex takes a server name of letters, digits, "_" and "-" only' });
@@ -44,19 +45,41 @@ export function codexMcpServers(profileServers: Profile['mcpServers'] | undefine
       out.left.push({ name, why: "it is Ledung's own tools' name" });
       continue;
     }
+    // What the profile takes away from a Claude session takes it from a Codex one too (self-check finding 1): the whole
+    // server, or its tools as Codex's disabled_tools, which Ledung writes itself (a profile may not).
+    if (off.server(name)) {
+      out.left.push({ name, why: 'the profile takes it away (disallowedTools or a deny rule)' });
+      continue;
+    }
+    const disabled = off.tools(name);
+    const ask = { default_tools_approval_mode: CODEX_MCP_APPROVAL, ...(disabled.length ? { disabled_tools: disabled } : {}) };
     // Field by field, never the entry as written: nothing in it reaches Codex but where the server is.
     if ('command' in s) {
       out.servers[name] = {
-        command: s.command, ...(s.args?.length ? { args: s.args } : {}), ...(s.env && Object.keys(s.env).length ? { env: s.env } : {}),
-        default_tools_approval_mode: CODEX_MCP_APPROVAL,
+        command: s.command, ...(s.args?.length ? { args: s.args } : {}), ...(s.env && Object.keys(s.env).length ? { env: s.env } : {}), ...ask,
       };
     } else if (s.type === 'http') {
-      out.servers[name] = { url: s.url, ...(s.headers && Object.keys(s.headers).length ? { http_headers: s.headers } : {}), default_tools_approval_mode: CODEX_MCP_APPROVAL };
+      out.servers[name] = { url: s.url, ...(s.headers && Object.keys(s.headers).length ? { http_headers: s.headers } : {}), ...ask };
     } else {
       out.left.push({ name, why: 'Codex speaks to MCP servers over stdio and streamable HTTP, not SSE' });
     }
   }
   return out;
+}
+
+/**
+ * The MCP tools a profile takes away (its disallowedTools and its settings' permissions.deny, as Claude Code reads
+ * them): `mcp__<server>` or `mcp__<server>__*` the whole server, `mcp__<server>__<tool>` one tool; a rule with a
+ * "(…)" part limits a call's input, which Codex can't, so it is read as the whole tool. Any other wildcard that could
+ * name a server's tools takes the whole server: narrower than Claude Code might be, never wider.
+ */
+export function takenTools(rules: readonly string[]): { server: (name: string) => boolean; tools: (name: string) => string[] } {
+  const names = rules.map((r) => r.trim().replace(/\(.*$/s, '')).filter((r) => r.toLowerCase().startsWith('mcp__') || r.includes('*'));
+  const glob = (r: string) => new RegExp(`^${r.split('*').map((x) => x.replace(/[.+?^${}()|[\]\\]/g, '\\$&')).join('.*')}$`);
+  return {
+    server: (name) => names.some((r) => r === `mcp__${name}` || r === `mcp__${name}__*` || r === `mcp__${name}__` || (r.includes('*') && glob(r).test(`mcp__${name}__x`))),
+    tools: (name) => [...new Set(names.filter((r) => !r.includes('*') && r.startsWith(`mcp__${name}__`) && r.length > `mcp__${name}__`.length).map((r) => r.slice(`mcp__${name}__`.length)))],
+  };
 }
 
 /** A tool call Codex asks the person about (an elicitation tagged mcp_tool_call), or null for any other elicitation. */
