@@ -2575,7 +2575,7 @@ export class Session {
     if (opts.requestId && this.store.pendingPermissionByRequest(this.id, opts.requestId)) return this.onPermission(toolName, this.codexJudged(toolName, asked).input, opts);
     // Not yet a prompt, but held by a pause or usage stop or in the grants: a Pause withdraws it too (self-check of #679).
     const key = {};
-    this.gated.set(key, judgedCall(toolName, this.codexJudged(toolName, asked).input));
+    this.gated.set(key, { call: judgedCall(toolName, this.codexJudged(toolName, asked).input), signal: opts.signal });
     try {
       return await this.codexGateChecks(toolName, asked, opts);
     } finally {
@@ -2585,8 +2585,8 @@ export class Session {
     }
   }
 
-  /** Codex requests in the gate (codexGate), by the call each names. */
-  private readonly gated = new Map<object, string>();
+  /** Codex requests in the gate (codexGate): the call each names, and its signal (aborted once Codex dropped it). */
+  private readonly gated = new Map<object, { call: string; signal: AbortSignal }>();
   /** Requests the gate answered (codexGate): one still unanswered at a pause's interrupt, Codex drops (#679). */
   private readonly gatePassed = new WeakSet<object>();
 
@@ -3634,7 +3634,8 @@ export class Session {
     const prompts = [...this.pending.values()].map((p) => judgedCall(p.toolName, p.input));
     // Requests not yet answered in the gate (held by a usage stop, in the grants, before their prompt): the ones still
     // unanswered when the interrupt is done Codex drops, so they don't run either (self-check of #679, finding 1).
-    const inGate = [...this.gated];
+    // Not one an earlier pause's turn already dropped, still waiting on a usage stop (self-check of #679, round 2).
+    const inGate = [...this.gated].filter(([, g]) => !g.signal.aborted);
     let why: string | null = null;
     try {
       if (!(await this.interrupt())) why = 'no running turn was found';
@@ -3654,7 +3655,7 @@ export class Session {
     this.quietedReply = null;
     // Stopped meanwhile (self-check finding 3): no note about a pause that no longer applies.
     if (this.stopping) return;
-    const withdrawn = [...prompts, ...inGate.filter(([key]) => !this.gatePassed.has(key)).map(([, call]) => call)];
+    const withdrawn = [...prompts, ...inGate.filter(([key]) => !this.gatePassed.has(key)).map(([, g]) => g.call)];
     this.store.addInbox(this.id, 'ledung', pausedTurnNote(by, withdrawn));
     if (withdrawn.length && !pausedPromptExercised) {
       pausedPromptExercised = true;
