@@ -821,7 +821,13 @@ export class CodexConnection implements AgentConnection {
         // Only for a call Codex announced (self-check finding 4): a server's own elicitation could carry the same tag
         // and name any tool, so one with no started call of that tool is declined unasked. After a Ledung restart the
         // announcement is gone, and the waiting call is declined: the session is told at its next prompt.
-        const itemId = this.mcpCalls.get(`${call.server}\u0000${call.tool}`)?.[0];
+        // The oldest announced call not yet asked about, taken off the list as its ask is taken (code review of PR #698,
+        // finding 3): a later ask of the same tool is shown under its own call, never one already answered.
+        const callKey = `${call.server}\u0000${call.tool}`;
+        const waiting = this.mcpCalls.get(callKey) ?? [];
+        const itemId = waiting.shift();
+        if (waiting.length) this.mcpCalls.set(callKey, waiting);
+        else this.mcpCalls.delete(callKey);
         if (!itemId) {
           this.told.push(`Ledung declined the call of ${ledungToolName(call.server, call.tool)} unasked: Codex asked about it with no call of it under way (after a Ledung restart, ask again).`);
           return { result: elicitationAnswer(false) };
@@ -858,7 +864,7 @@ export class CodexConnection implements AgentConnection {
   /** What Ledung declined since the last prompt, and why (tellDeclined): said at the start of the next one. */
   private told: string[] = [];
 
-  /** The item of the MCP call under way, by server and tool, for its approval's card (issue #610). */
+  /** The MCP calls announced and not yet asked about, oldest first, by server and tool (issue #610). */
   private readonly mcpCalls = new Map<string, string[]>();
 
   /** A file change's changes, by item id, from item/started; its approval comes after it. */

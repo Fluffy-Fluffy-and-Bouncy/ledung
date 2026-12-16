@@ -92,15 +92,20 @@ test("what a profile takes from a Claude session's MCP tools it takes from a Cod
 });
 
 test("a Codex session's profile takes tools away from it as from a Claude session: disallowedTools and settings' deny rules", async () => {
+  // And its settings file's deny rules, the same layer a Claude session gets them in: a file in the project, read by
+  // the session's own start (code and test review of PR #698, finding 1), never set on the session by hand.
+  fs.writeFileSync(path.join(projectRoot, 'codex-profile.json'), JSON.stringify({ permissions: { deny: ['mcp__standin__nuke'] } }));
   const session = codexSession('m4', ProfileSetting.parse({
     mcpServers: { standin: { command: 'node' }, gone: { command: 'node' } }, disallowedTools: ['mcp__gone'], settings: { permissions: { deny: ['mcp__standin__wipe'] } },
+    settingsFile: 'codex-profile.json',
   }));
-  // And its settings file's deny rules, the same layer a Claude session gets them in (self-check round 2).
-  (session as unknown as { fileSettings: unknown }).fileSettings = { permissions: { deny: ['mcp__standin__nuke'] } };
   const c = await connectSession(session);
   assert.deepEqual(c.thread.params.config.mcp_servers, { standin: { command: 'node', default_tools_approval_mode: 'prompt', disabled_tools: ['wipe', 'nuke'] } });
   assert.match(said('m4'), /Left out: "gone", since the profile takes it away/);
   c.conn.close();
+  // A settings file that is missing stops the start, as a Claude start's does, rather than give the tools it takes.
+  const missing = codexSession('m5', ProfileSetting.parse({ mcpServers: { standin: { command: 'node' } }, settingsFile: 'no-such-file.json' }));
+  await assert.rejects(connectSession(missing), /settings file no-such-file\.json was not found/);
 });
 
 test('nothing of an entry reaches Codex but where the server is: an extra field is not passed on', () => {
@@ -219,6 +224,8 @@ test("Codex's ask about an MCP tool call is asked of Ledung under the tool's Cla
   answer({ behavior: 'allow', updatedInput: { text: 'hello' } });
   assert.deepEqual((await s.nextSent((m) => m.id === 0 && m.result)).result, { action: 'accept', content: {}, _meta: null });
 
+  // Each ask belongs to its own announced call: the second call is announced as Codex does.
+  s.codexSays({ ...ECHO_ITEM, params: { item: { ...ECHO_ITEM.params.item, id: 'exec-echo-2' } } });
   s.codexSays({ ...ECHO_ASK, id: 1 });
   await tick();
   answer({ behavior: 'deny', message: 'Not on production.' });
@@ -231,7 +238,9 @@ test("Codex's ask about an MCP tool call is asked of Ledung under the tool's Cla
 
 test('an elicitation that is not a tool call, or names a server by Ledung\'s own name, is declined unasked', async () => {
   let asks = 0;
-  const s = await opened({}, async () => { asks++; return { behavior: 'allow', updatedInput: {} }; });
+  /** The item each ask was shown under, in order. */
+  const shownUnder: (string | undefined)[] = [];
+  const s = await opened({}, async (_tool, _input, context) => { asks++; shownUnder.push(context.toolUseID); return { behavior: 'allow', updatedInput: {} }; });
   // The premise: the probe reads a tool-call ask, and only that.
   assert.ok(mcpToolApproval(ECHO_ASK.params));
   const input = { ...ECHO_ASK.params, _meta: null, message: 'Your API key?', requestedSchema: { type: 'object', properties: { key: { type: 'string' } } } };
@@ -251,20 +260,29 @@ test('an elicitation that is not a tool call, or names a server by Ledung\'s own
   s.codexSays({ ...ECHO_ASK, id: 7 });
   assert.deepEqual((await s.nextSent((m) => m.id === 7 && m.result)).result.action, 'accept');
   assert.equal(asks, 1);
-  // Two calls of the same tool at once: each asked under its own item, oldest first, and one finishing leaves the other.
+  assert.deepEqual(shownUnder, ['exec-echo-1']);
+  // Two calls of the same tool open at once (test review of PR #698, finding 2): each ask is shown under its own call,
+  // oldest first; the call already asked about (exec-echo-1, allowed and still running) is never shown again, so a third
+  // ask with no call left unasked is declined unasked (code review of PR #698, finding 3).
   s.codexSays({ ...ECHO_ITEM, params: { item: { ...ECHO_ITEM.params.item, id: 'exec-echo-2' } } });
   s.codexSays({ ...ECHO_ITEM, params: { item: { ...ECHO_ITEM.params.item, id: 'exec-echo-3' } } });
-  s.codexSays({ method: 'item/completed', params: { item: { ...ECHO_ITEM.params.item, id: 'exec-echo-1', status: 'completed' } } });
-  s.codexSays({ method: 'item/completed', params: { item: { ...ECHO_ITEM.params.item, id: 'exec-echo-2', status: 'completed' } } });
   s.codexSays({ ...ECHO_ASK, id: 10 });
-  assert.deepEqual((await s.nextSent((m) => m.id === 10 && m.result)).result.action, 'accept', 'the second call still open is asked');
-  assert.equal(asks, 2);
-  s.codexSays({ method: 'item/completed', params: { item: { ...ECHO_ITEM.params.item, id: 'exec-echo-3', status: 'completed' } } });
+  assert.deepEqual((await s.nextSent((m) => m.id === 10 && m.result)).result.action, 'accept');
+  assert.deepEqual(shownUnder, ['exec-echo-1', 'exec-echo-2'], 'the oldest open call, not the newest');
+  s.codexSays({ ...ECHO_ASK, id: 11 });
+  assert.deepEqual((await s.nextSent((m) => m.id === 11 && m.result)).result.action, 'accept');
+  assert.deepEqual(shownUnder, ['exec-echo-1', 'exec-echo-2', 'exec-echo-3']);
+  s.codexSays({ ...ECHO_ASK, id: 12 });
+  assert.deepEqual((await s.nextSent((m) => m.id === 12 && m.result)).result.action, 'decline', 'no call left unasked');
+  assert.equal(asks, 3);
+  // A call that finishes before its ask leaves the list too: a later ask is not shown under it.
+  s.codexSays({ ...ECHO_ITEM, params: { item: { ...ECHO_ITEM.params.item, id: 'exec-echo-4' } } });
+  s.codexSays({ method: 'item/completed', params: { item: { ...ECHO_ITEM.params.item, id: 'exec-echo-4', status: 'completed' } } });
   // Once Codex says the call is done, a late ask for it is declined again.
   s.codexSays({ method: 'item/completed', params: { item: { ...ECHO_ITEM.params.item, status: 'completed' } } });
   s.codexSays({ ...ECHO_ASK, id: 9 });
   assert.deepEqual((await s.nextSent((m) => m.id === 9 && m.result)).result.action, 'decline');
-  assert.equal(asks, 2);
+  assert.equal(asks, 3);
   s.conn.close();
 });
 
@@ -311,7 +329,8 @@ function codexSession(id: string, profile: Profile | undefined): Session {
   const session = new Session({
     info, store, publish: () => {}, userName: 'Simon', management: internals.management, away: new Away(store, () => {}), profile,
     sensitive: { commandPatterns: [], pathPatterns: [], mcpTools: ['mcp__standin__echo'] },
-    runner: { cwd: projectRoot, currentBranch: async () => null, launchSpec: () => ({}) } as never,
+    // The project's files as the local runner reads them: a profile's settings file is read from here.
+    runner: { cwd: projectRoot, currentBranch: async () => null, launchSpec: () => ({}), readProjectFile: (rel: string) => fs.promises.readFile(path.join(projectRoot, rel), 'utf8').catch(() => null) } as never,
     gate: { mayStart: () => true, started: () => {}, ended: () => {} },
     codex: { settings: () => ({ enabled: true }) as never, lockedFolders: () => [] },
   });

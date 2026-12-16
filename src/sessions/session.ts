@@ -1824,6 +1824,11 @@ export class Session {
     if (this.attachTo && !extra.reattachThread) throw new Error('The Codex thread this session ran is not known, so it cannot be reconnected.');
     // Its profile's MCP servers (issue #610), each tool asked; given at each thread's start, resume and clear.
     // Its deny rules from the profile's own settings and its settings file, the layer a Claude session gets them in.
+    // The file is read here, on every start, resume and reattach (code and test review of PR #698, finding 1): only a
+    // Claude start read it before. A missing or broken file stops the start, as a Claude one's does, rather than give
+    // the session tools the file takes away; a reattach reads it too, since a clear opens a new thread with them.
+    const file = this.profile?.settingsFile;
+    if (file) this.fileSettings = parseSettingsFile(file, await this.runner.readProjectFile(settingsFilePath(file)));
     const denyOf = (settings: unknown) => {
       const deny = (settings as { permissions?: { deny?: unknown } } | undefined)?.permissions?.deny;
       return Array.isArray(deny) ? deny.filter((r): r is string => typeof r === 'string') : [];
