@@ -9,6 +9,10 @@ together, are in [CHANGELOG.md](CHANGELOG.md). Online: https://projectledung.com
 ([docs/changes/README.md](docs/changes/README.md)); `npm run publish:dev` and `npm run publish:public` fold them in
 here under the version they publish, and push the result to main.
 
+## v6.31 — 2026-12-16 20:18 CET
+- A linked `.html` file opens in the file viewer as the live page, its scripts and buttons working, sandboxed so it can't reach Ledung or the network; "Phone width" tries it at a phone's width (#683)
+- `ask_user` takes an `.html` or `.htm` evidence file (up to 2 MB, kept when asked), shown live on the question page in the same sandbox, on a phone too (#683)
+
 ## v6.30 — 2026-12-16 19:10 CET
 - Waiting for you: "Your answer" is one bar floating at the bottom of a question, review or request at every width: what's left as a short checklist, the note, Send with "needs N more", and Withdraw under "…"; the right-hand column is gone and the question uses the full width (#682)
 
