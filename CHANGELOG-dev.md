@@ -9,6 +9,9 @@ together, are in [CHANGELOG.md](CHANGELOG.md). Online: https://projectledung.com
 ([docs/changes/README.md](docs/changes/README.md)); `npm run publish:dev` and `npm run publish:public` fold them in
 here under the version they publish, and push the result to main.
 
+## v6.35 — 2026-12-16 22:56 CET
+- Typing a note on a question on an iPhone no longer makes the question jump up and down with each key (#693)
+
 ## v6.34 — 2026-12-16 22:29 CET
 - On a phone, a question in Waiting for you has a one-row header ("← List", the arrows, "N of M waiting", go to conversation, close), and the page's banners fold into one line you tap to open (#692)
 
