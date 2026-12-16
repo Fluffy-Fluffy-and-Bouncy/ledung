@@ -105,21 +105,24 @@ function open<T>(q: ReturnType<typeof question>, look: (view: HTMLElement) => T)
     container.remove();
   }
 }
+// Page elements are compared as yes/no or text, never handed to assert whole: printing a happy-dom element in a failure
+// message walks its whole document and runs out of memory, so a red test hung instead of saying what was wrong.
+const has = (view: HTMLElement, selector: string) => view.querySelector(selector) !== null;
 const click = (el: Element | null | undefined) => { assert.ok(el, 'the control is there'); page.act(() => (el as HTMLElement).click()); };
 const parts = (view: HTMLElement) => [...view.querySelectorAll('.req-bar .req-part')].map((b) => b.textContent!.replace(/\s+/g, ' ').trim());
 
 test('a question has one "Your answer" bar, inside the scrolling question, and no rail beside it', () => {
   open(plain, (view) => {
-    assert.ok(view.querySelector('.request-view'), 'the request page is open');
-    assert.equal(view.querySelector('.req-rail'), null, 'the right-hand column is gone');
+    assert.ok(has(view, '.request-view'), 'the request page is open');
+    assert.equal(has(view, '.req-rail'), false, 'the right-hand column is gone');
     const bars = view.querySelectorAll('[aria-label="Your answer"]');
     assert.equal(bars.length, 1, 'one place to answer, at every width');
     const bar = bars[0]!;
     assert.ok(bar.classList.contains('req-bar'));
     // Inside the scroll area, after the blocks: so it can stick to its bottom and come to rest under the last block.
-    assert.ok(bar.closest('.desk'), 'the bar is in the scrolling question');
-    assert.ok(bar.previousElementSibling?.classList.contains('req-blocks'), 'it comes after the question\'s blocks');
-    assert.ok(bar.querySelector('textarea[aria-label="Note to the asker"]'), 'the note is in the bar');
+    assert.ok(bar.closest('.desk') !== null, 'the bar is in the scrolling question');
+    assert.ok(bar.previousElementSibling?.classList.contains('req-blocks') === true, 'it comes after the question\'s blocks');
+    assert.ok(bar.querySelector('textarea[aria-label="Note to the asker"]') !== null, 'the note is in the bar');
     assert.equal(view.querySelectorAll('textarea[aria-label="Note to the asker"]').length, 1, 'one note box, not a second one for phones');
     assert.ok([...bar.querySelectorAll('button')].some((b) => b.textContent === 'Send answer'), 'Send is in the bar');
   });
@@ -132,7 +135,7 @@ test('the bar shows what is left: "○ Your pick" and "needs 1 more", then "✓ 
     assert.equal(view.querySelector('.req-bar button.primary')?.getAttribute('aria-disabled'), 'true');
     click(view.querySelector('.opts .opt'));
     assert.deepEqual(parts(view), ['✓ Your pick: a']);
-    assert.equal(view.querySelector('.req-bar .req-left'), null, 'nothing left to answer');
+    assert.equal(has(view, '.req-bar .req-left'), false, 'nothing left to answer');
     assert.equal(view.querySelector('.req-bar button.primary')?.getAttribute('aria-disabled'), 'false');
   });
 });
@@ -151,13 +154,13 @@ test('several decisions, a sign-off and screenshots each have a line in the bar\
 test('Withdraw is under "…" in the bar, and still asks first', () => {
   open(plain, (view) => {
     const withdrawButtons = () => [...view.querySelectorAll('button')].filter((b) => /withdraw/i.test(b.textContent ?? ''));
-    assert.deepEqual(withdrawButtons(), [], 'no Withdraw on the page until "…" is opened');
+    assert.deepEqual(withdrawButtons().map((b) => b.textContent), [], 'no Withdraw on the page until "…" is opened');
     const more = view.querySelector('.req-bar button[aria-label="More"]');
     assert.equal(more?.getAttribute('aria-expanded'), 'false');
     click(more);
     assert.equal(more?.getAttribute('aria-expanded'), 'true');
     assert.deepEqual(withdrawButtons().map((b) => b.textContent), ['Withdraw…'], 'the menu holds Withdraw…');
-    assert.ok(withdrawButtons()[0]!.closest('.req-bar'), 'inside the bar');
+    assert.ok(withdrawButtons()[0]!.closest('.req-bar') !== null, 'inside the bar');
     click(withdrawButtons()[0]);
     assert.match(view.querySelector('.req-more-menu')?.textContent ?? '', /Withdraw it for the asker\?/, 'it asks before it withdraws');
   });
