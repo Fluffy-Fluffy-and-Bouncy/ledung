@@ -94,8 +94,6 @@ const WAITING_PUSH_MS = 1000;
 let exercised463 = false;
 /** Logged once, the first time a video goes out by Range (#520). */
 let exercised520 = false;
-/** Logged once, the first time a session's HTML page goes out (#683). */
-let exercised683 = false;
 
 /** Why linking refuses through the public name (#245 step 1: on the computer itself only). */
 const LINKED_HERE = 'Computers are linked and unlinked';
@@ -3213,10 +3211,6 @@ export class LedungServer {
       res.writeHead(status, { ...headers, 'Content-Type': 'text/plain; charset=utf-8', 'Content-Length': said.length });
       res.end(said);
       return;
-    }
-    if (!exercised683) {
-      exercised683 = true;
-      exercisedLine('EXERCISED #683 served a session\'s HTML page with the sandbox headers');
     }
     res.writeHead(200, { ...headers, 'Content-Type': 'text/html; charset=utf-8', 'Content-Length': found.bytes.length });
     res.end(found.bytes);
