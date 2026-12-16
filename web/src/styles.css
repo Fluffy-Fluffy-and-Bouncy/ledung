@@ -2381,8 +2381,9 @@ button.link-button:hover:not(:disabled) { border: none; }
      on-screen keyboard (--kb, issue #174), so the bar does too. */
   .req-bar { margin: 1rem -0.6rem 0; padding: 0; }
   .req-bar-card { border-radius: 10px 10px 0 0; border-left: 0; border-right: 0; border-bottom: 0; padding: 0.5rem 0.75rem calc(0.5rem + env(safe-area-inset-bottom, 0px)); }
-  /* The label goes on a phone, to keep the bar low; the group keeps it as its name for a screen reader. */
-  .req-bar-top .req-saved, .req-bar-top .req-head, .req-left { display: none; }
+  /* The label and "Draft saved" go on a phone, to keep the bar low (the group keeps the label as its name for a screen
+     reader); a draft that couldn't be saved or read still shows. */
+  .req-bar-top .req-saved:not(.error), .req-bar-top .req-head, .req-left { display: none; }
   .req-bar-row textarea.box { height: 2.6rem; }
   .req-bar-send button.primary { height: 2.6rem; }
   .req-more-button { height: 2.6rem; width: 2.6rem; }
