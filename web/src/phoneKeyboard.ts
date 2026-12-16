@@ -136,14 +136,27 @@ export function followKeyboard(win: KeyboardWindow): void {
       else root.style.removeProperty('--kb');
     }
     // iOS scrolls the page to bring the focused box up; once the shell ends above the keyboard that only hides the top.
-    if (inset && (win.scrollY > 0 || vv.offsetTop > 0)) win.scrollTo(0, 0);
+    // Not while a note is being typed once the keyboard has settled (#693): iOS moves the page to the caret on each
+    // key, and undoing that on every scroll it sends made the question jump up and down as Martin typed.
+    if (inset && (win.scrollY > 0 || vv.offsetTop > 0) && (settling > 0 || !typing)) win.scrollTo(0, 0);
+  };
+  // How many keyboard changes are still settling: a focus change or the visible part resizing opens a window of
+  // SETTLE_MS in which a pan is iOS bringing the box up, not a keystroke.
+  let settling = 0;
+  const settle = () => {
+    settling++;
+    win.setTimeout(() => { settling--; }, SETTLE_MS + 1);
   };
   // A focus change: at once (after the focus has moved on, so a field-to-field move is not read as none), and settled.
   const recheck = () => {
     win.setTimeout(update, 0);
     win.setTimeout(update, SETTLE_MS);
+    settle();
   };
-  vv.addEventListener('resize', update);
+  vv.addEventListener('resize', () => {
+    settle();
+    update();
+  });
   vv.addEventListener('scroll', update);
   doc.addEventListener('focusin', recheck);
   doc.addEventListener('focusout', recheck);

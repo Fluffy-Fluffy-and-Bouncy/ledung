@@ -17,6 +17,7 @@ import { draftParts, emptyRequestDraft, isEmptyDraft, nextOpen, onDraftChanged, 
 import { emptyDraft as emptyShotDraft, type ShotDraft } from '../shotDrafts.ts';
 import { requestKey } from '../requestKeys.ts';
 import { NARROW_QUERY } from '../sidebarSize.ts';
+import { growNote } from '../noteGrow.ts';
 import { usePlainTyping } from '../usePlainTyping.ts';
 import { useRoving } from '../roving.ts';
 import { onMac } from './MacroChips.tsx';
@@ -69,15 +70,6 @@ function useNarrow(): boolean {
     return () => mq.removeEventListener('change', on);
   }, []);
   return narrow;
-}
-
-/** The bar's note starts at one line and grows with what is typed, up to about seven, then scrolls (issue #682). */
-function growNote(el: HTMLTextAreaElement | null): void {
-  if (!el) return;
-  el.style.height = '';
-  if (!el.value) return;
-  el.style.height = 'auto';
-  el.style.height = `${Math.min(el.scrollHeight + 2, 168)}px`;
 }
 
 export function RequestPage({ ctx, item, list, onAnswered }: { ctx: DeskContext; item: Item; list: Item[]; onAnswered: (id: number) => void }) {
@@ -184,7 +176,8 @@ export function RequestPage({ ctx, item, list, onAnswered }: { ctx: DeskContext;
     return () => clearTimeout(t);
   }, [draft, loaded]);
 
-  useLayoutEffect(() => growNote(noteRef.current), [draft.note, narrow]);
+  // The bar's note starts at one line and grows with what is typed, up to about seven, then scrolls (issue #682).
+  useLayoutEffect(() => growNote(noteRef.current, deskRef.current), [draft.note, narrow]);
   // The scroll area keeps the bar's height free at its bottom (scroll-padding), so a part jumped to, a control tabbed
   // to or the last option scrolled into view never ends up under the bar (issue #682, Done 2).
   useEffect(() => {
