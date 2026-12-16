@@ -1,0 +1,413 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Mockup · "Your answer" as a floating bar (#682)</title>
+<style>
+/* Copied from web/src/styles.css (dark values only), so the mockup looks like the page. */
+:root {
+  --bg: #16181d; --panel: #1d2026; --panel-2: #252932; --text: #e3e6eb; --muted: #9aa1ad; --border: #333844;
+  --accent: #7aa2f7; --accent-text: #10131a; --user-bg: #23304a; --code-bg: #14161b;
+  --add-bg: #1d3324; --warn-bg: #3a2f17; --warn-border: #a37a1f; --danger: #f28b82; --ok: #81c995;
+  --dot-waiting: #f2b84b;
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+html, body { height: 100%; }
+body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+button, input, select, textarea { font: inherit; color: inherit; }
+button { background: var(--panel-2); border: 1px solid var(--border); border-radius: 6px; padding: 0.35rem 0.8rem; cursor: pointer; }
+button:hover:not(:disabled) { border-color: var(--accent); }
+button.primary { background: var(--accent); color: var(--accent-text); border-color: var(--accent); }
+button.small { font-size: 0.95em; padding: 0.15rem 0.55rem; }
+button.link { background: none; border: none; padding: 0; color: var(--accent); text-decoration: underline; cursor: pointer; font: inherit; }
+button.icon { flex: none; display: grid; place-items: center; width: 2rem; height: 2rem; padding: 0; color: var(--muted); }
+code { font-family: ui-monospace, "Cascadia Code", Consolas, Menlo, monospace; font-size: 0.92em; }
+kbd { font-family: ui-monospace, Consolas, Menlo, monospace; font-size: 0.85em; border: 1px solid var(--border); border-bottom-width: 2px; border-radius: 4px; padding: 0 0.35em; background: var(--panel); color: var(--muted); }
+.muted { color: var(--muted); }
+.chip { font-size: 0.75em; border: 1px solid var(--border); border-radius: 999px; padding: 0 0.45rem; font-weight: 500; }
+.to-answer-chip { border-color: var(--warn-border); color: var(--text); font-weight: 600; }
+.split { font-size: 0.72em; font-weight: 600; color: var(--dot-waiting); border: 1px solid var(--warn-border); border-radius: 999px; padding: 0 0.45rem; white-space: nowrap; }
+
+.waiting-view { height: 100%; display: flex; flex-direction: column; min-height: 0; }
+.desk-head { display: flex; align-items: center; gap: 0.6rem; padding: 0.6rem 1rem; border-bottom: 1px solid var(--border); background: var(--panel); flex-wrap: wrap; }
+.desk-head h2 { margin: 0; font-size: 1.05rem; }
+.desk-head .head-text .muted { font-size: 0.85em; }
+.qbar { display: flex; align-items: center; gap: 0.5rem; margin-left: auto; }
+.desk { flex: 1; overflow-y: auto; }
+
+.req { max-width: 900px; margin: 0 auto; padding: 1rem 1rem 0; }
+.req-blocks { display: flex; flex-direction: column; gap: 0.75rem; min-width: 0; }
+.req-block { display: flex; flex-direction: column; gap: 0.5rem; background: var(--panel); border: 1px solid var(--border); border-radius: 8px; padding: 0.75rem 0.9rem; min-width: 0; scroll-margin: 1rem; }
+.req-context { background: none; border: 0; padding: 0; }
+.req-head { margin: 0; font-size: 0.8rem; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); }
+.qhead { position: relative; display: flex; flex-direction: column; gap: 0.35rem; margin-top: 0.5rem; padding: 0.95rem 0.9rem 0.75rem; border: 1px solid var(--border); border-left: 4px solid #c49bf2; border-radius: 8px; background: color-mix(in srgb, #c49bf2 5%, var(--panel)); }
+.border-label { position: absolute; top: 0; left: 0.7rem; transform: translateY(-50%); padding: 0 0.35rem; border-radius: 4px; background: var(--bg); color: #c49bf2; font-size: 0.72rem; font-weight: 600; line-height: 1.3; white-space: nowrap; }
+.qhead .meta { display: flex; flex-wrap: wrap; gap: 0.3rem 0.5rem; align-items: center; font-size: 0.85em; }
+.qhead h3 { margin: 0; font-size: 1.25rem; line-height: 1.3; }
+.refs { display: flex; flex-wrap: wrap; gap: 0.3rem; }
+.block { display: flex; flex-direction: column; gap: 0.35rem; margin-top: 0.7rem; }
+.block > h4 { margin: 0; font-size: 0.8rem; font-weight: 600; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); display: flex; align-items: center; gap: 0.5rem; }
+.issue { background: var(--panel); border: 1px solid var(--border); border-radius: 8px; padding: 0.6rem 0.8rem; overflow-wrap: anywhere; }
+.issue p:first-child { margin-top: 0; } .issue p:last-child { margin-bottom: 0; }
+details.ev { background: var(--panel-2); border: 1px solid var(--border); border-radius: 8px; padding: 0.5rem 0.8rem; }
+details.ev summary { cursor: pointer; font-weight: 600; }
+pre.log { background: var(--code-bg); border: 1px solid var(--border); border-radius: 6px; padding: 0.5rem 0.7rem; overflow-x: auto; margin: 0.4rem 0 0; font-size: 12.5px; }
+.legend { display: flex; flex-wrap: wrap; gap: 0.2rem 0.9rem; font-size: 0.8em; color: var(--muted); }
+.opts { display: flex; flex-direction: column; gap: 1rem; }
+.opt { position: relative; display: grid; grid-template-columns: 1.9rem 1fr; gap: 0.15rem 0.7rem; width: 100%; text-align: left; background: var(--panel); border: 1.5px solid var(--border); border-radius: 8px; padding: 0.6rem 0.8rem; }
+.opt > :not(.k):not(.edge):not(.tag) { grid-column: 2; }
+.opt:hover { border-color: var(--muted); }
+.opt.on { border-color: var(--accent); background: var(--user-bg); outline: 2px solid var(--accent); }
+.opt .k { grid-row: 1 / 4; display: grid; place-items: center; width: 1.9rem; height: 1.9rem; border-radius: 6px; border: 1px solid var(--border); background: var(--bg); font-family: ui-monospace, Consolas, monospace; }
+.opt.on .k { background: var(--accent); color: var(--accent-text); border-color: var(--accent); }
+.opt .lab { font-weight: 600; display: flex; flex-wrap: wrap; gap: 0.2rem 0.5rem; align-items: baseline; }
+.opt .lab .letter { font-family: ui-monospace, Consolas, monospace; font-size: 0.8em; color: var(--muted); font-weight: 400; }
+.opt .det { color: var(--muted); font-size: 0.92em; }
+.opt .cost { font-size: 0.85em; color: var(--muted); }
+.opt .cost b { font-weight: 600; color: var(--text); }
+.opt .edge { position: absolute; inset: -1.5px; border: 2.5px solid var(--ok); border-radius: 8px; pointer-events: none; }
+.opt .tag { position: absolute; bottom: -0.75em; left: 50%; transform: translateX(-50%); font-size: 0.68em; font-weight: 600; text-transform: uppercase; letter-spacing: 0.05em; line-height: 1.4; color: var(--panel); background: var(--ok); border-radius: 999px; padding: 0 0.5rem; pointer-events: none; white-space: nowrap; }
+textarea.box { width: 100%; min-height: 4.2rem; resize: vertical; border: 1px solid var(--border); border-radius: 8px; padding: 0.45rem 0.6rem; background: var(--panel); color: inherit; font: inherit; }
+textarea.box:focus { border-color: var(--accent); outline: none; }
+.recs { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 0.6rem; }
+.rec-label { font-size: 0.8em; margin-bottom: 0.2rem; }
+.rec { background: var(--panel); border: 1px solid var(--border); border-left: 3px solid var(--ok); border-radius: 8px; padding: 0.45rem 0.7rem; }
+.rec .pick { font-weight: 600; }
+.req-decision { display: flex; flex-direction: column; gap: 0.7rem; }
+.req-decision + .req-decision { border-top: 1px solid var(--border); padding-top: 0.9rem; }
+.req-decision .opts-block > h4 { font-size: 0.95rem; text-transform: none; letter-spacing: 0; color: var(--text); }
+.send button.on, .signoff button.on { outline: 2px solid var(--text); outline-offset: 2px; }
+.signoff { display: flex; flex-wrap: wrap; gap: 0.5rem; }
+.signoff button.allow.on { background: var(--accent); color: var(--accent-text); border-color: var(--accent); }
+.signoff button.deny { color: var(--danger); }
+.signoff button.deny.on { background: var(--danger); color: var(--accent-text); border-color: var(--danger); }
+.keys { display: flex; flex-wrap: wrap; gap: 0.3rem 0.9rem; font-size: 0.8em; color: var(--muted); margin-top: 0.4rem; }
+.answered-box { background: var(--add-bg); border-radius: 8px; padding: 0.55rem 0.8rem; white-space: pre-wrap; }
+.flash { animation: flash 1.2s ease-out; }
+@keyframes flash { from { box-shadow: 0 0 0 3px var(--accent); } to { box-shadow: 0 0 0 3px transparent; } }
+
+/* ---- New in this mockup: "Your answer" as one bar floating at the bottom of the question (#682). ----
+   Sticky to the bottom of the scrolling question, so it floats over the text while you read, and at the end of the
+   page it comes to rest under the last block: it never covers the last option, the Other answer or the keys. */
+.ans-bar { position: sticky; bottom: 0; z-index: 5; margin: 1.2rem -0.4rem 0; padding: 0 0 0.75rem; background: linear-gradient(to bottom, transparent, var(--bg) 1rem); }
+.ans-card { display: flex; flex-direction: column; gap: 0.45rem; background: var(--panel); border: 1px solid var(--border); border-top: 2px solid var(--accent); border-radius: 10px; padding: 0.55rem 0.75rem; box-shadow: 0 -6px 24px rgb(0 0 0 / 0.45); }
+.ans-top { display: flex; align-items: center; gap: 0.4rem 0.6rem; flex-wrap: wrap; }
+.ans-label { font-size: 0.72rem; font-weight: 600; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); }
+.ans-parts { display: flex; flex-wrap: wrap; gap: 0.3rem; list-style: none; margin: 0; padding: 0; min-width: 0; }
+.ans-part { border-radius: 999px; padding: 0.05rem 0.6rem; font-size: 0.88em; background: var(--panel-2); border: 1px solid var(--warn-border); color: var(--text); white-space: nowrap; }
+.ans-part .mark { color: var(--dot-waiting); }
+.ans-part.done { border-color: var(--border); }
+.ans-part.done .mark { color: var(--ok); }
+.ans-saved { margin-left: auto; font-size: 0.8em; }
+.ans-row { display: flex; align-items: flex-end; gap: 0.5rem; }
+.ans-row textarea.box { flex: 1; min-width: 0; min-height: 0; height: 2.3rem; max-height: 10.5rem; resize: none; overflow-y: hidden; line-height: 1.4; padding: 0.42rem 0.6rem; }
+.ans-send { display: flex; align-items: center; gap: 0.5rem; flex: none; }
+.ans-send .primary { height: 2.3rem; padding: 0 1rem; font-weight: 600; }
+.ans-send .primary[aria-disabled="true"] { opacity: 0.5; }
+.ans-left { font-size: 0.85em; white-space: nowrap; }
+.ans-more { position: relative; }
+.ans-more > button { height: 2.3rem; width: 2.3rem; padding: 0; font-weight: 700; letter-spacing: 0.05em; }
+.ans-menu { position: absolute; right: 0; bottom: calc(100% + 0.35rem); min-width: 15rem; background: var(--panel-2); border: 1px solid var(--border); border-radius: 8px; padding: 0.35rem; box-shadow: 0 6px 24px rgb(0 0 0 / 0.5); display: flex; flex-direction: column; gap: 0.25rem; }
+.ans-menu[hidden] { display: none; }
+.ans-menu button { text-align: left; background: none; border: 0; padding: 0.4rem 0.6rem; }
+.ans-menu button:hover { background: var(--panel); }
+.ans-menu .danger { color: var(--danger); }
+.ans-menu .ask { padding: 0.4rem 0.6rem; background: var(--warn-bg); border: 1px solid var(--warn-border); border-radius: 6px; font-size: 0.9em; display: flex; flex-direction: column; gap: 0.4rem; }
+.ans-menu .ask div { display: flex; gap: 0.4rem; }
+.ans-menu .ask button { border: 1px solid var(--border); background: var(--panel); padding: 0.2rem 0.6rem; }
+.ans-status { font-size: 0.85em; color: var(--danger); margin: 0; }
+.ans-hint { font-size: 0.78em; }
+@media (pointer: coarse) { .ans-hint, .keys { display: none; } }
+
+/* Mockup controls only: not part of the design. */
+.mock { display: flex; flex-wrap: wrap; gap: 0.4rem 0.8rem; align-items: center; padding: 0.45rem 1rem; background: #2a2140; border-bottom: 1px dashed #9085e9; font-size: 0.82em; }
+.mock b { color: #c4bcff; }
+.mock button.on { border-color: #9085e9; background: #3a2f5c; }
+
+@media (max-width: 760px) {
+  .req { padding: 0.75rem 0.6rem 0; }
+  .desk-head { padding: 0.5rem 0.75rem; }
+  .desk-head .head-text .muted { display: none; }
+  .ans-bar { margin: 1rem -0.6rem 0; padding: 0; }
+  .ans-card { border-radius: 10px 10px 0 0; border-left: 0; border-right: 0; border-bottom: 0; padding: 0.5rem 0.75rem calc(0.5rem + env(safe-area-inset-bottom, 0px)); }
+  .ans-parts { max-width: 100%; }
+  .ans-part { max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+  .ans-saved { display: none; }
+  .ans-left { display: none; }
+  .waiting-view textarea { font-size: 16px; }
+  .ans-row textarea.box { height: 2.6rem; }
+  .ans-send .primary, .ans-more > button { height: 2.6rem; }
+  .ans-more > button { width: 2.6rem; }
+}
+</style>
+</head>
+<body>
+<div class="waiting-view">
+  <div class="mock" role="note">
+    <b>MOCKUP</b>
+    <span>Try:</span>
+    <button class="small on" data-scenario="question">A question (3 options)</button>
+    <button class="small" data-scenario="review">A review (2 decisions + sign-off)</button>
+    <button class="small" id="reset">Start over</button>
+    <span class="muted">Nothing is sent; no network.</span>
+  </div>
+  <div class="desk-head">
+    <div class="head-text"><h2>Waiting for you</h2> <span class="muted">1 of 3 waiting</span></div>
+    <div class="qbar"><button>← Queue</button><button aria-label="Previous">←</button><button aria-label="Next">→</button></div>
+  </div>
+  <div class="desk" id="desk">
+    <div class="req"><div class="req-blocks" id="blocks"></div>
+      <div class="ans-bar" role="group" aria-label="Your answer" id="bar"></div>
+    </div>
+  </div>
+</div>
+
+<script>
+// Two made-up requests. Everything here is invented for the mockup.
+const LONG = [
+  'The nightly import of the plant catalogue has been failing since Tuesday. It stops at row 4 112, where a supplier sent a price with a comma as the decimal mark, and the whole batch is rolled back, so the shop shows Monday\'s stock.',
+  'I can fix the parser in three ways, and they differ in what happens to the next odd row. Each is under the options below with what it costs. The manager has read the logs and picked one; the reason is under Opinions.',
+  'What I checked: the failing row and its neighbours, the last 30 nightly runs (27 green, 3 red, all three on this supplier), and whether any other supplier sends commas (none in the last 90 days).',
+  'Nothing is lost: the importer keeps the rejected file, and Monday\'s stock is still right for everything except this supplier\'s 212 lines.',
+  'Whichever you pick, I will add a test with the real failing row, and the import runs again tonight.'
+];
+const SCEN = {
+  question: {
+    kind: 'Question', id: 2731, label: 'Blocks a finished PR - Garden Shop', asker: 'Build: price parser',
+    title: 'How should the importer treat a price written with a comma?',
+    refs: ['#118', 'PR #120'],
+    decisions: [{ key: 'pick', title: 'Your pick', plain: true, opts: [
+      { k: 'a', lab: 'Read both marks', det: 'Accept 12,50 and 12.50 as the same price; a thousands mark is refused.', cost: '≈ 20 min, one parser change and a test.', pick: true },
+      { k: 'b', lab: 'Skip the row, import the rest', det: 'Rows that don\'t parse go to a report; the batch is no longer rolled back.', cost: '≈ 40 min; a bad row is quietly missing until someone reads the report.' },
+      { k: 'c', lab: 'Ask the supplier', det: 'Keep the strict parser and mail the supplier for a corrected file.', cost: 'No code; the shop stays a day behind until they answer.' },
+    ]}],
+    signOff: false,
+  },
+  review: {
+    kind: 'Review', id: 2732, label: 'Blocks a finished PR - Garden Shop', asker: 'Build: stock page',
+    title: 'Stock page: low-stock badge and the reorder list',
+    refs: ['#121', 'PR #124'],
+    decisions: [
+      { key: 'badge', title: 'Badge colour for low stock', opts: [
+        { k: 'a', lab: 'Amber', det: 'The warning colour the rest of the shop uses.', cost: 'None.', pick: true },
+        { k: 'b', lab: 'Red', det: 'Stronger, but red already means "out of stock".', cost: 'Two reds that mean different things.' },
+      ]},
+      { key: 'list', title: 'Where the reorder list goes', opts: [
+        { k: 'a', lab: 'Its own tab', det: 'Out of the way until you need it.', cost: '≈ 15 min.' },
+        { k: 'b', lab: 'Under the stock table', det: 'Always in view on the stock page.', cost: 'Pushes the table\'s end down on a phone.', pick: true },
+      ]},
+    ],
+    signOff: true,
+    issue: [
+      'The stock page now marks items that are running low and lists what to reorder. Two choices were left open while building it; both are below with the manager\'s pick.',
+      'What changed: a badge on every row under its reorder level, a reorder list grouped by supplier, and a CSV export of that list. The stock table itself is unchanged.',
+      'Tested: the page with 0, 1 and 240 low items, on a wide window and a phone; the export opened in a spreadsheet with the same rows.',
+      'Not tested: a supplier with no e-mail address on file, which the list shows as "no contact".',
+    ],
+  },
+};
+
+let scen = 'question';
+let st = null;
+const $ = (s, r = document) => r.querySelector(s);
+const esc = (s) => s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const fresh = () => ({ picks: {}, other: {}, signOff: null, note: '', sent: false, withdrawn: false, menu: false, asking: false, err: '' });
+
+function parts() {
+  const s = SCEN[scen];
+  const out = s.decisions.map((d) => {
+    const p = st.picks[d.key];
+    const done = p && (p !== 'other' || (st.other[d.key] || '').trim());
+    return { id: 'part-' + d.key, name: d.plain ? 'Your pick' : d.title, done: !!done, val: p === 'other' ? 'other' : p };
+  });
+  if (s.signOff) out.push({ id: 'part-signoff', name: 'Sign-off', done: !!st.signOff, val: st.signOff === 'accept' ? 'Accepted' : st.signOff === 'changes' ? 'Changes needed' : '' });
+  return out;
+}
+
+function renderBlocks() {
+  const s = SCEN[scen];
+  const open = !st.sent && !st.withdrawn;
+  const decisions = s.decisions.map((d) => {
+    const n = d.opts.length;
+    const opts = d.opts.map((o, i) => `
+      <button class="opt${st.picks[d.key] === o.k ? ' on' : ''}" role="radio" aria-checked="${st.picks[d.key] === o.k}" data-d="${d.key}" data-k="${o.k}" ${open ? '' : 'disabled'}>
+        <span class="k">${i + 1}</span>
+        <span class="lab"><span class="letter">${o.k}</span>${esc(o.lab)}</span>
+        <span class="det">${esc(o.det)}</span>
+        <span class="cost"><b>Cost</b> · ${esc(o.cost)}</span>
+        ${o.pick ? '<span class="edge"></span><span class="tag">Manager: Garden Shop</span>' : ''}
+      </button>`).join('');
+    const other = open ? `
+      <button class="opt${st.picks[d.key] === 'other' ? ' on' : ''}" role="radio" data-d="${d.key}" data-k="other">
+        <span class="k">${n + 1}</span><span class="lab">Other answer</span><span class="det">In your own words</span>
+      </button>` : '';
+    const otherBox = open && st.picks[d.key] === 'other'
+      ? `<textarea class="box" data-other="${d.key}" placeholder="Your answer, in your own words">${esc(st.other[d.key] || '')}</textarea>` : '';
+    const pick = d.opts.find((o) => o.pick);
+    return `<div class="req-decision" id="part-${d.key}">
+      <section class="block opts-block"><h4>${d.plain ? 'Options' : esc(d.title)}</h4>
+        <div class="legend"><span>Green border: Manager: Garden Shop's pick</span></div>
+        <div class="opts" role="radiogroup">${opts}${other}</div>${otherBox}
+      </section>
+      <section class="block"><h4>Opinions</h4><div class="recs"><div>
+        <div class="rec-label muted">Manager: Garden Shop</div>
+        <div class="rec"><div class="pick">${d.opts.indexOf(pick) + 1} · ${esc(pick.lab)}</div>
+        <div>${d.plain ? 'The comma is a real way to write a price, and this supplier will send it again; skipping rows hides the problem.' : 'Fits what the shop already does.'}</div></div>
+      </div></div></section>
+    </div>`;
+  }).join('');
+  const signOff = s.signOff ? `<section class="req-block" id="part-signoff"><h4 class="req-head">Sign-off</h4>
+    <div class="signoff"><button class="allow${st.signOff === 'accept' ? ' on' : ''}" data-sign="accept" ${open ? '' : 'disabled'}>Accepted</button>
+    <button class="deny${st.signOff === 'changes' ? ' on' : ''}" data-sign="changes" ${open ? '' : 'disabled'}>Changes needed</button></div></section>` : '';
+  const left = parts().filter((p) => !p.done).length;
+  const done = !open ? `<section class="req-block"><h4 class="req-head">${st.sent ? 'Answer' : 'Withdrawn'}</h4>
+    <div class="answered-box">${st.sent ? esc(parts().map((p) => `${p.name}: ${p.val}`).join('\n') + (st.note.trim() ? '\nNote: ' + st.note.trim() : '')) : 'Withdrawn'}</div>
+    <span class="muted">Mockup: press "Start over" at the top to try again.</span></section>` : '';
+  $('#blocks').innerHTML = `
+    <section class="req-block req-context">
+      <div class="qhead"><span class="border-label">${esc(s.label)}</span>
+        <div class="meta"><strong>${s.kind} #${s.id}</strong><span class="chip">Garden Shop</span>
+          <span class="muted">· <button class="link">${esc(s.asker)}</button> · asked 16:31</span></div>
+        <h3>${esc(s.title)}</h3>
+        <div class="refs">${open && parts().length > 1 && left ? `<span class="chip to-answer-chip">${left} to answer</span>` : ''}${s.refs.map((r) => `<span class="chip">${r}</span>`).join('')}</div>
+      </div>
+      <section class="block"><h4>The issue</h4><div class="issue">${(s.issue || LONG).map((p) => `<p>${esc(p)}</p>`).join('')}</div></section>
+    </section>
+    <section class="req-block"><h4 class="req-head">Evidence</h4>
+      <details class="ev" open><summary>What I checked</summary>
+        <pre class="log">nightly-import 2026-12-15 02:00  rows 4111 ok
+nightly-import 2026-12-15 02:00  row 4112: price "12,50" — not a number
+nightly-import 2026-12-15 02:00  batch rolled back (0 of 6 380 rows kept)
+grep -c ',' prices-*.csv (90 days, 14 suppliers): 3 files, all from this supplier</pre>
+      </details>
+    </section>
+    ${open ? `<section class="req-block">${decisions}</section>` : ''}
+    ${open ? signOff : ''}
+    ${done}
+    ${open ? `<div class="keys"><span><kbd>1</kbd>–<kbd>9</kbd> pick</span><span><kbd>N</kbd> note</span><span><kbd>⌘/Ctrl</kbd>+<kbd>Enter</kbd> send</span><span><kbd>Esc</kbd> back</span></div>` : ''}`;
+}
+
+function renderBar() {
+  const bar = $('#bar');
+  if (st.sent || st.withdrawn) { bar.innerHTML = ''; bar.hidden = true; return; }
+  bar.hidden = false;
+  const ps = parts();
+  const left = ps.filter((p) => !p.done);
+  const chips = ps.map((p) => `<li><button class="ans-part${p.done ? ' done' : ''}" data-jump="${p.id}" title="Go to it">
+      <span class="mark" aria-hidden="true">${p.done ? '✓' : '○'}</span> ${esc(p.name)}${p.done ? ': ' + esc(p.val) : ''}</button></li>`).join('');
+  bar.innerHTML = `<div class="ans-card">
+    <div class="ans-top">
+      <span class="ans-label">Your answer</span>
+      <ul class="ans-parts">${chips}</ul>
+      <span class="muted ans-saved">${st.note || Object.keys(st.picks).length ? 'Draft saved 16:42' : 'Draft kept as you go'}</span>
+    </div>
+    <div class="ans-row">
+      <textarea class="box" id="note" rows="1" aria-label="Note to the asker" placeholder="${innerWidth <= 760 ? 'Note (optional)' : 'Note to the asker (optional)'}">${esc(st.note)}</textarea>
+      <div class="ans-send">
+        ${left.length ? `<span class="muted ans-left">needs ${left.length} more</span>` : ''}
+        <button class="primary" id="send" aria-disabled="${left.length > 0}">Send answer</button>
+        <div class="ans-more">
+          <button id="more" aria-haspopup="menu" aria-expanded="${st.menu}" title="More">…</button>
+          <div class="ans-menu" role="menu" ${st.menu ? '' : 'hidden'}>
+            ${st.asking
+              ? `<div class="ask">Withdraw this ${SCEN[scen].kind.toLowerCase()}? The asker is told.<div><button class="danger" id="wd-yes">Withdraw</button><button id="wd-no">Keep it</button></div></div>`
+              : `<button class="danger" role="menuitem" id="wd">Withdraw…</button>`}
+          </div>
+        </div>
+      </div>
+    </div>
+    ${st.err ? `<p class="ans-status" role="status">${esc(st.err)}</p>` : `<span class="muted ans-hint"><kbd>⌘/Ctrl</kbd>+<kbd>Enter</kbd> sends · <kbd>N</kbd> note</span>`}
+  </div>`;
+  grow($('#note'));
+}
+
+function grow(t) {
+  if (!t) return;
+  t.style.height = 'auto';
+  const max = parseFloat(getComputedStyle(t).maxHeight);
+  t.style.height = Math.min(t.scrollHeight + 2, max) + 'px';
+  t.style.overflowY = t.scrollHeight + 2 > max ? 'auto' : 'hidden';
+}
+
+function render() { renderBlocks(); renderBar(); }
+
+function jump(id) {
+  const el = document.getElementById(id);
+  if (!el) return;
+  el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  el.classList.remove('flash'); void el.offsetWidth; el.classList.add('flash');
+}
+
+function send() {
+  const left = parts().filter((p) => !p.done);
+  if (left.length) {
+    st.err = 'Still to answer: ' + left.map((p) => p.name).join(', ');
+    renderBar();
+    jump(left[0].id);
+    return;
+  }
+  st.sent = true; st.err = '';
+  render();
+  $('#desk').scrollTo({ top: $('#desk').scrollHeight, behavior: 'smooth' });
+}
+
+document.addEventListener('click', (e) => {
+  const t = e.target.closest('button'); if (!t) { if (st.menu && !e.target.closest('.ans-more')) { st.menu = false; st.asking = false; renderBar(); } return; }
+  if (t.dataset.scenario) {
+    scen = t.dataset.scenario; st = fresh();
+    document.querySelectorAll('[data-scenario]').forEach((b) => b.classList.toggle('on', b === t));
+    render(); $('#desk').scrollTop = 0; return;
+  }
+  if (t.id === 'reset') { st = fresh(); render(); $('#desk').scrollTop = 0; return; }
+  if (t.dataset.d) {
+    st.picks[t.dataset.d] = t.dataset.k; st.err = '';
+    const y = $('#desk').scrollTop; render(); $('#desk').scrollTop = y;
+    if (t.dataset.k === 'other') $(`[data-other="${t.dataset.d}"]`)?.focus();
+    return;
+  }
+  if (t.dataset.sign) { st.signOff = t.dataset.sign; st.err = ''; const y = $('#desk').scrollTop; render(); $('#desk').scrollTop = y; return; }
+  if (t.dataset.jump) { jump(t.dataset.jump); return; }
+  if (t.id === 'send') { send(); return; }
+  if (t.id === 'more') { st.menu = !st.menu; st.asking = false; renderBar(); return; }
+  if (t.id === 'wd') { st.asking = true; renderBar(); return; }
+  if (t.id === 'wd-no') { st.menu = false; st.asking = false; renderBar(); return; }
+  if (t.id === 'wd-yes') { st.withdrawn = true; st.menu = false; render(); return; }
+});
+
+document.addEventListener('input', (e) => {
+  const t = e.target;
+  if (t.id === 'note') { st.note = t.value; grow(t); $('.ans-saved') && ($('.ans-saved').textContent = 'Draft saved 16:42'); }
+  if (t.dataset.other) {
+    st.other[t.dataset.other] = t.value;
+    // Only the bar changes while typing an Other answer, so the cursor stays where it is.
+    const note = st.note; renderBar(); $('#note').value = note;
+  }
+});
+
+document.addEventListener('keydown', (e) => {
+  if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') { e.preventDefault(); if (!st.sent && !st.withdrawn) send(); return; }
+  if (e.key === 'Escape' && st.menu) { st.menu = false; st.asking = false; renderBar(); return; }
+  const typing = /^(TEXTAREA|INPUT)$/.test(document.activeElement?.tagName);
+  if (typing || st.sent || st.withdrawn || e.metaKey || e.ctrlKey || e.altKey) return;
+  if (e.key === 'n' || e.key === 'N') { e.preventDefault(); $('#note')?.focus(); return; }
+  const n = Number(e.key);
+  if (n >= 1 && n <= 9) {
+    // The number keys pick in the first part still open, as the page does.
+    const s = SCEN[scen];
+    const d = s.decisions.find((x) => !parts().find((p) => p.id === 'part-' + x.key).done) || s.decisions[0];
+    const k = n <= d.opts.length ? d.opts[n - 1].k : n === d.opts.length + 1 ? 'other' : null;
+    if (k) $(`[data-d="${d.key}"][data-k="${k}"]`)?.click();
+  }
+});
+
+st = fresh();
+// For screenshots only: #s=review&badge=a&note=… starts in that state.
+const h = new URLSearchParams(location.hash.slice(1));
+if (SCEN[h.get('s')]) { scen = h.get('s'); document.querySelectorAll('[data-scenario]').forEach((b) => b.classList.toggle('on', b.dataset.scenario === scen)); }
+for (const [k, v] of h) { if (k === 'note') st.note = v; else if (k === 'sign') st.signOff = v; else if (k !== 's') st.picks[k] = v; }
+render();
+</script>
+</body>
+</html>
