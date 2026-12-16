@@ -723,8 +723,14 @@ export class CodexConnection implements AgentConnection {
     if (m.method === 'item/started' && m.params?.item?.type === 'fileChange') this.patches.set(m.params.item.id, m.params.item.changes);
     if (m.method === 'item/fileChange/patchUpdated' && m.params?.itemId) this.patches.set(m.params.itemId, m.params.changes);
     // An MCP call's item comes before its approval, which names only the server and the tool (issue #610).
-    if (m.method === 'item/completed' && m.params?.item?.type === 'mcpToolCall') this.mcpCalls.delete(`${m.params.item.server}\u0000${m.params.item.tool}`);
-    if (m.method === 'item/started' && m.params?.item?.type === 'mcpToolCall') this.mcpCalls.set(`${m.params.item.server}\u0000${m.params.item.tool}`, m.params.item.id);
+    // Each call of a tool on its own (self-check round 2): two at once keep two entries, the oldest asked first.
+    if (m.params?.item?.type === 'mcpToolCall' && (m.method === 'item/started' || m.method === 'item/completed')) {
+      const key = `${m.params.item.server}\u0000${m.params.item.tool}`;
+      const open = (this.mcpCalls.get(key) ?? []).filter((id) => id !== m.params.item.id);
+      if (m.method === 'item/started') open.push(m.params.item.id);
+      if (open.length) this.mcpCalls.set(key, open);
+      else this.mcpCalls.delete(key);
+    }
     // Codex settled a request itself (an interrupted turn): the prompt for it goes.
     if (m.method === 'serverRequest/resolved') this.answering.get(JSON.stringify(m.params?.requestId))?.abort();
     const shown = codexMessage(m, this.start.tools.name);
@@ -815,7 +821,7 @@ export class CodexConnection implements AgentConnection {
         // Only for a call Codex announced (self-check finding 4): a server's own elicitation could carry the same tag
         // and name any tool, so one with no started call of that tool is declined unasked. After a Ledung restart the
         // announcement is gone, and the waiting call is declined: the session is told at its next prompt.
-        const itemId = this.mcpCalls.get(`${call.server}\u0000${call.tool}`);
+        const itemId = this.mcpCalls.get(`${call.server}\u0000${call.tool}`)?.[0];
         if (!itemId) {
           this.told.push(`Ledung declined the call of ${ledungToolName(call.server, call.tool)} unasked: Codex asked about it with no call of it under way (after a Ledung restart, ask again).`);
           return { result: elicitationAnswer(false) };
@@ -853,7 +859,7 @@ export class CodexConnection implements AgentConnection {
   private told: string[] = [];
 
   /** The item of the MCP call under way, by server and tool, for its approval's card (issue #610). */
-  private readonly mcpCalls = new Map<string, string>();
+  private readonly mcpCalls = new Map<string, string[]>();
 
   /** A file change's changes, by item id, from item/started; its approval comes after it. */
   private readonly patches = new Map<string, unknown>();

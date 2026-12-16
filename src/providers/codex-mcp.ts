@@ -69,16 +69,25 @@ export function codexMcpServers(profileServers: Profile['mcpServers'] | undefine
 
 /**
  * The MCP tools a profile takes away (its disallowedTools and its settings' permissions.deny, as Claude Code reads
- * them): `mcp__<server>` or `mcp__<server>__*` the whole server, `mcp__<server>__<tool>` one tool; a rule with a
- * "(…)" part limits a call's input, which Codex can't, so it is read as the whole tool. Any other wildcard that could
- * name a server's tools takes the whole server: narrower than Claude Code might be, never wider.
+ * them): `mcp__<server>` the whole server, `mcp__<server>__<tool>` one tool; a rule with a "(…)" part limits a call's
+ * input, which Codex can't, so it is read as the whole tool. Any wildcard that could reach a server's tools takes the
+ * whole server: narrower than Claude Code might be, never wider.
  */
 export function takenTools(rules: readonly string[]): { server: (name: string) => boolean; tools: (name: string) => string[] } {
+  // Compared without case (self-check round 2), as the filter reads them.
   const names = rules.map((r) => r.trim().replace(/\(.*$/s, '')).filter((r) => r.toLowerCase().startsWith('mcp__') || r.includes('*'));
-  const glob = (r: string) => new RegExp(`^${r.split('*').map((x) => x.replace(/[.+?^${}()|[\]\\]/g, '\\$&')).join('.*')}$`);
+  const prefix = (name: string) => `mcp__${name}__`.toLowerCase();
   return {
-    server: (name) => names.some((r) => r === `mcp__${name}` || r === `mcp__${name}__*` || r === `mcp__${name}__` || (r.includes('*') && glob(r).test(`mcp__${name}__x`))),
-    tools: (name) => [...new Set(names.filter((r) => !r.includes('*') && r.startsWith(`mcp__${name}__`) && r.length > `mcp__${name}__`.length).map((r) => r.slice(`mcp__${name}__`.length)))],
+    // A wildcard takes the whole server when it could reach any of its tools: its text before the first "*" and the
+    // server's prefix agree as far as either goes (`mcp__b__del*`, `mcp__*__delete` and `*delete` all reach `b`).
+    server: (name) => names.some((raw) => {
+      const r = raw.toLowerCase();
+      if (r === `mcp__${name}`.toLowerCase() || r === prefix(name)) return true;
+      if (!r.includes('*')) return false;
+      const head = r.slice(0, r.indexOf('*'));
+      return head.startsWith(prefix(name)) || prefix(name).startsWith(head);
+    }),
+    tools: (name) => [...new Set(names.filter((r) => !r.includes('*') && r.toLowerCase().startsWith(prefix(name)) && r.length > prefix(name).length).map((r) => r.slice(prefix(name).length)))],
   };
 }
 

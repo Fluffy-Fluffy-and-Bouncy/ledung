@@ -84,14 +84,21 @@ test("what a profile takes from a Claude session's MCP tools it takes from a Cod
   assert.match(left[0]!.why, /profile takes it away/);
   // A wildcard that could reach a server's tools takes the whole server: never wider than Claude Code.
   assert.deepEqual(Object.keys(codexMcpServers(profile, 'ledung', ['mcp__*']).servers), []);
+  for (const rule of ['mcp__b__del*', 'mcp__*__delete', '*delete', 'MCP__B']) {
+    assert.ok(!('b' in codexMcpServers(profile, 'ledung', [rule]).servers), `${rule} takes b`);
+  }
+  assert.deepEqual(codexMcpServers(profile, 'ledung', ['MCP__b__Drop']).servers.b!.disabled_tools, ['Drop'], 'without case, the tool as written');
+  assert.ok('b' in codexMcpServers(profile, 'ledung', ['mcp__a__del*']).servers, "another server's wildcard leaves b");
 });
 
 test("a Codex session's profile takes tools away from it as from a Claude session: disallowedTools and settings' deny rules", async () => {
   const session = codexSession('m4', ProfileSetting.parse({
     mcpServers: { standin: { command: 'node' }, gone: { command: 'node' } }, disallowedTools: ['mcp__gone'], settings: { permissions: { deny: ['mcp__standin__wipe'] } },
   }));
+  // And its settings file's deny rules, the same layer a Claude session gets them in (self-check round 2).
+  (session as unknown as { fileSettings: unknown }).fileSettings = { permissions: { deny: ['mcp__standin__nuke'] } };
   const c = await connectSession(session);
-  assert.deepEqual(c.thread.params.config.mcp_servers, { standin: { command: 'node', default_tools_approval_mode: 'prompt', disabled_tools: ['wipe'] } });
+  assert.deepEqual(c.thread.params.config.mcp_servers, { standin: { command: 'node', default_tools_approval_mode: 'prompt', disabled_tools: ['wipe', 'nuke'] } });
   assert.match(said('m4'), /Left out: "gone", since the profile takes it away/);
   c.conn.close();
 });
@@ -244,11 +251,20 @@ test('an elicitation that is not a tool call, or names a server by Ledung\'s own
   s.codexSays({ ...ECHO_ASK, id: 7 });
   assert.deepEqual((await s.nextSent((m) => m.id === 7 && m.result)).result.action, 'accept');
   assert.equal(asks, 1);
+  // Two calls of the same tool at once: each asked under its own item, oldest first, and one finishing leaves the other.
+  s.codexSays({ ...ECHO_ITEM, params: { item: { ...ECHO_ITEM.params.item, id: 'exec-echo-2' } } });
+  s.codexSays({ ...ECHO_ITEM, params: { item: { ...ECHO_ITEM.params.item, id: 'exec-echo-3' } } });
+  s.codexSays({ method: 'item/completed', params: { item: { ...ECHO_ITEM.params.item, id: 'exec-echo-1', status: 'completed' } } });
+  s.codexSays({ method: 'item/completed', params: { item: { ...ECHO_ITEM.params.item, id: 'exec-echo-2', status: 'completed' } } });
+  s.codexSays({ ...ECHO_ASK, id: 10 });
+  assert.deepEqual((await s.nextSent((m) => m.id === 10 && m.result)).result.action, 'accept', 'the second call still open is asked');
+  assert.equal(asks, 2);
+  s.codexSays({ method: 'item/completed', params: { item: { ...ECHO_ITEM.params.item, id: 'exec-echo-3', status: 'completed' } } });
   // Once Codex says the call is done, a late ask for it is declined again.
   s.codexSays({ method: 'item/completed', params: { item: { ...ECHO_ITEM.params.item, status: 'completed' } } });
   s.codexSays({ ...ECHO_ASK, id: 9 });
   assert.deepEqual((await s.nextSent((m) => m.id === 9 && m.result)).result.action, 'decline');
-  assert.equal(asks, 1);
+  assert.equal(asks, 2);
   s.conn.close();
 });
 

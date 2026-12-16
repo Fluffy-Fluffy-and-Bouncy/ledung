@@ -1823,8 +1823,12 @@ export class Session {
     };
     if (this.attachTo && !extra.reattachThread) throw new Error('The Codex thread this session ran is not known, so it cannot be reconnected.');
     // Its profile's MCP servers (issue #610), each tool asked; given at each thread's start, resume and clear.
-    const denyRules = (this.profile?.settings as { permissions?: { deny?: unknown } } | undefined)?.permissions?.deny;
-    const mcp = codexMcpServers(this.profile?.mcpServers, LEDUNG_SERVER, [...(this.profile?.disallowedTools ?? []), ...(Array.isArray(denyRules) ? denyRules.filter((r): r is string => typeof r === 'string') : [])]);
+    // Its deny rules from the profile's own settings and its settings file, the layer a Claude session gets them in.
+    const denyOf = (settings: unknown) => {
+      const deny = (settings as { permissions?: { deny?: unknown } } | undefined)?.permissions?.deny;
+      return Array.isArray(deny) ? deny.filter((r): r is string => typeof r === 'string') : [];
+    };
+    const mcp = codexMcpServers(this.profile?.mcpServers, LEDUNG_SERVER, [...(this.profile?.disallowedTools ?? []), ...denyOf(this.profile?.settings), ...denyOf(this.fileSettings)]);
     extra.mcpServers = mcp.servers;
     if (!this.attachTo) this.noteCodexMcp(mcp);
     // A manager's commands pass Ledung's hook (issue #631). A reattached app-server keeps the hook it started with; the
