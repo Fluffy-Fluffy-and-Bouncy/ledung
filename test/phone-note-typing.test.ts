@@ -8,7 +8,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { followKeyboard, type FocusedElement } from '../web/src/phoneKeyboard.ts';
-import { growNote, NOTE_MAX_PX } from '../web/src/noteGrow.ts';
+import { growNote } from '../web/src/noteGrow.ts';
 
 /** A field whose ancestors have the given classes, nearest first; `closest` reads ".class tag" as the DOM does. */
 function field(tagName: string, ancestors: string[]): FocusedElement {
@@ -28,7 +28,9 @@ const composer = field('TEXTAREA', ['composer', 'main', 'app']);
 function iphone() {
   const vvListeners: Record<string, () => void> = {};
   const docListeners: Record<string, () => void> = {};
-  const timers: (() => void)[] = [];
+  // Each timer with when it is due, from the tap, so they run in time order as the browser runs them.
+  const timers: { f: () => void; at: number }[] = [];
+  let now = 0;
   const scrolled: number[][] = [];
   const vv = { height: 844, scale: 1, offsetTop: 0, addEventListener: (t: string, f: () => void) => { vvListeners[t] = f; } };
   const win = {
@@ -37,7 +39,7 @@ function iphone() {
     scrollTo: (x: number, y: number) => { scrolled.push([x, y]); win.scrollY = y; vv.offsetTop = 0; },
     matchMedia: (q: string) => ({ matches: q === '(pointer: coarse)' }),
     addEventListener: () => {},
-    setTimeout: (f: () => void) => { timers.push(f); },
+    setTimeout: (f: () => void, ms: number) => { timers.push({ f, at: now + ms }); },
     document: {
       activeElement: { tagName: 'BODY' } as FocusedElement | null,
       addEventListener: (t: string, f: () => void) => { docListeners[t] = f; },
@@ -52,11 +54,20 @@ function iphone() {
     vv.height = 508; vv.offsetTop = 200;
     vvListeners.resize!();
   };
+  /** Time passes to `ms`: every timer due by then runs, earliest first. */
+  const until = (ms: number) => {
+    for (let t; (t = timers.filter((x) => x.at <= ms).sort((a, b) => a.at - b.at)[0]); ) {
+      timers.splice(timers.indexOf(t), 1);
+      now = t.at;
+      t.f();
+    }
+    now = ms;
+  };
   /** The keyboard's animation has ended: every timer that was waiting runs. */
-  const settled = () => { while (timers.length) for (const f of timers.splice(0)) f(); };
+  const settled = () => until(10_000);
   /** A key: iOS moves the visible part to the caret, a few px, and tells the page with a scroll. */
   const key = (pan: number) => { vv.offsetTop = pan; vvListeners.scroll!(); };
-  return { open, settled, key, scrolled, vv };
+  return { open, settled, until, key, scrolled, vv };
 }
 
 test('typing a note on an iPhone: the pans iOS sends on each key are left alone, so the question does not jump', () => {
@@ -76,6 +87,19 @@ test('the pan iOS makes while the keyboard is still coming up is undone, in the 
   // iOS reports the pan after the resize, as a scroll, while the keyboard is still settling.
   p.key(180);
   assert.deepEqual(p.scrolled, [[0, 0], [0, 0]]);
+});
+
+test("the settled measurement, 400 ms after the tap, still undoes a pan iOS made without telling; a key after it doesn't", () => {
+  const p = iphone();
+  p.open(note);
+  p.until(1);
+  // iOS's keyboard animation pans the page and the page hears nothing until the measurement once it has settled.
+  p.vv.offsetTop = 120;
+  p.until(400);
+  assert.deepEqual(p.scrolled, [[0, 0], [0, 0]], 'the settled measurement is still part of the keyboard coming up');
+  p.until(401);
+  p.key(24);
+  assert.equal(p.scrolled.length, 2, 'past the settle time a pan is a key, left alone');
 });
 
 test("other text boxes keep the old behaviour: every pan with the keyboard up is undone (the issue's scope)", () => {
@@ -139,7 +163,7 @@ test('the measuring step does pull the area back: without the kept place, the qu
   assert.ok(q.area.scrollTop < end, `one line tall for a moment, the area is pulled back from ${end} to ${q.area.scrollTop}`);
   // And a note that hits the cap stops growing there.
   const long = questionWithNote(12);
-  assert.equal(long.box.style.height, `${NOTE_MAX_PX}px`);
+  assert.equal(long.box.style.height, '168px', 'about seven lines, the cap #682 set');
 });
 
 const css = readFileSync(new URL('../web/src/styles.css', import.meta.url), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
