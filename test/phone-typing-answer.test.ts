@@ -1,5 +1,5 @@
 // Issue #690: on a phone, typing a note on a question gives the question the screen. While a touch keyboard types in the
-// answer bar's note box, the root carries `typing-answer`, and on a phone in portrait the computer tabs, every banner,
+// answer bar's note box, the root carries `typing-answer`, and on a phone-width screen the computer tabs, every banner,
 // "← List" and the question's header are hidden and the answer bar is one row. With a mouse, wider, or once the focus
 // leaves the note, nothing changes (Martin, Ledung question #2638, 21:05: "a — Ready: hide the page's controls while
 // typing").
@@ -129,9 +129,9 @@ function valueFor(text: string, selector: string, property: string): string | un
   return value;
 }
 
-const portrait = () => mediaBodies('(max-width: 760px) and (orientation: portrait)').join('\n');
+const portrait = () => mediaBodies('(max-width: 760px)').join('\n');
 
-test('on a phone in portrait, typing hides the tabs, every banner, "← List" and both header rows', () => {
+test('on a phone, typing hides the tabs, every banner, "← List" and both header rows', () => {
   const t = `.${TYPING_ANSWER}`;
   for (const sel of ['.ctabs', '.banner', '.phone-bar', '.request-view > .desk-head']) {
     assert.equal(valueFor(portrait(), `${t} ${sel}`, 'display'), 'none', sel);
@@ -158,8 +158,14 @@ test('while typing the answer bar is one row: the note, a small "needs N more" a
   assert.match(page, /<div ref=\{barRef\} className="req-bar" role="group" aria-label="Your answer">/);
 });
 
-test('typing-answer is a phone portrait rule only: no rule outside that block names it, so wider nothing changes', () => {
+test('typing-answer is a phone-width rule only, with no orientation in it: wider nothing changes', () => {
   assert.ok(portrait().includes(`.${TYPING_ANSWER}`), 'the phone rules are there');
-  const outside = mediaBodies('(max-width: 760px) and (orientation: portrait)').reduce((text, body) => text.replace(body, ''), css);
+  // Android's keyboard shrinks the layout itself (phoneKeyboard.ts), so an upright phone reads as landscape while
+  // typing: a rule tied to orientation would switch off exactly then.
+  const tiedToOrientation = /@media[^{]*orientation[^{]*\{[^}]*typing-answer/;
+  assert.equal(tiedToOrientation.test(css), false, 'no orientation condition on the rules');
+  // The probe finds the rule this PR first had, so the line above can fail.
+  assert.equal(tiedToOrientation.test('@media (max-width: 760px) and (orientation: portrait) { .typing-answer .ctabs { display: none; } }'), true);
+  const outside = mediaBodies('(max-width: 760px)').reduce((text, body) => text.replace(body, ''), css);
   assert.equal(outside.includes(`.${TYPING_ANSWER}`), false);
 });
