@@ -2402,6 +2402,15 @@ button.link-button:hover:not(:disabled) { border: none; }
   .req-shot-thumbs .thumb { width: 72px; }
   .req-shot-thumbs .thumb img { height: 46px; }
 }
+/* Typing a note on a question with a phone's keyboard up (issue #690; Martin, Ledung question #2638 "a"): the computer
+   tabs, the banners, "← List" and both rows of the question's header give their room to the question, and the answer
+   bar is one row: the note, "needs N more" and Send. phoneKeyboard.ts keeps the class while the note has the focus on
+   a touch screen; when it goes, all of it comes back as it was. A draft that couldn't be saved still shows. */
+@media (max-width: 760px) and (orientation: portrait) {
+  .typing-answer .ctabs, .typing-answer .banner, .typing-answer .phone-bar, .typing-answer .request-view > .desk-head { display: none; }
+  .typing-answer .req-bar-top:not(:has(.error)), .typing-answer .req-left-top, .typing-answer .req-more { display: none; }
+  .typing-answer .req-left-send { display: inline; font-size: 0.75em; }
+}
 /* Decisions stack as the question desk's options (Simon, 2026-11-24): no card of their own, a rule between them. */
 .req-decision { display: flex; flex-direction: column; gap: 0.7rem; min-width: 0; }
 .req-decision + .req-decision { border-top: 1px solid var(--border); padding-top: 0.9rem; }
