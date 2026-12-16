@@ -179,3 +179,17 @@ test('the bar floats: stuck to the bottom of the scrolling page, shown at every 
   assert.deepEqual(rule('.req-rail'), [], 'no rail rules are left');
   assert.ok(rule('.request-view .desk').some((body) => /scroll-padding-bottom:[^;]*var\(--req-bar-h/.test(body)), 'the page keeps the bar\'s height free');
 });
+
+// Issue #685: on Martin's phone the bar's note opened as a phone-number field. Both note boxes, the bar's and the
+// sign-off's, say outright that they hold plain text: the normal keyboard, and no autofill of contacts or phone numbers.
+test('the note boxes are plain text on a phone: the bar\'s note and the sign-off note', () => {
+  const plainText = (box: Element | null) => ({ inputmode: box?.getAttribute('inputmode'), autocomplete: box?.getAttribute('autocomplete') });
+  const want = { inputmode: 'text', autocomplete: 'off' };
+  open(plain, (view) => {
+    assert.deepEqual(plainText(view.querySelector('.req-bar textarea[aria-label="Note to the asker"]')), want, 'the bar\'s note');
+  });
+  open(mixed, (view) => {
+    assert.deepEqual(plainText(view.querySelector('.req-bar textarea[aria-label="Note to the asker"]')), want, 'the bar\'s note on a review');
+    assert.deepEqual(plainText(view.querySelector('[data-part="sign-off"] textarea')), want, 'the sign-off note');
+  });
+});
