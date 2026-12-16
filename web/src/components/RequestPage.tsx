@@ -53,6 +53,10 @@ function useKeys(handler: (e: KeyboardEvent, inText: boolean) => void) {
 }
 
 const partId = (key: string) => `d:${key}`;
+// The note boxes are plain prose, said outright (#685): on Martin's phone the one-row note in the answer bar opened as a
+// phone-number field. Nothing on the box said what it holds, so the browser and its autofill guessed from the shape and
+// the words around it. inputMode asks for the normal keyboard; autoComplete="off" keeps contact and phone suggestions away.
+const NOTE_FIELD = { inputMode: 'text', autoComplete: 'off' } as const;
 
 /** Whether the screen is phone-narrow, following it as it changes (the bar's note says less there, issue #682). */
 function useNarrow(): boolean {
@@ -495,7 +499,7 @@ Note: `))?.key ?? null
               <button className={s?.verdict === 'changes' ? 'deny on' : 'sign-choice'} role="radio" aria-checked={s?.verdict === 'changes'} tabIndex={signRove.tabIndex(1)} data-rove="" aria-keyshortcuts="2 C" onClick={() => setSignOff({ ...draft.signOff, verdict: 'changes' })}><span className="kn" aria-hidden="true">2</span>Changes needed</button>
             </div>
             <label className="muted rev-box-label" htmlFor={`req-sign-${q.id}`}>{s?.verdict === 'changes' ? 'What needs changing (required)' : 'A note with the sign-off (optional)'}</label>
-            <textarea {...typing} id={`req-sign-${q.id}`} className="box" value={draft.signOff.note} onChange={(e) => setSignOff({ ...draft.signOff, note: e.target.value })} />
+            <textarea {...typing} {...NOTE_FIELD} id={`req-sign-${q.id}`} className="box" value={draft.signOff.note} onChange={(e) => setSignOff({ ...draft.signOff, note: e.target.value })} />
           </>
         ) : s ? (
           <div className={`rev-verdict ${s.verdict === 'accept' ? 'accepted' : 'changes'}`}>
@@ -565,7 +569,7 @@ Note: `))?.key ?? null
           {draftStatus}
         </div>
         <div className="req-bar-row">
-          <textarea {...typing} id={`req-note-${q.id}`} ref={noteRef} rows={1} className="box" aria-label="Note to the asker" placeholder={narrow ? 'Note (optional)' : 'Note to the asker (optional)'} value={draft.note} onChange={(e) => setDraft({ ...draft, note: e.target.value })} />
+          <textarea {...typing} {...NOTE_FIELD} id={`req-note-${q.id}`} ref={noteRef} rows={1} className="box" aria-label="Note to the asker" placeholder={narrow ? 'Note (optional)' : 'Note to the asker (optional)'} value={draft.note} onChange={(e) => setDraft({ ...draft, note: e.target.value })} />
           <div className="req-bar-send">
             {left.length > 0 && <span className="muted req-left req-left-send">needs {left.length} more</span>}
             <button className="primary" disabled={busy} aria-disabled={left.length > 0} aria-keyshortcuts={sendShortcut} aria-label={left.length ? `Send answer (${left.length} still to answer)` : 'Send answer'} onClick={() => void send()}>Send answer</button>
