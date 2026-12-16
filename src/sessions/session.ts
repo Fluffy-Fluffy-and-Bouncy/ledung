@@ -140,8 +140,8 @@ export function pausedTurnNote(by: string, withdrawn: readonly string[]): string
   const end = 'You are going on again now: pick up where you stopped.';
   if (!withdrawn.length) return `${start} A command that was running then may still have finished. ${end}`;
   const what = withdrawn.length === 1
-    ? `The call ${withdrawn[0]} was waiting for approval then and did not run: the pause withdrew its prompt.`
-    : `These were waiting for approval then and did not run, since the pause withdrew their prompts: ${withdrawn.join('; ')}.`;
+    ? `The call ${withdrawn[0]} was waiting for approval then and did not run: the pause withdrew it.`
+    : `These were waiting for approval then and did not run, since the pause withdrew them: ${withdrawn.join('; ')}.`;
   return `${start} ${what} Run ${withdrawn.length === 1 ? 'it' : 'them'} again if still needed. Any other command that was running then may still have finished. ${end}`;
 }
 
@@ -2573,6 +2573,25 @@ export class Session {
   private async codexGate(toolName: string, asked: Record<string, unknown>, opts: PermissionOpts): Promise<PermissionAnswer> {
     // Judged as when it was first asked, so its prompt and any grant from it name the same command (self-check finding 4).
     if (opts.requestId && this.store.pendingPermissionByRequest(this.id, opts.requestId)) return this.onPermission(toolName, this.codexJudged(toolName, asked).input, opts);
+    // Not yet a prompt, but held by a pause or usage stop or in the grants: a Pause withdraws it too (self-check of #679).
+    const key = {};
+    this.gated.set(key, judgedCall(toolName, this.codexJudged(toolName, asked).input));
+    try {
+      return await this.codexGateChecks(toolName, asked, opts);
+    } finally {
+      this.gated.delete(key);
+      // Answered to Codex (allowed, refused, or its prompt decided or withdrawn): not one Codex dropped unanswered.
+      if (!opts.signal.aborted) this.gatePassed.add(key);
+    }
+  }
+
+  /** Codex requests in the gate (codexGate), by the call each names. */
+  private readonly gated = new Map<object, string>();
+  /** Requests the gate answered (codexGate): one still unanswered at a pause's interrupt, Codex drops (#679). */
+  private readonly gatePassed = new WeakSet<object>();
+
+  /** codexGate's checks, in the hook's order. */
+  private async codexGateChecks(toolName: string, asked: Record<string, unknown>, opts: PermissionOpts): Promise<PermissionAnswer> {
     const waitFrom = Date.now();
     await this.whilePaused();
     await this.whileHeld();
@@ -3612,7 +3631,10 @@ export class Session {
     this.quietedReply = null;
     // The prompts open now are the ones the interrupt withdraws (interrupt cancels them before it awaits anything), so
     // those calls never ran; Codex read "may still have finished" as done and skipped one (issue #679).
-    const withdrawn = [...this.pending.values()].map((p) => judgedCall(p.toolName, p.input));
+    const prompts = [...this.pending.values()].map((p) => judgedCall(p.toolName, p.input));
+    // Requests not yet answered in the gate (held by a usage stop, in the grants, before their prompt): the ones still
+    // unanswered when the interrupt is done Codex drops, so they don't run either (self-check of #679, finding 1).
+    const inGate = [...this.gated];
     let why: string | null = null;
     try {
       if (!(await this.interrupt())) why = 'no running turn was found';
@@ -3632,10 +3654,11 @@ export class Session {
     this.quietedReply = null;
     // Stopped meanwhile (self-check finding 3): no note about a pause that no longer applies.
     if (this.stopping) return;
+    const withdrawn = [...prompts, ...inGate.filter(([key]) => !this.gatePassed.has(key)).map(([, call]) => call)];
     this.store.addInbox(this.id, 'ledung', pausedTurnNote(by, withdrawn));
     if (withdrawn.length && !pausedPromptExercised) {
       pausedPromptExercised = true;
-      exercisedLine('EXERCISED #679 a Codex resume note named the call whose prompt the pause withdrew');
+      exercisedLine('EXERCISED #679 a Codex resume note named the call the pause withdrew');
     }
     this.deliver();
   }
