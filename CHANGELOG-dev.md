@@ -9,6 +9,9 @@ together, are in [CHANGELOG.md](CHANGELOG.md). Online: https://projectledung.com
 ([docs/changes/README.md](docs/changes/README.md)); `npm run publish:dev` and `npm run publish:public` fold them in
 here under the version they publish, and push the result to main.
 
+## v6.32 — 2026-12-16 20:50 CET
+- The note in the "Your answer" bar and the sign-off note open as plain text fields on a phone, not as phone-number fields (#685)
+
 ## v6.31 — 2026-12-16 20:18 CET
 - A linked `.html` file opens in the file viewer as the live page, its scripts and buttons working, sandboxed so it can't reach Ledung or the network; "Phone width" tries it at a phone's width (#683)
 - `ask_user` takes an `.html` or `.htm` evidence file (up to 2 MB, kept when asked), shown live on the question page in the same sandbox, on a phone too (#683)
