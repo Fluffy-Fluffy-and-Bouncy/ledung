@@ -3,10 +3,12 @@ import { randomUUID } from 'node:crypto';
 import type { DockerProjectConfig, LedungConfig, LocalProjectConfig, ProjectConfig, SettingName } from '../config.ts';
 import { ProjectStore, type StoredProject } from '../projects/store.ts';
 import { AccountError, AccountStore, DEFAULT_ACCOUNT, SIGN_IN_ENV, type AccountPlace } from '../accounts/store.ts';
+import { CodexAccountError, CodexAccounts, codexLoginCommands } from '../accounts/codex-account.ts';
 import { removeSignIn } from '../accounts/signin-store.ts';
-import type { AccountChoices, AccountInfoView, AwayInfo, AwayKind, HeavyCommandInfo, JobKindInfo, SignInProblem } from '../shared/protocol.ts';
+import type { AccountChoices, AccountInfoView, AccountSwitch, AwayInfo, AwayKind, HeavyCommandInfo, JobKindInfo, RefusedCallInfo, SignInProblem } from '../shared/protocol.ts';
 import { Away } from './away.ts';
 import { Orders } from './orders.ts';
+import { WaitingLines } from './waiting-lines.ts';
 import { ChatImageError, type ChatImages } from './chat-images.ts';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -23,27 +25,29 @@ import { matchSensitive } from './sensitive.ts';
 import { AIRGAP_PROFILE, isLocked, levelProblem, lockdownOf, opensUp, othersSettings, overlapProblem, projectFolders, within } from '../projects/lockdown.ts';
 import { LATER_SUGGESTIONS, withLaterBatch, withSuggestions } from '../shared/sensitive-suggestions.ts';
 import { isNameColour, parseNameColour } from '../shared/name-colours.ts';
-import { ACCEPTED, ledungTier, questionText, reviewAnswerProblem, tiersOf, type QuestionDetails } from '../shared/questions.ts';
+import { ACCEPTED, evidenceFiles, HISTORY_DAYS, isReview, HISTORY_PER_PROJECT, ledungTier, LINKED_MARK, mediaKindOf, questionText, reviewAnswerProblem, shownFile, tiersOf, type QuestionDetails } from '../shared/questions.ts';
+import { isRequest, requestAnswer, type AnswerParts } from '../shared/requests.ts';
 import {
   BrowseError, createProjectFolder, defaultProjectsFolder, defaultRoots, isInside, listContainer, listContainers, listLocal,
   type ContainerInfo, type FolderListing,
 } from '../projects/browse.ts';
 import { hostReachable, listHostRecords, removeHostRecord } from '../host/client.ts';
 import { pipePath } from '../host/protocol.ts';
-import { recordAllowAlways } from './refusals.ts';
+import { closeRefusalQuestions, recordAllowAlways, refusedCallInfo } from './refusals.ts';
 import { DockerRunner } from '../runners/docker-runner.ts';
 import { LocalRunner } from '../runners/local-runner.ts';
-import { chooseClaude } from '../runners/claude-program.ts';
+import { atLeast, chooseClaude, forgetVersions, runClaudeUpdate, type ClaudeChoice, type UpdateOutcome } from '../runners/claude-program.ts';
 import { sessionEnv, type Runner } from '../runners/runner.ts';
 import type { Store } from '../store/store.ts';
-import { lineOrder, mayStart, type LineEntry } from '../resources/line.ts';
+import { lineOrder, type LineEntry } from '../resources/line.ts';
 import { ResourceMonitor, type MonitorTarget } from '../resources/monitor.ts';
 import { ResourceBook, RESOURCE_SOURCE } from '../resources/book.ts';
+import { namesText, type JobActionResult, type JobReach } from '../shared/job-notes.ts';
 import { JobStore } from '../resources/jobs.ts';
-import { JobActions, jobTargetsNow } from '../resources/job-actions.ts';
+import { JobActions, jobProcessesNow, leftAloneNow, jobTargetsNow, provenNow } from '../resources/job-actions.ts';
 import { mainGpu } from '../platform/gpu.ts';
 import { actOn, type Target } from '../platform/process-control.ts';
-import { snapshotTree } from '../platform/process-tree.ts';
+import { commandsOf, listAll } from '../platform/process-tree.ts';
 import { machineSender } from '../shared/machine-shown.ts';
 import {
   CHATS,
@@ -61,6 +65,7 @@ import {
   type Priority,
   type PermissionDecision,
   type PermissionMode,
+  type OutboxView,
   type ProjectInfo,
   type QuestionInfo,
   type ServerEvent,
@@ -69,69 +74,102 @@ import {
 } from '../shared/protocol.ts';
 import { resolveWorkFolder, WorkFolderError } from './work-folder.ts';
 import { saveIntoWorktree, type Saved } from './save-file.ts';
-import { FileError, handoffProblem, hiddenProblem, readProjectFile, readProjectImage, type ProjectFile, type ProjectImage } from './files.ts';
+import { saveDrop, type Dropped } from './drops.ts';
+import { FileError, handoffProblem, hiddenProblem, openProjectAudio, openProjectVideo, PAGE_NAME, readProjectFile, readProjectImage, readProjectPage, type ProjectAudio, type ProjectFile, type ProjectImage, type ProjectMedia, type ProjectVideo } from './files.ts';
 import { listTree, type TreeListing } from './tree.ts';
 import type { PaneFolderKey, PaneFolders } from '../shared/files-pane.ts';
 import { sessionChanges, type SessionChanges } from './changes.ts';
 import {
-  CONTAINER_FILE_PREFIX, CONTAINER_IMAGE_MAX_BYTES, containerGit, diffHidden, keepCopy, listContainerFolder, pruneCopies, readContainerBytes, readContainerImage, readContainerText, readCopy,
-  type ContainerAccess, type ContainerExec,
+  CONTAINER_IMAGE_MAX_BYTES, containerGit, diffHidden, isCopyRef, keepCopy, KEPT_FILE_PREFIX, listContainerFolder, moveCopies, pruneCopies, readContainerBytes, readContainerImage, readContainerText, readCopy,
+  type ContainerAccess, type ContainerExec, type CopyKind,
 } from './container-files.ts';
+import { toWebp } from './webp.ts';
 import { checkLineComments, formatLineComments, lineCommentsMessage, openReviewFor, reviewAnswerWithComments } from '../shared/line-comments.ts';
-import { Management, type LinkedMessage, type LinkedPort, type SettingsPort } from './management.ts';
+import { FLOW_SOURCE, Management, type LinkedMessage, type LinkedPort, type SettingsPort } from './management.ts';
 import { findTickets } from '../usage/links.ts';
-import { claudeEnvironment, Session, type TurnGate } from './session.ts';
+import { claudeEnvironment, Session, type SessionOptions, type TurnGate } from './session.ts';
+import { ManagerTools } from './manager-tools.ts';
 import {
-  checkContainerSignIn, checkSignIn, containerSignInHelp, dockerExecArgs, runCommand, sdkClaudeBinary, shellFolder, shownSignIn, signInCommand, signInHelp, tokenCommand,
-  type ContainerPlace, type LoginPlace, type SignIn, type SignInContext,
+  checkContainerSignIn, checkSignIn, commandClaude, containerSignInHelp, dockerExecArgs, installHelp, runCommand, sdkClaudeBinary, shellFolder, loginHelp, shownSignIn, signInCommand, signInHelp, signInTerminalCommand, tokenCommand, tokenHelp,
+  type CommandClaude, type ContainerPlace, type LoginPlace, type SignIn, type SignInContext,
 } from '../accounts/signin.ts';
 import { McpError } from './mcp.ts';
-import { appDir, envSetting, PACKAGED, userDataDir } from '../platform/paths.ts';
+import { appDir, envSetting, PACKAGED, runningVersion, userDataDir } from '../platform/paths.ts';
+import { changedLines, instructionsFingerprint, isRefreshNote, noteSentEvent, refreshAction, refreshedEvent, refreshNote } from './instructions-refresh.ts';
+import { standInRoot } from '../gh/install.ts';
+import { Outbox } from './outbox.ts';
 import { validateSensitive } from './sensitive.ts';
-import { idleReason, idleStopBlocker } from './idle.ts';
+import { idleReason, idleStopBlocker, quiet, type IdleState } from './idle.ts';
 import { chooseProfile, FULL_PROFILE, pluginIdsIn, profileByName, profileNames, type Profile } from './profiles.ts';
 import { Boards } from '../board/boards.ts';
-import { BOARD_FILE_PREFIX, bytesKind, MAX_IMAGE_BYTES as EVIDENCE_IMAGE_MAX_BYTES, MAX_TEXT_BYTES as EVIDENCE_TEXT_MAX_BYTES, readEvidence, readLinkOutgoing, type AttachmentKind, type OutgoingFile } from '../board/attachments.ts';
+import {
+  BOARD_FILE_PREFIX, evidenceKindOrThrow, MAX_IMAGE_BYTES as EVIDENCE_IMAGE_MAX_BYTES, MAX_TEXT_BYTES as EVIDENCE_TEXT_MAX_BYTES, readLinkOutgoing, readQuestionEvidence,
+  type AttachmentKind, type EvidenceKind, type OutgoingFile,
+} from '../board/attachments.ts';
 import { outgoingFinding } from '../board/outgoing.ts';
 import { LinkedFileError, LinkedFiles, LINKED_FILE_PREFIX, parseFileMeta, type ByteTotals } from '../remote/linked-files.ts';
 import { LinkedOutbox, type StreamOffer } from '../remote/linked-outbox.ts';
 import { linkOutgoing, zipProblem, type OutgoingStream } from '../remote/stream-kinds.ts';
-import { sensitiveInText } from '../board/address.ts';
+import { sensitiveInText, tokenLike } from '../board/address.ts';
+import { PLACE_LABELS, SIGNATURE_PLACES, sameSignature, signatureTexts, type SignatureLaunch } from '../shared/signature.ts';
 import type { RepoDirectory } from '../board/repos.ts';
 import { BoardStore } from '../board/store.ts';
 import { BoardError, type BoardBackend } from '../board/types.ts';
-import type { BoardStatus, GitHubBudget } from '../shared/protocol.ts';
+import type { BoardStatus, GitHubBudget, PermissionInfo } from '../shared/protocol.ts';
 import { PullRequestPoller } from './pr-poll.ts';
 import { macrosProblem, type Macro } from '../shared/macros.ts';
 import { MacroList } from './macro-list.ts';
 import { holdingStop, liftKey, nextReset, stopStates, validStop, windowName, type LiftedStops, type UsageStops } from '../usage/stops.ts';
-import type { ClaudeCodeView, ConfigStatus, ProfilesView, SkillListView, UsageStopInfo } from '../shared/protocol.ts';
+import type { AgentsCheckView, ClaudeCheckView, ClaudeCodeView, CodexCheckView, ClaudeUpdateStatus, ConfigStatus, ProfilesView, ProjectSkillsView, SignInCommands, SkillListView, UsageStopInfo } from '../shared/protocol.ts';
+import { canOpenTerminal } from '../platform/open-terminal.ts';
 import { effectiveProfiles, readWorkflowProfiles, type EffectiveProfiles } from './workflow-profiles.ts';
 import { SkillChoicesSetting, skillsFromFiles, type SkillChoices } from './skills.ts';
+import { ProjectSkillSourceSetting, projectSkills, sessionSkillSource, skillSourceSummary, type ProjectSkillSource } from './project-skills.ts';
 import { exercisedLine } from '../platform/exercised.ts';
 import { SecretError, type Secrets, type SecretScope } from '../secrets/secrets.ts';
 import { cleanStaleRuntime, metaPlaceBook, SessionSecrets, type PlaceBook } from '../secrets/live.ts';
 import { DockerSecretRuntime, LocalSecretRuntime } from '../secrets/runtime.ts';
 import type { SecretInfo, SecretLifetime } from '../shared/secrets.ts';
 import { FlowRunError, FlowRuns, lastReplyOf } from './flow-runs.ts';
+import { uncheckedHints } from '../shared/flow-check.ts';
 import { dockerWorktreeHost, localWorktreeHost } from './run-worktrees.ts';
 import { RunStore } from './run-store.ts';
-import { STEP_QUESTIONS, type FlowRun, type StepQuestions, type StepQuestionsView } from '../shared/flow-run.ts';
-import type { RunBlock } from '../shared/protocol.ts';
+import type { FlowRun } from '../shared/flow-run.ts';
+import type { RunBlock, SessionStatus } from '../shared/protocol.ts';
+import { conversationId, type CodexModelInfo, type CodexStatus, type ProviderId } from '../shared/protocol.ts';
+import { AGENTS, agentName, agentOn, PROVIDER_IDS, type AgentDef } from '../shared/agents.ts';
+import { codexEnv, findCodex, signedIn as codexSignedIn } from '../runners/codex-job.ts';
+import { codexVersion, codexVersionProblem, readCodexVersion } from '../providers/codex.ts';
+import { codexHomeOf, codexUserConfig, userConfigRefusal } from '../providers/codex-profile.ts';
+import { CODEX_NEWEST } from '../providers/codex-versions.ts';
+import { stepsText } from '../shared/setup-steps.ts';
+import { usageAccount } from '../usage/recorder.ts';
+import { localSecretsDir, oldLocalSecretsDir } from '../secrets/runtime.ts';
+import { SideChats, SideChatError, type SideChatLaunch } from './side-chat.ts';
+import { Explainer } from './explain.ts';
+import { boundarySettings, withBoundary } from './boundary.ts';
+import { airgapEnvironment, airgapSettings, withAirgapSettings, withOthersSettings } from '../projects/lockdown.ts';
 import type { ProposeHandlers, RunHandlers } from './tools.ts';
 import { buildProposal, ProposalStore, proposalSummary, type ProposedChange } from './flow-propose.ts';
 import type { FlowProposal } from '../shared/flow-proposal.ts';
 
-import { helperFolder, HELPER_BUILT_IN_TOOLS, HELPER_DEFAULT_MODEL, HELPER_MODELS, HELPER_PROFILE, setupKickoff, setupPromptLine } from './helper.ts';
+import { conversationGone, helperFolder, HELPER_BUILT_IN_TOOLS, HELPER_FRESH_NOTE, HELPER_DEFAULT_MODEL, HELPER_MODELS, HELPER_PROFILE, agentsSetupLine, parseStartRun, setupKickoff, setupPromptLine, startRunKey, startRunRule } from './helper.ts';
 import type { HelperHandlers } from './helper-tools.ts';
 import { planSetting, settingRule, settingsList, type SettingPlan, type SettingsCtx } from './helper-settings.ts';
-import { cardLooksLikeApproval, CardSchema, type HelperCard } from '../shared/helper-cards.ts';
-import { isSetupStep, markProblem, setupView, stepLine, type HelperInfo, type SetupFacts, type SetupPhase, type SetupState, type SetupStepId, type SetupView } from '../shared/setup.ts';
+import { HelperUpdate, type UpdatePort } from './helper-update.ts';
+import { applyCardProblem, cardLooksLikeApproval, CardSchema, type HelperCard } from '../shared/helper-cards.ts';
+import { isSetupStep, markProblem, setupView, stepLine, STEPS_PHASES, type HelperInfo, type SetupFacts, type SetupPhase, type SetupState, type SetupStepId, type SetupView } from '../shared/setup.ts';
 import { ASKED_KEY as SHORTCUTS_ASKED_KEY } from '../platform/shortcuts.ts';
 import { NOTICE_KEY as CHECKIN_NOTICE_KEY } from '../update/checkin.ts';
 
 /** Ledung's own plugin with the Ledung Helper's "ledung-help" skill (docs/steps/ledung-helper.md). */
 export const HELP_PLUGIN = () => path.join(appDir(), 'plugins', 'ledung-help');
+/** The images a question's shots and a review's evidence take: GIF and WebP too, kept as they came (issue #552). */
+const QUESTION_IMAGE_KINDS: CopyKind[] = ['png', 'jpeg', 'gif', 'webp'];
+/** A read image's kind by its type, which came from its first bytes. */
+const imageKind = (type: ProjectImage['type']): 'png' | 'jpeg' | 'gif' | 'webp' =>
+  type === 'image/png' ? 'png' : type === 'image/gif' ? 'gif' : type === 'image/webp' ? 'webp' : 'jpeg';
+
 /** The setup's state, the name given in it and the helper's model (docs/steps/ledung-helper.md); in meta, so no migration. */
 const SETUP_KEY = 'setup';
 const USER_NAME_KEY = 'user-name';
@@ -144,14 +182,6 @@ const ANSWERED_CARDS_KEY = 'helper-answered-cards';
 const USER_NAME = /^[\p{L}\p{M}][\p{L}\p{M} .'’-]{0,39}$/u;
 /** The meta key, with the project's name, that says "Record where this came from" was dismissed (workflow-origin.md, section 4). */
 const ORIGIN_DISMISSED = 'flow-origin-dismissed:';
-/** Where Settings → Questions at a workflow step is kept (#291): this Ledung's own data, not the config file. */
-const STEP_QUESTIONS_KEY = 'step-questions';
-/** Set when the first-run picker for it was skipped (#293), so it is not asked again; a saved choice does the same. */
-const STEP_QUESTIONS_SKIPPED_KEY = 'step-questions-skipped';
-/** The testFeatures name that turns the first-run picker on (#293, Martin 2026-11-12, Ledung question #881). */
-export const STEP_QUESTIONS_PICKER = 'step-questions-picker';
-/** The picker's EXERCISED line once per run, as the page reads the setting at every load. */
-let pickerTraced = false;
 
 /** Ledung's own plugin with the "workflow building" skill (part 3e, #1577), shipped beside src/ and web/. */
 export const WORKFLOW_PLUGIN = () => path.join(appDir(), 'plugins', 'ledung-workflow');
@@ -161,9 +191,12 @@ export function workflowGuide(dir = WORKFLOW_PLUGIN()): string {
   return text.replace(/^---[\s\S]*?\n---\n+/, '');
 }
 
-const LIMIT_KEY = 'max-working-sessions';
 /** New sessions waiting for memory to start, with their first message (resource limits, acceptance test finding 12). */
 const WAITERS_KEY = 'resource-waiters';
+/** The managers that were running when Ledung was stopped, written by shutdown() and read once at the next start (#391). */
+const MANAGERS_AT_STOP_KEY = 'managers-at-stop';
+/** What a session the database still calls running was doing; 'stopping' is not among them: it was being stopped. */
+const RUNNING_STATUSES: ReadonlySet<SessionStatus> = new Set(['starting', 'idle', 'queued', 'running', 'waiting']);
 /** Usage stops once set in Settings (issue #278), and the ones lifted by hand, by window; kept in meta, so no migration. */
 const USAGE_STOPS_KEY = 'usage-stops';
 const USAGE_LIFTED_KEY = 'usage-stops-lifted';
@@ -214,6 +247,9 @@ const WORKFLOWS_READ_MS = 5000;
 /** How long one answer to it is shared by every page that asks. */
 const WORKFLOWS_FRESH_MS = 3000;
 
+/** The audio a linked computer streams (issue #159) as a player plays it (issue #576). */
+const LINKED_AUDIO_TYPE = { wav: 'audio/wav', mp3: 'audio/mpeg', flac: 'audio/flac', ogg: 'audio/ogg', m4a: 'audio/mp4' } as const;
+
 export class SessionManager {
   private readonly live = new Map<string, Session>();
   /** Replaced when the config file changes (issue #353), so it is read when needed, never copied at start. */
@@ -221,10 +257,14 @@ export class SessionManager {
   /** The config file's reloads, for Settings (issue #353); null: not watched. */
   private configState: ConfigStatus | null = null;
   private readonly store: Store;
+  /** The tools managers on this computer call (issue #431). */
+  private readonly managerTools: ManagerTools;
   private readonly publish: (event: ServerEvent) => void;
   private readonly management: Management;
   /** Runs through the projects' flows (workflow part 3). */
   readonly flowRuns: FlowRuns;
+  /** The Ledung Helper's start_run calls the person allowed, by call, until the tool runs one (#600). */
+  private readonly runStartApprovals = new Map<string, number>();
   /** Managers' proposed workflow changes (part 3e). */
   private readonly proposals: ProposalStore;
   /** The linked computers (#245), set by the server whenever its public name changes. */
@@ -236,7 +276,13 @@ export class SessionManager {
   /** The snapshots of files streamed to linked computers (issue #159). */
   readonly linkedOutbox: LinkedOutbox;
   readonly projectStore: ProjectStore;
+  /** What sessions posted outside Ledung (issue #513 part 4). */
+  readonly outbox: Outbox;
   readonly accounts: AccountStore;
+  /** The Codex account (issue #580): one per computer, a CODEX_HOME of its own. */
+  readonly codexAccounts: CodexAccounts;
+  /** Whether Codex is signed in, from the last `codex login status` (null: not asked yet). */
+  private codexSignedIn: boolean | null = null;
   private readonly monitor: ResourceMonitor;
   /** Resource limits and reservations (docs/steps/resource-limits.md). */
   private readonly book: ResourceBook;
@@ -251,19 +297,40 @@ export class SessionManager {
   private waitTimer: NodeJS.Timeout | null = null;
   /** Resumes under way, so two messages arriving together start one resume, not two. */
   private readonly resuming = new Map<string, Promise<SessionInfo>>();
+  /** The managers found at start that resumeManagersAtStart brings back (#391); until then they are ended. */
+  private managersComingBack = new Set<string>();
+  /** Shutting down or detaching: wake-ups no longer resume ended managers (issue #524). */
+  private closing = false;
+  /** The last reason a wake-up could not resume a manager, so its chat says each reason once (issue #524). */
+  private readonly wakeFailures = new Map<string, string>();
   private idleTimer: NodeJS.Timeout | null = null;
   /** Sessions to restart with new lockdown settings once they are free (issue #109). */
   private readonly relaunching = new Set<string>();
+  /** Per session, the fingerprint of the changed instructions seen at the last check (issue #546). */
+  private readonly instructionsSeen = new Map<string, string>();
+  private refreshingInstructions = false;
+  /**
+   * Account switches under way (issue #395), so the minute check, a turn end and Switch now never start two; each
+   * settles when the session runs again, so a message sent meanwhile waits for it (code review of #395, finding 1).
+   */
+  private readonly switching = new Map<string, Promise<void>>();
+  /** Sessions whose last start the sign-in check refused, with the account (null: the computer's own login), issue #514. */
+  private readonly signInRefused = new Map<string, string | null>();
   /** Away mode (issue #35): one state for the whole Ledung. */
   readonly away: Away;
   /** Orders on record (issue #105): the person's word, allowing one command in a manager and the session it sent it to. */
   readonly orders: Orders;
+  /** Ask about this (issue #575): side chats on questions, forks of the sessions that asked. */
+  readonly sideChats: SideChats;
+  /** "What this does" on sensitive prompts (issue #730). */
+  private readonly explainer: Explainer;
   /** The message boards between managers, one per repo the projects name (docs/steps/message-board.md, "Per project"). */
   boards: Boards | null = null;
   /** Locked secrets (issue #468); null: none in this Ledung (tests that don't attach them). */
   private secrets: Secrets | null = null;
   private secretBook: PlaceBook | null = null;
   private secretsDir = '';
+  private oldSecretsDir: string | undefined;
   /** Images sent with the person's messages (issue #128); null: none in this Ledung (tests that don't attach them). */
   private chatImages: ChatImages | null = null;
   /** The one pull request poll for every live session (issue #252). */
@@ -277,15 +344,51 @@ export class SessionManager {
     if (given) config.userName = given;
     this.config = config;
     this.store = store;
+    // Only this computer's sessions: a container's Claude Code has a setup of its own (issue #431).
+    this.managerTools = new ManagerTools(store, {
+      sessions: () => store.listSessions().filter((s) => s.runner === 'local' && s.project !== HELPER)
+        .map((s) => ({ id: s.id, manager: s.role === 'manager' && s.project !== CHATS && s.project !== HELPER, createdAt: s.createdAt, endedAt: s.endedAt })),
+      lines: (id, since, kind) => store.sdkLines(id, since, kind),
+    });
     // New plan-limit figures may reach or pass a usage stop (issue #278).
+    // A question or permission prompt for the person gets its line in a manager's chat (issue #350).
+    const lines = new WaitingLines({ store, publish, userName: () => this.config.userName });
     this.publish = (event) => {
       publish(event);
+      lines.seen(event);
       if (event.type === 'limits') this.refreshStops();
       // The helper's turns, for the setup's one-turn-per-step rule (acceptance round 1, 6.4).
       if (event.type === 'session' && event.session.project === HELPER) this.onHelperStatus(event.session);
+      // Answering or withdrawing a question ends its side chat, and archiving the asker ends the ones on its questions (#575 check 8).
+      if (event.type === 'question' && event.question.status !== 'open') this.sideChats?.end(event.question.id);
+      if (event.type === 'session' && event.session.archivedAt !== null) this.sideChats?.endFor(event.session.id);
+      // A sensitive prompt for the person gets its "What this does" (issue #730); never waited for.
+      if (event.type === 'permission') this.explainPermission(event.permission);
     };
+    this.sideChats = new SideChats({
+      store, publish: this.publish, userName: () => this.config.userName,
+      unavailable: (q, asker) => this.sideChatUnavailable(q, asker),
+      launchFor: (id, runId) => this.sideChatLaunch(id, runId),
+      contextOf: (id) => this.store.getSession(id)?.contextTokens ?? null,
+      // A locked secret's value never reaches the page (issue #468), not even part of one mid-stream.
+      blank: (text) => this.secrets?.blankUnfinished(text) ?? text,
+    });
+    this.explainer = new Explainer({
+      store, publish: this.publish,
+      launchFor: (id, runId) => this.sideChatLaunch(id, runId),
+      blank: (text) => this.secrets?.blank(text) ?? text,
+    });
     this.projectStore = new ProjectStore(store.database);
     this.accounts = new AccountStore(store.database);
+    this.codexAccounts = new CodexAccounts(store, userDataDir());
+    this.outbox = new Outbox(store.database, {
+      root: standInRoot(userDataDir()),
+      // From Ledung's own records, never from the session's files: its project, run, title and whether it ended.
+      session: (id) => {
+        const s = store.getSession(id);
+        return s ? { project: s.project, run: s.runBlock?.run ?? null, title: s.title || null, ended: s.status === 'ended' } : null;
+      },
+    });
     // The config file's accounts, then the note in every sign-in folder, also those added in the page (issue #425).
     this.accountsFromConfig();
     for (const a of this.accounts.list()) if (!config.claudeAccounts[a.name]) this.accounts.writeAbout(a.name);
@@ -295,11 +398,12 @@ export class SessionManager {
     const self = this;
     this.away = new Away(store, publish, { get userName() { return self.config.userName; }, notify: (text) => this.tellManagers(text), onEnded: (since, end) => void this.orders.settleAway(since, end) });
     this.orders = new Orders({
-      store, get userName() { return self.config.userName; }, publish,
+      // Through this.publish, so its questions get their Waiting for you lines (issue #350).
+      store, get userName() { return self.config.userName; }, publish: this.publish,
       tierOf: (managerId) => this.management.questionTiers(managerId)[0],
       tell: (id, text) => {
         this.store.addInbox(id, 'ledung', text);
-        this.live.get(id)?.deliver();
+        this.wakeUp(id);
       },
     });
     this.pullRequests = new PullRequestPoller({
@@ -316,13 +420,20 @@ export class SessionManager {
       store,
       // Read when used, so a name given in the setup reaches it at once.
       get userName() { return self.config.userName; },
-      publish,
+      publish: this.publish,
       orders: this.orders,
       away: () => this.away.current(),
-      wake: (id) => this.live.get(id)?.deliver(),
-      resume: (id) => this.resumeIfEnded(id),
+      // An ended manager is resumed by every wake-up (issue #524); a failed resume is said in its chat as well.
+      wake: (id) => this.wakeUp(id),
+      // A manager is not resumed while Ledung shuts down, as by every wake-up (self-check of #524, finding 2): what was sent
+      // is kept for it. Only a manager: an ordinary session's resume stays as it was (second self-check).
+      resume: (id) => (this.closing && this.store.getSession(id)?.role === 'manager'
+        ? Promise.reject(new UserError('Ledung is shutting down.')) : this.resumeIfEnded(id)).catch((e: Error) => {
+        this.wakeFailed(id, e);
+        throw e;
+      }),
       archiveSession: (id, by) => void this.archive(id, by),
-      startSession: (project, task, opts) => this.start(project, task, { parentId: opts.parentId, title: opts.title, permissionMode: opts.permissionMode, model: opts.model, effort: opts.effort, profile: opts.profile, cwd: opts.cwd, before: opts.before }),
+      startSession: (project, task, opts) => this.start(project, task, { parentId: opts.parentId, title: opts.title, permissionMode: opts.permissionMode, model: opts.model, effort: opts.effort, profile: opts.profile, cwd: opts.cwd, before: opts.before, provider: opts.provider }),
       profilesWarning: (project) => this.profilesFor(this.project(project)).warning,
       stopSession: (id, reason) => this.stop(id, reason),
       projectNames: () => this.projectStore.list().map((p) => p.config.name),
@@ -353,6 +464,7 @@ export class SessionManager {
       settings: () => this.settings,
       folderAllowed: (folder) => isInside(path.resolve(folder), this.allowedFolders()),
       projectsFolder: () => defaultProjectsFolder(this.config.projectsFolder),
+      agentsOn: () => this.agentsOn(),
       // The Ledung Helper's every-setting tool (docs/steps/ledung-helper.md, "Every setting").
       helperSettings: {
         rule: (raw) => settingRule(this.ledungSettingPlan(raw)),
@@ -371,15 +483,22 @@ export class SessionManager {
       handoffProblem: (id, file) => this.handoffProblem(id, file),
       // The file viewer's own image rules, so a shot that is attached can also be shown (issue #60).
       // A manager's board attachment ("board:...") is from its project's board cache instead.
-      // A container project's file is a copy Ledung kept when the question was asked (keepContainerFiles, issue #122).
-      // A file a manager on a linked computer sent this one ("linked:...") is the copy kept in the data folder (issue #158).
+      // A project's file is a copy Ledung kept when the question was asked (keepContainerFiles; a container's since
+      // issue #122, every project's since #306). A file a manager on a linked computer sent this one ("linked:...") is
+      // the copy kept in the data folder (issue #158); asked about, it is kept as a question's copy too.
       shotPath: (id, file) => file.startsWith(BOARD_FILE_PREFIX) ? this.readBoardShot(id, file)
         : file.startsWith(LINKED_FILE_PREFIX) ? (this.readLinkedCopy(id, file, ['png', 'jpeg']), file)
-        : file.startsWith(CONTAINER_FILE_PREFIX) ? (this.readContainerCopy(id, file, ['png', 'jpeg']), file) : this.readImageHere(id, file).path,
+        : isCopyRef(file) ? (this.readContainerCopy(id, file, QUESTION_IMAGE_KINDS), file) : this.readImageHere(id, file, undefined, true).path,
       keepContainerFiles: (id, files) => this.keepContainerFiles(id, files),
       evidenceFile: (id, file) => {
+        // Audio and video (issue #576): checked as the side panel's players check them, and never copied.
+        const media = mediaKindOf(file);
+        if (media) {
+          const m = this.evidenceMedia(id, file, media);
+          return { file: file.startsWith(LINKED_FILE_PREFIX) ? file : m.path, kind: media, size: m.size, mtime: m.mtime, type: m.type };
+        }
         const ev = this.readEvidenceFile(id, file, true);
-        return { file: ev.file, kind: ev.kind === 'text' ? 'text' : 'image' };
+        return { file: ev.file, kind: ev.kind === 'text' || ev.kind === 'html' ? ev.kind : 'image' };
       },
     });
     this.proposals = new ProposalStore(store.database);
@@ -399,14 +518,14 @@ export class SessionManager {
       following: (project) => this.projectStore.get(project)?.config.followFlow !== false,
       // A coordinator that ended is resumed, as a continued block's session is (final review of part 3, finding 3).
       tell: (id, text) => {
-        this.store.addInbox(id, 'ledung', text);
+        this.store.addInbox(id, FLOW_SOURCE, text);
         void this.resumeIfEnded(id).then(() => this.live.get(id)?.deliver(), (e: Error) => {
           // One that can't be resumed: its project's manager is told what it was told, so the run is not stranded.
           const s = this.store.getSession(id);
           const manager = s ? this.projectStore.get(s.project)?.managerId : null;
           console.warn(`Workflow: could not resume ${id} to tell it: ${e.message}`);
           if (!manager || manager === id) return;
-          this.store.addInbox(manager, 'ledung', `Ledung could not resume "${s!.title}" (${id}), which coordinates a run, to tell it this (${e.message}); you may coordinate its runs:\n\n${text}`);
+          this.store.addInbox(manager, FLOW_SOURCE, `Ledung could not resume "${s!.title}" (${id}), which coordinates a run, to tell it this (${e.message}); you may coordinate its runs:\n\n${text}`);
           void this.resumeIfEnded(manager).then(() => this.live.get(manager)?.deliver(), () => {});
         });
       },
@@ -433,21 +552,32 @@ export class SessionManager {
           await this.management.freshStep(id, fresh.by, fresh.context, step);
           return;
         }
-        this.store.addInbox(id, 'ledung', step);
+        this.store.addInbox(id, FLOW_SOURCE, step);
         await this.resumeIfEnded(id);
         this.live.get(id)?.deliver();
       },
       archiveSession: (id, by) => void this.archive(id, by),
+      blockLeft: (project, run, block, reason) => {
+        for (const s of this.store.listSessions()) {
+          if (s.project === project && s.runBlock?.run === run && s.runBlock.block === block && s.refusedCalls) closeRefusalQuestions(this.store, this.publish, s.id, reason);
+        }
+      },
+      waitsOnPerson: (id) => this.store.openQuestionCount(id) > 0 || this.store.pendingPermissions().some((p) => p.sessionId === id),
       worktreeHost: (name) => {
         const config = this.projectStore.get(name)?.config;
         if (!config) return null;
         const env = () => Object.fromEntries(Object.entries(process.env).filter((e): e is [string, string] => e[1] !== undefined));
+        // An outcome check's FLOW_* values (#497) go in by name: into a container as `-e NAME`, as its locked secrets do.
         return config.runner === 'local'
-          ? localWorktreeHost(config.path, (command, cwd) => new LocalRunner(config, cwd, this.config.claudeExecutable).shell(command, this.config.windowsShell, env()))
+          ? localWorktreeHost(config.path, (command, cwd, extra = {}) => new LocalRunner(config, cwd, this.config.claudeExecutable).shell(command, this.config.windowsShell, { ...env(), ...extra }))
           // Its own tag per setup, the run's folder in it, so two setups in one container never stop each other (final review, 6).
-          : dockerWorktreeHost(config, (command, cwd) => new DockerRunner(config, `worktree-${path.posix.basename(cwd)}-${randomUUID().slice(0, 8)}`, cwd).shell(command, null, env()));
+          : dockerWorktreeHost(config, (command, cwd, extra = {}) => new DockerRunner(config, `worktree-${path.posix.basename(cwd)}-${randomUUID().slice(0, 8)}`, cwd).shell(command, null, { ...env(), ...extra }, Object.keys(extra)));
       },
       worktreeSetup: (name) => this.projectStore.get(name)?.config.worktreeSetup,
+      flowCheck: (name, check) => {
+        const checks = this.projectStore.get(name)?.config.flowChecks;
+        return checks && Object.hasOwn(checks, check) ? checks[check] : undefined;
+      },
       sessionsOf: (name, run) => this.store.listSessions().filter((s) => s.project === name && s.runBlock?.run === run).map((s) => s.id),
       // Real paths on both sides: a session's folder is its real path, a worktree's is under the configured one, which may
       // go through a link (final review of part 3, finding 4).
@@ -474,25 +604,30 @@ export class SessionManager {
         if (this.store.withdrawQuestion(id, reason)) this.publish({ type: 'question', question: this.store.getQuestion(id)! });
       },
       tiers: (project) => tiersOf(this.projectStore.get(project)?.config.questionTiers),
-      stepQuestions: () => this.stepQuestions(),
       get userName() { return self.config.userName; },
     });
     this.gate = {
       usageHold: (id) => this.usageHold(id),
+      codexModels: (models) => this.noteCodexModels(models),
       usageStops: () => this.usageStopStates(),
       freed: () => this.dispatch(),
-      mayStart: (id) => this.store.getSession(id)?.role === 'manager' || mayStart(id, this.working(), this.limit, this.lineEntries()),
+      // No limit on how many sessions work at once (issue #531; Martin, 2026-11-30, Ledung question #1493: "I belive there
+      // should not be a limit in ledung at all"). What holds work back is the resource limits and usage stops, each
+      // through its own hold; a session still marked waiting from an older Ledung starts at its next delivery.
+      mayStart: () => true,
       started: (id, trigger, at) => {
         this.turns.set(id, { at: at ?? Date.now(), trigger });
         this.monitor.beginTurn(id);
       },
       ended: (id, commands, waits) => {
         this.recordTurn(id, commands, waits);
-        this.book.turnEnded(id);
         this.dispatch();
         // A session waiting to take new lockdown settings may now be free (issue #109).
-        if (this.relaunching.has(id)) setImmediate(() => void this.relaunchWaiting());
+        if (this.relaunching.has(id) || this.switchDue(id)) setImmediate(() => void this.relaunchWaiting());
+        // And one whose instructions changed (issue #546).
+        setImmediate(() => void this.refreshInstructions());
       },
+      restart: (id) => void this.restartAtOwnRequest(id),
     };
     Object.assign(this.gate, {
       reserve: (id: string, args: Parameters<ResourceBook['reserve']>[1]) => this.book.reserve(id, args),
@@ -504,10 +639,9 @@ export class SessionManager {
         return { threads: os.cpus().length, gpus: names };
       },
       resourceHeld: (id: string) => this.book.isHeld(id),
-      commandCheck: (id: string, kinds: string[]) => {
-        this.book.noteCommands(id, kinds);
-        return this.book.commandRefusal(id, kinds);
-      },
+      callStarted: (id: string, callId: string, kinds: string[], background: boolean, detached?: boolean, command?: string) => this.book.callStarted(id, callId, kinds, background, detached, command),
+      passWaits: (id: string) => this.book.passWaits(id),
+      callEnded: (id: string, callId: string) => this.book.callEnded(id, callId),
     } satisfies Partial<TurnGate>);
     this.jobs = new JobStore(store.database);
     this.book = new ResourceBook({
@@ -519,6 +653,7 @@ export class SessionManager {
         return {
           id, title: info.title, project: info.project, role: info.role, priority: info.priority, local: info.runner === 'local',
           busy: info.status === 'running' || info.status === 'waiting',
+          background: this.live.get(id)?.backgroundCount ?? 0, parentId: info.parentId,
         };
       },
       // A paused job that ends is resumed, never left frozen (security review of the resource limits, finding 10).
@@ -528,6 +663,13 @@ export class SessionManager {
         this.live.get(id)?.deliver();
       },
       wake: (id) => this.live.get(id)?.deliver(),
+      // The go's 10 minutes count from its delivery (resource limits round 2, "Waking").
+      undelivered: (id) => this.store.undeliveredInbox(id).some((i) => i.source === RESOURCE_SOURCE),
+      tellManager: (managerId, text) => {
+        if (this.store.getSession(managerId)?.status === 'ended') return;
+        this.store.addInbox(managerId, 'ledung', text);
+        this.live.get(managerId)?.deliver();
+      },
       // A limit set, a reservation, a go: always sent (#230's sender, without onlyIfChanged).
       changed: () => this.publishMachine(),
     });
@@ -577,12 +719,41 @@ export class SessionManager {
     }
   }
 
+  // --- Files dropped in the message box (issue #339) --------------------------------------------------
+
+  /**
+   * Why a dropped file can't go to this session, or nothing: asked before its bytes are read, so a container project
+   * is refused without 50 MB coming in first. A container project's folder is inside the container; Ledung knows only
+   * the container's name and the path in it, not where that folder is on this computer (src/sessions/drops.ts).
+   */
+  dropCheck(sessionId: string): void {
+    const { info, project } = this.paneSession(sessionId);
+    if (project.runner !== 'local') throw new UserError(`"${info.title}" works in a container project; Ledung can't put a dropped file into a container yet. Only images can be sent there. Nothing was saved.`);
+  }
+
+  /** Saves a dropped file in the folder the session works in, under .ledung/drops; its path is what the message names. */
+  saveDrop(sessionId: string, name: string, bytes: Buffer): { path: string } {
+    this.dropCheck(sessionId);
+    const { info, project } = this.paneSession(sessionId);
+    let saved: Dropped;
+    try {
+      saved = saveDrop(this.sessionFolder(info, project), name, bytes);
+    } catch (e) {
+      throw e instanceof FileError ? new UserError(`Not saved: ${e.message}`) : e;
+    }
+    return { path: saved.path };
+  }
+
   // --- Locked secrets (issue #468) -------------------------------------------------------------------
 
-  /** Gives sessions their locked secrets, and blanks the values in everything stored. localDir: local sessions' runtime files. */
-  attachSecrets(secrets: Secrets, localDir: string): void {
+  /**
+   * Gives sessions their locked secrets, and blanks the values in everything stored. localDir: local sessions' runtime
+   * files; oldLocalDir: where they were before issue #337 (the temp folder), still cleaned at the start.
+   */
+  attachSecrets(secrets: Secrets, localDir: string, oldLocalDir?: string): void {
     this.secrets = secrets;
     this.secretsDir = localDir;
+    this.oldSecretsDir = oldLocalDir;
     this.secretBook = metaPlaceBook({ get: (k) => this.store.getMeta(k), set: (k, v) => this.store.setMeta(k, v) });
     this.store.setBlanker({ text: (s) => secrets.blank(s), deep: (d) => secrets.blankDeep(d) });
     secrets.onChange = (change) => this.secretsChanged(change);
@@ -656,7 +827,7 @@ export class SessionManager {
     const containers = this.projectStore.list().map((p) => p.config).filter((p) => p.runner === 'docker')
       .map((p) => ({ container: p.container, user: p.user || undefined }));
     const unique = [...new Map(containers.map((c) => [`${c.container}:${c.user ?? ''}`, c])).values()];
-    await cleanStaleRuntime({ book: this.secretBook, live, localDir: this.secretsDir, containers: unique, log: (line) => console.log(line) });
+    await cleanStaleRuntime({ book: this.secretBook, live, localDir: this.secretsDir, oldLocalDir: this.oldSecretsDir, containers: unique, log: (line) => console.log(line) });
   }
 
   // --- The message board (docs/steps/message-board.md) ----------------------------------------------
@@ -686,10 +857,9 @@ export class SessionManager {
         return id && store.getSession(id) ? id : null;
       },
       inbox: (id, source, text) => void store.addInbox(id, source, text),
-      wake: async (id) => {
-        await this.resumeIfEnded(id);
-        this.live.get(id)?.deliver();
-      },
+      // The same wake-up as every other (test review of #524): an ended current manager is resumed, a failure is said in
+      // its chat, and nothing is resumed while Ledung shuts down.
+      wake: async (id) => this.wakeUp(id),
       // A locked secret's value never reaches the board (issue #468).
       blank: (text) => this.secrets?.blank(text) ?? text,
       holdsSecret: (text) => this.secrets?.holdsValue(text) ?? false,
@@ -709,6 +879,12 @@ export class SessionManager {
         return q.id;
       },
       publish: (board) => this.publish({ type: 'board', board }),
+      // Into the Outbox while the project records (issue #513 part 4): one list of everything that left.
+      sent: (post) => {
+        if (this.projectStore.get(post.project)?.config.recordPosts === false) return;
+        const manager = store.getSession(post.managerId);
+        this.outbox.addBoardPost({ project: post.project, sessionId: manager ? post.managerId : null, run: manager?.runBlock?.run ?? null, repo: post.repo, threadId: post.threadId, title: post.title, url: post.url });
+      },
     });
     const moved = this.boards.adoptLegacy(this.config.board);
     if (moved.length) console.log(`Board: the config's board ${this.config.board!.repo} is now set in project(s) ${moved.join(', ')}.`);
@@ -731,18 +907,18 @@ export class SessionManager {
    * rules, or a board attachment, which only a manager can give, from its own project's board when asked
    * (ownBoard) and from any board in use here when the page shows it, as board images are.
    */
-  private readEvidenceFile(sessionId: string, file: string, ownBoard: boolean): { file: string; kind: 'png' | 'jpeg' | 'text'; bytes: Buffer } {
+  private readEvidenceFile(sessionId: string, file: string, ownBoard: boolean): { file: string; kind: CopyKind; bytes: Buffer } {
     if (file.startsWith(LINKED_FILE_PREFIX)) {
       const copy = this.readLinkedCopy(sessionId, file, ['png', 'jpeg', 'text']);
       return { file, kind: copy.kind, bytes: copy.bytes };
     }
-    if (file.startsWith(CONTAINER_FILE_PREFIX)) {
-      const copy = this.readContainerCopy(sessionId, file, ['png', 'jpeg', 'text']);
+    if (isCopyRef(file)) {
+      const copy = this.readContainerCopy(sessionId, file, [...QUESTION_IMAGE_KINDS, 'text', 'html']);
       if (copy.kind === 'text' && copy.bytes.length > EVIDENCE_TEXT_MAX_BYTES) throw new UserError(`${copy.path} is too large.`);
       return { file, kind: copy.kind, bytes: copy.bytes };
     }
     if (!file.startsWith(BOARD_FILE_PREFIX)) {
-      const ev = this.readFrom(sessionId, file, readEvidence);
+      const ev = this.readFrom(sessionId, file, readQuestionEvidence);
       return { file: ev.path, kind: ev.kind, bytes: ev.bytes };
     }
     const info = this.store.getSession(sessionId);
@@ -755,16 +931,75 @@ export class SessionManager {
   }
 
   /**
-   * A review's text file for the page (GET /api/questions/:id/evidence/:n): only one the review names, and
-   * checked again now. Its images go through the image routes, which check them as the file viewer does.
+   * A question's text file for the page (GET /api/questions/:id/evidence/:n): only one the question names, and
+   * checked again now. Its images go through the image routes, which check them as the file viewer does. For audio
+   * or video (issue #576) no content, but whether the file has changed since it was asked, or why it can't be played.
    */
-  readEvidenceText(questionId: number, n: number): { file: string; content: string } {
+  readEvidenceText(questionId: number, n: number): { file: string; content: string; media?: { changed: boolean; gone?: string } } {
     const q = this.store.getQuestion(questionId);
-    const ev = Number.isInteger(n) ? q?.details?.review?.evidence?.[n] : undefined;
-    if (!q || !ev || ev.kind !== 'text') throw new UserError('That review has no such text file.');
+    const ev = Number.isInteger(n) ? evidenceFiles(q?.details)[n] : undefined;
+    if (q && ev && (ev.kind === 'audio' || ev.kind === 'video')) {
+      try {
+        const m = this.evidenceMedia(q.sessionId, ev.file, ev.kind);
+        return { file: shownFile(ev.file), content: '', media: { changed: m.size !== ev.size || (ev.mtime !== undefined && m.mtime !== ev.mtime) } };
+      } catch (e) {
+        if (!(e instanceof UserError) && !(e instanceof FileError)) throw e;
+        const missing = !ev.file.startsWith(LINKED_FILE_PREFIX) && /^There is no file /.test((e as Error).message);
+        return { file: shownFile(ev.file), content: '', media: { changed: false, gone: missing ? 'No longer in the project folder.' : (e as Error).message } };
+      }
+    }
+    if (!q || !ev || ev.kind !== 'text') throw new UserError('That question has no such text file.');
     const f = this.readEvidenceFile(q.sessionId, ev.file, false);
     if (f.kind !== 'text') throw new UserError(`${ev.file} is no longer a text file.`);
     return { file: f.file, content: f.bytes.toString('utf8') };
+  }
+
+  /**
+   * A question's HTML page (GET /api/questions/:id/evidence/:n/page, issue #683), for the sandboxed frame only: only a
+   * file the question lists as a page, read again now from the copy Ledung kept when it was asked.
+   */
+  readEvidencePage(questionId: number, n: number): { path: string; bytes: Buffer } {
+    const q = this.store.getQuestion(questionId);
+    const ev = Number.isInteger(n) ? evidenceFiles(q?.details)[n] : undefined;
+    if (!q || !ev || ev.kind !== 'html') throw new UserError('That question has no such page.');
+    const f = this.readEvidenceFile(q.sessionId, ev.file, false);
+    if (f.kind !== 'html') throw new UserError(`${shownFile(ev.file)} is no longer an HTML page.`);
+    return { path: shownFile(f.file), bytes: f.bytes };
+  }
+
+  /**
+   * A question's audio or video evidence for the page's player (GET /api/questions/:id/evidence/:n/media, issue #576):
+   * only a file the question lists as audio or video, opened again now with the side panel's rules, and streamed.
+   */
+  openEvidenceMedia(questionId: number, n: number): ProjectMedia {
+    const q = this.store.getQuestion(questionId);
+    const ev = Number.isInteger(n) ? evidenceFiles(q?.details)[n] : undefined;
+    if (!q || !ev || (ev.kind !== 'audio' && ev.kind !== 'video')) throw new UserError('That question has no such audio or video file.');
+    return this.evidenceMedia(q.sessionId, ev.file, ev.kind);
+  }
+
+  /**
+   * An audio or video evidence file (issue #576), opened as the side panel opens one (#520, #569): from the session's
+   * folder with the file viewer's rules and its first bytes checked, or audio a linked computer sent this session
+   * (#159), from Ledung's received copy. Never a copy Ledung kept or a board file: those are pictures and text.
+   */
+  private evidenceMedia(sessionId: string, file: string, kind: 'audio' | 'video'): ProjectMedia & { mtime: number } {
+    if (file.startsWith(LINKED_FILE_PREFIX)) {
+      if (kind === 'video') throw new UserError('Video does not come from a linked computer; only audio does.');
+      let src: ReturnType<LinkedFiles['source']>;
+      try {
+        src = this.linkedFiles.source(sessionId, file);
+      } catch (e) {
+        throw e instanceof FileError ? new UserError(e.message) : e;
+      }
+      const type = 'file' in src ? LINKED_AUDIO_TYPE[src.kind as keyof typeof LINKED_AUDIO_TYPE] : undefined;
+      if (!('file' in src) || !type) throw new UserError(`${src.name} is not audio.`);
+      const stat = fs.statSync(src.file);
+      return { path: src.name, real: src.file, size: stat.size, type, mtime: Math.floor(stat.mtimeMs) };
+    }
+    if (isCopyRef(file) || file.startsWith(BOARD_FILE_PREFIX)) throw new UserError(`${shownFile(file)} is not played: audio and video come from the project folder.`);
+    const m = kind === 'audio' ? this.openAudio(sessionId, file) : this.openVideo(sessionId, file);
+    return { ...m, mtime: Math.floor(fs.statSync(m.real).mtimeMs) };
   }
 
   /** A board attachment's image for the page (GET /api/board-attachment). */
@@ -803,6 +1038,7 @@ export class SessionManager {
       this.linkedFiles.prune();
       this.linkedOutbox.prune();
       void this.relaunchWaiting();
+      void this.refreshInstructions();
       // A person step its coordinator gave no write-up for gets Ledung's own card (#291).
       void this.flowRuns.overdue().catch((e: Error) => console.error(`Workflow: ${e.message}`));
     }, 60000);
@@ -832,7 +1068,6 @@ export class SessionManager {
       if (touched.length) void this.checkSignIns(touched);
     }
     if (changed.includes('usageStops')) this.refreshStops();
-    if (changed.includes('maxWorkingSessions')) this.dispatch();
     if (changed.includes('claudeExecutable')) void this.checkClaude().catch(() => undefined);
     this.publish({ type: 'projects', projects: this.projects() });
     this.publish({ type: 'chats', chats: this.chats() });
@@ -847,14 +1082,18 @@ export class SessionManager {
     this.publish({ type: 'config', config: status });
   }
 
-  /** Stops sessions that have been idle for the configured time, to free their processes. */
+  /**
+   * Stops sessions that have been idle for the configured time, to free their processes; a manager only when its
+   * project's setting says after how long (issue #524, off by default). Each is resumed by its next wake-up.
+   */
   async checkIdle(now = Date.now()): Promise<string[]> {
-    const minutes = this.config.idleStopMinutes;
-    if (minutes <= 0) return [];
     const stopped: string[] = [];
     for (const session of [...this.live.values()]) {
       const state = session.idleState();
-      if (!state || idleStopBlocker(state, now, minutes * 60000) !== null) continue;
+      if (!state) continue;
+      const manager = state.info.role === 'manager';
+      const minutes = manager ? this.managerIdleMinutes(session.id) : this.config.idleStopMinutes;
+      if (minutes <= 0 || idleStopBlocker(state, now, minutes * 60000, manager) !== null) continue;
       try {
         await session.stop(idleReason(minutes), { quiet: true });
         this.live.delete(session.id);
@@ -867,18 +1106,65 @@ export class SessionManager {
     return stopped;
   }
 
-  get limit(): number {
-    const stored = Number(this.store.getMeta(LIMIT_KEY));
-    return stored >= 1 ? stored : this.config.maxWorkingSessions;
+  /** A manager's idle time from its project's settings (issue #524); 0: never, the default, and for any other manager. */
+  private managerIdleMinutes(id: string): number {
+    const info = this.store.getSession(id);
+    const project = info ? this.projectStore.get(info.project) : undefined;
+    return project && project.managerId === id ? project.config.managerIdleStopMinutes ?? 0 : 0;
   }
 
   /** A note from Ledung to every manager that has not ended, delivered now (issue #328). */
   private tellManagers(text: string): void {
     for (const s of this.store.listSessions()) {
-      if (s.role !== 'manager' || s.status === 'ended') continue;
+      if (s.role !== 'manager') continue;
+      // The managers about to be resumed at start (#391) are still ended here; their resume delivers the note.
+      if (s.status === 'ended' && this.managersComingBack.has(s.id)) {
+        this.store.addInbox(s.id, 'ledung', text);
+        continue;
+      }
+      // Any other ended one is resumed for it if it is its project's manager (issue #524), whoever stopped it.
+      if (s.status === 'ended' && !this.wakesEnded(s)) continue;
       this.store.addInbox(s.id, 'ledung', text);
-      this.live.get(s.id)?.deliver();
+      this.wakeUp(s.id);
     }
+  }
+
+  /**
+   * Hands a session what waits for it in its inbox and answers. An ended manager, idle-stopped or stopped by hand, is
+   * resumed first and then gets it (issue #524; Martin, Ledung question #1315: "wake should work the same, event for a
+   * manually stopped manager"), which replaces Project-Ledung#46's rule that a message never resumes one. An ended
+   * session is left as before: its manager's own message resumes it. Two wake-ups at once share one resume (resume()).
+   */
+  private wakeUp(id: string): void {
+    const info = this.store.getSession(id);
+    if (info?.status === 'ended' && this.wakesEnded(info)) {
+      void this.resumeIfEnded(id).then(() => {
+        this.live.get(id)?.deliver();
+      }, (e: Error) => this.wakeFailed(id, e));
+      return;
+    }
+    this.live.get(id)?.deliver();
+  }
+
+  /**
+   * Whether a wake-up resumes this ended session: its project's current manager (not one a newer manager replaced,
+   * issue #515), and never while Ledung shuts down, when every session's end would otherwise wake its manager again.
+   */
+  private wakesEnded(info: SessionInfo): boolean {
+    return !this.closing && info.role === 'manager' && this.projectStore.get(info.project)?.managerId === info.id;
+  }
+
+  /**
+   * A wake-up could not resume a manager (issue #524): the person sees why in its chat, once per reason, and what woke
+   * it stays waiting in its inbox, delivered when it is next resumed, as for a session.
+   */
+  private wakeFailed(id: string, e: Error): void {
+    if (this.store.getSession(id)?.role !== 'manager') return;
+    const text = `Ledung could not resume this manager to hand it a message or note: ${e.message.replace(/^The session could not be resumed: /, '')} It waits for it; sending a message here tries again.`;
+    console.error(`Waking manager ${id}: ${e.message}`);
+    if (this.wakeFailures.get(id) === text) return;
+    this.wakeFailures.set(id, text);
+    this.publish({ type: 'message', message: this.store.addMessage(id, 'event', { text }) });
   }
 
   /** Away mode from the page (issue #35): until HH:MM, allowing merge, dev ship, computer control; again while away changes it. */
@@ -912,7 +1198,7 @@ export class SessionManager {
   /** The stop holding this session's account, if any: its new turns wait, as when paused. */
   usageHold(id: string): UsageStopInfo | undefined {
     const info = this.store.getSession(id);
-    return info ? holdingStop(this.usageStopStates(), info.account ?? DEFAULT_ACCOUNT) : undefined;
+    return info ? holdingStop(this.usageStopStates(), usageAccount(info)) : undefined;
   }
 
   /** Sets a stop from Settings (null: none). A new level also ends a lift by hand: the new level counts. */
@@ -973,7 +1259,8 @@ export class SessionManager {
     if (told !== this.toldStops) this.publish({ type: 'usageStops', usageStops: states });
     this.toldStops = told;
     for (const s of this.live.values()) {
-      if (freed.includes(this.store.getSession(s.id)?.account ?? DEFAULT_ACCOUNT)) s.releaseHeld();
+      const info = this.store.getSession(s.id);
+      if (info && freed.includes(usageAccount(info))) s.releaseHeld();
     }
     if (freed.length) this.dispatch();
     if (this.stopTimer) clearTimeout(this.stopTimer);
@@ -984,17 +1271,15 @@ export class SessionManager {
     return states;
   }
 
-  setLimit(n: number): void {
-    if (!Number.isInteger(n) || n < 1 || n > 100) throw new UserError('The limit must be a whole number from 1 to 100.');
-    this.store.setMeta(LIMIT_KEY, String(n));
-    this.publishMachine();
-    this.dispatch();
-  }
-
   /**
    * Sessions working now: in a turn (running, or waiting on a permission prompt mid-turn, which goes on
    * as soon as it is answered), not paused. Managers, and sessions between turns, don't count.
    */
+  /** Sessions working now, as the Machine panel counts them (the tray icon's status line, #347). */
+  workingCount(): number {
+    return this.working();
+  }
+
   private working(): number {
     let n = 0;
     for (const s of this.live.values()) {
@@ -1014,7 +1299,7 @@ export class SessionManager {
     return out;
   }
 
-  /** Lets the sessions in line start, in order, as long as there is room. */
+  /** Lets the sessions in line start, in order: since #531 only ones still marked waiting by an older Ledung. */
   private dispatch(): void {
     for (const id of lineOrder(this.lineEntries())) this.live.get(id)?.deliver();
   }
@@ -1030,7 +1315,7 @@ export class SessionManager {
   machine(): MachineInfo {
     return {
       at: Date.now(), ...this.monitor.machine(), docker: this.monitor.docker, sessions: this.monitor.figures(),
-      working: this.working(), limit: this.limit, line: lineOrder(this.lineEntries()), resources: this.book.info(),
+      working: this.working(), line: lineOrder(this.lineEntries()), resources: this.book.info(),
     };
   }
 
@@ -1042,41 +1327,6 @@ export class SessionManager {
     } catch (e) {
       throw new UserError((e as Error).message);
     }
-  }
-
-  /**
-   * Settings → Questions at a workflow step (#291, Martin 2026-11-12, Ledung questions #873 and #875): Ledung's card
-   * (the default, as before) or the manager's full write-up, kept in this Ledung's own data for all its projects.
-   */
-  stepQuestions(): StepQuestions {
-    const v = this.store.getMeta(STEP_QUESTIONS_KEY);
-    return v === 'write-up' ? 'write-up' : 'card';
-  }
-
-  setStepQuestions(value: unknown): StepQuestions {
-    if (!STEP_QUESTIONS.includes(value as StepQuestions)) throw new UserError(`Questions at a workflow step are ${STEP_QUESTIONS.map((s) => `"${s}"`).join(' or ')}.`);
-    this.store.setMeta(STEP_QUESTIONS_KEY, value as StepQuestions);
-    return this.stepQuestions();
-  }
-
-  /**
-   * The setting with the first-run picker's state (#293): asked, behind its test feature, while nothing was saved
-   * and it was not skipped; a Ledung that already has a choice never sees it.
-   */
-  stepQuestionsView(): StepQuestionsView {
-    const picker = this.config.testFeatures.includes(STEP_QUESTIONS_PICKER);
-    const ask = picker && this.store.getMeta(STEP_QUESTIONS_KEY) === null && this.store.getMeta(STEP_QUESTIONS_SKIPPED_KEY) === null;
-    if (ask && !pickerTraced) {
-      pickerTraced = true;
-      exercisedLine('EXERCISED #293 first-run picker for workflow-step questions asked');
-    }
-    return { choice: this.stepQuestions(), picker, ask };
-  }
-
-  /** Skip in the first-run picker (#293): the default stays, and the picker is not asked again. */
-  skipStepQuestions(): StepQuestionsView {
-    this.store.setMeta(STEP_QUESTIONS_SKIPPED_KEY, new Date().toISOString());
-    return this.stepQuestionsView();
   }
 
   setResourceSettings(body: Record<string, unknown>): void {
@@ -1097,10 +1347,13 @@ export class SessionManager {
 
   /**
    * A job's processes to act on, found just now: the job's processes still under its session's host in a fresh list,
-   * plus what they started since the last sample (acceptance test, finding 5), with their start times, which Windows
-   * checks again on the handle it acts through (security review, finding 1).
+   * or detached ones the book took as the session's (acceptance test 3 of PR #476), plus what they started since the
+   * last sample (acceptance test, finding 5), with their start times, which Windows checks again on the handle it
+   * acts through (security review, finding 1). A detached process taken as the session's only by when it started is
+   * acted on only if its command line is the session's detaching call's (re-review of PR #476: an outside game whose
+   * launcher exited between two samples was stopped); the others stay counted and are left alone (`alone`, with their programs' `names`).
    */
-  private async freshJobTargets(id: string): Promise<{ sessionId: string; paused: boolean; targets: Target[] }> {
+  private async freshJobTargets(id: string): Promise<{ sessionId: string; what: string; paused: boolean; targets: Target[]; alone: number[]; names: string[]; gone: number[] }> {
     let job: ReturnType<ResourceBook['jobTargets']>;
     try {
       job = this.book.jobTargets(id);
@@ -1108,46 +1361,96 @@ export class SessionManager {
       throw new UserError((e as Error).message);
     }
     if (!job.host) throw new UserError("This job's session is not measured right now; try again in a few seconds.");
-    return { sessionId: job.sessionId, paused: job.paused, targets: jobTargetsNow(job.targets, await snapshotTree(job.host), job.host) };
+    const all = await listAll();
+    let proven: number[] = [];
+    if (job.guessed.length) {
+      const info = this.store.getSession(job.sessionId);
+      const project = info ? this.configOf(info) : null;
+      // Only local sessions are measured; a working folder that can't be checked against any folder fails the check.
+      const folders = info && project?.runner === 'local' ? [this.sessionFolder(info, project), project.path] : [];
+      try {
+        proven = await provenNow(job.guessed, all, commandsOf, folders, (folder, cwd) => isInside(cwd, [folder]));
+      } catch (e) {
+        // Refused, nothing disowned or acted on (third code review of PR #476).
+        throw new UserError((e as Error).message);
+      }
+      this.book.prove(id, proven);
+    }
+    const targets = jobTargetsNow(job.targets, jobProcessesNow(all, job.host, [...job.adopted, ...proven]), job.host);
+    const reached = new Set(targets.map((t) => t.pid));
+    const byPid = new Map(all.map((p) => [p.pid, p]));
+    const guessedOut = job.guessed.filter((g) => !proven.includes(g.pid)).map((g) => g.pid);
+    const { alone, gone } = leftAloneNow(guessedOut, all, reached, job.targets.map((t) => t.pid));
+    const known = [...new Set(alone.map((pid) => byPid.get(pid)?.name).filter((n): n is string => !!n))];
+    const names = known.length || !alone.length ? known : ['another program'];
+    return { sessionId: job.sessionId, what: job.what, paused: job.paused, targets, alone, names, gone };
+  }
+
+  /** What Stop would act on, for the page's confirm: only what it will end is counted (acceptance test 5 of PR #476). */
+  async jobReach(id: string): Promise<JobReach> {
+    const job = await this.freshJobTargets(id);
+    return { act: job.targets.length, others: job.alone.length, names: job.names };
+  }
+
+  /** "Ledung left game.exe alone: …", for the session's notice, when processes Ledung only guessed were the job's weren't touched. */
+  private leftAloneNote(job: { alone: number[]; names: string[] }, action: string): string {
+    if (!job.alone.length) return '';
+    const one = job.alone.length === 1;
+    return ` Ledung left ${namesText(job.names)} alone: it only guessed ${one ? 'that was' : 'those were'} your job's, from when ${one ? 'it' : 'they'} started (${one ? 'its' : 'their'} command isn't yours), so it didn't ${action} ${one ? 'it' : 'them'}.`;
   }
 
   /**
    * The person's Pause or Resume on a job's card: suspends or resumes its processes. Never automatic. One action
    * per job at a time, checked before anything is awaited (acceptance test, finding 1).
    */
-  pauseJob(id: string, paused: boolean): Promise<void> {
+  pauseJob(id: string, paused: boolean): Promise<JobActionResult> {
     return this.jobActions.run(id, async () => {
       const job = await this.freshJobTargets(id);
+      const verb = paused ? 'pause' : 'resume';
       // Windows counts suspends: a second Pause would need two Resumes.
       if (job.paused === paused) throw new UserError(paused ? 'This job is already paused.' : 'This job is not paused.');
+      if (!job.targets.length) throw new UserError(`Could not ${verb} "${job.what}": none of its own processes are running any more.${job.alone.length ? ` ${namesText(job.names)} ${job.names.length === 1 ? 'is' : 'are'} left alone: Ledung only guessed ${job.names.length === 1 ? 'it belongs' : 'they belong'} to the job, from when ${job.names.length === 1 ? 'it' : 'they'} started.` : ''}`);
       let done: number;
       try {
         done = (await actOn(job.targets, paused ? 'suspend' : 'resume')).done;
       } catch (e) {
-        throw new UserError(`Could not ${paused ? 'pause' : 'resume'} the job: ${(e as Error).message}`);
+        throw new UserError(`Could not ${verb} "${job.what}": ${(e as Error).message}`);
       }
-      if (!done) throw new UserError(`Could not ${paused ? 'pause' : 'resume'} the job: none of its processes could be reached.`);
+      if (!done) throw new UserError(`Could not ${verb} "${job.what}": its processes ended or Ledung wasn't allowed to reach them.`);
       this.book.setJobPaused(id, paused);
-      this.store.addInbox(job.sessionId, RESOURCE_SOURCE, `${this.config.userName} ${paused ? 'paused' : 'resumed'} your job (reservation ${id}) from its card${paused ? ': its processes are suspended until resumed; their memory stays taken' : ''}.`);
+      this.store.addInbox(job.sessionId, RESOURCE_SOURCE, `${this.config.userName} ${paused ? 'paused' : 'resumed'} your job (reservation ${id}) from its card${paused ? ': its processes are suspended until resumed; their memory stays taken' : ''}.${paused ? this.leftAloneNote(job, 'pause') : ''}`);
       this.live.get(job.sessionId)?.deliver();
+      return { done, leftAlone: paused ? job.names : [] };
     }).catch((e: Error) => {
       throw e instanceof UserError ? e : new UserError(e.message);
     });
   }
 
-  /** The person's Stop on a job's card, after a confirm in the page: ends its processes. */
-  stopJob(id: string): Promise<void> {
+  /**
+   * The person's Stop on a job's card, after a confirm in the page: ends its processes. What Ledung only guessed was
+   * the job's is left alone and taken off the job, so its card goes away (acceptance test 5 of PR #476).
+   */
+  stopJob(id: string): Promise<JobActionResult> {
     return this.jobActions.run(id, async () => {
       const job = await this.freshJobTargets(id);
-      let done: number;
-      try {
-        done = (await actOn(job.targets, 'end')).done;
-      } catch (e) {
-        throw new UserError(`Could not stop the job: ${(e as Error).message}`);
+      if (!job.targets.length && !job.alone.length) {
+        // Nothing to stop and nothing told: the same plain words as the page, never a second notice (acceptance test 6 of PR #476).
+        this.book.disown(id, [], job.gone);
+        throw new UserError(`"${job.what}" has no processes running any more: there is nothing to stop.`);
       }
-      if (!done) throw new UserError('Could not stop the job: none of its processes could be reached.');
-      this.store.addInbox(job.sessionId, RESOURCE_SOURCE, `${this.config.userName} stopped your job (reservation ${id}) from its card: ${done} of its processes were ended.`);
+      let done = 0;
+      if (job.targets.length) {
+        try {
+          done = (await actOn(job.targets, 'end')).done;
+        } catch (e) {
+          throw new UserError(`Could not stop "${job.what}": ${(e as Error).message}`);
+        }
+        if (!done) throw new UserError(`Could not stop "${job.what}": its processes ended or Ledung wasn't allowed to reach them.`);
+      }
+      this.book.disown(id, job.alone, [...job.targets.map((t) => t.pid), ...job.gone]);
+      this.store.addInbox(job.sessionId, RESOURCE_SOURCE, `${this.config.userName} stopped your job (reservation ${id}) from its card: ${done ? `${done} of its processes were ended` : 'none of its own processes were still running'}.${this.leftAloneNote(job, 'end')}`);
       this.live.get(job.sessionId)?.deliver();
+      return { done, leftAlone: job.names };
     }).catch((e: Error) => {
       throw e instanceof UserError ? e : new UserError(e.message);
     });
@@ -1163,10 +1466,6 @@ export class SessionManager {
 
   forgetJobKind(project: string, kind: string): void {
     this.jobs.forget(project, kind);
-  }
-
-  markCommand(project: string, command: string, never: boolean): void {
-    this.jobs.markNever(project, command, never);
   }
 
   private targets(): MonitorTarget[] {
@@ -1263,7 +1562,7 @@ export class SessionManager {
 
   /** Simon's Cancel on a clear's countdown (clear_session). */
   cancelClear(id: string): void {
-    if (!this.liveSession(id).cancelClear(this.config.userName)) throw new UserError('No clear is waiting for this session.');
+    if (!this.liveSession(id).cancelClear(this.config.userName)) throw new UserError('No clear or restart is waiting for this session.');
   }
 
   startNow(id: string): void {
@@ -1304,23 +1603,28 @@ export class SessionManager {
     }
     return {
       account, profile, pluginsOff: profiles.pluginsOff,
+      learnedTools: this.learnedToolsFor(project, info, profiles.learnManagerTools && !helper && !launch.airgap),
       // The user's own skills it gets (#300); chats are the user's own and keep them all.
       skills: info.project === CHATS || helper ? null : { role: info.role, defaults: this.skillDefaults(), project: project.skills },
+      // The project's skills for the other agent (issue #610): on this computer only; never for chats, the Helper or a
+      // locked project (sessionSkillSource).
+      projectSkills: sessionSkillSource({ chats: info.project === CHATS, helper, runner: project.runner, locked: isLocked(project), setting: project.runner === 'local' ? project.skillSource : undefined }),
       lockdown: launch.others,
       airgap: launch.airgap,
       // A reattached session runs on the account it started with, not a chats' choice changed since (review of #287).
-      onAccountInfo: (who: { email?: string; organization?: string; subscriptionType?: string }) => this.noteIdentity((attaching ? info.account : project.account) ?? DEFAULT_ACCOUNT, who),
       // Not signed in: the start says how to sign in instead of failing on the first turn (issue #333). In a
       // container without an account it is the container's own login, which Ledung doesn't look at.
       signInRefusal: project.runner === 'local'
-        ? (where: SignInContext) => this.signInRefusal(project.account ?? DEFAULT_ACCOUNT, where)
-        : project.account ? () => this.containerSignInRefusal(project.account!, { container: project.container, user: project.user || undefined }) : undefined,
+        ? (where: SignInContext) => this.noteSignIn(info.id, project.account && project.account !== DEFAULT_ACCOUNT ? project.account : null, this.switchRefusal(info.id, project.account ?? DEFAULT_ACCOUNT, this.signInRefusal(project.account ?? DEFAULT_ACCOUNT, where)))
+        : project.account ? () => this.noteSignIn(info.id, project.account!, this.switchRefusal(info.id, project.account!, this.containerSignInRefusal(project.account!, { container: project.container, user: project.user || undefined }))) : undefined,
       runner: this.runnerFor(project, info), store: this.store, publish: this.publish, model: info.requestedModel ?? undefined, defaultModel: defaultModelFor(project, info.role),
       // Read from the stored session on every start, resume and reattach, so it is kept as the model is (issue #202).
       effort: info.requestedEffort ?? undefined, defaultEffort: defaultEffortFor(project, info.role),
       // A project the user opted in lets its manager's project tools run unasked (decision of 2026-10-14).
       projectToolsUnasked: project.projectToolsUnasked ?? false,
       userName: this.config.userName, management: this.management, grant: project.managerGrant, tickets: project.tickets, gate: this.gate,
+      // Read on every start and resume: a project switched off teaches its sessions none of the colour notation (#537).
+      chatColours: project.chatColours !== false,
       away: this.away, devShip: project.devShipCommand ?? null, orders: this.orders,
       // The board tools, for a manager whose project has the board on (decision 9); looked at on every start and resume.
       board: launch.board ? this.boards : null,
@@ -1340,13 +1644,50 @@ export class SessionManager {
       propose: info.role === 'manager' && info.project !== CHATS && project.followFlow !== false ? this.proposeHandlers(project, info.id) : null,
       ledungPlugins: helper ? [HELP_PLUGIN(), WORKFLOW_PLUGIN()]
         : info.role === 'manager' && info.project !== CHATS && project.followFlow !== false && project.runner === 'local' ? [WORKFLOW_PLUGIN()] : [],
-      helper: helper ? { handlers: this.helperHandlers(info.id), builtInTools: HELPER_BUILT_IN_TOOLS, promptLine: () => this.helperPrompted() } : null,
+      helper: helper ? {
+        handlers: this.helperHandlers(info.id), builtInTools: HELPER_BUILT_IN_TOOLS, promptLine: () => this.helperPrompted(),
+        runStart: {
+          decide: (raw: unknown) => this.helperRunStartDecision(raw),
+          rule: (raw: unknown) => {
+            const parsed = parseStartRun(raw);
+            return 'args' in parsed ? startRunRule(parsed.args) : "starting a run in a project's workflow";
+          },
+          approved: (raw: unknown) => this.noteRunStartApproval(info.id, raw),
+        },
+        // update_ledung (#717): always asked of the person, and run only on their Allow for that very version.
+        update: {
+          decide: async (raw: unknown) => this.helperUpdate.decide(raw),
+          rule: (raw: unknown) => this.helperUpdate.rule(raw),
+          approved: (raw: unknown) => this.helperUpdate.approved(info.id, raw),
+        },
+      } : null,
       remoteControl: launch.remoteControl,
-      sensitive: {
-        commandPatterns: [...this.config.sensitive.commandPatterns, ...project.sensitive.commandPatterns],
-        pathPatterns: [...this.config.sensitive.pathPatterns, ...project.sensitive.pathPatterns],
-        mcpTools: [...this.config.sensitive.mcpTools, ...project.sensitive.mcpTools],
-      },
+      sensitive: this.sessionSensitive(project),
+      // The project's signature in place of Claude Code's lines (issue #513); chats and the Helper keep Claude Code's.
+      signature: info.project === CHATS || helper ? null : () => this.signatureLaunch(info.id),
+      // A tracker tool waiting for its field shows on the project at once (issue #513 part 3).
+      trackerAsked: () => this.publishProjects(),
+      // Its gh journal into the Outbox at once, before a temp cleaner can take it (issue #513 part 4).
+      ended: () => this.outbox.sessionEnded(info.id),
+      // Codex jobs (issue #573), read at each call so a config change counts at once; never for the Ledung Helper.
+      codex: helper ? null : { settings: () => this.codexSettings(), lockedFolders: () => this.lockedFoldersBesides(project.name) },
+    };
+  }
+
+  /**
+   * What a session's signature is worked out from (issue #513): its project's texts as saved now (read at each call,
+   * so a change and a rename are seen), the person's name, and the run and flow it works in; outside a run, none.
+   */
+  private async signatureLaunch(sessionId: string): Promise<SignatureLaunch> {
+    const info = this.store.getSession(sessionId);
+    const config = info ? this.projectStore.get(info.project)?.config : undefined;
+    if (!info || !config) throw new Error('its project is gone');
+    const run = info.runBlock ? await this.flowRuns.signatureFillIns(info.runBlock.run) : null;
+    return {
+      off: config.signature?.off === true,
+      texts: signatureTexts(config.signature),
+      values: { user: this.config.userName, project: config.name, run: run?.run ?? '', workflow: run?.workflow ?? '' },
+      record: config.recordPosts !== false,
     };
   }
 
@@ -1355,6 +1696,27 @@ export class SessionManager {
   /** Every locked project's folders except this project's own. */
   private lockedFoldersBesides(project: string): string[] {
     return this.projectStore.list().filter((p) => p.config.name !== project && isLocked(p.config)).flatMap((p) => projectFolders(p.config));
+  }
+
+  /**
+   * Gives a project's running sessions their sensitive list as it is now (issue #650): the config's patterns and the
+   * project's. A change to the config file's own list does not come here by itself: running sessions keep that (issue
+   * #353, test/config-watch.test.ts) until their project's list is next saved, when the config's patterns as they are
+   * then come with it (self-check of #650, round 2).
+   */
+  private handOnSensitive(name: string): void {
+    const project = this.projectStore.get(name)?.config;
+    if (!project) return;
+    for (const s of this.live.values()) if (s.info.project === name) s.setSensitive(this.sessionSensitive(project));
+  }
+
+  /** A session's sensitive list: the config's patterns and its project's (issue #650: also given to running sessions). */
+  private sessionSensitive(project: ProjectConfig): { commandPatterns: string[]; pathPatterns: string[]; mcpTools: string[] } {
+    return {
+      commandPatterns: [...this.config.sensitive.commandPatterns, ...project.sensitive.commandPatterns],
+      pathPatterns: [...this.config.sensitive.pathPatterns, ...project.sensitive.pathPatterns],
+      mcpTools: [...this.config.sensitive.mcpTools, ...project.sensitive.mcpTools],
+    };
   }
 
   /**
@@ -1399,8 +1761,165 @@ export class SessionManager {
       // A session from before lockdown existed has no record: it was launched with none.
       const launched = this.store.launchKey(s.id) ?? NO_LOCKDOWN_KEY;
       if (launched !== this.launchSettings(project, info.role).key) this.relaunching.add(s.id);
+      // Its project's account changed: it switches at its next quiet moment (issue #395). Chats are told by
+      // setAccountChoices, as a chat runs on the account it started with, which its settings don't say.
+      if (info.project !== CHATS && info.project !== HELPER) this.noteSwitch(info, project.account ?? null);
     }
     void this.relaunchWaiting();
+  }
+
+  // --- Account switches (issue #395) -------------------------------------------------------------
+
+  /**
+   * A running session should run on `to` (null: the computer's own login): it waits to switch, unless it is on it
+   * already. One that waits for, or failed, a switch to the same account is left as it is: a failed one is not
+   * tried again on its own (point 6), only when the account changes again or on Try again.
+   */
+  private noteSwitch(info: SessionInfo, to: string | null): void {
+    const now = info.accountSwitch ?? null;
+    if ((info.account ?? null) === to) {
+      if (now) this.setSwitch(info.id, null);
+      return;
+    }
+    if (now && now.to === to) return;
+    this.setSwitch(info.id, { to });
+  }
+
+  private setSwitch(id: string, value: AccountSwitch | null): void {
+    this.store.updateSession(id, { accountSwitch: value });
+    this.publish({ type: 'session', session: this.live.get(id)?.info ?? this.store.getSession(id)! });
+  }
+
+  /**
+   * What a waiting switch waits for, so the page says it truly (acceptance of #395): a turn that ended with background
+   * work or a wake-up left switches when that is done, and one with a repeating wake-up never does by itself.
+   */
+  private noteWaitsFor(info: SessionInfo, state: IdleState): void {
+    const sw = info.accountSwitch;
+    if (!sw || sw.failed) return;
+    const turn = (state.info.status !== 'idle' && state.info.status !== 'starting') || state.turnOpen || state.pendingPermissions || !conversationId(info);
+    const waitsFor: NonNullable<AccountSwitch['waitsFor']> = turn ? 'turn'
+      : state.info.paused ? 'paused'
+      : state.shellRunning ? 'command'
+      : state.backgroundTasks || state.facts?.backgroundTasks ? 'background'
+      : state.facts?.crons ? (state.facts.repeating ? 'repeating' : 'wakeup') : 'turn';
+    // One left marked under way (Ledung stopped mid-switch) waits again, and says so.
+    if (sw.underWay || (sw.waitsFor ?? 'turn') !== waitsFor) this.setSwitch(info.id, waitsFor === 'turn' ? { to: sw.to } : { to: sw.to, waitsFor });
+  }
+
+  /** Runs a switch (or lockdown restart) of `id`, kept in `switching` until it is over. */
+  private async whileSwitching(id: string, work: () => Promise<void>): Promise<void> {
+    let over!: () => void;
+    this.switching.set(id, new Promise<void>((r) => { over = r; }));
+    try {
+      await work();
+    } finally {
+      this.switching.delete(id);
+      over();
+    }
+  }
+
+  /**
+   * A sign-in refusal while a session switches accounts (acceptance of #395): the banner at the top of the page says
+   * how to sign in, so the chat says only that it isn't signed in, and the long help shows once. The account's check
+   * is run first, so the banner is there; one that then doesn't show it keeps the help in the chat.
+   */
+  private async switchRefusal(id: string, name: string, found: Promise<{ refuse: string } | { warn: string } | null>): Promise<{ refuse: string } | { warn: string } | null> {
+    const r = await found;
+    if (!r || !('refuse' in r) || !this.switching.has(id)) return r;
+    await this.checkSignInOf(name).catch(() => undefined);
+    this.publishAccounts();
+    if (!this.signedOut().some((s) => s.account === name)) return r;
+    const who = name === DEFAULT_ACCOUNT ? "The computer's own login" : `The account "${name}"`;
+    return { refuse: `${who} is not signed in; the notice at the top of the page says how to sign in.` };
+  }
+
+  /**
+   * Keeps whether a session's start was refused for sign-in, so a manager's start_manager that finds it ended can name
+   * the account instead of the bare refusal (issue #514). A later start that passes forgets it.
+   */
+  private async noteSignIn(id: string, account: string | null, found: Promise<{ refuse: string } | { warn: string } | null>): Promise<{ refuse: string } | { warn: string } | null> {
+    const r = await found;
+    if (r && 'refuse' in r) this.signInRefused.set(id, account);
+    else this.signInRefused.delete(id);
+    return r;
+  }
+
+  /** Whether this session waits to switch accounts (a failed switch doesn't wait). */
+  private switchDue(id: string): boolean {
+    const sw = this.store.getSession(id)?.accountSwitch;
+    return !!sw && !sw.failed;
+  }
+
+  /**
+   * Stops the session and resumes it on `to`, keeping its conversation, folder, model, profile, permission mode and
+   * secrets as any resume does (issue #395). A resume that fails there resumes it on the account it had, says so in
+   * its chat and keeps the failure on the session, so it isn't tried again on its own. "Now on …" is startResumed's.
+   */
+  private async switchAccount(id: string, session: Session, to: string | null, by: string | null): Promise<void> {
+    const from = this.store.getSession(id)?.account ?? null;
+    const reason = by
+      ? `Stopped by ${by} to switch to ${accountLabel(to)} now; its conversation is kept.`
+      : `Ledung restarted this session to switch to ${accountLabel(to)}; its conversation is kept.`;
+    // A prompt open now (only Switch now stops one) is withdrawn by the stop; the chat says which, so it isn't missed.
+    const prompts = this.store.pendingPermissions().filter((p) => p.sessionId === id);
+    // Marked before the stop, so the page never sees this "Stopping" as a plain Stop and keeps Send working.
+    this.setSwitch(id, { to, underWay: true });
+    await session.stop(reason, { restart: true });
+    this.live.delete(id);
+    for (const p of prompts) {
+      const text = `The open permission prompt (${p.toolName}: ${shortRequest(p.input)}) was dropped by the switch; ask again if it is still needed.`;
+      this.publish({ type: 'message', message: this.store.addMessage(id, 'event', { text }) });
+    }
+    let failed: string | null;
+    // A start that ended has said why in the chat already ("Could not start: …"); a resume that threw has not.
+    let said = false;
+    try {
+      const after = await this.resume(id, { account: to });
+      failed = after.status === 'ended' ? after.endReason ?? 'it could not start.' : null;
+      said = true;
+    } catch (e) {
+      failed = (e as Error).message;
+    }
+    if (failed === null) return;
+    console.error(`Account switch of ${id} to ${to ?? 'default'}: ${failed}`);
+    this.setSwitch(id, { to, failed });
+    const text = `Couldn't switch to ${accountLabel(to)}, so it stays on ${accountLabel(from)}${said ? '; why is above.' : `: ${failed}`}`;
+    this.publish({ type: 'message', message: this.store.addMessage(id, 'event', { text }) });
+    try {
+      await this.resume(id, { account: from });
+    } catch (e) {
+      // Then it has ended as any resume that fails does, with the reason in its chat.
+      console.error(`Resuming ${id} on ${from ?? 'default'} after a failed switch: ${(e as Error).message}`);
+    }
+  }
+
+  /**
+   * The session header's buttons for a switch (issue #395): "now" switches a waiting session at once, stopping
+   * what it is doing (the page asked first); "retry" lets a failed one switch again at its next quiet moment.
+   */
+  async accountSwitchAction(id: string, action: unknown): Promise<void> {
+    const info = this.store.getSession(id);
+    if (!info) throw new UserError('No such session.');
+    const sw = info.accountSwitch;
+    if (!sw) throw new UserError('This session is not waiting to switch accounts.');
+    if (action === 'retry') {
+      if (!sw.failed) return;
+      this.setSwitch(id, { to: sw.to });
+      void this.relaunchWaiting();
+      return;
+    }
+    if (action !== 'now') throw new UserError('Send action "now" or "retry".');
+    if (sw.failed) throw new UserError('The last switch failed; use Try again.');
+    const session = this.live.get(id);
+    if (!session || info.status === 'ended') throw new UserError('The session has ended; it resumes on the new account.');
+    if (!conversationId(info)) throw new UserError('The session has not started yet; try again once it has.');
+    if (this.switching.has(id)) return;
+    // A plain Stop under way would mark the restarted session ended (code review of #395, finding 4).
+    if (info.status === 'stopping') throw new UserError('The session is stopping; it resumes on the new account.');
+    this.relaunching.delete(id);
+    await this.whileSwitching(id, () => this.switchAccount(id, session, sw.to, this.config.userName));
+    this.dispatch();
   }
 
   /**
@@ -1410,9 +1929,11 @@ export class SessionManager {
    */
   async relaunchWaiting(): Promise<string[]> {
     const done: string[] = [];
-    for (const id of [...this.relaunching]) {
+    // With the sessions waiting to switch accounts (issue #395): the same quiet moment, and one restart does both.
+    const switches = [...this.live.keys()].filter((id) => this.switchDue(id));
+    for (const id of new Set([...this.relaunching, ...switches])) {
       // Another call may have taken it meanwhile (they overlap across awaits; review m1): never twice.
-      if (!this.relaunching.has(id)) continue;
+      if (this.switching.has(id) || (!this.relaunching.has(id) && !this.switchDue(id))) continue;
       const session = this.live.get(id);
       const info = this.store.getSession(id);
       if (!session || !info || info.status === 'ended') {
@@ -1420,21 +1941,153 @@ export class SessionManager {
         continue;
       }
       const state = session.idleState();
-      if (!state || state.info.status !== 'idle' || state.info.paused || state.turnOpen || state.pendingPermissions || state.backgroundTasks
-        || state.facts?.backgroundTasks || state.facts?.crons) continue;
+      // "starting" with no turn open is a resumed session not spoken to since (resumedState), as quiet as an idle one;
+      // one that has no Claude Code session id yet can't be resumed, so it waits for one.
+      // A running "!" command would be ended by the stop (code review of #395, finding 2); its end tries again.
+      if (!state || (state.info.status !== 'idle' && state.info.status !== 'starting') || state.info.paused || state.turnOpen || state.pendingPermissions
+        || state.shellRunning || state.backgroundTasks || state.facts?.backgroundTasks || state.facts?.crons || !conversationId(info)) {
+        if (state) this.noteWaitsFor(info, state);
+        continue;
+      }
       this.relaunching.delete(id);
-      if (!info.claudeSessionId) continue;
+      const sw = info.accountSwitch && !info.accountSwitch.failed ? info.accountSwitch : null;
       try {
-        await session.stop('Ledung restarted this session to apply lockdown settings; its conversation is kept.', { restart: true });
-        this.live.delete(id);
-        await this.resume(id);
+        await this.whileSwitching(id, async () => {
+          if (sw) {
+            await this.switchAccount(id, session, sw.to, null);
+          } else {
+            await session.stop('Ledung restarted this session to apply lockdown settings; its conversation is kept.', { restart: true });
+            this.live.delete(id);
+            await this.resume(id);
+          }
+        });
         done.push(id);
       } catch (e) {
-        console.error(`Lockdown restart of ${id}: ${(e as Error).message}`);
+        console.error(`${sw ? 'Account switch' : 'Lockdown restart'} of ${id}: ${(e as Error).message}`);
       }
     }
     if (done.length) this.dispatch();
     return done;
+  }
+
+  /**
+   * restart_self (issue #597): the manager's countdown is over, so its process is stopped and its conversation resumed in
+   * a new one, with the tool list, profile and settings as they are now; the note it left waits in its inbox and is
+   * delivered by the resume. The same stop and resume as a lockdown restart, so a waiting one is done by this one too.
+   */
+  private async restartAtOwnRequest(id: string): Promise<void> {
+    const session = this.live.get(id);
+    // A switch or another restart under way already starts a new process.
+    if (!session || this.switching.has(id)) return;
+    this.relaunching.delete(id);
+    try {
+      await this.whileSwitching(id, async () => {
+        await session.stop('Restarted at its own request (restart_self) to load its tools, profile and settings fresh; its conversation is kept.', { restart: true });
+        this.live.delete(id);
+        await this.resume(id);
+      });
+    } catch (e) {
+      console.error(`Restart of ${id} at its own request: ${(e as Error).message}`);
+    }
+    this.dispatch();
+  }
+
+  // --- Updated instructions (issue #546) ----------------------------------------------------------
+
+  /**
+   * Every live session whose Ledung instructions changed since its conversation got them is brought up to date once
+   * per change (Simon, 2026-12-03: always automatic, no setting). Managers and chats are compacted at a quiet moment,
+   * after a restart that keeps the conversation when their process runs with older text (a compact brings back what
+   * the process was launched with); working sessions, a run's or a manager's, get the changed lines as a note with
+   * their next message instead, never a compact mid-task. Called every minute and at each turn end.
+   */
+  async refreshInstructions(): Promise<void> {
+    if (this.refreshingInstructions) return;
+    this.refreshingInstructions = true;
+    try {
+      for (const [id, session] of [...this.live]) {
+        try {
+          await this.refreshInstructionsOf(id, session);
+        } catch (e) {
+          console.error(`Instructions refresh of ${id}: ${(e as Error).message}`);
+        }
+      }
+    } finally {
+      this.refreshingInstructions = false;
+    }
+  }
+
+  private async refreshInstructionsOf(id: string, session: Session): Promise<void> {
+    const info = this.store.getSession(id);
+    if (!info || info.status === 'ended' || info.project === HELPER || !conversationId(info)) return;
+    // A lockdown restart or account switch first: it restarts the process anyway, and one restart at a time.
+    if (this.switching.has(id) || this.relaunching.has(id) || this.switchDue(id)) return;
+    // Throws when the project's flow can't be read: no change is taken from a passing read problem.
+    const current = await session.currentInstructions();
+    if (current === null) return;
+    const state = this.store.instructionsState(id);
+    const how = info.role === 'manager' || info.project === CHATS ? 'compact' : 'note';
+    const action = refreshAction(state, current, how);
+    if (action === 'none') {
+      this.instructionsSeen.delete(id);
+      return;
+    }
+    if (action === 'baseline') {
+      this.store.setInstructionsState(id, { held: current });
+      return;
+    }
+    // The same text at two checks in a row (a minute apart at most), so a change being saved isn't acted on halfway.
+    const fingerprint = instructionsFingerprint(current);
+    if (this.instructionsSeen.get(id) !== fingerprint) {
+      this.instructionsSeen.set(id, fingerprint);
+      return;
+    }
+    const version = runningVersion();
+    if (action === 'note') {
+      // Added only between turns: added mid-turn, the turn's end would deliver it alone and start a turn of its own;
+      // added now, it waits for the session's next message (its next step, its manager's word).
+      const turn = session.idleState();
+      if (!turn || (turn.info.status !== 'idle' && turn.info.status !== 'starting') || turn.turnOpen || info.compacting) return;
+      // A note still waiting from an earlier change is replaced, and the new one counts from what the session last got.
+      const waiting = this.store.undeliveredInbox(id).filter((i) => i.source === quiet('ledung') && isRefreshNote(i.text));
+      const base = (waiting.length ? this.store.instructionsNoteBase(id) : null) ?? state.held!;
+      const changes = changedLines(base, current);
+      this.store.dropInbox(waiting.map((i) => i.id));
+      this.store.setInstructionsState(id, { acted: fingerprint, held: current, notebase: base });
+      this.store.addInbox(id, quiet('ledung'), refreshNote(version, changes));
+      this.publish({ type: 'message', message: this.store.addMessage(id, 'event', { text: noteSentEvent(version) }) });
+      return;
+    }
+    if (!this.quietForRefresh(id, session, info)) return;
+    const changes = changedLines(state.held!, current);
+    // Marked before anything is done, so a failure is never tried again for the same change (no compact loop).
+    this.store.setInstructionsState(id, { acted: fingerprint });
+    if (action === 'restart') {
+      await this.whileSwitching(id, async () => {
+        await session.stop("Ledung restarted this session to load its updated instructions; its conversation is kept.", { restart: true });
+        this.live.delete(id);
+        await this.resume(id);
+      });
+      // The new process has today's text unless it changed again meanwhile: then the next change does it.
+      if (this.store.instructionsState(id).launched !== current) return;
+    }
+    const refused = this.management.refreshCompact(id);
+    if (refused) return;
+    this.store.setInstructionsRefreshing(id, { event: refreshedEvent(version), note: refreshNote(version, changes) });
+    this.live.get(id)?.deliver();
+  }
+
+  /**
+   * Nothing a compact would get in the way of (issue #546): idle, not paused, no turn, prompt, "!" command, background
+   * work or wake-up, no open question, nothing waiting to be delivered, and no clear or compact already on its way.
+   */
+  private quietForRefresh(id: string, session: Session, info: SessionInfo): boolean {
+    const state = session.idleState();
+    if (!state || (state.info.status !== 'idle' && state.info.status !== 'starting') || state.info.paused || state.turnOpen || state.pendingPermissions
+      || state.shellRunning || state.backgroundTasks || state.facts?.backgroundTasks || state.facts?.crons) return false;
+    if (info.compacting || this.management.pendingClearOrCompact(id)) return false;
+    if (this.store.openQuestionCount(id) > 0 || this.store.pendingPermissions().some((p) => p.sessionId === id)) return false;
+    return !this.store.undeliveredInbox(id).length && !this.store.heldMessages(id).length && !this.store.undeliveredAnswers(id).length;
   }
 
   /** Sessions waiting to be restarted with new lockdown settings. */
@@ -1503,19 +2156,48 @@ export class SessionManager {
     return this.config.userName;
   }
 
+  /** What the page gets with every load: the open questions and the 50 most recently closed, whole. */
   questions(): QuestionInfo[] {
     return this.store.listQuestions();
+  }
+
+  /**
+   * Waiting for you history (issue #306), read when it opens (GET /api/question-history): per project the last 100
+   * answered, or every one of the last 30 days if that is more, light; and the sessions they name, for their names and
+   * projects, which a page load carries only for recent ones (issue #229).
+   */
+  questionHistory(now = Date.now()): { questions: QuestionInfo[]; sessions: SessionInfo[] } {
+    const questions = this.store.questionHistory(HISTORY_PER_PROJECT, now - HISTORY_DAYS * 24 * 60 * 60 * 1000);
+    const named = new Set(questions.flatMap((q) => [q.sessionId, q.addressedTo, q.answeredBy ?? '']));
+    return { questions, sessions: this.sessions().filter((s) => named.has(s.id)) };
+  }
+
+  /** One whole question for the page (GET /api/questions/:id): a light one from history, opened (issue #306). */
+  question(id: number): QuestionInfo {
+    const q = Number.isInteger(id) ? this.store.getQuestion(id) : undefined;
+    if (!q) throw new UserError('No such question.');
+    return q;
   }
 
   /**
    * The user's answer to a question; it reaches the session as soon as the session is free. `here`: given on
    * this computer, not through the public name, so it can name a manager's Settings action (issue #263).
    */
-  async answerQuestion(id: number, answer: string, here = false): Promise<QuestionInfo> {
+  async answerQuestion(id: number, answer: string, here = false, parts?: AnswerParts | null): Promise<QuestionInfo> {
+    const asked = this.store.getQuestion(id);
+    let stored: AnswerParts | null = null;
+    if (parts) {
+      // The request page sends the parts (issue #502); Ledung writes the answer text from them, so a preset's is today's.
+      if (!asked) throw new UserError('No such question.');
+      const built = requestAnswer(asked, parts, this.config.userName);
+      if ('problem' in built) throw new UserError(built.problem);
+      answer = built.answer;
+      stored = built.parts;
+    }
     if (!answer.trim()) throw new UserError('The answer is empty.');
-    const form = this.store.getQuestion(id)?.details?.review ? reviewAnswerProblem(answer) : null;
+    const form = !stored && isReview(asked?.details) && !isRequest(asked!) ? reviewAnswerProblem(answer) : null;
     if (form) throw new UserError(form);
-    if (!this.store.answerQuestion(id, answer.trim(), 'user', null, here)) throw new UserError('This question is no longer open.');
+    if (!this.store.answerQuestion(id, answer.trim(), 'user', null, here, stored)) throw new UserError('This question is no longer open.');
     const q = this.store.getQuestion(id)!;
     this.publish({ type: 'question', question: q });
     this.recordAllowAlways(q);
@@ -1549,6 +2231,24 @@ export class SessionManager {
     if (recordAllowAlways(this.store, q, this.config.userName)) this.publishProjects();
   }
 
+  /**
+   * "Dismiss these" (issue #548): a question about a call the auto mode classifier refused closes as no longer
+   * needed, kept in history. Only such a question; nothing is allowed by it, and the session isn't told.
+   */
+  dismissRefusal(id: number): void {
+    const q = this.store.getQuestion(id);
+    const r = q?.details?.refusal;
+    if (!q || !r || r.held) throw new UserError('Only a question about a refused call can be dismissed this way.');
+    if (!this.store.withdrawQuestion(id, `Dismissed by ${this.config.userName} as no longer needed.`)) throw new UserError('This question is no longer open.');
+    this.publish({ type: 'question', question: this.store.getQuestion(id)! });
+  }
+
+  /** A session's refused calls, newest first (issue #548). */
+  refusedCalls(id: string): RefusedCallInfo[] {
+    if (!this.store.getSession(id)) throw new UserError('No such session.');
+    return this.store.refusedCalls(id).map(refusedCallInfo);
+  }
+
   withdrawQuestion(id: number): void {
     if (!this.store.withdrawQuestion(id, `Withdrawn by ${this.config.userName}.`)) throw new UserError('This question is no longer open.');
     this.publish({ type: 'question', question: this.store.getQuestion(id)! });
@@ -1569,6 +2269,20 @@ export class SessionManager {
   // --- Projects (projects and accounts, P1) ------------------------------------------------------
 
   // --- Accounts (projects and accounts, P3) ------------------------------------------------------
+
+  /**
+   * The tools managers learn (issue #431), for a session on this computer: its user's servers go in the record, a
+   * manager's calls too, and a manager whose workflow turns learning on (`limit`) starts with only the learned ones.
+   */
+  private learnedToolsFor(project: ProjectConfig, info: SessionInfo, limit: boolean): SessionOptions['learnedTools'] {
+    if (project.runner !== 'local' || info.project === HELPER) return undefined;
+    const manager = info.role === 'manager' && info.project !== CHATS;
+    return {
+      noteInit: (servers) => this.managerTools.noteInit(servers),
+      noteCalls: manager ? (content) => this.managerTools.noteCalls(content) : undefined,
+      limit: manager && limit ? (installed) => this.managerTools.forManager(installed) : undefined,
+    };
+  }
 
   /**
    * The profiles a project's sessions can use (#298): its workflow's file, read now, under this computer's config.
@@ -1741,6 +2455,16 @@ export class SessionManager {
     }
   }
 
+  /** The person takes a step an outcome check refused (#497): their word is never checked. */
+  async takeRunAnyway(name: string, run: string): Promise<void> {
+    if (!this.projectStore.get(name)) throw new UserError(`There is no project named "${name}".`);
+    try {
+      await this.flowRuns.takeAnyway(name, run, this.config.userName);
+    } catch (e) {
+      throw e instanceof FlowRunError ? new UserError(e.message) : e;
+    }
+  }
+
   /** The person starts a queued run past its limit (part 3f). */
   async startRunAnyway(name: string, run: string): Promise<void> {
     if (!this.projectStore.get(name)) throw new UserError(`There is no project named "${name}".`);
@@ -1799,7 +2523,14 @@ export class SessionManager {
     // from". Each part fails on its own (originInfo), so a split-off never loses its origin to another part's error.
     const workflows = workflowsOf(this.config).map((w) => ({ name: w.name, folder: w.folder, place: workflowPlace(w) }));
     const origin = await originInfo(view, places, workflows, { dismissed: this.store.getMeta(`${ORIGIN_DISMISSED}${project.name}`) !== null });
-    return { ...view, ...origin };
+    // #497: a check the flow names that this computer's settings have no command for is taken unchecked; said here as a
+    // hint, since the command is the project's on each computer, not the flow's.
+    const commands = new Set(Object.keys(project.flowChecks ?? {}));
+    return {
+      ...view, ...origin,
+      problems: [...view.problems, ...(view.flow ? uncheckedHints(view.flow, commands) : [])],
+      flows: view.flows.map((f) => (f.flow ? { ...f, problems: [...f.problems, ...uncheckedHints(f.flow, commands)] } : f)),
+    };
   }
 
   /** The flow as read, with its checks, and none of the origin parts: for a proposal and its Accept (review of part b). */
@@ -1867,7 +2598,39 @@ export class SessionManager {
 
   /** A project as the page shows it, with the profiles its sessions can use (#298, review round 1). */
   private projectInfo(p: StoredProject): ProjectInfo {
-    return { ...projectInfo(p), profileNames: profileNames(this.profilesFor(p.config).profiles), allowedCalls: this.store.allowedCalls(p.config.name) };
+    return {
+      ...projectInfo(p), profileNames: profileNames(this.profilesFor(p.config).profiles), allowedCalls: this.store.allowedCalls(p.config.name),
+      trackerTools: this.store.trackerTools(p.config.name),
+    };
+  }
+
+  /** The Outbox (issue #513 part 4), with what the journals recorded since it was last read. */
+  outboxView(): OutboxView {
+    this.outbox.collect();
+    return this.outbox.view();
+  }
+
+  /**
+   * At Ledung's start, and every hour: the journals are read, and the folders of sessions that ended (also while
+   * Ledung was off) go. Never throws.
+   */
+  collectOutbox(): void {
+    this.outbox.collect();
+  }
+
+  /**
+   * The field a tracker tool's signature goes in (issue #513 part 3), from the project's settings: one its calls had, or
+   * null for None (never signed). Saved at once, as Allow always's Remove is; the next call of that tool uses it.
+   */
+  setTrackerField(project: string, tool: unknown, field: unknown): ProjectInfo {
+    const p = this.projectStore.get(project);
+    if (!p) throw new UserError(`There is no project named "${project}".`);
+    const known = typeof tool === 'string' ? this.store.trackerTool(project, tool) : null;
+    if (!known) throw new UserError('That tool is not in this project any more.');
+    if (field !== null && (typeof field !== 'string' || !known.fields.includes(field))) throw new UserError(`${known.label} has no field "${String(field)}".`);
+    this.store.setTrackerField(project, known.tool, field);
+    this.publishProjects();
+    return this.projectInfo(p);
   }
 
   /**
@@ -1889,10 +2652,121 @@ export class SessionManager {
   }
 
   /** Settings' Claude Code (issue #341): what a session started now runs, or why none can. */
-  claudeCodeView(): Promise<ClaudeCodeView> {
-    return chooseClaude(this.config.claudeExecutable).catch((e: Error) => ({
+  async claudeCodeView(): Promise<ClaudeCodeView> {
+    const view: ClaudeCodeView = await this.chooseClaudeWith(this.config.claudeExecutable).catch((e: Error) => ({
       setting: this.config.claudeExecutable, required: null, program: null, installed: null, bundled: null, problem: `Ledung could not look for Claude Code: ${e.message}`,
     }));
+    this.noteCommandClaude(commandClaude(view));
+    // Not found at all (issue #612): only then is Codex taken as this computer's agent. A Claude Code that is too old or
+    // signed out is still the person's, and a new project stays on it.
+    this.claudeNotFound = !!view.problem && !view.installed;
+    return { ...view, update: this.claudeUpdate };
+  }
+
+  /** Claude Code was not found on this computer at the latest look (issue #612); false before any look. */
+  private claudeNotFound = false;
+
+  /** The Claude Code the shown sign-in commands start by its full path (#550), from the last look for it. */
+  private commandClaude: CommandClaude = { program: null, app: false };
+
+  /** Takes the Claude Code for commands; when it changed, the note in each sign-in folder is written again. */
+  private noteCommandClaude(c: CommandClaude): void {
+    if (c.program === this.commandClaude.program && c.app === this.commandClaude.app) return;
+    this.commandClaude = c;
+    this.accounts.claudeProgram = c.program;
+    for (const a of this.accounts.list()) this.accounts.writeAbout(a.name, this.config.claudeAccounts[a.name]?.whatItIsFor);
+  }
+
+  /**
+   * The command that signs an account in on this computer (DEFAULT_ACCOUNT: the computer's own login), as the page
+   * shows it; null when there is no Claude Code a terminal should start (#550).
+   */
+  signInCommandFor(name: string): string | null {
+    const program = this.commandClaude.program;
+    if (!program) return null;
+    if (name === DEFAULT_ACCOUNT) return signInCommand(null, program);
+    const account = this.accounts.get(name);
+    if (!account) throw new UserError(`There is no account named "${name}".`);
+    return signInCommand(account.configDir, program);
+  }
+
+  /** What "Open a terminal for me" runs for an account (#550): into its folder, then its sign-in command; null: no Claude Code to start. */
+  signInTerminalFor(name: string): string | null {
+    const program = this.commandClaude.program;
+    if (!program) return null;
+    if (name === DEFAULT_ACCOUNT) return signInTerminalCommand(null, program);
+    const account = this.accounts.get(name);
+    if (!account) throw new UserError(`There is no account named "${name}".`);
+    return signInTerminalCommand(account.configDir, program);
+  }
+
+  /** What the page shows for signing in from a terminal (#550): the computer's own login's command, or how to install Claude Code first. */
+  signInCommands(): SignInCommands {
+    const program = this.commandClaude.program;
+    return { defaultCommand: this.signInCommandFor(DEFAULT_ACCOUNT), defaultSteps: program ? loginHelp(null, program) : null, installHelp: program ? null : installHelp(this.commandClaude), app: this.commandClaude.app, openTerminal: canOpenTerminal() };
+  }
+
+  /** Which Claude Code new sessions run; the tests give their own computer. */
+  chooseClaudeWith: (setting: string) => Promise<ClaudeChoice> = (setting) => chooseClaude(setting);
+  /** Runs `claude update` on a program (#540); the tests give a fake one, never the real update. */
+  runClaudeUpdateWith: (program: string) => Promise<UpdateOutcome> = runClaudeUpdate;
+  /** The last `claude update` this Ledung ran (#540), for Settings and the banner. */
+  private claudeUpdate: ClaudeUpdateStatus | null = null;
+
+  /**
+   * Runs `claude update` on the user's own Claude Code (#540; Simon, 2026-12-02, question #2669: "Warn, don't refuse,
+   * and offer to update"), one at a time, then looks again so the page shows the new version. Running sessions keep the
+   * program they started with; new ones get the new one. Never throws for the update itself: a failure is in the status.
+   */
+  updateClaude(by: 'button' | 'auto' = 'button'): Promise<ClaudeCodeView> {
+    if (this.claudeUpdate?.state === 'running') return this.claudeCodeView();
+    // Taken before any await (#540 review): the look before the update awaits, so a button press during the automatic
+    // update's start (or a double press) would otherwise pass the check above and run a second `claude update`. A
+    // second request joins the one starting.
+    this.claudeUpdateStarting ??= this.startClaudeUpdate(by).finally(() => { this.claudeUpdateStarting = null; });
+    return this.claudeUpdateStarting;
+  }
+
+  /** The update being started, until it is marked running in claudeUpdate. */
+  private claudeUpdateStarting: Promise<ClaudeCodeView> | null = null;
+
+  private async startClaudeUpdate(by: 'button' | 'auto'): Promise<ClaudeCodeView> {
+    const before = await this.claudeCodeView();
+    const program = before.installed;
+    if (!before.canUpdate || !program) throw new UserError(before.setting === 'bundled' ? 'Ledung runs its own Claude Code ("claudeExecutable": "bundled"), which comes with Ledung: there is nothing to update.' : "Ledung found no Claude Code of yours that it can update. Install it, then press Check again.");
+    this.claudeUpdate = { state: 'running', by, startedAt: Date.now(), endedAt: null, before: program.version, after: null, output: null };
+    this.publishAccounts();
+    // A run that throws (rather than reporting a failure) still ends the status, so the page never stays at "running".
+    const run = this.runClaudeUpdateWith(program.path).catch((e: Error): UpdateOutcome => ({ ok: false, output: `claude update could not run: ${e.message}` }));
+    void run.then(async (outcome) => {
+      // The version is read again from the program, not from what was read before: an update may leave the file it
+      // runs as it was (a launcher, a link, a script beside its version), so the cache would still say the old one.
+      forgetVersions();
+      const after = await this.checkClaude();
+      const version = after.installed?.version ?? null;
+      const ok = outcome.ok && !!version;
+      this.claudeUpdate = { ...this.claudeUpdate!, state: ok ? 'done' : 'failed', endedAt: Date.now(), after: version, output: ok ? null : outcome.output || 'claude update ended without saying why.' };
+      console.log(`Claude Code: claude update (${by}) ${ok ? `done, ${program.version ?? '?'} -> ${version}` : `failed: ${this.claudeUpdate.output}`}`);
+      this.publishAccounts();
+    });
+    return this.claudeCodeView();
+  }
+
+  /**
+   * On the first start of a newly installed Ledung (#540), runs `claude update` once when Claude Code is behind the
+   * version this Ledung was built with, so an update of Ledung brings Claude Code along. Once per build, whether it
+   * works or not (a failure leaves the warning and its button); never holds up the start.
+   */
+  async updateClaudeAfterUpgrade(build: string): Promise<'ran' | 'not behind' | 'seen'> {
+    const key = 'claude-auto-update-build';
+    if (this.store.getMeta(key) === build) return 'seen';
+    this.store.setMeta(key, build);
+    const view = await this.checkClaude();
+    const version = view.installed?.version;
+    if (!view.canUpdate || !view.required || !version || atLeast(version, view.required)) return 'not behind';
+    console.log(`Claude Code ${version} is behind the ${view.required} this Ledung was built with: running claude update once.`);
+    await this.updateClaude('auto').catch((e: Error) => console.log(`Claude Code: claude update could not start: ${e.message}`));
+    return 'ran';
   }
 
   /**
@@ -1958,39 +2832,90 @@ export class SessionManager {
     if (!account) throw new UserError(`There is no account named "${config.account}".`);
   }
 
-  private static IDENTITY_KEY = 'default-account-identity';
+  // --- The Codex account (issue #580) -------------------------------------------------------------
 
-  /** Who a session of this account found itself logged in as. */
-  private noteIdentity(account: string, who: { email?: string; organization?: string; subscriptionType?: string }): void {
-    if (!who.email && !who.organization) return;
-    if (account === DEFAULT_ACCOUNT) {
-      this.store.setMeta(SessionManager.IDENTITY_KEY, JSON.stringify({ email: who.email ?? null, organization: who.organization ?? null, plan: who.subscriptionType ?? null, seenAt: Date.now() }));
-    } else {
-      this.accounts.setIdentity(account, who);
+  /** The config's codex block, with the Codex account's folder as CODEX_HOME when the config names none. */
+  codexSettings(): LedungConfig['codex'] {
+    const home = this.codexAccounts.home(this.config.codex.home);
+    return home ? { ...this.config.codex, home } : this.config.codex;
+  }
+
+  codexStatus(): CodexStatus {
+    const account = this.codexAccounts.get();
+    return {
+      enabled: this.config.codex.enabled,
+      account,
+      configHome: this.config.codex.home ?? null,
+      signedIn: this.codexSignedIn,
+      login: account ? codexLoginCommands(account.folder, this.config.codex.program) : null,
+      models: this.codexAccounts.models(),
+    };
+  }
+
+  private publishCodex(): CodexStatus {
+    const codex = this.codexStatus();
+    this.publish({ type: 'codex', codex });
+    return codex;
+  }
+
+  /** Settings → Accounts → Add Codex account: the folder is made; the person signs in to it in their own terminal. */
+  addCodexAccount(): CodexStatus {
+    try {
+      this.codexAccounts.add();
+    } catch (e) {
+      if (e instanceof CodexAccountError) throw new UserError(e.message);
+      throw e;
     }
-    this.publishAccounts();
+    this.codexSignedIn = null;
+    return this.publishCodex();
+  }
+
+  /** Forgets the Codex account; its folder and the sign-in in it stay, the person's to delete. */
+  removeCodexAccount(): CodexStatus {
+    this.codexAccounts.remove();
+    this.codexSignedIn = null;
+    return this.publishCodex();
+  }
+
+  /** Asks Codex whether it is signed in with the folder sessions get (`codex login status`; the sign-in is never read). */
+  async checkCodexSignIn(): Promise<CodexStatus> {
+    const settings = this.codexSettings();
+    const program = findCodex(settings.program);
+    this.codexSignedIn = program ? await codexSignedIn(program, codexEnv(process.env, settings.home)) : false;
+    return this.publishCodex();
+  }
+
+  /** What a Codex session's model/list offered, kept for the page's lists. */
+  noteCodexModels(models: CodexModelInfo[]): void {
+    if (this.codexAccounts.setModels(models)) this.publishCodex();
   }
 
   accountsEvent(): Extract<import('../shared/protocol.ts').ServerEvent, { type: 'accounts' }> {
-    const raw = this.store.getMeta(SessionManager.IDENTITY_KEY);
     const inFile = this.config.claudeAccounts;
     const accounts = this.accounts.list().map((a) => this.accountView(inFile[a.name] ? { ...a, inConfigFile: true, whatItIsFor: inFile[a.name]!.whatItIsFor ?? null } : a));
-    const identity = raw ? JSON.parse(raw) : null;
-    const defaultKind = shownSignIn(this.signIns.get(DEFAULT_ACCOUNT));
+    // Only what the sign-in check says, never who a session found itself logged in as: Claude Code gives every
+    // account the computer's own login's email and organisation (issue #378).
+    const own = this.signIns.get(DEFAULT_ACCOUNT);
+    const defaultKind = shownSignIn(own);
     return {
       type: 'accounts', accounts,
-      defaultIdentity: defaultKind ? { email: null, organization: null, plan: null, seenAt: null, ...identity, signInKind: defaultKind } : identity,
+      defaultIdentity: defaultKind ? { signInKind: defaultKind, plan: own?.plan ?? null } : null,
       choices: this.accountChoices(), signedOut: this.signedOut(),
       claudeProblem: this.claudeProblem, claudeLooked: this.claudeProblem ? this.claudeLooked : [], configFileProblems: this.accountFileProblems,
+      claudeWarning: this.claudeWarning, claudeCanUpdate: this.claudeCanUpdate, claudeUpdate: this.claudeUpdate,
+      signInCommands: this.signInCommands(),
     };
   }
 
   /** An account as the page shows it: how it is signed in (from the last check) and the commands to sign it in (#85). */
   private accountView(a: AccountInfoView): AccountInfoView {
     const data = envSetting('DATA_DIR');
+    const program = this.commandClaude.program;
+    const token = tokenCommand(a.name, { packaged: PACKAGED, appDir: appDir(), dataDir: data ? path.resolve(data) : undefined, platform: process.platform });
     return {
-      ...a, signInKind: shownSignIn(this.signIns.get(a.name)), loginCommand: signInCommand(a.configDir),
-      tokenCommand: tokenCommand(a.name, { packaged: PACKAGED, appDir: appDir(), dataDir: data ? path.resolve(data) : undefined, platform: process.platform }),
+      ...a, signInKind: shownSignIn(this.signIns.get(a.name)), plan: this.signIns.get(a.name)?.plan ?? null, loginCommand: program ? signInCommand(a.configDir, program) : undefined,
+      ...(program ? { loginSteps: loginHelp(a.configDir, program), tokenSteps: tokenHelp(token, program) } : {}),
+      tokenCommand: token,
     };
   }
 
@@ -2033,12 +2958,18 @@ export class SessionManager {
   async checkClaude(): Promise<ClaudeCodeView> {
     const view = await this.claudeCodeView();
     this.claudeLooked = view.looked ?? [];
-    if (view.problem !== this.claudeProblem) {
+    if (view.problem !== this.claudeProblem || (view.warning ?? null) !== this.claudeWarning || !!view.canUpdate !== this.claudeCanUpdate) {
       this.claudeProblem = view.problem;
+      this.claudeWarning = view.warning ?? null;
+      this.claudeCanUpdate = !!view.canUpdate;
       this.publishAccounts();
     }
     return view;
   }
+  /** Claude Code behind the SDK's version, run with a warning (#540); null: none. */
+  private claudeWarning: string | null = null;
+  /** Whether Ledung can run `claude update` on the Claude Code it found (#540). */
+  private claudeCanUpdate = false;
   /** Asks Claude Code in a container about a login folder there (#342); the tests give their own answers. */
   checkContainerSignInWith: (place: ContainerPlace, folder: string | null) => Promise<SignIn> = (place, folder) => checkContainerSignIn(place, folder);
   /** Removes a removed account's sign-in from Claude Code's store at that place, and nothing else (#342, R2-M4). Never throws. */
@@ -2051,9 +2982,13 @@ export class SessionManager {
    */
   async checkSignIns(names?: string[]): Promise<void> {
     const all = names ?? [DEFAULT_ACCOUNT, ...this.accounts.list().map((a) => a.name)];
-    // Check again also looks for Claude Code again (issue #341): its banner has the same button.
-    const [claude] = await Promise.all([this.claudeCodeView(), ...all.map((n) => this.checkSignInOf(n))]);
+    // Check again also looks for Claude Code again (issue #341): its banner has the same button. First, since the
+    // how-to-sign-in each check keeps names the Claude Code found (#550).
+    const claude = await this.claudeCodeView();
+    await Promise.all(all.map((n) => this.checkSignInOf(n)));
     this.claudeProblem = claude.problem;
+    this.claudeWarning = claude.warning ?? null;
+    this.claudeCanUpdate = !!claude.canUpdate;
     this.claudeLooked = claude.looked ?? [];
     this.publishAccounts();
   }
@@ -2104,13 +3039,13 @@ export class SessionManager {
     const found = await Promise.all(places.map((p) => this.checkPlace(p)));
     const out = places.filter((_, i) => found[i]!.state === 'out');
     const state: SignIn['state'] = out.length ? 'out' : found.some((f) => f.state === 'unknown') ? 'unknown' : 'in';
-    const combined = { state, method: found.find((f) => f.method)?.method ?? null, kind: found.find((f) => f.kind)?.kind ?? null, detail: found.find((f) => f.detail)?.detail ?? null, checkedAt: Date.now() };
-    this.signIns.set(name, { ...combined, help: out.map((p) => this.placeHelp(name, p)).join(' ') });
+    const combined = { state, method: found.find((f) => f.method)?.method ?? null, kind: found.find((f) => f.kind)?.kind ?? null, plan: found.find((f) => f.plan)?.plan ?? null, detail: found.find((f) => f.detail)?.detail ?? null, checkedAt: Date.now() };
+    this.signIns.set(name, { ...combined, help: out.map((p) => this.placeHelp(name, p)).join('\n') });
     return combined;
   }
 
   private placeHelp(name: string, place: LoginPlace): string {
-    return place.kind === 'local' ? signInHelp({ name, kind: 'folder', configDir: place.folder }) : containerSignInHelp(name, place, place.folder);
+    return place.kind === 'local' ? signInHelp({ name, kind: 'folder', configDir: place.folder }, this.commandClaude) : containerSignInHelp(name, place, place.folder);
   }
 
   /** What Claude Code says for this account, with a session's folder and settings when given. Never throws. */
@@ -2158,7 +3093,7 @@ export class SessionManager {
     const help = this.signIns.get(name)?.help;
     if (help) return help;
     const account = name === DEFAULT_ACCOUNT ? undefined : this.accounts.get(name);
-    return signInHelp(account ? { name, kind: 'folder', configDir: account.configDir } : { name, kind: 'default' });
+    return signInHelp(account ? { name, kind: 'folder', configDir: account.configDir } : { name, kind: 'default' }, this.commandClaude);
   }
 
   /**
@@ -2172,7 +3107,12 @@ export class SessionManager {
       || this.projectStore.list().some((p) => p.config.runner === 'local' && !p.config.account)
       || [...this.live.values()].some((s) => s.info.project === CHATS && !s.info.account && s.info.status !== 'ended');
     const names = [...(defaultUsed ? [DEFAULT_ACCOUNT] : []), ...this.accounts.list().map((a) => a.name)];
-    return names.filter((n) => this.signIns.get(n)?.state === 'out').map((n) => ({ account: n, help: this.signInHelpFor(n) }));
+    const terminal = canOpenTerminal() && !!this.commandClaude.program;
+    return names.filter((n) => this.signIns.get(n)?.state === 'out').map((n) => ({
+      account: n, help: this.signInHelpFor(n),
+      // Signed in on this computer with a command (#550); in a container it is docker's, typed there.
+      ...(terminal && (n === DEFAULT_ACCOUNT || this.accountPlaces(n).some((p) => p.kind === 'local')) ? { terminal: true as const } : {}),
+    }));
   }
 
   /** The accounts chosen for chats and for new projects (issue #283); null: the computer's own login. */
@@ -2197,9 +3137,22 @@ export class SessionManager {
       if (name && name !== DEFAULT_ACCOUNT && !this.accounts.get(name)) throw new UserError(`There is no account named "${name}".`);
       chosen.push([which, name === DEFAULT_ACCOUNT ? '' : name ?? '']);
     }
+    const before = this.accountChoices().chats;
     for (const [which, name] of chosen) this.store.setMeta(ACCOUNT_CHOICE_KEYS[which], name);
     this.publishAccounts();
-    return this.accountChoices();
+    const after = this.accountChoices();
+    // The running chats on the chats' account (or on their way to it) switch to the new one at their next quiet
+    // moment (issue #395); a chat whose account was picked in New chat keeps it, whichever it is.
+    if (after.chats !== before) {
+      for (const s of this.live.values()) {
+        const info = this.store.getSession(s.id);
+        if (!info || info.project !== CHATS || info.status === 'ended' || info.accountChosen) continue;
+        const heading = info.accountSwitch ? info.accountSwitch.to : info.account ?? null;
+        if (heading === before) this.noteSwitch(info, after.chats);
+      }
+      void this.relaunchWaiting();
+    }
+    return after;
   }
 
   private publishAccounts(): void {
@@ -2362,12 +3315,23 @@ export class SessionManager {
       if (!isInside(folder, this.allowedFolders())) throw new UserError('That folder is outside the folders Ledung may use.');
       config = { ...config, path: folder };
     }
+    // With Codex the only agent here, a new project runs on it (issue #612); Codex doesn't run in containers yet.
+    if (config?.runner === 'local' && config.agent === undefined && this.codexOnly()) {
+      config = { ...config, agent: 'codex' };
+    }
     this.checkAccount(config);
     this.checkProfiles(config);
     this.checkWorkflow(config, undefined);
     this.checkLockdownOf(config);
+    // A signature sent with a new project is checked as on a save (review of #518, finding 6), against the patterns
+    // it will be stored with, the suggested ones included (acceptance round 2 of #513).
+    const stored = withSuggestedSensitive(config);
+    this.checkSignature(stored);
     try {
-      const p = this.projectStore.add(withSuggestedSensitive(config));
+      const p = this.projectStore.add(stored);
+      // The setup's project, while the page's forms walk the steps (issue #612), as the helper's add_project makes it.
+      const setup = this.setupState();
+      if (setup.phase === 'forms' && !setup.project) this.saveSetup({ ...setup, project: p.config.name });
       this.publishProjects();
       // Locked from the start: the other sessions take its folders' denial (issue #109).
       if (isLocked(p.config)) this.relaunchChanged();
@@ -2377,14 +3341,27 @@ export class SessionManager {
     }
   }
 
-  /** New settings for a project. Running sessions keep theirs; new and resumed ones get the new ones. */
+  /**
+   * New settings for a project. Running sessions keep theirs and new and resumed ones get the new ones, except the
+   * signature, which reaches its running sessions at once (issue #513), and the sensitive list, which they check from
+   * their next call (issue #650; a Codex manager's hook from its next command).
+   */
   updateProject(name: string, config: ProjectConfig): ProjectInfo {
     this.checkSettings(name, config);
+    const before = this.projectStore.get(name)?.config;
     try {
       const p = this.projectStore.update(name, config);
       this.publishProjects();
       // Locked, unlocked or a locked project's folders changed: sessions whose launch settings that changes restart (issue #109).
       this.relaunchChanged();
+      // Its running sessions get a changed signature or recording switch at once (issue #513): Claude Code takes the
+      // signature mid-session, and the stand-in gh reads both from its file at each call.
+      if (!sameSignature(before?.signature, p.config.signature) || (before?.recordPosts !== false) !== (p.config.recordPosts !== false)) {
+        for (const s of this.live.values()) if (s.info.project === p.config.name) void s.refreshSignature();
+      }
+      // A pattern added or taken out reaches its running sessions at once (issue #650): before, a Codex manager's hook
+      // read the list it started with until it was stopped and resumed.
+      if (JSON.stringify(before?.sensitive) !== JSON.stringify(p.config.sensitive)) this.handOnSensitive(p.config.name);
       return this.projectInfo(p);
     } catch (e) {
       throw new UserError((e as Error).message);
@@ -2414,6 +3391,14 @@ export class SessionManager {
       } catch (e) {
         if (p.config.name !== name) this.projectStore.rename(p.config.name, name);
         throw e;
+      }
+    }
+    // The copies kept for its questions follow it, so their pages still show them (issue #306).
+    if (p.config.name !== name) {
+      try {
+        moveCopies(this.containerCopiesDir(), name, p.config.name);
+      } catch (e) {
+        console.error(`File copies of ${name}'s questions were not moved to ${p.config.name}: ${(e as Error).message}`);
       }
     }
     // "Record where this came from" stays dismissed under the new name (review of part d).
@@ -2452,6 +3437,24 @@ export class SessionManager {
     }
     this.checkWorkflow(full, current.config);
     this.checkLockdownOf(full);
+    this.checkSignature(full);
+  }
+
+  /**
+   * A signature's texts against the sensitive patterns (the config's and the project's being saved) and for anything
+   * token-like, as a board post is checked (issue #513): a signature goes out on every post, so it is refused on save.
+   */
+  private checkSignature(config: ProjectConfig): void {
+    const rules = {
+      commandPatterns: [...this.config.sensitive.commandPatterns, ...(config.sensitive?.commandPatterns ?? [])],
+      pathPatterns: [...this.config.sensitive.pathPatterns, ...(config.sensitive?.pathPatterns ?? [])],
+    };
+    for (const place of SIGNATURE_PLACES) {
+      const text = config.signature?.texts?.[place];
+      if (!text) continue;
+      const found = sensitiveInText(text, rules) ?? tokenLike(text);
+      if (found) throw new UserError(`The signature for "${PLACE_LABELS[place]}" can't be saved: ${found}.`);
+    }
   }
 
   /** A project's name colours (issue #83), set from its manager's ⚙ menu; only palette colours. */
@@ -2498,7 +3501,7 @@ export class SessionManager {
   async removeProject(name: string): Promise<void> {
     this.project(name);
     const running = [...this.live.values()].filter((s) => s.info.project === name && s.info.status !== 'ended');
-    await Promise.all(running.map((s) => s.stop(`The project "${name}" was removed.`).catch(() => {})));
+    await Promise.all(running.map((s) => s.stop(`The project "${name}" was removed.`, { endsWork: true }).catch(() => {})));
     for (const s of running) this.live.delete(s.id);
     this.projectStore.remove(name);
     this.flowRuns.stopProject(name, `the project "${name}" was removed`);
@@ -2546,10 +3549,11 @@ export class SessionManager {
     return this.management.fromComputer(link, m);
   }
 
-  async messageManager(projectName: string, text: string, here = false): Promise<SessionInfo> {
+  /** `provider`: the agent a manager started here runs (#606); left out, Claude Code. A running one keeps its own. */
+  async messageManager(projectName: string, text: string, here = false, provider?: ProviderId): Promise<SessionInfo> {
     if (!text.trim()) throw new UserError('The message is empty.');
     const manager = this.reachableManager(projectName);
-    if (!manager) return this.start(projectName, text, { role: 'manager', here });
+    if (!manager) return this.start(projectName, text, { role: 'manager', here, ...(provider ? { provider } : {}) });
     await this.send(manager.id, text, here);
     return this.live.get(manager.id)?.info ?? this.store.getSession(manager.id)!;
   }
@@ -2568,7 +3572,7 @@ export class SessionManager {
     if (!project) throw new UserError(`There is no project named "${projectName}".`);
     const manager = project.managerId ? this.store.getSession(project.managerId) : undefined;
     if (!manager) return undefined;
-    if ((!this.live.has(manager.id) || manager.status === 'ended') && !manager.claudeSessionId) return undefined;
+    if ((!this.live.has(manager.id) || manager.status === 'ended') && !conversationId(manager)) return undefined;
     return manager;
   }
 
@@ -2662,7 +3666,21 @@ export class SessionManager {
       runner = new LocalRunner({ name: 'skills', runner: 'local', path: os.homedir() } as LocalProjectConfig, null, this.config.claudeExecutable);
     }
     const [files, texts] = await Promise.all([runner.skillFiles(null), runner.pluginSettingsTexts(null)]);
-    return { skills: skillsFromFiles(files), plugins: pluginIdsIn(texts), defaults: this.skillDefaults() };
+    // The project's own skills, for both agents (issue #610): what its settings show of their source, for each choice,
+    // so the page shows the one picked before it is saved. On this computer only.
+    const project = projectName ? this.projectStore.get(projectName)?.config : undefined;
+    const projectView = project?.runner === 'local' ? await this.projectSkillsView(project.path, project.skillSource ?? 'auto', isLocked(project)) : undefined;
+    return { skills: skillsFromFiles(files), plugins: pluginIdsIn(texts), defaults: this.skillDefaults(), ...(projectView ? { project: projectView } : {}) };
+  }
+
+  /** A local project's skills for both agents and what its setting makes of them (issue #610). */
+  private async projectSkillsView(folder: string, source: ProjectSkillSource, locked: boolean): Promise<ProjectSkillsView> {
+    const found = await projectSkills(folder);
+    return {
+      claude: found.claude.map((s) => s.name), codex: found.codex.map((s) => s.name),
+      summaries: Object.fromEntries(ProjectSkillSourceSetting.options.map((o) => [o, skillSourceSummary(found, o, locked)])) as ProjectSkillsView['summaries'],
+      source,
+    };
   }
 
   // --- The Ledung Helper and the first start (docs/steps/ledung-helper.md) ----------------------------
@@ -2674,7 +3692,7 @@ export class SessionManager {
     if (raw) {
       try {
         const j = JSON.parse(raw) as Partial<SetupState>;
-        const phases: SetupPhase[] = ['none', 'welcome', 'claude', 'helper', 'done'];
+        const phases: SetupPhase[] = ['none', 'welcome', 'claude', 'helper', 'forms', 'done'];
         if (j && phases.includes(j.phase as SetupPhase)) {
           const marks: SetupState['marks'] = {};
           for (const [k, v] of Object.entries(j.marks ?? {})) if (isSetupStep(k) && (v === 'done' || v === 'skipped')) marks[k] = v;
@@ -2746,8 +3764,30 @@ export class SessionManager {
     return {
       sessionId: this.helperSession()?.id ?? null, model: this.helperModel(), setup: this.setupView(), userName: this.config.userName, review: this.setupReview(),
       spokeFor: this.helperStepSaid,
+      agents: this.agentsOn().map((a) => ({ id: a.id, name: a.name, maker: a.maker })),
     };
   }
+
+  /** The agents switched on in the running config (shared/agents.ts, issue #598). */
+  private agentsOn(): AgentDef[] {
+    return AGENTS.filter((a) => agentOn(this.config as unknown as Record<string, unknown>, a));
+  }
+
+  /** What Ledung knows of an agent's accounts and sign-in, for the Ledung Helper: never a secret, never an email. */
+  private agentStatus(id: string): string | null {
+    if (id === 'claude') {
+      const n = this.accounts.list().length;
+      return `this computer's own login${n ? `, and ${n} more account${n === 1 ? '' : 's'} added` : ''}`;
+    }
+    if (id === 'codex') {
+      const c = this.codexStatus();
+      if (c.configHome) return `signs in with the folder set in the config, ${c.configHome}`;
+      if (!c.account) return 'no Codex account added yet';
+      return `Codex account added, ${c.signedIn === true ? 'signed in' : c.signedIn === false ? 'not signed in' : 'sign-in not checked yet'}`;
+    }
+    return null;
+  }
+
 
   /** The workflow review the helper put to the person for the setup's project, while it is open; null: none. */
   private setupReview(): number | null {
@@ -2778,12 +3818,54 @@ export class SessionManager {
   private helperPrompted(): string {
     this.saidFor(this.stepKey());
     const info = this.helperSession();
-    return [setupPromptLine(this.setupView()), info ? this.cardState(info.id) : ''].filter(Boolean).join('\n');
+    return [setupPromptLine(this.setupView(), agentsSetupLine(this.agentsOn(), (id) => this.agentStatus(id))), info ? this.cardState(info.id) : ''].filter(Boolean).join('\n');
   }
 
   private onHelperStatus(s: SessionInfo): void {
     // A turn that ended spoke for the step current then (its tools may have moved it on themselves).
     if (s.status === 'idle' && this.stepKey()) this.saidFor(this.stepKey());
+    // A resume Claude Code refused for want of the conversation (#716): a fresh one, not "Ended with an error". Only as it
+    // ends: a later event of a Helper that was already ended so (a model change) starts nothing (self-check, finding 1).
+    const was = this.helperStatus.get(s.id);
+    this.helperStatus.set(s.id, s.status);
+    if (s.status === 'ended' && was !== undefined && was !== 'ended' && conversationGone(s.endReason)) {
+      void this.helperFresh(s.id).catch((e: Error) => console.error(`Ledung Helper: ${e.message}`));
+    }
+  }
+
+  /** The Helper's status as its last event gave it, by session (#716). */
+  private helperStatus = new Map<string, SessionInfo['status']>();
+
+  /** The Helper's fresh starts under way (#716), by session: the ended event and the resume that saw it share one. */
+  private helperFreshing = new Map<string, Promise<void>>();
+
+  private helperFresh(id: string): Promise<void> {
+    const under = this.helperFreshing.get(id);
+    if (under) return under;
+    const p = this.startHelperFresh(id).finally(() => this.helperFreshing.delete(id));
+    this.helperFreshing.set(id, p);
+    return p;
+  }
+
+  /**
+   * The Helper's conversation can't be resumed: Claude Code has none by that id (#716). The same chat starts a fresh
+   * conversation, says so once, and what the refused process took (the person's words, Ledung's messages) goes to it
+   * again, ahead of what still waits; the rest of the chat stays on the page as it was.
+   */
+  private async startHelperFresh(id: string): Promise<void> {
+    // The refused resume finishes first: its session is the one that ended.
+    await this.resuming.get(id)?.catch(() => {});
+    const info = this.store.getSession(id);
+    // Only the Helper's current conversation, still ended on that refusal; a fresh one that never got an id is not retried.
+    if (!info || info.project !== HELPER || info.status !== 'ended' || !conversationId(info) || !conversationGone(info.endReason)) return;
+    if (this.closing || this.helperSession()?.id !== id) return;
+    // As they went in, from the process that took them; what it never took is still held (self-check, finding 2).
+    const again = this.live.get(id)?.inputTaken() ?? [];
+    this.store.updateSession(id, { claudeSessionId: null });
+    this.publish({ type: 'message', message: this.store.addMessage(id, 'event', { text: HELPER_FRESH_NOTE }) });
+    // Already in the chat: held, so they go in without being shown twice (Session.deliver).
+    if (again.length) this.store.setHeldMessages(id, [...again, ...this.store.heldMessages(id)]);
+    await this.resume(id, { fresh: true });
   }
 
   /** The step the helper speaks for now; the page shows a step's card only under the helper's words for it. */
@@ -2895,25 +3977,87 @@ export class SessionManager {
   }
 
   /** Whether Claude Code is there and signed in on this computer's own login: the first start's gate. */
-  async claudeCheck(): Promise<{ problem: string | null; looked: string[]; signIn: 'in' | 'out' | 'unknown'; help: string | null }> {
+  async claudeCheck(): Promise<ClaudeCheckView> {
     await this.checkSignIns([DEFAULT_ACCOUNT]);
     const account = this.accountChoices().chats ?? DEFAULT_ACCOUNT;
     if (account !== DEFAULT_ACCOUNT) await this.checkSignIns([account]);
     const found = this.signIns.get(account);
     const state = found?.state === 'in' || found?.state === 'out' ? found.state : 'unknown';
-    return { problem: this.claudeProblem, looked: this.claudeProblem ? this.claudeLooked : [], signIn: state, help: state === 'in' ? null : this.signInHelpFor(account) };
+    // The desktop app's copy runs sessions, but the shown commands don't start it: the check says so, not "found" (#550).
+    return {
+      problem: this.claudeProblem, looked: this.claudeProblem ? this.claudeLooked : [], signIn: state, help: state === 'in' ? null : this.signInHelpFor(account),
+      app: this.commandClaude.app, installHelp: this.commandClaude.program ? null : installHelp(this.commandClaude),
+      terminal: state !== 'out' || !canOpenTerminal() || !this.commandClaude.program ? null : account,
+    };
+  }
+
+  /**
+   * Whether a Codex session could start on this computer now (issue #612): the checks a Codex session's own start makes
+   * before its thread (session.ts codexPreflight), in its words, so the setup says what that start would say.
+   */
+  async codexCheck(): Promise<CodexCheckView> {
+    const settings = this.codexSettings();
+    const program = findCodex(settings.program);
+    const on = settings.enabled;
+    if (!program) {
+      this.codexSignedIn = false;
+      return {
+        on, version: null, signIn: 'unknown', help: null,
+        problem: stepsText(`Codex was not found${settings.program ? ` at ${settings.program}` : ' on the PATH'}.`, [
+          { text: 'Install the newest version Ledung was tested with:', command: `npm install -g @openai/codex@${CODEX_NEWEST}` },
+          { text: 'Then press Check again.' },
+        ]),
+      };
+    }
+    const env = codexEnv(process.env, settings.home);
+    const version = codexVersion(await readCodexVersion(program, env));
+    const own = codexUserConfig(codexHomeOf(env));
+    const problem = codexVersionProblem(version) ?? (own.length ? userConfigRefusal(codexHomeOf(env), own) : null);
+    this.codexSignedIn = await codexSignedIn(program, env);
+    const login = `${settings.home ? `CODEX_HOME="${settings.home}" ` : ''}${settings.program ? `"${program}"` : 'codex'} login`;
+    return {
+      on, version, problem, signIn: this.codexSignedIn ? 'in' : 'out',
+      help: this.codexSignedIn ? null : stepsText(`Codex is not signed in${settings.home ? ` with the sign-in folder ${settings.home}` : ''}.`, [
+        { text: 'Sign in to Codex in a terminal on this computer, with your ChatGPT account or an API key:', command: login },
+        { text: 'Then press Check again.' },
+      ]),
+    };
+  }
+
+  /**
+   * The setup's first check (issue #612): every agent Ledung runs, and which could run a session now. It passes with one:
+   * Claude Code alone, as before, or Codex alone, switched on, signed in and on a tested version.
+   */
+  async agentsCheck(): Promise<AgentsCheckView> {
+    const [claude, codex] = await Promise.all([this.claudeCheck(), this.codexCheck()]);
+    this.publishCodex();
+    const ready: ProviderId[] = [];
+    if (!claude.problem && claude.signIn === 'in') ready.push('claude');
+    if (codex.on && !codex.problem && codex.signIn === 'in') ready.push('codex');
+    return { claude, codex, ready };
+  }
+
+  /**
+   * Codex is the only agent here (issue #612): switched on, and Claude Code not found at the latest look (not merely too
+   * old or signed out: a person with Claude Code keeps it, self-check finding 1). A new project then runs on Codex. Read
+   * from what Ledung last saw, never a new look, so adding a project stays quick.
+   */
+  private codexOnly(): boolean {
+    return this.config.codex.enabled && this.claudeNotFound;
   }
 
   /**
    * The setup's page actions: welcome (on to the Claude check), claude (the check passed: the helper starts), again
    * (Settings' Run setup again), finish (the hand-over card), leave (out of the setup, from any step); and the step
    * bar's own: mark (a step done or skipped, as the helper's setup_step), name (the person's name, typed in the bar).
+   * Without Claude Code (issue #612): codex-on (the check's Switch Codex on, the person's own press, as the config file
+   * would be) and forms (the steps as the page's forms, for an agent check that passed on Codex alone).
    */
   async setupAction(action: unknown, body: { step?: unknown; mark?: unknown; name?: unknown } = {}): Promise<HelperInfo> {
     const state = this.setupState();
     switch (action) {
       case 'mark': {
-        if (state.phase !== 'helper') throw new UserError('No setup is under way.');
+        if (!STEPS_PHASES.includes(state.phase)) throw new UserError('No setup is under way.');
         if (!isSetupStep(body.step) || (body.mark !== 'done' && body.mark !== 'skipped')) throw new UserError('Name a step, and done or skipped.');
         const problem = markProblem(body.step, body.mark, this.setupFacts(state));
         if (problem) throw new UserError(problem);
@@ -2923,7 +4067,7 @@ export class SessionManager {
       case 'name': {
         // Only in the setup's name step, as the helper's set_user_name (review of part 2, finding 1).
         const v = setupView(state, this.setupFacts(state));
-        if (v.phase !== 'helper' || v.current !== 'name') throw new UserError('The name is given in the setup\'s first step; afterwards, in the config file\'s "userName".');
+        if (!STEPS_PHASES.includes(v.phase) || v.current !== 'name') throw new UserError('The name is given in the setup\'s first step; afterwards, in the config file\'s "userName".');
         if (typeof body.name !== 'string') throw new UserError('Give a name.');
         this.setUserName(body.name);
         return this.helperInfo();
@@ -2939,16 +4083,43 @@ export class SessionManager {
         this.saveSetup({ ...state, phase: 'helper' });
         return this.openHelper(undefined, setupKickoff(this.config.userName, false));
       }
-      case 'again':
-        // The marks start over; what Ledung sees (the name, the notice) still counts.
+      case 'forms': {
+        // The helper needs Claude Code (issue #612): with Codex ready and Claude Code not, the steps are the page's forms.
+        if (state.phase !== 'claude') throw new UserError('The agent check is not where the setup is.');
+        const check = await this.agentsCheck();
+        if (!check.ready.length) throw new UserError('No agent is ready yet: install and sign in to Claude Code or Codex, then press Check again.');
+        this.saveSetup({ ...state, phase: 'forms' });
+        return this.helperInfo();
+      }
+      case 'codex-on': {
+        if (state.phase !== 'claude' && state.phase !== 'forms') throw new UserError('Codex is switched on in Settings → Config file, or by the Ledung Helper.');
+        if (!this.configWriter) throw new UserError('This Ledung has no config file to save it in.');
+        try {
+          planSetting(this.settingsCtx(), 'agent.codex.on', true).apply();
+        } catch (e) {
+          throw new UserError((e as Error).message);
+        }
+        this.publishCodex();
+        return this.helperInfo();
+      }
+      case 'again': {
+        // The marks start over; what Ledung sees (the name, the notice) still counts. With no Claude Code that can run
+        // (missing or too old) the helper can't start (issue #612): the steps are the page's forms. Signed out, the
+        // helper starts as before and its chat says how to sign in.
+        const check = await this.claudeCheck();
+        if (check.problem) {
+          this.saveSetup({ phase: 'forms', marks: {}, project: null });
+          return this.helperInfo();
+        }
         this.saveSetup({ phase: 'helper', marks: {}, project: null });
         return this.openHelper(undefined, setupKickoff(this.config.userName, true));
+      }
       case 'finish':
       case 'leave':
         this.saveSetup({ ...state, phase: 'done' });
         return this.helperInfo();
       default:
-        throw new UserError('The action is welcome, claude, again, finish, leave, mark or name.');
+        throw new UserError('The action is welcome, claude, forms, codex-on, again, finish, leave, mark or name.');
     }
   }
 
@@ -2977,6 +4148,12 @@ export class SessionManager {
   private configWriter: { file: string; reload(): void } | null = null;
   /** This computer's update channel and check-in, from the server's own parts (main.ts). */
   private serverSettings: SettingsCtx['server'] = null;
+  /** Settings → About's update, for the Ledung Helper's update tools (#717); null where there is no updater. */
+  private updatePort: UpdatePort | null = null;
+  private readonly helperUpdate = new HelperUpdate(() => this.updatePort);
+  setUpdatePort(port: UpdatePort | null): void {
+    this.updatePort = port;
+  }
 
   setConfigWriter(w: { file: string; reload(): void } | null): void {
     this.configWriter = w;
@@ -3001,8 +4178,6 @@ export class SessionManager {
       config: () => this.config,
       configFile: this.configWriter?.file ?? null,
       reloadConfig: () => this.configWriter?.reload(),
-      setLimit: (n) => this.setLimit(n),
-      limit: () => this.limit,
       usageStops: () => this.usageStopStates().map((s) => ({ account: s.account, kind: s.kind, percent: s.percent })),
       setUsageStop: (account, kind, percent) => void this.setUsageStop(account, kind, percent),
       macros: () => this.macros(),
@@ -3026,12 +4201,54 @@ export class SessionManager {
       project: (name) => this.projectStore.get(name)?.config ?? null,
       updateProject: (name, config) => void this.updateProject(name, config),
       renameProject: (name, to) => void this.renameProject(name, to),
+      agentStatus: (id) => this.agentStatus(id),
+      projects: () => this.projectStore.list().map((p) => p.config),
     };
+  }
+
+  /** A project whose runs the helper may read and start (#600): one that exists and isn't locked, as for its workflow files. */
+  private helperRunsProject(name: string): ProjectConfig {
+    const project = this.projectStore.get(name)?.config;
+    if (!project) throw new Error(`There is no project named "${name}". Use list_projects.`);
+    if (isLocked(project)) throw new Error(`The project "${name}" is locked: only ${this.config.userName} reads it, in the page.`);
+    return project;
+  }
+
+  /** The hook's answer for the helper's start_run (#600): refused when it can't start, asked when its steps start sessions. */
+  private async helperRunStartDecision(raw: unknown): Promise<{ deny: string } | { ask: string } | { allow: true }> {
+    const parsed = parseStartRun(raw);
+    if ('problem' in parsed) return { deny: `start_run: ${parsed.problem}` };
+    try {
+      this.helperRunsProject(parsed.args.project);
+      const problem = this.flowRuns.coordinatorProblem(parsed.args.project);
+      if (problem) return { deny: problem };
+      return await this.flowRuns.startsSessions(parsed.args.project, parsed.args.flow) ? { ask: startRunRule(parsed.args) } : { allow: true };
+    } catch (e) {
+      return { deny: (e as Error).message };
+    }
+  }
+
+  /** The person allowed this start on its card (#600): the tool may start exactly that one, once. */
+  private noteRunStartApproval(helperId: string, raw: unknown): void {
+    const parsed = parseStartRun(raw);
+    if (!('args' in parsed)) return;
+    const key = startRunKey(helperId, parsed.args);
+    this.runStartApprovals.set(key, (this.runStartApprovals.get(key) ?? 0) + 1);
+    // An Allow whose call never reached the tool must not keep its place for ever.
+    if (this.runStartApprovals.size > 50) this.runStartApprovals.delete(this.runStartApprovals.keys().next().value!);
+  }
+
+  /** Whether the person allowed this start, used up. */
+  private takeRunStartApproval(key: string): boolean {
+    const n = this.runStartApprovals.get(key) ?? 0;
+    if (n > 1) this.runStartApprovals.set(key, n - 1);
+    else this.runStartApprovals.delete(key);
+    return n > 0;
   }
 
   /** A change the helper made, said in its chat as an event, and the tool's answer passed on. */
   private helperNoted(helperId: string, out: string): string {
-    if (/^(Saved|Added|Created|Renamed) /.test(out)) this.publish({ type: 'message', message: this.store.addMessage(helperId, 'event', { text: `Ledung Helper: ${plainFields(out.split('. ')[0]!.replace(/\.$/, ''))}.` }) });
+    if (/^(Saved|Added|Created|Renamed|Started) /.test(out)) this.publish({ type: 'message', message: this.store.addMessage(helperId, 'event', { text: `Ledung Helper: ${plainFields(out.split('. ')[0]!.replace(/\.$/, ''))}.` }) });
     return out;
   }
 
@@ -3048,6 +4265,8 @@ export class SessionManager {
       if (!parsed.success) throw new Error(`Not shown: the card is not valid (${parsed.error.issues.map((i) => `${i.path.join('.') || 'card'}: ${i.message}`).join('; ')}). Fix that, or reply without a card.`);
       const fake = cardLooksLikeApproval(parsed.data);
       if (fake) throw new Error(`Not shown: the card's "${fake}" reads as an approval, and approvals are Ledung's own cards. Reply without those words, or call the tool that needs the approval; Ledung asks.`);
+      const value = applyCardProblem(parsed.data);
+      if (value) throw new Error(`Not shown: the card is not valid (${value}). Fix that, or reply without a card.`);
       const sv = this.setupView();
       if (sv.phase === 'helper' && sv.current) throw new Error(`Not shown: a setup step is open ("${sv.current}"), and Ledung shows that step's own card under your reply. Reply again with the text only.`);
       card = parsed.data;
@@ -3178,9 +4397,26 @@ export class SessionManager {
         return Object.keys(files).length ? JSON.stringify(files, null, 2) : `"${name}" has no workflow yet; it would go in ${view.expected}.`;
       },
       proposeWorkflow: (name, changes, why) => this.proposeFlow(id, changes, why, name),
+      workflowRuns: (name, run) => {
+        this.helperRunsProject(name);
+        return this.flowRuns.statusForPerson(name, run);
+      },
+      startRun: async (args) => {
+        // The Allow is used up first, so a refusal below leaves none for a later identical call (self-check, finding 4).
+        const approved = this.takeRunStartApproval(startRunKey(id, args));
+        this.helperRunsProject(args.project);
+        // Checked again here, not only in the hook: a run whose steps start sessions starts only on the person's Allow.
+        if (!approved && await this.flowRuns.startsSessions(args.project, args.flow)) {
+          throw new Error(`This run's steps start sessions, so it waits for ${this.config.userName}'s approval card, and they did not allow it; nothing was started. Call start_run again to ask them.`);
+        }
+        const { project, ...start } = args;
+        return this.helperNoted(id, await this.flowRuns.startForPerson(project, start));
+      },
       reply: (text, card) => this.helperReply(id, text, card),
       ledungSettings: () => settingsList(this.settingsCtx()),
       changeLedungSetting: (input) => this.helperNoted(id, m.changeLedungSetting(id, input)),
+      checkLedungUpdate: () => this.helperUpdate.check(),
+      updateLedung: (to) => this.helperUpdate.run(id, { to }, this.config.userName),
     };
   }
 
@@ -3321,10 +4557,17 @@ export class SessionManager {
    * The account is New chat's choice (issue #119): a name, or "default" for the computer's own login; left
    * out, the one chosen for chats in Settings.
    */
-  async startChat(opts: { folder?: string; model?: string; effort?: unknown; profile?: string; permissionMode?: PermissionMode; account?: unknown; text?: string } = {}): Promise<SessionInfo> {
+  /** `provider` 'codex': a chat on Codex (issue #612); left out, Claude Code. */
+  async startChat(opts: { folder?: string; model?: string; effort?: unknown; profile?: string; permissionMode?: PermissionMode; account?: unknown; text?: string; provider?: ProviderId } = {}): Promise<SessionInfo> {
     if (opts.permissionMode !== undefined && !PERMISSION_MODES.includes(opts.permissionMode)) throw new UserError(`Unknown permission mode "${opts.permissionMode}".`);
+    const codex = opts.provider === 'codex';
+    // What a Codex session can't take, refused before anything is made, as a project's Codex session is (start).
+    if (codex && opts.model && (MODEL_CHOICES as readonly string[]).includes(opts.model)) throw new UserError(`"${opts.model}" is a Claude model; a Codex chat takes one of Codex's models, or none for Codex's default.`);
+    if (codex && opts.permissionMode && opts.permissionMode !== 'default') throw new UserError('A Codex chat has no permission modes: every command and file change it makes is asked.');
+    if (codex && opts.account !== undefined && opts.account !== null && opts.account !== '' && opts.account !== DEFAULT_ACCOUNT) throw new UserError('A Codex chat signs in with the Codex account, not a Claude one.');
     const effort = chosenEffort(opts.effort);
-    const account = this.chatAccount(opts.account);
+    // A Claude account is Claude Code's: a Codex chat signs in with the computer's Codex account.
+    const account = codex ? null : this.chatAccount(opts.account);
     const workDir = this.chatFolder(opts.folder);
     let profile: string;
     try {
@@ -3343,9 +4586,13 @@ export class SessionManager {
     }
     const info = this.store.createSession({
       id: randomUUID(), project: CHATS, runner: 'local', role: 'session', title: 'New chat', parentId: null,
-      permissionMode: opts.permissionMode ?? project.permissionMode ?? 'auto', requestedModel: opts.model?.trim() || null, requestedEffort: effort, profile, workDir,
+      // A Codex chat has no permission modes: every command and file change is asked (as a Codex session's, #579).
+      permissionMode: codex ? 'default' : opts.permissionMode ?? project.permissionMode ?? 'auto', requestedModel: opts.model?.trim() || null, requestedEffort: effort, profile, workDir,
+      ...(codex ? { provider: 'codex' as const } : {}),
     });
     if (project.account) this.store.updateSession(info.id, { account: project.account });
+    // Picked in New chat, the computer's own login included: it keeps it when Settings' account for chats changes (#395).
+    if (opts.account !== undefined && !codex) this.store.updateSession(info.id, { accountChosen: true });
     this.publish({ type: 'session', session: info });
     const session = new Session({ info, ...this.sessionOptions(project, info) });
     this.noteLaunch(project, info);
@@ -3429,9 +4676,27 @@ export class SessionManager {
       runBlock?: RunBlock; intro?: string;
       /** `cwd` is its run's worktree (part 3f): allowed in a container project too. */
       runWorktree?: boolean;
+      /** The agent it runs (issue #579); left out: Claude Code. Codex is refused where it can't run before anything starts. */
+      provider?: ProviderId;
     } = {},
   ): Promise<SessionInfo> {
     const project = this.project(projectName);
+    // A worker started without an agent runs on the project's (issue #598); a manager always on Claude Code, and a
+    // workflow block's session as its block says (workflow runs on other agents are #600).
+    const projectAgent = opts.role !== 'manager' && !opts.runBlock ? project.agent : undefined;
+    if (projectAgent !== undefined && !(PROVIDER_IDS as readonly string[]).includes(projectAgent)) throw new UserError(`The project "${project.name}" runs its workers on "${projectAgent}", an agent this Ledung doesn't know; change it in the Ledung Helper (set_project_basics agent).`);
+    const provider = opts.provider ?? (projectAgent as ProviderId | undefined) ?? 'claude';
+    // A refusal below for a session the project made Codex says so (code review minor 2).
+    const why = opts.provider === undefined && projectAgent !== undefined && provider !== 'claude' ? ` (The project "${project.name}" runs its workers on ${agentName(provider)}; give provider "claude" for a Claude Code session.)` : '';
+    // What a Codex session can't be in v1 (research for #56 §3.3) is refused here, with nothing made; the rest (Codex
+    // switched off, not found, not signed in) is the session's own start, which says so in its chat.
+    // A manager may run on Codex (#606). The Ledung Helper is not started here (its own start makes it, on Claude Code);
+    // a Codex Helper is refused in the session's start (codexPreflight).
+    if (provider === 'codex' && project.runner === 'docker') throw new UserError(`Codex sessions do not run in a container project yet.${why}`);
+    // Claude Code's model names and permission modes are its own (issue #580). A profile is taken: a Codex session gets
+    // its MCP servers, each tool asked (issue #610).
+    if (provider === 'codex' && opts.model && (MODEL_CHOICES as readonly string[]).includes(opts.model)) throw new UserError(`"${opts.model}" is a Claude model; a Codex session takes one of Codex's models, or none for Codex's default.${why}`);
+    if (provider === 'codex' && opts.permissionMode && opts.permissionMode !== 'default') throw new UserError(`A Codex session has no permission modes: every command and file change it makes is asked.${why}`);
     const effort = chosenEffort(opts.effort);
     // Managers work in the project folder, so the project keeps one place for its manager.
     if (opts.cwd !== undefined && opts.role === 'manager') throw new UserError('A manager always works in the project folder.');
@@ -3453,10 +4718,11 @@ export class SessionManager {
     }
     // A manager that never got going is replaced; a name the user gave it carries over (issue #223).
     let managerName: string | undefined;
+    let existing: SessionInfo | undefined;
     if (role === 'manager') {
       const current = this.projectStore.get(project.name)?.managerId;
-      const existing = current ? this.store.getSession(current) : undefined;
-      if (existing && existing.claudeSessionId) {
+      existing = current ? this.store.getSession(current) : undefined;
+      if (existing && conversationId(existing)) {
         throw new UserError(`The project "${project.name}" already has a manager. Open it, or write to it to start it again.`);
       }
       managerName = existing?.title;
@@ -3465,7 +4731,7 @@ export class SessionManager {
       id: randomUUID(), project: project.name, runner: project.runner, role,
       title: opts.title?.trim() || managerName || (role === 'manager' ? `Manager: ${project.name}` : 'New session'),
       parentId: opts.parentId ?? null, permissionMode: opts.permissionMode ?? project.permissionMode ?? 'default',
-      requestedModel: opts.model?.trim() || null, requestedEffort: effort, profile, workDir,
+      requestedModel: opts.model?.trim() || null, requestedEffort: effort, profile, workDir, provider,
     });
     if (project.account) this.store.updateSession(info.id, { account: project.account });
     if (opts.runBlock) this.store.updateSession(info.id, { runBlock: opts.runBlock });
@@ -3473,6 +4739,12 @@ export class SessionManager {
     if (role === 'manager') {
       this.projectStore.setManager(project.name, info.id);
       this.publishProjects();
+      // The one it replaced never got going (issue #514): out of the sidebar by itself once ended (issue #515).
+      if (existing && this.store.getSession(existing.id)?.status === 'ended') {
+        // What waited for it goes to the new one (issue #514): start_manager's message to a manager that ended at once.
+        this.store.moveInbox(existing.id, info.id);
+        if (!existing.archivedAt) this.archive(existing.id, 'Ledung (a new manager replaced it)');
+      }
     }
     const session = new Session({ info, ...this.sessionOptions(project, info) });
     this.noteLaunch(project, info);
@@ -3542,7 +4814,7 @@ export class SessionManager {
   settleWaitersAfterRestart(): void {
     for (const w of this.waitersOnRecord()) {
       const info = this.store.getSession(w.id);
-      if (!info || info.claudeSessionId) continue;
+      if (!info || conversationId(info)) continue;
       this.store.updateSession(w.id, { status: 'ended', endReason: 'It was waiting for memory to start when Ledung restarted, so it never ran. Start a new one.' });
       if (w.parentId && this.store.getSession(w.parentId)) {
         this.store.addInbox(w.parentId, 'ledung', `Your session "${info.title}" (${w.id}) was still waiting for memory to start when Ledung restarted, so it never ran. Start it again if it is still needed.${w.text ? ` Its task was:\n\n${w.text}` : ''}`);
@@ -3578,20 +4850,25 @@ ${firstMessage}`);
    * Starts an ended session again from its Claude Code session id. History stays on the same Ledung
    * session. One resume at a time per session: a second call gets the one under way.
    */
-  resume(id: string): Promise<SessionInfo> {
+  resume(id: string, opts: { account?: string | null; fresh?: boolean } = {}): Promise<SessionInfo> {
     const under = this.resuming.get(id);
     if (under) return under;
-    const resuming = this.startResumed(id).finally(() => this.resuming.delete(id));
+    const resuming = this.startResumed(id, opts).finally(() => this.resuming.delete(id));
     this.resuming.set(id, resuming);
     return resuming;
   }
 
-  private async startResumed(id: string): Promise<SessionInfo> {
+  private async startResumed(id: string, opts: { account?: string | null; fresh?: boolean } = {}): Promise<SessionInfo> {
     const info = this.store.getSession(id);
     if (!info) throw new UserError('No such session.');
     if (this.live.has(id) && info.status !== 'ended') throw new UserError('The session is still running.');
-    if (!info.claudeSessionId) throw new UserError('This session never got far enough to be resumed.');
-    const project = this.configOf(info);
+    // fresh: a new conversation in the same session, for the Helper whose conversation is gone (#716).
+    if (!opts.fresh && !conversationId(info)) throw new UserError(this.endedEarly(info));
+    // An account switch's own (issue #395); a chat keeps the account it started with, unless it waits to switch:
+    // then it takes the new one now. A project's sessions get the project's account in any case.
+    const pending = info.accountSwitch && !info.accountSwitch.failed ? info.accountSwitch.to : undefined;
+    const account = opts.account !== undefined ? opts.account : info.project === CHATS ? pending : undefined;
+    const project = account === undefined ? this.configOf(info) : onAccount(this.configOf(info), account);
     // In the folder it started in: Claude Code finds a conversation by its working folder.
     this.checkWorkDir(project, info);
     // A stopped session's host stays on its pipe for a moment after Claude Code exits; a new host must
@@ -3604,11 +4881,17 @@ ${firstMessage}`);
     this.store.updateSession(id, update);
     const options = this.sessionOptions(project, info);
     this.store.updateSession(id, { account: project.account ?? null });
-    const session = new Session({ info: this.store.getSession(id)!, ...options, resume: info.claudeSessionId });
+    const session = new Session({ info: this.store.getSession(id)!, ...options, resume: opts.fresh ? undefined : conversationId(info) ?? undefined });
     this.noteLaunch(project, info);
     this.live.set(id, session);
     this.publish({ type: 'session', session: session.info });
     await session.start();
+    // On the account it waited to switch to (issue #395): the switch is done, and its chat says so.
+    const now = this.store.getSession(id)!;
+    if (now.accountSwitch && now.status !== 'ended' && (now.account ?? null) === now.accountSwitch.to) {
+      this.setSwitch(id, null);
+      this.publish({ type: 'message', message: this.store.addMessage(id, 'event', { text: `Now on ${accountLabel(now.account)}.` }) });
+    }
     // Hand over what waited for it (answers, messages). Claude Code no longer sends the empty result
     // on resume that used to trigger this (spike finding 7; idle stop live test).
     session.deliver();
@@ -3616,19 +4899,48 @@ ${firstMessage}`);
   }
 
   /**
+   * Why a session that ended before Claude Code gave it a session id can't be resumed (issue #514), in place of "never
+   * got far enough": an account not signed in by name, with the sign-in step, else its end reason. start_manager's answer
+   * carries it. A manager is started afresh by the next start of its project's manager, which gets what waited for it.
+   */
+  private endedEarly(info: SessionInfo): string {
+    const reason = info.endReason?.trim() || 'no reason was given.';
+    const account = accountLabel(this.signInRefused.get(info.id) ?? null);
+    const why = this.signInRefused.has(info.id)
+      ? `${account.charAt(0).toUpperCase()}${account.slice(1)} is not signed in here. Sign it in under Settings → Claude & usage → Accounts, or give the project an account that is signed in. (${reason})`
+      : `it ended with: ${reason}`;
+    const next = info.role === 'manager' && info.project !== CHATS && info.project !== HELPER
+      ? ` Once that is fixed, start_manager for "${info.project}" starts a fresh manager, which gets what waits for this one.`
+      : '';
+    return `It ended before it got going, so there is nothing to resume: ${why}${next}`;
+  }
+
+  /**
    * Takes an ended session out of the sidebar; nothing about it is deleted. Simon may archive any ended
-   * session, a manager only its own (checked in Management). A project's manager is never archived.
+   * session, a manager only its own (checked in Management). A project's current manager is never archived; an
+   * ended one it no longer uses, which a newer manager replaced, is (issue #515).
    */
   archive(id: string, by = this.config.userName): SessionInfo {
     const info = this.store.getSession(id);
     if (!info) throw new UserError('No such session.');
-    if (info.role === 'manager') throw new UserError("A project's manager can't be archived.");
+    if (info.role === 'manager' && !this.replacedManager(info)) throw new UserError("A project's current manager can't be archived.");
     if (info.status !== 'ended') throw new UserError('Only an ended session can be archived. Stop it first.');
     if (info.archivedAt) return info;
     this.setArchived(id, Date.now(), `Archived by ${by}.`);
+    // Its refused calls are no longer needed (issue #548): an open question about one closes, kept in history.
+    closeRefusalQuestions(this.store, this.publish, id, 'No longer needed: the session was archived.');
     // Its secrets for this session go with it, but those kept until removed (issue #468).
     void this.secrets?.endSession(id).catch((e) => console.error(`Secrets of ${id}: ${(e as Error).message}`));
     return this.store.getSession(id)!;
+  }
+
+  /**
+   * A manager its project no longer uses (issue #515): the project names another as its manager. One whose project
+   * Ledung no longer knows stays as it was, unarchivable, since nothing says it was replaced.
+   */
+  private replacedManager(info: SessionInfo): boolean {
+    const current = this.projectStore.get(info.project)?.managerId;
+    return info.role === 'manager' && !!current && current !== info.id;
   }
 
   unarchive(id: string, by = this.config.userName): SessionInfo {
@@ -3657,24 +4969,57 @@ ${firstMessage}`);
 
   /**
    * A PNG or JPEG from the session's project folder, read-only, for the file viewer; from its container for a
-   * container project. A copy Ledung kept for a question ("container:...") is read from the copies.
+   * container project. A copy Ledung kept for a question ("container:..." or "kept:...", issue #306) is read from the copies.
    */
   async readImage(sessionId: string, link: string, folder?: PaneFolderKey): Promise<ProjectImage> {
     if (link.startsWith(LINKED_FILE_PREFIX)) {
       const copy = this.readLinkedCopy(sessionId, link, ['png', 'jpeg']);
       return { path: copy.path, type: copy.kind === 'png' ? 'image/png' : 'image/jpeg', bytes: copy.bytes };
     }
-    if (link.startsWith(CONTAINER_FILE_PREFIX)) {
-      const copy = this.readContainerCopy(sessionId, link, ['png', 'jpeg']);
-      return { path: copy.path, type: copy.kind === 'png' ? 'image/png' : 'image/jpeg', bytes: copy.bytes };
+    if (isCopyRef(link)) {
+      // Only Ledung writes copies, for questions: a question's GIF or WebP is shown as it came (issue #552).
+      const copy = this.readContainerCopy(sessionId, link, QUESTION_IMAGE_KINDS);
+      const type = copy.kind === 'webp' ? 'image/webp' : copy.kind === 'gif' ? 'image/gif' : copy.kind === 'png' ? 'image/png' : 'image/jpeg';
+      return { path: copy.path, type, bytes: copy.bytes };
     }
     const { project, root } = this.paneRoot(sessionId, folder);
     if (project.runner === 'docker') return this.fromContainer(() => readContainerImage(this.containerAccess(project), root, link));
     return this.readImageHere(sessionId, link, folder);
   }
 
-  private readImageHere(sessionId: string, link: string, folder?: PaneFolderKey): ProjectImage {
-    return this.readFrom(sessionId, link, readProjectImage, folder);
+  /** `motion`: a GIF or WebP too, for a question's shot (issue #552); the file viewer stays PNG and JPEG. */
+  private readImageHere(sessionId: string, link: string, folder?: PaneFolderKey, motion = false): ProjectImage {
+    return this.readFrom(sessionId, link, (root, l) => readProjectImage(root, l, motion), folder);
+  }
+
+  /**
+   * A video (MP4, M4V, MOV, WebM or OGV) from the session's folder for the page's player (issue #520): the file viewer's rules (readFrom), only
+   * opened here; the server streams it in parts. Not from a container project yet: its files are read in the container.
+   */
+  openVideo(sessionId: string, link: string, folder?: PaneFolderKey): ProjectVideo {
+    const { project } = this.paneRoot(sessionId, folder);
+    if (project.runner === 'docker') throw new UserError("Playing video from a container project's files is not available yet.");
+    return this.readFrom(sessionId, link, openProjectVideo, folder);
+  }
+
+  /**
+   * An HTML page from the session's folder for the file viewer's sandboxed frame (issue #683): the file viewer's rules
+   * (readFrom), served only with the page's own headers. Not from a container project yet, as video isn't.
+   */
+  readPage(sessionId: string, link: string, folder?: PaneFolderKey): { path: string; bytes: Buffer } {
+    const { project } = this.paneRoot(sessionId, folder);
+    if (project.runner === 'docker') throw new UserError("Showing an HTML page from a container project's files is not available yet.");
+    return this.readFrom(sessionId, link, readProjectPage, folder);
+  }
+
+  /**
+   * An audio file (WAV, MP3, Ogg, Opus, FLAC, M4A or AAC) from the session's folder for the page's player (issue #569),
+   * by openVideo's rules: the file viewer's, only opened here, streamed by the server, not from a container project yet.
+   */
+  openAudio(sessionId: string, link: string, folder?: PaneFolderKey): ProjectAudio {
+    const { project } = this.paneRoot(sessionId, folder);
+    if (project.runner === 'docker') throw new UserError("Playing audio from a container project's files is not available yet.");
+    return this.readFrom(sessionId, link, openProjectAudio, folder);
   }
 
   // --- A container project's files (issue #122) --------------------------------------------------------
@@ -3862,7 +5207,7 @@ ${firstMessage}`);
   }
 
   /** A copy kept for one of the session's project's questions, by the name the question stores. */
-  private readContainerCopy(sessionId: string, ref: string, kinds: readonly ('png' | 'jpeg' | 'text')[]): { path: string; kind: 'png' | 'jpeg' | 'text'; bytes: Buffer } {
+  private readContainerCopy(sessionId: string, ref: string, kinds: readonly CopyKind[]): { path: string; kind: CopyKind; bytes: Buffer } {
     const info = this.store.getSession(sessionId);
     if (!info) throw new UserError('No such session.');
     try {
@@ -3873,26 +5218,27 @@ ${firstMessage}`);
   }
 
   /**
-   * ask_user's screenshots and a review's evidence from a container project: read from the container now, with the
-   * file viewer's rules and the attachment limits, and kept in Ledung, so the question's page shows them later with
-   * the container stopped too. Each comes back as the name the question stores; a local project's come back as given.
+   * ask_user's screenshots and a review's evidence, read now with the file viewer's rules and the attachment limits
+   * and kept in Ledung, so the question's page shows them later: a container's (issue #122) with the container
+   * stopped too, and since issue #306 every project's, once the worktree they came from is removed, and a file from a
+   * linked computer once its own copy there is pruned. Images are kept as WebP. Each comes back as the name the
+   * question stores. (Named for #122, which kept only a container's.)
    */
   private async keepContainerFiles(sessionId: string, files: { file: string; as: 'shot' | 'evidence' }[]): Promise<string[]> {
     const info = this.store.getSession(sessionId);
     if (!info) throw new UserError('No such session.');
     const project = this.configOf(info);
-    if (project.runner !== 'docker') return files.map((f) => f.file);
-    const access = this.containerAccess(project);
-    const root = info.workDir ?? project.pathInContainer;
+    const access = project.runner === 'docker' ? this.containerAccess(project) : null;
+    const root = project.runner === 'docker' ? info.workDir ?? project.pathInContainer : null;
     this.pruneContainerCopies(info.project);
     const kept: string[] = [];
     const count = { shot: 0, evidence: 0 };
     for (const f of files) {
       const n = ++count[f.as];
       try {
-        kept.push(await this.keepContainerFile(access, root, info.project, f));
+        kept.push(await this.keepContainerFile(sessionId, access && root !== null ? { access, root } : null, info.project, f));
       } catch (e) {
-        if (!(e instanceof FileError)) throw e;
+        if (!(e instanceof FileError) && !(e instanceof UserError)) throw e;
         // As ask's own checks say it (management.ts), so the session can fix it.
         throw new UserError(`${f.as === 'shot' ? 'Screenshot' : 'Evidence'} ${n} (${f.file}) can't be attached: ${e.message} Nothing was asked.`);
       }
@@ -3910,26 +5256,58 @@ ${firstMessage}`);
     if (now - (this.prunedCopies.get(project) ?? 0) < 60 * 60 * 1000) return;
     this.prunedCopies.set(project, now);
     try {
-      pruneCopies(this.containerCopiesDir(), project, this.store.containerCopyRefs(), now - 24 * 60 * 60 * 1000);
+      pruneCopies(this.containerCopiesDir(), project, this.store.keptCopyRefs(), now - 24 * 60 * 60 * 1000);
     } catch (e) {
-      console.error(`Container file copies of ${project}: ${(e as Error).message}`);
+      console.error(`File copies of ${project}'s questions: ${(e as Error).message}`);
     }
   }
 
-  private async keepContainerFile(access: ContainerAccess, root: string, project: string, f: { file: string; as: 'shot' | 'evidence' }): Promise<string> {
-    if (f.file.startsWith(BOARD_FILE_PREFIX) || f.file.startsWith(CONTAINER_FILE_PREFIX) || f.file.startsWith(LINKED_FILE_PREFIX)) return f.file;
-    if (f.as === 'shot') {
-      const image = await readContainerImage(access, root, f.file, CONTAINER_IMAGE_MAX_BYTES);
-      return keepCopy(this.containerCopiesDir(), project, image.path, image.bytes);
+  /**
+   * One file kept for a question: a board attachment and a copy kept already as they are; a linked computer's copy
+   * and a local project's file read here and kept as "kept:"; a container's read in it and kept as "container:".
+   */
+  private async keepContainerFile(sessionId: string, box: { access: ContainerAccess; root: string } | null, project: string, f: { file: string; as: 'shot' | 'evidence' }): Promise<string> {
+    if (f.file.startsWith(BOARD_FILE_PREFIX) || isCopyRef(f.file)) return f.file;
+    // A linked computer sends PNG, JPEG and text only (src/board/attachments.ts); a GIF or WebP comes from a project (issue #552).
+    const kinds: AttachmentKind[] = f.as === 'shot' ? ['png', 'jpeg'] : ['png', 'jpeg', 'text'];
+    if (f.file.startsWith(LINKED_FILE_PREFIX) || !box) {
+      const read: { path: string; kind: EvidenceKind; bytes: Buffer } = f.file.startsWith(LINKED_FILE_PREFIX) ? this.readLinkedCopy(sessionId, f.file, kinds)
+        : f.as === 'evidence' ? this.readFrom(sessionId, f.file, readQuestionEvidence)
+        : (({ path: p, type, bytes }) => ({ path: p, kind: imageKind(type), bytes }))(this.readImageHere(sessionId, f.file, undefined, true));
+      const kept = await this.keptBytes(read.bytes, read.kind, read.path);
+      // A linked computer's file keeps its mark on the question page, "linked: shot.png" (issue #158; Martin, 23:02,
+      // Ledung question #2148: "a — Keep the mark"): kept under that name, which shownFile shows as it is.
+      const name = f.file.startsWith(LINKED_FILE_PREFIX) ? `${LINKED_MARK}${read.path}` : read.path;
+      const ref = keepCopy(this.containerCopiesDir(), project, name, kept, KEPT_FILE_PREFIX);
+      return ref;
     }
-    // Evidence: the kinds and limits of an attachment (src/board/attachments.ts), by the real file's name and first bytes;
-    // a text file named as one is read only up to its own limit.
+    const { access, root } = box;
+    if (f.as === 'shot') {
+      const image = await readContainerImage(access, root, f.file, CONTAINER_IMAGE_MAX_BYTES, true);
+      return keepCopy(this.containerCopiesDir(), project, image.path, await this.keptBytes(image.bytes, imageKind(image.type), image.path));
+    }
+    // Evidence: the kinds and limits of an attachment (src/board/attachments.ts) and a GIF or WebP (issue #552), by the
+    // real file's name and first bytes; a text file named as one is read only up to its own limit.
+    if (PAGE_NAME.test(f.file)) throw new UserError("An HTML page can't be attached from a container project yet.");
     const max = /\.(md|txt|log)$/i.test(f.file) ? EVIDENCE_TEXT_MAX_BYTES : EVIDENCE_IMAGE_MAX_BYTES;
-    const ev = await readContainerBytes(access, root, f.file, max, (inside) => (/\.(png|jpe?g|md|txt|log)$/i.test(inside) ? null : `${inside} is not a PNG or JPEG image or a .txt, .log or .md text file.`));
-    const kind = bytesKind(ev.bytes, ev.path);
-    if (!kind) throw new FileError(/\.(png|jpe?g)$/i.test(ev.path) ? `${ev.path} is not really a ${/\.png$/i.test(ev.path) ? 'PNG' : 'JPEG'} image.` : `${ev.path} is not a text file.`);
-    if (kind === 'text' && ev.bytes.length > EVIDENCE_TEXT_MAX_BYTES) throw new FileError(`${ev.path} is too large (${Math.round(ev.bytes.length / 1024)} KB; a text file is at most 512 KB).`);
-    return keepCopy(this.containerCopiesDir(), project, ev.path, ev.bytes);
+    const ev = await readContainerBytes(access, root, f.file, max, (inside) => (/\.(png|jpe?g|gif|webp|md|txt|log)$/i.test(inside) ? null : `${inside} is not a PNG, JPEG, GIF or WebP image or a .txt, .log or .md text file.`));
+    const kind = evidenceKindOrThrow(ev.bytes, ev.path);
+    return keepCopy(this.containerCopiesDir(), project, ev.path, await this.keptBytes(ev.bytes, kind, ev.path));
+  }
+
+  /**
+   * What is kept of a file (issue #306): a PNG or JPEG as WebP, text as it is. A conversion that fails keeps the image
+   * as it came, said in Ledung's log, so a question is never refused for it. A GIF or WebP is kept as it came (issue
+   * #552): the converter decodes one frame, so a clip would be flattened to a still.
+   */
+  private async keptBytes(bytes: Buffer, kind: EvidenceKind, name: string): Promise<Buffer> {
+    if (kind === 'text' || kind === 'html' || kind === 'gif' || kind === 'webp') return bytes;
+    try {
+      return await toWebp(bytes, kind);
+    } catch (e) {
+      console.error(`Kept ${name} for a question as it came, not as WebP: ${(e as Error).message}`);
+      return bytes;
+    }
   }
 
   // --- The Files pane (issue #225, a test feature) --------------------------------------------------
@@ -4114,13 +5492,24 @@ ${firstMessage}`);
     this.liveSession(id).send(text, here, names);
   }
 
-  /** Resumes the session if it has ended (or isn't live); a resume already under way is waited for. */
+  /**
+   * Resumes the session if it has ended (or isn't live); a resume already under way is waited for, and so is an
+   * account switch (code review of #395, finding 1): what is sent then reaches the session on its new account.
+   */
   async resumeIfEnded(id: string): Promise<void> {
+    const w = this.switching.get(id);
+    if (w) await w;
     const info = this.store.getSession(id);
     if (!info) throw new UserError('No such session.');
     if (!this.resuming.has(id) && this.live.has(id) && info.status !== 'ended') return;
-    const after = await this.resume(id);
+    let after = await this.resume(id);
+    // The Helper's conversation is gone (#716): its fresh start takes what is sent instead.
+    if (after.status === 'ended' && after.project === HELPER && conversationGone(after.endReason)) {
+      await this.helperFresh(id);
+      after = this.store.getSession(id) ?? after;
+    }
     if (after.status === 'ended') throw new UserError(`The session could not be resumed: ${after.endReason ?? 'unknown reason'}`);
+    this.wakeFailures.delete(id);
   }
 
   /**
@@ -4129,9 +5518,14 @@ ${firstMessage}`);
    * requestedModel, which a resume starts with, as start_session's model is.
    */
   async setModel(id: string, model: unknown): Promise<SessionInfo> {
-    if (model !== null && !MODEL_CHOICES.includes(model as ModelChoice)) throw new UserError(`Choose ${MODEL_CHOICES.join(', ')} or the project's default.`);
-    const chosen = model as ModelChoice | null;
     const info = this.store.getSession(id);
+    // A Codex session takes only a model Codex offered (its model/list, issue #580): Codex refuses Claude Code's names,
+    // and a refused turn ends the session (#579 self-check round 2).
+    if (info?.provider === 'codex') {
+      const offered = this.codexAccounts.models().map((m) => m.id);
+      if (model !== null && !offered.includes(model as string)) throw new UserError(offered.length ? `Choose one of Codex's models (${offered.join(', ')}) or Codex's default.` : "Codex's models are not known yet: they come with a Codex session's start.");
+    } else if (model !== null && !MODEL_CHOICES.includes(model as ModelChoice)) throw new UserError(`Choose ${MODEL_CHOICES.join(', ')} or the project's default.`);
+    const chosen = model as string | null;
     if (!info) throw new UserError('No such session.');
     if (info.status === 'stopping') throw new UserError('The session is stopping; change its model once it has ended.');
     const live = this.live.get(id);
@@ -4162,6 +5556,11 @@ ${firstMessage}`);
     const info = this.store.getSession(id);
     if (!info) throw new UserError('No such session.');
     if (info.status === 'stopping') throw new UserError('The session is stopping; change its effort once it has ended.');
+    // Codex has no "max" (CODEX_EFFORTS, issue #580): it would be left out, and the session run on another level unsaid.
+    if (info.provider === 'codex' && chosen === 'max') throw new UserError('Codex has no "max" effort; choose low, medium, high or xhigh.');
+    // And only one its model takes (self-check finding 3): the list model/list gave, when the model is in it.
+    const codexModel = info.provider === 'codex' ? this.codexAccounts.models().find((m) => m.id === (info.requestedModel ?? info.model)) : undefined;
+    if (codexModel && chosen && codexModel.efforts.length && !codexModel.efforts.includes(chosen)) throw new UserError(`${codexModel.name} takes ${codexModel.efforts.join(', ')}.`);
     const live = this.live.get(id);
     if (live && info.status !== 'ended') {
       try {
@@ -4183,6 +5582,9 @@ ${firstMessage}`);
     if (!PERMISSION_MODES.includes(mode as PermissionMode)) throw new UserError(`Unknown permission mode "${mode}".`);
     // The Ledung Helper stays on Ask (review of part 1): what it does is always the person's to see.
     if (this.store.getSession(id)?.project === HELPER) throw new UserError('The Ledung Helper always runs in Ask.');
+    // Codex has no permission modes (its provider's permissionModes: false): every approval comes to Ledung, so a
+    // mode would be recorded and change nothing (code review of #588, finding 2).
+    if (this.store.getSession(id)?.provider === 'codex') throw new UserError('A Codex session has no permission modes: every command and file change it makes is asked.');
     try {
       await this.liveSession(id).setPermissionMode(mode as PermissionMode, 'user');
     } catch (e) {
@@ -4191,8 +5593,8 @@ ${firstMessage}`);
     }
   }
 
-  interrupt(id: string): Promise<void> {
-    return this.liveSession(id).interrupt();
+  async interrupt(id: string): Promise<void> {
+    await this.liveSession(id).interrupt();
   }
 
   // --- "!" commands from the message box (issue #212) ------------------------------------------------
@@ -4251,7 +5653,10 @@ ${firstMessage}`);
     } catch (e) {
       throw new UserError((e as Error).message);
     }
-    started.catch((e) => console.error(`"!" command in ${id}: ${(e as Error).message}`));
+    // A switch or lockdown restart held back by the command may go now (code review of #395, finding 2).
+    started.catch((e) => console.error(`"!" command in ${id}: ${(e as Error).message}`)).finally(() => {
+      if (this.relaunching.has(id) || this.switchDue(id)) void this.relaunchWaiting();
+    });
   }
 
   /** Stop on a running "!" command. */
@@ -4294,7 +5699,8 @@ ${firstMessage}`);
       this.live.delete(id);
       return;
     }
-    await this.liveSession(id).stop(reason);
+    // A person's or a manager's stop ends the session's work: its refusal questions close (issue #548).
+    await this.liveSession(id).stop(reason, { endsWork: true });
     this.live.delete(id);
     this.dispatch();
   }
@@ -4358,24 +5764,159 @@ ${firstMessage}`);
     return attached;
   }
 
+  /**
+   * The projects' managers that were running when Ledung last stopped (#391; Martin, Ledung question #541: "a — Those
+   * that were running, start now"): those shutdown() wrote down, and, after a stop that never reached it (a crash, a
+   * reboot, a killed process), those the database still calls running that no host was reattached for. A manager
+   * stopped on purpose had ended by then, so it is in neither. Call it before markUnfinishedSessionsEnded. All of them
+   * are written back, crashed ones too, and the record is cleared only by resumeManagersAtStart, once the page listens:
+   * a start that fails in between (a port in use) leaves them for the next one (self-check finding 1).
+   */
+  managersRunningAtStop(attached: string[]): string[] {
+    let written: string[] = [];
+    try {
+      const raw: unknown = JSON.parse(this.store.getMeta(MANAGERS_AT_STOP_KEY) ?? '[]');
+      if (Array.isArray(raw)) written = raw.filter((id): id is string => typeof id === 'string');
+    } catch {
+      // A record this version can't read: only the database's own count.
+    }
+    const ids: string[] = [];
+    for (const project of this.projectStore.list()) {
+      const info = project.managerId ? this.store.getSession(project.managerId) : undefined;
+      if (!info || info.role !== 'manager' || attached.includes(info.id)) continue;
+      if (written.includes(info.id) || RUNNING_STATUSES.has(info.status)) ids.push(info.id);
+    }
+    this.store.setMeta(MANAGERS_AT_STOP_KEY, JSON.stringify(ids));
+    this.managersComingBack = new Set(ids);
+    return ids;
+  }
+
+  /**
+   * Resumes the managers managersRunningAtStop found, one after another (#391), as the page's Resume does; one that
+   * never got far enough to resume, or is running already, is left alone. A failure is said in its chat and the next
+   * one still comes back.
+   */
+  async resumeManagersAtStart(ids: string[]): Promise<void> {
+    this.store.setMeta(MANAGERS_AT_STOP_KEY, '[]');
+    try {
+      await this.resumeEach(ids);
+    } finally {
+      this.managersComingBack.clear();
+    }
+  }
+
+  private async resumeEach(ids: string[]): Promise<void> {
+    for (const id of ids) {
+      const info = this.store.getSession(id);
+      if (!info || !conversationId(info) || (this.live.has(id) && info.status !== 'ended')) continue;
+      let problem: string | null = null;
+      try {
+        const after = await this.resume(id);
+        if (after.status === 'ended') problem = after.endReason ?? 'it ended at once';
+      } catch (e) {
+        problem = (e as Error).message;
+      }
+      const text = problem
+        ? `It was running when Ledung stopped, but could not be resumed when Ledung started: ${problem}`
+        : 'Resumed when Ledung started: it was running when Ledung stopped.';
+      if (problem) console.log(`Manager "${info.title}": ${text}`);
+      this.publish({ type: 'message', message: this.store.addMessage(id, 'event', { text }) });
+    }
+  }
+
+  /**
+   * A prompt was published: a sensitive one for the person is explained (issue #730). Not the Ledung Helper's, whose
+   * card already says it in plain words.
+   */
+  private explainPermission(p: PermissionInfo): void {
+    if (!this.explainer) return;
+    const info = this.store.getSession(p.sessionId);
+    if (!info || info.project === HELPER) return;
+    this.explainer.seen(p);
+  }
+
+  /** Why a question has no side chat (issue #575), or null: Ledung's own cards, a Codex session's or the helper's questions. */
+  private sideChatUnavailable(q: QuestionInfo, asker: QuestionInfo): string | null {
+    if (q.aboutRequest || q.details?.refusal || q.details?.order || q.details?.orderCommand) return 'Ask about this is for questions a session wrote; Ledung wrote this one.';
+    const info = this.store.getSession(asker.sessionId);
+    if (!info) return 'The session that asked is gone, so there is nothing to fork.';
+    if (info.provider === 'codex') return 'Ask about this needs Claude Code; this question came from a Codex session.';
+    if (info.project === HELPER) return 'Ask about this is for questions a session wrote; the Ledung Helper asks in its own chat.';
+    return null;
+  }
+
+  /**
+   * What a side chat's fork runs with (issue #575): the asker's runner and folder, account, model and effort, Ledung's
+   * boundary and the lockdown settings it runs under, and its Claude Code program. Nothing of its profile: the fork has
+   * no MCP servers, plugins or settings of the person's (side-chat.ts).
+   */
+  private async sideChatLaunch(askerId: string, runId: string): Promise<SideChatLaunch> {
+    const info = this.store.getSession(askerId);
+    if (!info) throw new SideChatError('The session that asked is gone, so there is nothing to fork.');
+    const project = this.configOf(info);
+    const account = project.account ? { name: project.account, env: this.accounts.envFor(project.account, placeOf(project)) } : null;
+    const runner = sideChatRunner(project, info, runId, this.config.claudeExecutable);
+    await runner.prepare();
+    const launch = this.launchSettings(project, info.role);
+    const boundary = boundarySettings({ dataDir: userDataDir(), ownLoginFolder: account?.env.CLAUDE_CONFIG_DIR ?? process.env.CLAUDE_CONFIG_DIR ?? null, toolsDenied: [localSecretsDir(userDataDir()), oldLocalSecretsDir(userDataDir())] });
+    // Level B's airgap without its sandbox: a side chat runs no shell, and the sandbox's temp folder is a session's.
+    const settings = withAirgapSettings(
+      withOthersSettings(withBoundary(undefined, boundary), launch.others),
+      launch.airgap && airgapSettings({ network: launch.airgap.network, folders: [runner.cwd, ...launch.airgap.folders], sandbox: false }),
+    );
+    const program = project.runner !== 'local' ? 'claude' : info.claudeProgram && info.claudeProgram.kind !== 'bundled' ? info.claudeProgram.path : undefined;
+    const effort = info.requestedEffort ?? defaultEffortFor(project, info.role);
+    return {
+      runner,
+      // The asker's own model (choice 2): the one it runs on, else the one asked for.
+      model: info.model ?? info.requestedModel ?? defaultModelFor(project, info.role),
+      ...(effort ? { effort } : {}),
+      env: claudeEnvironment(launch.airgap ? airgapEnvironment(process.env) : process.env, account?.env, ''),
+      ...(settings ? { settings } : {}),
+      ...(program ? { program } : {}),
+      facts: {
+        sessionId: info.id, project: info.project, role: info.role,
+        team: info.role === 'manager' ? info.id : this.management.managerOf(info.id)?.id ?? null,
+        // What runs here is always Claude Code on the project's Claude login, even for a Codex session's prompt
+        // (issue #730 review 1): its usage is that account's, never Codex's.
+        branch: info.branch, account: info.provider === 'codex' ? project.account ?? 'default' : usageAccount(info),
+      },
+      contextTokens: info.contextTokens,
+    };
+  }
+
   /** Lets go of every live session without stopping them; used when Ledung restarts. */
   detachAll(): void {
+    this.closing = true;
     this.monitor.stop();
     this.away.stop();
     if (this.waitTimer) clearInterval(this.waitTimer);
     if (this.idleTimer) clearInterval(this.idleTimer);
     for (const session of this.live.values()) session.detach();
     this.live.clear();
+    // A side chat isn't reattached (choice 3): a reply under way is cut off, and the next message resumes the fork.
+    this.sideChats.stopAll();
+    // An explanation under way is cut off too (issue #730); the prompt, re-sent to the next Ledung, is explained again.
+    this.explainer.stopAll();
   }
 
   /** Stops every live session; used when Ledung is closed. Sessions can be resumed afterwards. */
   async shutdown(reason = 'Ledung was shut down. Resume to continue.'): Promise<void> {
+    // Written before any of them stops, so the next start resumes these and only these (#391). A manager stopped on
+    // purpose is no longer live, and one being stopped right now is 'stopping': neither is written.
+    const managers = [...this.live.values()].map((s) => s.info).filter((i) => i.role === 'manager' && RUNNING_STATUSES.has(i.status)).map((i) => i.id);
+    this.store.setMeta(MANAGERS_AT_STOP_KEY, JSON.stringify(managers));
+    // From here no wake-up resumes a manager (issue #524): its sessions' ends would bring it straight back.
+    this.closing = true;
     this.monitor.stop();
     this.away.stop();
     if (this.waitTimer) clearInterval(this.waitTimer);
     if (this.idleTimer) clearInterval(this.idleTimer);
+    // Not `endsWork`: their refusal questions stay open for when they resume (review of PR #549, finding 1).
     await Promise.all([...this.live.values()].map((s) => s.stop(reason).catch(() => {})));
     this.live.clear();
+    this.sideChats.stopAll();
+    this.explainer.stopAll();
   }
 }
 
@@ -4408,6 +5949,15 @@ function chosenEffort(value: unknown): EffortLevel | null {
 export const NO_LOCKDOWN_KEY = JSON.stringify({ others: null, closed: null });
 
 /** An error whose message is meant for Simon, returned to the page as is. */
+/**
+ * The runner a side chat's turn runs with: the asker's project and folder under the turn's own id (sideChatRunId). In a
+ * container the id is the tag its pid file, environment and stop go by, so ending a reply ends that turn's processes
+ * only, never the asker's or another side chat's (#575, code reviews of fix rounds 2 and 3).
+ */
+export function sideChatRunner(project: ProjectConfig, info: SessionInfo, runId: string, claude?: string): Runner {
+  return project.runner === 'local' ? new LocalRunner(project, info.workDir, claude) : new DockerRunner(project, runId, info.workDir);
+}
+
 export class UserError extends Error {}
 
 function projectInfo(p: StoredProject): ProjectInfo {
@@ -4418,10 +5968,12 @@ function projectInfo(p: StoredProject): ProjectInfo {
     where: c.runner === 'local' ? c.path : `${c.container}:${c.pathInContainer}`,
     ...(c.runner === 'local' ? { path: c.path } : { container: c.container, pathInContainer: c.pathInContainer, user: c.user }),
     account: c.account ?? null,
+    agent: c.agent ?? null,
     model: c.model ?? null,
     managerModel: c.managerModel ?? null,
     effort: c.effort ?? null,
     managerEffort: c.managerEffort ?? null,
+    managerIdleStopMinutes: c.managerIdleStopMinutes ?? null,
     permissionMode: c.permissionMode ?? null,
     managerGrant: c.managerGrant ?? null,
     projectToolsUnasked: c.projectToolsUnasked ?? false,
@@ -4433,15 +5985,20 @@ function projectInfo(p: StoredProject): ProjectInfo {
     devShipCommand: c.devShipCommand ?? null,
     tickets: c.tickets ?? null,
     questionTiers: tiersOf(c.questionTiers),
+    chatColours: c.chatColours !== false,
     extraFolders: c.runner === 'local' ? c.extraFolders ?? [] : [],
     workflow: c.workflow ?? null,
     followFlow: c.followFlow !== false,
     worktreeSetup: c.worktreeSetup ?? null,
+    flowChecks: c.flowChecks ?? {},
     managerId: p.managerId,
     createdAt: p.createdAt,
     colours: p.colours,
     lockdown: lockdownOf(c),
     skills: c.skills ?? {},
+    skillSource: c.runner === 'local' ? c.skillSource ?? null : null,
+    signature: c.signature ?? null,
+    recordPosts: c.recordPosts !== false,
   };
 }
 
@@ -4492,6 +6049,24 @@ function mcpLines(profile: Profile): string[] {
 /** A profile error with the workflow's profiles file problem after it, when that is why the profile is missing (#298). */
 const withWarning = (message: string, profiles: EffectiveProfiles) => (profiles.warning ? `${message} ${profiles.warning}` : message);
 
+/** An account as a session's chat names it (issue #395); null: the computer's own login. */
+function accountLabel(account: string | null): string {
+  return account ? `the account "${account}"` : "the computer's own login";
+}
+
+/** A permission request's input in one short line, for the chat (issue #395). */
+export function shortRequest(input: Record<string, unknown>): string {
+  const main = ['command', 'file_path', 'notebook_path', 'url', 'pattern', 'path', 'query'].map((k) => input[k]).find((v) => typeof v === 'string' && v.trim());
+  const text = (typeof main === 'string' ? main : JSON.stringify(input)).replace(/\s+/g, ' ').trim();
+  return text.length > 80 ? `${text.slice(0, 79)}…` : text;
+}
+
+/** These settings on another account (issue #395); null: the computer's own login. */
+function onAccount(project: ProjectConfig, account: string | null): ProjectConfig {
+  const { account: _, ...rest } = project;
+  return (account ? { ...rest, account } : rest) as ProjectConfig;
+}
+
 /** Where a project's sessions run, for its account's login folder. */
 function placeOf(project: ProjectConfig): AccountPlace {
   return project.runner === 'docker' ? 'docker' : 'local';
@@ -4510,6 +6085,7 @@ const FIELD_WORDS: Record<string, string> = {
   model: 'model', managerModel: "manager's model", effort: 'effort', managerEffort: "manager's effort", permissionMode: 'permission mode',
   account: 'Claude account', managerGrant: "manager's grant", workflow: 'workflow', questionTiers: 'question tiers', sensitive: 'sensitive list',
   devShipCommand: 'dev ship command', tickets: 'tickets', publishUsageName: 'usage name', usageRepo: 'usage repository',
+  managerIdleStopMinutes: "manager's idle stop",
 };
 function plainFields(line: string): string {
   const m = /^Saved (.+) for (".+")$/.exec(line);

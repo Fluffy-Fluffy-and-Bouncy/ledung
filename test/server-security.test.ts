@@ -2,7 +2,9 @@
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
-import { spawnSync } from 'node:child_process';
+import { spawnSync, type ChildProcess } from 'node:child_process';
+import { EventEmitter } from 'node:events';
+import { PassThrough } from 'node:stream';
 import fs from 'node:fs';
 import http from 'node:http';
 import net from 'node:net';
@@ -13,6 +15,7 @@ import { parseConfig } from '../src/config.ts';
 import { LedungServer } from '../src/server/server.ts';
 import { securityHeaders } from '../src/server/security.ts';
 import { SessionManager } from '../src/sessions/manager.ts';
+import type { ClaudeProgramInfo } from '../src/shared/protocol.ts';
 import { openDatabase } from '../src/store/database.ts';
 import { Store } from '../src/store/store.ts';
 import { FakeBackend, FakeBoard } from '../src/board/fake.ts';
@@ -20,10 +23,12 @@ import type { RepoDirectory } from '../src/board/repos.ts';
 import { BoardError } from '../src/board/types.ts';
 import { Updater } from '../src/update/updater.ts';
 import { CHATS, HELPER } from '../src/shared/protocol.ts';
+import { readSteps } from '../src/shared/setup-steps.ts';
 import { FakePasskey } from './fake-passkey.ts';
 import { RelayAdmin } from '../src/remote/admin.ts';
 import { RemoteLink } from '../src/remote/link.ts';
 import { iconFiles, Shortcuts } from '../src/platform/shortcuts.ts';
+import { Tray, TraySwitch } from '../src/platform/tray.ts';
 import { appDir } from '../src/platform/paths.ts';
 import { removeTemp } from './temp.ts';
 import { refuseRealSignInStores } from './signin-stores.ts';
@@ -40,6 +45,10 @@ const PORT = await freePort();
 const TOKEN = 'a'.repeat(64);
 const ORIGIN = `http://127.0.0.1:${PORT}`;
 const COOKIE = `ledung_auth=${TOKEN}`;
+/** A project's video (issue #520): an MP4 is a box of type "ftyp" at bytes 4–8, then any bytes; ASCII here, so a body read as text compares exactly. */
+const MP4 = Buffer.concat([Buffer.from([0, 0, 0, 0x18]), Buffer.from(`ftypisom${'abcdefghijklmnopqrstuvwxyz'.repeat(4)}`, 'latin1')]);
+/** A project's audio file (issue #569): "RIFF", a size, "WAVE", then any bytes; ASCII but the size, so a body compares exactly. */
+const WAV = Buffer.concat([Buffer.from('RIFF', 'latin1'), Buffer.from([0x60, 0, 0, 0]), Buffer.from(`WAVE${'abcdefghijklmnopqrstuvwxyz'.repeat(3)}`, 'latin1')]);
 // The name a relay delivers requests for (issue #160, docs/steps/relay.md step 3); the cases above use 127.0.0.1.
 const PUBLIC = 'ledung.example.test';
 const PUBLIC_ORIGIN = `https://${PUBLIC}`;
@@ -57,6 +66,10 @@ let chatImagesDir: string;
 let sessions: SessionManager;
 const questionAbout: Record<string, number> = {};
 let refusalQuestion = 0;
+/** Ledung's question about a manager's call away mode held (issue #262). */
+let heldQuestion = 0;
+/** Ledung's question about a manager's settings change, asked instead of its prompt (issue #308). */
+let promptQuestion = 0;
 let allowedRule = 0;
 let alwaysQuestion = 0;
 let keepQuestion = 0;
@@ -64,15 +77,22 @@ let keepQuestion = 0;
 let confirmQuestion = 0;
 let orderCommandQuestion = 0;
 let managerQuestion = 0;
+let managerRequest = 0;
 let paneStore: Store;
+let paneManager: SessionManager;
+/** The commands "Open a terminal for me" was given (#550). */
+const openedTerminals: string[] = [];
 /** The folders Settings' Open folder was asked to show (issue #414); nothing is opened for real. */
 const openedFolders: string[] = [];
 /** When set, Open folder fails with these words (issue #83). */
 let openFolderFails: string | null = null;
+/** Times the server was asked to open the desktop app (#409). */
+let desktopOpens = 0;
 let relayDir: string;
 // Settings → Shortcuts (issue #415): made in a folder inside .test/, never on the real Desktop or Applications.
 let shortcutDir: string;
 let shortcuts: Shortcuts;
+let traySwitch: TraySwitch;
 // A repo directory that records what the page asks it to create (the picker's one GitHub write).
 const created: string[] = [];
 const directory: RepoDirectory = {
@@ -94,6 +114,28 @@ before(async () => {
   fs.writeFileSync(path.join(projectRoot, 'a.png'), Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3]));
   fs.writeFileSync(path.join(projectRoot, 'a.svg'), '<svg/>');
   fs.writeFileSync(path.join(path.dirname(projectRoot), 'ledung-secret.png'), 'x');
+  // Video (issue #520): an MP4 is a box of type "ftyp" at bytes 4–8, then any bytes; ASCII ones, so a body read as text compares exactly.
+  fs.writeFileSync(path.join(projectRoot, 'clip.mp4'), MP4);
+  fs.writeFileSync(path.join(projectRoot, 'fake.mp4'), 'not a video at all, but long enough');
+  fs.writeFileSync(path.join(path.dirname(projectRoot), 'ledung-secret.mp4'), MP4);
+  // A WebM starts with Matroska's EBML header (RFC 8794 §8.1); a link inside the project to the MP4 beside it.
+  fs.writeFileSync(path.join(projectRoot, 'clip.webm'), Buffer.from([0x1a, 0x45, 0xdf, 0xa3, 0x9f, 0x42, 0x86, 0x81, 0x01]));
+  try {
+    fs.symlinkSync(path.join(path.dirname(projectRoot), 'ledung-secret.mp4'), path.join(projectRoot, 'out.mp4'));
+  } catch {
+    // A file link needs admin rights on Windows; the video test then says its link step did not run.
+  }
+  // Audio (issue #569): a WAV is a RIFF chunk of form "WAVE" (its form at bytes 8–12), then any bytes; an MP3 may start
+  // with an ID3 tag. ASCII again, and the same files beside the project and through a link.
+  fs.writeFileSync(path.join(projectRoot, 'beep.wav'), WAV);
+  fs.writeFileSync(path.join(projectRoot, 'song.mp3'), Buffer.from(`ID3\u0004${'abcdefghijklmnop'.repeat(2)}`, 'latin1'));
+  fs.writeFileSync(path.join(projectRoot, 'fake.wav'), 'not a sound at all, but long enough');
+  fs.writeFileSync(path.join(path.dirname(projectRoot), 'ledung-secret.wav'), WAV);
+  try {
+    fs.symlinkSync(path.join(path.dirname(projectRoot), 'ledung-secret.wav'), path.join(projectRoot, 'out.wav'));
+  } catch {
+    // As out.mp4: the audio test then says its link step did not run.
+  }
   const manager = refuseRealSignInStores(new SessionManager(parseConfig({ port: PORT, projects: [{ name: 'p', runner: 'local', path: projectRoot }], board: { repo: 'org/board' }, browseRoots: [os.homedir(), os.tmpdir()] }) /* the temp folder is outside the home on macOS and Linux (#233) */, store, () => {}));
   // Images sent with messages (issue #128), in a temp folder, never the real data folder.
   chatImagesDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ledung-chat-images-'));
@@ -114,6 +156,16 @@ before(async () => {
   const rq = store.createQuestion({ sessionId: 's1', question: 'refused', options: ['Allow once', 'Deny'], addressedTo: 'user', details: { refusal: { toolName: 'Bash', input: { command: 'x' }, reason: 'r', toolUseId: 't' } } });
   store.withdrawQuestion(rq.id, 'test');
   refusalQuestion = rq.id;
+  // A manager's call away mode held, asked the same way (issue #262), no longer open.
+  const hq = store.createQuestion({ sessionId: 's1', question: 'held', options: ['Allow once', 'Allow always, though sensitive', 'Deny'], addressedTo: 'user', details: { refusal: { toolName: 'Bash', input: { command: 'gh pr merge 5 -R o/r --merge' }, reason: 'held for Simon: failing checks: ci', toolUseId: 't3', held: 'away', always: 'sensitive', sensitiveRule: 'gh pr merge' } } });
+  store.withdrawQuestion(hq.id, 'test');
+  heldQuestion = hq.id;
+  // A manager's settings change asked the same way instead of its prompt (issue #308), no longer open.
+  const pq = store.createQuestion({ sessionId: 's1', question: 'asked', options: ['Allow once', 'Deny'], addressedTo: 'user', details: { refusal: { toolName: 'mcp__ledung__set_project_settings', input: { project: 'p', managerGrant: 'anything' }, reason: 'a change to "p" that loosens what reaches you: manager grant none → "anything"', toolUseId: 't4', held: 'prompt' } } });
+  store.withdrawQuestion(pq.id, 'test');
+  promptQuestion = pq.id;
+  // A tracker tool of project p waiting for its signature's field (issue #513 part 3), for the choice's route.
+  store.noteTrackerTool('p', 'mcp__tracker__create_comment', 'tracker: create_comment', ['body', 'issueId']);
   // An Allow always rule of project p (issue #225), for the removal route.
   allowedRule = store.addAllowedCall({ project: 'p', toolName: 'Bash', command: 'npm run publish:dev', sensitive: false, allowedBy: 'Simon', questionId: rq.id }).id;
   // An open refused-call question that offers Allow always, for the answer route (issue #225).
@@ -135,6 +187,11 @@ before(async () => {
   const mq = store.createQuestion({ sessionId: 'm1', question: 'merge #1?', options: null, addressedTo: 'user' });
   store.withdrawQuestion(mq.id, 'test');
   managerQuestion = mq.id;
+  // An open request it asked (issue #502): its draft is read with the cookie, written from the open page.
+  managerRequest = store.createQuestion({
+    sessionId: 'm1', question: 'two things', options: null, addressedTo: 'user',
+    details: { title: 'Two things', decisions: [{ key: 'a', title: 'A?', options: [{ key: 'a', text: 'Yes' }, { key: 'b', text: 'No' }] }, { key: 'b', title: 'B?', options: [{ key: 'a', text: 'Yes' }, { key: 'b', text: 'No' }] }] },
+  }).id;
   // A session with its own folder inside the project (start_session's cwd, decision of 2026-10-14).
   fs.mkdirSync(path.join(projectRoot, 'wt'));
   fs.writeFileSync(path.join(projectRoot, 'wt', 'b.png'), fs.readFileSync(path.join(projectRoot, 'a.png')));
@@ -150,6 +207,7 @@ before(async () => {
   store.addMessage('w1', 'sdk', { type: 'assistant', parent_tool_use_id: null, message: { content: [{ type: 'tool_use', id: 'toolu_w1', name: 'EnterWorktree', input: { name: 'fix-x' } }] } });
   store.addMessage('w1', 'sdk', { type: 'user', parent_tool_use_id: null, message: { content: [{ type: 'tool_result', tool_use_id: 'toolu_w1', content: `Created worktree at ${fixX} on branch worktree-fix-x.` }] } });
   paneStore = store;
+  paneManager = manager;
   // An updater for a Ledung that is not a release: a request that gets past the guard is refused, and nothing runs (#100).
   const updater = new Updater({ appDir: projectRoot, dataDir: projectRoot, configPath: path.join(projectRoot, 'config.json'), onRestart: () => { throw new Error('must not restart'); } });
   // Settings → Relay and Join (issue #237), with their files in a temp folder; nothing may reach a relay or Cloudflare.
@@ -162,10 +220,18 @@ before(async () => {
     launch: { node: process.execPath, script: path.join(shortcutDir, 'launcher.mjs') }, iconDir: shortcutDir, icons: iconFiles(appDir()), platform: 'darwin',
     meta: { get: (k) => store.getMeta(k), set: (k, v) => store.setMeta(k, v) }, folders: async () => ({ applications: path.join(shortcutDir, 'Applications') }),
   });
-  server = new LedungServer({ port: PORT, token: TOKEN, store, manager, webRoot, updater, publicName: PUBLIC, relayAdmin, shortcuts, now: () => Date.now() + clockShift, openFolder: async (f) => {
+  // The tray icon's switch (issue #347), with a helper that starts nothing.
+  const fakeHelper = () => Object.assign(new EventEmitter(), { stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(), kill: () => true, unref: () => {} }) as unknown as ChildProcess;
+  traySwitch = new TraySwitch({
+    tray: new Tray({ kind: 'windows', address: '127.0.0.1', iconFile: 'icon.png', canRestart: false, counts: () => ({ working: 0, waiting: 0 }), onOpen: () => {}, onRestart: () => {}, onExit: () => {}, log: () => {}, spawn: fakeHelper }),
+    meta: { get: (k) => store.getMeta(k), set: (k, v) => store.setMeta(k, v) }, configured: () => undefined, ownDataDir: true,
+  });
+  server = new LedungServer({ port: PORT, token: TOKEN, store, manager, webRoot, updater, publicName: PUBLIC, relayAdmin, shortcuts, tray: traySwitch, now: () => Date.now() + clockShift,
+    // "Open in the Ledung app" (#409): a made app, counted instead of opened.
+    canOpenDesktopApp: () => true, openDesktopApp: async () => { desktopOpens++; return null; }, openFolder: async (f) => {
     openedFolders.push(f);
     if (openFolderFails) throw new Error(openFolderFails);
-  } });
+  }, openTerminal: async (command) => { openedTerminals.push(command); return { name: 'Test terminal' }; } });
   server.attachRemote(new RemoteLink({ server, dir: relayDir, configured: { relay: 'wss://relay.example.test', name: 'pc', publicName: PUBLIC, secret: 's', tls: 'optional' }, fetch: offline, log: () => {} }));
   await server.listen();
 });
@@ -273,6 +339,56 @@ test("the sign-in banner's Check again needs the sign-in and Ledung's own origin
   assert.equal(JSON.parse(ok.body).type, 'accounts');
 });
 
+test("the Codex account's Add, Remove and Check sign-in need the sign-in and Ledung's own origin, like every change (#580)", async () => {
+  for (const p of ['/api/codex-account', '/api/codex-signin-check', '/api/codex-account-remove']) {
+    assert.equal((await request({ method: 'POST', path: p, body: '{}' })).status, 401, p);
+    assert.equal((await request({ method: 'POST', path: p, headers: { cookie: COOKIE }, body: '{}' })).status, 403, p);
+    assert.equal((await request({ method: 'POST', path: p, headers: { cookie: COOKIE, origin: 'https://evil.example' }, body: '{}' })).status, 403, p);
+  }
+  // The cookie and the origin are not enough: only the open page (its live key, #104), as for Claude accounts' changes.
+  assert.equal((await request({ method: 'POST', path: '/api/codex-account', headers: { cookie: COOKIE, origin: ORIGIN }, body: '{}' })).status, 403);
+  // Refused: nothing was made. Then, from the open page, each is done.
+  assert.equal(JSON.parse((await request({ method: 'GET', path: '/api/codex', headers: { cookie: COOKIE } })).body).account, null);
+  const page = await livePage();
+  try {
+    const headers = { cookie: COOKIE, origin: ORIGIN, 'x-ledung-page': page.key };
+    const added = await request({ method: 'POST', path: '/api/codex-account', headers, body: '{}' });
+    assert.equal(added.status, 200);
+    assert.ok(JSON.parse(added.body).account?.folder);
+    const removed = await request({ method: 'POST', path: '/api/codex-account-remove', headers, body: '{}' });
+    assert.equal(removed.status, 200);
+    assert.equal(JSON.parse(removed.body).account, null);
+  } finally {
+    page.close();
+  }
+});
+
+test("Run claude update needs the sign-in, Ledung's own host and origin, like every change (#540)", async () => {
+  const p = '/api/claude-update';
+  // A fake Claude Code that is behind, and a fake update: the real `claude update` never runs in a test.
+  const ran: string[] = [];
+  const before = sessions.chooseClaudeWith;
+  const beforeRun = sessions.runClaudeUpdateWith;
+  const program = { kind: 'installed' as const, path: '/fake/claude', version: '2.1.300' };
+  sessions.chooseClaudeWith = async (setting) => ({ setting, required: '2.1.334', bundled: null, installed: program, program, problem: null, warning: 'behind', canUpdate: true, looked: [] });
+  sessions.runClaudeUpdateWith = async (path) => { ran.push(path); return { ok: true, output: '' }; };
+  try {
+    assert.equal((await request({ method: 'POST', path: p, body: '{}' })).status, 401);
+    assert.equal((await request({ method: 'POST', path: p, headers: { cookie: COOKIE }, body: '{}' })).status, 403);
+    assert.equal((await request({ method: 'POST', path: p, headers: { cookie: COOKIE, origin: 'https://evil.example' }, body: '{}' })).status, 403);
+    assert.equal((await request({ method: 'POST', path: p, headers: { host: 'evil.example:80', cookie: COOKIE, origin: 'http://evil.example:80' }, body: '{}' })).status, 403, 'another host');
+    assert.deepEqual(ran, [], 'nothing ran for a refused request');
+    const ok = await request({ method: 'POST', path: p, headers: { cookie: COOKIE, origin: ORIGIN }, body: '{}' });
+    assert.equal(ok.status, 200);
+    assert.equal(JSON.parse(ok.body).update.state, 'running');
+    await new Promise((r) => setTimeout(r, 50));
+    assert.deepEqual(ran, ['/fake/claude']);
+  } finally {
+    sessions.chooseClaudeWith = before;
+    sessions.runClaudeUpdateWith = beforeRun;
+  }
+});
+
 test("project name colours need the sign-in and Ledung's own origin, like every change (issue #83)", async () => {
   const p = '/api/projects/p/colours';
   const body = JSON.stringify({ manager: 'teal', sessions: 'same' });
@@ -285,6 +401,36 @@ test("project name colours need the sign-in and Ledung's own origin, like every 
   const ok = await request({ method: 'POST', path: p, headers: { cookie: COOKIE, origin: ORIGIN, 'content-type': 'application/json' }, body });
   assert.equal(ok.status, 200);
   assert.deepEqual(JSON.parse(ok.body).colours, { manager: 'teal', sessions: 'same' });
+});
+
+test("choosing a tracker tool's signature field needs the sign-in and Ledung's own origin, like every change (issue #513)", async () => {
+  const p = '/api/projects/p/tracker-field';
+  const body = JSON.stringify({ tool: 'mcp__tracker__create_comment', field: 'body' });
+  const tool = async () => (JSON.parse((await request({ path: '/api/projects', headers: { cookie: COOKIE } })).body) as { name: string; trackerTools?: { answered: boolean; field?: string | null }[] }[])
+    .find((x) => x.name === 'p')!.trackerTools![0]!;
+  assert.equal((await tool()).answered, false, 'listed with the project, still to be chosen');
+  assert.equal((await request({ method: 'POST', path: p, body })).status, 401);
+  assert.equal((await request({ method: 'POST', path: p, headers: { cookie: COOKIE }, body })).status, 403);
+  assert.equal((await request({ method: 'POST', path: p, headers: { cookie: COOKIE, origin: 'https://evil.example' }, body })).status, 403);
+  assert.equal((await tool()).answered, false, 'unchanged by the refused requests');
+  // Only a field its calls had, or None.
+  const bad = await request({ method: 'POST', path: p, headers: { cookie: COOKIE, origin: ORIGIN, 'content-type': 'application/json' }, body: JSON.stringify({ tool: 'mcp__tracker__create_comment', field: 'title' }) });
+  assert.equal(bad.status, 400);
+  const ok = await request({ method: 'POST', path: p, headers: { cookie: COOKIE, origin: ORIGIN, 'content-type': 'application/json' }, body });
+  assert.equal(ok.status, 200);
+  assert.deepEqual(await tool(), { tool: 'mcp__tracker__create_comment', label: 'tracker: create_comment', fields: ['body', 'issueId'], answered: true, field: 'body' });
+});
+
+test('the Outbox needs the sign-in and this host, and is read only: no change goes through it (issue #513 part 4)', async () => {
+  const store = (sessions as unknown as { store: Store }).store;
+  store.addTrackerPost({ project: 'p', sessionId: 's1', run: null, server: 'tracker', tool: 'mcp__tracker__create_comment', target: 'T-1', url: 'https://tracker.example/T-1', signed: true, bodyHash: null, ok: true, listed: true });
+  assert.equal((await request({ path: '/api/outbox' })).status, 401, 'no cookie');
+  assert.equal((await request({ path: '/api/outbox', headers: { host: 'evil.example:80', cookie: COOKIE } })).status, 403, 'another host');
+  assert.equal((await request({ method: 'POST', path: '/api/outbox', headers: { cookie: COOKIE, origin: ORIGIN, 'content-type': 'application/json' }, body: '{}' })).status, 404, 'no change route');
+  const ok = await request({ path: '/api/outbox', headers: { cookie: COOKIE } });
+  assert.equal(ok.status, 200);
+  const view = JSON.parse(ok.body) as { entries: { kind: string; label: string; url: string | null; sessionTitle: string | null }[] };
+  assert.deepEqual(view.entries.map((e) => [e.kind, e.label, e.url, e.sessionTitle]), [['tracker', 'T-1 · create_comment', 'https://tracker.example/T-1', 't']]);
 });
 
 test("removing an Allow always rule needs the sign-in and Ledung's own origin, like every change (issue #225)", async () => {
@@ -395,6 +541,276 @@ test('project images need the sign-in and this host, and are served as PNG or JP
   assert.equal((await request({ path: '/api/sessions/nope/image?path=a.png', headers: { cookie: COOKIE } })).status, 400);
 });
 
+test('project video (issue #520): the sign-in, this host and the own page, then streamed whole or by Range, video files only', async (t) => {
+  const url = '/api/sessions/s1/video?path=clip.mp4';
+  const size = MP4.length;
+  assert.equal((await request({ path: url })).status, 401, 'no cookie');
+  assert.equal((await request({ path: url, headers: { host: 'evil.example:80', cookie: COOKIE } })).status, 403, 'another host');
+  assert.equal((await request({ path: url, headers: { cookie: COOKIE, 'sec-fetch-site': 'cross-site' } })).status, 403, 'from another site');
+
+  const whole = await request({ path: url, headers: { cookie: COOKIE, 'sec-fetch-site': 'same-origin' } });
+  assert.equal(whole.status, 200);
+  assert.equal(whole.headers['content-type'], 'video/mp4');
+  assert.equal(whole.headers['accept-ranges'], 'bytes');
+  assert.equal(whole.headers['content-length'], String(size));
+  assert.equal(whole.headers['x-content-type-options'], 'nosniff');
+  assert.equal(whole.body, MP4.toString('latin1'));
+
+  // A player's first ask, Safari's probe, a seek with an end, and the last bytes: each a 206 with just those bytes.
+  for (const [range, start, end] of [['bytes=0-', 0, size - 1], ['bytes=0-1', 0, 1], ['bytes=12-15', 12, 15], ['bytes=40-', 40, size - 1], ['bytes=-10', size - 10, size - 1]] as const) {
+    const part = await request({ path: url, headers: { cookie: COOKIE, range } });
+    assert.equal(part.status, 206, range);
+    assert.equal(part.headers['content-range'], `bytes ${start}-${end}/${size}`, range);
+    assert.equal(part.headers['content-length'], String(end - start + 1), range);
+    assert.equal(part.body, MP4.subarray(start, end + 1).toString('latin1'), range);
+  }
+  const past = await request({ path: url, headers: { cookie: COOKIE, range: `bytes=${size}-` } });
+  assert.equal(past.status, 416);
+  assert.equal(past.headers['content-range'], `bytes */${size}`);
+  assert.equal(past.body, '');
+  // A Range still needs the sign-in.
+  assert.equal((await request({ path: url, headers: { range: 'bytes=0-' } })).status, 401, 'a Range without the cookie');
+
+  // Each kind with its own type (Martin, question #1192: every format Chromium plays).
+  const webm = await request({ path: '/api/sessions/s1/video?path=clip.webm', headers: { cookie: COOKIE, range: 'bytes=0-' } });
+  assert.equal(webm.status, 206);
+  assert.equal(webm.headers['content-type'], 'video/webm');
+
+  // Outside the folder (beside it, climbed to, absolute, through a link inside), not a video, not really one, missing:
+  // refused with the reason, no bytes.
+  const linked = fs.existsSync(path.join(projectRoot, 'out.mp4'));
+  if (!linked) t.diagnostic('this machine does not allow file links; the link step did not run');
+  for (const bad of ['../ledung-secret.mp4', encodeURIComponent('../ledung-secret.mp4'), encodeURIComponent(path.join(path.dirname(projectRoot), 'ledung-secret.mp4')), ...(linked ? ['out.mp4'] : []), 'a.png', 'fake.mp4', 'missing.mp4']) {
+    const res = await request({ path: `/api/sessions/s1/video?path=${bad}`, headers: { cookie: COOKIE, range: 'bytes=0-' } });
+    assert.equal(res.status, 400, bad);
+    assert.match(res.headers['content-type'] ?? '', /json/, bad);
+    assert.ok(!res.body.includes('ftyp'), bad);
+  }
+  assert.equal((await request({ path: '/api/sessions/nope/video?path=clip.mp4', headers: { cookie: COOKIE } })).status, 400, 'no such session');
+  // A session with its own folder: the project folder around it is outside.
+  assert.equal((await request({ path: '/api/sessions/s2/video?path=../clip.mp4', headers: { cookie: COOKIE } })).status, 400, "outside s2's folder");
+});
+
+test('project audio (issue #569): the sign-in, this host and the own page, then streamed whole or by Range, audio files only', async (t) => {
+  const url = '/api/sessions/s1/audio?path=beep.wav';
+  const size = WAV.length;
+  assert.equal((await request({ path: url })).status, 401, 'no cookie');
+  assert.equal((await request({ path: url, headers: { host: 'evil.example:80', cookie: COOKIE } })).status, 403, 'another host');
+  assert.equal((await request({ path: url, headers: { cookie: COOKIE, 'sec-fetch-site': 'cross-site' } })).status, 403, 'from another site');
+
+  const whole = await request({ path: url, headers: { cookie: COOKIE, 'sec-fetch-site': 'same-origin' } });
+  assert.equal(whole.status, 200);
+  assert.equal(whole.headers['content-type'], 'audio/wav');
+  assert.equal(whole.headers['accept-ranges'], 'bytes');
+  assert.equal(whole.headers['content-length'], String(size));
+  assert.equal(whole.headers['x-content-type-options'], 'nosniff');
+  assert.equal(whole.body, WAV.toString('latin1'));
+
+  // A player's first ask, a seek into the middle, and the last bytes: each a 206 with just those bytes, nothing before.
+  for (const [range, start, end] of [['bytes=0-', 0, size - 1], ['bytes=40-', 40, size - 1], ['bytes=20-29', 20, 29], ['bytes=-8', size - 8, size - 1]] as const) {
+    const part = await request({ path: url, headers: { cookie: COOKIE, range } });
+    assert.equal(part.status, 206, range);
+    assert.equal(part.headers['content-type'], 'audio/wav', range);
+    assert.equal(part.headers['content-range'], `bytes ${start}-${end}/${size}`, range);
+    assert.equal(part.headers['content-length'], String(end - start + 1), range);
+    assert.equal(part.body, WAV.subarray(start, end + 1).toString('latin1'), range);
+  }
+  const past = await request({ path: url, headers: { cookie: COOKIE, range: `bytes=${size}-` } });
+  assert.equal(past.status, 416);
+  assert.equal(past.headers['content-range'], `bytes */${size}`);
+  assert.equal((await request({ path: url, headers: { range: 'bytes=0-' } })).status, 401, 'a Range without the cookie');
+
+  const mp3 = await request({ path: '/api/sessions/s1/audio?path=song.mp3', headers: { cookie: COOKIE, range: 'bytes=0-' } });
+  assert.equal(mp3.status, 206);
+  assert.equal(mp3.headers['content-type'], 'audio/mpeg');
+
+  // Outside the folder (beside it, climbed to, absolute, through a link inside), not audio (a picture, a video), not
+  // really a WAV, missing: refused with the reason, no bytes.
+  const linked = fs.existsSync(path.join(projectRoot, 'out.wav'));
+  if (!linked) t.diagnostic('this machine does not allow file links; the link step did not run');
+  for (const bad of ['../ledung-secret.wav', encodeURIComponent('../ledung-secret.wav'), encodeURIComponent(path.join(path.dirname(projectRoot), 'ledung-secret.wav')), ...(linked ? ['out.wav'] : []), 'a.png', 'clip.mp4', 'fake.wav', 'missing.wav']) {
+    const res = await request({ path: `/api/sessions/s1/audio?path=${bad}`, headers: { cookie: COOKIE, range: 'bytes=0-' } });
+    assert.equal(res.status, 400, bad);
+    assert.match(res.headers['content-type'] ?? '', /json/, bad);
+    assert.ok(!res.body.includes('WAVE') && !res.body.includes('ftyp'), bad);
+  }
+  const fake = await request({ path: '/api/sessions/s1/audio?path=fake.wav', headers: { cookie: COOKIE } });
+  assert.equal(JSON.parse(fake.body).error, 'fake.wav is not really a WAV audio file.', 'the plain sentence the page shows');
+  // The video route does not serve a sound, nor the audio route a video.
+  assert.equal((await request({ path: '/api/sessions/s1/video?path=beep.wav', headers: { cookie: COOKIE } })).status, 400, 'a sound from the video route');
+  assert.equal((await request({ path: '/api/sessions/nope/audio?path=beep.wav', headers: { cookie: COOKIE } })).status, 400, 'no such session');
+  assert.equal((await request({ path: '/api/sessions/s2/audio?path=../beep.wav', headers: { cookie: COOKIE } })).status, 400, "outside s2's folder");
+});
+
+/** A response's Content-Security-Policy as its directives: name → sources, in order. */
+function cspOf(header: string | string[] | undefined): Map<string, string[]> {
+  const found = new Map<string, string[]>();
+  for (const part of String(header ?? '').split(';')) {
+    const [name, ...sources] = part.trim().split(/\s+/);
+    if (name) found.set(name, sources);
+  }
+  return found;
+}
+
+/**
+ * What every answer a session's page comes in must hold (issue #683), from how browsers read these headers (CSP 3,
+ * HTML's sandboxing): the sandbox flag with scripts alone, so the page has an opaque origin (no allow-same-origin) and
+ * no forms, pop-ups or top navigation; nothing fetched from anywhere (connect-src and default-src 'none'), only what
+ * the file holds inline; framed only by Ledung's own page.
+ */
+function assertPageHeaders(res: { headers: Record<string, string | string[] | undefined> }, what: string): void {
+  const csp = cspOf(res.headers['content-security-policy']);
+  assert.deepEqual(csp.get('sandbox'), ['allow-scripts'], `${what}: sandboxed, scripts only`);
+  assert.deepEqual(csp.get('default-src'), ["'none'"], what);
+  assert.deepEqual(csp.get('connect-src'), ["'none'"], `${what}: no fetch, XHR, WebSocket or beacon`);
+  assert.deepEqual(csp.get('script-src'), ["'unsafe-inline'"], `${what}: inline scripts only, none loaded`);
+  assert.deepEqual(csp.get('style-src'), ["'unsafe-inline'"], what);
+  assert.deepEqual(csp.get('img-src'), ['data:', 'blob:'], `${what}: no picture loaded from Ledung or outside`);
+  assert.deepEqual(csp.get('form-action'), ["'none'"], what);
+  assert.deepEqual(csp.get('frame-ancestors'), ["'self'"], `${what}: framed by Ledung's page only`);
+  for (const [name, sources] of csp) {
+    assert.ok(!sources.some((s) => /^(https?:|wss?:|\*|'self'$)/.test(s)) || name === 'frame-ancestors', `${what}: ${name} names no place to load from`);
+  }
+  assert.equal(res.headers['x-content-type-options'], 'nosniff', what);
+  assert.equal(res.headers['set-cookie'], undefined, `${what}: no cookie set`);
+  assert.equal(res.headers['access-control-allow-origin'], undefined, `${what}: no other origin may read it`);
+}
+
+test("a session's HTML page (issue #683): the sign-in, this host and the own page, served sandboxed, only from inside the folder", async (t) => {
+  const PAGE = '<!doctype html><title>mock</title><button onclick="this.textContent++">0</button><script>document.title = "ran"</script>';
+  fs.writeFileSync(path.join(projectRoot, 'mock.html'), PAGE);
+  fs.writeFileSync(path.join(projectRoot, 'old.htm'), '<p>old</p>');
+  fs.writeFileSync(path.join(projectRoot, 'nul.html'), Buffer.from('<p>\u0000</p>', 'latin1'));
+  fs.writeFileSync(path.join(path.dirname(projectRoot), 'ledung-secret.html'), '<p>SECRET-BESIDE</p>');
+  fs.mkdirSync(path.join(projectRoot, 'wt'), { recursive: true });
+  fs.writeFileSync(path.join(projectRoot, 'wt', 'own.html'), '<p>in wt</p>');
+  let linked = true;
+  try {
+    fs.symlinkSync(path.join(path.dirname(projectRoot), 'ledung-secret.html'), path.join(projectRoot, 'out.html'));
+  } catch {
+    linked = false;
+    t.diagnostic('this machine does not allow file links; the link step did not run');
+  }
+  const url = '/api/sessions/s1/page?path=mock.html';
+  // The frame's own load, as a browser sends it from Ledung's page: same-origin, as an iframe, the cookie with it.
+  const framed = { cookie: COOKIE, 'sec-fetch-site': 'same-origin', 'sec-fetch-dest': 'iframe' };
+  assert.equal((await request({ path: url })).status, 401, 'no cookie');
+  assert.equal((await request({ path: url, headers: { host: 'evil.example:80', cookie: COOKIE } })).status, 403, 'another host');
+  assert.equal((await request({ path: url, headers: { cookie: COOKIE, 'sec-fetch-site': 'cross-site' } })).status, 403, 'another site framing it');
+  assert.equal((await request({ path: url, headers: { cookie: COOKIE, origin: 'null', 'sec-fetch-site': 'cross-site' } })).status, 403, 'a sandboxed page loading another');
+
+  const page = await request({ path: url, headers: framed });
+  assert.equal(page.status, 200);
+  assert.equal(page.headers['content-type'], 'text/html; charset=utf-8');
+  assert.equal(page.body, PAGE, 'the file as it is, scripts and all');
+  assertPageHeaders(page, 'the page');
+  const old = await request({ path: '/api/sessions/s1/page?path=old.htm', headers: framed });
+  assert.equal(old.status, 200, '.htm too');
+  assert.equal(old.body, '<p>old</p>');
+  // The Files pane's folder choice, and a session's own folder: links are relative to it.
+  assert.equal((await request({ path: '/api/sessions/s1/page?path=mock.html&in=project', headers: framed })).status, 200, 'from the Files pane');
+  assert.equal((await request({ path: '/api/sessions/s2/page?path=own.html', headers: framed })).body, '<p>in wt</p>');
+
+  // Outside the folder (beside it, climbed to, encoded, absolute, through a link inside), not a page, not text, missing,
+  // and a session's own folder's outside: refused with the reason in plain text, under the same sandbox headers.
+  const beside = path.join(path.dirname(projectRoot), 'ledung-secret.html');
+  for (const [bad, session] of [
+    ['../ledung-secret.html', 's1'], [encodeURIComponent('../ledung-secret.html'), 's1'], [encodeURIComponent(beside), 's1'], ...(linked ? [['out.html', 's1']] : []),
+    ['a.png', 's1'], ['a.svg', 's1'], ['nul.html', 's1'], ['missing.html', 's1'], ['../mock.html', 's2'],
+  ] as [string, string][]) {
+    const res = await request({ path: `/api/sessions/${session}/page?path=${bad}`, headers: framed });
+    assert.equal(res.status, 400, bad);
+    assert.equal(res.headers['content-type'], 'text/plain; charset=utf-8', bad);
+    assert.ok(!res.body.includes('SECRET-BESIDE'), bad);
+    assertPageHeaders(res, bad);
+  }
+  assert.match((await request({ path: '/api/sessions/s1/page?path=../ledung-secret.html', headers: framed })).body, /Only files inside the project folder/);
+  assert.match((await request({ path: '/api/sessions/s1/page?path=a.png', headers: framed })).body, /is not an HTML page/);
+  assert.equal((await request({ path: '/api/sessions/nope/page?path=mock.html', headers: framed })).status, 400, 'no such session');
+  // Read-only: no other method serves it.
+  assert.notEqual((await request({ method: 'POST', path: url, headers: { cookie: COOKIE, origin: ORIGIN } })).status, 200);
+
+  // What the page's own requests carry in a browser: Origin "null" (its opaque origin), Sec-Fetch-Site cross-site, and
+  // no sign-in cookie (SameSite=Strict, and the page is another site). Without the cookie nothing answers; changes and
+  // work reads are refused even with it. (Its connect-src 'none' stops these in the browser before they go.)
+  const fromPage = { origin: 'null', 'sec-fetch-site': 'cross-site' };
+  for (const p of ['/api/state', '/api/sessions/s1/file?path=mock.html', url]) {
+    assert.equal((await request({ path: p, headers: fromPage })).status, 401, `${p} from the page`);
+  }
+  assert.equal((await request({ method: 'POST', path: '/api/sessions/s1/interrupt', headers: fromPage, body: '{}' })).status, 401, 'a change from the page');
+  assert.equal((await request({ path: '/api/sessions/s1/file?path=mock.html', headers: { ...fromPage, cookie: COOKIE } })).status, 403, 'a work read, even with the cookie');
+  assert.equal((await request({ method: 'POST', path: '/api/sessions/s1/interrupt', headers: { ...fromPage, cookie: COOKIE }, body: '{}' })).status, 403, 'a change, even with the cookie');
+  // The premise: the same read from Ledung's own page answers, so the refusals above are the page's origin's.
+  assert.equal((await request({ path: '/api/sessions/s1/file?path=mock.html', headers: { cookie: COOKIE, 'sec-fetch-site': 'same-origin' } })).status, 200, "from Ledung's own page");
+});
+
+test("a question's HTML page evidence (issue #683): checked when asked, kept, served sandboxed, only a file the question lists as a page", async () => {
+  const store = (sessions as unknown as { store: Store }).store;
+  const before = sessions.containerCopiesDir;
+  const copies = fs.mkdtempSync(path.join(runRoot, 'copies-'));
+  sessions.containerCopiesDir = () => copies;
+  const mgmt = (sessions as unknown as { management: { evidence(id: string, e: { file: string; caption: string }[]): { file: string; caption: string; kind?: string }[] } }).management;
+  const keep = (sessions as unknown as { keepContainerFiles(id: string, f: { file: string; as: 'shot' | 'evidence' }[]): Promise<string[]> }).keepContainerFiles.bind(sessions);
+  try {
+    const ASKED = '<!doctype html><title>mockup</title><script>document.title = "ran"</script>';
+    fs.writeFileSync(path.join(projectRoot, 'mockup.html'), ASKED);
+    fs.writeFileSync(path.join(projectRoot, 'nul-page.html'), Buffer.from('<p>\u0000</p>', 'latin1'));
+    fs.writeFileSync(path.join(path.dirname(projectRoot), 'ledung-secret-page.html'), '<p>SECRET-BESIDE</p>');
+    // Asked as ask_user asks: kept first, then checked, and its kind is a page.
+    const [kept] = await keep('s1', [{ file: 'mockup.html', as: 'evidence' }]);
+    assert.match(kept!, /^kept:[0-9a-f]{32}\/mockup\.html$/);
+    assert.deepEqual(mgmt.evidence('s1', [{ file: kept!, caption: 'the mockup' }])[0], { file: kept, caption: 'the mockup', kind: 'html' });
+    assert.equal(mgmt.evidence('s1', [{ file: 'mockup.html', caption: 'x' }])[0]!.kind, 'html', 'the project file itself too');
+    // Outside the folder and a page that is not text are refused when asked, as any evidence file is.
+    assert.throws(() => mgmt.evidence('s1', [{ file: '../ledung-secret-page.html', caption: 'x' }]), /Only files inside the project folder/);
+    assert.throws(() => mgmt.evidence('s1', [{ file: 'nul-page.html', caption: 'x' }]), /nul-page\.html is not a text file/);
+    await assert.rejects(keep('s1', [{ file: '../ledung-secret-page.html', as: 'evidence' }]), /Only files inside the project folder/);
+
+    // Stored as asked, plus entries no check would have let in, as if the database were changed behind Ledung's back.
+    const q = store.createQuestion({
+      sessionId: 's1', question: 'try it', options: null, addressedTo: 'user',
+      details: {
+        title: 'T', tier: 'Process',
+        evidenceFiles: [
+          { file: kept!, caption: 'the mockup', kind: 'html' },
+          { file: 'a.png', caption: 'a picture', kind: 'image' },
+          { file: '../ledung-secret-page.html', caption: 'outside', kind: 'html' },
+          { file: 'a.png', caption: 'a picture called a page', kind: 'html' },
+          { file: 'nul-page.html', caption: 'not text', kind: 'html' },
+        ],
+      },
+    });
+    const url = (n: string | number) => `/api/questions/${q.id}/evidence/${n}/page`;
+    const framed = { cookie: COOKIE, 'sec-fetch-site': 'same-origin', 'sec-fetch-dest': 'iframe' };
+    assert.equal((await request({ path: url(0) })).status, 401, 'no cookie');
+    assert.equal((await request({ path: url(0), headers: { host: 'evil.example:80', cookie: COOKIE } })).status, 403, 'another host');
+    assert.equal((await request({ path: url(0), headers: { cookie: COOKIE, 'sec-fetch-site': 'cross-site' } })).status, 403, 'another site');
+
+    // The page as asked, from the copy: changing the file since changes nothing shown.
+    fs.writeFileSync(path.join(projectRoot, 'mockup.html'), '<p>changed after asking</p>');
+    const page = await request({ path: url(0), headers: framed });
+    assert.equal(page.status, 200);
+    assert.equal(page.headers['content-type'], 'text/html; charset=utf-8');
+    assert.equal(page.body, ASKED);
+    assertPageHeaders(page, 'the evidence page');
+
+    for (const bad of [1, 2, 3, 4, 99]) {
+      const res = await request({ path: url(bad), headers: framed });
+      assert.equal(res.status, 400, String(bad));
+      assert.ok(!res.body.includes('SECRET-BESIDE') && !res.body.includes('PNG'), String(bad));
+      assertPageHeaders(res, String(bad));
+    }
+    // Not a number: no such route at all.
+    for (const bad of ['x', -1]) assert.equal((await request({ path: url(bad), headers: framed })).status, 404, String(bad));
+    assert.equal((await request({ path: `/api/questions/${managerQuestion}/evidence/0/page`, headers: framed })).status, 400, 'a question with no evidence files');
+    // A page is not text evidence: the text route gives none of it.
+    assert.equal((await request({ path: `/api/questions/${q.id}/evidence/0`, headers: { cookie: COOKIE } })).status, 400);
+    assert.notEqual((await request({ method: 'POST', path: url(0), headers: { cookie: COOKIE, origin: ORIGIN } })).status, 200);
+  } finally {
+    sessions.containerCopiesDir = before;
+  }
+});
+
 test('images for a message (issue #128): uploaded with the sign-in and Ledung\'s own origin, PNG, JPEG, GIF or WebP only, within the size', async () => {
   const png = fs.readFileSync(path.join(projectRoot, 'a.png'));
   const upload = (headers: Record<string, string>, body: Buffer = png) =>
@@ -452,6 +868,51 @@ test('images for a message (issue #128): uploaded with the sign-in and Ledung\'s
   assert.equal((await send(Array(11).fill(id))).status, 400);
   // A manager's images need the open page, like its messages (#104 review, finding F1).
   assert.equal((await request({ method: 'POST', path: '/api/sessions/m1/images', headers: good, body: png })).status, 403);
+});
+
+test('a dropped file for a message (issue #339): saved in the session\'s folder with the sign-in, this host and Ledung\'s own origin, within 50 MB', async () => {
+  const pdf = Buffer.from('%PDF-1.7\n%%EOF\n', 'latin1');
+  const drop = (headers: Record<string, string>, body: Buffer = pdf, name = 'report.pdf', session = 's1') =>
+    request({ method: 'POST', path: `/api/sessions/${session}/drops?name=${encodeURIComponent(name)}`, headers: { 'content-length': String(body.length), ...headers }, body });
+  const good = { cookie: COOKIE, origin: ORIGIN, 'content-type': 'application/octet-stream' };
+  const drops = path.join(projectRoot, '.ledung', 'drops');
+  const kept = () => (fs.existsSync(drops) ? fs.readdirSync(drops).filter((f) => f !== '.gitignore') : []);
+  const two = (v: number) => String(v).padStart(2, '0');
+  const now = new Date();
+  const day = `${now.getFullYear()}-${two(now.getMonth() + 1)}-${two(now.getDate())}`;
+  try {
+    assert.equal((await drop({ origin: ORIGIN, 'content-type': 'application/octet-stream' })).status, 401, 'no sign-in');
+    assert.equal((await drop({ cookie: COOKIE, 'content-type': 'application/octet-stream' })).status, 403, 'no Origin');
+    assert.equal((await drop({ ...good, origin: 'http://evil.example' })).status, 403, 'another origin');
+    assert.equal((await drop({ ...good, host: 'evil.example:80' })).status, 403, 'another host');
+    assert.equal((await drop({ ...good, 'content-type': 'text/html' })).status, 415, 'only as plain bytes');
+    // Too large: refused by its declared length before it is read, with the limit named, and by what arrives.
+    const big = Buffer.alloc(50 * 1024 * 1024 + 1);
+    const declared = await drop(good, big);
+    assert.equal(declared.status, 413);
+    assert.match(JSON.parse(declared.body).error, /at most 50 MB/);
+    const chunked = await request({ method: 'POST', path: '/api/sessions/s1/drops?name=big.bin', headers: good, body: big }).catch((e: Error) => ({ status: 0, error: e.message }));
+    assert.ok(chunked.status === 413 || chunked.status === 0, `refused while it arrives: ${JSON.stringify(chunked).slice(0, 200)}`);
+    assert.deepEqual(kept(), [], 'nothing kept of what was refused');
+    assert.equal((await drop(good, pdf, 'report.pdf', 'nope')).status, 400, 'no such session');
+    // A manager's drops need the open page, like its messages and images (#104 review, finding F1).
+    assert.equal((await drop(good, pdf, 'report.pdf', 'm1')).status, 403);
+    assert.deepEqual(kept(), [], 'nothing kept of what was refused');
+
+    const ok = await drop(good);
+    assert.equal(ok.status, 200, ok.body);
+    assert.deepEqual(JSON.parse(ok.body), { path: `.ledung/drops/${day}-report.pdf` });
+    assert.deepEqual(fs.readFileSync(path.join(drops, `${day}-report.pdf`)), pdf);
+    // Path parts in the name land inside the drops folder, under a plain name; nothing beside the project.
+    const beside = fs.readdirSync(path.dirname(projectRoot));
+    const climbed = await drop(good, pdf, '../../x.pdf');
+    assert.equal(climbed.status, 200, climbed.body);
+    assert.deepEqual(JSON.parse(climbed.body), { path: `.ledung/drops/${day}-_.._x.pdf` });
+    assert.deepEqual(fs.readdirSync(path.dirname(projectRoot)), beside);
+    assert.deepEqual(kept().sort(), [`${day}-_.._x.pdf`, `${day}-report.pdf`]);
+  } finally {
+    fs.rmSync(path.join(projectRoot, '.ledung'), { recursive: true, force: true });
+  }
 });
 
 test("a session with its own folder reads files only from that folder, behind the same sign-in", async () => {
@@ -819,7 +1280,7 @@ test('API reads that do work need Ledung\'s own page; plain reads are unchanged 
   // Every work route above is outside the plain reads, and the kinds named in the issue stay so.
   for (const route of ['GET board-owners', 'GET board-projects/:id/people', 'GET board-projects/:id/repos', 'GET usage-publish-repos', 'GET usage-shared',
     'GET containers', 'GET browse-container', 'GET skills', 'GET workflows', 'GET claude-code', 'GET sessions/:id/mcp', 'GET sessions/:id/changes',
-    'GET sessions/:id/tree', 'GET sessions/:id/file', 'GET sessions/:id/image', 'GET relay-computers', 'GET relay-owners', 'GET shortcuts', 'GET projects/:id/flow']) {
+    'GET sessions/:id/tree', 'GET sessions/:id/file', 'GET sessions/:id/image', 'GET sessions/:id/video', 'GET sessions/:id/audio', 'GET relay-computers', 'GET relay-owners', 'GET shortcuts', 'GET tray', 'GET projects/:id/flow']) {
     assert.equal(PLAIN_READS.has(route), false, `${route} does work`);
   }
 });
@@ -1008,6 +1469,26 @@ test("answering Ledung's question about a refused call, whose Allow once lets th
   assert.match(errorOf(passed), /no longer open/);
 });
 
+test("answering Ledung's question about a call away mode held, whose Allow once lets the retry through, needs the live page too (issue #262)", async () => {
+  const answer = { answer: 'Allow once' };
+  assert.equal((await change(`/api/questions/${heldQuestion}/answer`, answer)).status, 403);
+  const page = await livePage();
+  const passed = await change(`/api/questions/${heldQuestion}/answer`, answer, { 'x-ledung-page': page.key });
+  page.close();
+  assert.equal(passed.status, 400);
+  assert.match(errorOf(passed), /no longer open/);
+});
+
+test("answering Ledung's question about a manager's settings change asked instead of its prompt, whose Allow once lets the retry through, needs the live page too (issue #308)", async () => {
+  const answer = { answer: 'Allow once' };
+  assert.equal((await change(`/api/questions/${promptQuestion}/answer`, answer)).status, 403);
+  const page = await livePage();
+  const passed = await change(`/api/questions/${promptQuestion}/answer`, answer, { 'x-ledung-page': page.key });
+  page.close();
+  assert.equal(passed.status, 400);
+  assert.match(errorOf(passed), /no longer open/);
+});
+
 test("the person's Allow always through the answer route records the exact command for the project, and only from the live page (issue #225)", async () => {
   const commands = async () => (JSON.parse((await request({ path: '/api/projects', headers: { cookie: COOKIE } })).body) as { name: string; allowedCalls?: { command: string; questionId: number }[] }[])
     .find((x) => x.name === 'p')!.allowedCalls!.filter((c) => c.questionId === alwaysQuestion).map((c) => c.command);
@@ -1076,58 +1557,14 @@ test('setting or lifting a usage stop needs the live page, so a session cannot f
   assert.match(errorOf(lift), /not holding/);
 });
 
-test('Questions at a workflow step (#291): Ledung\'s card by default, changed only from the live page, to one of its two values', async () => {
-  const read = async () => JSON.parse((await request({ path: '/api/step-questions', headers: { cookie: COOKIE } })).body).choice;
-  assert.equal(await read(), 'card');
-  // A session holding the cookie can't pick the write-up for itself.
-  assert.equal((await change('/api/step-questions', { choice: 'write-up' })).status, 403);
-  assert.equal(await read(), 'card');
+test('#351: the "Questions at a workflow step" setting and its picker are gone: their routes answer 404, even from the live page', async () => {
+  assert.equal((await request({ path: '/api/step-questions', headers: { cookie: COOKIE } })).status, 404);
   const page = await livePage();
   try {
-    const bad = await change('/api/step-questions', { choice: 'mine' }, { 'x-ledung-page': page.key });
-    assert.equal(bad.status, 400);
-    assert.match(errorOf(bad), /"card" or "write-up"/);
-    const set = await change('/api/step-questions', { choice: 'write-up' }, { 'x-ledung-page': page.key });
-    assert.equal(set.status, 200, set.body);
-    assert.equal(await read(), 'write-up');
-    assert.equal((await change('/api/step-questions', { choice: 'card' }, { 'x-ledung-page': page.key })).status, 200);
-    assert.equal(await read(), 'card');
+    assert.equal((await change('/api/step-questions', { choice: 'card' }, { 'x-ledung-page': page.key })).status, 404);
+    assert.equal((await change('/api/step-questions-skip', {}, { 'x-ledung-page': page.key })).status, 404);
   } finally {
     page.close();
-  }
-});
-
-test('the first-run picker (#293): asked only behind its test feature and only until a choice is saved or it is skipped; Skip needs the live page', async () => {
-  const view = async () => JSON.parse((await request({ path: '/api/step-questions', headers: { cookie: COOKIE } })).body);
-  const started = sessions.currentConfig;
-  // A fresh Ledung: nothing saved, nothing skipped (the test above saved a choice).
-  paneStore.deleteMeta('step-questions');
-  paneStore.deleteMeta('step-questions-skipped');
-  const page = await livePage();
-  try {
-    // The feature off (the default): never asked, though nothing is saved.
-    assert.deepEqual(await view(), { choice: 'card', picker: false, ask: false });
-    sessions.applyConfig({ ...started, testFeatures: ['step-questions-picker'] }, ['testFeatures']);
-    assert.deepEqual(await view(), { choice: 'card', picker: true, ask: true });
-    // A session holding the cookie can't skip it for the person.
-    assert.equal((await change('/api/step-questions-skip', {})).status, 403);
-    assert.equal((await view()).ask, true);
-    const skipped = await change('/api/step-questions-skip', {}, { 'x-ledung-page': page.key });
-    assert.equal(skipped.status, 200, skipped.body);
-    assert.deepEqual(JSON.parse(skipped.body), { choice: 'card', picker: true, ask: false }, 'Skip keeps the default');
-    assert.deepEqual(await view(), { choice: 'card', picker: true, ask: false });
-    // Fresh again: a choice made in the picker is saved into the setting and ends the question too.
-    paneStore.deleteMeta('step-questions-skipped');
-    assert.equal((await view()).ask, true);
-    const chose = await change('/api/step-questions', { choice: 'write-up' }, { 'x-ledung-page': page.key });
-    assert.equal(chose.status, 200, chose.body);
-    assert.deepEqual(JSON.parse(chose.body), { choice: 'write-up', picker: true, ask: false });
-    // A Ledung that already has a choice, Ledung's card included, doesn't see it.
-    assert.equal((await change('/api/step-questions', { choice: 'card' }, { 'x-ledung-page': page.key })).status, 200);
-    assert.deepEqual(await view(), { choice: 'card', picker: true, ask: false });
-  } finally {
-    page.close();
-    sessions.applyConfig(started, ['testFeatures']);
   }
 });
 
@@ -1139,17 +1576,19 @@ test('resource limits, their settings, Start now and acting on a job need the li
   assert.equal((await change('/api/jobs/r1/pause', { paused: true })).status, 403);
   assert.equal((await change('/api/jobs/r1/stop', {})).status, 403);
   assert.equal((await change('/api/job-kinds-forget', { project: 'p', kind: 'k' })).status, 403);
-  assert.equal((await change('/api/heavy-commands-mark', { project: 'p', command: 'c', never: true })).status, 403);
   const noCookie = await request({ method: 'POST', path: '/api/resource-limits', headers: { origin: ORIGIN, 'content-type': 'application/json' }, body: '{"dim":"cpu","value":50}' });
   assert.equal(noCookie.status, 401);
   const page = await livePage();
   const bad = await change('/api/resource-limits', { dim: 'cpu', value: 500 }, { 'x-ledung-page': page.key });
   const unknown = await change('/api/resource-limits', { dim: 'disk', value: 50 }, { 'x-ledung-page': page.key });
   const noJob = await change('/api/jobs/r999/stop', {}, { 'x-ledung-page': page.key });
+  // No command is refused by its name (issue #500), so the page's "never needs a reservation" mark is gone, even for the page.
+  const mark = await change('/api/heavy-commands-mark', { project: 'p', command: 'c', never: true }, { 'x-ledung-page': page.key });
   const set = await change('/api/resource-limits', { dim: 'cpu', value: null }, { 'x-ledung-page': page.key });
   page.close();
   assert.equal(bad.status, 400);
   assert.match(errorOf(bad), /1 to 100/);
+  assert.equal(mark.status, 404);
   assert.equal(unknown.status, 400);
   assert.match(errorOf(unknown), /Unknown resource/);
   assert.equal(noJob.status, 400);
@@ -1213,6 +1652,107 @@ test("words that reach a manager as the user's own need the live page", async ()
   }
 });
 
+// A request's draft (issue #502, D4; acceptance round 1): the page sends its key only on changes, so the read needs
+// only the sign-in, as reading the question does; the write is the person's own words to a manager, so it needs the page.
+test("a manager's request: its draft is read with the cookie and written only from the live page", async () => {
+  const draft = `/api/questions/${managerRequest}/draft`;
+  assert.equal((await request({ path: draft })).status, 401, 'no cookie');
+  const empty = await request({ path: draft, headers: { cookie: COOKIE } });
+  assert.equal(empty.status, 200, empty.body);
+  assert.deepEqual(JSON.parse(empty.body), { data: null, at: null });
+  const data = { decisions: { a: { pick: 'b' } }, signOff: { note: '' }, judged: {}, note: '' };
+  const refused = await change(draft, { data });
+  assert.equal(refused.status, 403);
+  assert.match(errorOf(refused), /open page/);
+  const page = await livePage();
+  try {
+    assert.equal((await change(draft, { data }, { 'x-ledung-page': page.key })).status, 200);
+  } finally {
+    page.close();
+  }
+  const back = await request({ path: draft, headers: { cookie: COOKIE } });
+  assert.deepEqual(JSON.parse(back.body).data, data, 'read back on another device, which sends no page key');
+  assert.equal((await request({ path: `/api/questions/${managerQuestion}/draft`, headers: { cookie: COOKIE } })).status, 404, 'not a request');
+});
+
+// Ask about this (issue #575): a side chat is read with the sign-in, like its question; a message, or Use as answer (#713),
+// needs Ledung's open page, since the fork reads project files on the person's plan. Refused here before anything starts:
+// the request (still open) has no session to fork. The note to the asker (side-note) is gone since #713.
+test("a question's side chat: read with the cookie, written only from the live page", async () => {
+  const chat = `/api/questions/${managerRequest}/side-chat`;
+  assert.equal((await request({ path: chat })).status, 401, 'no cookie');
+  const read = await request({ path: chat, headers: { cookie: COOKIE } });
+  assert.equal(read.status, 200, read.body);
+  assert.equal(JSON.parse(read.body).status, 'none', 'reading starts nothing');
+  for (const p of [chat, `/api/questions/${managerRequest}/side-answer`]) {
+    const refused = await change(p, { text: 'what does this mean?' });
+    assert.equal(refused.status, 403, p);
+    assert.match(errorOf(refused), /open page/);
+    assert.equal((await change(p, { text: 'x' }, { origin: 'https://evil.example' })).status, 403, `${p} from another origin`);
+  }
+  const page = await livePage();
+  try {
+    // Past the page check: Use as answer before any side chat is the person's mistake, said in words.
+    const answer = await change(`/api/questions/${managerRequest}/side-answer`, {}, { 'x-ledung-page': page.key });
+    assert.equal(answer.status, 400);
+    assert.match(errorOf(answer), /Ask something first/);
+    // The note route is gone (#713): nothing reaches the asker from a side chat.
+    assert.equal((await change(`/api/questions/${managerRequest}/side-note`, { text: 'x' }, { 'x-ledung-page': page.key })).status, 404);
+    // A question no longer open has no side chat to talk to.
+    const closed = await change(`/api/questions/${managerQuestion}/side-chat`, { text: 'x' }, { 'x-ledung-page': page.key });
+    assert.equal(closed.status, 400);
+    assert.match(errorOf(closed), /withdrawn/);
+  } finally {
+    page.close();
+  }
+});
+
+// Two pages of one request open at once, the PC's and the phone's (issue #502, D4; acceptance round 2: the PC's page
+// left open saved its old copy over the phone's pick). A save is kept only over the version it was made from; one made
+// over an older version is refused with the newer one, and each kept version is told to every open page, number and time
+// only.
+test("a request's draft open on two devices: a stale save is refused with the newer version, and open pages are told", async () => {
+  const draft = `/api/questions/${managerRequest}/draft`;
+  const open = (): Promise<{ key: string; events: { type: string }[]; close(): void }> => new Promise((resolve, reject) => {
+    const ws = new WebSocket(`ws://127.0.0.1:${PORT}/ws`, { headers: { cookie: COOKIE, origin: ORIGIN } });
+    const events: { type: string }[] = [];
+    ws.on('message', (data) => {
+      const e = JSON.parse(String(data));
+      if (e.type === 'hello') resolve({ key: e.pageKey, events, close: () => ws.close() });
+      else events.push(e);
+    });
+    ws.on('error', reject);
+  });
+  const [pc, phone] = [await open(), await open()];
+  try {
+    const read = JSON.parse((await request({ path: draft, headers: { cookie: COOKIE } })).body) as { data: unknown; at: number | null };
+    const pcCopy = { decisions: { release: { pick: 'b' } }, signOff: { note: '' }, judged: {}, note: '' };
+    const saved = await change(draft, { data: pcCopy, base: read.at }, { 'x-ledung-page': pc.key });
+    const first = JSON.parse(saved.body) as { ok: boolean; at: number };
+    assert.equal(first.ok, true, saved.body);
+    // The phone read that version and picks "Today".
+    const phoneCopy = { ...pcCopy, decisions: { release: { pick: 'a' } } };
+    const second = JSON.parse((await change(draft, { data: phoneCopy, base: first.at }, { 'x-ledung-page': phone.key })).body) as { ok: boolean; at: number };
+    assert.equal(second.ok, true);
+    assert.ok(second.at > first.at, 'a later version');
+    // The PC's page, still on the first version, types a note: refused, with the phone's version to lay it over.
+    const stale = await change(draft, { data: { ...pcCopy, note: 'ship it' }, base: first.at }, { 'x-ledung-page': pc.key });
+    assert.equal(stale.status, 200);
+    assert.deepEqual(JSON.parse(stale.body), { ok: false, stale: true, data: phoneCopy, at: second.at });
+    assert.deepEqual(JSON.parse((await request({ path: draft, headers: { cookie: COOKIE } })).body).data, phoneCopy, "the phone's pick stays");
+    // A save that says no version was read is stale too once one is kept.
+    assert.equal(JSON.parse((await change(draft, { data: pcCopy, base: null }, { 'x-ledung-page': pc.key })).body).stale, true);
+    await new Promise((r) => setTimeout(r, 100));
+    for (const page of [pc, phone]) {
+      const told = page.events.filter((e) => e.type === 'requestDraft');
+      assert.deepEqual(told, [{ type: 'requestDraft', questionId: managerRequest, at: first.at }, { type: 'requestDraft', questionId: managerRequest, at: second.at }], 'each kept version, to every page, never the draft');
+    }
+  } finally {
+    pc.close();
+    phone.close();
+  }
+});
+
 // The Ledung Helper (docs/steps/ledung-helper.md, code review finding 1): its routes need the sign-in and the page's
 // Origin like every change; words that reach the helper as the person's own, the name and the setup's marks, and a
 // card answered also need the live page. Each case: refused without the key and with a made-up one, past the check
@@ -1223,6 +1763,9 @@ function helperWords(): { name: string; path: string; body: unknown; then: numbe
     { name: "the helper opened with the person's words", path: '/api/helper-open', body: { text: ' ' }, then: 200 },
     { name: 'the setup started after the Claude check', path: '/api/setup', body: { action: 'claude' }, then: 400, error: /not where the setup is/ },
     { name: 'the setup run again', path: '/api/setup', body: { action: 'again' }, then: -1 },
+    // Without Claude Code (issue #612): Switch Codex on writes the config file, and the steps go on as the page's forms.
+    { name: 'Codex switched on from the agent check', path: '/api/setup', body: { action: 'codex-on' }, then: 400, error: /Codex is switched on in Settings/ },
+    { name: "the setup gone on with the page's forms", path: '/api/setup', body: { action: 'forms' }, then: 400, error: /agent check is not where the setup is/ },
     { name: 'the name given in the step bar', path: '/api/setup', body: { action: 'name', name: 'Mallory' }, then: 400, error: /first step/ },
     { name: 'a setup step marked', path: '/api/setup', body: { action: 'mark', step: 'nope', mark: 'done' }, then: 400, error: /No setup|Name a step/ },
     { name: "a reply's card answered", path: '/api/helper-card-answered', body: { session: 'h1', message: 'x' }, then: 400, error: /Not a card/ },
@@ -1233,7 +1776,7 @@ test("the Ledung Helper's routes need the sign-in and the page's Origin", async 
   const json = { 'content-type': 'application/json' };
   assert.equal((await request({ path: '/api/helper' })).status, 401);
   assert.equal((await request({ path: '/api/helper', headers: { cookie: COOKIE } })).status, 200);
-  for (const path of ['/api/setup', '/api/setup-claude', '/api/helper-open', '/api/helper-card-answered', '/api/helper-model', '/api/sessions/h1/messages']) {
+  for (const path of ['/api/setup', '/api/setup-claude', '/api/setup-agents', '/api/helper-open', '/api/helper-card-answered', '/api/helper-model', '/api/sessions/h1/messages']) {
     assert.equal((await request({ method: 'POST', path, headers: { ...json, origin: ORIGIN }, body: '{}' })).status, 401, `${path} without the cookie`);
     assert.equal((await request({ method: 'POST', path, headers: { ...json, cookie: COOKIE }, body: '{}' })).status, 403, `${path} without an Origin`);
     assert.equal((await request({ method: 'POST', path, headers: { ...json, cookie: COOKIE, origin: 'http://evil.example' }, body: '{}' })).status, 403, `${path} with a foreign Origin`);
@@ -1520,9 +2063,71 @@ test("a review's text files need the sign-in and this host, and come only as the
   assert.notEqual((await request({ method: 'POST', path: url(1), headers: { cookie: COOKIE, origin: ORIGIN } })).status, 200);
 });
 
+test("a question's audio and video evidence (issue #576): the sign-in and this host, only a file the question lists as one, checked again, streamed by Range", async () => {
+  const store = (sessions as unknown as { store: Store }).store;
+  const clip = fs.statSync(path.join(projectRoot, 'clip.mp4'));
+  fs.writeFileSync(path.join(projectRoot, 'later.mp4'), MP4);
+  // Stored as asked, plus entries no check would have let in, as if the database were changed behind Ledung's back.
+  const q = store.createQuestion({
+    sessionId: 's1', question: 'look', options: null, addressedTo: 'user',
+    details: {
+      title: 'T', tier: 'Process',
+      evidenceFiles: [
+        { file: 'clip.mp4', caption: 'the clip', kind: 'video', size: clip.size, mtime: Math.floor(clip.mtimeMs), type: 'video/mp4' },
+        { file: 'beep.wav', caption: 'the beep', kind: 'audio' },
+        { file: 'a.png', caption: 'a picture', kind: 'image' },
+        { file: 'fake.mp4', caption: 'not really a video', kind: 'video' },
+        { file: '../ledung-secret.mp4', caption: 'outside', kind: 'video' },
+        { file: 'a.png', caption: 'a picture called a video', kind: 'video' },
+        { file: 'later.mp4', caption: 'changed after asking', kind: 'video', size: MP4.length, mtime: 1 },
+      ],
+    },
+  });
+  const url = (n: string | number, query = '') => `/api/questions/${q.id}/evidence/${n}/media${query}`;
+  assert.equal((await request({ path: url(0) })).status, 401, 'no cookie');
+  assert.equal((await request({ path: url(0), headers: { range: 'bytes=0-' } })).status, 401, 'a Range without the cookie');
+  assert.equal((await request({ path: url(0), headers: { host: 'evil.example:80', cookie: COOKIE } })).status, 403, 'another host');
+
+  const part = await request({ path: url(0), headers: { cookie: COOKIE, range: 'bytes=4-11' } });
+  assert.equal(part.status, 206);
+  assert.equal(part.headers['content-type'], 'video/mp4');
+  assert.equal(part.headers['content-range'], `bytes 4-11/${MP4.length}`);
+  assert.equal(part.body, MP4.subarray(4, 12).toString('latin1'));
+  assert.equal(part.headers['x-content-type-options'], 'nosniff');
+  assert.equal(part.headers['content-disposition'], undefined, 'played, not downloaded');
+  const audio = await request({ path: url(1), headers: { cookie: COOKIE, range: 'bytes=0-' } });
+  assert.equal(audio.status, 206);
+  assert.equal(audio.headers['content-type'], 'audio/wav');
+  // The fallback for a browser that can't play it: the same file as a download, its name safe in the header.
+  const download = await request({ path: url(0, '?download=1'), headers: { cookie: COOKIE } });
+  assert.equal(download.status, 200);
+  assert.equal(download.headers['content-disposition'], `attachment; filename="clip.mp4"; filename*=UTF-8''clip.mp4`);
+
+  // A picture, a renamed file, one outside the folder, an image the database calls a video, no such entry: refused, no bytes.
+  for (const bad of [2, 3, 4, 5, 99, 'x', -1]) {
+    const res = await request({ path: url(bad), headers: { cookie: COOKIE, range: 'bytes=0-' } });
+    assert.notEqual(res.status, 200, String(bad));
+    assert.notEqual(res.status, 206, String(bad));
+    assert.ok(!res.body.includes('ftyp'), String(bad));
+  }
+  // An ordinary question has no evidence files.
+  assert.equal((await request({ path: `/api/questions/${managerQuestion}/evidence/0/media`, headers: { cookie: COOKIE } })).status, 400);
+
+  // The page asks whether a file has changed since it was asked, or is gone; the player still plays a changed one.
+  const state = async (n: number) => JSON.parse((await request({ path: `/api/questions/${q.id}/evidence/${n}`, headers: { cookie: COOKIE } })).body);
+  assert.deepEqual(await state(0), { file: 'clip.mp4', content: '', media: { changed: false } });
+  assert.deepEqual((await state(6)).media, { changed: true });
+  assert.equal((await request({ path: url(6), headers: { cookie: COOKIE, range: 'bytes=0-' } })).status, 206);
+  fs.rmSync(path.join(projectRoot, 'later.mp4'));
+  assert.equal((await state(6)).media.gone, 'No longer in the project folder.');
+  assert.equal((await request({ path: url(6), headers: { cookie: COOKIE } })).status, 400, 'gone: nothing to play');
+  // Read-only: no other method.
+  assert.notEqual((await request({ method: 'POST', path: url(0), headers: { cookie: COOKIE, origin: ORIGIN } })).status, 206);
+});
+
 test("a review's evidence takes a board attachment from a manager's own project's board, text too, and from nobody else", () => {
-  const ev = (id: string, file: string) => (sessions as unknown as { management: { reviewEvidence(id: string, e: { file: string; caption: string }[]): { file: string; kind?: string }[] } })
-    .management.reviewEvidence(id, [{ file, caption: 'x' }]);
+  const ev = (id: string, file: string) => (sessions as unknown as { management: { evidence(id: string, e: { file: string; caption: string }[]): { file: string; kind?: string }[] } })
+    .management.evidence(id, [{ file, caption: 'x' }]);
   assert.deepEqual(ev('m1', 'board:org/board/7/dddddddddddd-2.txt')[0], { file: 'board:org/board/7/dddddddddddd-2.txt', caption: 'x', kind: 'text' });
   fs.copyFileSync(path.join(projectRoot, 'a.png'), path.join(boardCache, 'org', 'board', '7', 'eeeeeeeeeeee-1.png'));
   assert.equal(ev('m1', 'board:org/board/7/eeeeeeeeeeee-1.png')[0]!.kind, 'image');
@@ -1537,7 +2142,7 @@ test("a review's evidence takes a board attachment from a manager's own project'
   fs.writeFileSync(path.join(boardCache, 'org', 'board', 'outbox', '0123456789ab-1.txt'), 'held');
   assert.throws(() => ev('m1', 'board:org/board/outbox/0123456789ab-1.txt'), /Only a file received with a board post/);
   assert.throws(() => ev('s1', '../ledung-secret.png'), /Evidence 1 \(\.\.\/ledung-secret\.png\) can't be attached: Only files inside the project folder/);
-  assert.throws(() => ev('s1', 'a.svg'), /only PNG and JPEG images and \.txt, \.log or \.md text files/);
+  assert.throws(() => ev('s1', 'a.svg'), /is none of the kinds evidence takes: a PNG, JPEG, GIF or WebP image; a \.txt, \.log or \.md text file; audio \(WAV, MP3, Ogg, Opus, FLAC, M4A, AAC\); or video \(MP4, M4V, MOV, WebM, OGV\)\./);
 });
 
 // Issue #160, docs/steps/relay.md steps 3-5: the public name a relay delivers to 127.0.0.1. Only a live paired
@@ -1733,12 +2338,14 @@ test('pairing: a code made on this computer from the open page, used once on the
   assert.equal((await post({ origin: PUBLIC_ORIGIN }, 'x'.repeat(20))).status, 403, 'a wrong code');
   const done = await post({ origin: PUBLIC_ORIGIN });
   assert.equal(done.status, 303);
-  assert.equal(done.headers.location, '/#/settings');
+  // To the page that says whether this browser is paired (issue #466), and from there to Settings.
+  assert.match(String(done.headers.location), /^\/pair\?done=[0-9a-f]{32}$/);
   assert.match(String(done.headers['set-cookie']), /^__Host-ledung_device=[0-9a-f]{64}; Secure; HttpOnly; SameSite=Strict; Path=\//);
-  assert.equal((await post({ origin: PUBLIC_ORIGIN })).status, 403, 'used once');
   const cookie = /^(__Host-ledung_device=[0-9a-f]{64})/.exec(String(done.headers['set-cookie']))![1]!;
   // The device is in through the public name, and nowhere else: locally its cookie is not a sign-in.
   assert.equal((await pub({ path: '/api/state', headers: { cookie } })).status, 200);
+  // Once its cookie came back, the code pairs nothing more (a press before that pairs in place of it, issue #466).
+  assert.equal((await post({ origin: PUBLIC_ORIGIN })).status, 403, 'used once');
   assert.equal((await pub({ path: '/', headers: { cookie } })).status, 200);
   assert.equal((await request({ path: '/api/state', headers: { cookie } })).status, 401);
   const me = JSON.parse((await pub({ path: '/api/device', headers: { cookie } })).body);
@@ -1851,6 +2458,177 @@ function changeRoutes(): string[] {
   return [...source.matchAll(/case '(POST|PUT|PATCH|DELETE) ([^']+)'/g)].map((m) => `${m[1]} /api/${m[2]!.replaceAll(':id', 'nope')}`);
 }
 
+// Issue #463: Ledung's desktop app on a Mac can't show Touch ID (#427), so the default browser signs one waiting request
+// for it from a one-time sign link, with the passkey that device set up in that browser. A new signed path: the link
+// works once, only for the device that made it and the one request it was made for, within two minutes, and the app's
+// request still passes the full passkey check.
+test('a sign link (#463): the browser signs exactly that request for exactly that device, once, within two minutes', async () => {
+  const d = await deviceWithPasskey('Mac app');
+  const other = await deviceWithPasskey('Other Mac app');
+  type Dev = typeof d;
+  const away = JSON.stringify({ until: '23:59' });
+  const linkFor = (dev: Dev, p: string, body: string, extra: Record<string, string> = dev.withKey) =>
+    pubChange('/api/passkey-challenge', { method: 'POST', path: p, body, browser: true }, dev.cookie, extra);
+  const codeOf = async (dev: Dev, p = '/api/away', body = away) => {
+    const res = await linkFor(dev, p, body);
+    assert.equal(res.status, 200, res.body);
+    return JSON.parse(res.body) as { url: string; code: string; expiresAt: number };
+  };
+  // The browser: no cookie, this Ledung's own page at the top level.
+  const browser = (p: string, body: unknown, headers: Record<string, string> = { origin: PUBLIC_ORIGIN }) =>
+    pub({ method: 'POST', path: p, body: JSON.stringify(body), headers: { 'content-type': 'application/json', ...headers } });
+  const optionsOf = async (code: string) => {
+    const res = await browser('/sign/options', { code });
+    assert.equal(res.status, 200, res.body);
+    return JSON.parse(res.body) as { options: { challenge: string; rpId: string; allowCredentials: { id: string }[] }; name: string; what: string };
+  };
+  const pickUp = (dev: Dev, code: string) => pubChange('/api/passkey-sign-answer', { code }, dev.cookie, dev.withKey);
+  const gone = /This sign link is not valid any more: it was used, or its two minutes ran out/;
+  try {
+    // The link: from the device's own open page only; the code in the fragment; two minutes.
+    assert.equal((await linkFor(d, '/api/device-unlock', '{}', {})).status, 403, 'no page key');
+    const unlock = await codeOf(d, '/api/device-unlock', '{}');
+    assert.match(unlock.url, new RegExp(`^${PUBLIC_ORIGIN.replaceAll('.', '\\.')}/sign\\.html#${unlock.code}$`));
+    assert.match(unlock.code, /^[A-Za-z0-9_-]{32}$/);
+    assert.ok(unlock.expiresAt <= Date.now() + clockShift + 2 * 60 * 1000 + 1000, 'two minutes');
+    // The browser's calls: public name only, its own page's Origin only, POST only, a valid code only.
+    const local = await request({ method: 'POST', path: '/sign/options', body: JSON.stringify({ code: unlock.code }), headers: { cookie: COOKIE, origin: ORIGIN, 'content-type': 'application/json' } });
+    assert.equal(local.status, 404, 'not locally');
+    assert.equal((await browser('/sign/options', { code: unlock.code }, { origin: 'https://evil.example.test' })).status, 403, 'not from another page');
+    assert.equal((await browser('/sign/options', { code: unlock.code }, {})).status, 403, 'no Origin');
+    assert.equal((await pub({ path: '/sign/options' })).status, 405);
+    const unknown = await browser('/sign/options', { code: 'x'.repeat(32) });
+    assert.equal(unknown.status, 403);
+    assert.match(errorOf(unknown), gone, 'a made-up link');
+    // What the browser shows: whose request and which one; the check is for that device's passkey only.
+    const o = await optionsOf(unlock.code);
+    assert.equal(o.name, 'Mac app');
+    assert.equal(o.what, 'Log this device on');
+    assert.equal(o.options.rpId, PUBLIC);
+    assert.deepEqual(o.options.allowCredentials.map((c) => c.id), [d.key.credentialId]);
+    // Until the browser answers, the device is told to wait; another device can't pick the link up at all. Open while
+    // locked: the device is locked, and this is how it logs on.
+    assert.deepEqual(JSON.parse((await pickUp(d, unlock.code)).body), { answer: null });
+    const foreign = await pickUp(other, unlock.code);
+    assert.equal(foreign.status, 403, foreign.body);
+    assert.equal(errorOf(foreign), 'This sign link is for another device.');
+    // The browser signs at the top level of this Ledung's own page.
+    const finished = await browser('/sign/finish', { code: unlock.code, response: d.key.assert(o.options) });
+    assert.equal(finished.status, 200, finished.body);
+    assert.deepEqual(JSON.parse(finished.body), { name: 'Mac app' });
+    assert.equal(errorOf(await pickUp(other, unlock.code)), 'This sign link is for another device.', 'signed, still not the other device\'s');
+    // Signed once: a second signature is refused while the first answer still waits to be picked up (PR #467 test review, Minor).
+    assert.match(errorOf(await browser('/sign/finish', { code: unlock.code, response: d.key.assert(o.options) })), gone, 'no second signature before the pickup');
+    // The device's cookie without its open page (a copied cookie) can't take the answer (PR #467 test review, Important).
+    const noPage = await pubChange('/api/passkey-sign-answer', { code: unlock.code }, d.cookie);
+    assert.equal(noPage.status, 403, noPage.body);
+    assert.equal(errorOf(noPage), "Only Ledung's open page can do this.");
+    // The device picks the answer up, once, and its request goes through with it: the unlock.
+    const picked = await pickUp(d, unlock.code);
+    assert.equal(picked.status, 200, picked.body);
+    const answer = JSON.parse(picked.body).answer as string;
+    assert.equal(typeof answer, 'string');
+    assert.match(errorOf(await pickUp(d, unlock.code)), gone, 'picked up once');
+    assert.match(errorOf(await browser('/sign/options', { code: unlock.code })), gone, 'the browser can\'t open it again');
+    assert.match(errorOf(await browser('/sign/finish', { code: unlock.code, response: d.key.assert(o.options) })), gone, 'nor sign it again');
+    const unlocked = await pubChange('/api/device-unlock', '{}', d.cookie, { ...d.withKey, 'x-ledung-passkey': answer });
+    assert.equal(unlocked.status, 200, unlocked.body);
+    assert.match(errorOf(await pubChange('/api/device-unlock', '{}', d.cookie, { ...d.withKey, 'x-ledung-passkey': answer })), /already used/, 'the answer works once');
+
+    // Exactly that request: the browser's answer for one body does not carry another.
+    const signFor = async (dev: Dev, body = away) => {
+      const link = await codeOf(dev, '/api/away', body);
+      const opts = await optionsOf(link.code);
+      assert.equal(opts.what, 'POST /api/away');
+      assert.equal((await browser('/sign/finish', { code: link.code, response: dev.key.assert(opts.options) })).status, 200);
+      return JSON.parse((await pickUp(dev, link.code)).body).answer as string;
+    };
+    const otherBody = await pubChange('/api/away', JSON.stringify({ until: '23:58' }), d.cookie, { ...d.withKey, 'x-ledung-passkey': await signFor(d) });
+    assert.equal(otherBody.status, 403, otherBody.body);
+    assert.match(errorOf(otherBody), /something else/);
+    // Another device sending this device's answer as its own: refused.
+    const stolen = await pubChange('/api/away', away, other.cookie, { ...other.withKey, 'x-ledung-passkey': await signFor(d) });
+    assert.equal(stolen.status, 403, stolen.body);
+    assert.match(errorOf(stolen), /something else/, 'refused by the device check');
+    // Premise: the right device with the right body goes through.
+    const ok = await pubChange('/api/away', away, d.cookie, { ...d.withKey, 'x-ledung-passkey': await signFor(d) });
+    assert.equal(ok.status, 200, ok.body);
+
+    // Another device's passkey in the browser: refused there, the link is done, and the device is told why.
+    const wrong = await codeOf(d);
+    const wrongOptions = await optionsOf(wrong.code);
+    const wrongKey = await browser('/sign/finish', { code: wrong.code, response: other.key.assert(wrongOptions.options) });
+    assert.equal(wrongKey.status, 403, wrongKey.body);
+    assert.equal(errorOf(wrongKey), "That is not this device's passkey.");
+    assert.equal(errorOf(await pickUp(d, wrong.code)), "That is not this device's passkey.");
+    assert.match(errorOf(await browser('/sign/options', { code: wrong.code })), gone);
+    // A signature over another challenge (another link's): refused.
+    const twin = await codeOf(d);
+    const twinOptions = await optionsOf(twin.code);
+    const mixed = await codeOf(d);
+    const swapped = await browser('/sign/finish', { code: mixed.code, response: d.key.assert(twinOptions.options) });
+    assert.equal(swapped.status, 403, swapped.body);
+    assert.match(errorOf(swapped), /for another check/);
+
+    // Past its two minutes the link is refused, in the browser and to the device, signed or not.
+    const late = await codeOf(d);
+    const lateOptions = await optionsOf(late.code);
+    const signedLate = await codeOf(d);
+    assert.equal((await browser('/sign/finish', { code: signedLate.code, response: d.key.assert((await optionsOf(signedLate.code)).options) })).status, 200);
+    clockShift += 2 * 60 * 1000 + 1000;
+    try {
+      assert.match(errorOf(await browser('/sign/options', { code: late.code })), gone, 'expired in the browser');
+      assert.match(errorOf(await browser('/sign/finish', { code: late.code, response: d.key.assert(lateOptions.options) })), gone, 'expired, signing');
+      assert.match(errorOf(await pickUp(d, late.code)), gone, 'expired, picking up');
+      assert.match(errorOf(await pickUp(d, signedLate.code)), gone, 'signed in time, picked up too late');
+    } finally {
+      clockShift -= 2 * 60 * 1000 + 1000;
+    }
+  } finally {
+    d.page.close();
+    other.page.close();
+  }
+});
+
+// Issue #481: the sign page says what it signs and for how long, from the rules themselves. The figures are the decided
+// ones: a computer stays logged on until it logs out or goes 14 days unused (question 5 on #245), a phone unlocks for 30
+// minutes (Martin, 2026-10-17, PR #164), a sign link lives two minutes (#463).
+test('a sign link\'s options tell the sign page whether it logs on, the device\'s kind and how long each lasts (#481)', async () => {
+  const phone = await deviceWithPasskey('Phone app');
+  // A computer with its passkey, as the Mac app is paired.
+  const live = await livePage();
+  const made = await change('/api/devices-pair', { kind: 'computer' }, { 'x-ledung-page': live.key });
+  live.close();
+  assert.equal(made.status, 200, made.body);
+  const code = new URL(JSON.parse(made.body).url).pathname.slice('/p/'.length);
+  const paired = await pub({
+    method: 'POST', path: '/pair', body: new URLSearchParams({ code, name: 'Mac app' }).toString(),
+    headers: { origin: PUBLIC_ORIGIN, 'content-type': 'application/x-www-form-urlencoded' },
+  });
+  assert.equal(paired.status, 303, paired.body);
+  const cookie = `__Host-ledung_device=${/__Host-ledung_device=([0-9a-f]{64})/.exec(String(paired.headers['set-cookie']))![1]}`;
+  const page = await publicPage(cookie);
+  const withKey = { 'x-ledung-page': page.key };
+  const key = new FakePasskey(PUBLIC);
+  const regOptions = JSON.parse((await pubChange('/api/passkey-options', {}, cookie, withKey)).body);
+  assert.equal((await pubChange('/api/passkey', { response: key.register(regOptions) }, cookie, withKey)).status, 200);
+  const termsOf = async (dev: { cookie: string; withKey: Record<string, string> }, p: string, body: string) => {
+    const link = await pubChange('/api/passkey-challenge', { method: 'POST', path: p, body, browser: true }, dev.cookie, dev.withKey);
+    assert.equal(link.status, 200, link.body);
+    const res = await pub({ method: 'POST', path: '/sign/options', body: JSON.stringify({ code: JSON.parse(link.body).code }), headers: { 'content-type': 'application/json', origin: PUBLIC_ORIGIN } });
+    assert.equal(res.status, 200, res.body);
+    return JSON.parse(res.body).terms;
+  };
+  try {
+    assert.deepEqual(await termsOf({ cookie, withKey }, '/api/device-unlock', '{}'), { logOn: true, kind: 'computer', idleDays: 14, unlockMinutes: 30, linkMinutes: 2 });
+    assert.deepEqual(await termsOf(phone, '/api/device-unlock', '{}'), { logOn: true, kind: 'phone', idleDays: 14, unlockMinutes: 30, linkMinutes: 2 });
+    assert.deepEqual(await termsOf({ cookie, withKey }, '/api/away', JSON.stringify({ until: '23:59' })), { logOn: false, kind: 'computer', idleDays: 14, unlockMinutes: 30, linkMinutes: 2 });
+  } finally {
+    page.close();
+    phone.page.close();
+  }
+});
+
 test('computers are linked and unlinked only on this computer: a paired device, unlocked and signing, is refused (#245 step 1)', async () => {
   const d = await deviceWithPasskey('Linking phone');
   try {
@@ -1865,6 +2643,34 @@ test('computers are linked and unlinked only on this computer: a paired device, 
       assert.equal(res.status, 403, `${p}: ${res.body}`);
       assert.match(errorOf(res), here, p);
     }
+  } finally {
+    d.page.close();
+  }
+});
+
+test('a trusted computer\'s vouch (issue #313): link-vouch only on this computer, and a vouch header counts for no phone', async () => {
+  const d = await deviceWithPasskey('Vouching phone');
+  try {
+    assert.equal((await pubChange('/api/device-unlock', '{}', d.cookie, { ...d.withKey, 'x-ledung-passkey': await d.sign('/api/device-unlock', '{}') })).status, 200);
+    // Unlocked, with the page key and this very request signed: link-vouch is still this computer's own screen's alone.
+    const body = JSON.stringify({ id: 'mac.l.example.com', challenge: 'A'.repeat(43) });
+    const vouch = await pubChange('/api/link-vouch', body, d.cookie, { ...d.withKey, 'x-ledung-passkey': await d.sign('/api/link-vouch', body) });
+    assert.equal(vouch.status, 403, vouch.body);
+    assert.match(errorOf(vouch), /Only this computer's own screen vouches/);
+    // Locally without the open page's key (the token alone), refused before anything else.
+    const noPage = await change('/api/link-vouch', JSON.parse(body));
+    assert.equal(noPage.status, 403, noPage.body);
+    // A phone's vouch header, in place of its passkey, allows nothing: no phone is a trusted computer's frame.
+    const away = JSON.stringify({ until: '23:59' });
+    const viaVouch = await pubChange('/api/away', away, d.cookie, { ...d.withKey, 'x-ledung-vouch': 'A'.repeat(43) });
+    assert.equal(viaVouch.status, 403, viaVouch.body);
+    assert.match(errorOf(viaVouch), /does not trust that computer's screen/);
+    // Premise: the same request with its passkey goes through.
+    assert.equal((await pubChange('/api/away', away, d.cookie, { ...d.withKey, 'x-ledung-passkey': await d.sign('/api/away', away) })).status, 200);
+    // And a phone's challenge is a passkey's, never one to vouch for.
+    const offered = JSON.parse((await pubChange('/api/passkey-challenge', { method: 'POST', path: '/api/away', body: away }, d.cookie)).body);
+    assert.equal(offered.vouch, undefined);
+    assert.equal(typeof offered.challenge, 'string');
   } finally {
     d.page.close();
   }
@@ -1911,13 +2717,68 @@ test("an account's folder opens only on this computer, from its open page (issue
   }
 });
 
+test("'Open a terminal for me' runs only the sign-in command Ledung makes, only from this computer's open page (#550)", async () => {
+  const folder = path.join(projectRoot, 'account-term');
+  paneStore.database.prepare('INSERT INTO accounts (name, kind, config_dir, created_at) VALUES (?, ?, ?, ?)').run('term', 'folder', folder, Date.now());
+  const chooseBefore = paneManager.chooseClaudeWith;
+  const choice = (info: ClaudeProgramInfo | null) => async (setting: string) => ({ setting, required: '2.1.300', bundled: null, installed: info, program: info, problem: info ? null : 'none', warning: null, canUpdate: !!info });
+  const p = '/api/accounts/term/open-terminal';
+  const page = await livePage();
+  try {
+    // With only the desktop app's copy there is no command, so nothing is opened.
+    paneManager.chooseClaudeWith = choice({ kind: 'installed', path: path.join(projectRoot, 'app', 'claude'), version: '2.1.300', app: true });
+    await paneManager.claudeCodeView();
+    const none = await change(p, {}, { 'x-ledung-page': page.key });
+    assert.equal(none.status, 400, none.body);
+    assert.match(errorOf(none), /install it first/);
+    assert.deepEqual(openedTerminals, []);
+
+    const program = path.join(projectRoot, 'my claude', 'claude');
+    paneManager.chooseClaudeWith = choice({ kind: 'installed', path: program, version: '2.1.300' });
+    await paneManager.claudeCodeView();
+    // The cookie alone: refused. A command in the body is never what runs.
+    assert.equal((await change(p, { command: 'calc' })).status, 403);
+    // A paired device through the public name: refused.
+    const d = await deviceWithPasskey('Terminal phone');
+    try {
+      assert.equal((await pubChange('/api/device-unlock', '{}', d.cookie, { ...d.withKey, 'x-ledung-passkey': await d.sign('/api/device-unlock', '{}') })).status, 200);
+      const remote = await pubChange(p, '{}', d.cookie, { ...d.withKey, 'x-ledung-passkey': await d.sign(p, '{}') });
+      assert.equal(remote.status, 403, remote.body);
+    } finally {
+      d.page.close();
+    }
+    assert.deepEqual(openedTerminals, []);
+    // This computer's open page: exactly the command the page shows for that account.
+    const ok = await change(p, { command: 'calc' }, { 'x-ledung-page': page.key });
+    assert.equal(ok.status, 200, ok.body);
+    assert.equal(JSON.parse(ok.body).opened, 'Test terminal', 'the page says which terminal opened');
+    // Steps 1 and 2 as the page shows them (#550): into the account's folder, then Claude Code on its sign-in.
+    const stepCommands = (steps: string) => readSteps(steps).flatMap((part) => ('steps' in part ? part.steps.flatMap((s) => s.commands) : []));
+    const shown = stepCommands(paneManager.accountsEvent().accounts.find((a) => a.name === 'term')!.loginSteps!);
+    assert.deepEqual(openedTerminals, [`${shown[0]}; ${shown[1]}`]);
+    assert.equal(shown[1], paneManager.accountsEvent().accounts.find((a) => a.name === 'term')!.loginCommand);
+    assert.ok(shown[0]!.startsWith('cd ') && shown[0]!.includes(folder) && shown[1]!.includes(program) && shown[1]!.includes(folder));
+    assert.equal((await change('/api/accounts/default/open-terminal', {}, { 'x-ledung-page': page.key })).status, 200);
+    const own = stepCommands(paneManager.accountsEvent().signInCommands!.defaultSteps!);
+    assert.equal(openedTerminals[1], `${own[0]}; ${paneManager.accountsEvent().signInCommands?.defaultCommand}`);
+    assert.equal((await change('/api/accounts/nobody/open-terminal', {}, { 'x-ledung-page': page.key })).status, 400);
+    assert.equal(openedTerminals.length, 2);
+  } finally {
+    page.close();
+    paneManager.chooseClaudeWith = chooseBefore;
+    await paneManager.claudeCodeView();
+    paneStore.database.prepare('DELETE FROM accounts WHERE name = ?').run('term');
+  }
+});
+
 test('through the public name a device is read-only until its passkey unlocks it, for 30 minutes (Martin, 2026-10-17 12:54)', async () => {
   // Martin, 2026-10-17 12:54: "C but unlocks 30min" — the decision's figure, not the code's own constant.
   const UNLOCK_MS = 30 * 60 * 1000;
   const d = await deviceWithPasskey();
   // Logging out (issue #241) only takes rights away, so it is open while locked too; so is the link that sets the
   // passkey up in a window of its own (issue #241), as setting it up here is.
-  const open = new Set(['/api/device-unlock', '/api/passkey-challenge', '/api/passkey-options', '/api/passkey', '/api/device-logout', '/api/passkey-enrol-link']);
+  // The Mac app picks up the browser's answer to its sign link (#463) while locked: that is how it logs on.
+  const open = new Set(['/api/device-unlock', '/api/passkey-challenge', '/api/passkey-options', '/api/passkey', '/api/device-logout', '/api/passkey-enrol-link', '/api/passkey-sign-answer']);
   const routes = changeRoutes().filter((r) => !open.has(r.split(' ')[1]!));
   assert.ok(routes.length >= 30, `found ${routes.length} change routes: the source was read`);
   // A copied cookie, page and all, without the unlock: every change route refuses before doing anything.
@@ -2175,6 +3036,24 @@ test('through the public name an image for a message needs the device unlocked, 
   }
 });
 
+test('through the public name a dropped file needs the device unlocked, like an image (issue #339)', async () => {
+  const d = await deviceWithPasskey();
+  const pdf = Buffer.from('%PDF-1.7\n%%EOF\n', 'latin1');
+  const drop = () => pub({ method: 'POST', path: '/api/sessions/s1/drops?name=r.pdf', headers: { cookie: d.cookie, origin: PUBLIC_ORIGIN, 'content-type': 'application/octet-stream', ...d.withKey }, body: pdf });
+  const drops = path.join(projectRoot, '.ledung', 'drops');
+  try {
+    assert.match(errorOf(await drop()), /locked/);
+    assert.equal(fs.existsSync(drops) ? fs.readdirSync(drops).filter((f) => f !== '.gitignore').length : 0, 0, 'nothing saved while locked');
+    assert.equal((await pubChange('/api/device-unlock', '{}', d.cookie, { ...d.withKey, 'x-ledung-passkey': await d.sign('/api/device-unlock', '{}') })).status, 200);
+    const ok = await drop();
+    assert.equal(ok.status, 200, ok.body);
+    assert.match(JSON.parse(ok.body).path, /^\.ledung\/drops\/\d{4}-\d{2}-\d{2}-r\.pdf$/);
+  } finally {
+    d.page.close();
+    fs.rmSync(path.join(projectRoot, '.ledung'), { recursive: true, force: true });
+  }
+});
+
 // Locked secrets (issue #468): a value goes into a session's commands, so locking one (and changing where it
 // reaches) has the "!" command's rules; the list is a read and never carries a value; removing is a plain change.
 test('locking a secret needs the sign-in, this host, Ledung\'s own origin and the live page; nothing that comes back holds the value', async () => {
@@ -2347,8 +3226,9 @@ test("line comments with no review open reach the worker's manager, as the user'
   assert.match(sent[0]!, /\n {3}Why one\?$/);
 });
 
-// Issue #237: Join with a code, Leave this relay and Settings → Relay. Every route is this computer's alone, every
-// change needs the open page, and the admin key and the Cloudflare token never reach the page.
+// Issue #237: Join with a code, Leave this relay and Settings → Relay. Every route is this computer's alone but I added
+// it, which through the public name needs that request signed (#420, test/relay-waiting.test.ts); every change needs
+// the open page, and the admin key and the Cloudflare token never reach the page.
 const RELAY_CHANGES: [string, unknown][] = [
   ['/api/remote-join', { code: 'relay.example.test/ABCD-ABCD-ABCD-ABCD-ABCD-ABCD-ABCD' }],
   ['/api/remote-leave', {}],
@@ -2531,6 +3411,72 @@ test('shortcuts are made only on this computer: a paired device, unlocked and si
   }
 });
 
+test('the desktop app is opened only from this computer: a paired device, unlocked and signing, is refused (#409)', async () => {
+  const d = await deviceWithPasskey('Desktop phone');
+  try {
+    assert.equal((await pubChange('/api/device-unlock', '{}', d.cookie, { ...d.withKey, 'x-ledung-passkey': await d.sign('/api/device-unlock', '{}') })).status, 200);
+    const before = desktopOpens;
+    const res = await pubChange('/api/open-desktop-app', '{}', d.cookie, { ...d.withKey, 'x-ledung-passkey': await d.sign('/api/open-desktop-app', '{}') });
+    assert.equal(res.status, 403, res.body);
+    assert.match(errorOf(res), /The desktop app is opened on the computer Ledung runs on/);
+    assert.equal(desktopOpens, before, 'not opened');
+    // This computer's own open page (positive branch): opened.
+    const page = await livePage();
+    try {
+      const local = await change('/api/open-desktop-app', {}, { 'x-ledung-page': page.key });
+      assert.equal(local.status, 200, local.body);
+      assert.equal(desktopOpens, before + 1);
+    } finally {
+      page.close();
+    }
+  } finally {
+    d.page.close();
+  }
+});
+
+test("the tray icon's switch needs the sign-in, and switching it the open page on this computer (issue #347)", async () => {
+  assert.equal((await request({ path: '/api/tray' })).status, 401);
+  const view = await request({ path: '/api/tray', headers: { cookie: COOKIE } });
+  assert.equal(view.status, 200, view.body);
+  assert.deepEqual(JSON.parse(view.body), { kind: 'windows', on: false });
+  const body = { on: true };
+  assert.equal((await request({ method: 'POST', path: '/api/tray', headers: { cookie: COOKIE, 'content-type': 'application/json' }, body: JSON.stringify(body) })).status, 403, 'no origin');
+  const refused = await change('/api/tray', body);
+  assert.equal(refused.status, 403);
+  assert.match(errorOf(refused), /open page/);
+  const page = await livePage();
+  try {
+    const wrong = await change('/api/tray', { on: 'yes' }, { 'x-ledung-page': page.key });
+    assert.equal(wrong.status, 400);
+    const on = await change('/api/tray', body, { 'x-ledung-page': page.key });
+    assert.equal(on.status, 200, on.body);
+    assert.deepEqual(JSON.parse(on.body), { kind: 'windows', on: true });
+    const off = await change('/api/tray', { on: false }, { 'x-ledung-page': page.key });
+    assert.deepEqual(JSON.parse(off.body), { kind: 'windows', on: false });
+  } finally {
+    page.close();
+  }
+  assert.equal(traySwitch.wanted(), false);
+});
+
+test("the tray icon is switched only on this computer: a paired device, unlocked and signing, is refused (issue #347)", async () => {
+  const d = await deviceWithPasskey('Tray phone');
+  try {
+    assert.equal((await pubChange('/api/device-unlock', '{}', d.cookie, { ...d.withKey, 'x-ledung-passkey': await d.sign('/api/device-unlock', '{}') })).status, 200);
+    const here = /Ledung's icon is switched in Settings on the computer Ledung runs on/;
+    const view = await pub({ path: '/api/tray', headers: { cookie: d.cookie } });
+    assert.equal(view.status, 403, view.body);
+    assert.match(errorOf(view), here);
+    const body = JSON.stringify({ on: true });
+    const res = await pubChange('/api/tray', body, d.cookie, { ...d.withKey, 'x-ledung-passkey': await d.sign('/api/tray', body) });
+    assert.equal(res.status, 403, res.body);
+    assert.match(errorOf(res), here);
+    assert.equal(traySwitch.wanted(), false);
+  } finally {
+    d.page.close();
+  }
+});
+
 // Stop Ledung (issue #456): Settings' button and `ledung stop`. Only from this computer, which can start it again; the
 // sign-in cookie and Ledung's own Origin as for every change.
 test('Stop Ledung is refused through the public name, even to a paired device, unlocked and signing (issue #456)', async () => {
@@ -2649,6 +3595,37 @@ test('shortcuts are made only on this computer: a signed-in page on the local ne
     assert.match(errorOf(res), here);
     assert.equal((await requestAt(ip, lanPort, { path: `/running?nonce=${'0'.repeat(32)}` })).status, 404, 'the open-or-start check answers only this computer');
     assert.equal(fs.existsSync(path.join(shortcutDir, 'Applications', 'Ledung.app')), false);
+  } finally {
+    await lan.close();
+  }
+});
+
+// Issue #330, Done 3: the phone on the home network gets the same compressed answer.
+test('API answers go compressed on the local network address too (issue #330)', async (t) => {
+  const ip = networkAddress();
+  if (!ip) return t.skip('this computer has no network address to come from');
+  const zlib = await import('node:zlib');
+  const lanPort = await freePort();
+  const lan = new LedungServer({ port: lanPort, token: TOKEN, store: paneStore, manager: sessions, webRoot, lanBind: ip, lanNames: [ip] });
+  await lan.listen();
+  try {
+    paneStore.createSession({ id: 'pack330lan', project: 'p', runner: 'local', title: 'long chat', parentId: null, permissionMode: 'default', role: 'session' });
+    for (let i = 0; i < 100; i++) {
+      paneStore.addMessage('pack330lan', 'sdk', { type: 'assistant', parent_tool_use_id: null, message: { content: [{ type: 'text', text: `Reply ${i}, over the network.` }] } });
+    }
+    const got = await new Promise<{ status: number; headers: http.IncomingHttpHeaders; bytes: Buffer }>((resolve, reject) => {
+      const req = http.request({ host: ip, port: lanPort, path: '/api/sessions/pack330lan/messages', headers: { host: `${ip}:${lanPort}`, cookie: COOKIE, 'accept-encoding': 'br' } }, (res) => {
+        const parts: Buffer[] = [];
+        res.on('data', (c: Buffer) => parts.push(c));
+        res.on('end', () => resolve({ status: res.statusCode!, headers: res.headers, bytes: Buffer.concat(parts) }));
+      });
+      req.on('error', reject);
+      req.end();
+    });
+    assert.equal(got.status, 200, got.bytes.toString());
+    assert.equal(got.headers['content-encoding'], 'br');
+    const answer = JSON.parse(zlib.brotliDecompressSync(got.bytes).toString());
+    assert.equal(answer.length, 100);
   } finally {
     await lan.close();
   }
@@ -3240,6 +4217,49 @@ test('start anyway, stop, back to shared and dismissing the origin offer need th
   }
 });
 
+// #497: taking a step an outcome check refused is the person's alone, from the open page, as Start anyway is; the
+// sign-in cookie and Origin alone are refused before anything happens.
+test('#497: Take anyway needs the open page', async () => {
+  const p = '/api/projects/p/runs/run-1/take';
+  assert.equal((await request({ method: 'POST', path: p, headers: { origin: ORIGIN } })).status, 401);
+  const refused = await change(p, {});
+  assert.equal(refused.status, 403);
+  assert.match(errorOf(refused), /Only Ledung's open page can do this/);
+  // With the page's key it gets to the run, which isn't there: the route is the person's, not a missing one.
+  const page = await livePage();
+  try {
+    const res = await change(p, {}, { 'x-ledung-page': page.key });
+    assert.equal(res.status, 400, res.body);
+    assert.match(errorOf(res), /There is no run "run-1" in p\./);
+  } finally {
+    page.close();
+  }
+});
+
+// #497: an outcome check's command is run by Ledung itself when a session reports that outcome: a new or changed one
+// needs the open page's key, as the worktree setup command does; a changed time limit or a removed check the cookie.
+test('#497: a new or changed outcome check command needs the open page; its time limit or removing it needs only the cookie', async () => {
+  const bare = await bareP();
+  await setP(plainSettings());
+  try {
+    const checks = (c: unknown) => plainSettings({ flowChecks: c });
+    const added = await change('/api/projects/p', checks({ 'play-check': { command: 'npm run play-check' } }));
+    assert.equal(added.status, 403, added.body);
+    assert.match(errorOf(added), /open page/);
+    assert.deepEqual((await projectP()).flowChecks, {}, 'nothing saved');
+    await setP(checks({ 'play-check': { command: 'npm run play-check' } }));
+    assert.deepEqual((await projectP()).flowChecks, { 'play-check': { command: 'npm run play-check' } }, 'saved with the key');
+    const changed = await change('/api/projects/p', checks({ 'play-check': { command: 'npm run other' } }));
+    assert.equal(changed.status, 403, 'a changed command');
+    assert.equal((await change('/api/projects/p', checks({ 'play-check': { command: 'npm run play-check', timeoutSeconds: 120 } }))).status, 200, 'its time limit');
+    assert.deepEqual((await projectP()).flowChecks, { 'play-check': { command: 'npm run play-check', timeoutSeconds: 120 } });
+    assert.equal((await change('/api/projects/p', plainSettings())).status, 200, 'removed');
+    assert.deepEqual((await projectP()).flowChecks, {});
+  } finally {
+    await setP(bare);
+  }
+});
+
 // The sidebar's Workflow row (2026-11-04; final review of part 3, finding 7): which projects have a flow is read behind
 // the sign-in and the Host check, like every other read.
 test('GET /api/workflows needs the sign-in and a known Host', async () => {
@@ -3314,7 +4334,7 @@ test("a container project's files: signed in, inside its folder, the approved ty
     const [shot, notes] = await keep('ct1', [{ file: 'shot.png', as: 'shot' }, { file: 'notes.md', as: 'evidence' }]);
     assert.match(shot!, /^container:[0-9a-f]{32}\/shot\.png$/);
     assert.match(notes!, /^container:[0-9a-f]{32}\/notes\.md$/);
-    await assert.rejects(keep('ct1', [{ file: 'notes.md', as: 'shot' }]), /Screenshot 1 \(notes\.md\) can't be attached: notes\.md is not a PNG or JPEG image\. Nothing was asked\./);
+    await assert.rejects(keep('ct1', [{ file: 'notes.md', as: 'shot' }]), /Screenshot 1 \(notes\.md\) can't be attached: notes\.md is not a PNG, JPEG, GIF or WebP image\. Nothing was asked\./);
     await assert.rejects(keep('ct1', [{ file: 'locked/plan.md', as: 'evidence' }]), /locked project/);
     fs.writeFileSync(path.join(app, 'shot.png'), 'changed since');
     assert.equal((await get(`/api/sessions/ct1/image?path=${encodeURIComponent(shot!)}`)).status, 200, 'the copy, not the file now');
@@ -3416,6 +4436,49 @@ test('page text files go compressed by Accept-Encoding, plain without it; pictur
   assert.deepEqual(zlib.brotliDecompressSync((await rawGet('/assets/main-Zz99Yy88.js', { 'accept-encoding': 'br' })).bytes), changed);
 });
 
+test('API answers above a small size go compressed by Accept-Encoding, the same JSON either way (issue #330)', async () => {
+  const zlib = await import('node:zlib');
+  paneStore.createSession({ id: 'pack330', project: 'p', runner: 'local', title: 'long chat', parentId: null, permissionMode: 'default', role: 'session' });
+  for (let i = 0; i < 200; i++) {
+    paneStore.addMessage('pack330', 'sdk', { type: 'assistant', parent_tool_use_id: null, message: { content: [{ type: 'text', text: `Reply ${i}: the same kind of words again and again.` }] } });
+  }
+  const url = '/api/sessions/pack330/messages?limit=500';
+  const plain = await rawGet(url, { cookie: COOKIE });
+  assert.equal(plain.status, 200);
+  assert.equal(plain.headers['content-encoding'], undefined, 'no Accept-Encoding: as before');
+  assert.equal(plain.headers.vary, 'Accept-Encoding');
+  assert.equal(plain.headers['content-type'], 'application/json');
+  const json = plain.bytes.toString();
+  assert.ok(json.length > 20_000, `a big answer: ${json.length}`);
+
+  const br = await rawGet(url, { cookie: COOKIE, 'accept-encoding': 'gzip, deflate, br, zstd' });
+  assert.equal(br.headers['content-encoding'], 'br');
+  assert.equal(br.headers.vary, 'Accept-Encoding');
+  assert.equal(Number(br.headers['content-length']), br.bytes.length);
+  assert.ok(br.bytes.length < json.length / 4, `compressed: ${br.bytes.length} of ${json.length}`);
+  assert.equal(zlib.brotliDecompressSync(br.bytes).toString(), json, 'the same answer');
+  // Every security header as on the plain answer.
+  for (const name of Object.keys(securityHeaders(PORT)).map((n) => n.toLowerCase())) assert.equal(br.headers[name], plain.headers[name], name);
+
+  const gz = await rawGet(url, { cookie: COOKIE, 'accept-encoding': 'br;q=0, gzip' });
+  assert.equal(gz.headers['content-encoding'], 'gzip');
+  assert.equal(zlib.gunzipSync(gz.bytes).toString(), json);
+  assert.equal((await rawGet(url, { cookie: COOKIE, 'accept-encoding': 'identity' })).headers['content-encoding'], undefined);
+
+  // A small answer goes as it is, and so does a refusal: the checks come first and are the same.
+  const small = await rawGet('/api/sessions/pack330/messages?limit=1', { cookie: COOKIE, 'accept-encoding': 'br' });
+  assert.equal(small.headers['content-encoding'], undefined);
+  assert.ok(small.bytes.length < 1024, `small: ${small.bytes.length}`);
+  assert.equal((await rawGet(url, { 'accept-encoding': 'br' })).status, 401, 'no cookie');
+  assert.equal((await rawGet(url, { cookie: COOKIE, host: 'evil.example:80', 'accept-encoding': 'br' })).status, 403, 'another Host');
+
+  // Pictures go as they are.
+  const png = await rawGet('/api/sessions/s1/image?path=a.png', { cookie: COOKIE, 'accept-encoding': 'gzip, br' });
+  assert.equal(png.status, 200);
+  assert.equal(png.headers['content-encoding'], undefined);
+  assert.deepEqual(png.bytes, fs.readFileSync(path.join(projectRoot, 'a.png')));
+});
+
 test('hello carries recent and named archived sessions, counts the older ones, and the full list needs the sign-in (issue #229)', async () => {
   const day = 24 * 60 * 60 * 1000;
   const mk = (id: string, archivedAt: number) => {
@@ -3451,4 +4514,64 @@ test('hello carries recent and named archived sessions, counts the older ones, a
     paneStore.withdrawQuestion(q.id, 'test');
     paneStore.setOrderStatus(order.id, 'dropped', 'test', Date.now(), ['open']);
   }
+});
+
+test('the conversation search (#446) needs the sign-in, answers from the session in the path only, bounds the term and logs none of it', async (t) => {
+  paneStore.createSession({ id: 'srch446a', project: 'p', runner: 'local', title: 'a', parentId: null, permissionMode: 'default', role: 'session' });
+  paneStore.createSession({ id: 'srch446b', project: 'p', runner: 'local', title: 'b', parentId: null, permissionMode: 'default', role: 'session' });
+  const mine = paneStore.addMessage('srch446a', 'user', { text: 'the word zorblaxian is mine' });
+  paneStore.addMessage('srch446b', 'user', { text: 'zorblaxian said elsewhere' });
+  const logs: string[] = [];
+  for (const k of ['log', 'warn', 'error', 'info'] as const) t.mock.method(console, k, (...a: unknown[]) => { logs.push(a.map(String).join(' ')); });
+  const search = (id: string, q: string) => `/api/sessions/${id}/search?q=${encodeURIComponent(q)}&tools=0`;
+  // The sign-in first, and the Host check, like every /api route.
+  assert.equal((await request({ path: search('srch446a', 'zorblaxian') })).status, 401);
+  assert.equal((await request({ path: search('srch446a', 'zorblaxian'), headers: { host: 'evil.example:80', cookie: COOKIE } })).status, 403);
+  const res = await request({ path: search('srch446a', 'zorblaxian'), headers: { cookie: COOKIE } });
+  assert.equal(res.status, 200);
+  const answer = JSON.parse(res.body);
+  // One hit, from the session in the path; the other session's message with the same word is not in it.
+  assert.deepEqual(answer.hits.map((h: { messageId: number }) => h.messageId), [mine.id]);
+  assert.equal(answer.of, 1);
+  // Under 2 or over 200 characters is refused with the reason; 200 is answered.
+  for (const q of ['z', ' z ', 'x'.repeat(201)]) {
+    const bad = await request({ path: search('srch446a', q), headers: { cookie: COOKIE } });
+    assert.equal(bad.status, 400, q.slice(0, 20));
+    assert.match(JSON.parse(bad.body).error, /at least 2|at most 200/);
+  }
+  const term = `srchterm446-${'k'.repeat(188)}`;
+  assert.equal(term.length, 200);
+  assert.equal((await request({ path: search('srch446a', term), headers: { cookie: COOKIE } })).status, 200);
+  // A plain read on purpose: it reads the store only.
+  const { PLAIN_READS } = await import('../src/server/server.ts');
+  assert.ok(PLAIN_READS.has('GET sessions/:id/search'));
+  // The term is in no log line and no stored row; the same probe finds a word that is stored (twice, above).
+  const db = paneStore.database;
+  const storedIn = (needle: string) => {
+    let n = 0;
+    for (const { name } of db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'").all() as { name: string }[]) {
+      for (const c of db.prepare(`PRAGMA table_info("${name}")`).all() as { name: string }[]) {
+        n += Number((db.prepare(`SELECT COUNT(*) AS n FROM "${name}" WHERE instr(CAST("${c.name}" AS TEXT), ?) > 0`).get(needle) as { n: number }).n);
+      }
+    }
+    return n;
+  };
+  assert.equal(storedIn('zorblaxian'), 2, 'the probe sees stored text');
+  assert.equal(storedIn('srchterm446'), 0, 'the term searched is stored nowhere');
+  // The log capture catches what is logged: a line of the test's own is in it.
+  console.log('probe 446');
+  assert.ok(logs.includes('probe 446'));
+  assert.ok(!logs.some((l) => l.includes('srchterm446') || l.includes('zorblaxian')), logs.join('\n'));
+});
+
+test('the messages route loads back from a message and counts what a jump loads (#446)', async () => {
+  paneStore.createSession({ id: 'srch446c', project: 'p', runner: 'local', title: 'c', parentId: null, permissionMode: 'default', role: 'session' });
+  const ids = Array.from({ length: 12 }, (_, i) => paneStore.addMessage('srch446c', 'event', { text: `e${i}` }).id);
+  const get = async (id: string, q: string) => JSON.parse((await request({ path: `/api/sessions/${id}/messages?${q}`, headers: { cookie: COOKIE } })).body);
+  // From the 3rd up to before the 10th: seven, oldest first.
+  assert.deepEqual((await get('srch446c', `limit=5000&before=${ids[9]}&from=${ids[2]}`)).map((m: { id: number }) => m.id), ids.slice(2, 9));
+  assert.deepEqual(await get('srch446c', `kind=count&from=${ids[2]}&before=${ids[9]}`), { count: 7 });
+  // Counted in the session in the path only.
+  assert.deepEqual(await get('srch446c', `kind=count&from=${ids[0]}&before=${ids[11]! + 1}`), { count: 12 });
+  assert.deepEqual(await get('srch446a', `kind=count&from=${ids[0]}&before=${ids[11]! + 1}`), { count: 0 });
 });

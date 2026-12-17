@@ -2,14 +2,18 @@
 // managers' names, so the approvals that already guard them apply unchanged: add_project and create_project are
 // always the person's to approve (USER_APPROVED_TOOLS), set_project_settings and set_project_basics go through the
 // settings hook, which asks the person for a change that loosens what reaches them. No session, manager or board tool.
-import { createSdkMcpServer, tool, type McpSdkServerConfigWithInstance } from '@anthropic-ai/claude-agent-sdk';
+// A project's runs are read and started (#600); start_run is asked of the person when the run's steps start sessions.
+import type { McpSdkServerConfigWithInstance } from '@anthropic-ai/claude-agent-sdk';
+import { claudeToolServer } from '../providers/claude.ts';
+import { tool, type LedungToolSet } from '../providers/tools.ts';
 import { z } from 'zod';
 import { EFFORT_LEVELS, PERMISSION_MODES, type PermissionMode } from '../shared/protocol.ts';
 import { SETTINGS_PATCH, type SettingsPatch } from '../projects/settings-tools.ts';
 import { CardSchema, type HelperCard } from '../shared/helper-cards.ts';
 import { SETUP_STEP_IDS, type SetupStepId } from '../shared/setup.ts';
-import { BASICS_PATCH, helperInstructions, type BasicsPatch } from './helper.ts';
+import { BASICS_PATCH, helperInstructions, START_RUN, type BasicsPatch, type StartRunArgs } from './helper.ts';
 import { LEDUNG_SERVER, type NewProjectArgs, type ProjectArgs } from './tools.ts';
+import { toolDescriptions, type DescribeTools } from './tool-descriptions.ts';
 
 /** The helper's tools, bound to it. Each throws with a reason the helper is told. */
 export interface HelperHandlers {
@@ -24,11 +28,19 @@ export interface HelperHandlers {
   setProjectBasics(patch: BasicsPatch): string;
   workflowFiles(project: string): Promise<string>;
   proposeWorkflow(project: string, changes: { file: string; text?: string; remove?: boolean }[], why: string): Promise<string>;
+  /** A project's workflow runs, or one in full (#600), read only. */
+  workflowRuns(project: string, run?: string): Promise<string>;
+  /** A run the person asked for, coordinated by the project's manager (#600). */
+  startRun(args: StartRunArgs): Promise<string>;
   /** The turn's one message to the person, with its card if any (acceptance round 4: structural, not by instruction). */
   reply(text: string, card: HelperCard | undefined): string;
   /** Every setting, with its value and how to change it (docs/steps/ledung-helper.md, "Every setting"). */
   ledungSettings(): string;
   changeLedungSetting(input: { setting: string; value?: unknown; project?: string }): string;
+  /** The installed version and the one an update would install (#717). */
+  checkLedungUpdate(): Promise<string>;
+  /** Settings → About's update, only on the person's Allow on its approval card (#717). */
+  updateLedung(to: string): string;
 }
 
 const text = (t: string) => ({ content: [{ type: 'text' as const, text: t }] });
@@ -61,7 +73,13 @@ function projectArgs(a: ProjectInput): Omit<ProjectArgs, 'folder'> {
   return { name: a.name, model: a.model, effort: a.effort, permissionMode: a.permission_mode, managerGrant: a.manager_grant, account: a.account, lockdown: a.lockdown };
 }
 
-export function helperToolServer(who: string, h: HelperHandlers): McpSdkServerConfigWithInstance {
+/** The helper's tools as Claude Code's in-process MCP server. */
+export function helperToolServer(who: string, h: HelperHandlers, describe?: DescribeTools): McpSdkServerConfigWithInstance {
+  return claudeToolServer(helperTools(who, h, describe));
+}
+
+/** The helper's tools, defined once for every provider (issue #578). */
+export function helperTools(who: string, h: HelperHandlers, describe?: DescribeTools): LedungToolSet {
   const project = z.string().min(1).describe('The project name, as list_projects shows it.');
   const tools = [
     tool('setup_status', `The setup's steps as Ledung keeps them: which are done or skipped, the current one, and the setup's project.`, {}, async () => safely(() => h.setupStatus())) as never,
@@ -76,13 +94,19 @@ export function helperToolServer(who: string, h: HelperHandlers): McpSdkServerCo
       text: z.string().trim().min(1).max(2000).describe('The message, in plain Markdown: short, one question at a time.'),
       card: CardSchema.optional(),
     }, async (a) => safely(() => h.reply(a.text, a.card as HelperCard | undefined))) as never,
-    tool('ledung_settings', `Every setting of Ledung's that ${who} can change, with its value now and how to give a new one: the config file's (folders Ledung may use, where projects go, port, home network, sensitive lists, profiles, workflows, board…), the page's (usage stops, macros, update channel, usage count, relay address, helper's model…), a project's (extra folders, manager's powers, lockdown, name…), their browser's own (apply cards) and the secrets you never handle (link cards).`, {},
+    tool('ledung_settings', `Every setting of Ledung's that ${who} can change, with its value now and how to give a new one: the agents Ledung runs (on or off, program, sign-in folder, and their sign-in now), the config file's (folders Ledung may use, where projects go, port, home network, sensitive lists, profiles, workflows, board…), the page's (usage stops, macros, update channel, usage count, relay address, helper's model…), a project's (extra folders, manager's powers, lockdown, name…), their browser's own (apply cards) and the secrets you never handle (link cards).`, {},
       async () => safely(() => h.ledungSettings())) as never,
     tool('change_ledung_setting', `Change one of those settings, through the same path the page uses. A change that opens anything up (a wider folder, the network, a looser list or mode) waits for ${who}'s approval card, which shows the before → after, the risk and a narrower choice; anything else runs at once; one that needs Restart Ledung gets a Restart card. A refusal says why, or what to do instead (a secret: a link card; their browser's own: an apply card). Hidden values ("•••"): send them back exactly as you saw them and Ledung keeps the saved secret, so you can change anything else in a block without knowing its secrets; Ledung never writes the mask.`, {
       setting: z.string().min(1).max(60).describe('Its id, as ledung_settings lists it.'),
       value: z.unknown().optional().describe('The new value, in the form ledung_settings gives; null clears it back to its default.'),
       project: z.string().min(1).optional().describe('For a project.* setting: the project.'),
     }, async (a) => safely(() => h.changeLedungSetting({ setting: a.setting, value: a.value, project: a.project }))) as never,
+    // Updating Ledung (#717): checked first, then run only on the person's Allow, which the tool checks again.
+    tool('check_ledung_update', `Check for an update to Ledung, as Settings → About does: the version installed, the newest on its update channel (or main, for Ledung run from a source folder), and whether an update can run here.`, {},
+      async () => safely(() => h.checkLedungUpdate())) as never,
+    tool('update_ledung', `Update Ledung, as Settings → About's Update does, only when ${who} asked for it: call check_ledung_update first and tell them the two versions. Ledung's approval card then asks ${who}, since the update restarts Ledung (sessions keep running); it runs only on their Allow, never unasked.`, {
+      to: z.string().trim().min(1).max(60).describe('The version (or commit) check_ledung_update named as the newest.'),
+    }, async (a) => safely(() => h.updateLedung(a.to))) as never,
     tool('list_projects', "List Ledung's projects: folder, settings and whether each one's manager runs; a locked project shows its name only.", {}, async () => safely(() => h.listProjects())) as never,
     tool('add_project', `Add an existing folder on this computer as a project. ${who} approves it on a card in this chat first. Its sensitive list starts with Ledung's suggestions.`, {
       ...projectFields,
@@ -98,7 +122,7 @@ export function helperToolServer(who: string, h: HelperHandlers): McpSdkServerCo
     }, async (a) => safely(() => h.projectSettings(a.project))) as never,
     tool('set_project_settings', `Change those settings of a project that isn't locked: give only the fields to change, as project_settings shows them. A change that loosens what reaches ${who} (a new grant, a new dev ship command, a sensitive pattern removed) waits for ${who}'s approval card; any other runs at once.`,
       SETTINGS_PATCH, async (a) => safely(() => h.setProjectSettings(a as SettingsPatch))) as never,
-    tool('set_project_basics', `Change a project's model, its manager's model, effort, permission mode for new sessions, or Claude account. A looser mode (Plan < Ask < Accept edits < Auto) or another account waits for ${who}'s approval card; the rest runs at once. Running sessions keep theirs until they next start.`,
+    tool('set_project_basics', `Change a project's model, its manager's model, effort, permission mode for new sessions, Claude account, or the agent its workers run on (one switched on). A looser mode (Plan < Ask < Accept edits < Auto), another account or another agent waits for ${who}'s approval card; the rest runs at once. Running sessions keep theirs until they next start.`,
       BASICS_PATCH, async (a) => safely(() => h.setProjectBasics(a as BasicsPatch))) as never,
     tool('workflow_files', "Read a project's workflow files (.ledung/workflow only, nothing else of the project); none yet for a new project.", {
       project,
@@ -112,6 +136,16 @@ export function helperToolServer(who: string, h: HelperHandlers): McpSdkServerCo
       })).min(1).max(300),
       why: z.string().min(1).max(4000).describe(`Why, in plain words, for ${who}'s review.`),
     }, async (a) => safely(() => h.proposeWorkflow(a.project, a.changes, a.why))) as never,
+    // A project's runs (#600): read, and started when the person asks. No step, stop or answer: those stay the
+    // manager's and the person's.
+    tool('workflow_runs', "A project's workflow runs, as its manager's flow_status gives them: where each run is, or one run in full (its steps, its sessions, and what it waits on now).", {
+      project,
+      run: z.string().trim().min(1).max(20).optional().describe('One run, e.g. "run-3".'),
+    }, async (a) => safely(() => h.workflowRuns(a.project, a.run))) as never,
+    tool('start_run', `Start work on something in a project's workflow, when ${who} asks: Ledung starts a run at its flow's first block, and the project's manager coordinates it and is told what to do there. A run whose steps start sessions waits for ${who}'s approval card first.`,
+      START_RUN, async (a) => safely(() => h.startRun(a as StartRunArgs))) as never,
   ];
-  return createSdkMcpServer({ name: LEDUNG_SERVER, version: '1.0.0', alwaysLoad: true, instructions: helperInstructions(who), tools });
+  // A refused call to one of these is described to the person by them (issue #399).
+  describe?.(toolDescriptions(tools as unknown as { name: string; description?: string }[]));
+  return { name: LEDUNG_SERVER, instructions: helperInstructions(who), tools };
 }

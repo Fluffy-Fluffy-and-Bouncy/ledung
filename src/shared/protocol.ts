@@ -1,7 +1,9 @@
 // Types shared by the core and the page. Only types here: the page imports this file too.
 
+import type { SignatureSetting } from './signature.ts';
 import type { FlowRun } from './flow-run.ts';
 import type { QuestionDetails } from './questions.ts';
+import type { AnswerParts } from './requests.ts';
 import type { NameColour, ProjectColours } from './name-colours.ts';
 import type { ComputerInfo } from './computers.ts';
 import type { SkillChoices, SkillInfo } from './skills.ts';
@@ -130,6 +132,51 @@ export const unknownEffort = (value: unknown) => `Unknown effort ${JSON.stringif
 export type Priority = 'normal' | 'high' | 'critical';
 export const PRIORITIES: readonly Priority[] = ['normal', 'high', 'critical'];
 
+/** The agents a session can run (issue #578): Claude Code, and OpenAI's Codex (#579); the list is shared/agents.ts (#598). */
+import type { ProviderId } from './agents.ts';
+export type { ProviderId };
+
+/** A model Codex offers (its model/list, issue #580): the page's model and effort lists for a Codex session. */
+export interface CodexModelInfo {
+  id: string;
+  name: string;
+  isDefault: boolean;
+  /** The efforts it takes, of those Ledung passes (CODEX_EFFORTS). */
+  efforts: string[];
+  defaultEffort: string | null;
+}
+
+/**
+ * The account a Codex job's and a Codex session's usage and limits are recorded under (issues #573, #580): never a
+ * Claude account's, so no Claude plan counts it; the space and brackets keep it from ever being a Claude account's
+ * name (ACCOUNT_NAME).
+ */
+export const CODEX_ACCOUNT = 'Codex (OpenAI)';
+
+/** Codex on this computer, for Settings and the start of a session (issue #580). */
+export interface CodexStatus {
+  /** Codex sessions and jobs are switched on in the config ("codex": {"enabled": true}). */
+  enabled: boolean;
+  /** The Codex account Ledung made (Settings → Accounts); null: none. */
+  account: { folder: string; createdAt: number } | null;
+  /** The config's codex.home: when set, Codex runs with it and the account stands aside. */
+  configHome: string | null;
+  /** Signed in, from `codex login status` when last checked; null: not checked yet. */
+  signedIn: boolean | null;
+  /** The commands that sign the account's folder in, for the person's own terminal; null without an account. */
+  login: { shell: string; powershell: string } | null;
+  /** The models the last Codex session offered (model/list); empty until one has run. */
+  models: CodexModelInfo[];
+}
+
+/**
+ * The agent's own id of a session's conversation, whichever agent it runs: what a resume picks up, and known once it
+ * has started (issue #579). Null: not started yet.
+ */
+export function conversationId(info: Pick<SessionInfo, 'claudeSessionId' | 'provider' | 'threadId'>): string | null {
+  return info.provider === 'codex' ? info.threadId ?? null : info.claudeSessionId;
+}
+
 export interface SessionInfo {
   id: string;
   project: string;
@@ -141,6 +188,10 @@ export interface SessionInfo {
   permissionMode: PermissionMode;
   /** Claude Code's own session id, used to resume. Known after the session's first message. */
   claudeSessionId: string | null;
+  /** The agent it runs (issue #579, card 2 of #56); absent: Claude Code, as every session before. */
+  provider?: ProviderId;
+  /** A Codex session's thread, used to resume as claudeSessionId is for Claude Code (#579). Null or absent: none yet. */
+  threadId?: string | null;
   model: string | null;
   /** The model its manager started it with (start_session); null: the project's model. */
   requestedModel: string | null;
@@ -155,6 +206,8 @@ export interface SessionInfo {
   profile: string | null;
   /** A clear (clear_session) counting down: when it happens. Null: none, or not started yet. Cancel stops it. */
   clearDue: number | null;
+  /** What the countdown in clearDue ends in: 'restart' for restart_self (issue #597); null or absent: a clear. */
+  clearKind?: 'restart' | null;
   /** When clear_session last cleared it. */
   clearedAt: number | null;
   /** A compact under way (compact_session, compact_self); null: none. */
@@ -213,6 +266,52 @@ export interface SessionInfo {
   uac?: boolean;
   /** The run and block of the project's flow it was started or continued for (workflow part 3); null or left out: none. */
   runBlock?: RunBlock | null;
+  /**
+   * Its project's or chats' account changed while it ran (issue #395): it switches to `to` at its next quiet moment
+   * (turn ended, nothing in the background, no prompt open), or at once on Switch now. `failed`: the last switch to
+   * `to` didn't work and it stayed on its account; it isn't tried again on its own. Null or left out: none.
+   */
+  accountSwitch?: AccountSwitch | null;
+  /** A chat whose account was picked in New chat (issue #395): it keeps it when Settings' account for chats changes. */
+  accountChosen?: boolean;
+  /**
+   * How many of its calls the auto mode classifier refused (issue #548): recorded on the session, not asked of the
+   * person unless the session needs the call. Absent or 0: none.
+   */
+  refusedCalls?: number;
+}
+
+/**
+ * A call the auto mode classifier refused, as the session's "N refused calls" list shows it (issue #548). `pending`:
+ * the turn it was refused in is still under way; `passed`: the turn ended with the session past it; `ran`: the same
+ * call ran later; `asked`: it went to the person as question `questionId`.
+ */
+export interface RefusedCallInfo {
+  id: number;
+  sessionId: string;
+  at: number;
+  toolName: string;
+  /** The call in one line: a shell command as it is, any other tool by name and its key input. */
+  call: string;
+  reason: string;
+  state: 'pending' | 'passed' | 'ran' | 'asked';
+  questionId: number | null;
+}
+
+/** A session's account switch (issue #395); `to` null: the computer's own login. */
+export interface AccountSwitch {
+  to: string | null;
+  failed?: string;
+  /**
+   * What a waiting switch waits for, as last checked: the turn (a turn under way, a prompt open; left out: the same),
+   * background work, a one-off wake-up, or a repeating wake-up, which never leaves a quiet moment: only Switch now.
+   */
+  waitsFor?: 'turn' | 'paused' | 'command' | 'background' | 'wakeup' | 'repeating';
+  /**
+   * The switch is happening now: the session stops to resume on `to`. A message sent meanwhile waits for it and is
+   * delivered on the new account, so the page keeps Send working (acceptance round 3 of #395).
+   */
+  underWay?: boolean;
 }
 
 /**
@@ -341,6 +440,21 @@ export interface SkillListView {
   plugins: string[];
   /** The defaults from Settings. */
   defaults: SkillChoices;
+  /** A project on this computer: its own skills for both agents (issue #610); none without one. */
+  project?: ProjectSkillsView;
+}
+
+/** The project's skill source setting (issue #610): auto (each its own, the rest copied), one agent's, or off. */
+export type ProjectSkillSourceView = 'auto' | 'claude' | 'codex' | 'off';
+
+/** A project's own skills, as each agent finds them in its folder, and what each choice of source does with them (issue #610). */
+export interface ProjectSkillsView {
+  claude: string[];
+  codex: string[];
+  /** What the project's settings say for each choice: where they are, the source, what each agent gets. */
+  summaries: Record<ProjectSkillSourceView, string>;
+  /** The choice saved. */
+  source: ProjectSkillSourceView;
 }
 
 export interface ProjectInfo {
@@ -353,6 +467,8 @@ export interface ProjectInfo {
   pathInContainer?: string;
   user?: string;
   account: string | null;
+  /** The agent its workers run on when started without one (issue #598); null or absent: Claude Code. */
+  agent?: string | null;
   model: string | null;
   /** Its manager's model; null: the same as its sessions. */
   managerModel: string | null;
@@ -360,6 +476,8 @@ export interface ProjectInfo {
   effort?: EffortLevel | null;
   /** Its manager's effort; null or absent: the same as its sessions. */
   managerEffort?: EffortLevel | null;
+  /** Its manager stops after this many minutes idle (issue #524); null or absent: never, the default. */
+  managerIdleStopMinutes?: number | null;
   permissionMode: PermissionMode | null;
   managerGrant: string | null;
   /** Its manager's project tools run without asking the user (decision of 2026-10-14). */
@@ -376,12 +494,16 @@ export interface ProjectInfo {
   profileNames?: string[];
   /** Which of the user's own skills its manager and sessions get (#300); empty: Settings' defaults. */
   skills: SkillChoices;
+  /** The source of its project skills (issue #610); null: auto. Always null for a container project. */
+  skillSource?: ProjectSkillSourceView | null;
   sensitive: { commandPatterns: string[]; pathPatterns: string[]; mcpTools: string[] };
   /** The project's dev ship command, a pattern; away mode may let it through (issue #35). */
   devShipCommand: string | null;
   tickets: { pattern: string; url: string } | null;
   /** Its question tiers in order (issues #59, #96): never empty, the five standard ones unless the project changed them. */
   questionTiers: string[];
+  /** Its sessions are taught the colour notation (issue #537); on unless switched off. */
+  chatColours?: boolean;
   /** Folders outside the project folder its sessions may also work in, such as its git worktrees (2026-10-14). */
   extraFolders: string[];
   /** Whether it follows a configured workflow (issue #21) and which by name (issue #132; none: the first); null: the default for its kind. */
@@ -390,6 +512,8 @@ export interface ProjectInfo {
   followFlow?: boolean;
   /** Run in a run's new worktree (workflow part 3f); null: nothing. */
   worktreeSetup?: string | null;
+  /** The commands for its flows' outcome checks, by the check's name (#497); none: no outcome is checked. */
+  flowChecks?: Record<string, { command: string; timeoutSeconds?: number }>;
   /** Its one manager, once started. */
   managerId: string | null;
   createdAt: number;
@@ -402,6 +526,63 @@ export interface ProjectInfo {
   lockdown: { level: 'off' | 'A' | 'B'; board: boolean; remoteControl: boolean; network?: string[]; dockerNetwork?: string | null };
   /** Commands the person allowed always after the classifier refused them (issue #225), newest first. */
   allowedCalls?: AllowedCall[];
+  /**
+   * Other servers' write tools its sessions used (issue #513 part 3), each with the field its signature goes in, or
+   * still to be chosen (shown with a badge while the other-trackers text isn't empty).
+   */
+  trackerTools?: TrackerToolInfo[];
+  /** Its signature as saved (issue #513); null: Ledung's default. */
+  signature?: SignatureSetting | null;
+  /** Its sessions' outside posts are recorded for the Outbox (issue #513); on unless switched off. */
+  recordPosts?: boolean;
+}
+
+/** What an Outbox entry is (issue #513 part 4): a gh call's kind, a tracker's write, or a board post. */
+export type OutboxKind = 'issue' | 'issue-comment' | 'issue-edit' | 'pr' | 'pr-comment' | 'pr-review' | 'pr-edit' | 'api' | 'tracker' | 'board';
+
+/** One post a session made outside Ledung (issue #513 part 4). Nothing of its body is kept. */
+export interface OutboxEntry {
+  /** "g12" (gh or board) or "t5" (tracker). */
+  id: string;
+  at: number;
+  kind: OutboxKind;
+  /**
+   * Who recorded it: Ledung itself (board, tracker), or the session's gh stand-in (gh), whose journal the session can
+   * also write to, so a gh row's "signed" is only what the journal says (review of PR #529).
+   */
+  source: 'gh' | 'board' | 'tracker';
+  /** What it was, as plain text: "example/shop PR #88 · comment", "POST repos/x/y/labels", a tracker's target. */
+  label: string;
+  /** A link to it; only https links, and for gh only github.com (a session can write its own journal). */
+  url: string | null;
+  /** The tracker's server for a tracker write ("linear"). */
+  server?: string;
+  signed: boolean;
+  /** A tracker write whose tool failed: it may still have reached the site. */
+  failed?: boolean;
+  project: string;
+  run: string | null;
+  sessionId: string | null;
+  sessionTitle: string | null;
+}
+
+/** The Outbox: the last 30 days, newest first, and the gh calls the stand-in handed on unrecorded, per session. */
+export interface OutboxView {
+  entries: OutboxEntry[];
+  passedThrough: { project: string; sessionId: string; sessionTitle: string | null; count: number }[];
+}
+
+/** A tracker tool as a project's settings show it (issue #513 part 3): its field, or still to be chosen. */
+export interface TrackerToolInfo {
+  /** Its full name, `mcp__<server>__<tool>`. */
+  tool: string;
+  /** "linear: create_comment". */
+  label: string;
+  /** The string fields its calls had, offered for the signature. */
+  fields: string[];
+  /** Answered: the field, or null for None (never signed). Not answered yet: undefined. */
+  field?: string | null;
+  answered: boolean;
 }
 
 /**
@@ -456,7 +637,16 @@ export interface AccountChoices {
   newProjects: string | null;
 }
 
-/** A Claude account as the page sees it: a login folder; Ledung keeps no token (issue #342). */
+/**
+ * The computer's own login as the page sees it: only what its sign-in check says. No email or organisation: Claude
+ * Code reports the computer's login for every account, so Ledung shows none (issue #378).
+ */
+export interface DefaultAccountView {
+  signInKind: ShownSignIn | null;
+  plan: string | null;
+}
+
+/** A Claude account as the page sees it: a login folder; Ledung keeps no token (issue #342) and shows no email (#378). */
 export interface AccountInfoView {
   name: string;
   kind: 'folder';
@@ -464,11 +654,6 @@ export interface AccountInfoView {
   configDir: string;
   /** Its login folder in containers, null for the default (~/.ledung-accounts/<name>). */
   containerDir: string | null;
-  /** Who a session last found itself logged in as. */
-  email: string | null;
-  organization: string | null;
-  plan: string | null;
-  seenAt: number | null;
   createdAt: number;
   /** Listed under "claudeAccounts" in the config file (issue #425): removed in the page, it comes back at the next start. */
   inConfigFile?: boolean;
@@ -476,10 +661,16 @@ export interface AccountInfoView {
   whatItIsFor?: string | null;
   /** How it is signed in, from the last check (issue #85); null or left out: not known yet, or not signed in. */
   signInKind?: ShownSignIn | null;
+  /** Its plan as its own sign-in says (Claude Code's `auth status`), from the last check; null: not said or not signed in. */
+  plan?: string | null;
   /** The command that starts Claude Code on its sign-in folder here, for /login. */
   loginCommand?: string;
+  /** Signing in with /login as numbered steps (#550), the command above among them; read with readSteps. */
+  loginSteps?: string;
   /** The command that puts a long-lived token into its sign-in here, run in the user's own terminal (issue #85). */
   tokenCommand?: string;
+  /** Putting a long-lived token in, as numbered steps (#550). */
+  tokenSteps?: string;
 }
 
 /**
@@ -498,6 +689,20 @@ export interface ClaudeProgramInfo {
 }
 
 /** Settings' Claude Code (issue #341): which program new sessions start, or why none can. */
+/** A `claude update` Ledung ran (#540): under way, or how it ended. */
+export interface ClaudeUpdateStatus {
+  state: 'running' | 'done' | 'failed';
+  /** By the button, or by itself on the first start of a new Ledung version. */
+  by: 'button' | 'auto';
+  startedAt: number;
+  endedAt: number | null;
+  /** The version before, and after once done (re-read). */
+  before: string | null;
+  after: string | null;
+  /** Its output, when it failed. */
+  output: string | null;
+}
+
 export interface ClaudeCodeView {
   /** The config's "claudeExecutable": "installed", "bundled" or a path. */
   setting: string;
@@ -510,8 +715,66 @@ export interface ClaudeCodeView {
   bundled: ClaudeProgramInfo | null;
   /** Why no session can start: Claude Code missing, too old, or its version unreadable, with how to fix it; null: none. */
   problem: string | null;
+  /** Claude Code behind the SDK's version but at least the floor (#540): sessions start, and the page warns; null: none. */
+  warning?: string | null;
+  /** Whether Ledung can run `claude update` on the program found: the user's own, not the desktop app's copy (#540). */
+  canUpdate?: boolean;
+  /** The last `claude update` Ledung ran (#540), by the button or after a Ledung update; null: none this run. */
+  update?: ClaudeUpdateStatus | null;
   /** Every file Ledung tried, in order (#455): the PATH's folders, the installers' places, the desktop app's. */
   looked?: string[];
+}
+
+/** Signing in from a terminal (#550), for the Accounts settings: the commands start Claude Code by its full path. */
+export interface SignInCommands {
+  /** The command that starts Claude Code on the computer's own login; null: none a terminal should start (see installHelp). */
+  defaultCommand: string | null;
+  /** Signing in the computer's own login as numbered steps (#550); null with defaultCommand. */
+  defaultSteps: string | null;
+  /** How to install Claude Code, when there is none a terminal should start; null: there is one. */
+  installHelp: string | null;
+  /** The only Claude Code found is the Claude desktop app's own copy. */
+  app: boolean;
+  /** Ledung can open a terminal running a sign-in command here (macOS and Windows), from this computer's own page. */
+  openTerminal: boolean;
+}
+
+/** The first start's Claude check (manager's claudeCheck). */
+export interface ClaudeCheckView {
+  problem: string | null;
+  looked: string[];
+  signIn: 'in' | 'out' | 'unknown';
+  help: string | null;
+  /** The only Claude Code found is the Claude desktop app's own copy, which the shown commands don't start (#550). */
+  app?: boolean;
+  /** How to install Claude Code then; null: not needed. */
+  installHelp?: string | null;
+  /** The account whose sign-in command "Open a terminal for me" runs; null: no such button. */
+  terminal?: string | null;
+}
+
+/**
+ * The setup's check of Codex (issue #612): whether a Codex session could start on this computer now, by the same checks
+ * a Codex session's own start makes (found, a tested version, none of the person's own Codex setup, signed in).
+ */
+export interface CodexCheckView {
+  /** Codex sessions are switched on in Ledung's config. */
+  on: boolean;
+  /** Why no Codex session can start whatever the sign-in: not found, an untested version, the person's own setup; null: none. */
+  problem: string | null;
+  /** The version `codex --version` printed; null: not found or not read. */
+  version: string | null;
+  signIn: 'in' | 'out' | 'unknown';
+  /** How to sign in, as steps (shared/setup-steps.ts); null when signed in or not found. */
+  help: string | null;
+}
+
+/** The setup's first check (issue #612): each agent Ledung runs, and which of them could run a session now. */
+export interface AgentsCheckView {
+  claude: ClaudeCheckView;
+  codex: CodexCheckView;
+  /** The agents installed, signed in and switched on: the check passes with one of them, and names it. */
+  ready: ProviderId[];
 }
 
 /** How an account is signed in (issue #85): a long-lived token, Claude Code's /login, or an API key. */
@@ -529,6 +792,8 @@ export interface SignInInfo {
   method: string | null;
   /** What that means for the person (issue #85); null or left out: can't be told. */
   kind?: SignInKind | null;
+  /** The plan its own sign-in names (subscriptionType); null or left out: none said. */
+  plan?: string | null;
   /** Why the check could not run, for unknown. */
   detail: string | null;
   checkedAt: number;
@@ -538,6 +803,8 @@ export interface SignInInfo {
 export interface SignInProblem {
   account: string;
   help: string;
+  /** "Open a terminal for me" can run its sign-in command on this computer (#550); left out: no. */
+  terminal?: true;
 }
 
 /** Older name. */
@@ -561,7 +828,8 @@ export interface StoredMessage {
   at: number;
   /** card: a card in the Ledung Helper's chat (src/shared/helper-cards.ts). */
   /** reply: the Ledung Helper's one message of a turn, with its card (src/sessions/helper-tools.ts, reply). */
-  kind: 'user' | 'sdk' | 'permission' | 'decision' | 'event' | 'question' | 'shell' | 'card' | 'reply';
+  /** waiting: a "Waiting for you" line in a manager's chat (issue #350, src/shared/waiting-line.ts). */
+  kind: 'user' | 'sdk' | 'permission' | 'decision' | 'event' | 'question' | 'shell' | 'card' | 'reply' | 'waiting';
   data: any;
 }
 
@@ -604,10 +872,42 @@ export interface PermissionInfo {
   scope: 'once' | 'session' | null;
   /** A command that elevates and so raises UAC on this PC's desktop (#213): the card says so. Left out: no. */
   uac?: boolean;
+  /** What the agent lets the person answer, when it is less than the usual three (Codex, #579). Left out: the usual. */
+  choices?: PermissionChoices;
+  /** A sensitive prompt's "What this does" (issue #730), made once by a small model. Left out: none asked for. */
+  explanation?: PermissionExplanation;
   /** 'user', 'ledung', or the manager session that decided. */
   decidedBy: string | null;
   decidedAt: number | null;
   message: string | null;
+}
+
+/**
+ * A request's own choices (issue #579, spike change 4): a Codex approval may offer no "allow for this session" and no
+ * decline, only cancel, which ends the agent's turn. The card's buttons follow it.
+ */
+export interface PermissionChoices {
+  /** "Allow for this session" is offered. */
+  session: boolean;
+  /** Deny ends the agent's turn (Codex's cancel, when it offers no decline). */
+  denyEndsTurn: boolean;
+}
+
+/**
+ * A sensitive prompt's explanation in plain words (issue #730): being written, written, or none (the model call
+ * failed; the card then says nothing more than a quiet "No explanation").
+ */
+export type PermissionExplanation =
+  | { state: 'writing' }
+  | { state: 'done'; does: string[]; why: string; undo: string }
+  | { state: 'failed' };
+
+/**
+ * The approval card's buttons beyond Allow once (issue #579): "Allow for this session" unless the request is sensitive
+ * or the agent offers none, and whether Deny ends the agent's turn.
+ */
+export function approvalButtons(p: Pick<PermissionInfo, 'sensitive' | 'choices'>): { session: boolean; denyEndsTurn: boolean } {
+  return { session: !p.sensitive && p.choices?.session !== false, denyEndsTurn: !!p.choices?.denyEndsTurn };
 }
 
 /** A rule allowed for the rest of a session (step 4). */
@@ -635,7 +935,7 @@ export type QuestionStatus = 'open' | 'answered' | 'withdrawn';
 /** A verdict on a screenshot: the Shot Judge's right, off and can't tell (issue #60). */
 export type ShotVerdict = 'pass' | 'fail' | 'unsure';
 
-/** A screenshot attached to a question (issue #60): a PNG or JPEG inside the asking session's project folder. */
+/** A screenshot attached to a question (issue #60): a PNG or JPEG, or since issue #552 a GIF or WebP, inside the asking session's project folder. */
 export interface QuestionShot {
   /** Relative to the project folder, with forward slashes; checked when asked. */
   path: string;
@@ -681,6 +981,11 @@ export interface QuestionInfo {
   /** The structured fields the asker gave, for the question desk (issue #59); null for a plain question. */
   details: QuestionDetails | null;
   /**
+   * The answer as data, part by part (issue #502), when the request page sent it: what a run reads to move. Absent or
+   * null for an answer given as text (older answers, the chat's card, a manager's).
+   */
+  answerParts?: AnswerParts | null;
+  /**
    * The question `aboutQuestion` names, sent with this one so the page can show it whatever it has loaded
    * (issue #368); null when there is none or it is gone.
    */
@@ -692,6 +997,11 @@ export interface QuestionInfo {
   earlier?: ConversationLine[] | null;
   /** What the asker attached with ask_user's sources (issue #369), in its order, fetched and kept when it asked. Null: none. */
   sources?: AttachedSource[] | null;
+  /**
+   * Sent without `original`, `earlier` and `sources` (older Waiting for you history, issue #306): the page asks for the
+   * whole question (GET /api/questions/:id) when it is opened.
+   */
+  light?: boolean;
 }
 
 /**
@@ -755,9 +1065,11 @@ export interface UsageTotals {
   cacheRead: number;
   output: number;
   thinking: number;
-  /** API-equivalent, in dollars. */
+  /** API-equivalent, in dollars, of the calls with a price. */
   cost: number;
   calls: number;
+  /** Calls on a model Ledung has no price for (#540): left out of `cost`, and the page says so. */
+  unpriced: number;
   sessions: number;
   subagentTokens: number;
 }
@@ -766,6 +1078,9 @@ export interface UsageCell {
   byModel: Record<string, number>;
   tokens: number;
   cost: number;
+  calls: number;
+  /** Calls without a price, left out of `cost` (#540). */
+  unpriced: number;
   subagentShare: number;
 }
 
@@ -780,7 +1095,7 @@ export interface UsageReport {
   daily: { day: string; tokens: number; byModel: Record<string, number>; byProject: Record<string, number>; byTrigger: Record<string, number> }[];
   recent: {
     sessionId: string; title: string; role: SessionRole; project: string; branch: string | null; models: string[];
-    firstAt: number; lastAt: number; calls: number; tokens: number; cost: number; subagentShare: number;
+    firstAt: number; lastAt: number; calls: number; tokens: number; cost: number; unpriced: number; subagentShare: number;
   }[];
 }
 
@@ -798,6 +1113,8 @@ export interface UsageCall {
   trigger: string;
   /** A /compact's own model call (clear-and-compact plan), not a call of a turn. */
   compaction?: boolean;
+  /** A Codex job the session handed off (issue #573): OpenAI's tokens, not Claude's. */
+  codex?: boolean;
 }
 
 export interface SessionUsage {
@@ -809,7 +1126,7 @@ export interface SessionUsage {
 /** Where every session stands, for the Overview and the session list. */
 export interface Overview {
   todayTokens: number;
-  sessions: Record<string, { today: number; total: number; costTotal: number; lastReply: string | null; lastReplyAt: number | null }>;
+  sessions: Record<string, { today: number; total: number; costTotal: number; calls: number; unpriced: number; lastReply: string | null; lastReplyAt: number | null }>;
 }
 
 /** A file from a session's project folder, as the file viewer shows it. */
@@ -838,9 +1155,8 @@ export interface MachineInfo {
   docker: { cpus: number; cores: number; memTotal: number; memUsed: number } | null;
   /** Per live session: its whole process tree (or its process group in a container). */
   sessions: Record<string, ResourceFigures>;
-  /** Sessions working now (managers and paused sessions don't count) and the limit. */
+  /** Sessions working now (managers and paused sessions don't count); there is no limit on them (issue #531). */
   working: number;
-  limit: number;
   /** Session ids waiting for a free place, in the order they will start. */
   line: string[];
   /** Resource limits, reservations and their line (docs/steps/resource-limits.md); left out by an older Ledung. */
@@ -856,7 +1172,7 @@ export type ResourceAmounts = Record<string, number>;
 export interface ResourcesInfo {
   /** The limits set, by resource; a resource left out has none. */
   limits: ResourceAmounts;
-  settings: { averageSec: number; marginPoints: number; overSec: number };
+  settings: { averageSec: number; marginPoints: number; overSec: number; parkSec: number; tellManagerMin: number };
   threads: number;
   memTotal: number;
   /** The PC's moving averages, by resource. */
@@ -870,6 +1186,8 @@ export interface ResourcesInfo {
   jobs: ResourceJobInfo[];
   /** Sessions over the allowance with no reservation. */
   unreserved: { sessionId: string; using: ResourceAmounts; overSince: number | null; overDims: string[]; lowered: boolean }[];
+  /** Memory WSL's virtual machine holds (Windows counts it all as used, Linux's file cache included); null: none. */
+  wsl?: number | null;
 }
 
 export interface ResourceLineInfo {
@@ -896,7 +1214,18 @@ export interface ResourceJobInfo {
   /** Its moving averages. */
   using: ResourceAmounts;
   learnedRuns: number;
-  state: 'going' | 'over' | 'paused';
+  /**
+   * A pass (docs/steps/resource-limits-2.md): ready (the go given, the work not started, holding all of it), busy,
+   * parked (quiet: holds no room), over its share, or paused by the person.
+   */
+  state: 'ready' | 'busy' | 'parked' | 'over' | 'paused';
+  /** When the go reached the session; null: not yet. */
+  deliveredAt: number | null;
+  /** Busy and quiet since; null: not quiet. */
+  quietSince: number | null;
+  parkedAt: number | null;
+  /** Its work resumed while parked without room under the limits. */
+  resumedAbove: boolean;
   overSince: number | null;
   overDims: string[];
   lowered: boolean;
@@ -920,12 +1249,12 @@ export interface JobKindInfo {
   lastAt: number;
 }
 
+/** A command kind learned as heavy: for estimates and the over-share notice only, never a refusal (issue #500). */
 export interface HeavyCommandInfo {
   project: string;
   command: string;
   runs: number;
   peak: ResourceAmounts;
-  never: boolean;
 }
 
 /** What one turn used (step 6c). */
@@ -1147,6 +1476,14 @@ export interface UpdateStepView {
 /** Where a shortcut that starts Ledung goes (issue #415): the Desktop and Start menu on Windows, Applications on macOS. */
 export type ShortcutPlaceId = 'desktop' | 'start-menu' | 'applications';
 
+/** The desktop app made on this computer, as the page is told it (#408). */
+export interface DesktopAppInfo {
+  /** The app runs an older Ledung's code than the running one: its window restarts to update. */
+  stale: boolean;
+  /** Why the browser opened instead of the app, the last time it did; null when the app opened since. */
+  notice: string | null;
+}
+
 export interface ShortcutPlace {
   id: ShortcutPlaceId;
   label: string;
@@ -1156,6 +1493,12 @@ export interface ShortcutPlace {
 }
 
 /** The first-run question and Settings → Shortcuts (GET /api/shortcuts, issue #415). */
+/** Settings' switch for Ledung's tray icon (issue #347); `kind` null where this system has none (Linux, for now). */
+export interface TrayView {
+  kind: 'windows' | 'mac' | null;
+  on: boolean;
+}
+
 export interface ShortcutsView {
   kind: 'windows' | 'mac' | 'other';
   /** False where Ledung makes no shortcuts (Linux); `reason` says so. */
@@ -1164,6 +1507,11 @@ export interface ShortcutsView {
   /** The first-run question has been answered, Yes or No; it is not asked again. */
   asked: boolean;
   places: ShortcutPlace[];
+  /**
+   * Windows: the desktop app's own Start-menu entry, "Ledung app" (#587), which `ledung` writes when it makes the app.
+   * Listed apart from the places: Add never makes it, Remove takes it away (code review of PR #411, round 2).
+   */
+  appEntry?: { label: string; file: string; present: boolean } | null;
   /** Start Ledung when I sign in (issue #456): off until switched on. */
   signIn: SignInStartView;
   /** The log a background Ledung writes (#456); `active` when this Ledung's output goes there. */
@@ -1241,7 +1589,7 @@ export interface UpdateView {
     /** New changes on main: first-parent commits, one per merged pull request. */
     behind: number;
     upToDate: boolean;
-    /** The CHANGELOG bullets added since, in the file's order (newest first). */
+    /** The changelog bullets added since (the changelogs and docs/changes/), each once, in the diff's order. */
     changes: string[];
   } | null;
   checkError: string | null;
@@ -1319,8 +1667,12 @@ export interface LinkPairingInfo {
   id: string;
   /** The linked computer's name here. */
   computer: string;
+  /** The link's id (issue #412: the card goes with the link); left out on a card kept before. */
+  link?: string;
   /** When it asked for the code. */
   at: number;
+  /** When the code stops working, and the card goes if nobody paired (issue #412); left out on a card kept before. */
+  expiresAt?: number;
   /** The device that paired with the code; null while nobody has (the code lives 10 minutes). */
   device: { id: string; name: string } | null;
 }
@@ -1419,7 +1771,55 @@ export function parseWatch(text: string): PageEvent | null {
   return { type, sessionId };
 }
 
+/**
+ * One line of a side chat (issue #575): the person's words, Claude's reply, a read it did, an error. 'note': a note sent to
+ * the asker before Use as answer replaced Send to asker (issue #713), still shown in older side chats.
+ */
+export interface SideChatMessage {
+  id: number;
+  at: number;
+  kind: 'simon' | 'claude' | 'tool' | 'note' | 'error';
+  text: string;
+}
+
+/**
+ * Ask about this (issue #575, docs/steps/side-chat.md): a side chat on a question, a read-only fork of the session that
+ * asked it. `status` 'none': nothing started yet (nothing starts before the person's first message).
+ */
+export interface SideChatInfo {
+  questionId: number;
+  status: 'none' | 'open' | 'ended';
+  /** The session it forks (or forked): the one that wrote the question, also when a manager passed it on. */
+  askerId: string | null;
+  /** What a reply is doing now: starting the fork, waiting for a free place, writing; null: nothing under way. */
+  busy: 'starting' | 'waiting' | 'replying' | null;
+  /** The turn under way is Use as answer's hidden one (issue #713): the page says "Writing the answer…". */
+  answering: boolean;
+  /** Where it forks from: the moment it asked, or (when that can't be found) its current state; null before the first message. */
+  forkedAt: 'asked' | 'now' | null;
+  /** The asker's context in tokens as Ledung last saw it: what the first message reads (a full cache miss). */
+  contextTokens: number | null;
+  /** Why it can't be used for this question, in plain words; null: it can. */
+  unavailable: string | null;
+  messages: SideChatMessage[];
+}
+
+/**
+ * What Use as answer gives the page (issue #713), checked against the question's form: the option picked per decision key
+ * (an ordinary question's one decision has key ""), only those the fork settled on; the sign-off, when it has one and the
+ * fork could tell; and a short answer text. The page puts them into the form; nothing is sent.
+ */
+export interface SideChatAnswer {
+  picks: Record<string, string>;
+  signOff: 'accept' | 'changes' | null;
+  text: string;
+}
+
 export type ServerEvent =
+  /** A side chat changed (issue #575): a message, its state. */
+  | { type: 'sideChat'; chat: SideChatInfo }
+  /** A side chat's reply as it streams (issue #575): the text so far of the message being written; '' when it ends. */
+  | { type: 'sideChatStream'; questionId: number; text: string }
   /** A session's locked secrets changed (issue #468): names and lifetimes, never a value. */
   | { type: 'secrets'; sessionId: string; secrets: SecretInfo[] }
   /** `build` names the running release; when it changes, the page offers a reload. */
@@ -1447,6 +1847,8 @@ export type ServerEvent =
       limits: LimitInfo[];
       /** Usage stops and where they stand (issue #278). */
       usageStops?: UsageStopInfo[];
+      /** Codex on this computer (issue #580). */
+      codex?: CodexStatus;
       /** Away mode, or null when the user is here (issue #35). */
       away: AwayInfo | null;
       /** Orders on record (issue #105). */
@@ -1469,6 +1871,16 @@ export type ServerEvent =
       newComputers?: NewComputerInfo[];
       /** Pairings linked computers asked for (issue #273); local pages only, left out through the public name. */
       linkPairings?: LinkPairingInfo[];
+      /** The desktop app made on this computer (#408); left out: none, or not the npm package. */
+      desktopApp?: DesktopAppInfo;
+      /**
+       * The desktop app is made on this computer, "desktopApp" is not false and this page is on this computer's own
+       * screen: a browser here offers "Open in the Ledung app" (#409). Left out otherwise, and for a page from another
+       * computer on the network or through the public name.
+       */
+      desktopAppHere?: true;
+      /** This page is on the screen of the computer Ledung runs on (not another one on the network, not through the public name): "Open a terminal for me" works from it (#550). */
+      onThisComputer?: true;
       /** The chats' settings (issue #211). */
       chats?: ChatsInfo;
       /** The Ledung Helper and the setup (docs/steps/ledung-helper.md). */
@@ -1499,8 +1911,12 @@ export type ServerEvent =
   | { type: 'watching'; sessionId: string | null }
   | { type: 'permission'; permission: PermissionInfo }
   | { type: 'question'; question: QuestionInfo }
+  /** A request's draft was kept anew (issue #502, D4): its open pages read it. Never the draft itself. */
+  | { type: 'requestDraft'; questionId: number; at: number }
   | { type: 'limits'; limits: LimitInfo[] }
   | { type: 'usageStops'; usageStops: UsageStopInfo[] }
+  /** Codex's account, sign-in or models changed (issue #580). */
+  | { type: 'codex'; codex: CodexStatus }
   | { type: 'macros'; macros: Macro[] }
   | { type: 'machine'; machine: MachineInfo }
   | { type: 'away'; away: AwayInfo | null }
@@ -1513,13 +1929,20 @@ export type ServerEvent =
   | { type: 'linkPairings'; pairings: LinkPairingInfo[] }
   | { type: 'projects'; projects: ProjectInfo[] }
   | {
-      type: 'accounts'; accounts: AccountInfoView[]; defaultIdentity: Omit<AccountInfoView, 'name' | 'kind' | 'configDir' | 'createdAt'> | null; choices: AccountChoices;
+      type: 'accounts'; accounts: AccountInfoView[]; defaultIdentity: DefaultAccountView | null; choices: AccountChoices;
       /** The accounts in use that Claude Code is not signed in for (issue #333); empty or left out: none. */
       signedOut?: SignInProblem[];
       /** Claude Code missing or too old on this computer (issue #341), with how to fix it; null or left out: none. */
       claudeProblem?: string | null;
       /** Where Ledung looked for Claude Code, shown with that problem (#455); left out: nowhere to show. */
       claudeLooked?: string[];
+      /** Claude Code behind the version Ledung was built with (#540): sessions start; null or left out: none. */
+      claudeWarning?: string | null;
+      /** Whether that warning (or the problem) can offer "Run claude update", and the last such run (#540). */
+      claudeCanUpdate?: boolean;
+      claudeUpdate?: ClaudeUpdateStatus | null;
       /** Accounts in the config file's "claudeAccounts" that couldn't be added or changed (issue #425), in words; empty or left out: none. */
       configFileProblems?: string[];
+      /** Signing in from a terminal (#550); left out: an older Ledung. */
+      signInCommands?: SignInCommands;
     };

@@ -1,42 +1,52 @@
+import { conversationId } from '../../src/shared/protocol.ts';
 import { Component, Fragment, lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type RefObject } from 'react';
-import { CHATS, HELPER, PERMISSION_MODES, PRIORITIES, projectLabel, type ModelChoice, type AccountInfoView, type AwayInfo, type BoardStatus, type ChatsInfo, type GitHubBudget, type CompactingInfo, type MachineInfo, type McpServerInfo, type PermissionMode, type Priority, type ProjectInfo, type QuestionInfo, type RemoteControlInfo, type SessionInfo } from '../../src/shared/protocol.ts';
+import { trackerToolsWaiting } from '../../src/shared/signature.ts';
+import { CHATS, CODEX_ACCOUNT, HELPER, PERMISSION_MODES, PRIORITIES, projectLabel, type CodexStatus, type ProviderId, type AccountInfoView, type AwayInfo, type BoardStatus, type ChatsInfo, type GitHubBudget, type CompactingInfo, type MachineInfo, type McpServerInfo, type PermissionMode, type Priority, type ProjectInfo, type QuestionInfo, type RemoteControlInfo, type SessionInfo } from '../../src/shared/protocol.ts';
 import { AddProjectView, ProjectSettingsView, ProjectStartView } from './projects/ProjectViews.tsx';
 import { ChatsSettingsView, NewChatView } from './chats/ChatViews.tsx';
-import { HelperCardView, HelperStepBar, SetupScreens, SetupStepCard } from './helper/HelperViews.tsx';
+import { HelperCardView, HelperStepBar, SetupFormsView, SetupScreens, SetupStepCard } from './helper/HelperViews.tsx';
 import type { HelperCard } from '../../src/shared/helper-cards.ts';
 import { helperHasSpoken } from './helper/cardOrder.ts';
 import { backToSetupMarked, clearBackToSetup, helperToolWords, markBackToSetup } from './helper/helperNav.ts';
 import { api } from './api.ts';
-import { CHAT_IMAGE_TYPES, dataUrl, imageFiles, MAX_CHAT_IMAGES, prepareImage, SECRETS_HINT } from './chatImages.ts';
+import { OpenTerminalButton } from './projects/AccountsView.tsx';
+import { dataUrl, imageFiles, MAX_CHAT_IMAGES, prepareImage, SECRETS_HINT } from './chatImages.ts';
 import { MessageList, formatTime } from './components/MessageList.tsx';
 import { WorkingIndicator } from './components/WorkingIndicator.tsx';
+import { RefusedCallsList, RefusedCallsMark } from './components/RefusedCalls.tsx';
 import { SailingShip, shipMode } from './components/SailingShip.tsx';
 import { indexSessions, REMOVED_PROJECTS, sidebarTree, type Row, type SessionIndex } from './sessionTree.ts';
 import { useNow } from './clock.ts';
+import { accountName, composerClosed, reasonParts, switchState, switchTooltip } from './accountSwitch.ts';
 import { FileViewer } from './components/FileViewer.tsx';
 import { FilesPane } from './components/FilesPane.tsx';
 import type { PaneFolderKey } from '../../src/shared/files-pane.ts';
+import { BannerFold } from './components/BannerFold.tsx';
 import { WaitingView, waitingCount } from './components/WaitingView.tsx';
+import { PRODUCT_NAME, pageTitle } from './pageTitle.ts';
 import { ArchivedView } from './components/ArchivedView.tsx';
 import { AwayBanner, AwayMarker, AwayPanel } from './components/AwayPanel.tsx';
 import { awayBannerShown } from './awayBanner.ts';
 import { SettingsView } from './components/SettingsView.tsx';
 import { SettingsFrame, type UpdateState } from './components/SettingsFrame.tsx';
 import { bannerView, tabGroupView, tabOf, tabView } from './settingsGroups.ts';
-import { LookedList, ProblemText } from './components/ClaudeCodeSettings.tsx';
+import { ClaudeUpdateButton, ClaudeUpdateResult, LookedList } from './components/ClaudeCodeSettings.tsx';
+import { BannerSteps } from './components/SetupText.tsx';
+import { firstLine } from '../../src/shared/setup-steps.ts';
 import { CheckAgain } from './components/CheckAgain.tsx';
 import { usageStopLine } from './components/UsageStopsSettings.tsx';
 import { BoardChip } from './components/BoardViews.tsx';
 import { MacroChips } from './components/MacroChips.tsx';
 import { fillMacro, keyOf, macroAction, macrosFor, type Macro } from '../../src/shared/macros.ts';
 import { BoardListView, BoardThreadPage } from './components/BoardView.tsx';
+import { OutboxView } from './components/OutboxView.tsx';
 import { boardChip, connectionMark } from './boardMarks.ts';
 import { parseThreadOpenId, threadFromHash, threadHash, threadOpenId } from './boardView.ts';
 import { Named, sessionColour } from './components/ProjectName.tsx';
 import { NameEditor } from './components/NameEditor.tsx';
 import { siblingOrder } from './sidebarOrder.ts';
 import { useSidebarDrag } from './sidebarDrag.ts';
-import { EFFORT_LABEL, effortChoices, effortShown, groupActions, modelChoices, opensMenu, projectEffort, sessionActions } from './sidebarMenu.ts';
+import { EFFORT_LABEL, effortChoices, effortShown, groupActions, isReplacedManager, modelChoices, opensMenu, projectEffort, sessionActions } from './sidebarMenu.ts';
 import { RowMenu, type MenuEntry } from './components/RowMenu.tsx';
 import { copyText } from './components/Markdown.tsx';
 import { settingsOf, toApi } from './projects/projectSettings.ts';
@@ -56,8 +66,12 @@ import { deskStepsInto, isDeskView, leaveShots } from './deskNav.ts';
 import { backToList, deskFallback, phoneClass, type ListSteps } from './phonePane.ts';
 import { NARROW_QUERY } from './sidebarSize.ts';
 import { useDraft } from './useDraft.ts';
+import { readDraft, writeDraft } from './drafts.ts';
+import { dropProblem, dropToken, insertAt, splitDropped } from './drops.ts';
 import { useStableCallback } from './useStableCallback.ts';
-import { canInterrupt, escapeClosesMenu, isToolCallsKey, MCP_STATUS_LABEL, sessionControls, showsMcp, TOOL_CALLS_KEY } from './sessionMenu.ts';
+import { canInterrupt, escapeClosesMenu, isSearchKey, isToolCallsKey, MCP_STATUS_LABEL, SEARCH_KEY, sessionControls, showsMcp, TOOL_CALLS_KEY } from './sessionMenu.ts';
+import { ChatSearch } from './components/ChatSearch.tsx';
+import type { SearchHit } from '../../src/shared/message-text.ts';
 import { formatTokens, LimitMeters, pct, prLabel } from './usage/charts.tsx';
 import { contextShare } from './usage/SessionsTab.tsx';
 import { SessionUsagePanel } from './usage/SessionUsage.tsx';
@@ -73,8 +87,10 @@ import { nameTint, withChatsColour } from './nameTint.ts';
 import { LockdownFrame } from './components/LockdownFrame.tsx';
 import { frameLevel, LOCK_HINT } from './lockdownFrame.ts';
 import { useLedung, type Connection } from './useLedung.ts';
-import { STATUS_LABEL, statusLook } from './sessionStatus.ts';
+import { statusLabel, statusLook } from './sessionStatus.ts';
 import { useNotifications } from './useNotifications.ts';
+import { followFramingApp, isMacLike, newWindowTitle, openNewWindow, type NewWindowHost } from './newWindow.ts';
+import { desktopRestart, RESTART_LINE, type DesktopUpdateHost } from './desktopUpdate.ts';
 import { formatBytes, formatCores, MachinePanel, PRIORITY_LABEL } from './usage/MachinePanel.tsx';
 import { usePlainTyping } from './usePlainTyping.ts';
 import { coarsePointer } from './coarsePointer.ts';
@@ -89,10 +105,9 @@ import { fetchesArchived } from '../../src/shared/hello-sessions.ts';
 import { computerFrame, computerStyle, frameAnswer, inFrame, shownComputerOf } from './computerFrame.ts';
 import { ComputerFrames, ComputerTabs } from './components/ComputerTabs.tsx';
 import { useComputerLink } from './useComputerLink.ts';
-import { useInstallApp } from './useInstallApp.ts';
+import { setDesktopHere, useInstallApp } from './useInstallApp.ts';
 import { InstallNotice } from './components/InstallApp.tsx';
 import { ShortcutNotice } from './components/Shortcuts.tsx';
-import { StepQuestionsPicker } from './components/StepQuestionsPicker.tsx';
 import { CheckInNotice } from './components/CheckIn.tsx';
 import { caretPoint, MaskedSecret, SecretChips, SecretEditor, SelectionKey, SessionSecretsMenu } from './components/SecretLock.tsx';
 import { chipsFor, insertToken, lockInDraft, lockRange, renameToken } from './secretLock.ts';
@@ -100,6 +115,9 @@ import { useSessionSecrets } from './useSessionSecrets.ts';
 import { suggestSecretName } from '../../src/shared/secrets.ts';
 import { errorText, isStalePageError } from './pageError.ts';
 import { guardFor, heldRecently, noteHeld, setLeaveGuard, workflowFromHash, workflowHash } from './flowNav.ts';
+import { asideCount, badgeTitle, type WaitingFocus } from './waitingFocus.ts';
+import { accountChip, assistantName, composerTo } from './sessionAgent.ts';
+import { profileChip } from './profileChip.ts';
 
 /** Shown in a frame on another computer's page (issue #241): fixed for the page's life. */
 const IN_FRAME = inFrame();
@@ -111,6 +129,8 @@ if (IN_FRAME) {
     if (answer) window.parent.postMessage(answer, e.origin);
   });
 }
+// New window in a linked computer's tab (#454): the page around this one opens it, where that page is the app's.
+if (IN_FRAME) followFramingApp();
 
 const MODE_LABEL: Record<PermissionMode, string> = {
   default: 'Ask',
@@ -134,7 +154,7 @@ const MODE_HINT: Record<PermissionMode, string> = {
  * group of Settings' Ledung tab ("settings:<group>", issue #365) or of the Chats tab ("chats:<group>", #366). "accounts"
  * is the old Accounts page, now in Settings → Claude & usage.
  */
-const VIEWS = ['waiting', 'usage', 'overview', 'board', 'settings', 'add', 'accounts', 'chat', 'chats'];
+const VIEWS = ['waiting', 'usage', 'overview', 'board', 'outbox', 'settings', 'add', 'accounts', 'chat', 'chats', 'setup'];
 
 const isSessionId = (id: string | null) => !!id && !VIEWS.includes(id) && !id.includes(':');
 
@@ -177,7 +197,7 @@ function viewFromHash(): string | null {
   if (question) return `q:${question[1]}`;
   const thread = threadFromHash(location.hash);
   if (thread) return threadOpenId(thread.repo, thread.id);
-  const view = location.hash.match(/^#\/(waiting|usage|overview|board|settings|add|accounts|chat|chats)$/);
+  const view = location.hash.match(/^#\/(waiting|usage|overview|board|outbox|settings|add|accounts|chat|chats|setup)$/);
   if (view) return view[1]!;
   const group = location.hash.match(/^#\/(settings|chats)\/([a-z]+)$/);
   if (group) return `${group[1]}:${group[2]}`;
@@ -246,6 +266,12 @@ export function App() {
   // The whole address, so moving between a conversation and the same conversation at a question renders too.
   const [hash, setHash] = useState(location.hash);
   const ledung = useLedung(isSessionId(openId) ? openId : null);
+  // Ledung was updated and the desktop app this page is in runs the old code (#408): it restarts once no window is in
+  // sight, asked again at each hello while the core still says so; the banner's Restart window does it now.
+  const desktopUpdate = useMemo(() => desktopRestart(window as unknown as DesktopUpdateHost, ledung.desktopApp), [ledung.desktopApp]);
+  useEffect(() => desktopUpdate?.(false), [desktopUpdate]);
+  /** The browser-fallback line the person dismissed (#408); a new line shows again. */
+  const [noticeDismissed, setNoticeDismissed] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   // The other computer (by id) whose page shows here (issue #241), null for this one's; and those opened so far, kept loaded.
   const [shownComputer, setShownComputer] = useState<string | null>(null);
@@ -397,11 +423,13 @@ export function App() {
   const permissions = useMemo(() => Object.values(ledung.permissions), [ledung.permissions]);
   const waiting = waitingCount(questions, permissions) + ledung.newComputers.length + ledung.linkPairings.length;
   const installApp = useInstallApp();
+  // "Open in the Ledung app" instead of installing the page, on this computer with the app made (#409).
+  useEffect(() => setDesktopHere(ledung.desktopAppHere), [ledung.desktopAppHere]);
   const notify = useNotifications({ loaded: ledung.loaded, questions, permissions, sessions: ledung.sessions, usageStops: ledung.usageStops, onOpenSession: open });
 
   // The count in the tab title, visible from another tab or the phone's tab switcher.
   useEffect(() => {
-    document.title = waiting ? `(${waiting}) Project Ledung` : 'Project Ledung';
+    document.title = pageTitle(waiting);
   }, [waiting]);
 
   const pendingBySession = useMemo(() => {
@@ -409,6 +437,13 @@ export function App() {
     for (const p of permissions) if (p.status === 'pending') counts[p.sessionId] = (counts[p.sessionId] ?? 0) + 1;
     // Ledung also lists pending prompts addressed to managers; the badge counts them on the session that asked.
     for (const q of questions) if (q.status === 'open') counts[q.sessionId] = (counts[q.sessionId] ?? 0) + 1;
+    return counts;
+  }, [permissions, questions]);
+  // Of those, what is addressed to a manager: not in Waiting for you, so a badge's tooltip says so (issue #322).
+  const withManagerBySession = useMemo(() => {
+    const counts: Record<string, number> = {};
+    for (const p of permissions) if (p.status === 'pending' && p.addressedTo !== 'user') counts[p.sessionId] = (counts[p.sessionId] ?? 0) + 1;
+    for (const q of questions) if (q.status === 'open' && q.addressedTo !== 'user') counts[q.sessionId] = (counts[q.sessionId] ?? 0) + 1;
     return counts;
   }, [permissions, questions]);
 
@@ -431,22 +466,26 @@ export function App() {
     const info = text || !helper?.sessionId ? await api.openHelper(text) : helper;
     if (info.sessionId) open(info.sessionId);
   });
-  const newProject = () => openHelper('I want to create a new project');
+  // The helper runs on Claude Code (issue #612): without it, New project is the plain form.
+  const noHelper = !!ledung.claudeProblem;
+  const newProject = () => (noHelper ? Promise.resolve(open('add')) : openHelper('I want to create a new project'));
   // While the helper sets up, the page opens on its chat when nothing else is asked for, so leaving and coming back
   // continues there; once per page load.
   const openedSetup = useRef(false);
+  // Without Claude Code the steps are the setup page's forms (issue #612): it opens the same way.
+  const setupPlace = helper?.setup.phase === 'forms' ? 'setup' : helper?.setup.phase === 'helper' ? helper.sessionId : null;
   useEffect(() => {
-    if (openedSetup.current || helper?.setup.phase !== 'helper' || !helper.sessionId) return;
+    if (openedSetup.current || !setupPlace) return;
     openedSetup.current = true;
-    if (openId === null) open(helper.sessionId);
+    if (openId === null) open(setupPlace);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [helper?.setup.phase, helper?.sessionId]);
-  const inSetup = helper?.setup.phase === 'helper';
+  }, [setupPlace]);
+  const inSetup = helper?.setup.phase === 'helper' || helper?.setup.phase === 'forms';
   // Back from "Do it myself instead" (acceptance round 1, check 18): the way back while the setup runs; gone once there.
-  const inHelper = !!helper?.sessionId && openId === helper.sessionId;
+  const inHelper = !!setupPlace && openId === setupPlace;
   if (inHelper || !inSetup) clearBackToSetup();
-  const backToSetup = inSetup && !inHelper && backToSetupMarked() && helper?.sessionId
-    ? <div className="banner install back-to-setup"><button className="small primary" onClick={() => { clearBackToSetup(); open(helper.sessionId!); }}>✦ Back to the setup</button><span className="muted">{`Step ${Math.min(helper.setup.index, helper.setup.total)} of ${helper.setup.total}`}</span></div>
+  const backToSetup = inSetup && !inHelper && backToSetupMarked() && setupPlace
+    ? <div className="banner install back-to-setup"><button className="small primary" onClick={() => { clearBackToSetup(); open(setupPlace); }}>✦ Back to the setup</button><span className="muted">{`Step ${Math.min(helper!.setup.index, helper!.setup.total)} of ${helper!.setup.total}`}</span></div>
     : null;
 
   // The pages inside the Settings frame (issue #365): the Ledung, Chats and project tabs, each with its side menu of
@@ -456,17 +495,17 @@ export function App() {
   const settingsBody: ((update: UpdateState) => ReactNode) | null =
     settingsTab === 'ledung' ? (update) => (
       <SettingsView view={openId!} update={update} run={run} board={ledung.board} remote={ledung.remote} throughPublicName={ledung.throughPublicName} newComputers={ledung.newComputers} projects={ledung.projects} computers={ledung.computers} sessions={ledung.sessions}
-        accounts={ledung.accounts} accountChoices={ledung.accountChoices} defaultIdentity={ledung.defaultIdentity} accountProblems={ledung.accountProblems} usageStops={ledung.usageStops} macros={ledung.macros} canRestart={ledung.canRestart} source={ledung.source} config={ledung.configStatus} hellos={ledung.hellos} notify={notify} onOpen={open} helper={ledung.helper} />
+        accounts={ledung.accounts} accountChoices={ledung.accountChoices} defaultIdentity={ledung.defaultIdentity} accountProblems={ledung.accountProblems} signInCommands={ledung.signInCommands} onThisComputer={ledung.onThisComputer} claudeUpdate={ledung.claudeUpdate} usageStops={ledung.usageStops} codex={ledung.codex} limits={ledung.limits} macros={ledung.macros} canRestart={ledung.canRestart} source={ledung.source} config={ledung.configStatus} hellos={ledung.hellos} notify={notify} onOpen={open} helper={ledung.helper} />
     ) : settingsTab === 'add' ? () => (
       <>
-        <p className="helper-offer">✦ <button className="link-button" onClick={() => void newProject()}>Let the Ledung Helper set it up with you</button> <span className="muted">, or fill in the form below.</span></p>
+        {!noHelper && <p className="helper-offer">✦ <button className="link-button" onClick={() => void newProject()}>Let the Ledung Helper set it up with you</button> <span className="muted">, or fill in the form below.</span></p>}
         <AddProjectView run={run} accounts={ledung.accounts} defaultAccount={ledung.accountChoices.newProjects} profiles={ledung.profiles} lockdownB={ledung.lockdownB} onAdded={(p) => open(p.managerId ?? `p:${p.name}`)} />
       </>
     ) : settingsTab === 'chats' ? () => (
       <ChatsSettingsView view={openId!} chats={ledung.chats} run={run} onOpen={open} />
     ) : settingsProject ? () => (
       // Keyed by the project, not the group, so what is typed stays while moving between the tab's groups.
-      <ProjectSettingsView key={settingsProject.name} view={openId!} board={ledung.board} projects={ledung.projects} project={settingsProject} run={run} accounts={ledung.accounts} profiles={settingsProject.profileNames ?? ledung.profiles} lockdownB={ledung.lockdownB} onOpen={open} onRemoved={() => open(null)} onRenamed={reopen} onWorkflow={() => open(`wf:${settingsProject.name}`)} />
+      <ProjectSettingsView key={settingsProject.name} view={openId!} board={ledung.board} projects={ledung.projects} project={settingsProject} run={run} accounts={ledung.accounts} profiles={settingsProject.profileNames ?? ledung.profiles} lockdownB={ledung.lockdownB} userName={ledung.userName} codex={!!ledung.codex?.enabled} onOpen={open} onRemoved={() => open(null)} onRenamed={reopen} onWorkflow={() => open(`wf:${settingsProject.name}`)} />
     ) : null;
 
   // The limits strip follows the selected project's account and keeps the last one over views with no project.
@@ -492,19 +531,48 @@ export function App() {
   // The sidebar is memoized (issue #233): a message or other live event that changes nothing it shows doesn't redraw
   // it. Its handlers keep their identity for that; they are only called on a click.
   const sidebarRun = useStableCallback(run);
-  const sidebarOpen = useStableCallback(open);
+  // A badge's project (issue #322) lasts while Waiting for you is open; anything else opened from the sidebar, the
+  // Waiting for you entry too, leaves it, so opening Waiting for you the usual way shows the kept filter.
+  const [waitingFocus, setWaitingFocus] = useState<WaitingFocus | null>(null);
+  useEffect(() => {
+    if (waitingFocus && !isDeskView(openId)) setWaitingFocus(null);
+  }, [openId, waitingFocus]);
+  const sidebarOpen = useStableCallback((id: string) => { setWaitingFocus(null); open(id); });
+  const sidebarOpenWaiting = useStableCallback((focus: WaitingFocus) => { setWaitingFocus(focus); open('waiting'); });
+  // A permission prompt's line in a manager's chat (issue #350): Waiting for you on what that session asked, as its badge;
+  // one with the manager, which Waiting for you doesn't list, opens the session's chat where its prompt is (re-review, 2).
+  const openWaitingFor = useStableCallback((sessionId: string, inChat?: boolean) => {
+    if (inChat && index.byId.has(sessionId)) { sidebarOpen(sessionId); return; }
+    const s = index.byId.get(sessionId);
+    if (s) sidebarOpenWaiting({ project: s.project, sessions: [s.id], from: s.title });
+    else open('waiting');
+  });
   const sidebarCloseSettings = useStableCallback(closeSettings);
   // The helper's entry and New project, stable so the memoized sidebar isn't drawn again for them (issue #233).
   const sidebarOpenHelper = useStableCallback(() => void openHelper());
   const sidebarNewProject = useStableCallback(() => void newProject());
-  const sidebarStart = useStableCallback((project: string, profile?: string) => run(async () => open((await api.start(project, profile)).id)));
+  const sidebarStart = useStableCallback((project: string, profile?: string, provider?: ProviderId) => run(async () => open((await api.start(project, profile, provider)).id)));
 
+  // On a phone they fold to one line you can tap (issue #692); elsewhere they show as before.
   const banners = (
-    <>
-      {ledung.updated && (
+    <BannerFold>
+      {/* In the made desktop app after an update (#408) the window restarts instead: a reload would keep the old app. */}
+      {desktopUpdate ? (
+        <div className="banner updated">
+          <span>{RESTART_LINE}</span>
+          <button className="small primary" onClick={() => desktopUpdate(true)}>Restart window</button>
+        </div>
+      ) : ledung.updated && (
         <div className="banner updated">
           <span>Ledung was updated — reload</span>
           <button className="small primary" onClick={() => location.reload()}>Reload</button>
+        </div>
+      )}
+      {/* Why the browser opened instead of the desktop app (#408), when no terminal showed it. */}
+      {ledung.desktopApp?.notice && ledung.desktopApp.notice !== noticeDismissed && (
+        <div className="banner updated">
+          <span>{ledung.desktopApp.notice}</span>
+          <button className="small" onClick={() => setNoticeDismissed(ledung.desktopApp?.notice ?? null)}>Dismiss</button>
         </div>
       )}
       {ledung.away && awayBannerShown(ledung.away, session) && <AwayBanner away={ledung.away} run={run} />}
@@ -513,8 +581,6 @@ export function App() {
       {backToSetup}
       {/* During the setup the helper shows these as steps of their own. */}
       {!inSetup && <ShortcutNotice run={run} />}
-      {/* The first-run picker for workflow-step questions (#293) comes after the setup too. */}
-      {!inSetup && <StepQuestionsPicker run={run} />}
       {!inSetup && <CheckInNotice run={run} />}
       {ledung.usageStops.filter((s) => s.holding).map((s) => (
         <div key={`${s.account}:${s.kind}`} className="banner updated">
@@ -523,14 +589,32 @@ export function App() {
           <button className="small" onClick={() => open(bannerView('usageStop'))}>Settings</button>
         </div>
       ))}
-      {/* Claude Code missing or too old (issue #341): how to install or update it, and Check again once done. */}
-      {ledung.claudeProblem && (
+      {/* Claude Code missing or too old (issue #341): how to install or update it, and Check again once done. Not while
+          Codex runs this computer's sessions in its place (issue #612): Settings → Claude Code still says how. */}
+      {ledung.claudeProblem && !(ledung.codex?.enabled && ledung.codex.signedIn === true && !ledung.claudeCanUpdate) && (
         <div className="banner updated signin" role="alert">
-          <span><ProblemText text={ledung.claudeProblem} /></span>
-          <CheckAgain check={async () => !!(await api.checkSignIn()).claudeProblem} />
+          <BannerSteps text={ledung.claudeProblem} />
+          {ledung.claudeCanUpdate && <ClaudeUpdateButton update={ledung.claudeUpdate} primary />}
+          <CheckAgain primary={!ledung.claudeCanUpdate} check={async () => !!(await api.checkSignIn()).claudeProblem} />
           <button className="small" onClick={() => open(bannerView('claudeProblem'))}>Settings</button>
+          <ClaudeUpdateResult update={ledung.claudeUpdate} />
           {/* Every place it tried (#455), so a "not found" can be acted on. */}
           {ledung.claudeLooked.length > 0 && <LookedList looked={ledung.claudeLooked} />}
+        </div>
+      )}
+      {/* Claude Code behind the version Ledung was built with (#540): sessions start; one press updates it. */}
+      {!ledung.claudeProblem && ledung.claudeWarning && (
+        <div className="banner updated" role="status">
+          <BannerSteps text={ledung.claudeWarning} />
+          {ledung.claudeCanUpdate && <ClaudeUpdateButton update={ledung.claudeUpdate} primary />}
+          <button className="small" onClick={() => open(bannerView('claudeProblem'))}>Settings</button>
+          <ClaudeUpdateResult update={ledung.claudeUpdate} />
+        </div>
+      )}
+      {/* The update's result stays a while after the warning went, so a press is never left without an answer. */}
+      {!ledung.claudeProblem && !ledung.claudeWarning && ledung.claudeUpdate?.state === 'done' && ledung.claudeUpdate.endedAt && Date.now() - ledung.claudeUpdate.endedAt < 10 * 60_000 && (
+        <div className="banner updated" role="status">
+          <ClaudeUpdateResult update={ledung.claudeUpdate} />
         </div>
       )}
       {/* A changed config file that was refused (issue #353): the settings in use stay. */}
@@ -543,8 +627,8 @@ export function App() {
       {/* Claude Code not signed in for an account in use (issue #333): how to, and Check again once done. */}
       {ledung.signedOut.map((s) => (
         <div key={`signin:${s.account}`} className="banner updated signin">
-          {/* What to type is between backticks in the help: shown as code. */}
-          <span>{s.help.split('`').map((part, i) => (i % 2 ? <code key={i}>{part}</code> : part))}</span>
+          {/* Numbered steps, each command on a line of its own, folded to one line; "Open a terminal for me" beside step 1's (#550). */}
+          <BannerSteps text={s.help} first={s.terminal && ledung.onThisComputer ? <OpenTerminalButton account={s.account} /> : undefined} />
           <CheckAgain check={async () => !!(await api.checkSignIn()).signedOut?.some((o) => o.account === s.account)} />
           {s.account !== 'default' && <button className="small" onClick={() => open('settings:claude')}>Accounts</button>}
         </div>
@@ -554,7 +638,7 @@ export function App() {
           {error} <span className="muted">(click to dismiss)</span>
         </div>
       )}
-    </>
+    </BannerFold>
   );
 
   // The computer tabs, and the remote frame when this page came through the public name (issue #232). Another
@@ -572,7 +656,7 @@ export function App() {
     return (
       <div className="page setup-page">
         {error && <div className="banner error" onClick={() => setError(null)}>{error} <span className="muted">(click to dismiss)</span></div>}
-        <SetupScreens helper={helper} run={run} />
+        <SetupScreens helper={helper} run={run} here={ledung.onThisComputer} />
       </div>
     );
   }
@@ -591,6 +675,7 @@ export function App() {
           projects={ledung.projects}
           chats={ledung.chats}
           pending={pendingBySession}
+          withManager={withManagerBySession}
           waiting={waiting}
           limits={ledung.limits}
           usageStops={ledung.usageStops}
@@ -604,6 +689,7 @@ export function App() {
           onCloseSettings={sidebarCloseSettings}
           profiles={ledung.profiles}
           onStart={sidebarStart}
+          codex={ledung.codex}
           connection={ledung.connection}
           board={ledung.board}
           workflows={ledung.workflows}
@@ -612,6 +698,7 @@ export function App() {
           questions={ledung.questions}
           helper={ledung.helper}
           onOpenHelper={sidebarOpenHelper}
+          onOpenWaiting={sidebarOpenWaiting}
           onNewProject={sidebarNewProject}
         />
         {!noSidebar && <SidebarResizer />}
@@ -633,6 +720,7 @@ export function App() {
           ) :  isDeskView(openId) ? (
             <WaitingView
               questions={questions}
+              onLoadHistory={ledung.loadHistory}
               permissions={permissions}
               sessions={ledung.sessions}
               projects={ledung.projects}
@@ -644,14 +732,20 @@ export function App() {
               onGoToConversation={goToConversation}
               onGoToMessage={goToMessage}
               onClose={closeDesk}
+              onList={toList}
               onLeaveShots={leaveShotsView}
               sidebarHidden={sidebarHidden}
               onToggleSidebar={toggleSidebar}
               newComputers={ledung.newComputers}
               orders={ledung.orders}
               linkPairings={ledung.linkPairings}
+              throughPublicName={ledung.throughPublicName}
               run={run}
+              focus={waitingFocus}
+              onClearFocus={() => setWaitingFocus(null)}
             />
+          ) : openId === 'outbox' ? (
+            <OutboxView projects={ledung.projects} onOpen={open} />
           ) : openId === 'board' ? (
             <BoardListView board={ledung.board} onOpen={open} onOpenSettings={() => open(bannerView('board'))} />
           ) : parseThreadOpenId(openId) ? (
@@ -661,7 +755,9 @@ export function App() {
               {settingsBody}
             </SettingsFrame>
           ) : openId === 'chat' ? (
-            <NewChatView chats={ledung.chats} profiles={ledung.profiles} accounts={ledung.accounts} defaultAccount={ledung.accountChoices.chats} run={run} onStarted={open} />
+            <NewChatView chats={ledung.chats} profiles={ledung.profiles} accounts={ledung.accounts} defaultAccount={ledung.accountChoices.chats} codex={ledung.codex} claudeMissing={noHelper} run={run} onStarted={open} />
+          ) : openId === 'setup' && helper ? (
+            <SetupFormsView helper={helper} projects={ledung.projects} run={run} onOpen={open} />
           ) : openId?.startsWith('a:') ? (
             <ArchivedView
               key={openId}
@@ -678,6 +774,7 @@ export function App() {
                   project={openId.slice(3)}
                   liveRuns={ledung.runs[openId.slice(3)]}
                   connected={ledung.hellos}
+                  sessions={ledung.sessions}
                   // The flow it shows is in the address (#447): each one opened is a step Back and Forward go through.
                   shownFlow={workflowFromHash(hash)?.flow ?? null}
                   onShowFlow={(name) => { location.hash = workflowHash(openId.slice(3), name); }}
@@ -695,7 +792,7 @@ export function App() {
               </Suspense>
             </LoadFailed>
           ) : openId?.startsWith('p:') && ledung.projects.some((p) => p.name === openId.slice(2)) ? (
-            <ProjectStartView key={openId} project={ledung.projects.find((p) => p.name === openId.slice(2))!} run={run} onStarted={open} />
+            <ProjectStartView key={openId} project={ledung.projects.find((p) => p.name === openId.slice(2))!} run={run} onStarted={open} codex={!!ledung.codex?.enabled} />
           ) : session ? (
             <SessionView
               key={session.id}
@@ -705,8 +802,10 @@ export function App() {
               run={run}
               focusQuestion={conversationFromHash(hash)?.questionId ?? null}
               focusMessage={messageFromHash(hash)?.messageId ?? null}
+              focusTool={!!messageFromHash(hash)?.tool}
               cameFrom={deskState().ledungFrom ?? null}
               onOpenQuestion={(id) => open(`q:${id}`)}
+              onOpenWaitingFor={openWaitingFor}
               onOpenBoardThread={(repo, id) => open(threadOpenId(repo, id))}
               onOpenWorkflow={(project) => open(`wf:${project}`)}
               onBack={toList}
@@ -714,10 +813,10 @@ export function App() {
             />
           ) : (
             <div className="empty">
-              <h1>Project Ledung</h1>
+              <h1>{PRODUCT_NAME}</h1>
               <p>{ledung.projects.length ? 'Open a project on the left to talk to its manager.' : 'No projects yet. Add one to start talking to its manager.'}</p>
               <div className="empty-actions">
-                {!ledung.projects.length && <button className="primary" onClick={() => void newProject()}>✦ New project with the helper</button>}
+                {!ledung.projects.length && !noHelper && <button className="primary" onClick={() => void newProject()}>✦ New project with the helper</button>}
                 {!ledung.projects.length && <button onClick={() => open('add')}>Add a project</button>}
                 <button onClick={() => open('chat')}>New chat</button>
                 <button onClick={() => open('settings')}>Settings</button>
@@ -772,8 +871,10 @@ const Sidebar = memo(function Sidebar(props: {
   onCloseSettings: () => void;
   /** The session profiles there are, "full" first (#20); a project's own list is on it (#298). */
   profiles: string[];
-  /** profile left out: the project's. */
-  onStart: (project: string, profile?: string) => void;
+  /** profile left out: the project's; provider 'codex': a Codex session (issue #580). */
+  onStart: (project: string, profile?: string, provider?: ProviderId) => void;
+  /** Codex on this computer (issue #580): New Codex session, and a Codex session's model and effort lists. */
+  codex: CodexStatus | null;
   connection: Connection;
   board: BoardStatus | null;
   /** Which projects have a workflow, their runs and the open questions, for each one's Workflow button (#289). */
@@ -785,6 +886,10 @@ const Sidebar = memo(function Sidebar(props: {
   /** The Ledung Helper (docs/steps/ledung-helper.md): its entry under Chats, and New project in a heading's menu. */
   helper: HelperInfo | null;
   onOpenHelper: () => void;
+  /** A row's question badge (issue #322): Waiting for you on its project. */
+  onOpenWaiting: (focus: WaitingFocus) => void;
+  /** Per session, its open questions and prompts addressed to a manager (in pending too): for the badge's tooltip. */
+  withManager: Record<string, number>;
   onNewProject: () => void;
 }) {
   // A tree per project: the project, its manager with the sessions it runs, then sessions started
@@ -872,10 +977,12 @@ const Sidebar = memo(function Sidebar(props: {
     const projectDefault = (s.role === 'manager' && project?.managerModel) || project?.model;
     const entries: MenuEntry[] = [];
     const act = (label: string, onPick: () => void, more: { hint?: string; ask?: { question: string; yes: string } } = {}) => entries.push({ kind: 'item', label, onPick, ...more });
-    for (const a of sessionActions(s, !!project && !!props.workflows[s.project])) {
+    for (const a of sessionActions({ ...s, replaced: isReplacedManager(s, props.projects) }, !!project && !!props.workflows[s.project])) {
       if (a === 'model') {
         // One row, "Model ▸ Haiku", opening the choices (Simon, 2026-11-08).
-        const choices = modelChoices(s.requestedModel);
+        // A Codex session's lists are Codex's own (issue #580), without the project's Claude defaults.
+        const codex = s.provider === 'codex' ? { models: props.codex?.models ?? [], model: s.requestedModel ?? s.model } : undefined;
+        const choices = modelChoices(s.requestedModel, codex?.models);
         entries.push({ kind: 'separator' }, {
           kind: 'submenu',
           label: 'Model',
@@ -883,20 +990,20 @@ const Sidebar = memo(function Sidebar(props: {
           note: s.status === 'ended' ? 'When it is resumed' : 'From its next reply',
           entries: choices.map((m) => ({
             kind: 'radio' as const,
-            label: m.model === null && projectDefault ? `${m.label} (${projectDefault})` : m.label,
+            label: m.model === null && projectDefault && !codex ? `${m.label} (${projectDefault})` : m.label,
             checked: m.model === s.requestedModel,
-            onPick: () => void props.run(() => api.setModel(s.id, m.model as ModelChoice | null)),
+            onPick: () => void props.run(() => api.setModel(s.id, m.model)),
           })),
         });
         // Effort beside the model (issue #202), the same way: "Effort ▸ High".
-        const effortDefault = projectEffort(project, s.role);
+        const effortDefault = codex ? null : projectEffort(project, s.role);
         const asked = s.requestedEffort ?? null;
         entries.push({
           kind: 'submenu',
           label: 'Effort',
           value: asked ? EFFORT_LABEL[asked] : 'Default',
           note: s.status === 'ended' ? 'When it is resumed' : 'From its next reply',
-          entries: effortChoices().map((e) => ({
+          entries: effortChoices(codex).map((e) => ({
             kind: 'radio' as const,
             label: e.effort === null && effortDefault ? `${e.label} (${EFFORT_LABEL[effortDefault]})` : e.label,
             checked: e.effort === asked,
@@ -942,8 +1049,19 @@ const Sidebar = memo(function Sidebar(props: {
     const project = g.project;
     // The accounts it can run on, as Settings offers them: login folders only on this computer, not in a container.
     const accounts = [{ name: '', label: "This computer's own login" }, ...(project?.runner === 'docker' ? [] : props.accounts.map((a) => ({ name: a.name, label: a.name })))];
-    return groupActions(kind, !!project && !!props.workflows[name], all.every((n) => folded.includes(n)), accounts.length).map((a): MenuEntry => {
-      if (a === 'newSession') return { kind: 'item', label: 'New session', onPick: () => newSession(name, project?.profileNames ?? props.profiles) };
+    return groupActions(kind, !!project && !!props.workflows[name], all.every((n) => folded.includes(n)), accounts.length, !!props.codex?.enabled).map((a): MenuEntry => {
+      // New session runs the project's own agent (issue #612), named to the server as always (pageStartProvider); the
+      // other agent is the second entry. A Codex one takes the project's profile for its role, which gives it its MCP
+      // servers (issue #610); no picker for it here.
+      const codexProject = project?.agent === 'codex';
+      const claudeSession = () => newSession(name, project?.profileNames ?? props.profiles);
+      const codexSession = () => props.onStart(name, undefined, 'codex');
+      if (a === 'newSession') return codexProject
+        ? { kind: 'item', label: 'New session', hint: "Runs Codex, the project's agent", onPick: codexSession }
+        : { kind: 'item', label: 'New session', onPick: claudeSession };
+      if (a === 'newCodexSession') return codexProject
+        ? { kind: 'item', label: 'New Claude Code session', hint: "Runs Anthropic's Claude Code instead of Codex", onPick: claudeSession }
+        : { kind: 'item', label: 'New Codex session', hint: "Runs OpenAI's Codex instead of Claude Code", onPick: codexSession };
       if (a === 'account' && project) {
         const current = project.account ?? '';
         return {
@@ -1008,6 +1126,17 @@ const Sidebar = memo(function Sidebar(props: {
   const shows = compactRows(compact);
   // "Archived (N)" at the end of each group, when switched on in Settings (#157, #95).
   const [archivedShown] = useArchivedLink();
+  // A row's count of open questions and prompts, a button of its own beside the row's (no button inside a button), so
+  // a click opens Waiting for you on the row's project and never the chat too (issue #322).
+  const countBadge = (count: number, focus: WaitingFocus) => {
+    if (!count) return null;
+    const title = badgeTitle(count, focus.project, asideCount(focus, props.withManager, (id) => props.index.byId.get(id)?.project ?? ''));
+    return (
+      <button className="badge-button" title={title} aria-label={title} onClick={() => props.onOpenWaiting(focus)}>
+        <span className="badge">{count}</span>
+      </button>
+    );
+  };
   // The caret sits beside the row's button, not in it (no button inside a button), and carries no data-drag.
   const item = ({ s, depth, drag: group, hidden, folds, folded: isFolded }: FoldedRow<Row>) => {
     const time = `${formatTime(s.createdAt)}${s.backgroundTasks > 0 ? ` · ${s.backgroundTasks} in background` : ''}`;
@@ -1048,26 +1177,31 @@ const Sidebar = memo(function Sidebar(props: {
         ) : (
         <button
           className={`session-item${s.id === props.openId ? ' open' : ''}${depth ? ' child' : ''}${drag?.id === s.id ? ' dragging' : ''}${rowStatus(dotShown, s).ended ? ' ended-row' : ''}`}
-          title={rowTooltip(compact, rowStatus(dotShown, s).tooltip, time, usage)}
+          title={rowTooltip(compact, rowStatus(dotShown, s).tooltip, time, usage, switchTooltip(s))}
           onClick={() => props.onOpen(s.id)}
           onDoubleClick={() => setRenaming(s.id)}
           data-drag={group ?? undefined}
           data-drag-id={group ? s.id : undefined}
         >
-          {rowStatus(dotShown, s).dot && <span className={`dot ${waitingToStart(props.machine, s) ? 'queued' : statusLook(s)}`} title={waitingToStart(props.machine, s) ? 'Waiting to start' : STATUS_LABEL[s.status]} />}
+          {rowStatus(dotShown, s).dot && <span className={`dot ${waitingToStart(props.machine, s) ? 'queued' : statusLook(s)}`} title={waitingToStart(props.machine, s) ? 'Waiting to start' : waitingForReservation(props.machine, s) && s.status === 'idle' ? 'Waiting for its reservation' : statusLabel(s)} />}
           <span className="session-text">
-            <span className="session-title">{s.role === 'manager' && <span className="chip">Manager</span>} <Named colour={sessionColour(s, withChatsColour(props.projects, props.chats))}>{s.title}</Named></span>
+            <span className="session-title">{s.role === 'manager' && <span className="chip">Manager</span>}{s.provider === 'codex' && <span className="chip" title="Runs OpenAI's Codex">Codex</span>} <Named colour={sessionColour(s, withChatsColour(props.projects, props.chats))}>{s.title}</Named></span>
             {shows.time && <span className="session-sub">{time}</span>}
             {shows.usage && usage && <span className="session-sub usage-line">{usage}</span>}
           </span>
           {(() => {
             const mode = shipMode(s, props.index.childrenOf(s.id));
-            return mode && <span className={`session-ship ${statusLook(s)}`}><SailingShip mode={mode} width={10} sizeButton={false} hideWhenSunk maxSize={shows.shipMax} /></span>;
+            // An asleep manager's sea is grey, not an ended session's red (issue #527).
+            return mode && <span className={`session-ship ${mode.kind === 'asleep' ? 'asleep' : statusLook(s)}`}><SailingShip mode={mode} width={10} sizeButton={false} hideWhenSunk maxSize={shows.shipMax} /></span>;
           })()}
           {hiddenChip(hidden, hidden?.count === 1 ? 'sub-session' : 'sub-sessions')}
-          {(props.pending[s.id] ?? 0) + (hidden?.pending ?? 0) ? <span className="badge">{(props.pending[s.id] ?? 0) + (hidden?.pending ?? 0)}</span> : null}
         </button>
         )}
+        {renaming !== s.id && countBadge((props.pending[s.id] ?? 0) + (hidden?.pending ?? 0), {
+          project: s.project, from: s.title,
+          // Folded sessions add their count to this row's, so their items are its too.
+          sessions: [s.id, ...(hidden ? props.index.childrenOf(s.id).map((c) => c.id) : [])],
+        })}
       </div>
     );
   };
@@ -1125,7 +1259,18 @@ ${moreHint}`}
 ${moreHint}`} onClick={() => props.onOpen('chat')}><Named colour={props.chats?.colour ?? null}>Chats</Named></button>
                   ) : <span className="project-name muted">{g.name}</span>}
                   {hiddenChip(g.view.project, g.view.project?.count === 1 ? 'session' : 'sessions')}
-                  {g.view.project?.pending ? <span className="badge">{g.view.project.pending}</span> : null}
+                  {countBadge(g.view.project?.pending ?? 0, { project: g.name, sessions: [], from: projectLabel(g.name) })}
+                  {g.project && (() => {
+                    // Tracker tools waiting for the field their signature goes in (issue #513 part 3): to the project's Signature.
+                    const waiting = trackerToolsWaiting(g.project.signature, g.project.trackerTools);
+                    if (!waiting.length) return null;
+                    const title = `${waiting.map((t) => t.label).join(', ')}: which field gets the signature? Opens ${g.name}'s Signature settings.`;
+                    return (
+                      <button className="badge-button" title={title} aria-label={title} onClick={() => props.onOpen(`ps:${g.name}/signature`)}>
+                        <span className="badge settings-badge">✎ {waiting.length}</span>
+                      </button>
+                    );
+                  })()}
                   {g.project && props.workflows[g.name] && (
                     <WorkflowButton
                       counts={workflowButton(props.runs[g.name] ?? [], (id) => props.questions[id]?.status === 'open')}
@@ -1188,6 +1333,20 @@ ${moreHint}`} onClick={() => props.onOpen('chat')}><Named colour={props.chats?.c
           aria-pressed={isSettingsView(props.openId)}
           onClick={() => (isSettingsView(props.openId) ? props.onCloseSettings() : props.onOpen('settings'))}
         >⚙</button>
+        {/* Another window of the page, beside the ⚙ (issue #414; icon 1, "Stacked windows", Martin, Ledung question
+            #590): the desktop app opens an app window, a browser a new window or tab. */}
+        <button
+          className="icon new-window"
+          title={newWindowTitle(isMacLike(navigator))}
+          aria-label="New window"
+          onClick={() => openNewWindow(window as unknown as NewWindowHost)}
+        >
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <path d="M7 8V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2h-3" />
+            <rect x="3" y="8" width="13" height="13" rx="2" />
+            <path d="M3 12h13" />
+          </svg>
+        </button>
         {/* Usage and the board are chips here, not buttons at the top (issue #400, Ledung question #393), on one row. The
             connection is the board chip's border, or the Usage chip's when there is no board (Ledung question #397). */}
         <span className="footer-chips">
@@ -1198,6 +1357,13 @@ ${moreHint}`} onClick={() => props.onOpen('chat')}><Named colour={props.chats?.c
           onClick={() => props.onOpen('usage')}
         >Usage{props.overview ? ` · ${formatTokens(props.overview.todayTokens)} today` : ''}</button>
         <BoardChip board={props.board} open={props.openId === 'board' || !!parseThreadOpenId(props.openId)} connection={conn} onClick={() => props.onOpen('board')} />
+        {/* The Outbox (issue #513 part 4, open choice 5a): one place across projects, next to Usage and the board. */}
+        <button
+          className={`board-chip outbox-chip-foot${props.openId === 'outbox' ? ' on' : ''}`}
+          title="Outbox: what sessions posted outside Ledung (GitHub, other trackers, the board), the last 30 days"
+          aria-pressed={props.openId === 'outbox'}
+          onClick={() => props.onOpen('outbox')}
+        >Outbox</button>
         </span>
       </div>
     </aside>
@@ -1211,11 +1377,15 @@ export function SessionView(props: {
   run: (action: () => Promise<unknown>) => Promise<void>;
   /** The question to scroll to and highlight (issue #61), or null. */
   focusQuestion: number | null;
-  /** The message to scroll to and highlight, an attached reply's (issue #369), or null. */
+  /** The message to scroll to and highlight, an attached reply's (issue #369) or a search hit's (issue #446), or null. */
   focusMessage?: number | null;
+  /** The search hit was in a tool call or its output (issue #446). */
+  focusTool?: boolean;
   /** Opened from Waiting for you with Go to conversation: where Back returns. */
   cameFrom: CameFrom | null;
   onOpenQuestion: (id: number) => void;
+  /** Opens Waiting for you on what a session asked (a permission prompt's line, issue #350). */
+  onOpenWaitingFor?: (sessionId: string, inChat?: boolean) => void;
   /** Opens a board thread in the Board view. */
   onOpenBoardThread: (repo: string, id: string) => void;
   /** Opens a project's workflow page (issue #310), from a manager's ⚙. */
@@ -1227,6 +1397,8 @@ export function SessionView(props: {
 }) {
   const { session, ledung, run } = props;
   const isHelper = session.project === HELPER;
+  const chip = accountChip(session);
+  const profileChipOf = profileChip(session);
   // The step's card waits for the helper's words on that step (acceptance round 1, 6.4 and check 14): a step moved on
   // in the page shows its card once the helper has said the new step's message.
   const waitsForPersonNow = session.status === 'idle' || session.status === 'ended';
@@ -1266,6 +1438,9 @@ export function SessionView(props: {
   }, []);
   /** The Files pane (issue #225, a test feature), and the file opened from it with the folder it is in. */
   const [pane, setPane] = useState(false);
+  // The "N refused calls" list under the header (issue #548), per session visit.
+  const [refusedOpen, setRefusedOpen] = useState(false);
+  useEffect(() => setRefusedOpen(false), [session.id]);
   const [paneFile, setPaneFile] = useState<{ stack: string[]; folder: PaneFolderKey } | null>(null);
   /** The Workflow pane (2026-11-04): one pane at a time beside the chat, so it and Files close each other. */
   const [flowPane, setFlowPane] = useState(false);
@@ -1293,7 +1468,7 @@ export function SessionView(props: {
     setFlowPane((v) => !v);
   };
   const ended = session.status === 'ended';
-  const controls = sessionControls(session);
+  const controls = sessionControls({ ...session, replaced: isReplacedManager(session, ledung.projects) });
   const lock = frameLevel(ledung.projects.find((p) => p.name === session.project));
   // The effort it runs with, beside its model (issue #202).
   const effort = effortShown(session, projectEffort(ledung.projects.find((p) => p.name === session.project), session.role));
@@ -1305,8 +1480,43 @@ export function SessionView(props: {
   const loadEarlier = useCallback(() => run(ledung.loadEarlier), [ledung.loadEarlier]);
   const titleOf = useCallback((id: string) => index.byId.get(id)?.title ?? 'unknown', [index]);
   const openQuestion = useStableCallback(props.onOpenQuestion);
+  const openWaitingFor = useStableCallback((id: string, inChat?: boolean) => props.onOpenWaitingFor?.(id, inChat));
   const boardRepo = ledung.board?.projects[session.project]?.repo;
   const openBoardThread = useStableCallback((id: string) => props.onOpenBoardThread(boardRepo!, id));
+
+  /** Shows tool calls, remembered like the switch: a search hit in one is jumped to (issue #446). */
+  const showTools = useStableCallback(() => {
+    if (showTechnical) return;
+    try {
+      localStorage.setItem(`ledung.technical.${session.id}`, '1');
+    } catch {
+      // Not remembered; fine.
+    }
+    setShowTechnical(true);
+  });
+  /** The conversation search (issue #446): open, hidden on a phone after a jump (kept with its results), or closed. */
+  const [search, setSearch] = useState<'open' | 'hidden' | null>(null);
+  useEffect(() => setSearch(null), [session.id]);
+  const loadBackTo = useCallback((id: number) => ledung.loadBackTo(id), [ledung.loadBackTo]);
+  const loadBackInChat = useCallback((id: number) => void ledung.loadBackTo(id), [ledung.loadBackTo]);
+  const jumpToHit = (hit: SearchHit) => {
+    if (hit.technical) showTools();
+    const to = messageHash(session.id, hit.messageId, hit.technical);
+    // The same hit again: the address doesn't change, so the chat is scrolled to it here.
+    if (location.hash === to) document.querySelector('.mc-focus > *')?.scrollIntoView({ block: 'center' });
+    // In place of the address, not a new history entry per hit.
+    else location.replace(to);
+    if (typeof matchMedia === 'function' && matchMedia(NARROW_QUERY).matches) setSearch('hidden');
+  };
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || !isSearchKey(e)) return;
+      e.preventDefault();
+      setSearch('open');
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
 
   const toggleTechnical = () => {
     setShowTechnical((v) => {
@@ -1320,7 +1530,7 @@ export function SessionView(props: {
   };
   // Macros (issue #410): the global ones and this project's, as chips in the info bar and by their keybinds. None while
   // the message box takes nothing.
-  const takesText = !(session.status === 'stopping' || (session.status === 'ended' && !session.claudeSessionId));
+  const takesText = !composerClosed(session);
   const macros = useMemo(() => (takesText ? macrosFor(ledung.macros ?? [], session.project) : []), [ledung.macros, session.project, takesText]);
   const fireMacro = useStableCallback((m: Macro, other: boolean) => {
     const filled = fillMacro(m.text, session);
@@ -1358,8 +1568,9 @@ export function SessionView(props: {
         <button className="phone-back" aria-label="Back to the list" title="Back to the list" onClick={props.onBack}>←</button>
         <div className="session-head-text" onClick={(e) => { if (!(e.target as HTMLElement).closest('a, button')) setHeadDetails((v) => !v); }}>
           <h2>
-            <span className={`dot ${waitingToStart(ledung.machine, session) ? 'queued' : statusLook(session)} phone-dot`} title={waitingToStart(ledung.machine, session) ? 'Waiting to start' : STATUS_LABEL[session.status]} />
-            {session.role === 'manager' && <span className="chip">Manager</span>}{' '}
+            <span className={`dot ${waitingToStart(ledung.machine, session) ? 'queued' : statusLook(session)} phone-dot`} title={waitingToStart(ledung.machine, session) ? 'Waiting to start' : statusLabel(session)} />
+            {session.role === 'manager' && <span className="chip">Manager</span>}
+            {session.provider === 'codex' && <span className="chip" title="Runs OpenAI's Codex">Codex</span>}{' '}
             {renaming
               ? <NameEditor value={session.title} label={`New name for ${session.title}`} onDone={() => setRenaming(false)} onSave={(name) => run(() => api.rename(session.id, name))} />
               : <>
@@ -1388,33 +1599,35 @@ export function SessionView(props: {
             {/* A new session waiting for memory to start (resource limits): not "Ready" (acceptance test, finding 3). */}
             {waitingToStart(ledung.machine, session)
               ? <><span className="dot queued" /> Waiting to start: {waitingToStart(ledung.machine, session)}</>
-              : <><span className={`dot ${statusLook(session)}`} /> {STATUS_LABEL[session.status]}</>}
+              : <><span className={`dot ${statusLook(session)}`} /> {statusLabel(session)}</>}
             {session.status === 'queued' && ledung.machine && ledung.machine.line.includes(session.id) ? `: number ${ledung.machine.line.indexOf(session.id) + 1} in line` : ''}
             {session.paused ? ' · Paused' : ''}
+            {waitingForReservation(ledung.machine, session) ? <span title={waitingForReservation(ledung.machine, session)!}> · Waiting for its reservation</span> : null}
             {session.priority !== 'normal' ? <> · <span className={`chip prio-${session.priority}`} title={session.priorityNote ?? undefined}>{PRIORITY_LABEL[session.priority]}</span></> : null}
             {ledung.machine?.sessions[session.id] && !ended ? ` · ${formatCores(ledung.machine.sessions[session.id]!.cores)} · ${formatBytes(ledung.machine.sessions[session.id]!.memBytes)}` : ''}
-            {session.status === 'ended' && session.endReason ? ` · ${session.endReason}` : ''}
+            {session.status === 'ended' && session.endReason ? ` · ${firstLine(session.endReason)}` : ''}
             {' · '}{session.project === CHATS ? 'Chat' : session.project}
             {lock ? <> · <span className={`chip lock ${lock.toLowerCase()}`} title={LOCK_HINT[lock]}>Lockdown {lock}</span></> : null}
             {session.workDir
               ? <> · <span className="mono" title={session.project === CHATS ? `Works in ${session.workDir}` : `Works in ${session.workDir}, not the project folder`}>in {session.workDir.split(/[\\/]/).filter(Boolean).pop()}</span></>
               : null}
-            {session.account ? <> · <span className="chip" title="The Claude account this session runs under">{session.account}</span></> : null}
+            {chip ? <> · <span className="chip" title={chip.title}>{chip.text}</span></> : null}
             {session.model ? ` · ${session.model}` : ''}
             {effort ? <> · <span title={effort.hint}>{effort.text}</span></> : null}
-            {session.profile && session.profile !== 'full'
-              ? <> · <span className="chip" title="Its session profile: what it gets of your own plugins, MCP servers and tools">{session.profile}</span></>
-              : null}
+            {/* A Codex session's profile gives it its MCP servers (issue #610); Remote Control is Claude Code's (issue #580). */}
+            {profileChipOf ? <> · <span className="chip" title={profileChipOf.title}>{profileChipOf.text}</span></> : null}
             {session.backgroundTasks > 0 ? ` · ${session.backgroundTasks} background task(s)` : ''}
             {session.branch ? <> · <span className="mono">{session.branch}</span></> : null}
             {session.pr ? <> · <a href={session.pr.url} target="_blank" rel="noreferrer noopener" title={`${session.pr.title} — checks ${session.pr.checks}`}>{prLabel(session.pr)}</a></> : null}
             {session.tickets.map((t) => <span key={t.id}> · <a href={t.url} target="_blank" rel="noreferrer noopener">{t.id}</a></span>)}
-            {session.remoteControl ? <> · <RemoteControlLink rc={session.remoteControl} /></> : null}
+            {session.remoteControl && session.provider !== 'codex' ? <> · <RemoteControlLink rc={session.remoteControl} /></> : null}
+            {session.refusedCalls ? <> · <RefusedCallsMark count={session.refusedCalls} open={refusedOpen} onToggle={() => setRefusedOpen((v) => !v)} /></> : null}
           </div>
         </div>
         <SessionMenu
           before={<>
             {hasWorkflow && <button className={`small files-toggle${flowPane && hasWorkflow ? ' on' : ''}`} aria-pressed={flowPane && hasWorkflow} title={`${session.project}'s workflow and its runs${session.runBlock ? `, this session's marked` : ''}`} onClick={toggleFlowPane}>Workflow</button>}
+            <button className={`small files-toggle${search === 'open' ? ' on' : ''}`} aria-pressed={search === 'open'} title={`Search this whole conversation, also what is not loaded (${SEARCH_KEY})`} onClick={() => setSearch((v) => (v === 'open' ? null : 'open'))}>Search</button>
             <button className={`small files-toggle${pane ? ' on' : ''}`} aria-pressed={pane} title="This session's files and what it changed (a test feature)" onClick={togglePane}>Files</button>
           </>}
           session={session}
@@ -1433,7 +1646,7 @@ export function SessionView(props: {
             {controls.header.includes('startNow') && (
               <button className="primary" title="Start this turn now, above the limit on working sessions" onClick={() => run(() => api.startNow(session.id))}>Start now</button>
             )}
-            {controls.header.includes('clear') && <ClearCountdown due={session.clearDue!} onCancel={() => run(() => api.cancelClear(session.id))} />}
+            {controls.header.includes('clear') && <ClearCountdown due={session.clearDue!} restart={session.clearKind === 'restart'} onCancel={() => run(() => api.cancelClear(session.id))} />}
             {controls.header.includes('resume') && <button className="primary" onClick={() => run(() => api.resume(session.id))}>Resume</button>}
             {controls.header.includes('archive') && (session.archivedAt
               ? <button title="Back into the sidebar, still ended" onClick={() => run(() => api.unarchive(session.id))}>Unarchive</button>
@@ -1446,8 +1659,21 @@ export function SessionView(props: {
           <div className="session-notice">
             <Compacting
               compacting={session.compacting!}
-              by={session.compacting!.requester === session.id ? 'the session itself' : `manager "${index.byId.get(session.compacting!.requester)?.title ?? 'a manager'}"`}
+              by={session.compacting!.requester === session.id ? 'the session itself'
+                : session.compacting!.requester === 'ledung' ? 'Ledung, to load its updated instructions'
+                : `manager "${index.byId.get(session.compacting!.requester)?.title ?? 'a manager'}"`}
             />
+          </div>
+        )}
+        {refusedOpen && !!session.refusedCalls && (
+          <div className="session-notice">
+            <RefusedCallsList sessionId={session.id} count={session.refusedCalls} onClose={() => setRefusedOpen(false)} />
+          </div>
+        )}
+        {session.accountSwitch && (
+          // A line of its own under the header, like the compacting notice: the reason of a failed one can be long.
+          <div className="session-notice">
+            <AccountSwitchNotice key={session.id} session={session} run={run} />
           </div>
         )}
       </header>
@@ -1474,11 +1700,15 @@ export function SessionView(props: {
             sessionId={session.id}
             focusQuestion={props.focusQuestion}
             focusMessage={props.focusMessage ?? null}
+            focusTool={props.focusTool}
+            onLoadBackTo={loadBackInChat}
+            onReveal={showTools}
             onOpenQuestion={openQuestion}
+            onOpenWaitingFor={openWaitingFor}
             onOpenBoardThread={boardRepo ? openBoardThread : undefined}
             tint={tint}
             renderCard={isHelper ? renderCard : undefined}
-            assistantName={isHelper ? 'Ledung Helper' : undefined}
+            assistantName={assistantName(session)}
             noPin={isHelper}
             follow={isHelper}
             turnOpen={isHelper && !waitsForPersonNow}
@@ -1489,12 +1719,26 @@ export function SessionView(props: {
           <WorkingIndicator key={session.id} session={session} children={index.childrenOf(session.id)} messages={ledung.messages} waitingToStart={waitingToStart(ledung.machine, session)} plain={isHelper ? helperToolWords : undefined}
             extra={<MacroChips key={session.id} macros={macros} onUse={fireMacro} onEdit={() => (location.hash = '#/settings/macros')}
               actions={[
-                { id: 'secret', label: '🔑 Lock a secret…', title: 'Type or paste it into a masked field; Claude gets only its name', disabled: composerClosed(session), onPick: () => composerActions.current?.secret() },
-                { id: 'images', label: '📎 Add images…', title: 'PNG, JPEG, GIF or WebP (or paste or drop them on the box)', disabled: composerClosed(session), onPick: () => composerActions.current?.images() },
+                { id: 'secret', label: '🔑 Lock a secret…', title: `Type or paste it into a masked field; ${assistantName(session)} gets only its name`, disabled: composerClosed(session), onPick: () => composerActions.current?.secret() },
+                { id: 'images', label: '📎 Add images…', title: 'PNG, JPEG, GIF or WebP go as images; any other file is saved in the session\'s folder and its path put in the message (or drop them on the box)', disabled: composerClosed(session), onPick: () => composerActions.current?.images() },
               ]} />} />
           <Composer session={session} tint={tint} run={run} quoteInto={quoteInto} actionsInto={composerActions} bangShell={ledung.bangShell} />
         </div>
-        {showUsage && <SessionUsagePanel sessionId={session.id} onClose={() => setShowUsage(false)} />}
+        {search && (
+          <ChatSearch
+            key={session.id}
+            sessionId={session.id}
+            showTechnical={showTechnical}
+            userName={isHelper && ledung.userName === 'the user' ? 'You' : ledung.userName}
+            assistantName={assistantName(session)}
+            firstLoaded={ledung.messages[0]?.id ?? null}
+            hidden={search === 'hidden'}
+            loadBackTo={loadBackTo}
+            onJump={jumpToHit}
+            onClose={() => setSearch(null)}
+          />
+        )}
+        {showUsage && <SessionUsagePanel sessionId={session.id} codex={session.provider === 'codex'} onClose={() => setShowUsage(false)} />}
         {files.length > 0 && (
           <FileViewer
             sessionId={session.id}
@@ -1519,7 +1763,7 @@ export function SessionView(props: {
         {flowPane && hasWorkflow && (
           <LoadFailed>
             <Suspense fallback={<aside className="file-panel workflow-pane"><p className="muted page-body">Loading the workflow…</p></aside>}>
-              <WorkflowPane session={session} liveRuns={ledung.runs[session.project]} connected={ledung.hellos} onClose={() => setFlowPane(false)} />
+              <WorkflowPane session={session} liveRuns={ledung.runs[session.project]} connected={ledung.hellos} sessions={ledung.sessions} onClose={() => setFlowPane(false)} />
             </Suspense>
           </LoadFailed>
         )}
@@ -1530,6 +1774,7 @@ export function SessionView(props: {
             folder={paneFile.folder}
             backToPane
             onOpen={(path) => setPaneFile((f) => f && { ...f, stack: [...f.stack, path] })}
+            onSwap={(path) => setPaneFile((f) => f && { ...f, stack: [...f.stack.slice(0, -1), path] })}
             onBack={() => setPaneFile((f) => (f && f.stack.length > 1 ? { ...f, stack: f.stack.slice(0, -1) } : null))}
             onClose={() => { setPaneFile(null); setPane(false); }}
           />
@@ -1610,7 +1855,7 @@ function SessionMenu(props: {
           {menu.includes('away') && (
             <div className="menu-row away-row">
               <span className="menu-label">Away</span>
-              <AwayPanel away={props.away} run={run} />
+              <AwayPanel away={props.away} run={run} codex={session.provider === 'codex'} />
             </div>
           )}
           {session.role === 'manager' && props.project && (
@@ -1653,7 +1898,10 @@ function SessionMenu(props: {
             <div className="menu-row menu-buttons">
               {menu.includes('pause') && (
                 <button
-                  title={session.paused ? 'Let it go on' : 'The command running now finishes; the next tool call waits, and no new turn starts'}
+                  title={session.paused ? 'Let it go on' : session.provider === 'codex'
+                    // What a pause does to a Codex session (#609, Martin's choice P "b"): its running turn is interrupted.
+                    ? 'Ends the running turn at once: the command running now finishes, nothing more runs, and no new turn starts. On Resume the session is told to pick up where it stopped'
+                    : 'The command running now finishes; the next tool call waits, and no new turn starts'}
                   onClick={thenClose(() => void run(() => api.setPaused(session.id, !session.paused)))}
                 >
                   {session.paused ? 'Resume' : 'Pause'}
@@ -1733,11 +1981,6 @@ function SecretsInMenu({ session, run }: { session: SessionInfo; run: (action: (
 /** What the macros' ＋ menu can ask of the composer (issue #186). */
 type ComposerActions = { secret: () => void; images: () => void };
 
-/** The message box takes nothing: an ended session that can't be resumed, or one stopping. */
-function composerClosed(session: Pick<SessionInfo, 'status' | 'claudeSessionId'>): boolean {
-  return (session.status === 'ended' && !session.claudeSessionId) || session.status === 'stopping';
-}
-
 function Composer({ session, tint, run, quoteInto, actionsInto, bangShell }: {
   session: SessionInfo;
   /** The shell a "!" command runs in on this computer (issue #212). */
@@ -1750,13 +1993,12 @@ function Composer({ session, tint, run, quoteInto, actionsInto, bangShell }: {
   /** Set here to the 🔑 and 📎 actions, which the macros' ＋ menu offers (issue #186). */
   actionsInto: RefObject<ComposerActions | null>;
 }) {
-  // The Ledung Helper's chat is with the helper, not "Claude" (acceptance round 1, check 16).
-  const to = session.project === HELPER ? 'the Ledung Helper' : 'Claude';
+  const to = composerTo(session);
   const typing = usePlainTyping();
   // The box's own text, kept per session in this browser (issues #73, #323).
   const [text, setText, saveNow] = useDraft(session.id);
   // An ended session that can be resumed takes messages: sending resumes it (idle stop and archive).
-  const resumable = session.status === 'ended' && !!session.claudeSessionId;
+  const resumable = session.status === 'ended' && !!conversationId(session);
   const ended = composerClosed(session);
   const stoppable = canInterrupt(session);
   const { box, area, style, grip } = useComposerHeight();
@@ -1815,7 +2057,7 @@ function Composer({ session, tint, run, quoteInto, actionsInto, bangShell }: {
     };
   }, []);
   // A chat just started opens with the message box focused (issue #211).
-  useEffect(() => { if (session.project === CHATS && session.title === 'New chat' && !session.claudeSessionId) area.current?.focus(); }, [session.id]);
+  useEffect(() => { if (session.project === CHATS && session.title === 'New chat' && !conversationId(session)) area.current?.focus(); }, [session.id]);
   // A "!" line that matches the sensitive list, waiting for the person's yes (decision 3 of #212).
   const [ask, setAsk] = useState<{ command: string; rule: string } | null>(null);
   const command = bangCommand(text);
@@ -1865,6 +2107,60 @@ function Composer({ session, tint, run, quoteInto, actionsInto, bangShell }: {
     }
     if (refused.length) throw new Error(refused.join(' '));
   });
+  // Any other file dropped or picked (issue #339): Ledung saves a copy in the session's folder and its path goes into
+  // the box where the caret was, one after another. Saved for the session it was dropped on, also if another is open by then.
+  // The box is drawn anew for each session (SessionView's key), so a box left behind is marked here when it goes; its
+  // late path then goes to the end of that session's saved draft, which the box wrote when it went (self-check, #339).
+  const sessionNow = useRef<string | null>(session.id);
+  sessionNow.current = session.id;
+  useEffect(() => {
+    sessionNow.current = session.id;
+    return () => { sessionNow.current = null; };
+  }, [session.id]);
+  const dropAt = useRef<number | null>(null);
+  const [saving, setSaving] = useState(0);
+  const putPath = (sessionId: string, token: string) => {
+    if (sessionId !== sessionNow.current || !area.current) {
+      const draft = readDraft(localStorage, sessionId);
+      writeDraft(localStorage, sessionId, insertAt(draft, draft.length, token).text);
+      return;
+    }
+    const current = area.current?.value ?? text;
+    const put = insertAt(current, dropAt.current ?? current.length, token);
+    saveNow(put.text);
+    dropAt.current = put.caret;
+    requestAnimationFrame(() => area.current?.setSelectionRange(put.caret, put.caret));
+  };
+  const addDrops = (files: File[]) => void run(async () => {
+    const sessionId = session.id;
+    const a = area.current;
+    dropAt.current = a ? a.selectionEnd : null;
+    // Each that can be saved is; what can't is said, together, after.
+    const refused: string[] = [];
+    for (const file of files) {
+      const problem = dropProblem(file);
+      if (problem) {
+        refused.push(problem);
+        continue;
+      }
+      setSaving((n) => n + 1);
+      try {
+        const { path } = await api.uploadDrop(sessionId, file, file.name);
+        putPath(sessionId, dropToken(path));
+      } catch (e) {
+        refused.push(`${file.name || 'A file'}: ${(e as Error).message}`);
+      } finally {
+        setSaving((n) => n - 1);
+      }
+    }
+    if (refused.length) throw new Error(refused.join(' '));
+  });
+  /** Dropped or picked: PNG, JPEG, GIF and WebP go as images, as before; every other file is saved and its path put in. */
+  const addFiles = (files: File[]) => {
+    const { images: pictures, others } = splitDropped(files);
+    if (pictures.length) addImages(pictures);
+    if (others.length) addDrops(others);
+  };
   const removeImage = (key: number) => setImages((list) => list.filter((i) => i.key !== key));
   const send = async () => {
     const t = text;
@@ -1908,7 +2204,7 @@ function Composer({ session, tint, run, quoteInto, actionsInto, bangShell }: {
         setDragging(false);
         if (ended || !e.dataTransfer.files.length) return;
         e.preventDefault();
-        addImages([...e.dataTransfer.files]);
+        addFiles([...e.dataTransfer.files]);
       }}
     >
       {grip}
@@ -1933,7 +2229,7 @@ function Composer({ session, tint, run, quoteInto, actionsInto, bangShell }: {
         />
       )}
       {selection && <SelectionKey left={selection.left} top={selection.top} onLock={lockSelected} />}
-      {(session.shell || ask || command || showChips || images.length > 0) && (
+      {(session.shell || ask || command || showChips || images.length > 0 || saving > 0) && (
       <div className="bang-strips">
       {showChips && <SecretChips known={chips.known} missing={chips.missing} onOpen={setEditing} />}
       {session.shell && (
@@ -1950,6 +2246,7 @@ function Composer({ session, tint, run, quoteInto, actionsInto, bangShell }: {
         </div>
       )}
       {command && !ask && <div className="bang-hint muted">{bangHint(bangShell, session.runner)}</div>}
+      {saving > 0 && <div className="bang-hint muted" role="status">Saving {saving === 1 ? 'a file' : `${saving} files`} into the session's folder…</div>}
       {images.length > 0 && (
         <div className="composer-images">
           {images.map((i, n) => (
@@ -2003,11 +2300,11 @@ function Composer({ session, tint, run, quoteInto, actionsInto, bangShell }: {
         </button>
         <div className="send-row">
           <input
-            ref={picker} type="file" hidden multiple accept={CHAT_IMAGE_TYPES.join(',')}
+            ref={picker} type="file" hidden multiple
             onChange={(e) => {
               const files = [...(e.target.files ?? [])];
               e.target.value = '';
-              if (files.length) addImages(files);
+              if (files.length) addFiles(files);
             }}
           />
           <button
@@ -2021,11 +2318,58 @@ function Composer({ session, tint, run, quoteInto, actionsInto, bangShell }: {
   );
 }
 
-/** A clear (clear_session) counting down: the seconds left and Cancel, which keeps the conversation. */
-function ClearCountdown({ due, onCancel }: { due: number; onCancel: () => void }) {
+/**
+ * A session's account switch (issue #395): "Switches to … when this turn ends" with Switch now, which asks first as
+ * it stops what the session is doing; or a failed one with its reason and Try again.
+ */
+function AccountSwitchNotice({ session, run }: { session: SessionInfo; run: (f: () => Promise<unknown>) => void }) {
+  const [asking, setAsking] = useState(false);
+  const state = switchState(session);
+  if (!state) return null;
+  const to = accountName(session.accountSwitch!.to);
+  if (state.kind === 'failed') {
+    return (
+      <div className="account-switch failed" role="status">
+        <span><strong>{state.text}</strong> <span className="account-switch-reason">{reasonParts(state.reason).map((p, i) => (p.code ? <code key={i}>{p.text}</code> : p.text))}</span></span>
+        <button className="small" title={`Switch to ${to} at its next quiet moment`} onClick={() => run(() => api.accountSwitch(session.id, 'retry'))}>Try again</button>
+      </div>
+    );
+  }
+  // Switch now only while it waits: one under way is already switching, and a stopping one resumes on the new account.
+  const live = session.status !== 'ended' && session.status !== 'stopping' && !!conversationId(session) && !session.accountSwitch?.underWay;
+  return (
+    <div className="account-switch" role="status">
+      {asking ? (
+        <>
+          <span>This stops what it's doing now and resumes it on {to}; its conversation and open questions are kept.</span>
+          <span className="account-switch-buttons">
+            <button className="primary small" onClick={() => { setAsking(false); run(() => api.accountSwitch(session.id, 'now')); }}>Switch now</button>
+            <button className="small" onClick={() => setAsking(false)}>Cancel</button>
+          </span>
+        </>
+      ) : (
+        <>
+          <span>{state.text}.</span>
+          {live && <button className="small" title="Switch at once, stopping what it is doing" onClick={() => setAsking(true)}>Switch now</button>}
+        </>
+      )}
+    </div>
+  );
+}
+
+/** A clear (clear_session) or a manager's own restart (restart_self, issue #597) counting down, with Cancel. */
+function ClearCountdown({ due, restart, onCancel }: { due: number; restart: boolean; onCancel: () => void }) {
   // The page's shared clock (issue #233).
   const now = useNow(500);
   const left = Math.max(0, Math.ceil((due - now) / 1000));
+  if (restart) {
+    return (
+      <span className="clear-countdown" role="status">
+        {left > 0 ? `Restarting the session in ${left} s` : 'Restarting the session…'}{' '}
+        <button className="primary" title="Keep it running as it is; the session is told" onClick={onCancel}>Cancel restart</button>
+      </span>
+    );
+  }
   return (
     <span className="clear-countdown" role="status">
       {left > 0 ? `Clearing the conversation in ${left} s` : 'Clearing the conversation…'}{' '}
@@ -2057,6 +2401,12 @@ function RemoteControlLink({ rc }: { rc: RemoteControlInfo }) {
   if (!rc.url) return <span>Remote Control starting…</span>;
   const bridge = rc.bridge ? ` (bridge ${rc.bridge})` : '';
   return <a href={rc.url} target="_blank" rel="noreferrer noopener" title={`Remote Control on${bridge}: this manager in the Claude app or on claude.ai`}>Remote Control</a>;
+}
+
+/** Why the session's reservation waits in the resource line (resource limits round 2, "What is shown"); null: it doesn't. */
+function waitingForReservation(machine: MachineInfo | null, session: SessionInfo): string | null {
+  if (session.status === 'ended') return null;
+  return machine?.resources?.line.find((l) => l.kind === 'job' && l.sessionId === session.id)?.reason ?? null;
 }
 
 /** Why a new session hasn't started yet, when it waits in the resource line for memory; null otherwise. */

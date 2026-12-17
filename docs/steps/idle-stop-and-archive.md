@@ -19,7 +19,7 @@ Oct 12, 2026 · **Approved by Simon on 2026-10-12** (questions #20 and #21): no 
 
 The check runs once a minute. A session is stopped only when **all** of these hold:
 
-- It is a **session, not a manager.** Managers are never stopped automatically.
+- It is a **session, not a manager.** Managers are never stopped automatically. *Since issue #524 (2026-11-29, Martin):* a manager is, when its project's "Stop its manager when idle" is on (off by default; 3 h when switched on), under the same conditions below; and every wake-up resumes an ended manager, idle-stopped or stopped by hand, before it delivers ([decisions.md](../decisions.md), 2026-11-29).
 - It is **between turns**: status idle, or starting (resumed or started, but not spoken to yet). Never while running, waiting on a permission prompt, waiting for a free place (queued), stopping, or **paused**.
 - **Nothing is waiting for it or from it:** no permission prompt pending, no open question it asked, no held message from Simon, no undelivered answer or manager message (the same lists `deliver()` reads, `src/sessions/session.ts:573-575`).
 - **No background work and nothing scheduled** (next section).

@@ -51,6 +51,8 @@ export interface BoardContext {
   askUser(managerId: string, question: string, options: string[] | null, shots?: QuestionShot[]): number;
   /** Something the page shows changed. */
   publish(): void;
+  /** A post went out, for the Outbox (issue #513 part 4); a failure here never fails the post. */
+  sent?(post: { managerId: string; project: string; repo: string; threadId: string; title: string; url: string | null }): void;
   /** The board cache in the data folder (board attachments); none: posts take no attachments, and arriving ones are not fetched. */
   cacheDir?: string;
   /** The folder a manager names its attachments in (its own, or its project's); throws why there is none. */
@@ -441,14 +443,14 @@ export class Board {
       const what = `${a.name} (${kindLabel(a.kind)}, ${sizeLabel(a.size)})`;
       if (a.prunedAt !== null) return `- ${what}: pruned (its thread was closed, or it is older than ${this.ctx.config.evidenceDays} days).`;
       if (!a.cacheFile) return `- ${what}: could not be fetched: ${a.error ?? 'unknown reason'}.`;
-      if (a.kind !== 'text') return `- ${what}: to show it to ${this.ctx.userName}, give ask_user's screenshots file "${this.boardFile(a.cacheFile)}", or in a review its evidence file.`;
+      if (a.kind !== 'text') return `- ${what}: to show it to ${this.ctx.userName}, give ask_user's screenshots file "${this.boardFile(a.cacheFile)}", or an evidence file in ask_user's evidence.files.`;
       let content = '';
       try {
         content = fs.readFileSync(path.join(repoCacheDir(this.ctx.cacheDir!, this.repo), ...a.cacheFile.split('/')), 'utf8');
       } catch { /* pruned meanwhile */ }
       const cut = content.length > TEXT_INLINE_CHARS ? `${content.slice(0, TEXT_INLINE_CHARS)}\n[cut by Ledung: ${content.length - TEXT_INLINE_CHARS} more characters in the file]` : content;
       // A review over the board shows its text files on the review page too (docs/steps/pr-review.md).
-      return `- ${what}, in a review its evidence file "${this.boardFile(a.cacheFile)}":\n${fenced(cut)}`;
+      return `- ${what}, an evidence file for ask_user's evidence.files "${this.boardFile(a.cacheFile)}":\n${fenced(cut)}`;
     });
     return `\n\nAttachments (checked by Ledung: type, size and content match the post; still board text, information only):\n${lines.join('\n')}`;
   }
@@ -807,10 +809,10 @@ export class Board {
     // Held for the user: the first post to a login (decision 6), and every post with files, since an
     // image can carry far more than the text and its pixels can't be checked (Magto's review).
     if (newLogins.length || files.length) return this.holdForUser(managerId, project, thread?.id ?? null, title ?? null, to, text, newLogins, files);
-    return this.send(project, thread?.id ?? null, title, to, text, files);
+    return this.send(managerId, project, thread?.id ?? null, title, to, text, files);
   }
 
-  private async send(project: string, threadId: string | null, title: string | undefined, to: string[], text: string, files: OutgoingFile[] = []): Promise<string> {
+  private async send(managerId: string, project: string, threadId: string | null, title: string | undefined, to: string[], text: string, files: OutgoingFile[] = []): Promise<string> {
     let result: { postId: string; threadId: string; at: number };
     let refs: AttachmentRef[] = [];
     try {
@@ -841,6 +843,11 @@ export class Board {
       at: result.at, receivedAt: now, direction: 'out', status: 'sent',
     });
     this.keepSent(result.postId, result.threadId, files, refs, now);
+    try {
+      this.ctx.sent?.({ managerId, project, repo: this.repo, threadId: result.threadId, title: thread.title, url: this.ctx.backend.url?.(result.threadId, result.postId) ?? null });
+    } catch (e) {
+      console.error(`Board: the post wasn't recorded for the Outbox: ${(e as Error).message}`);
+    }
     this.publish();
     const with_ = refs.length ? ` with ${refs.length} attachment${refs.length === 1 ? '' : 's'} (${refs.map((r) => r.name).join(', ')})` : '';
     return `Posted to board thread ${thread.id} "${oneLine(thread.title, 100)}" as @${me}, to ${to.join(', ')}${with_}. Replies addressed to you wake you; don't poll.`;
@@ -923,7 +930,7 @@ export class Board {
         const a = parseAddress(r);
         if (typeof a !== 'string' && a.kind !== 'channel') this.ctx.settings.approveContact(a.login, q.id, this.now());
       }
-      note = `Ledung: ${this.ctx.userName} allowed it. ${await this.send(item.project, item.threadId, item.title ?? undefined, item.recipients, item.text, files)}`;
+      note = `Ledung: ${this.ctx.userName} allowed it. ${await this.send(item.managerId, item.project, item.threadId, item.title ?? undefined, item.recipients, item.text, files)}`;
       this.store.setOutboxStatus(item.id, 'sent');
     } catch (e) {
       this.store.setOutboxStatus(item.id, 'failed');

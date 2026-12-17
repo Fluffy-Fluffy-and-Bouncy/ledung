@@ -48,6 +48,39 @@ export function pairsThroughLink(c: ComputerInfo, throughPublicName: boolean, fr
   return !!c.linked && !c.here && !throughPublicName && !framed && pairing === 'not-paired';
 }
 
+/**
+ * Whether this page pairs a computer's frame by itself, with no press (issue #663, fix A; Martin, 2026-12-15, Ledung
+ * question #1213 on mack-benack): where Pair through the link would be offered, that computer trusts this one's own
+ * screen (#313), and this page has not tried yet for it. Once tried, the button is offered as before, so a browser that
+ * keeps no cookie for the frame doesn't pair again and again.
+ */
+export function pairsByItself(c: ComputerInfo, throughPublicName: boolean, framed: boolean, pairing: FramePairing, tried: boolean): boolean {
+  return !tried && !!c.trustsUs && pairsThroughLink(c, throughPublicName, framed, pairing);
+}
+
+/** The part of `localStorage` the window key uses, so tests can pass their own. */
+export type WindowKeyStore = Pick<Storage, 'getItem' | 'setItem'>;
+const WINDOW_KEY_PREFIX = 'ledung-frame-window:';
+
+/**
+ * This browser's key for its frames of one linked computer (issue #663): random, made once and kept in this page's
+ * storage, which lives as long as this browser's (or the app's) cookies for that frame. That computer keeps it as a
+ * hash on the device it pairs, so pairing this window again removes the device it had before, and Settings there lists
+ * one row per window. Null when this page can keep nothing: then nothing is replaced.
+ */
+export function frameWindowKey(store: WindowKeyStore, computerId: string, random: () => Uint8Array = () => crypto.getRandomValues(new Uint8Array(16))): string | null {
+  const name = WINDOW_KEY_PREFIX + computerId;
+  try {
+    const kept = store.getItem(name);
+    if (kept && /^[A-Za-z0-9_-]{22}$/.test(kept)) return kept;
+    const key = btoa(String.fromCharCode(...random())).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+    store.setItem(name, key);
+    return store.getItem(name) === key ? key : null;
+  } catch {
+    return null;
+  }
+}
+
 /** The question this page sends a computer's frame once it has loaded. */
 export function frameAsk(): string {
   return FRAME_ASK;

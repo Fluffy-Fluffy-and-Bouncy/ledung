@@ -14,6 +14,7 @@ import { forecastAt } from './projection.ts';
 import { accountLabel } from '../limitAccount.ts';
 import { hasReset, readingAge, shownAge } from './readingAge.ts';
 import { shownLimits } from './limitsShown.ts';
+import { windowLabel } from './windowKind.ts';
 import { meterLineLayout, meterLineVariants } from './meterLine.ts';
 
 export function formatTokens(n: number): string {
@@ -23,12 +24,7 @@ export function formatTokens(n: number): string {
   return String(Math.round(n));
 }
 
-export function formatCost(n: number | null | undefined): string {
-  if (n == null) return '—';
-  if (n >= 100) return `$${Math.round(n).toLocaleString('en-US')}`;
-  if (n >= 1) return `$${n.toFixed(2)}`;
-  return `$${n.toFixed(3)}`;
-}
+export { PRICE_UNKNOWN, formatCost, formatCostSum, unpricedNote, costTile, type PricedSum } from './costText.ts';
 
 export const pct = (x: number) => `${Math.round(x * 100)}%`;
 
@@ -41,10 +37,10 @@ export function prLabel(pr: NonNullable<SessionInfo['pr']>): string {
 
 
 /** Models Ledung knows, in palette order; others follow alphabetically. */
-const MODEL_ORDER = ['opus-5-5', 'sonnet-5-5', 'haiku-5-5', 'fable-5-1', 'opus-5', 'sonnet-5', 'haiku-4-5'];
-export const TRIGGERS = ['user', 'answer', 'manager', 'ledung', 'unknown'];
+const MODEL_ORDER = ['opus-5-5', 'sonnet-5-5', 'haiku-5-5', 'fable-5-2', 'fable-5-1', 'opus-5', 'sonnet-5', 'haiku-4-5'];
+export const TRIGGERS = ['user', 'answer', 'manager', 'ledung', 'side-chat', 'unknown'];
 export const TRIGGER_LABEL: Record<string, string> = {
-  user: 'You typed', answer: 'Your answer', manager: 'A manager', ledung: 'Ledung update', unknown: 'Unknown',
+  user: 'You typed', answer: 'Your answer', manager: 'A manager', ledung: 'Ledung update', 'side-chat': 'Side chat', unknown: 'Unknown',
 };
 
 /** A stable colour per key: the key's place in the full list, never its rank in the filtered data. */
@@ -183,7 +179,8 @@ const STATUS: Record<string, { label: string; icon: string; cls: string }> = {
 };
 
 const resetIn = (at: number | null, kind: string): string => resetsInText(at, Date.now(), kind);
-const labelOf = (kind: string) => LIMIT_LABEL[kind] ?? kind;
+// Codex's windows of other lengths get a generic name (issue #580).
+const labelOf = (kind: string) => windowLabel(LIMIT_LABEL, kind);
 
 /** The plan's usage limits as small meters (status colour with an icon and a label, never colour alone) for one account, named; "no data yet" while it has none. Other accounts' numbers are never shown in its place. */
 export function LimitMeters({ account, limits, stops = [], run }: { account: string; limits: (MeterLimit & { account?: string })[]; stops?: UsageStopInfo[]; run?: (action: () => Promise<unknown>) => Promise<void> }) {

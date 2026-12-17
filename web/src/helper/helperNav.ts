@@ -3,6 +3,7 @@
 import type { ProjectInfo } from '../../../src/shared/protocol.ts';
 import type { CardLink } from '../../../src/shared/helper-cards.ts';
 import type { SetupStepId } from '../../../src/shared/setup.ts';
+import { agentName } from '../../../src/shared/agents.ts';
 
 const projectGroup = (project: string, group: string) => `ps:${project}/${group}`;
 
@@ -87,12 +88,12 @@ const SETTING_WORDS: Record<string, string> = {
   idleStopMinutes: 'when idle sessions stop', windowsShell: 'the shell for "!" lines', claudeAccounts: 'the Claude accounts', pluginsOff: 'the plugins kept off',
   profiles: 'the session profiles', defaultProfiles: 'the default session profiles', workflow: 'the workflow', workflows: 'the workflows',
   remoteControl: 'Remote Control', claudeExecutable: 'the Claude Code sessions run', chats: "the chats' settings", board: 'the message board',
-  computers: 'the computer tabs', workingLimit: 'how many sessions may work at once', usageStop: 'a usage stop', macros: 'the macros',
+  computers: 'the computer tabs', usageStop: 'a usage stop', macros: 'the macros',
   skillDefaults: 'the skills sessions get', accountChoices: 'the account for chats and new projects', chatsSensitive: "the chats' sensitive list",
   chatsColour: "the chats' colour", helperModel: "the helper's model", updateChannel: 'the update channel', checkIn: 'the usage count',
   relayAddress: 'the relay address', 'project.extraFolders': 'its extra folders', 'project.projectToolsUnasked': "its manager's project tools",
-  'project.projectSettingsTools': "its manager's settings tools", 'project.lockdown': 'its lockdown', 'project.worktreeSetup': 'its worktree command',
-  'project.followFlow': 'whether Ledung follows its workflow', 'project.name': 'its name',
+  'project.projectSettingsTools': "its manager's settings tools", 'project.lockdown': 'its lockdown', 'project.worktreeSetup': 'its worktree command', 'project.flowChecks': 'its outcome check commands',
+  'project.followFlow': 'whether Ledung follows its workflow', 'project.chatColours': 'colours in its messages', 'project.name': 'its name',
 };
 
 /** The pending setting to scroll to and highlight once its Settings group is on screen (SettingsFrame takes it). */
@@ -118,12 +119,15 @@ export function helperDeclinedText(toolName: string, input: Record<string, unkno
     case 'create_project': return `You declined creating the project${name ? ` "${name}"` : ''}.`;
     case 'set_project_basics': {
       const what = [str(input.model) && `model ${str(input.model)}`, str(input.effort) && `effort ${str(input.effort)}`,
-        str(input.permissionMode) && `permission mode ${MODE[str(input.permissionMode)!] ?? str(input.permissionMode)}`, input.account !== undefined && 'its Claude account'].filter(Boolean).join(', ');
+        str(input.permissionMode) && `permission mode ${MODE[str(input.permissionMode)!] ?? str(input.permissionMode)}`, input.account !== undefined && 'its Claude account', input.agent !== undefined && 'the agent its workers run on'].filter(Boolean).join(', ');
       return `You declined changing${name ? ` "${name}"` : ''}${what ? `: ${what}` : ''}.`;
     }
     case 'set_project_settings': return `You declined changing${name ? ` "${name}"'s` : ' the'} settings.`;
     case 'change_ledung_setting': {
       const id = str(input.setting) ?? '';
+      // An agent's setting (issue #598), by the agent's name from the one list.
+      const agent = /^agent\.([^.]+)\.(on|program|home)$/.exec(id);
+      if (agent) return `You declined ${agent[2] === 'on' ? `switching ${agentName(agent[1]!)} ${input.value === false ? 'off' : 'on'}` : `changing ${agentName(agent[1]!)}'s ${agent[2] === 'program' ? 'program' : 'sign-in folder'}`}.`;
       return `You declined changing ${SETTING_WORDS[id] ?? `the setting ${id}`}${name ? ` of "${name}"` : ''}.`;
     }
     case 'usage_publish': return 'You declined publishing usage.';

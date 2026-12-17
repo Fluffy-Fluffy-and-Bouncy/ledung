@@ -1,6 +1,7 @@
 :root {
-  /* Each colour is a light-dark() pair: the root's color-scheme picks one, from the computer's
-     setting or from the choice in Settings (issue #113, web/src/theme.ts). */
+  /* Each colour is a light-dark() pair: the root's color-scheme picks one, from the choice in Settings (issue #113,
+     web/src/theme.ts). Dark is the default and the designed one; a new colour's light value only has to be readable
+     (issue #345). */
   --bg: light-dark(#f6f7f9, #16181d);
   --panel: light-dark(#ffffff, #1d2026);
   --panel-2: light-dark(#eef0f4, #252932);
@@ -19,6 +20,9 @@
   --warn-border: light-dark(#e7b84a, #a37a1f);
   --danger: light-dark(#b3261e, #f28b82);
   --ok: light-dark(#2e7d32, #81c995);
+  /* The term in a conversation search hit (issue #446): amber on dark, designed; a plain highlighter on light. */
+  --search-mark-bg: light-dark(#ffe28a, #6b5414);
+  --search-mark-text: light-dark(#1c1f26, #fff2c2);
   --dot-running: light-dark(#3b63c4, #7aa2f7);
   --dot-waiting: light-dark(#d08a00, #f2b84b);
   --dot-idle: light-dark(#2e7d32, #81c995);
@@ -26,10 +30,10 @@
   /* Data colours (step 5): the validated categorical palette, in fixed order; status colours are separate. */
   --s1: light-dark(#2a78d6, #3987e5); --s2: light-dark(#eb6834, #d95926); --s3: light-dark(#1baf7a, #199e70); --s4: light-dark(#eda100, #c98500); --s5: light-dark(#e87ba4, #d55181); --s6: #008300; --s7: light-dark(#4a3aa7, #9085e9); --s-other: light-dark(#9aa1ad, #6b7280);
   --st-good: #0ca30c; --st-warning: #fab219; --st-critical: #d03b3b;
-  color-scheme: light dark;
+  /* Dark until a choice says otherwise, so the first paint is dark (#345). */
+  color-scheme: dark;
 }
 :root[data-theme="light"] { color-scheme: light; }
-:root[data-theme="dark"] { color-scheme: dark; }
 
 * { box-sizing: border-box; }
 html, body, #root { height: 100%; }
@@ -85,6 +89,8 @@ button.ctab:hover { background: color-mix(in srgb, var(--cc) 8%, transparent); c
 a.ctab:hover { background: color-mix(in srgb, var(--cc) 8%, transparent); color: var(--text); }
 a.ctab:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .ctab .sw { width: 9px; height: 9px; border-radius: 2px; background: var(--cc); flex: none; }
+/* A computer that trusts this one's screen (issue #313): a small key after its name. */
+.ctab .ctab-key { font-size: 0.85em; line-height: 1; flex: none; }
 .ctab.on { background: var(--panel); color: var(--text); font-weight: 600; border-color: var(--border); margin-bottom: -1px; box-shadow: inset 0 3px 0 var(--cc); }
 .ctabs .spacer { flex: 1; }
 /* In remote mode the strip ends in the frame's own label; with no strip, the label is a band on the frame's top edge. */
@@ -140,12 +146,24 @@ a.ctab:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .name-editor { font: inherit; flex: 1; min-width: 0; width: 100%; padding: 0.15rem 0.35rem; }
 .session-head h2 .name-editor { width: min(28rem, 100%); }
 .session-head h2 button.rename { display: inline-grid; width: 1.6rem; height: 1.6rem; margin-left: 0.2rem; vertical-align: middle; font-size: 0.85rem; }
-/* The session's ship, narrow: blue while it works, grey otherwise, red as it goes down */
+/* The session's ship, narrow: blue while it works, grey otherwise (an asleep manager's empty sea too, #527), red as it goes down */
 .session-ship { flex-shrink: 0; color: var(--muted); line-height: 0; }
 .session-ship.running, .session-ship.stopping { color: var(--accent); }
 .session-ship.ended { color: var(--danger); }
 .session-sub { font-size: 0.8em; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .badge { background: var(--dot-waiting); color: #000; border-radius: 999px; font-size: 0.75em; padding: 0 0.45rem; font-weight: 600; }
+/* A sidebar row's count opens Waiting for you on its project (issue #322): a button of its own, beside the row's, with
+   room around the pill so a finger finds it; on a session row it sits over the row's right end, which keeps room for it. */
+.badge-button { flex-shrink: 0; display: inline-flex; align-items: center; justify-content: center; min-width: 2rem; min-height: 1.6rem; padding: 0 0.3rem; background: none; border: none; border-radius: 6px; cursor: pointer; }
+.badge-button:hover .badge, .badge-button:focus-visible .badge { outline: 2px solid var(--text); outline-offset: 1px; }
+.badge-button:hover { background: var(--panel-2); }
+.session-row > .badge-button { position: absolute; right: 0.15rem; top: 0; bottom: 2px; min-height: 0; z-index: 1; }
+.session-row:has(> .badge-button) > .session-item { padding-right: 2.3rem; }
+@media (pointer: coarse) {
+  .badge-button { min-width: 2.75rem; min-height: 2.25rem; }
+  .session-row > .badge-button { min-height: 0; }
+  .session-row:has(> .badge-button) > .session-item { padding-right: 3rem; }
+}
 .dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; flex-shrink: 0; background: var(--dot-ended); }
 .dot.running { background: var(--dot-running); }
 .dot.waiting { background: var(--dot-waiting); }
@@ -219,13 +237,42 @@ button.small { font-size: 0.95em; padding: 0.15rem 0.55rem; }
 .desk { flex: 1; overflow-y: auto; }
 .desk-body { max-width: 880px; padding: 1rem 1rem 3rem; display: flex; flex-direction: column; gap: 0.6rem; }
 .desk-body .group { display: contents; }
-.filter { display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem 0.6rem; }
-.projs { display: flex; flex-wrap: wrap; gap: 0.3rem; }
-.proj { display: inline-flex; align-items: center; gap: 0.35rem; border-radius: 999px; padding: 0.1rem 0.6rem; font-size: 0.85em; background: var(--panel); }
-.proj b { font-variant-numeric: tabular-nums; }
-.proj.on { border-color: var(--accent); background: var(--user-bg); }
-.proj.off { opacity: 0.55; }
-.proj .box { display: inline-grid; place-items: center; width: 1em; height: 1em; border: 1px solid var(--muted); border-radius: 3px; font-size: 0.75em; line-height: 1; }
+/* The filter's chips (issue #522): All first, a chip per project with its count, the lit one shown alone; hiding from All
+   is in the Hide… menu. A count's room is held for two figures, so a count going from 9 to 10 moves nothing. */
+.filter { display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem 0.6rem; min-width: 0; }
+.projs { display: flex; flex-wrap: wrap; gap: 0.3rem; min-width: 0; }
+.proj { display: inline-flex; flex: none; align-items: center; gap: 0.35rem; border-radius: 999px; padding: 0.1rem 0.45rem 0.1rem 0.65rem; font-size: 0.85em; background: var(--panel); white-space: nowrap; }
+.proj b { font-variant-numeric: tabular-nums; min-width: 2.2ch; }
+.proj.on { border-color: var(--accent); background: var(--accent); color: var(--accent-text); }
+.proj.hidden { opacity: 0.5; }
+.proj.hidden .proj-name { text-decoration: line-through; }
+.proj.hide-open { border-style: dashed; color: var(--muted); padding-right: 0.65rem; }
+.proj.hide-open.open { border-style: solid; border-color: var(--accent); color: var(--text); }
+.queue-view .desk-head { position: relative; }
+.hide-menu { position: absolute; z-index: 50; right: 1rem; top: 100%; margin-top: 0.3rem; min-width: 15rem; max-width: calc(100% - 2rem); max-height: 60vh; overflow-y: auto; padding: 0.3rem 0; background: var(--panel-2); border: 1px solid var(--border); border-radius: 6px; box-shadow: 0 6px 18px rgba(0, 0, 0, 0.35); }
+.hide-menu .hide-menu-head { padding: 0.2rem 0.9rem 0.35rem; font-size: 0.8em; color: var(--muted); }
+.hide-menu label { display: flex; align-items: center; gap: 0.6rem; padding: 0.35rem 0.9rem; cursor: pointer; }
+.hide-menu label:hover { background: color-mix(in srgb, var(--accent) 14%, transparent); }
+.hide-menu label .proj-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.hide-menu label b { margin-left: auto; padding-left: 1rem; font-variant-numeric: tabular-nums; color: var(--muted); }
+@media (pointer: coarse) { .hide-menu label { min-height: 44px; } }
+/* On a phone (issue #522, P1): the title and tally on one line, the chips one row that scrolls sideways and fades at
+   the edge where there is more, so the header is about two rows (it wrapped to four rows of chips, 42% of the screen). */
+@media (max-width: 760px) {
+  .queue-view .desk-head { padding: 0.5rem 0.75rem; }
+  .queue-view .desk-head .head-main { flex-direction: column; flex-wrap: nowrap; align-items: stretch; gap: 0.35rem; }
+  .queue-view .desk-head .head-text { display: flex; align-items: baseline; gap: 0.6rem; min-width: 0; }
+  .queue-view .desk-head .head-text h2 { white-space: nowrap; }
+  .queue-view .desk-head .head-text .muted { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .queue-view .desk-head .head-controls { margin-left: 0; min-width: 0; }
+  .queue-view .filter { flex-wrap: nowrap; }
+  .queue-view .projs { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; overscroll-behavior-x: contain; }
+  .queue-view .projs::-webkit-scrollbar { display: none; }
+  .queue-view .projs.more-right { mask-image: linear-gradient(to right, #000 85%, transparent); }
+  .queue-view .projs.more-left { mask-image: linear-gradient(to left, #000 85%, transparent); }
+  .queue-view .projs.more-left.more-right { mask-image: linear-gradient(to right, transparent, #000 15%, #000 85%, transparent); }
+  .hide-menu { right: 0.75rem; left: 0.75rem; max-width: none; }
+}
 .tally { font-variant-numeric: tabular-nums; }
 .tally b { color: var(--text); }
 .lede { margin: 0; font-size: 0.9em; }
@@ -400,14 +447,30 @@ button.link { background: none; border: none; padding: 0; color: var(--accent); 
 .card.question-done { background: var(--panel); border-color: var(--border); }
 .card.question-done.withdrawn { opacity: 0.7; }
 /* Go to conversation (issue #61): the question you came for, highlighted with a short pulse; the way back to Waiting for you. */
-.card.focus, .msg.assistant.focus { outline: 3px solid var(--accent); outline-offset: 2px; animation: focus-pulse 1.2s ease-out 2; }
+/* A jump to a message marks whichever item it landed on (issues #369, #446); the mark itself adds no box. */
+.mc-focus { display: contents; }
+.card.focus, .mc-focus > * { outline: 3px solid var(--accent); outline-offset: 2px; animation: focus-pulse 1.2s ease-out 2; }
 @keyframes focus-pulse { 0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--accent) 55%, transparent); } 100% { box-shadow: 0 0 0 14px transparent; } }
-@media (prefers-reduced-motion: reduce) { .card.focus, .msg.assistant.focus { animation: none; } }
+@media (prefers-reduced-motion: reduce) { .card.focus, .mc-focus > * { animation: none; } }
 .chat-thumbs { display: flex; gap: 0.3rem; flex-wrap: wrap; margin: 0.3rem 0; }
 .chat-thumbs img { width: 96px; height: 60px; object-fit: cover; border-radius: 5px; border: 1px solid var(--border); }
 .came-from { display: flex; align-items: center; gap: 0.6rem; padding: 0.35rem 1rem; background: var(--user-bg); border-bottom: 1px solid var(--border); font-size: 0.85em; }
 /* An icon on each queue row (stronger on hover or focus), a button in the question's header. */
 .qrow-wrap { position: relative; margin-top: 0.3rem; }
+/* Several refused calls from one session as one card (issue #548): its rows open under the summary. */
+.refusal-card { margin-top: 0.3rem; background: var(--panel); border: 1px solid var(--border); border-left: 4px solid var(--danger); border-radius: 8px; }
+.refusal-card.tinted { border-left-color: var(--nc); }
+.refusal-card > summary { display: grid; grid-template-columns: 1.3rem 1fr auto; gap: 0.1rem 0.5rem; padding: 0.7rem 0.8rem 0.55rem; cursor: pointer; list-style: none; }
+.refusal-card > summary::-webkit-details-marker { display: none; }
+.refusal-card > summary .chev { color: var(--muted); transition: transform 0.15s; display: inline-block; }
+.refusal-card[open] > summary .chev { transform: rotate(90deg); }
+.refusal-card > summary .t { font-weight: 600; min-width: 0; }
+.refusal-card > summary .when { font-size: 0.8em; color: var(--muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.refusal-card > summary .meta { grid-column: 2 / -1; font-size: 0.8em; color: var(--muted); min-width: 0; overflow-wrap: anywhere; }
+.refusal-card-rows { padding: 0 0.5rem 0.5rem; }
+@media (pointer: coarse) { .refusal-card > summary { min-height: 44px; } }
+.stale-note { display: flex; align-items: center; gap: 0.4rem 0.8rem; flex-wrap: wrap; margin-top: 0.3rem; }
+.stale-note button { flex-shrink: 0; }
 .qrow-wrap .qrow { padding-right: 2.6rem; }
 .conv-row { position: absolute; right: 0.45rem; bottom: 0.4rem; width: 1.9rem; height: 1.9rem; opacity: 0.45; background: var(--panel); }
 .qrow-wrap:hover .conv-row, .conv-row:focus-visible { opacity: 1; }
@@ -421,6 +484,14 @@ button.conv svg, .conv-row svg { width: 16px; height: 16px; }
 .msg.answer .msg-body { border-left: 3px solid var(--accent); }
 .delivered-context { margin-top: 0.3rem; font-size: 0.85em; color: var(--muted); }
 .sensitive-note { background: var(--del-bg); color: var(--del-text); border-radius: 6px; padding: 0.3rem 0.5rem; font-size: 0.9em; }
+/* A sensitive prompt's "What this does" (issue #730), under the command. */
+.card.permission .explain { background: var(--panel-2); border-radius: 6px; padding: 0.4rem 0.6rem; margin: 0.4rem 0; font-size: 0.92em; overflow-wrap: anywhere; }
+.card.permission p.explain { padding: 0.25rem 0.6rem; }
+.card.permission .explain h4 { margin: 0.35rem 0 0.15rem; font-size: 0.95em; }
+.card.permission .explain h4:first-child { margin-top: 0; }
+.card.permission .explain p, .card.permission .explain ol { margin: 0; }
+.card.permission .explain ol { padding-left: 1.3rem; }
+.card.permission .explain .explain-by { font-size: 0.9em; margin-bottom: 0.25rem; }
 .delivered-context summary { cursor: pointer; }
 .delivered-context .plain { background: var(--panel-2); border-radius: 6px; padding: 0.4rem 0.6rem; margin-top: 0.3rem; color: var(--text); }
 .quote-button { margin-left: auto; font-size: 0.8em; padding: 0 0.45rem; opacity: 0.55; }
@@ -429,15 +500,51 @@ button.conv svg, .conv-row svg { width: 16px; height: 16px; }
 /* Chat beside the file panel */
 .session-body { flex: 1; display: flex; min-height: 0; }
 .chat-column { flex: 1; display: flex; flex-direction: column; min-width: 0; }
+/* The conversation search (issue #446): a narrow panel at the chat's right edge; a sheet over the chat on a phone. */
+.chat-search-panel { width: min(26rem, 40%); flex-shrink: 0; display: flex; flex-direction: column; min-height: 0; border-left: 1px solid var(--border); background: var(--panel); }
+.chat-search-panel.hidden { display: none; }
+.chat-search-head { display: flex; align-items: center; gap: 0.4rem; padding: 0.5rem 0.6rem 0.3rem; }
+.chat-search-box { flex: 1; min-width: 0; padding: 0.4rem 0.55rem; font: inherit; color: var(--text); background: var(--bg); border: 1px solid var(--border); border-radius: 6px; }
+.chat-search-box:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
+.chat-search-tools { padding: 0 0.75rem 0.45rem; font-size: 0.85em; border-bottom: 1px solid var(--border); }
+.chat-search-body { flex: 1; overflow-y: auto; padding: 0.5rem 0.6rem 1rem; display: flex; flex-direction: column; gap: 0.45rem; }
+.chat-search-hint, .chat-search-cut { margin: 0.2rem 0.15rem; font-size: 0.85em; }
+.chat-search-progress { font-size: 0.82em; padding: 0 0.15rem; }
+.chat-search-load { padding: 0.45rem 0.6rem; border-radius: 6px; background: var(--panel-2); border: 1px solid var(--border); font-size: 0.88em; }
+.chat-search-load.asking { background: var(--warn-bg); border-color: var(--warn-border); }
+.chat-search-problem { padding: 0.45rem 0.6rem; border-radius: 6px; border: 1px solid var(--danger); color: var(--danger); font-size: 0.88em; }
+.chat-search-hits { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 0.3rem; }
+.chat-search-hit { display: grid; grid-template-columns: minmax(0, 1fr); justify-items: stretch; gap: 0.15rem; width: 100%; text-align: left; padding: 0.4rem 0.55rem; font: inherit; color: var(--text); background: var(--panel-2); border: 1px solid transparent; border-radius: 6px; cursor: pointer; }
+.chat-search-hit:hover, .chat-search-hit:focus-visible { border-color: var(--accent); }
+.chat-search-hit-meta { display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: baseline; font-size: 0.78em; color: var(--muted); }
+.chat-search-hit-text { font-size: 0.88em; line-height: 1.35; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+.chat-search-hit mark { background: var(--search-mark-bg); color: var(--search-mark-text); border-radius: 2px; padding: 0 1px; }
+.chat-search-further { align-self: center; }
 .file-panel { width: var(--chat-pane-w, min(50%, 760px)); position: relative; flex-shrink: 0; display: flex; flex-direction: column; border-left: 1px solid var(--border); background: var(--panel); }
 .file-head { display: flex; align-items: center; gap: 0.5rem; padding: 0.5rem 0.75rem; border-bottom: 1px solid var(--border); }
 .file-head .copy-button { position: static; opacity: 1; }
+/* ‹ n / m › in the Files pane's viewer, for a folder's pictures and videos (issue #558). */
+.file-step { display: inline-flex; align-items: center; gap: 0.35rem; white-space: nowrap; }
 .file-path { flex: 1; min-width: 0; font-family: ui-monospace, Consolas, monospace; font-size: 0.85em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; direction: rtl; text-align: left; }
 .file-body { flex: 1; overflow: auto; padding: 0.75rem 1rem; }
 .file-text { margin: 0; white-space: pre; font-size: 0.85em; }
 .project-image { max-width: 100%; height: auto; display: block; }
 .project-image.clickable { cursor: zoom-in; }
 .project-image.full { max-width: none; cursor: zoom-out; }
+/* The browser's own player (issue #520), fitted to the panel; full screen is its own button. */
+.project-video { display: block; width: 100%; max-height: 80vh; background: #000; }
+/* A session's HTML page (issue #683), live in its sandboxed frame. White behind it, as a browser tab has, so a page with
+   no background of its own reads as its author saw it, not dark text on Ledung's dark. In the file viewer it fills the
+   panel; on a question it is 70 % of the window high. Phone width centres it at a phone's width, so it can be tried so. */
+.page-frame { display: flex; flex-direction: column; gap: 0.35rem; }
+.page-frame.fill { height: 100%; }
+.page-frame-bar { display: flex; align-items: center; gap: 0.5rem; justify-content: space-between; font-size: 0.85em; }
+.page-frame-stage { display: flex; justify-content: center; min-height: 0; }
+.page-frame:not(.fill) .page-frame-stage { height: 70vh; }
+.page-frame.fill .page-frame-stage { flex: 1; }
+.page-frame iframe { width: 100%; max-width: 100%; height: 100%; border: 1px solid var(--border); border-radius: 6px; background: #fff; }
+/* An audio file's player (issue #569): the browser's own, as wide as the panel. */
+.project-audio { display: block; width: 100%; }
 .image-note { color: var(--muted); font-style: italic; }
 a.file-link { text-decoration-style: dotted; }
 
@@ -471,7 +578,16 @@ a.file-link { text-decoration-style: dotted; }
 .pinned-text.cut { mask-image: linear-gradient(to bottom, #000 50%, transparent); }
 @media (max-width: 760px) { .pinned-text { max-height: 2.8em; } }
 .event, .note, .divider { font-size: 0.85em; color: var(--muted); text-align: center; }
+/* A long unbroken path in an event line (a sign-in's folder, issue #395's failed switch) wraps, not widening a phone's chat. */
+.event { overflow-wrap: anywhere; }
+/* An event of several lines (issue #546's refreshed instructions: a list of the changed lines) keeps them, read left to right. */
+.event.lines { white-space: pre-line; text-align: left; }
 .note.technical { text-align: left; }
+/* A "Waiting for you" line in a manager's chat (issue #350): one compact line, marked while it waits, quiet once decided. */
+.waiting-line { font-size: 0.85em; color: var(--muted); max-width: 920px; padding: 0.3rem 0.6rem; border-left: 3px solid var(--border); overflow-wrap: anywhere; }
+.waiting-line.waiting { color: var(--text); border-left-color: var(--warn-border); background: color-mix(in srgb, var(--warn-border) 10%, transparent); border-radius: 4px; }
+.waiting-line.changes .waiting-line-outcome, .waiting-line.denied .waiting-line-outcome { color: var(--danger); }
+.waiting-line .time { margin-left: 0.25rem; }
 .note.decision.denied { color: var(--danger); text-align: left; }
 .divider { display: flex; align-items: center; gap: 0.5rem; }
 .divider::before, .divider::after { content: ""; flex: 1; border-top: 1px dashed var(--border); }
@@ -488,10 +604,45 @@ a.file-link { text-decoration-style: dotted; }
 .markdown code { background: var(--code-bg); padding: 0.05rem 0.3rem; border-radius: 4px; }
 .markdown pre code { background: none; padding: 0; }
 .table-scroll { overflow-x: auto; }
-.markdown table { border-collapse: collapse; }
+/* A table wider than its bubble (nowrap chips in its cells, #537) scrolls on its own rather than widening the page. */
+.markdown table { border-collapse: collapse; display: block; max-width: 100%; overflow-x: auto; }
 .markdown th, .markdown td { border: 1px solid var(--border); padding: 0.25rem 0.5rem; text-align: left; }
+
+/* Colour in sessions' messages (issue #537, docs/steps/chat-colours.md): a band behind the words, never coloured
+   letters, so the text keeps its full contrast. Each meaning has a band and an ink (marker and box stripe). The status
+   inks are the page's own status colours; the free ones keep away from the status hues. */
+:root {
+  --c-ok-bg: light-dark(#d9f0de, #213d2a);     --c-ok-ink: light-dark(#256b2a, #81c995);
+  --c-warn-bg: light-dark(#fcecc4, #43361a);   --c-warn-ink: light-dark(#8a5a00, #f2b84b);
+  --c-bad-bg: light-dark(#fbdcd9, #4a2523);    --c-bad-ink: light-dark(#b3261e, #f28b82);
+  --c-info-bg: light-dark(#dce6fa, #1f3050);   --c-info-ink: light-dark(#3459b3, #7aa2f7);
+  --c-skip-bg: light-dark(#e9ecf0, #2c3039);   --c-skip-ink: light-dark(#5a606c, #9aa1ad);
+  --c-violet-bg: light-dark(#e8e0fa, #352a52); --c-violet-ink: light-dark(#6a4bc4, #b69cf6);
+  --c-teal-bg: light-dark(#d3efec, #173c3b);   --c-teal-ink: light-dark(#0d6b64, #5fd1c5);
+  --c-pink-bg: light-dark(#f9dcec, #4a2340);   --c-pink-ink: light-dark(#a8327a, #f48fc8);
+}
+.c-ok { --c-bg: var(--c-ok-bg); --c-ink: var(--c-ok-ink); }
+.c-warn { --c-bg: var(--c-warn-bg); --c-ink: var(--c-warn-ink); }
+.c-bad { --c-bg: var(--c-bad-bg); --c-ink: var(--c-bad-ink); }
+.c-info { --c-bg: var(--c-info-bg); --c-ink: var(--c-info-ink); }
+.c-skip { --c-bg: var(--c-skip-bg); --c-ink: var(--c-skip-ink); }
+.c-violet { --c-bg: var(--c-violet-bg); --c-ink: var(--c-violet-ink); }
+.c-teal { --c-bg: var(--c-teal-bg); --c-ink: var(--c-teal-ink); }
+.c-pink { --c-bg: var(--c-pink-bg); --c-ink: var(--c-pink-ink); }
+/* The marker carries the meaning without colour: ✓ ! ✕ i – for status, ◆ ▲ ● for the free colours. */
+.c-mark { color: var(--c-ink); font-weight: 700; margin-right: 0.3em; font-variant-emoji: text; }
+.c-hl { background: var(--c-bg); border-radius: 3px; padding: 0.05em 0.25em; box-decoration-break: clone; -webkit-box-decoration-break: clone; }
+/* No border and no pointer, smaller than text: a chip never looks like one of Ledung's buttons. A chip never wraps
+   inside (acceptance round 1: in a phone's narrow table column the bubble's "break anywhere" split "done" into "do/ne");
+   it moves to the next line whole, and a table too wide for the bubble scrolls sideways instead. */
+.c-chip { display: inline-block; white-space: nowrap; overflow-wrap: normal; background: var(--c-bg); border-radius: 999px; padding: 0 0.55em; font-size: 0.82em; line-height: 1.6; vertical-align: 0.05em; }
+.c-box { background: color-mix(in srgb, var(--c-bg) 60%, var(--panel)); border-left: 3px solid var(--c-ink); border-radius: 6px; padding: 0.45rem 0.75rem; margin: 0.6rem 0; }
+.c-box > :last-child { margin-bottom: 0; }
+.markdown .c-box-title { color: var(--c-ink); font-weight: 600; margin: 0 0 0.2rem; font-size: 0.9em; }
 .code-block { position: relative; margin: 0.4rem 0; }
 .code-block pre { background: var(--code-bg); border: 1px solid var(--border); border-radius: 6px; padding: 0.6rem 0.75rem; overflow-x: auto; margin: 0; }
+/* A long call in a question (a refused call's input, issue #399) folds into its own scroll, so the answers stay near. */
+.question-text .code-block pre, .issue .code-block pre { max-height: 20rem; overflow: auto; }
 .copy-button { position: absolute; top: 0.3rem; right: 0.3rem; font-size: 0.75em; padding: 0.1rem 0.5rem; opacity: 0.8; }
 
 /* Cards */
@@ -609,6 +760,7 @@ a.file-link { text-decoration-style: dotted; }
 .session-head .phone-back { display: none; }
 @media (max-width: 760px) {
   .file-panel { position: fixed; inset: 0; width: 100%; z-index: 10; border-left: none; padding-top: env(safe-area-inset-top, 0px); }
+  .chat-search-panel { position: fixed; inset: 0; width: 100%; z-index: 10; border-left: none; padding-top: env(safe-area-inset-top, 0px); }
   .app { flex-direction: column; }
   /* In the column a flex item is at least as tall as its content, so without this .main grew to the whole chat and
      the page scrolled instead of the message list, Waiting for you and Settings (issue #169). */
@@ -626,6 +778,38 @@ a.file-link { text-decoration-style: dotted; }
   .sidebar > .waiting-entry { order: -1; }
   .phone-banners { display: block; }
   .phone-bar { display: flex; align-items: center; padding: 0.3rem 0.6rem; border-bottom: 1px solid var(--border); background: var(--panel); }
+}
+
+/* A smaller phone header all the time (issue #692, #690 option (b); Martin, Ledung question #2641: "a — Build (b) too,
+   as mocked"). 1: the banners fold to one line you can tap (BannerFold.tsx); off a phone the fold adds no box and
+   the banners show as before. 2: a question's header is one row: "← List", ←, "N of M waiting", →, the conversation
+   and Close, every button 44 px tall. The "← List" inside it marks a question's header (WaitingView.tsx); the title,
+   "← Queue" and App's own "← List" bar give their room to the question. Width only, like the rest of the phone. */
+.banner-fold, .banner-fold-body { display: contents; }
+.banner-fold-line, .desk-head > .head-to-list { display: none; }
+@media (max-width: 760px) {
+  .banner-fold { display: block; flex: none; }
+  .banner-fold-body { display: block; }
+  .banner-fold:not(.open) > .banner-fold-body { display: none; }
+  .banner-fold-line { display: flex; align-items: center; gap: 0.5rem; width: 100%; min-height: 44px; padding: 0.2rem 0.75rem; background: var(--warn-bg); color: var(--text); border: none; border-bottom: 1px solid var(--warn-border); border-radius: 0; font-size: 0.9em; text-align: left; cursor: pointer; }
+  .banner-fold-count { flex: none; display: inline-grid; place-items: center; min-width: 1.4rem; height: 1.4rem; padding: 0 0.35rem; border-radius: 999px; background: var(--warn-border); color: var(--accent-text); font-weight: 700; font-size: 0.85em; }
+  .banner-fold-first { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .banner-fold-chev { flex: none; color: var(--muted); transition: transform 0.15s; }
+  .banner-fold.open .banner-fold-chev { transform: rotate(180deg); }
+
+  .desk-head:has(> .head-to-list) { align-items: center; gap: 0.4rem; padding: 0.35rem 0.6rem; }
+  .desk-head:has(> .head-to-list) :is(.head-main, .head-text, .head-controls, .qbar) { display: contents; }
+  .desk-head:has(> .head-to-list) h2, .desk-head:has(> .head-to-list) .qbar > button:first-child { display: none; }
+  .desk-head > .head-to-list { display: block; flex: none; order: 1; }
+  .desk-head:has(> .head-to-list) .qbar > button:nth-child(2) { order: 2; }
+  .desk-head:has(> .head-to-list) .head-text > .muted { order: 3; flex: 1; min-width: 0; text-align: center; font-size: 0.9em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .desk-head:has(> .head-to-list) .qbar > button:nth-child(3) { order: 4; }
+  .desk-head:has(> .head-to-list) > button.conv { order: 5; }
+  .desk-head:has(> .head-to-list) > button.icon:last-child { order: 6; }
+  .desk-head:has(> .head-to-list) button { min-height: 44px; }
+  .desk-head:has(> .head-to-list) :is(.qbar > button, button.conv, button.icon) { flex: none; width: 44px; height: 44px; padding: 0; justify-content: center; }
+  .main:has(.desk-head > .head-to-list) > .phone-bar { display: none; }
+  .typing-answer .banner-fold { display: none; }
 }
 
 /* --- Usage, Overview and limits (step 5) --- */
@@ -743,6 +927,16 @@ table.matrix td, table.plain td { padding: 0.3rem 0.5rem; border-bottom: 1px sol
 /* Open folder and Remove side by side (issue #414). */
 td.account-actions { white-space: nowrap; }
 td.account-actions button + button { margin-left: 0.4rem; }
+/* Accounts on a phone (issue #378, point 5): a sign-in folder breaks anywhere, and each cell takes a line of its own. */
+.accounts-table .mono { overflow-wrap: anywhere; }
+@media (max-width: 760px) {
+  .accounts-table thead { display: none; }
+  .accounts-table tr, .accounts-table td { display: block; }
+  .accounts-table td { border-bottom: none; }
+  .accounts-table tr { border-bottom: 1px solid var(--border); padding: 0.3rem 0; }
+  .accounts-table td[data-label]::before { content: attr(data-label) ': '; color: var(--muted); }
+  .accounts-table td:empty { display: none; }
+}
 th.num, td.num { text-align: right; font-variant-numeric: tabular-nums; }
 td.strong { font-weight: 600; }
 .nowrap { white-space: nowrap; }
@@ -872,6 +1066,10 @@ table.calls td { white-space: nowrap; }
 .looked { flex-basis: 100%; font-size: 0.85em; }
 .looked summary { cursor: pointer; }
 .looked ul { margin: 0.3rem 0 0; padding-left: 1.2rem; max-height: 12rem; overflow: auto; word-break: break-all; }
+/* "Run claude update": its progress or result on a line of its own, a failure's output wrapped and scrollable (#540). */
+.claude-update { flex-basis: 100%; font-size: 0.9em; }
+.claude-update-output { white-space: pre-wrap; word-break: break-word; max-height: 12rem; overflow: auto; margin: 0.3rem 0 0; padding: 0.4rem 0.6rem; font-size: 0.85em; background: var(--code-bg, rgba(127, 127, 127, 0.12)); border-radius: 4px; }
+.claude-update-row { margin: 0.5rem 0; }
 
 /* Archived sessions (idle stop and archive): a quiet link under the project's sessions, and the list. */
 .archived-link { display: block; width: 100%; text-align: left; background: none; border: none; padding: 0.2rem 0.75rem 0.4rem 1.6rem; font-size: 0.8rem; color: var(--muted, #888); cursor: pointer; }
@@ -894,6 +1092,14 @@ table.calls td { white-space: nowrap; }
 /* A compact under way: says so with its time; the note wraps under it on a narrow screen. */
 .compacting { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; font-weight: 600; min-width: 0; }
 .compacting-note { font-weight: normal; font-size: 0.9em; opacity: 0.85; overflow-wrap: anywhere; }
+/* An account switch waiting or failed (issue #395): a strip under the header; the buttons wrap under the text on a phone. */
+.account-switch { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; padding: 0.3rem 0.6rem; background: var(--warn-bg); border: 1px solid var(--warn-border); border-radius: 6px; }
+.account-switch > span:first-child { flex: 1 1 14rem; min-width: 0; }
+.account-switch-buttons { display: inline-flex; gap: 6px; }
+.account-switch-reason { font-size: 0.92em; opacity: 0.85; overflow-wrap: anywhere; white-space: pre-line; }
+/* What to type, a long path in one piece, wraps rather than widening the page on a phone (acceptance of #395). */
+.banner.signin > span { min-width: 0; overflow-wrap: anywhere; }
+.banner.signin code, .account-switch-reason code { overflow-wrap: anywhere; }
 
 /* A clear counting down (clear_session): stands out, since Cancel is the user's one chance to keep the conversation. */
 .clear-countdown {
@@ -924,6 +1130,24 @@ table.calls td { white-space: nowrap; }
    squeezed the title to one word per line (issues #74 and #214). The compacting notice takes the first free full row under it all (row 2 or 3). */
 .session-head > .session-actions { max-width: 50cqi; }
 .session-head > .session-notice { grid-column: 1 / -1; grid-row: auto; min-width: 0; font-size: 0.85em; }
+/* A session's refused calls (issue #548): the header's mark and the list it opens under the header. */
+.refused-mark { color: inherit; text-decoration: underline dotted; }
+.refused-mark.on { color: var(--text); }
+.refused-calls { border: 1px solid var(--border); border-radius: 8px; background: var(--panel); padding: 0.5rem 0.75rem; max-height: 40vh; overflow-y: auto; }
+.refused-calls .refused-head { display: flex; align-items: baseline; gap: 0.6rem; flex-wrap: wrap; }
+.refused-calls .refused-head .icon { margin-left: auto; }
+.refused-calls ul { list-style: none; margin: 0.4rem 0 0; padding: 0; display: grid; gap: 0.35rem; }
+.refused-calls li { display: grid; grid-template-columns: auto 1fr auto; gap: 0.1rem 0.6rem; align-items: baseline; padding-top: 0.35rem; border-top: 1px solid var(--border); }
+.refused-calls li .when { color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.refused-calls li .call { min-width: 0; overflow-wrap: anywhere; }
+.refused-calls li .reason { grid-column: 2 / 4; min-width: 0; overflow-wrap: anywhere; }
+.refused-calls li .chip { white-space: nowrap; justify-self: end; }
+.refused-calls .state-asked { border-color: var(--warn-border); }
+@media (max-width: 760px) {
+  .refused-calls li { grid-template-columns: 1fr auto; }
+  .refused-calls li .when { grid-column: 1 / 3; }
+  .refused-calls li .reason { grid-column: 1 / 3; }
+}
 /* A narrow header (half a screen, issue #74): the actions column kept its full width and squeezed the text column to
    nothing, one word per line. Below 60rem the actions get their own row under the text; the ⚙ stays beside the title. */
 @container (max-width: 60rem) {
@@ -1086,6 +1310,22 @@ table.calls td { white-space: nowrap; }
 .rev-text-body { margin: 0; padding: 0.45rem 0.6rem; border-radius: 6px; background: var(--bg); border: 1px solid var(--border); font-family: ui-monospace, Consolas, Menlo, monospace; font-size: 0.82em; line-height: 1.45; white-space: pre; overflow-x: auto; }
 .rev-text-body.open { max-height: 60vh; overflow: auto; }
 .rev-text-toggle { align-self: flex-start; }
+/* Evidence audio and video (issue #576): the browser's own players, a video at most 640 px wide and 60 % of the window
+   high, audio the full width; at 390 px both fill the width. */
+.ev-files { display: flex; flex-direction: column; gap: 0.35rem; } /* The gap an older review had between its files. */
+.ev-video { display: block; width: 100%; max-width: 640px; max-height: 60vh; border-radius: 6px; background: #000; }
+.ev-audio { display: block; width: 100%; }
+/* Markdown evidence: rendered, folded to a set height until Show all; Rendered / Source and Copy beside its name. */
+.ev-md-tools { display: inline-flex; align-items: center; gap: 0.4rem; margin-left: auto; }
+/* Copy sits in the file's head, not over the page's corner (the try-out of #576). */
+.ev-md-tools .copy-button { position: static; opacity: 1; }
+.ev-toggle { display: inline-flex; border: 1px solid var(--border); border-radius: 6px; overflow: hidden; }
+.ev-toggle button { border: 0; border-radius: 0; background: transparent; }
+.ev-toggle button.on { background: var(--bg); color: var(--text); font-weight: 600; }
+.ev-md-body { max-width: none; max-height: 16rem; overflow: hidden; padding: 0.2rem 0.6rem; border-radius: 6px; background: var(--bg); border: 1px solid var(--border); position: relative; }
+.ev-md-body.open { max-height: 70vh; overflow: auto; }
+.ev-md-body:not(.open)::after { content: ''; position: absolute; left: 0; right: 0; bottom: 0; height: 2.5rem; background: linear-gradient(transparent, var(--bg)); pointer-events: none; }
+.file-link-off { text-decoration: underline dotted; color: var(--muted); }
 .rev-box-label { font-size: 0.85em; }
 .rev-verdict { border-radius: 8px; padding: 0.55rem 0.8rem; display: flex; flex-direction: column; gap: 0.2rem; border-left: 4px solid var(--ok); background: var(--add-bg); }
 .rev-verdict.changes { border-left-color: var(--danger); background: var(--warn-bg); }
@@ -1095,7 +1335,8 @@ table.calls td { white-space: nowrap; }
 .desk.locked { overflow: hidden; }
 .rev-thumb .rev-thumb-problem { display: grid; place-items: center; aspect-ratio: 16 / 10; padding: 0.4rem; font-size: 0.8em; color: var(--danger); }
 /* Clear of a notch or rounded corners wherever the page reaches under them (phone audit, finding 8). */
-.rev-large { position: fixed; inset: 0; z-index: 50; background: rgba(10, 12, 16, 0.92); display: flex; flex-direction: column;
+/* Opaque since it zooms (issue #552): a page showing through beside a zoomed shot read as part of the image. */
+.rev-large { position: fixed; inset: 0; z-index: 50; background: #0a0c10; display: flex; flex-direction: column;
   padding: env(safe-area-inset-top, 0px) env(safe-area-inset-right, 0px) env(safe-area-inset-bottom, 0px) env(safe-area-inset-left, 0px); }
 .rev-large-bar { display: flex; align-items: center; gap: 0.6rem; padding: 0.5rem 0.75rem; color: #e8eaed; }
 .rev-large-caption { flex: 1; min-width: 0; overflow-wrap: anywhere; }
@@ -1108,6 +1349,16 @@ table.calls td { white-space: nowrap; }
 .rev-large-stage .nav:hover { background: rgba(255, 255, 255, 0.28); }
 .rev-large-stage .nav.l { left: 0.5rem; }
 .rev-large-stage .nav.r { right: 0.5rem; }
+/* A shot opened large and zoomable (issue #552): the stage takes every gesture (no page zoom or scroll on a phone);
+   the image is placed and sized by the zoom, and drawn nearest-neighbour from 100 % up ("crisp"). */
+.zoom-stage { position: relative; flex: 1; align-self: stretch; min-width: 0; overflow: hidden; touch-action: none; user-select: none; cursor: grab; }
+.zoom-stage:active { cursor: grabbing; }
+.zoom-stage > img.zoom-img { position: absolute; left: 0; top: 0; max-width: none; max-height: none; object-fit: fill; }
+.zoom-stage > img.zoom-img.crisp { image-rendering: pixelated; }
+.zoom-stage > .error { padding: 1rem; }
+.zoom-tools { position: absolute; left: 50%; bottom: 0.5rem; transform: translateX(-50%); display: flex; align-items: center; gap: 0.35rem; padding: 0.25rem 0.4rem;
+  border-radius: 8px; background: rgba(15, 17, 21, 0.85); color: #e8eaed; cursor: default; }
+.zoom-level { min-width: 3.6rem; text-align: center; font-size: 0.85em; font-variant-numeric: tabular-nums; }
 a.button-link { align-self: center; padding: 0.3rem 0.7rem; border-radius: 6px; background: var(--accent); color: var(--accent-text); text-decoration: none; }
 @media (max-width: 900px) {
   .shots { grid-template-columns: minmax(0, 1fr); grid-auto-rows: max-content; overflow-y: auto; }
@@ -1144,6 +1395,20 @@ a.button-link { align-self: center; padding: 0.3rem 0.7rem; border-radius: 6px; 
 .remote-record { word-break: break-all; }
 .sign-in-command { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; margin: 0.25rem 0 0.5rem; }
 .sign-in-command .copy-button { position: static; flex: none; opacity: 1; }
+/* Set-up steps (#550, Simon's review): numbered, each command in a block of its own with Copy, apart from the words. */
+.setup-text { min-width: 0; overflow-wrap: anywhere; line-height: 1.5; }
+.setup-text > p { margin: 0.2rem 0; }
+.setup-howto { margin: 0.3rem 0; padding-left: 1.6rem; }
+.setup-howto > li { margin: 0.4rem 0; }
+.setup-text .sign-in-command { margin: 0.25rem 0 0.2rem; }
+.setup-text .sign-in-command code { flex: 1 1 auto; min-width: 0; display: block; background: var(--code-bg); border: 1px solid var(--border); border-radius: 4px; padding: 0.3rem 0.5rem; color: var(--text); }
+.setup-first { margin: 0.3rem 0 0.2rem; }
+.banner-steps { flex: 1 1 30rem; min-width: 0; }
+.banner-steps-head { overflow-wrap: anywhere; }
+.banner-steps-head > button { margin-left: 0.25rem; }
+/* Unfolded, its buttons at the foot of the steps, by "press Check again", not halfway down them. */
+.banner.signin:has(.banner-steps.open) { align-items: flex-end; }
+.event.steps { text-align: left; max-width: 52rem; margin: 0 auto; }
 /* Join with a code, Settings → Relay and the Approve card (issue #237). */
 .relay-row { display: flex; align-items: center; gap: 0.4rem; flex-wrap: wrap; margin: 0.35rem 0; }
 .relay-row input { flex: 1 1 14rem; min-width: 0; }
@@ -1166,6 +1431,9 @@ a.button-link { align-self: center; padding: 0.3rem 0.7rem; border-radius: 6px; 
 /* The bottom row's text is small; the cog keeps the page's icon-button size (review of PR #72). */
 .settings-cog { font-size: 1.25rem; line-height: 1; }
 .settings-cog.on { color: var(--text); outline: 2px solid var(--accent); }
+/* New window beside the cog (issue #414), its icon about the cog's size; close to it, as one pair. */
+.connection .new-window { margin-left: -0.35rem; }
+.connection .new-window svg { width: 18px; height: 18px; }
 
 /* Name colours per project (issue #83): palette values, light or dark by theme. */
 .named { color: light-dark(var(--name-light), var(--name-dark)); }
@@ -1303,6 +1571,10 @@ body.sidebar-dragging, body.sidebar-dragging * { cursor: grabbing !important; }
 .chip.lock { border-color: var(--accent); white-space: nowrap; }
 .chip.lock.b { border-color: var(--danger); }
 /* Settings → Devices (#160). */
+/* Settings → Linked computers: a computer whose own screen this one trusts (issue #313). */
+.trust-tag { font-size: 0.8em; padding: 1px 6px; border-radius: 4px; margin-left: 0.4rem; background: color-mix(in srgb, var(--ok, #9ece6a) 22%, var(--panel)); color: var(--ok, #9ece6a); }
+.trust-row { margin: 0.15rem 0 0.7rem; padding: 0.4rem 0.7rem; border: 1px solid var(--border); border-radius: 6px; }
+.trust-row p { margin: 0.2rem 0; }
 .device-row { display: flex; justify-content: space-between; align-items: center; gap: 0.6rem; margin: 0.3rem 0; }
 /* Browsers and phones (Project-Ledung#482): Rename and Remove side by side, the browser this page runs in marked. */
 .device-actions { display: flex; align-items: center; gap: 0.4rem; flex-shrink: 0; }
@@ -1321,20 +1593,6 @@ body.sidebar-dragging, body.sidebar-dragging * { cursor: grabbing !important; }
 .passkey-dialog h3 { margin: 0 0 0.5rem; }
 .passkey-dialog p { margin: 0 0 0.6rem; }
 .passkey-actions { display: flex; justify-content: flex-end; gap: 0.5rem; margin-top: 0.8rem; }
-/* The first-run picker for workflow-step questions (#293, mockup A, Ledung question #881): the passkey dialog made
-   wide, two sample question pages side by side at a smaller size, one under the other on a phone. */
-.picker-backdrop { align-items: flex-start; overflow-y: auto; padding: 2rem 1rem; }
-.passkey-dialog.picker-dialog { max-width: 1180px; }
-.picker-pair { display: grid; grid-template-columns: 1fr 1fr; gap: 1rem; align-items: start; }
-@media (max-width: 760px) { .picker-pair { grid-template-columns: 1fr; } }
-.picker-side { display: flex; flex-direction: column; gap: 0.25rem; min-width: 0; }
-.picker-side > b { font-size: 1.02rem; }
-.picker-tag { font-size: 0.72rem; font-weight: 600; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); }
-.picker-frame { border: 1px solid var(--border); border-radius: 10px; background: var(--bg); overflow: hidden; margin: 0.2rem 0 0.4rem; }
-.picker-sample { zoom: 0.72; max-width: none; padding: 0.6rem 1rem 1.2rem; }
-.picker-sample .issue p, .picker-sample .ev p { margin: 0.3rem 0; }
-.picker-sample .ev { background: var(--panel); border: 1px solid var(--border); border-radius: 8px; padding: 0.5rem 0.8rem; }
-.picker-foot { justify-content: space-between; align-items: center; flex-wrap: wrap; }
 
 /* The Files pane (issue #225, a test feature): the file panel's frame and phone overlay, with a tree and a diff. */
 .files-toggle.on { background: var(--accent); color: var(--accent-text); border-color: var(--accent); }
@@ -1881,6 +2139,16 @@ button.settings-menu-item.danger { color: var(--danger); }
 .flow-follow-line { margin: 0 0 0.4rem; font-size: 0.85rem; }
 .flow-run-actions { display: flex; flex-wrap: wrap; gap: 0.4rem; align-items: center; padding: 4px 0 2px 8px; }
 .flow-run.state-queued .flow-run-head { border-style: dashed; }
+/* #497: a session's step its outcome's check refused, with Take anyway. */
+.flow-run-refused { margin: 4px 0 2px 8px; padding: 0.35rem 0.55rem; font-size: 0.85rem; background: var(--warn-bg); border: 1px solid var(--warn-border); border-radius: 6px; display: flex; flex-direction: column; gap: 0.25rem; overflow-wrap: anywhere; }
+.flow-run-refused .flow-run-actions { padding: 0; }
+.flow-run-refused-lines { margin: 0; white-space: pre-wrap; font-size: 0.8rem; }
+/* #497: a project's outcome check commands, one row each: name, command, seconds. */
+.flow-check-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 2.5fr) 4.5rem auto; gap: 0.3rem; align-items: center; margin: 0.25rem 0; }
+.flow-check-row input { min-width: 0; }
+/* #497: an outcome's check in the builder's panel. */
+.flow-outcome-check { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 0.35rem; align-items: center; font-size: 0.85rem; }
+.flow-outcome-check input { flex: 1 1 8rem; min-width: 6rem; }
 .flow-runs-fold .flow-runs { padding: 0; border-bottom: 0; }
 .flow-runs-fold > summary { cursor: pointer; padding: 0.5rem 0; min-height: 44px; box-sizing: border-box; display: flex; align-items: center; font-weight: 600; }
 
@@ -1891,7 +2159,26 @@ button.settings-menu-item.danger { color: var(--danger); }
 .proposal-flow-title { margin: 0.5rem 0; }
 .proposal-sides { display: grid; grid-template-columns: 1fr 1fr; gap: 0.75rem; }
 .proposal-side { min-width: 0; border: 1px solid var(--border); border-radius: 6px; padding: 0.4rem; }
-.proposal-side h5 { margin: 0 0 0.3rem; color: var(--muted); }
+.proposal-side-head { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; margin: 0 0 0.3rem; }
+.proposal-side h5 { margin: 0; color: var(--muted); }
+.proposal-max-open { display: inline-flex; align-items: center; gap: 0.3rem; }
+.proposal-max-open svg { width: 14px; height: 14px; }
+/* A side maximised (#334): over the whole window, in the page's colours; the bar stays reachable on a phone. */
+.proposal.proposal-max { position: fixed; inset: 0; z-index: 50; margin: 0; display: flex; flex-direction: column; background: var(--bg); overscroll-behavior: contain;
+  padding: env(safe-area-inset-top, 0px) env(safe-area-inset-right, 0px) env(safe-area-inset-bottom, 0px) env(safe-area-inset-left, 0px); }
+.proposal-max-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; padding: 0.4rem 0.6rem; border-bottom: 1px solid var(--border); background: var(--panel); }
+.proposal-max-title { flex: 1; min-width: 0; font-weight: 600; overflow-wrap: anywhere; }
+.proposal-max-switch { display: inline-flex; border: 1px solid var(--border); border-radius: 6px; overflow: hidden; }
+.proposal-max-switch button { border: 0; border-radius: 0; background: transparent; color: var(--text); padding: 0.3rem 0.8rem; min-height: 2rem; }
+.proposal-max-switch button.on { background: var(--accent); color: var(--accent-text); }
+.proposal-max-bar button.icon { width: 2.5rem; height: 2.5rem; }
+.proposal-max-stage { flex: 1; min-height: 0; position: relative; display: flex; }
+.proposal-max-diagram { flex: 1; min-width: 0; display: flex; }
+/* Kept for the way back but not seen: React Flow sets its nodes visible, so visibility on the box would not hide them. */
+.proposal-max-diagram.covered { opacity: 0; pointer-events: none; }
+.proposal-max .flow-canvas { flex: 1; height: auto; min-height: 0; }
+.proposal-max-note { position: absolute; inset: 40% 1rem auto; text-align: center; margin: 0; color: var(--muted); }
+.proposal-max-note.flow-problem-inline { color: var(--danger); }
 .proposal-side .flow-canvas { height: 420px; min-height: 0; }
 @media (max-width: 760px) {
   .proposal-sides { grid-template-columns: 1fr; }
@@ -1959,13 +2246,19 @@ button.link-button:hover:not(:disabled) { border: none; }
 .setup-steps { font-size: 0.85em; }
 .setup-actions { display: flex; gap: 1rem; align-items: center; flex-wrap: wrap; margin-top: 1.2rem; }
 .setup-checklist { list-style: none; padding: 0; margin: 1rem 0 0; display: grid; gap: 0.6rem; }
-.setup-checklist li { border: 1px solid var(--border); border-radius: 8px; padding: 0.6rem 0.8rem 0.6rem 2rem; position: relative; }
-.setup-checklist li::before { content: '…'; position: absolute; left: 0.7rem; top: 0.55rem; color: var(--muted); }
-.setup-checklist li.good::before { content: '✓'; color: var(--ok); }
-.setup-checklist li.bad { border-color: var(--warn-border); background: var(--warn-bg); }
-.setup-checklist li.bad::before { content: '!'; color: var(--danger); font-weight: bold; }
+.setup-checklist > li { border: 1px solid var(--border); border-radius: 8px; padding: 0.6rem 0.8rem 0.6rem 2rem; position: relative; }
+.setup-checklist > li::before { content: '…'; position: absolute; left: 0.7rem; top: 0.55rem; color: var(--muted); }
+.setup-checklist > li.good::before { content: '✓'; color: var(--ok); }
+.setup-checklist > li.bad { border-color: var(--warn-border); background: var(--warn-bg); }
+.setup-checklist > li.bad::before { content: '!'; color: var(--danger); font-weight: bold; }
 .setup-help { margin-top: 0.4rem; line-height: 1.5; overflow-wrap: anywhere; }
 .setup-help code { background: var(--code-bg); padding: 0.05rem 0.3rem; border-radius: 4px; }
+/* Each agent's own list in the agent check (issue #612). */
+.setup-agent { margin: 1.1rem 0 0; font-size: 1em; }
+/* The setup without the helper (issue #612): the steps as one list, the current step's form under it. */
+.helper-step-list.setup-forms-list { grid-template-columns: 1fr; font-size: 1em; gap: 0.4rem; margin: 1rem 0; }
+.helper-step-list.setup-forms-list li.current { color: var(--text); font-weight: 600; }
+.setup-forms-step { font-weight: normal; margin: 0.4rem 0 0.2rem 1.4rem; }
 
 .helper-steps { border-bottom: 1px solid var(--border); background: var(--panel); padding: 0.45rem 0.8rem 0.5rem; display: grid; gap: 0.35rem; }
 .helper-steps.done { border-left: 3px solid var(--ok); }
@@ -2053,6 +2346,9 @@ button.link-button:hover:not(:disabled) { border: none; }
 .other-gpus > .limits { margin: 0.3rem 0 0; }
 .machine-note { margin: 0.3rem 0.75rem 0; font-size: 0.78em; }
 .machine-sub { margin: 0.45rem 0.75rem 0; font-size: 0.78em; font-weight: 600; color: var(--muted); }
+/* Parked passes (resource limits round 2): folded under the other jobs, dimmed, with the panel's small heading. */
+.parked-jobs > summary { margin: 0.45rem 0.75rem 0; font-size: 0.78em; font-weight: 600; color: var(--muted); cursor: pointer; }
+.parked-jobs .job-cards { opacity: 0.7; }
 .resource-reason { display: block; font-size: 0.92em; }
 .job-what { font-style: italic; overflow-wrap: anywhere; }
 .job-cards { list-style: none; margin: 0.25rem 0.75rem 0; padding: 0; display: grid; gap: 0.35rem; }
@@ -2067,4 +2363,219 @@ button.link-button:hover:not(:disabled) { border: none; }
 .job-state { margin-top: 0.25rem; }
 .job-actions { display: flex; gap: 0.35rem; margin-top: 0.3rem; }
 .job-actions .danger { color: var(--danger); }
+.job-note { display: flex; align-items: flex-start; gap: 0.5rem; margin: 0.4rem 0; padding: 0.4rem 0.6rem; background: var(--panel-2); border: 1px solid var(--border); border-radius: 6px; overflow-wrap: anywhere; }
+.job-note > span { flex: 1; min-width: 0; }
 .resource-line .link, .job-card-head .link { text-align: left; }
+/* What a sidebar badge opened in Waiting for you (issue #322): the project shown, Show all, and the session's first
+   item marked as the one selected. */
+.desk-body .focus-line { padding: 0.45rem 0.7rem; border: 1px solid var(--border); border-radius: 6px; background: var(--panel); }
+.desk-body .focus-first { outline: 2px solid var(--accent); outline-offset: 1px; }
+
+/* One request page built from blocks (issue #502): the blocks in one column, the full width up to 900 px, and "Your
+   answer" as one bar floating at the bottom of it at every width (issue #682, the mockup Martin approved, question
+   #2612). The bar sticks to the bottom of the scrolling page and rests under the last block at the end; the page keeps
+   its height free (scroll-padding), so what is scrolled or tabbed to never lands under it. */
+.req { max-width: 900px; margin: 0 auto; padding: 1rem 1rem 0; }
+.request-view .desk { scroll-padding-bottom: calc(var(--req-bar-h, 0px) + 0.5rem); }
+/* Not while the bar's note has the focus, at any width and with any pointer (#704): the caret is in the bar, so it
+   always lies in that room, and the browser brought it clear on every key, scrolling the question up to its end. The
+   phone rule below (#693) came from touch-only typing-answer, so a computer kept the old room. */
+.request-view .desk:has(.req-bar textarea:focus) { scroll-padding-bottom: 0; }
+.req-blocks { display: flex; flex-direction: column; gap: 0.75rem; min-width: 0; }
+.req-block { display: flex; flex-direction: column; gap: 0.5rem; background: var(--panel); border: 1px solid var(--border); border-radius: 8px; padding: 0.75rem 0.9rem; min-width: 0; }
+.req-block .block { margin: 0; }
+.req-context { background: none; border: 0; padding: 0; }
+.req-head { margin: 0; font-size: 0.8rem; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); display: flex; gap: 0.6rem; align-items: center; }
+.req-opinions { display: flex; flex-direction: column; gap: 0.35rem; font-size: 0.9em; }
+.req-opinion { border-left: 3px solid var(--ok); padding-left: 0.6rem; }
+.req-opinion .prose { color: var(--muted); }
+.req-block .send button.on { outline: 2px solid var(--text); outline-offset: 2px; }
+/* A chosen Accepted keeps allow's colours; button.on would give it the dark user background (PR #504 review, point A). */
+.req-block button.allow.on { background: var(--accent); color: var(--accent-text); border-color: var(--accent); }
+/* Send stays tappable while parts are open, so a tap can say what is left, but looks disabled (point D). */
+.req-bar button.primary[aria-disabled="true"] { opacity: 0.5; }
+.req-block button.deny.on { background: var(--danger); color: var(--accent-text); border-color: var(--danger); }
+.req-shots-row { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 0.8rem; }
+.req-shot-thumbs { display: flex; flex-wrap: wrap; gap: 0.35rem; }
+.req-shot-thumbs .thumb { position: relative; width: 92px; padding: 0; border: 2px solid transparent; border-radius: 6px; background: none; }
+.req-shot-thumbs .thumb img { width: 100%; height: 58px; object-fit: cover; display: block; border-radius: 4px; }
+.req-shot-thumbs .thumb:focus-visible { border-color: var(--accent); }
+.to-answer-chip { border-color: var(--warn-border); color: var(--text); font-weight: 600; }
+.req-bar { position: sticky; bottom: 0; z-index: 5; margin: 1.2rem -0.4rem 0; padding: 0 0 0.75rem; background: linear-gradient(to bottom, transparent, var(--bg) 1rem); }
+.req-bar-card { display: flex; flex-direction: column; gap: 0.45rem; background: var(--panel); border: 1px solid var(--border); border-top: 2px solid var(--accent); border-radius: 10px; padding: 0.55rem 0.75rem; box-shadow: 0 -6px 24px rgb(0 0 0 / 0.45); }
+.req-bar-top { display: flex; align-items: center; gap: 0.4rem 0.6rem; flex-wrap: wrap; }
+.req-bar-top .req-head { font-size: 0.72rem; letter-spacing: 0.06em; font-weight: 600; }
+/* What is still open, as chips: amber ring while open, a green tick once done; each jumps to its part. */
+.req-parts { display: flex; flex-wrap: wrap; gap: 0.3rem; list-style: none; margin: 0; padding: 0; min-width: 0; max-width: 100%; }
+.req-parts li { min-width: 0; max-width: 100%; }
+.req-part { max-width: 100%; border-radius: 999px; padding: 0.05rem 0.6rem; font-size: 0.88em; background: var(--panel-2); border: 1px solid var(--warn-border); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.req-part span[aria-hidden] { color: var(--dot-waiting); }
+.req-parts li.done .req-part { border-color: var(--border); }
+.req-parts li.done .req-part span[aria-hidden] { color: var(--ok); }
+.req-bar-top .req-saved { margin-left: auto; font-size: 0.8em; }
+.req-bar-row { display: flex; align-items: flex-end; gap: 0.5rem; }
+.req-bar-row textarea.box { flex: 1; min-width: 0; min-height: 0; height: 2.3rem; resize: none; line-height: 1.4; padding: 0.42rem 0.6rem; }
+.req-bar-send { display: flex; align-items: center; gap: 0.5rem; flex: none; }
+.req-bar-send button.primary { height: 2.3rem; padding: 0 1rem; font-weight: 600; }
+.req-left { font-size: 0.85em; white-space: nowrap; }
+.req-left-top { display: none; }
+.req-more { position: relative; }
+.req-more-button { height: 2.3rem; width: 2.3rem; padding: 0; font-weight: 700; }
+/* Withdraw sits under "…", and still asks first (issue #173). */
+.req-more-menu { position: absolute; right: 0; bottom: calc(100% + 0.35rem); z-index: 6; width: max-content; max-width: min(22rem, 90vw); background: var(--panel-2); border: 1px solid var(--border); border-radius: 8px; padding: 0.4rem; box-shadow: 0 6px 24px rgb(0 0 0 / 0.5); }
+.req-more-menu .withdraw-row { margin: 0; }
+.req-bar .status.error { margin: 0; font-size: 0.85em; }
+.req-bar .send-hint { font-size: 0.78em; }
+/* The large view of the request's screenshots: today's screenshot view over the page; Esc comes back to the same place. */
+.req-large { position: fixed; inset: 0; z-index: 40; display: flex; flex-direction: column; background: var(--bg); }
+/* It takes the focus when it opens (#558), only so the keys reach the judge: no ring around the whole view. */
+.req-large:focus { outline: none; }
+@media (max-width: 760px) {
+  .req { padding: 0.75rem 0.6rem 0; }
+  /* On a phone the bar runs edge to edge at the bottom, clear of the safe area; the shell already ends above the
+     on-screen keyboard (--kb, issue #174), so the bar does too. */
+  .req-bar { margin: 1rem -0.6rem 0; padding: 0; }
+  .req-bar-card { border-radius: 10px 10px 0 0; border-left: 0; border-right: 0; border-bottom: 0; padding: 0.5rem 0.75rem calc(0.5rem + env(safe-area-inset-bottom, 0px)); }
+  /* The label and "Draft saved" go on a phone, to keep the bar low (the group keeps the label as its name for a screen
+     reader); a draft that couldn't be saved or read still shows. */
+  .req-bar-top .req-saved:not(.error), .req-bar-top .req-head, .req-left-send { display: none; }
+  .req-left-top { display: inline; }
+  .req-bar-row textarea.box { height: 2.6rem; }
+  .req-bar-send button.primary { height: 2.6rem; }
+  .req-more-button { height: 2.6rem; width: 2.6rem; }
+  .req-shot-thumbs .thumb { width: 72px; }
+  .req-shot-thumbs .thumb img { height: 46px; }
+}
+/* Typing a note on a question with a phone's keyboard up (issue #690; Martin, Ledung question #2638 "a"): the computer
+   tabs, the banners, "← List" and both rows of the question's header give their room to the question, and the answer
+   bar is one row: the note, "needs N more" and Send. phoneKeyboard.ts keeps the class while the note has the focus on
+   a touch screen; when it goes, all of it comes back as it was. A draft that couldn't be saved still shows. Width only,
+   no orientation: Android's keyboard shrinks the layout itself, so an upright phone reads as landscape while typing. */
+@media (max-width: 760px) {
+  .typing-answer .ctabs, .typing-answer .banner, .typing-answer .phone-bar, .typing-answer .request-view > .desk-head { display: none; }
+  .typing-answer .req-bar-top:not(:has(.error)), .typing-answer .req-left-top, .typing-answer .req-more { display: none; }
+  .typing-answer .req-left-send { display: inline; font-size: 0.75em; }
+  /* The room kept for the bar goes too (#693): the caret is in the bar, so it always lies in that room, and a browser
+     that brings the caret into view clear of the scroll-padding (iOS) moved the question on every key. */
+  .typing-answer .request-view .desk { scroll-padding-bottom: 0; }
+}
+/* Decisions stack as the question desk's options (Simon, 2026-11-24): no card of their own, a rule between them. */
+.req-decision { display: flex; flex-direction: column; gap: 0.7rem; min-width: 0; }
+.req-decision + .req-decision { border-top: 1px solid var(--border); padding-top: 0.9rem; }
+.req-decision .opts-block { margin-top: 0; }
+.req-decision .opts-block > h4 { font-size: 0.95rem; text-transform: none; letter-spacing: 0; color: var(--text); }
+.req-decision.req-question .opts-block > h4 { font-size: 0.8rem; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); }
+/* Keyboard focus on a request page (issue #542, Done 5): a ring in the text colour with a gap, so it reads in dark and
+   light and stays apart from a chosen option's accent outline, which is drawn over the gap. */
+.request-view :is(button, a, summary, [tabindex]):focus-visible, .rev-large button:focus-visible { outline: none; box-shadow: 0 0 0 3px var(--bg), 0 0 0 5px var(--text); }
+.request-view .opt.on:focus-visible { outline: 2px solid var(--accent); }
+.request-view .req-block .send button.on:focus-visible { outline: none; }
+/* The sign-off's number keys, shown as the options show theirs. */
+.req-block .send .kn { display: inline-grid; place-items: center; min-width: 1.3em; height: 1.3em; margin-right: 0.45em; border-radius: 4px; border: 1px solid currentColor; font-family: ui-monospace, Consolas, monospace; font-size: 0.8em; opacity: 0.8; }
+.req-keys { margin-top: 1.2rem; color: var(--text); }
+.req-keys + .req-keys-more { margin-top: 0.3rem; }
+@media (max-width: 760px) { .req-keys, .req-keys-more { display: none; } }
+
+/* A project's Signature group (issue #513): a text per place, the label beside it, stacked on a narrow screen. */
+.signature { display: flex; flex-direction: column; gap: 0.5rem; max-width: 52rem; }
+.signature p { margin: 0; }
+.signature h4 { margin: 0.8rem 0 0.1rem; font-size: 0.95em; }
+.signature .small-note { font-size: 0.85em; }
+.signature-top { display: flex; align-items: center; gap: 0.7rem; flex-wrap: wrap; }
+.signature-switch { margin-left: auto; }
+.signature-state { font-size: 0.85em; padding: 0.1rem 0.7rem; }
+.signature-place { display: grid; grid-template-columns: 13rem 1fr; gap: 0.3rem 0.8rem; align-items: start; padding: 0.5rem 0.7rem; border: 1px solid var(--border); border-radius: 8px; background: var(--panel); }
+.signature-place label { display: flex; flex-direction: column; padding-top: 0.3rem; }
+.signature-place label .muted { font-size: 0.8em; }
+.signature-place > div { display: flex; flex-direction: column; gap: 0.2rem; min-width: 0; }
+.signature-place textarea { width: 100%; box-sizing: border-box; font: 13px/1.4 ui-monospace, Consolas, monospace; padding: 0.35rem 0.5rem; resize: vertical; }
+.signature-place.off { opacity: 0.55; }
+.tracker-tools { list-style: none; margin: 0; padding: 0; border: 1px solid var(--border); border-radius: 8px; background: var(--panel); }
+.tracker-tools li { display: flex; align-items: center; justify-content: space-between; gap: 0.4rem 0.8rem; flex-wrap: wrap; padding: 0.45rem 0.7rem; }
+.tracker-tools li + li { border-top: 1px solid var(--border); }
+.tracker-tools label { overflow-wrap: anywhere; min-width: 0; }
+.tracker-tools select { max-width: 100%; }
+.tracker-tools select.wait { border-color: var(--dot-waiting); color: var(--dot-waiting); }
+/* A project's tracker tools waiting for their field (issue #513 part 3): outlined, so it doesn't read as a question. */
+.badge.settings-badge { background: none; color: var(--dot-waiting); box-shadow: inset 0 0 0 1px var(--dot-waiting); }
+.signature-preview { white-space: pre-wrap; padding: 0.5rem 0.7rem; border: 1px solid var(--border); border-radius: 6px; background: var(--code-bg, var(--panel)); font-size: 13px; overflow-wrap: anywhere; }
+@media (max-width: 640px) {
+  .signature-place { grid-template-columns: 1fr; }
+  .signature-place label { padding-top: 0; }
+}
+
+/* --- The Outbox (issue #513 part 4): a table at a wide window, a card of two lines per post on a phone. --- */
+.outbox-cant { margin: 0.5rem 1rem 0; font-size: 0.85em; }
+.outbox-filters { display: flex; flex-wrap: wrap; gap: 0.4rem; padding: 0.75rem 1rem 0; align-items: center; }
+.outbox-gap { width: 0.6rem; }
+.outbox-chip { border: 1px solid var(--border); background: var(--panel); border-radius: 999px; padding: 0.15rem 0.7rem; color: var(--muted); font: inherit; font-size: 0.9em; cursor: pointer; }
+.outbox-chip.on { color: var(--text); border-color: var(--accent); }
+.outbox-body { flex: 1; overflow: auto; padding: 0.75rem 1rem 1rem; }
+.outbox-table { width: 100%; border-collapse: separate; border-spacing: 0; background: var(--panel); border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
+.outbox-table th, .outbox-table td { text-align: left; padding: 0.5rem 0.5rem; border-bottom: 1px solid var(--border); vertical-align: top; }
+.outbox-table th { color: var(--muted); font-weight: 600; font-size: 0.8rem; background: var(--panel-2); }
+.outbox-table tr:last-child td { border-bottom: 0; }
+.outbox-when { white-space: nowrap; }
+/* One line, cut with "…": the whole text is in the tooltip, as on the card (acceptance test of PR #529). */
+/* width 100% with max-width 0: the column takes the room the others leave, and never widens the table. */
+.outbox-post { width: 100%; max-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.outbox-post > a, .outbox-post > span { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* Post takes the free width (acceptance round 2 at 1280): the other columns stay as narrow as their content, and
+   Project and Session are capped and cut with "…", their full names in the tooltip. */
+.outbox-when, .outbox-project, .outbox-session-cell, .outbox-table td:nth-child(2), .outbox-table td:nth-child(4), .outbox-table td:nth-child(6) { width: 1%; white-space: nowrap; }
+.outbox-project > span { display: block; max-width: 7rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.outbox-table .outbox-session { max-width: 8rem; }
+.outbox-kind { display: inline-block; white-space: nowrap; flex: none; font-size: 0.75rem; font-weight: 600; padding: 0.05rem 0.45rem; border-radius: 4px; background: var(--panel-2); color: var(--muted); }
+.outbox-signed { color: var(--ok); }
+.outbox-signed-gh { color: var(--muted); }
+.outbox-view a { color: var(--accent); text-decoration: none; }
+.outbox-cards { display: none; }
+@media (max-width: 760px) {
+  .outbox-table { display: none; }
+  .outbox-cards { display: block; }
+  .outbox-card { background: var(--panel); border: 1px solid var(--border); border-radius: 8px; padding: 0.55rem 0.7rem; margin-bottom: 0.5rem; }
+  .outbox-l1 { display: flex; gap: 0.5rem; align-items: baseline; min-width: 0; }
+  .outbox-l1 > a, .outbox-l1 > span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+  .outbox-l2 { font-size: 0.85em; margin-top: 0.15rem; }
+  .outbox-filters, .outbox-body { padding-left: 0.6rem; padding-right: 0.6rem; }
+  .outbox-cant { margin-left: 0.6rem; margin-right: 0.6rem; }
+}
+.footer-chips .outbox-chip-foot { flex: none; }
+/* A session's title can be its whole first message: one line, cut with "…", whole in the tooltip. */
+.outbox-view button.link-button { text-decoration: none; text-align: left; white-space: nowrap; }
+.outbox-session { display: inline-block; max-width: 14rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: bottom; }
+@media (max-width: 760px) { .outbox-session { max-width: 11rem; } }
+
+/* Ask about this (issue #575): a question's side chat, a read-only fork of the asker. */
+.side-chat .sc-intro { margin: 0; font-size: 0.85em; }
+.sc-list { display: flex; flex-direction: column; gap: 0.45rem; max-height: 420px; overflow: auto; overscroll-behavior: contain; }
+.sc-msg { padding: 0.45rem 0.65rem; border-radius: 8px; max-width: 92%; min-width: 0; overflow-wrap: anywhere; }
+.sc-msg.simon { align-self: flex-end; background: color-mix(in srgb, var(--accent) 18%, var(--panel-2)); }
+.sc-msg.simon .sc-text { white-space: pre-wrap; }
+.sc-msg.claude { align-self: flex-start; background: var(--panel-2); }
+.sc-msg .sc-text > :first-child { margin-top: 0; }
+.sc-msg .sc-text > :last-child { margin-bottom: 0; }
+.sc-who { font-size: 0.75em; color: var(--muted); margin-bottom: 0.1rem; display: flex; justify-content: space-between; align-items: center; gap: 1rem; }
+.sc-who button.small { font-size: 0.95em; padding: 0 0.45rem; }
+.sc-tool { align-self: flex-start; font-size: 0.8em; color: var(--muted); font-family: ui-monospace, Consolas, monospace; padding-left: 0.2rem; overflow-wrap: anywhere; }
+.sc-note-sent { align-self: flex-end; font-size: 0.85em; border-left: 3px solid var(--ok); padding: 0.2rem 0.5rem; max-width: 92%; white-space: pre-wrap; }
+.sc-error { color: var(--danger); font-size: 0.9em; }
+.sc-cursor { display: inline-block; width: 0.5em; height: 1em; vertical-align: text-bottom; background: var(--muted); opacity: 0.6; margin-left: 0.1em; }
+.sc-row { display: flex; gap: 0.5rem; align-items: flex-end; }
+.sc-row button { flex: none; }
+textarea.box.sc-field { flex: 1; min-width: 0; min-height: 2.3rem; height: 2.3rem; resize: none; }
+/* Use as answer (issue #713): the side chat's one way out, into the question's form. */
+.sc-answer { display: flex; flex-wrap: wrap; align-items: center; gap: 0.3rem 0.6rem; }
+.sc-answer button { flex: none; }
+.sc-answer > span { font-size: 0.85em; min-width: 0; overflow-wrap: anywhere; }
+/* On a review card, the verdict the side chat's answer settled on is marked (#713); pressing it still sends. */
+.send button.allow.on, .send button.deny.on { outline: 2px solid var(--text); outline-offset: 2px; }
+.side-chat.done summary { cursor: pointer; color: var(--muted); font-size: 0.85em; }
+.side-chat.done .sc-list { margin-top: 0.5rem; }
+/* The page keeps the answer bar's height free (scroll-padding, issue #682): what the side chat scrolls into view keeps
+   a little room above the bar as well. */
+.side-chat .sc-field, .side-chat .sc-answer { scroll-margin-bottom: 0.5rem; }
+@media (max-width: 600px) {
+  .sc-msg, .sc-note-sent { max-width: 100%; }
+  .sc-list { max-height: 60vh; }
+}

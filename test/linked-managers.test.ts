@@ -6,7 +6,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { openDatabase } from '../src/store/database.ts';
 import { Store } from '../src/store/store.ts';
-import { LINK_BURST_MS, LINK_MAX_CHARS, LINK_SENDS_PER_HOUR, LINK_WAKES_PER_HOUR, Management, ManagementError, type LinkedMessage, type LinkedPort } from '../src/sessions/management.ts';
+import { LINK_BURST_MS, LINK_MAX_CHARS, LINK_SENDS_PER_HOUR, Management, ManagementError, type LinkedMessage, type LinkedPort } from '../src/sessions/management.ts';
 import { buildDelivery } from '../src/sessions/management.ts';
 import type { ProjectInfo } from '../src/shared/protocol.ts';
 
@@ -28,7 +28,7 @@ function computer(name: string, projects: [string, 'off' | 'A' | 'B'][], clock: 
     store, userName: 'Martin', publish: () => {}, wake: (id) => void side.woken.push(id), resume: async () => {},
     startSession: async () => { throw new Error('not used'); }, stopSession: async () => {}, archiveSession: () => {},
     projectNames: () => infos.map((p) => p.name), decidePermission: () => true,
-    machine: () => ({ at: 0, cpus: 8, cores: 1, memTotal: 16e9, memUsed: 8e9, docker: null, sessions: {}, working: 1, limit: 10, line: [] }),
+    machine: () => ({ at: 0, cpus: 8, cores: 1, memTotal: 16e9, memUsed: 8e9, docker: null, sessions: {}, working: 1, line: [] }),
     setPriority: () => {}, setPaused: () => {}, projects: () => infos,
     addProject: () => { throw new Error('not used'); }, createProject: async () => { throw new Error('not used'); },
     ensureManager: async () => { throw new Error('not used'); }, handoffProblem: () => null, shotPath: (_id, f) => f,
@@ -122,13 +122,14 @@ test('a message wakes the manager on the other computer, marked as a local one i
   assert.match(inbox(mac, 'mac-Ledung')[0]!.text, /^Message from manager "Manager: WebInfra" \(pc-WebInfra\) of WebInfra on your computer "PC":\n\nGreen on Windows\./);
 });
 
-test('as on one computer: an ended manager gets nothing, a wrong id is refused, and the reason comes back', async () => {
+test('as on one computer: an ended manager is woken, which resumes it; a wrong id is refused, and the reason comes back', async () => {
   const { mac, pc } = pair();
   await assert.rejects(mac.m.messageComputerManager('mac-Ledung', 'PC', 'pc-Nobody', 'hi'), /pc-Nobody is not a manager there/);
-  pc.store.updateSession('pc-WebInfra', { status: 'ended' });
-  await assert.rejects(mac.m.messageComputerManager('mac-Ledung', 'PC', 'pc-WebInfra', 'hi'), /"Manager: WebInfra" of "WebInfra" is not running, so your message was not sent/);
-  assert.deepEqual(inbox(pc, 'pc-WebInfra'), []);
-  assert.deepEqual(pc.woken, []);
+  pc.store.updateSession('pc-WebInfra', { status: 'ended', endReason: 'Stopped after 3 h idle.' });
+  // Issue #524: the wake resumes an ended manager on that computer (its SessionManager, test/manager-wake.test.ts).
+  assert.match(await mac.m.messageComputerManager('mac-Ledung', 'PC', 'pc-WebInfra', 'hi'), /"Manager: WebInfra" had ended; your message waits for it, and Ledung is resuming it\./);
+  assert.match(inbox(pc, 'pc-WebInfra')[0]!.text, /\n\nhi\n/);
+  assert.deepEqual(pc.woken, ['pc-WebInfra']);
   pc.offline = true;
   await assert.rejects(mac.m.messageComputerManager('mac-Ledung', 'PC', 'pc-WebInfra', 'hi'), /pc\.l\.test is offline/);
 });
@@ -151,7 +152,7 @@ test('lockdown holds across computers as on one: a locked project can\'t be mess
   await assert.rejects(pc.m.messageComputerManager('pc-Bunker', 'Mac', 'mac-Ledung', 'hi'), /level B/);
 });
 
-test('waking across computers is capped: bursts become one wake, six an hour per pair, then quiet with one note', async (t) => {
+test('waking across computers: a burst becomes one wake, and every spaced message wakes, with no cap an hour', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const { mac, pc, clock } = pair([['Ledung', 'off'], ['Docs', 'off']]);
   // Three messages within the burst: one wake now, one when the burst ends.
@@ -161,26 +162,22 @@ test('waking across computers is capped: bursts become one wake, six an hour per
   assert.deepEqual(pc.woken, ['pc-WebInfra', 'pc-WebInfra']);
   assert.equal(inbox(pc, 'pc-WebInfra').length, 3, 'every message arrives');
 
-  // Spaced out: wakes until six in the hour for this pair.
-  for (let i = 0; i < 6; i++) {
+  // Spaced more than 5 s apart: each of 10 messages within the same hour from one sender wakes the receiver, past
+  // the 6 an hour the removed cap allowed (Martin, 2026-11-23, Ledung question #892, issue #506).
+  for (let i = 0; i < 10; i++) {
     clock.now += LINK_BURST_MS + 1;
     await mac.m.messageComputerManager('mac-Ledung', 'PC', 'pc-WebInfra', `spaced ${i}`);
   }
-  assert.equal(pc.woken.length, LINK_WAKES_PER_HOUR);
-  const notes = inbox(pc, 'pc-WebInfra').filter((i) => i.source === 'ledung');
-  assert.equal(notes.length, 1);
-  assert.match(notes[0]!.text, /has woken you 6 times this hour/);
-  clock.now += LINK_BURST_MS + 1;
-  await mac.m.messageComputerManager('mac-Ledung', 'PC', 'pc-WebInfra', 'one more');
-  assert.equal(inbox(pc, 'pc-WebInfra').filter((i) => i.source === 'ledung').length, 1, 'the note once an hour');
-  // Another manager on the Mac is another pair.
+  assert.equal(pc.woken.length, 2 + 10, 'every spaced message wakes');
+  // Exactly the 13 messages, so no note was added; and none from Ledung itself.
+  const items = inbox(pc, 'pc-WebInfra');
+  assert.equal(items.length, 3 + 10);
+  assert.match(items.at(-1)!.text, /spaced 9/);
+  assert.deepEqual(items.filter((i) => i.source === 'ledung'), [], 'no "has woken you" note');
+  // Another manager on the Mac wakes it as well.
   clock.now += LINK_BURST_MS + 1;
   await mac.m.messageComputerManager('mac-Docs', 'PC', 'pc-WebInfra', 'from Docs');
-  assert.equal(pc.woken.length, LINK_WAKES_PER_HOUR + 1);
-  // An hour later the pair wakes again.
-  clock.now += 3600_000;
-  await mac.m.messageComputerManager('mac-Ledung', 'PC', 'pc-WebInfra', 'next hour');
-  assert.equal(pc.woken.length, LINK_WAKES_PER_HOUR + 2);
+  assert.equal(pc.woken.length, 2 + 10 + 1);
 });
 
 test('a manager may send 20 messages an hour to other computers; a long one is refused by the sender, cut by the receiver', async () => {

@@ -1,6 +1,19 @@
 // Settings' Claude Code (issue #341): which program each running session was started with. Pure helpers,
 // kept apart from the component so they can be tested.
-import type { ClaudeProgramInfo, SessionInfo } from '../../src/shared/protocol.ts';
+import type { ClaudeProgramInfo, ClaudeUpdateStatus, SessionInfo } from '../../src/shared/protocol.ts';
+
+/**
+ * What a `claude update` Ledung ran says on the page (#540): under way, or how it ended, by the button or by itself
+ * after Ledung was updated. A failure's output is shown under it.
+ */
+export function updateLine(u: ClaudeUpdateStatus, time: (at: number) => string = (at) => new Date(at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })): string {
+  const who = u.by === 'auto' ? ', run by itself after Ledung was updated' : '';
+  if (u.state === 'running') return `Updating Claude Code${u.before ? ` from ${u.before}` : ''}${who}…`;
+  const at = u.endedAt ? ` at ${time(u.endedAt)}` : '';
+  if (u.state === 'failed') return `claude update failed${at}${who}. Claude Code is still ${u.before ?? 'as it was'}:`;
+  if (u.after && u.after === u.before) return `claude update finished${at}${who}: Claude Code ${u.after} was already its newest.`;
+  return `claude update finished${at}${who}: Claude Code ${u.before ?? '?'} → ${u.after}. New sessions use it; running ones keep theirs.`;
+}
 
 export const PROGRAM_KIND: Record<ClaudeProgramInfo['kind'], string> = {
   installed: 'your installed Claude Code',

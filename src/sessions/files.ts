@@ -95,7 +95,7 @@ export function readProjectFile(root: string, link: string): ProjectFile {
 
 export interface ProjectImage {
   path: string;
-  type: 'image/png' | 'image/jpeg';
+  type: 'image/png' | 'image/jpeg' | 'image/gif' | 'image/webp';
   bytes: Buffer;
 }
 
@@ -105,19 +105,43 @@ const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0
 const JPEG_SIGNATURE = Buffer.from([0xff, 0xd8, 0xff]);
 
 /**
+ * GIF and WebP, which a question's screenshots and a review's evidence also take (issue #552), so a person can judge
+ * an animation: kept and shown as they came, never flattened to a still. The file viewer stays PNG and JPEG
+ * (decision 2026-10-14). Like those, never a kind a browser could run as a page.
+ */
+export type MotionKind = 'gif' | 'webp';
+export const MOTION_NAME = /\.(gif|webp)$/i;
+
+/** A GIF or WebP by its first bytes, named as one; null: neither, or named as the other. */
+export function motionKind(bytes: Buffer, name: string): MotionKind | null {
+  if (/\.gif$/i.test(name)) return /^GIF8[79]a$/.test(bytes.toString('latin1', 0, 6)) ? 'gif' : null;
+  if (/\.webp$/i.test(name)) return bytes.length >= 12 && bytes.toString('latin1', 0, 4) === 'RIFF' && bytes.toString('latin1', 8, 12) === 'WEBP' ? 'webp' : null;
+  return null;
+}
+
+/** "PNG or JPEG", or with a question's moving kinds "PNG, JPEG, GIF or WebP". */
+export const imageKindsWords = (motion: boolean): string => (motion ? 'PNG, JPEG, GIF or WebP' : 'PNG or JPEG');
+
+/**
  * Reads a PNG or JPEG from the project folder with the same path rules as readProjectFile. The type
  * comes from the file's first bytes, which must agree with its extension, so a renamed file of
- * another kind is never served as an image.
+ * another kind is never served as an image. `motion`: a GIF or WebP too, for a question's shot (issue #552).
  */
-export function readProjectImage(root: string, link: string): ProjectImage {
+export function readProjectImage(root: string, link: string, motion = false): ProjectImage {
   const { real, inside } = resolveInside(root, link);
   const wantPng = /\.png$/i.test(inside);
-  if (!wantPng && !/\.jpe?g$/i.test(inside)) throw new FileError(`${inside} is not a PNG or JPEG image.`);
+  const wantMotion = motion && MOTION_NAME.test(inside);
+  if (!wantPng && !wantMotion && !/\.jpe?g$/i.test(inside)) throw new FileError(`${inside} is not a ${imageKindsWords(motion)} image.`);
   const size = fs.statSync(real).size;
   if (size > MAX_IMAGE_BYTES) {
     throw new FileError(`${inside} is too large to show (${(size / 1048576).toFixed(1)} MB; the limit is 10 MB).`);
   }
   const bytes = fs.readFileSync(real);
+  if (wantMotion) {
+    const kind = motionKind(bytes, inside);
+    if (!kind) throw new FileError(`${inside} is not really a ${/\.gif$/i.test(inside) ? 'GIF' : 'WebP'} image.`);
+    return { path: inside, type: kind === 'gif' ? 'image/gif' : 'image/webp', bytes };
+  }
   const isPng = bytes.subarray(0, 8).equals(PNG_SIGNATURE);
   const isJpeg = bytes.subarray(0, 3).equals(JPEG_SIGNATURE);
   if (wantPng ? !isPng : !isJpeg) throw new FileError(`${inside} is not really a ${wantPng ? 'PNG' : 'JPEG'} image.`);
@@ -150,6 +174,123 @@ export function openProjectFile(root: string, link: string, headBytes: number): 
   } finally {
     fs.closeSync(fd);
   }
+}
+
+/** A video or an audio file opened for the page's player: streamed in parts (Range), never read here whole. */
+export interface ProjectMedia<T extends string = VideoType | AudioType> {
+  path: string;
+  /** The file's real path, streamed from in parts (Range) rather than read here. */
+  real: string;
+  size: number;
+  type: T;
+}
+export type ProjectVideo = ProjectMedia<VideoType>;
+export type ProjectAudio = ProjectMedia<AudioType>;
+
+type VideoType = 'video/mp4' | 'video/quicktime' | 'video/webm' | 'video/ogg';
+type AudioType = 'audio/wav' | 'audio/mpeg' | 'audio/ogg' | 'audio/flac' | 'audio/mp4' | 'audio/aac';
+
+/** One kind of media file: its extensions, its name in a refusal, its type and the first bytes its files start with. */
+interface MediaKind<T> { ext: RegExp; name: string; type: T; starts: (head: Buffer) => boolean }
+
+/** An MP4-family file's first box type, at bytes 4–8 (ISO/IEC 14496-12 §4.2). */
+const boxType = (head: Buffer): string => head.toString('latin1', 4, 8);
+/**
+ * The video kinds Chromium plays (Martin, 2026-11-28 08:13, question #1192: "b — Every format Chromium can play"), each
+ * with the first bytes its files start with. A QuickTime file from before the MP4 family may start with another atom
+ * than "ftyp" (QuickTime File Format, "Atoms"). A .mov whose codec the browser can't decode (HEVC, ProRes) is still
+ * served, and the page says it can't be played.
+ */
+const VIDEO_KINDS: MediaKind<VideoType>[] = [
+  { ext: /\.(mp4|m4v)$/i, name: 'an MP4', type: 'video/mp4', starts: (h) => boxType(h) === 'ftyp' },
+  { ext: /\.mov$/i, name: 'a QuickTime', type: 'video/quicktime', starts: (h) => ['ftyp', 'moov', 'mdat', 'wide', 'free', 'skip', 'pnot'].includes(boxType(h)) },
+  // Matroska's EBML header (RFC 8794 §8.1).
+  { ext: /\.webm$/i, name: 'a WebM', type: 'video/webm', starts: (h) => h.subarray(0, 4).equals(Buffer.from([0x1a, 0x45, 0xdf, 0xa3])) },
+  // An Ogg page's capture pattern (RFC 3533 §6).
+  { ext: /\.ogv$/i, name: 'an Ogg', type: 'video/ogg', starts: (h) => h.toString('latin1', 0, 4) === 'OggS' },
+];
+
+/** An ID3v2 tag (ID3v2.4 §3.1), which MP3s, and some AAC and FLAC files, carry before their first frame. */
+const id3 = (h: Buffer): boolean => h.toString('latin1', 0, 3) === 'ID3';
+/** An MPEG audio frame's sync, 11 set bits, with a layer other than 00 (ISO/IEC 11172-3 §2.4.1.3); layer 00 is ADTS's. */
+const mpegFrame = (h: Buffer): boolean => h[0] === 0xff && (h[1]! & 0xe0) === 0xe0 && (h[1]! & 0x06) !== 0;
+/** A raw AAC file: an ADTS frame's sync, 12 set bits and layer 00 (ISO/IEC 13818-7 §6.2), or an ADIF header. */
+const aacStart = (h: Buffer): boolean => (h[0] === 0xff && (h[1]! & 0xf6) === 0xf0) || h.toString('latin1', 0, 4) === 'ADIF';
+/** An Ogg page's capture pattern (RFC 3533 §6). */
+const oggS = (h: Buffer): boolean => h.toString('latin1', 0, 4) === 'OggS';
+/**
+ * The audio kinds Chromium plays (issue #569; Martin, 2026-12-09 00:36, Ledung question #2208: "a — Audio files,
+ * Ready"), each with the first bytes its files start with, as VIDEO_KINDS. An .opus file is Ogg (RFC 7845 §3). A FLAC
+ * may carry an ID3 tag before "fLaC"; refusing those would refuse real files, so a renamed MP3 there gets the page's
+ * "can't play" sentence instead.
+ */
+const AUDIO_KINDS: MediaKind<AudioType>[] = [
+  // A RIFF chunk of form type "WAVE".
+  { ext: /\.wav$/i, name: 'a WAV', type: 'audio/wav', starts: (h) => h.toString('latin1', 0, 4) === 'RIFF' && h.toString('latin1', 8, 12) === 'WAVE' },
+  { ext: /\.mp3$/i, name: 'an MP3', type: 'audio/mpeg', starts: (h) => id3(h) || mpegFrame(h) },
+  { ext: /\.(ogg|oga)$/i, name: 'an Ogg', type: 'audio/ogg', starts: oggS },
+  { ext: /\.opus$/i, name: 'an Opus', type: 'audio/ogg', starts: oggS },
+  // "fLaC" (RFC 9639 §6).
+  { ext: /\.flac$/i, name: 'a FLAC', type: 'audio/flac', starts: (h) => h.toString('latin1', 0, 4) === 'fLaC' || id3(h) },
+  { ext: /\.m4a$/i, name: 'an M4A', type: 'audio/mp4', starts: (h) => boxType(h) === 'ftyp' },
+  { ext: /\.aac$/i, name: 'an AAC', type: 'audio/aac', starts: (h) => aacStart(h) || id3(h) },
+];
+
+/**
+ * A media file in the project folder for the page's player, with readProjectFile's path rules. Only the first `need`
+ * bytes are read, and they must be those of its extension's kind, so another kind of file renamed is never served as
+ * media. No size limit, since it is streamed in parts and never held.
+ */
+function openProjectMedia<T extends string>(root: string, link: string, kinds: MediaKind<T>[], need: number, unknown: string, noun: string): ProjectMedia<T> {
+  const { real, inside } = resolveInside(root, link);
+  const kind = kinds.find((k) => k.ext.test(inside));
+  if (!kind) throw new FileError(`${inside} ${unknown}`);
+  const fd = fs.openSync(real, 'r');
+  try {
+    const size = fs.fstatSync(fd).size;
+    const head = Buffer.alloc(need);
+    const read = fs.readSync(fd, head, 0, need, 0);
+    if (read < need || !kind.starts(head)) throw new FileError(`${inside} is not really ${kind.name} ${noun}.`);
+    return { path: inside, real, size, type: kind.type };
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+/** A video for the page's player (issue #520): .mp4, .m4v, .mov, .webm or .ogv, by openProjectMedia's rules. */
+export function openProjectVideo(root: string, link: string): ProjectVideo {
+  return openProjectMedia(root, link, VIDEO_KINDS, 8, 'is not a video Ledung plays (MP4, M4V, MOV, WebM or OGV).', 'video');
+}
+
+/**
+ * An audio file for the page's player (issue #569): .wav, .mp3, .ogg, .oga, .opus, .flac, .m4a or .aac, by
+ * openProjectMedia's rules. Twelve bytes, for a WAV's form type at bytes 8–12; any real audio file is longer.
+ */
+export function openProjectAudio(root: string, link: string): ProjectAudio {
+  return openProjectMedia(root, link, AUDIO_KINDS, 12, 'is not an audio file Ledung plays (WAV, MP3, Ogg, Opus, FLAC, M4A or AAC).', 'audio file');
+}
+
+/**
+ * An HTML page a session wrote (issue #683; Martin, 2026-12-16 16:53, Ledung question #2614: "a — Ready, as described"):
+ * a mockup or a report, shown live, its scripts running, but only ever in a sandboxed frame with the page's own strict
+ * headers (pageHeaders in src/server/security.ts), so it can't reach Ledung or send anything out.
+ */
+export const PAGE_NAME = /\.html?$/i;
+/** As large as a text file the viewer shows: a mockup with its pictures inline as data: URLs fits. */
+export const MAX_PAGE_BYTES = MAX_BYTES;
+
+/** A page's bytes are text: no NUL in its first 8 KB, as for any text file the viewer shows. */
+export const pageBytesOk = (bytes: Buffer): boolean => !bytes.subarray(0, 8192).includes(0);
+
+/** An .html or .htm file from the project folder, with readProjectFile's path rules, for the sandboxed frame only. */
+export function readProjectPage(root: string, link: string): { path: string; bytes: Buffer } {
+  const { real, inside } = resolveInside(root, link);
+  if (!PAGE_NAME.test(inside)) throw new FileError(`${inside} is not an HTML page (.html or .htm).`);
+  const size = fs.statSync(real).size;
+  if (size > MAX_PAGE_BYTES) throw new FileError(`${inside} is too large to show (${Math.round(size / 1024)} KB; the limit is ${MAX_PAGE_BYTES / 1048576} MB).`);
+  const bytes = fs.readFileSync(real);
+  if (!pageBytesOk(bytes)) throw new FileError(`${inside} is not a text file.`);
+  return { path: inside, bytes };
 }
 
 /** A handoff must be fresh, so an old file can't stand in for one (clear_self, docs/steps/clear-and-compact.md). */

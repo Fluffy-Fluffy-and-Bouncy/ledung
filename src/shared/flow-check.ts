@@ -72,6 +72,15 @@ const Outcome = z.object({
   times: Times.optional(),
   /** It ends the flow with its word (#447), instead of leading to a block. */
   end: z.literal(true, { message: 'is true (the outcome ends the flow) or left out' }).optional(),
+  /**
+   * A check Ledung runs when a session reports it (#497). Any text here; checkFlow says what is wrong with it (a name
+   * that is no id, an empty pass, an else that is no outcome), so a flow with a bad check still loads (self-check, 2).
+   */
+  check: z.object({
+    name: z.string(),
+    pass: z.string().optional(),
+    else: z.string().optional(),
+  }, { message: 'is { "name": "play-check" }, with "pass" (the line that passes it) and "else" (the outcome to report instead) if wanted' }).optional(),
 });
 
 /** A sub-step's outcome (#1185): it stays inside its block, so it leads to "done", "owner", "report" or "ask-manager". */
@@ -116,6 +125,8 @@ const Block = z.object({
   context: z.enum(['compact', 'clear'], { message: 'is "compact" or "clear" (its session is made fresh before the step) or left out' }).optional(),
   /** Part 3d: whose call a person block is, sub-steps run at once, a Run flow block handing on the caller's session. */
   person: Text(80).optional(),
+  /** #351: the question tier a person block's question is filed under. */
+  tier: Text(80).optional(),
   parallel: z.literal(true, { message: 'is true (its sub-steps run at once) or left out' }).optional(),
   session: z.literal('caller', { message: 'is "caller" (the flow it runs continues the session before it) or left out' }).optional(),
   at: z.object({ x: z.number().finite(), y: z.number().finite() }).optional(),
@@ -217,7 +228,7 @@ function where(raw: unknown, at: readonly PropertyKey[]): string {
 
 /** The fields each part of the file has; anything else is left out with a problem rather than refusing the file. */
 const FIELDS = {
-  top: Object.keys(FlowFile.shape), block: Object.keys(Block.shape), at: ['x', 'y'], timer: ['every', 'of', 'clock'], guard: ['$comment', 'minHours', 'when'], worktree: Object.keys(Worktree.shape),
+  top: Object.keys(FlowFile.shape), block: Object.keys(Block.shape), at: ['x', 'y'], check: ['name', 'pass', 'else'], timer: ['every', 'of', 'clock'], guard: ['$comment', 'minHours', 'when'], worktree: Object.keys(Worktree.shape),
   origin: [...Object.keys(OriginLink.shape), 'workflow', 'repo', 'copiedAt', 'adopted', 'earlier'],
   originLink: Object.keys(OriginLink.shape),
   overlay: Object.keys(Overlay.shape), frame: Object.keys(Frame.shape), size: ['width', 'height'], substep: Object.keys(Substep.shape), outcome: Object.keys(Outcome.shape), substepOutcome: Object.keys(SubstepOutcome.shape),
@@ -277,7 +288,10 @@ function unknownFields(raw: unknown): FlowProblem[] {
   list('blocks').forEach((b, i) => {
     look(b, FIELDS.block, ['blocks', i], DROPPED_IN_BLOCK);
     for (const part of ['at', 'timer', 'guard'] as const) look((b as Record<string, unknown> | null)?.[part], FIELDS[part], ['blocks', i, part]);
-    items(b, 'outcomes').forEach((o, j) => look(o, FIELDS.outcome, ['blocks', i, 'outcomes', j]));
+    items(b, 'outcomes').forEach((o, j) => {
+      look(o, FIELDS.outcome, ['blocks', i, 'outcomes', j]);
+      look((o as Record<string, unknown> | null)?.check, FIELDS.check, ['blocks', i, 'outcomes', j, 'check']);
+    });
     items(b, 'substeps').forEach((sub, j) => {
       look(sub, FIELDS.substep, ['blocks', i, 'substeps', j], NOT_IN_SUBSTEP);
       items(sub, 'outcomes').forEach((o, k) => look(o, FIELDS.substepOutcome, ['blocks', i, 'substeps', j, 'outcomes', k]));
@@ -386,6 +400,15 @@ export function checkFlow(flow: Flow, exists: (file: string) => boolean, profile
   for (const b of flow.blocks) {
     const at = `blocks.${b.id}`;
     (b.outcomes ?? []).forEach((o, i) => {
+      // A checked outcome (#497): the name is how the project's settings find its command; `else` is what to report instead.
+      if (o.check) {
+        const cat = `${at}.outcomes.${i + 1}.check`;
+        if (!ID.test(o.check.name)) add(`${cat}.name`, `The check "${o.check.name}" of "${outcomeName(o)}" needs a name of lower case letters, digits and "-" (at most 48), as the project's settings name its command.`);
+        if (o.check.pass !== undefined && !o.check.pass.trim()) add(`${cat}.pass`, `The check on "${outcomeName(o)}" passes on an empty line: give the text a passing line starts with, or take "pass" out (then exit code 0 passes).`);
+        const other = o.check.else === undefined ? null : (b.outcomes ?? []).find((x) => x !== o && endingKey(x.word) === endingKey(o.check!.else!));
+        if (o.check.else !== undefined && !other) add(`${cat}.else`, `"${outcomeName(o)}" names "${o.check.else}" to report when its check says no, but that is no other outcome of "${b.title}": give one of its words.`);
+        if (b.kind === 'person') hint(`${cat}`, `"${b.title}" is a person's: the person's own answer is never checked, only "${outcomeName(o)}" reported by a session.`);
+      }
       // It ends the flow (#447): it leads to no block.
       if (o.end) {
         if (o.to !== undefined) add(`${at}.outcomes.${i + 1}`, `"${outcomeName(o)}" of "${b.title}" both ends the flow and leads to "${o.to}": take out "end" or "to".`);
@@ -408,6 +431,7 @@ export function checkFlow(flow: Flow, exists: (file: string) => boolean, profile
         if (b[f] !== undefined) add(`${at}.${f}`, `"${b.title}" waits on something outside the flow; nobody here runs it: take "${f}" out (its brief may say what it waits for).`);
       }
     }
+    if (b.tier !== undefined && b.kind !== 'person') add(`${at}.tier`, `"tier" says where a person block's question is filed: take it out of "${b.title}", or make it a person block.`);
     if (b.person !== undefined && b.kind !== 'person') add(`${at}.person`, `"person" says whose call a person block is: take it out of "${b.title}", or make it a person block.`);
     if (b.parallel && !b.substeps?.length) add(`${at}.parallel`, `"${b.title}" has no sub-steps to run at once: take "parallel" out, or add sub-steps.`);
     else if (b.parallel && b.substeps!.length === 1) hint(`${at}.parallel`, `"${b.title}" has one sub-step, so "parallel" changes nothing.`);
@@ -586,6 +610,16 @@ export function checkFlowCalls(flows: ReadonlyMap<string, Flow | null>): Map<str
     }
   }
   return out;
+}
+
+/**
+ * The checks a flow names that this project has no command for (#497), as hints: such an outcome is taken unchecked,
+ * so a lost or never-made setting shows on the workflow page. `commands`: the check names the project's settings have.
+ */
+export function uncheckedHints(flow: Flow, commands: ReadonlySet<string>): FlowProblem[] {
+  return flow.blocks.flatMap((b) => (b.outcomes ?? []).flatMap((o, i) => (o.check && !commands.has(o.check.name)
+    ? [{ at: `blocks.${b.id}.outcomes.${i + 1}.check`, hint: true as const, message: `"${outcomeName(o)}" of "${b.title}" names the check "${o.check.name}", but this project has no command for it (project → Workflow → Outcome checks), so Ledung takes it unchecked.` }]
+    : [])));
 }
 
 /**

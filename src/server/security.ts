@@ -229,6 +229,43 @@ export function readCookies(req: IncomingMessage, name: string): string[] {
 }
 
 /**
+ * Headers for an HTML page a session wrote (issue #683), shown live in the file viewer and on a question's page. The
+ * page runs code nobody here checked, so the browser keeps it apart from Ledung on every side:
+ * - `sandbox allow-scripts`, with no allow-same-origin: the page gets an opaque origin of its own, whether framed or
+ *   opened alone, so it can't read Ledung's cookies or storage, touch the page around it, or send a request Ledung's
+ *   checks take as its own page's (a request from it carries "Origin: null" and is cross-site, so no sign-in cookie
+ *   goes with it). No forms, pop-ups or navigating the page around it either: those need flags it is not given;
+ * - only what the file has inline: scripts, styles, and pictures, fonts and media as data: or blob: URLs. Nothing is
+ *   fetched from Ledung or outside it (`default-src 'none'`, `connect-src 'none'`), so it can't send anything out
+ *   that way. A page can still move its own frame to an outside address; what it could carry is only what the
+ *   session put in the file, never Ledung's (the Calls in PR #683's brief);
+ * - framed only by Ledung's own page (`frame-ancestors 'self'`, and the computers that may frame Ledung, #241).
+ */
+export function pageHeaders(ancestors: string[] = []): Record<string, string> {
+  return {
+    'Content-Security-Policy': [
+      'sandbox allow-scripts',
+      "default-src 'none'",
+      "script-src 'unsafe-inline'",
+      "style-src 'unsafe-inline'",
+      'img-src data: blob:',
+      'font-src data:',
+      'media-src data: blob:',
+      "connect-src 'none'",
+      "form-action 'none'",
+      "base-uri 'none'",
+      `frame-ancestors 'self'${ancestors.length ? ` ${ancestors.join(' ')}` : ''}`,
+    ].join('; '),
+    'X-Content-Type-Options': 'nosniff',
+    'Referrer-Policy': 'no-referrer',
+    'Cache-Control': 'no-store',
+    // Nothing the page could ask the browser for: no camera, microphone, place or payment.
+    'Permissions-Policy': 'camera=(), microphone=(), geolocation=(), payment=(), usb=(), display-capture=()',
+    'Cross-Origin-Resource-Policy': 'same-origin',
+  };
+}
+
+/**
  * Headers for every response: no embedding in other pages (no clickjacking of Allow), strict sources.
  * imageHosts: hosts pictures may load from. publicName: its page's live connection is wss on that name.
  * frames (issue #241): `sources`, the other computers' pages this page may show in a frame (https://<their name>);

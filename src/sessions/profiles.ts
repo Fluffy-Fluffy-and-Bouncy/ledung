@@ -14,6 +14,38 @@ export const FULL_PROFILE = 'full';
 
 export const PROFILE_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$/;
 
+/**
+ * What a profile never sets (issue #610): how a session is asked and what it may reach stay Ledung's, whatever a
+ * profile adds. Codex's names and Claude Code's, as a profile's author might write them, at the profile's top level
+ * (the permission profile, the approval policy, the reviewer, the deny list, raw agent config) and on an MCP server (how
+ * its tools are asked). Refused, never dropped: a profile that tries to loosen them is told so, not run without it.
+ */
+export const LEDUNG_OWNED_PROFILE_KEYS = [
+  'approvalPolicy', 'approval_policy', 'approvalsReviewer', 'approvals_reviewer', 'sandbox', 'sandbox_mode', 'sandboxMode',
+  'permissions', 'default_permissions', 'defaultPermissions', 'deny', 'denied', 'config', 'codexConfig', 'permissionMode',
+];
+export const LEDUNG_OWNED_SERVER_KEYS = [
+  'approval_mode', 'approvalMode', 'default_tools_approval_mode', 'defaultToolsApprovalMode', 'tools', 'enabled_tools', 'disabled_tools',
+];
+
+const isObject = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
+
+/**
+ * Refuses a profile that names a key Ledung owns, at its top level or on one of its MCP servers, saying so. Checked on
+ * the profile as written: the schema drops keys it doesn't know, so a check after it would never see them.
+ */
+function refuseOwned(v: unknown, ctx: z.RefinementCtx): unknown {
+  if (!isObject(v)) return v;
+  const owned = (path: (string | number)[], what: string) => ctx.addIssue({ code: 'custom', path, message: `${what} can't be set by a profile: Ledung sets it for every session` });
+  for (const k of Object.keys(v)) if (LEDUNG_OWNED_PROFILE_KEYS.includes(k)) owned([k], 'This');
+  if (isObject(v.mcpServers)) {
+    for (const [name, server] of Object.entries(v.mcpServers)) {
+      if (isObject(server)) for (const k of Object.keys(server)) if (LEDUNG_OWNED_SERVER_KEYS.includes(k)) owned(['mcpServers', name, k], 'How an MCP server\'s tools are asked');
+    }
+  }
+  return v;
+}
+
 const McpServer = z.union([
   z.object({ type: z.literal('stdio').optional(), command: z.string().min(1), args: z.array(z.string()).optional(), env: z.record(z.string(), z.string()).optional() }),
   z.object({ type: z.enum(['http', 'sse']), url: z.string().min(1), headers: z.record(z.string(), z.string()).optional() }),
@@ -22,7 +54,10 @@ const McpServer = z.union([
 /** A profile's fields as written, each optional: a computer's profile changes a workflow's of the same name field by field (#298). */
 const ProfileFields = {
   about: z.string().optional(),
-  /** "all": the user's MCP servers, plugins' and claude.ai connectors; "none": only Ledung's; or only Ledung's plus these. */
+  /**
+   * "all": the user's MCP servers, plugins' and claude.ai connectors; "none": only Ledung's; or only Ledung's plus these.
+   * A Codex session gets only these, each tool asked (issue #610): "all" and "none" give it none.
+   */
   mcpServers: z.union([z.enum(['all', 'none']), z.record(z.string(), McpServer)]),
   /** "all", "none", or the plugin ids to keep (as in Claude Code's enabledPlugins, e.g. "superpowers@claude-plugins-official"). */
   plugins: z.union([z.enum(['all', 'none']), z.array(z.string().min(1))]),
@@ -36,7 +71,7 @@ const ProfileFields = {
   settings: z.record(z.string(), z.unknown()).optional(),
 };
 
-export const ProfilePatchSetting = z.object(ProfileFields).partial();
+export const ProfilePatchSetting = z.preprocess(refuseOwned, z.object(ProfileFields).partial());
 export type ProfilePatch = z.infer<typeof ProfilePatchSetting>;
 
 export const ProfileSetting = z.object({

@@ -2,6 +2,10 @@
 // and which to close, kept free of the browser so they can be tested.
 import type { PermissionInfo, QuestionInfo, UsageStopInfo } from '../../src/shared/protocol.ts';
 import { permissionWaits, questionWaits } from '../../src/shared/waiting.ts';
+import { isRequest, requestKinds } from '../../src/shared/requests.ts';
+import { deskQuestion } from '../../src/shared/questions.ts';
+import { plainColours } from '../../src/shared/chat-colours.ts';
+import { windowLabel } from './usage/windowKind.ts';
 
 export interface WaitingItem {
   /** Also the notification's tag, so several open tabs don't stack duplicates. */
@@ -11,8 +15,9 @@ export interface WaitingItem {
   body: string;
 }
 
+/** A notification shows plain text: notation becomes marker and words (`:ok[merged]` → "✓ merged", #537). */
 const firstLine = (text: string, max = 140): string => {
-  const line = text.split('\n').map((l) => l.trim()).find(Boolean) ?? '';
+  const line = plainColours(text).split('\n').map((l) => l.trim()).find(Boolean) ?? '';
   return line.length > max ? `${line.slice(0, max - 1)}…` : line;
 };
 
@@ -26,13 +31,15 @@ function permissionBody(p: PermissionInfo): string {
 }
 
 /** The open questions and permission prompts addressed to the user (not those a manager handles). */
-export function waitingItems(questions: QuestionInfo[], permissions: PermissionInfo[], sessionTitle: (id: string) => string): WaitingItem[] {
+export function waitingItems(questions: QuestionInfo[], permissions: PermissionInfo[], titleOf: (id: string) => string): WaitingItem[] {
+  const sessionTitle = (id: string) => plainColours(titleOf(id));
   return [
     ...questions.filter(questionWaits).map((q) => ({
       id: `q${q.id}`,
       sessionId: q.sessionId,
-      title: `Question from ${sessionTitle(q.sessionId)}`,
-      body: firstLine(q.question),
+      // A request (issue #502) is one notification too; it names its parts: "Review · 2 decisions".
+      title: `${isRequest(q) ? 'Request' : 'Question'} from ${sessionTitle(q.sessionId)}`,
+      body: isRequest(q) ? `${requestKinds(q).map((k, i) => (i ? k : k[0]!.toUpperCase() + k.slice(1))).join(' · ')}: ${firstLine(deskQuestion(q).title)}` : firstLine(q.question),
     })),
     ...permissions.filter(permissionWaits).map((p) => {
       const body = permissionBody(p);
@@ -46,6 +53,7 @@ export function waitingItems(questions: QuestionInfo[], permissions: PermissionI
   ];
 }
 
+// Codex's windows of other lengths get a generic name (issue #580).
 const WINDOW_NAMES: Record<string, string> = { five_hour: '5-hour', seven_day: 'weekly' };
 
 /**
@@ -56,7 +64,7 @@ export function stopItems(stops: UsageStopInfo[]): WaitingItem[] {
   return stops.filter((s) => s.holding).map((s) => ({
     id: `stop:${s.account}:${s.kind}:${s.resetsAt ?? ''}`,
     sessionId: 'settings',
-    title: `Usage stop reached: ${WINDOW_NAMES[s.kind] ?? s.kind} ${s.percent}%`,
+    title: `Usage stop reached: ${windowLabel(WINDOW_NAMES, s.kind)} ${s.percent}%`,
     body: `New turns${s.account === 'default' ? '' : ` on account ${s.account}`} are held until you lift it in Settings${s.resetsAt ? ' or the window resets' : ''}.`,
   }));
 }

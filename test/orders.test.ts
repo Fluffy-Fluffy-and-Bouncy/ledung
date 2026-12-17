@@ -41,7 +41,7 @@ function setup() {
       return starts.end ? { ...info, status: 'ended' as const, endReason: 'There is no Claude Code to start.' } : info;
     },
     stopSession: async () => {}, archiveSession: () => {}, projectNames: () => ['p'], decidePermission: () => true,
-    machine: () => ({ at: 0, cpus: 8, cores: 1, memTotal: 16e9, memUsed: 8e9, docker: null, sessions: {}, working: 1, limit: 10, line: [] }),
+    machine: () => ({ at: 0, cpus: 8, cores: 1, memTotal: 16e9, memUsed: 8e9, docker: null, sessions: {}, working: 1, line: [] }),
     setPriority: () => {}, setPaused: () => {},
     projects: () => [], addProject: () => { throw new Error('not used'); }, createProject: async () => { throw new Error('not used'); },
     ensureManager: async () => { throw new Error('not used'); },

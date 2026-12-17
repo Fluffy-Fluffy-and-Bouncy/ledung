@@ -15,7 +15,7 @@ export const STALE_MS = DAY;
 /** One computer's file, with its account entries, as the tab reads them. */
 interface Source { file: PublishedFile; account: PublishedAccount; key: string }
 
-/** An account's card key: its fingerprint, or, before the email is known, the one computer's own entry. */
+/** An account's card key: its fingerprint (only from a Ledung before issue #378, which knew no account's own email), else the one computer's own entry. */
 function accountKey(file: PublishedFile, account: PublishedAccount): string {
   return account.fingerprint ?? `${file.login}/${file.computerId}/${account.label}`;
 }
@@ -174,7 +174,7 @@ export function dailyStack(files: PublishedFile[], by: StackBy, from: string | n
   return { keys: [...keys].sort(), columns };
 }
 
-export interface WhoRow { login: string; account: string; fingerprint: string; computer: string; computerId: string; tokens: number; cost: number; asOf: number; stale: boolean }
+export interface WhoRow { login: string; account: string; fingerprint: string; computer: string; computerId: string; tokens: number; cost: number; calls: number; unpriced: number; asOf: number; stale: boolean }
 
 /** Person → account → computer, with the period's tokens and cost and when the computer last published. */
 export function whosWho(files: PublishedFile[], from: string | null, now: number): WhoRow[] {
@@ -183,6 +183,7 @@ export function whosWho(files: PublishedFile[], from: string | null, now: number
     return {
       login: file.login, account: account.label, fingerprint: key, computer: file.computer, computerId: file.computerId,
       tokens: totals.reduce((n, t) => n + tokensOf(t), 0), cost: totals.reduce((n, t) => n + t.cost, 0),
+      calls: totals.reduce((n, t) => n + t.calls, 0), unpriced: totals.reduce((n, t) => n + (t.unpriced ?? 0), 0),
       asOf: file.asOf, stale: now - file.asOf > STALE_MS,
     };
   }).sort((a, b) => a.login.localeCompare(b.login) || a.account.localeCompare(b.account) || a.computer.localeCompare(b.computer));

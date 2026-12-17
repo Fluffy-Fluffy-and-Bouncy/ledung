@@ -83,6 +83,9 @@ export class AccountStore {
   /** Ledung's own accounts folder: the default login folders. */
   readonly dir: string;
 
+  /** The Claude Code the note's sign-in command starts, by its full path (#550); the manager sets it when it finds one. */
+  claudeProgram: string | null = null;
+
   constructor(db: DatabaseSync, dir = path.join(userDataDir(), 'accounts')) {
     this.db = db;
     this.dir = dir;
@@ -203,18 +206,12 @@ export class AccountStore {
   /** Writes the note in the account's sign-in folder on this computer, if the folder is there (issue #425). */
   writeAbout(name: string, whatItIsFor?: string | null): boolean {
     const a = this.get(name);
-    return !!a && writeAboutFile({ name, configDir: a.configDir, containerDir: this.folderFor(a, 'docker'), whatItIsFor });
+    return !!a && writeAboutFile({ name, configDir: a.configDir, containerDir: this.folderFor(a, 'docker'), whatItIsFor, program: this.claudeProgram });
   }
 
   /** Forgets the account. Its folders stay: they are the user's, with their own Claude Code settings and history. */
   remove(name: string): void {
     this.db.prepare('DELETE FROM accounts WHERE name = ?').run(name);
-  }
-
-  /** Who a session found itself logged in as (from Claude Code), shown so you can check. */
-  setIdentity(name: string, who: { email?: string; organization?: string; subscriptionType?: string }): void {
-    this.db.prepare('UPDATE accounts SET email = ?, organization = ?, plan = ?, seen_at = ? WHERE name = ?')
-      .run(who.email ?? null, who.organization ?? null, who.subscriptionType ?? null, Date.now(), name);
   }
 
   /** The account's sign-in folder where its session runs: on this computer, or in a container ("~/" is the container user's home). */
@@ -251,7 +248,6 @@ function makeFolder(folder: string): void {
 function toView(r: Record<string, any>): AccountInfoView {
   return {
     name: r.name, kind: 'folder', configDir: r.config_dir, containerDir: r.container_dir ?? null,
-    email: r.email ?? null, organization: r.organization ?? null, plan: r.plan ?? null,
-    seenAt: r.seen_at == null ? null : Number(r.seen_at), createdAt: Number(r.created_at),
+    createdAt: Number(r.created_at),
   };
 }

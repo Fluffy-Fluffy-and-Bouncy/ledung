@@ -9,9 +9,16 @@
 // The grant is kept as the answered question itself, and used up through the store's words_used (atomic), so a
 // restart neither loses nor repeats it. Kept apart from the session so the order record (#105) can grant a call the
 // same way: `sameCall` and `onceGrant` know nothing about where the grant came from but the question.
-import type { QuestionInfo } from '../shared/protocol.ts';
+//
+// Since issue #548 (Simon, 2026-12-06: "We need to do something about all the auto permission prompts that clogs
+// 'waiting for you'") a refusal is no longer asked at once: the session usually finds another way. It is recorded on
+// the session, and asked only when the session needs the call (need_refused_call), when its turn ends with nothing run
+// after it, when it says it can't go on, or when it makes the same call again. A call on the sensitive list still comes
+// at once. Nothing is ever allowed without the person's answer; a question is only closed when no longer needed.
+import type { QuestionInfo, RefusedCallInfo, ServerEvent } from '../shared/protocol.ts';
 import type { QuestionDetails, RefusalDetails } from '../shared/questions.ts';
-import type { Store } from '../store/store.ts';
+import type { Store, StoredRefusedCall } from '../store/store.ts';
+import { callLine, inputLines, isShell, keyInput, oneLineDescription, toolLabel } from '../shared/tool-call.ts';
 
 /** What Claude Code puts in the tool result when the classifier refuses a call (its own text, Claude Code 2.1.x). */
 export const CLASSIFIER_REFUSAL = 'Permission for this action was denied by the Claude Code auto mode classifier.';
@@ -153,7 +160,8 @@ export function byHandText(r: Pick<RefusalDetails, 'toolName' | 'input'>): strin
   if ((toolName === 'Bash' || toolName === 'PowerShell') && typeof input.command === 'string') {
     return `Run this yourself, in ${toolName}, in the session's folder:\n\n${fenced(input.command, toolName === 'Bash' ? 'bash' : 'powershell')}`;
   }
-  return `Make this ${toolName} call yourself:\n\n${fenced(JSON.stringify(input, null, 2), 'json')}`;
+  const lines = inputLines(input);
+  return `Make this call to ${toolLabel(toolName)} (\`${toolName}\`) yourself, ${lines ? `with this input:\n\n${fenced(lines)}` : 'without input.'}`;
 }
 
 /** The refused call a question is about, when Ledung raised it; null for any other question. */
@@ -226,11 +234,39 @@ export function onceGrant(
   }) ?? null;
 }
 
-/** The call as the person reads it: a shell command as it is, any other tool as its input. */
+/** The call as the session reads it back: a shell command as it is, any other tool by its full name and its input. */
 export function callText(r: Pick<RefusalDetails, 'toolName' | 'input'>): string {
   const command = r.input.command;
-  if ((r.toolName === 'Bash' || r.toolName === 'PowerShell') && typeof command === 'string') return command;
-  return JSON.stringify(r.input, null, 2);
+  if (isShell(r.toolName) && typeof command === 'string') return command;
+  // The name too (issue #399): an input of {} alone doesn't say which call to retry.
+  return `${r.toolName} ${JSON.stringify(r.input, null, 2)}`;
+}
+
+/** Inline code that the text can't close early. */
+function inlineCode(text: string): string {
+  const longest = Math.max(0, ...(text.match(/`+/g) ?? []).map((s) => s.length));
+  const ticks = '`'.repeat(longest + 1);
+  return longest ? `${ticks} ${text} ${ticks}` : `${ticks}${text}${ticks}`;
+}
+
+/**
+ * The call as the person reads it (issue #399): a shell command as it is; any other tool by name ("Ledung · release")
+ * with its full name, what it does when its description is known, the file or URL it touches, and the rest of its
+ * input as `key: value` lines. A call without input says so, never `{}`.
+ */
+export function callBlock(r: Pick<RefusalDetails, 'toolName' | 'input' | 'description'>): string {
+  const command = r.input.command;
+  if (isShell(r.toolName) && typeof command === 'string') return fenced(command, r.toolName === 'Bash' ? 'bash' : 'powershell');
+  const label = toolLabel(r.toolName);
+  const description = oneLineDescription(r.description);
+  const key = keyInput(r.toolName, r.input);
+  const head = `**${label}**${label !== r.toolName ? ` (${inlineCode(r.toolName)})` : ''}${description ? `: ${inlineCode(description)}` : ''}`;
+  const lines = inputLines(r.input, key ? [key.key] : []);
+  return [
+    head,
+    ...(key ? [`**${key.label}:** ${inlineCode(key.value)}`] : []),
+    lines ? `${key ? 'The rest of its input' : 'Its input'}:\n\n${fenced(lines)}` : key ? '' : 'It has no input.',
+  ].filter(Boolean).join('\n\n');
 }
 
 /** A fenced block that the text can't close early. */
@@ -249,17 +285,21 @@ function fenced(text: string, lang = ''): string {
 export function refusalQuestion(
   r: RefusalDetails, session: { title: string; project: string }, tier: string | undefined,
 ): { question: string; options: string[]; details: QuestionDetails } {
-  const shell = r.toolName === 'Bash' || r.toolName === 'PowerShell';
-  const what = shell ? `${r.toolName} command` : `${r.toolName} call`;
-  const call = fenced(callText(r), shell ? (r.toolName === 'Bash' ? 'bash' : 'powershell') : 'json');
+  const shell = isShell(r.toolName);
+  const what = shell ? `${r.toolName} command` : 'call';
+  const call = callBlock(r);
+  // The title names the tool (issue #399): Waiting for you and a manager's chat line show only the title.
+  const named = shell ? `a ${r.toolName} command` : `a call to ${toolLabel(r.toolName)}`;
   const reason = `**The classifier's reason:** ${r.reason}`;
   if (r.byHand) {
     const title = `Only you can make this change for "${session.title}"`;
     const why = r.byHand === 'retried'
       ? `You allowed this ${what} once${r.retryOf !== undefined ? ` (question #${r.retryOf})` : ''}. The session "${session.title}" (project ${session.project}) retried it unchanged, and the auto mode classifier refused it again. **Allow once can't get this call past Claude Code**, so Ledung doesn't offer it again.`
       : `The auto mode classifier refused this ${what} in the session "${session.title}" (project ${session.project}). It writes \`${guardedWrite(r.toolName, r.input)}\`, a file Claude Code guards itself. **Allow once in Ledung can't get it past Claude Code**, so Ledung doesn't offer it.`;
+    const came = askedLine(r, session.title);
     const issue = [
       why,
+      ...(came ? [came] : []),
       call,
       reason,
       `**Only you can do it.** ${byHandText(r)}`,
@@ -268,13 +308,24 @@ export function refusalQuestion(
     const details: QuestionDetails = { title, issue, ...(tier ? { tier } : {}), rank: 0, refusal: r };
     return { question: `**${title}**\n\n${issue}`, options: [DONE_BY_HAND, DENY], details };
   }
-  const title = `Auto mode refused a call in "${session.title}"`;
+  const held = r.held === 'away' || r.held === 'prompt';
+  const came = askedLine(r, session.title);
+  const title = r.held === 'away' ? `Away mode held ${named} in "${session.title}"`
+    : r.held === 'prompt' ? `${named[0]!.toUpperCase()}${named.slice(1)} in "${session.title}" needs your allow`
+    : `Auto mode refused ${named} in "${session.title}"`;
   const always = r.always === 'sensitive' ? ALLOW_ALWAYS_SENSITIVE : r.always === 'plain' ? ALLOW_ALWAYS : null;
   const issue = [
-    `The auto mode classifier refused this ${what} in the session "${session.title}" (project ${session.project}).`,
+    r.held === 'away'
+      ? `Away mode held this ${what} of the manager "${session.title}" (project ${session.project}) while you are away. It did not run: the manager was told at once and goes on with other work.`
+      : r.held === 'prompt'
+      ? `The manager "${session.title}" (project ${session.project}) made this ${what}, which only you allow. Ledung asks you here instead of a prompt that would stop the manager until you answer: the call did not run, and the manager was told at once and goes on with other work.`
+      : `The auto mode classifier refused this ${what} in the session "${session.title}" (project ${session.project}).`,
+    ...(came ? [came] : []),
     call,
-    reason,
-    `**${ALLOW_ONCE}** lets exactly this call run one time: Ledung tells the session to retry it, and lets the retry through. ` +
+    r.held === 'away' ? `**Away mode's reason:** ${r.reason}` : r.held === 'prompt' ? `**Why it comes to you:** ${r.reason}` : reason,
+    (held
+      ? `**${ALLOW_ONCE}** lets exactly this call run one time: Ledung tells the manager to retry it if it is still needed, and lets that retry through. `
+      : `**${ALLOW_ONCE}** lets exactly this call run one time: Ledung tells the session to retry it, and lets the retry through. `) +
       `Any other command, and a second run of this one, is refused or asked as usual.` +
       (always
         ? ` **${always}** lets exactly this command run from now on, in every session of project ${session.project}, without the classifier and without asking you; ` +
@@ -289,17 +340,75 @@ export function refusalQuestion(
   return { question: `**${title}**\n\n${issue}`, options: always ? [ALLOW_ONCE, always, DENY] : [ALLOW_ONCE, DENY], details };
 }
 
+/** Why a refusal reached the person (issue #548), as a line of its question; null: asked at once, as before #548. */
+function askedLine(r: RefusalDetails, title: string): string | null {
+  switch (r.asked) {
+    case 'session': return `**"${title}" needs this call to go on:** ${r.why ?? 'it gave no reason'}`;
+    case 'turn-ended': return `**Why it comes to you:** "${title}" ended its turn without running anything after the refusal, so it may be stuck on it.`;
+    case 'said-blocked': return `**Why it comes to you:** "${title}" ended its turn saying it can't go on without it.`;
+    case 'repeated': return `**Why it comes to you:** "${title}" made the same call again after it was refused.`;
+    case 'sensitive': return "**Why it comes to you at once:** the call is on the project's sensitive list.";
+    case 'retried': return "**Why it comes to you at once:** Allow once didn't get the retry past Claude Code.";
+    default: return null;
+  }
+}
+
+/**
+ * Words in a turn's last reply that say the session is stuck (issue #548, the safety net): "I can't continue", "blocked
+ * on", "need your approval", "I couldn't push", "wasn't able to", "the push was denied" (review of PR #549, finding 2).
+ * Only read when a refused call of that turn is still unasked; a false match asks the person once, which is the safe
+ * side.
+ */
+const SAYS_BLOCKED = /\b(?:can(?:no|'|’)t|cannot|unable to|not able to)\s+(?:continue|proceed|go on|finish|complete)|\bcould(?:n't|n’t| not)\b|\b(?:was|were)(?:n't|n’t| not) able to\b|\b(?:was|were) (?:refused|denied)\b|\bblocked\b|\bstuck\b|\bneed(?:s)?\s+(?:your|the user's|\w+'s)\s+(?:approval|permission|allow|go-ahead)|\bwaiting (?:for|on) (?:your )?(?:approval|permission)/i;
+
+export function saysBlocked(text: string): boolean {
+  return SAYS_BLOCKED.test(text);
+}
+
+/** A stored refused call as the page's list shows it (issue #548). */
+export function refusedCallInfo(c: StoredRefusedCall): RefusedCallInfo {
+  return { id: c.id, sessionId: c.sessionId, at: c.at, toolName: c.refusal.toolName, call: callLine(c.refusal.toolName, c.refusal.input, 300), reason: c.refusal.reason, state: c.state, questionId: c.questionId };
+}
+
+/**
+ * Closes a session's open questions about calls the classifier refused (issue #548), as no longer needed: kept in
+ * history as withdrawn with `reason`. A call held by away mode or asked instead of a prompt (#262, #308) is a manager's
+ * call that never ran, not a refusal it may have got past, and stays. `only`: just the questions that pass it.
+ */
+export function closeRefusalQuestions(
+  store: Pick<Store, 'refusalQuestions' | 'withdrawQuestion' | 'getQuestion'>, publish: (e: ServerEvent) => void, sessionId: string, reason: string,
+  only: (q: QuestionInfo, r: RefusalDetails) => boolean = () => true,
+): number[] {
+  const closed: number[] = [];
+  for (const q of store.refusalQuestions(sessionId)) {
+    const r = refusalOf(q);
+    if (!r || q.status !== 'open' || r.held || !only(q, r)) continue;
+    if (!store.withdrawQuestion(q.id, reason)) continue;
+    closed.push(q.id);
+    publish({ type: 'question', question: store.getQuestion(q.id)! });
+  }
+  return closed;
+}
+
 /** What the session is told when the person answered (buildDelivery): retry once, stop, or what they said instead. */
 export function refusalAnswerText(q: QuestionInfo, userName: string): string {
   const r = refusalOf(q)!;
   const call = fenced(callText(r));
+  // A held call (issue #262) may be answered hours later, after the manager got it done another way, and a second dev
+  // ship or merge is not harmless: so its retry is only "if it is still needed" (issue #262).
+  // A call asked instead of a prompt (issue #308) may be answered as late, so the same "if it is still needed".
+  const held = r.held === 'away' || r.held === 'prompt';
+  const which = r.held === 'away' ? 'the call away mode held' : r.held === 'prompt' ? 'the call Ledung asked them about' : 'the call the auto mode classifier refused';
+  const retry = held
+    ? 'If it is still needed, retry exactly this call now, one time, unchanged; if you already got it done another way, or it is no longer needed, don\'t:'
+    : 'Retry exactly this call now, one time, unchanged:';
   if (r.byHand && q.answer?.trim() === DONE_BY_HAND) {
     return `${userName} made this change by hand (Ledung's question #${q.id}), because Allow once can't get the call past Claude Code. Don't retry it:\n\n${call}\n\nCheck the result if you need to, and go on.`;
   }
   // A question that offered no Allow once grants none, whatever its words say (Project-Ledung#470).
   if (allowsOnce(q.answer) && !r.byHand) {
     const note = q.answer!.trim().slice(ALLOW_ONCE.length).replace(/^\s*Note:\s*/, '').trim();
-    return `${userName} allowed, once, the call the auto mode classifier refused (Ledung's question #${q.id}). Retry exactly this call now, one time, unchanged:\n\n${call}\n\n` +
+    return `${userName} allowed, once, ${which} (Ledung's question #${q.id}). ${retry}\n\n${call}\n\n` +
       'Ledung lets that one retry through; it does not cover any other command, a changed one, or a second run.' +
       (note ? `\n\n${userName}'s note: ${note}` : '');
   }
@@ -307,12 +416,51 @@ export function refusalAnswerText(q: QuestionInfo, userName: string): string {
   if (always) {
     const label = always === 'sensitive' ? ALLOW_ALWAYS_SENSITIVE : ALLOW_ALWAYS;
     const note = q.answer!.trim().slice(label.length).replace(/^\s*Note:\s*/, '').trim();
-    return `${userName} allowed always the call the auto mode classifier refused (Ledung's question #${q.id}). Retry exactly this call now, unchanged:\n\n${call}\n\n` +
+    return `${userName} allowed always ${which} (Ledung's question #${q.id}). ${held ? 'If it is still needed, retry exactly this call now, unchanged:' : 'Retry exactly this call now, unchanged:'}\n\n${call}\n\n` +
       'Ledung lets exactly this command through from now on, in every session of this project. A changed command (other arguments, a pipe, another command chained on) is not covered and is refused or asked as usual.' +
       (note ? `\n\n${userName}'s note: ${note}` : '');
   }
   if (q.answer?.trim() === DENY) {
-    return `${userName} declined the call the auto mode classifier refused (Ledung's question #${q.id}):\n\n${call}\n\nDon't retry it, and don't ask again for it; go on without it, or say what you need instead.`;
+    return `${userName} declined ${which} (Ledung's question #${q.id}):\n\n${call}\n\nDon't retry it, and don't ask again for it; go on without it, or say what you need instead.`;
   }
-  return `${userName} answered Ledung's question #${q.id} about the call the auto mode classifier refused, without allowing it:\n\n${q.answer ?? ''}\n\nNothing was allowed; don't retry the call unless the answer tells you how.`;
+  return `${userName} answered Ledung's question #${q.id} about ${which}, without allowing it:\n\n${q.answer ?? ''}\n\nNothing was allowed; don't retry the call unless the answer tells you how.`;
+}
+
+/**
+ * What a manager is told at once when away mode holds its own sensitive call (issue #262), as the denied call's
+ * result: held as question #N, go on, retry only on Ledung's word. Never starts with Claude Code's classifier sentence,
+ * which would read as a refusal and raise a second question (issue #262). `again`: the same call while
+ * its question is still open, which raises none.
+ */
+export function heldMessage(questionId: number, reason: string, userName: string, again = false): string {
+  return `${again ? 'Still held' : 'Held'} for ${userName} as Ledung question #${questionId}${again ? ', which is still open' : ''}; this call did not run. ` +
+    `Away mode ${reason}. Go on with other work. Don't retry it now, and don't get the same effect another way. ` +
+    `If you can send it in a form away mode lets through, do that and withdraw question #${questionId}. ` +
+    `When ${userName} answers, Ledung tells you: after Allow once, retry exactly this call once, if it is still needed.`;
+}
+
+/**
+ * What a manager is told at once when its own settings change or sensitive non-shell call would have been a permission
+ * prompt (issue #308): asked as question #N instead, go on, retry only on Ledung's word. As heldMessage, never Claude
+ * Code's classifier sentence. `rule`: what the prompt would have shown.
+ */
+export function askedMessage(questionId: number, rule: string, userName: string, again = false): string {
+  return `${again ? 'Still waiting' : 'Waiting'} for ${userName}'s allow as Ledung question #${questionId}${again ? ', which is still open' : ''}; this call did not run. ` +
+    `It needs ${userName}'s allow: ${rule}. Ledung asked instead of a prompt, so your turn and your messages go on. ` +
+    `Go on with other work. Don't retry it now, and don't get the same effect another way; withdraw question #${questionId} if you no longer need it. ` +
+    `When ${userName} answers, Ledung tells you: after Allow once, retry exactly this call once, if it is still needed.`;
+}
+
+/**
+ * Claude Code's own question and plan-approval tools: a manager's call to one is a prompt that stops its turn and its
+ * inbox until answered (issue #308), so Ledung declines it at once and points at ask_user.
+ */
+export const MANAGER_DECLINED_TOOLS = ['AskUserQuestion', 'ExitPlanMode'];
+
+/** What a manager is told when Ledung declines its AskUserQuestion or ExitPlanMode (issue #308). */
+export function declinedMessage(toolName: string, userName: string): string {
+  const why = `it would stop your turn and your messages until ${userName} answers it.`;
+  return toolName === 'ExitPlanMode'
+    ? `Ledung declined ExitPlanMode: a manager's plan approval is a prompt, and ${why} Put the plan to ${userName} with ask_user (mcp__ledung__ask_user) and end your turn; the answer arrives as a message, and ${userName} switches this session out of plan mode on the page if they approve.`
+    : `Ledung declined AskUserQuestion: a manager asks ${userName} with ask_user (mcp__ledung__ask_user), not Claude Code's own question, because ${why} Ask the same with ask_user, then end your turn; the answer arrives as a message.`;
 }

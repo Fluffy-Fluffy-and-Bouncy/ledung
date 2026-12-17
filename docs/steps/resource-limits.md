@@ -10,7 +10,7 @@ Nov 12, 2026 · **Approved (Simon, 2026-11-12, #1894)**: "b — Approve, and bui
 - **A job that stays over its own share** is slowed (lower OS priority), its session held and told to cut back. **Nothing is killed or suspended automatically.**
 - Ledung **learns** what each kind of job really uses, uses that instead of the guess next time, and can require a reservation for commands it knows are heavy.
 
-The "N of 10 working" limit from step 6 stays as it is; both apply.
+The "N of 10 working" limit from step 6 stays as it is; both apply. **Since 2026-11-30 there is no count limit** (issue #531, `docs/decisions.md`): these resource limits and the usage stops are all that hold work back.
 
 ## Why this is Ledung's job
 
@@ -168,6 +168,8 @@ A new table (a new entry in `MIGRATIONS`), one row per finished reservation: pro
 - Kept like the per-turn record; the usage page shows it, and Simon can forget a kind (one button) if a guess was learned from a bad run.
 
 ## Recognising heavy commands
+
+**Replaced by issue #500 (Simon, 2026-11-23, "Go with B"):** no command is refused by its name any more; learned figures serve estimates and the over-share notice only. See [resource-limits-2.md](resource-limits-2.md#names-dont-refuse-any-more-issue-500). As first built:
 
 The `PreToolUse` hook (`src/sessions/session.ts`) already sees every Bash call. With this:
 

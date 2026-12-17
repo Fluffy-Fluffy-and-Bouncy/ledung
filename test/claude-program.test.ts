@@ -124,7 +124,8 @@ test('no installed Claude Code: nothing to run, and the problem says where to in
   const c = await chooseClaude('installed', look);
   assert.equal(c.program, null, 'the bundled copy is not run in its place');
   assert.equal(c.installed, null);
-  assert.equal(c.problem, `Ledung runs your Claude Code, and it isn't installed on this computer. Install it from ${INSTALL_LINK}, then press Check again.`);
+  // As numbered steps, the installer's command on a line of its own (#550, Simon's review).
+  assert.equal(c.problem, `Ledung runs your Claude Code, and it isn't installed on this computer. To install it:\n1. Open PowerShell and run the installer:\n    irm https://claude.ai/install.ps1 | iex\n2. Press Check again.\nOther ways to install it: ${INSTALL_LINK}`);
   assert.equal(INSTALL_LINK, 'https://code.claude.com/docs/en/setup');
 });
 
@@ -260,7 +261,7 @@ test('a session start is refused when Claude Code is not installed, with how to 
   const r = await startWith(await choice('installed', null));
   assert.equal(r.given, null, 'Claude Code never started, the bundled copy neither');
   assert.equal(r.session.status, 'ended');
-  assert.match(r.session.endReason ?? '', /isn't installed on this computer\. Install it from https:\/\/code\.claude\.com\/docs\/en\/setup/);
+  assert.match(r.session.endReason ?? '', /isn't installed on this computer\. To install it:\n1\. Open \S+ and run the installer:[\s\S]*Other ways to install it: https:\/\/code\.claude\.com\/docs\/en\/setup/);
   assert.ok(r.events.some((e) => /^Could not start: Ledung runs your Claude Code/.test(e)));
 });
 
@@ -269,6 +270,16 @@ test('a session start is refused when the installed Claude Code is too old, with
   assert.equal(r.given, null);
   assert.equal(r.session.status, 'ended');
   assert.match(r.session.endReason ?? '', /yours is 2\.1\.200; Ledung needs 2\.1\.295 or newer\. Update it \(`claude update`\)/);
+});
+
+test('a session starts a Claude Code behind the SDK but at least the floor, with no refusal (#540)', async () => {
+  forgetVersions();
+  const files = withBundled('win32', { [MINE]: 'bin' });
+  const behind = await chooseClaude('installed', computer({ platform: 'win32', files, versions: { [MINE]: '2.1.333 (Claude Code)' }, env: { Path: 'C:\\Users\\sam\\.local\\bin' }, required: '2.1.334' }));
+  assert.match(behind.warning ?? '', /2\.1\.333 is behind the 2\.1\.334/);
+  const r = await startWith(behind);
+  assert.equal(r.given?.pathToClaudeCodeExecutable, MINE);
+  assert.notEqual(r.session.status, 'ended');
 });
 
 test(`with "bundled" in the config, a session runs the SDK's own copy`, async () => {
@@ -357,7 +368,7 @@ test(`at lockdown level B, a missing Claude Code is refused with how to install 
   const r = await startWith(await choice('installed', null), true);
   assert.equal(r.given, null);
   assert.equal(r.session.status, 'ended');
-  assert.match(r.session.endReason ?? '', /isn't installed on this computer\. Install it from https:\/\/code\.claude\.com\/docs\/en\/setup/);
+  assert.match(r.session.endReason ?? '', /isn't installed on this computer\. To install it:\n1\. Open \S+ and run the installer:[\s\S]*Other ways to install it: https:\/\/code\.claude\.com\/docs\/en\/setup/);
 });
 
 test("when the SDK's own version can't be read, no installed Claude Code is run unchecked", async () => {

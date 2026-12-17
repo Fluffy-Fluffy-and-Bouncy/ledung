@@ -1,4 +1,5 @@
 // Which of an account's limit windows the sidebar draws (issue #284). Pure, so the rules are tested without a browser.
+import { windowKindMs } from './windowKind.ts';
 
 /** Each window's own length: a window whose last reading is older than this has had a whole window since. */
 export const WINDOW_MS: Record<string, number> = {
@@ -32,7 +33,8 @@ const seen = (r: ShownReading) => r.seenAt ?? r.at;
 export function shownLimits<T extends ShownReading>(limits: T[], now: number, holding: ReadonlySet<string> = new Set()): { shown: T[]; folded: Map<string, T> } {
   const newest = Math.max(-Infinity, ...limits.map(seen));
   const kept = limits.filter((l) => {
-    const length = WINDOW_MS[l.kind];
+    // A Codex window of another length by its kind's own (issue #580).
+    const length = WINDOW_MS[l.kind] ?? windowKindMs(l.kind) ?? undefined;
     if (length === undefined || holding.has(l.kind)) return true;
     return !(now - seen(l) > length && newest - seen(l) > length);
   });

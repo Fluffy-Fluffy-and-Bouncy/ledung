@@ -2,13 +2,18 @@
 // where a manager's Away control was. What is urgent or tied to a state stays in the header (lead's
 // call on the issue, 2026-10-14): Start now, the clear and compact notices, Resume and
 // Archive/Unarchive. Interrupt left the header for the stop sign above Send (issue #89).
+import { conversationId } from '../../src/shared/protocol.ts';
 import { HELPER, type SessionInfo } from '../../src/shared/protocol.ts';
 
 /** In the order the menu shows them; a new setting is one more entry here and one block in the menu. */
 export type MenuControl = 'away' | 'permissions' | 'priority' | 'toolCalls' | 'usage' | 'pause' | 'stop' | 'version';
 export type HeaderControl = 'startNow' | 'clear' | 'compacting' | 'resume' | 'archive';
 
-type Shown = Pick<SessionInfo, 'role' | 'status' | 'clearDue' | 'compacting' | 'claudeSessionId' | 'claudeVersion'> & { project?: string };
+type Shown = Pick<SessionInfo, 'role' | 'status' | 'clearDue' | 'compacting' | 'claudeSessionId' | 'claudeVersion' | 'provider' | 'threadId'> & {
+  project?: string;
+  /** A manager its project replaced with another (issue #515): Archive, like a session's, once ended. */
+  replaced?: boolean;
+};
 
 /** Which controls a session's ⚙ menu holds and which stay in its header, in the order they are shown. */
 export function sessionControls(s: Shown): { menu: MenuControl[]; header: HeaderControl[] } {
@@ -18,7 +23,8 @@ export function sessionControls(s: Shown): { menu: MenuControl[]; header: Header
   const helper = s.project === HELPER;
   const menu: MenuControl[] = [
     ...(s.role === 'manager' ? ['away' as const] : []),
-    ...(helper ? [] : ['permissions' as const]),
+    // Not on a Codex session: it has no permission modes, every approval comes to Ledung (#579).
+    ...(helper || s.provider === 'codex' ? [] : ['permissions' as const]),
     ...(s.role === 'session' && !helper ? ['priority' as const] : []),
     'toolCalls',
     'usage',
@@ -30,17 +36,18 @@ export function sessionControls(s: Shown): { menu: MenuControl[]; header: Header
     ...(s.status === 'queued' ? ['startNow' as const] : []),
     ...(s.clearDue != null && !ended ? ['clear' as const] : []),
     ...(s.compacting && !ended ? ['compacting' as const] : []),
-    ...(ended && s.claudeSessionId ? ['resume' as const] : []),
-    ...(ended && s.role === 'session' ? ['archive' as const] : []),
+    ...(ended && conversationId(s) ? ['resume' as const] : []),
+    ...(ended && (s.role === 'session' || (s.role === 'manager' && s.replaced)) ? ['archive' as const] : []),
   ];
   return { menu, header };
 }
 
 /**
  * Whether the menu lists the session's MCP servers (issue #118): only while Claude Code runs, which is
- * what answers. Apart from sessionControls, whose list is pinned by #81's tests.
+ * what answers. Apart from sessionControls, whose list is pinned by #81's tests. Not on a Codex session: the list is
+ * Claude Code's (issue #580).
  */
-export const showsMcp = (s: Pick<SessionInfo, 'status'>): boolean => s.status !== 'ended' && s.status !== 'stopping';
+export const showsMcp = (s: Pick<SessionInfo, 'status' | 'provider'>): boolean => s.provider !== 'codex' && s.status !== 'ended' && s.status !== 'stopping';
 
 /** A server's status in words for the menu; Claude Code's own word for one this page doesn't know. */
 export const MCP_STATUS_LABEL: Record<string, string> = {
@@ -76,3 +83,15 @@ export const isToolCallsKey = (e: Key): boolean =>
  */
 export const escapeClosesMenu = (e: { key: string; defaultPrevented: boolean; isComposing: boolean }): boolean =>
   e.key === 'Escape' && !e.defaultPrevented && !e.isComposing;
+
+/** What the search button's title shows for the conversation search's key (issue #446). */
+export const SEARCH_KEY = 'Ctrl+Shift+F';
+
+/**
+ * Ctrl+Shift+F opens the conversation search (issue #446), Ctrl on a Mac too, like Ctrl+O. Ctrl+F and ⌘F stay the
+ * browser's and the desktop app's find bar (desktop/keys.ts takes them without Shift only). By the letter typed, and
+ * by the physical key where it types no Latin letter, as Ctrl+O.
+ */
+export const isSearchKey = (e: Key): boolean =>
+  e.ctrlKey && e.shiftKey && !e.metaKey && !e.altKey && !e.isComposing &&
+  (/^[a-z]$/i.test(e.key) ? e.key.toLowerCase() === 'f' : e.code === 'KeyF');

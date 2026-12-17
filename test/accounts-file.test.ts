@@ -113,7 +113,7 @@ test('the example config explains every field of the block beside it and has a w
   assert.equal(read.work?.whatItIsFor, 'Company Max plan');
 });
 
-test('accounts in the block are added at start, shown as from the file, and each sign-in folder gets its note with no sign-in in it', () => {
+test('accounts in the block are added at start, shown as from the file, and each sign-in folder gets its note with no sign-in in it', async () => {
   const store = new Store(openDatabase(':memory:'));
   const workFolder = path.join(base, 'signins-1', 'work');
   // A sign-in Claude Code left in the folder: the note never carries any of it.
@@ -136,7 +136,13 @@ test('accounts in the block are added at start, shown as from the file, and each
   const note = fs.readFileSync(path.join(workFolder, ABOUT_FILE), 'utf8');
   assert.match(note, /sign-in folder of the Claude account "work"/);
   assert.match(note, /Company Max plan/);
-  assert.ok(note.includes(`CLAUDE_SECURESTORAGE_CONFIG_DIR="${workFolder}"`), 'the exact command to sign in');
+  assert.ok(note.includes('Settings → Claude & usage → Accounts') && !note.includes(`CLAUDE_SECURESTORAGE_CONFIG_DIR='${workFolder}'`), 'no command before Claude Code is found (#550)');
+  const program = path.join(base, 'claude code', 'claude');
+  manager.chooseClaudeWith = async (setting) => ({ setting, required: '2.1.300', bundled: null, installed: { kind: 'installed', path: program, version: '2.1.300' }, program: { kind: 'installed', path: program, version: '2.1.300' }, problem: null, warning: null, canUpdate: true });
+  await manager.claudeCodeView();
+  const found = fs.readFileSync(path.join(workFolder, ABOUT_FILE), 'utf8');
+  assert.ok(found.includes(`CLAUDE_SECURESTORAGE_CONFIG_DIR='${workFolder}'`) && found.includes(program), 'then the exact command to sign in, written again');
+  assert.match(found, /Company Max plan/, 'with what it is for still in it');
   assert.ok(note.includes('CLAUDE_SECURESTORAGE_CONFIG_DIR=/mnt/claude-signins/work exec claude'), 'and in a container');
   const signIn = /sk-ant|SECRET|accessToken/;
   assert.ok(signIn.test(fs.readFileSync(path.join(workFolder, '.credentials.json'), 'utf8')), 'the check finds the planted sign-in where it is');
@@ -196,12 +202,15 @@ test('a changed block applies without a restart: new accounts added, new folders
 
 test('the note says how to sign in on each platform, as its editors expect, and is rewritten only when out of date', () => {
   const account = { name: 'work', configDir: 'C:\\Users\\you\\AppData\\Roaming\\Ledung\\accounts\\work', containerDir: '~/.ledung-accounts/work' };
-  const win = aboutText(account, 'win32');
-  assert.ok(win.includes('run this in PowerShell:\r\n  $env:CLAUDE_SECURESTORAGE_CONFIG_DIR="C:\\Users\\you\\AppData\\Roaming\\Ledung\\accounts\\work"; claude\r\n'));
+  const win = aboutText({ ...account, program: 'C:\\Users\\you\\.local\\bin\\claude.exe' }, 'win32');
+  assert.ok(win.includes("run this in PowerShell:\r\n  $env:CLAUDE_SECURESTORAGE_CONFIG_DIR='C:\\Users\\you\\AppData\\Roaming\\Ledung\\accounts\\work'; & 'C:\\Users\\you\\.local\\bin\\claude.exe'\r\n"));
   assert.match(win, /in the file \.credentials\.json in this folder/);
   assert.ok(win.includes("sh -c 'CLAUDE_SECURESTORAGE_CONFIG_DIR=$HOME/.ledung-accounts/work exec claude'"));
-  const mac = aboutText({ ...account, configDir: '/Users/you/Library/Application Support/Ledung/accounts/work' }, 'darwin');
-  assert.ok(mac.includes('CLAUDE_SECURESTORAGE_CONFIG_DIR="/Users/you/Library/Application Support/Ledung/accounts/work" claude\n'));
+  const mac = aboutText({ ...account, configDir: '/Users/you/Library/Application Support/Ledung/accounts/work', program: '/Users/you/.local/bin/claude' }, 'darwin');
+  assert.ok(mac.includes("CLAUDE_SECURESTORAGE_CONFIG_DIR='/Users/you/Library/Application Support/Ledung/accounts/work' '/Users/you/.local/bin/claude'\n"));
+  // With no Claude Code a terminal should start, no command that can't find it: Ledung's settings say what to do (#550).
+  const none = aboutText(account, 'darwin');
+  assert.ok(!/^ {2}CLAUDE_SECURESTORAGE/m.test(none) && none.includes('Settings → Claude & usage → Accounts'));
   assert.match(mac, /macOS Keychain, under "Claude Code-credentials-[0-9a-f]{8}"/);
   assert.ok(!mac.includes('\r'));
 

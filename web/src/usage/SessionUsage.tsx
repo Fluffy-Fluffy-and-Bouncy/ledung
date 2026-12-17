@@ -5,9 +5,18 @@ import type { SessionUsage as Usage } from '../../../src/shared/protocol.ts';
 import { api } from '../api.ts';
 import { pollWhileShown } from '../pollShown.ts';
 import { SessionTurns } from './MachinePanel.tsx';
-import { colorMap, formatCost, formatTokens, Legend, pct, StackedBars, Tile, TRIGGER_LABEL } from './charts.tsx';
+import { colorMap, costTile, formatCost, PRICE_UNKNOWN, formatTokens, Legend, pct, StackedBars, Tile, TRIGGER_LABEL } from './charts.tsx';
 
-export function SessionUsagePanel({ sessionId, onClose }: { sessionId: string; onClose: () => void }) {
+/**
+ * What a call Codex made is called in its note (issue #580): a Claude session's hand-off is a Codex job; in a Codex
+ * session every call is Codex's, named by its model without the "codex/" Ledung records it under.
+ */
+export function codexCallNote(model: string, codexSession: boolean): string {
+  if (!codexSession) return 'Codex job (OpenAI)';
+  return model.startsWith('codex/') && model.length > 'codex/'.length ? model.slice('codex/'.length) : 'Codex (OpenAI)';
+}
+
+export function SessionUsagePanel({ sessionId, codex = false, onClose }: { sessionId: string; /** A Codex session (issue #580). */ codex?: boolean; onClose: () => void }) {
   const [usage, setUsage] = useState<Usage | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -39,7 +48,8 @@ export function SessionUsagePanel({ sessionId, onClose }: { sessionId: string; o
           <>
             <div className="tiles">
               <Tile label="Tokens" value={formatTokens(t.tokens)} sub={`${t.calls} model calls`} />
-              <Tile label="API-equivalent cost" value={formatCost(t.cost)} />
+              {/* Calls of a model Ledung has no price for count nothing in the cost, and say so (#540). */}
+              <Tile label="API-equivalent cost" {...costTile(t)} />
               <Tile label="Cache read share" value={t.tokens ? pct(t.cacheRead / t.tokens) : '—'} />
               <Tile label="In subagents" value={t.tokens ? pct(t.subagentTokens / t.tokens) : '—'} />
             </div>
@@ -52,7 +62,7 @@ export function SessionUsagePanel({ sessionId, onClose }: { sessionId: string; o
                 short: new Date(c.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
                 values: { [c.model]: c.tokens },
                 textured: !!c.subagent,
-                note: [c.compaction ? 'Compaction' : '', c.subagent ? `Subagent: ${c.subagent}` : '', `Started by: ${TRIGGER_LABEL[c.trigger] ?? c.trigger}`].filter(Boolean).join(' · '),
+                note: [c.compaction ? 'Compaction' : '', c.codex ? codexCallNote(c.model, codex) : '', c.subagent ? `Subagent: ${c.subagent}` : '', `Started by: ${TRIGGER_LABEL[c.trigger] ?? c.trigger}`].filter(Boolean).join(' · '),
               }))}
               series={usage.models.map((m) => ({ key: m, label: m, color: color(m) }))}
               emptyText="No model calls recorded yet."
@@ -84,7 +94,9 @@ export function SessionUsagePanel({ sessionId, onClose }: { sessionId: string; o
                           <td className="num muted">{c.thinking ? `~${formatTokens(c.thinking)}` : ''}</td>
                           <td className="num strong">{formatTokens(c.tokens)}</td>
                           <td className="num">{c.tokens ? pct(c.cacheRead / c.tokens) : ''}</td>
-                          <td className="num">{formatCost(c.cost)}</td>
+                          {c.cost == null
+                            ? <td className="num muted nowrap" title={`Ledung has no price for ${c.model}`}>{PRICE_UNKNOWN}</td>
+                            : <td className="num">{formatCost(c.cost)}</td>}
                           <td className="num muted">{formatCost(running)}</td>
                           <td className="muted nowrap">{c.subagent ? `subagent: ${c.subagent}` : TRIGGER_LABEL[c.trigger] ?? c.trigger}</td>
                         </tr>

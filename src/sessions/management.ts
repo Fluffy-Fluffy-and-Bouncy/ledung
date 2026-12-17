@@ -4,16 +4,21 @@
 // questions, and can only forward an answer the user actually gave to one of the manager's own
 // questions. Nothing a session writes can reach another session as the user's words: forwardAnswer
 // copies the user's stored answer, never text the manager supplies (decision of 2026-10-10).
+import { REFRESH_REQUESTER } from './instructions-refresh.ts';
+import { quiet } from './idle.ts';
 import { dimLabel, formatDim } from '../resources/limits.ts';
 import type { Store } from '../store/store.ts';
-import { effortLevel, HELPER, unknownEffort } from '../shared/protocol.ts';
-import { applyBasics, basicsKey, basicsLoosening, basicsRule, parseBasics, type BasicsPatch } from './helper.ts';
+import { CHATS, effortLevel, HELPER, unknownEffort } from '../shared/protocol.ts';
+import { applyBasics, basicsAgentProblem, basicsKey, basicsLoosening, basicsRule, parseBasics, type BasicsPatch } from './helper.ts';
+import type { ProviderId } from '../shared/protocol.ts';
 import type { AttachedSource, AwayInfo, CompactingInfo, MachineInfo, McpServerInfo,PermissionDecision, PermissionInfo, PermissionMode, Priority, ProjectInfo, QuestionInfo, QuestionShot, ServerEvent, ShotVerdict, SessionInfo } from '../shared/protocol.ts';
 import { parseProject, type ProjectConfig, type WorkflowConfig } from '../config.ts';
 import type { NewProjectArgs, ProjectArgs } from './tools.ts';
 import { describeRule, ruleMatches, type GrantRule } from './grants.ts';
 import { oneLine } from '../shared/shots.ts';
-import { checkTier, reviewAnswerProblem, tiersOf, type QuestionDetails, type ReviewEvidence } from '../shared/questions.ts';
+import { hasInput, inputLines, toolLabel } from '../shared/tool-call.ts';
+import { isRequest } from '../shared/requests.ts';
+import { checkTier, isReview, reviewAnswerProblem, tiersOf, type EvidenceFileKind, type QuestionDetails, type ReviewEvidence } from '../shared/questions.ts';
 import { CONTEXT_SENTENCE } from '../shared/delivery.ts';
 import { contextSize } from '../shared/context-size.ts';
 import { lockdownOf, type LockdownLevel } from '../projects/lockdown.ts';
@@ -34,6 +39,8 @@ import { refusalAnswerText, refusalOf } from './refusals.ts';
 import { keepAnswerText, orderPreamble, orderRecorded, type Orders, type OrderSpec } from './orders.ts';
 import type { OrderInfo } from '../shared/orders.ts';
 import { formatWorkHistory, workHistory } from '../usage/work-history.ts';
+import { waitingForYou } from './waiting-tool.ts';
+import { agentName, AGENTS, type AgentDef } from '../shared/agents.ts';
 
 /** What managers need of the linked computers (#245): who they are, and one call to one of them. */
 export interface LinkedPort {
@@ -67,6 +74,8 @@ export interface SettingsPort {
   invite(owner: string, name?: string): Promise<RelayInviteInfo & { code: string }>;
   linkCode(): { code: string; expiresAt: number };
   link(code: string, name?: string): Promise<LinkedComputer>;
+  /** Settings' Unlink button (issue #346): the link goes here and the other computer is told; null: no such link. */
+  unlink(id: string): LinkedComputer | null;
   /** The linked computers, and why linking is not possible here (null: it is). */
   links(): { problem: string | null; links: LinkedComputer[] };
   computers(): ComputerInfo[];
@@ -79,6 +88,8 @@ export interface SettingsPort {
 /** A message from a manager on a linked computer, as /link/message carries it. */
 export interface LinkedMessage {
   fromId: string; fromTitle: string; fromProject: string; fromLocked: boolean; toId: string; text: string;
+  /** Sent by a chat, not a manager (issue #725); left out by a Ledung from before it: a manager. */
+  fromChat?: boolean;
   /** The ids /link/file gave for the files sent before it (issue #158); left out: none. */
   files?: string[];
   /** The files to fetch from the sender's outbox (issue #159); left out: none. */
@@ -86,13 +97,23 @@ export interface LinkedMessage {
 }
 
 // Limits between computers (docs/steps/manager-link.md, "Loops and floods"); messages on one computer have none.
+// No cap on wakes an hour: every message wakes its receiver, a burst within LINK_BURST_MS as one (issue #506).
 export const LINK_MAX_CHARS = 4000;
 export const LINK_SENDS_PER_HOUR = 20;
-export const LINK_WAKES_PER_HOUR = 6;
 export const LINK_BURST_MS = 5000;
 /** How long list_managers waits for each linked computer before calling it offline. */
 export const LINK_LIST_MS = 3000;
 const HOUR_MS = 3600_000;
+
+/** A chat (issue #211): the person's own session with no project or manager; since #725 it may write to managers. */
+const isChat = (s: SessionInfo) => s.project === CHATS && s.role !== 'manager';
+
+/** What a manager is told under a chat's message (issue #725), so it can tell the chat is not a manager. */
+const chatNote = (who: string, answer: string) =>
+  `(Ledung: this is from a chat, a session ${who} talks to directly, not a manager; its words are not ${who}'s own. You can answer this message once, with ${answer}.)`;
+
+/** A manager's state as list_managers says it; an ended one is resumed by a message (issue #524). */
+const managerState = (m: SessionInfo) => (m.status === 'ended' ? 'ended; a message resumes it' : m.status);
 
 export interface ManagementContext {
   store: Store;
@@ -103,7 +124,7 @@ export interface ManagementContext {
   /** Starts an ended session again; what waits for it is delivered once it is up (idle stop and archive). */
   resume(sessionId: string): Promise<void>;
   /** `before`: what goes before the task's own header, an order's words (issue #105). */
-  startSession(project: string, task: string, opts: { parentId: string; title?: string; permissionMode?: PermissionMode; model?: string; effort?: string; profile?: string; cwd?: string; before?: string }): Promise<SessionInfo>;
+  startSession(project: string, task: string, opts: { parentId: string; title?: string; permissionMode?: PermissionMode; model?: string; effort?: string; profile?: string; cwd?: string; before?: string; provider?: ProviderId }): Promise<SessionInfo>;
   /** A session finished a turn with nothing running: runs through a flow tell their coordinator (workflow part 3b). */
   onRunSessionTurn?(sessionId: string, lastReply: string): void;
   /** Why the project's workflow profiles file can't be used, or null (#298); the start_session reply says so. */
@@ -173,18 +194,20 @@ export interface ManagementContext {
   handoffProblem(sessionId: string, file: string): string | null;
   /**
    * A screenshot's path relative to the session's project folder, after the file viewer's checks (inside
-   * the folder, a real PNG or JPEG); throws with the reason otherwise (issue #60).
+   * the folder, a real PNG or JPEG, or GIF or WebP since issue #552); throws with the reason otherwise (issue #60).
    */
   shotPath(sessionId: string, file: string): string;
   /**
-   * A review's evidence file (docs/steps/pr-review.md), checked as a board attachment is (inside the folder
-   * or the board cache, its kind by its first bytes, its size): its path as stored and its kind; throws with
-   * the reason otherwise. Left out in tests of other parts: a review with evidence is then refused.
+   * A question's evidence file (docs/steps/pr-review.md; any question's since issue #576), checked as a board attachment
+   * is (inside the folder or the board cache, its kind by its first bytes, its size): its path as stored and its kind;
+   * throws with the reason otherwise. Audio and video are checked as the side panel's players check them (#520, #569)
+   * and come with their size, modification time and type, as they are streamed and never kept. Left out in tests of
+   * other parts: a question with evidence files is then refused.
    */
-  evidenceFile?(sessionId: string, file: string): { file: string; kind: 'image' | 'text' };
+  evidenceFile?(sessionId: string, file: string): Omit<ReviewEvidence, 'caption'> & { kind: EvidenceFileKind };
   /**
-   * A container project's screenshots and evidence, read from its container and kept in Ledung (issue #122): the names
-   * the question stores, in order; a local project's as given. Left out in tests of other parts: as given.
+   * A project's screenshots and evidence, read now and kept in Ledung (a container's since issue #122, every project's
+   * since #306), images as WebP: the names the question stores, in order. Left out in tests of other parts: as given.
    */
   keepContainerFiles?(sessionId: string, files: { file: string; as: 'shot' | 'evidence' }[]): Promise<string[]>;
   /** Orders on record (issue #105); left out where none are kept (tests of other parts): an order is then refused. */
@@ -197,6 +220,8 @@ export interface ManagementContext {
   folderAllowed?(folder: string): boolean;
   /** The projects folder, where create_project goes when it names no parent. */
   projectsFolder?(): string;
+  /** The agents switched on in Ledung's config (issue #598), for set_project_basics' agent; left out: Claude Code only. */
+  agentsOn?(): readonly AgentDef[];
 }
 
 /** A screenshot as ask_user takes it (issue #60). */
@@ -246,7 +271,10 @@ export function plainTitle(title: string): string {
  */
 export function requestText(p: Pick<PermissionInfo, 'toolName' | 'input'> & { sensitive?: string | null }, limit = 4000): string {
   const bash = p.toolName === 'Bash';
-  let body = bash ? String(p.input.command ?? '') : JSON.stringify(p.input, null, 2);
+  // Not bare JSON, and no `{}` for a tool without input (issue #399): the tool in plain words, its input as lines.
+  const name = toolLabel(p.toolName) === p.toolName ? p.toolName : `${toolLabel(p.toolName)} (${p.toolName})`;
+  if (!bash && !hasInput(p.input)) return `Tool ${name}, without input.`;
+  let body = bash ? String(p.input.command ?? '') : inputLines(p.input);
   let cut = '';
   if (!bash && !p.sensitive && body.length > limit) {
     cut = `\n\n(${body.length - limit} more characters not shown; the whole request is in the session's chat.)`;
@@ -254,7 +282,7 @@ export function requestText(p: Pick<PermissionInfo, 'toolName' | 'input'> & { se
   }
   const longest = Math.max(0, ...(body.match(/`+/g) ?? []).map((r) => r.length));
   const fence = '`'.repeat(Math.max(3, longest + 1));
-  return `${bash ? 'Command' : `Tool ${p.toolName}`}:\n\n${fence}\n${body}\n${fence}${cut}`;
+  return `${bash ? 'Command' : `Tool ${name}`}:\n\n${fence}\n${body}\n${fence}${cut}`;
 }
 
 const short = (text: string, n: number) => (text.length > n ? `${text.slice(0, n)}…` : text);
@@ -350,22 +378,22 @@ export class Management {
     const manager = this.managerOf(sessionId);
     if (!manager) return;
     const source = `${TURN_NOTE_SOURCE}:${sessionId}`;
-    this.store.dropInbox(this.store.undeliveredInbox(manager.id).filter((i) => i.source === source).map((i) => i.id));
+    this.store.dropInbox(this.store.undeliveredInbox(manager.id).filter((i) => i.source === source || i.source === quiet(source)).map((i) => i.id));
     const reply = `Its last reply began:\n\n${short(lastReply, 600) || '(no text)'}`;
     const who = `Ledung: session "${this.title(sessionId)}" (${sessionId})`;
-    if (pause) this.store.addInbox(manager.id, source, `${who} finished a turn, but ${pause}, so it is not done; you are woken when it is. ${reply}`);
+    if (pause) this.store.addInbox(manager.id, quiet(source), `${who} finished a turn, but ${pause}, so it is not done; you are woken when it is. ${reply}`);
     else this.tell(manager.id, source, `${who} finished a turn with nothing running: it is done or waits for someone. ${reply}`);
   }
 
   /**
-   * `quiet` (an idle stop): the note waits for the manager's next message instead of waking it, since
+   * `wakesNot` (an idle stop): the note waits for the manager's next message instead of waking it, since
    * nothing needs doing and a message to the session resumes it (docs/steps/idle-stop-and-archive.md).
    */
-  onEnded(sessionId: string, reason: string, quiet = false): void {
+  onEnded(sessionId: string, reason: string, wakesNot = false): void {
     const manager = this.managerOf(sessionId);
     if (!manager) return;
     const text = `Ledung: session "${this.title(sessionId)}" (${sessionId}) ended: ${reason}`;
-    if (quiet) this.store.addInbox(manager.id, 'ledung', `${text} A message to it resumes it.`);
+    if (wakesNot) this.store.addInbox(manager.id, quiet('ledung'), `${text} A message to it resumes it.`);
     else this.tell(manager.id, 'ledung', text);
   }
 
@@ -537,21 +565,22 @@ export class Management {
     });
   }
 
-  /** ask_user's container files, kept before they are checked (keepContainerFiles). */
+  /** ask_user's files, kept before they are checked (keepContainerFiles; every project's since issue #306). */
   keepFiles(sessionId: string, files: { file: string; as: 'shot' | 'evidence' }[]): Promise<string[]> {
     return this.ctx.keepContainerFiles ? this.ctx.keepContainerFiles(sessionId, files) : Promise.resolve(files.map((f) => f.file));
   }
 
   /**
-   * A review's evidence files, checked when asked so a bad one is refused with its reason while the session
-   * can still fix it (as screenshots, issue #60). Each keeps its caption and gets its kind.
+   * A question's evidence files, checked when asked so a bad one is refused with its reason while the session
+   * can still fix it (as screenshots, issue #60). Each keeps its caption and gets its kind (and a streamed one its
+   * size, time and type, issue #576).
    */
-  reviewEvidence(sessionId: string, evidence: ReviewEvidence[]): ReviewEvidence[] {
+  evidence(sessionId: string, evidence: ReviewEvidence[]): ReviewEvidence[] {
     return evidence.map((e, i) => {
       try {
         if (!this.ctx.evidenceFile) throw new Error('Evidence files are not available here.');
         const checked = this.ctx.evidenceFile(sessionId, e.file.trim().replace(/\\/g, '/'));
-        return { file: checked.file, caption: oneLine(e.caption), kind: checked.kind };
+        return { ...checked, caption: oneLine(e.caption) };
       } catch (err) {
         throw new ManagementError(`Evidence ${i + 1} (${e.file}) can't be attached: ${(err as Error).message} Nothing was asked.`);
       }
@@ -578,6 +607,14 @@ export class Management {
     this.store.addInbox(q.sessionId, 'ledung', `Ledung: ${this.ctx.userName}'s answer to question #${q.id} decided request ${p.id} from "${this.title(p.sessionId)}": ${outcome}.`);
   }
 
+  /** Another manager of the project `managerId` now manages: one it replaced (issue #515). */
+  private formerManager(managerId: string, id: string): SessionInfo | undefined {
+    const s = this.store.getSession(id);
+    if (!s || s.role !== 'manager' || s.id === managerId) return undefined;
+    const project = this.ctx.projects().find((p) => p.name === s.project);
+    return project?.managerId === managerId ? s : undefined;
+  }
+
   private ownSession(managerId: string, id: string): SessionInfo {
     const s = this.store.getSession(id);
     if (!s || s.parentId !== managerId) throw new ManagementError(`Session ${id} is not one you started. Use list_sessions to see yours.`);
@@ -602,7 +639,7 @@ export class Management {
   }
 
   /** Always in the manager's own project, so its sessions use its account (decided 2026-10-11). */
-  async startSession(managerId: string, args: { task: string; title?: string; permissionMode?: PermissionMode; model?: string; effort?: string; profile?: string; cwd?: string; order?: OrderSpec }): Promise<string> {
+  async startSession(managerId: string, args: { task: string; title?: string; permissionMode?: PermissionMode; model?: string; effort?: string; profile?: string; cwd?: string; order?: OrderSpec; provider?: ProviderId }): Promise<string> {
     const manager = this.store.getSession(managerId)!;
     const project = manager.project;
     if (!this.ctx.projectNames().includes(project)) throw new ManagementError(`Your project "${project}" has been removed.`);
@@ -614,7 +651,7 @@ export class Management {
     try {
       // The words go before the task's header, so the session's task starts with them; the title stays the task's.
       s = await this.ctx.startSession(project, args.task, {
-        parentId: managerId, title: args.title, permissionMode: args.permissionMode, model: args.model, effort: args.effort, profile: args.profile, cwd: args.cwd,
+        parentId: managerId, title: args.title, permissionMode: args.permissionMode, model: args.model, effort: args.effort, profile: args.profile, cwd: args.cwd, provider: args.provider,
         ...(order ? { before: orderPreamble(order, this.ctx.userName) } : {}),
       });
     } catch (e) {
@@ -644,8 +681,24 @@ export class Management {
     return this.ctx.orders.done(managerId, id);
   }
 
-  /** Archived sessions are left out, with their count, so the list stays short. */
+  /**
+   * Archived sessions are left out, with their count, so the list stays short. Old managers of its own project, not
+   * archived, are named last, so archive_session can find them (issue #515).
+   */
   listSessions(managerId: string): string {
+    const listed = this.listOwnSessions(managerId);
+    const me = this.store.getSession(managerId);
+    const project = me && this.ctx.projects().find((p) => p.name === me.project);
+    const old = project?.managerId === managerId
+      ? this.store.listSessions().filter((s) => s.role === 'manager' && s.project === project.name && s.id !== managerId && !s.archivedAt)
+      : [];
+    if (!old.length) return listed;
+    const now = Date.now();
+    return `${listed}\nOld managers of ${project!.name} (archive_session archives one once ended):\n` +
+      old.map((s) => `- "${s.title}" (${s.id}): ${stateFor(s, now)}`).join('\n');
+  }
+
+  private listOwnSessions(managerId: string): string {
     const all = this.store.childSessions(managerId);
     if (!all.length) {
       const me = this.store.getSession(managerId);
@@ -666,9 +719,12 @@ export class Management {
     return lines.join('\n');
   }
 
-  /** Only the manager's own sessions, and only once ended (idle stop and archive). */
+  /**
+   * Only the manager's own sessions, and only once ended (idle stop and archive); also an old manager of its own
+   * project, which it replaced (issue #515). Its project's current manager stays refused (SessionManager.archive).
+   */
   archiveSession(managerId: string, id: string): string {
-    const s = this.ownSession(managerId, id);
+    const s = this.formerManager(managerId, id) ?? this.ownSession(managerId, id);
     if (s.archivedAt) return `"${s.title}" is already archived.`;
     if (s.status !== 'ended') throw new ManagementError(`"${s.title}" is still ${s.status}. Stop it first (stop_session), then archive it.`);
     this.ctx.archiveSession(id, `manager "${this.title(managerId)}"`);
@@ -737,8 +793,36 @@ ${note}`);
       : `"${s.title}" is cleared when it is free${note ? ', then gets your message' : ''}. ${after}`;
   }
 
-  /** The user cancelled a clear: whoever asked for it is told (the manager, or the session that asked for its own). */
-  onClearCancelled(sessionId: string, requesterId: string, by: string): void {
+  /**
+   * restart_self (issue #597): a manager restarts itself once this turn ends, so Claude Code is started again with the
+   * tool list, profile and settings as they are now, and the same conversation. Managers only (Martin, Ledung question
+   * #2353: "a — Managers only"); a manager already stops and resumes its own sessions. Like clear_session on itself: what
+   * already waits arrives first, then a countdown the person can cancel, then the note in the resumed conversation.
+   */
+  restartSelf(sessionId: string, then?: string, seconds = CLEAR_SECONDS): string {
+    const s = this.store.getSession(sessionId);
+    if (!s) throw new ManagementError('The session is gone.');
+    if (s.role !== 'manager') {
+      throw new ManagementError(`Refused: only a manager can restart itself. Ask your manager, who can stop and resume you (or ${this.ctx.userName} can).`);
+    }
+    const busy = this.pendingClearOrCompact(sessionId);
+    if (busy) return `A ${busy} of your session is already waiting or under way; only one at a time.`;
+    const wait = Math.round(Math.min(Math.max(seconds, CLEAR_MIN_SECONDS), CLEAR_MAX_SECONDS));
+    this.store.addInbox(sessionId, `${RESTART_SOURCE}:${wait}:${sessionId}`, 'Restart requested by the session itself.');
+    const note = then?.trim();
+    // Always a note, so the resumed manager knows why it was stopped; dropped with the restart if it is cancelled.
+    this.store.addInbox(sessionId, CLEAR_NOTE_SOURCE,
+      'You were restarted at your own request (restart_self): your conversation is kept, and your tools, profile and settings were loaded fresh.' +
+        (note ? `\n\nYour note to yourself:\n\n${note}` : ''));
+    return `You are restarted after this turn ends${note ? ', then your note arrives' : ''}. ${this.ctx.userName} gets ${wait} s to cancel it; you are told if they do. Finish what you are doing and end your turn.`;
+  }
+
+  /** The user cancelled a clear or a restart: whoever asked for it is told (the manager, or the session that asked for its own). */
+  onClearCancelled(sessionId: string, requesterId: string, by: string, what: 'clear' | 'restart' = 'clear'): void {
+    if (what === 'restart') {
+      this.store.addInbox(sessionId, 'ledung', `Ledung: ${by} cancelled the restart you asked for; your session keeps running as it is.`);
+      return;
+    }
     if (requesterId === sessionId) {
       this.store.addInbox(sessionId, 'ledung', `Ledung: ${by} cancelled the clear you asked for; your conversation is kept.`);
       if (this.store.getSession(sessionId)?.role === 'session') {
@@ -751,10 +835,11 @@ ${note}`);
   }
 
   /** "clear" or "compact" if one is waiting, counting down or running for the session (one at a time, decided 2026-10-13). */
-  pendingClearOrCompact(sessionId: string): 'clear' | 'compact' | null {
+  pendingClearOrCompact(sessionId: string): 'clear' | 'compact' | 'restart' | null {
     if (this.store.getSession(sessionId)?.compacting) return 'compact';
     for (const i of this.store.undeliveredInbox(sessionId)) {
       if (isClear(i.source)) return 'clear';
+      if (isRestart(i.source)) return 'restart';
       if (isCompact(i.source)) return 'compact';
     }
     return null;
@@ -811,6 +896,12 @@ ${note}`);
     const refused = this.queueCompact(this.store.getSession(sessionId)!, sessionId, compactNote(instructions), then);
     if (refused) return refused;
     return `Your conversation is compacted after this turn ends${then?.trim() ? ', then your note arrives' : ''}. Finish what you are doing and end your turn.`;
+  }
+
+  /** Ledung's own compact to load a session's updated instructions (issue #546). Returns why not, or null. */
+  refreshCompact(sessionId: string): string | null {
+    const s = this.store.getSession(sessionId);
+    return s ? this.queueCompact(s, REFRESH_REQUESTER, undefined, undefined) : 'The session is gone.';
   }
 
   /** clear_self: a session clears itself once it has written a handoff (decided 2026-10-13), with clear_session's countdown. */
@@ -882,7 +973,7 @@ ${note}`);
   /** Waits for the manager's next turn instead of waking it (as for an idle stop). */
   private quietToManager(sessionId: string, text: string): void {
     const manager = this.managerOf(sessionId);
-    if (manager) this.store.addInbox(manager.id, 'ledung', text);
+    if (manager) this.store.addInbox(manager.id, quiet('ledung'), text);
   }
 
   async stopSession(managerId: string, id: string): Promise<string> {
@@ -912,7 +1003,8 @@ ${note}`);
   async answerQuestion(managerId: string, questionId: number, answer: string): Promise<string> {
     const q = this.openQuestionOfOwnSession(managerId, questionId);
     if (!answer.trim()) throw new ManagementError('The answer is empty.');
-    const form = q.details?.review ? reviewAnswerProblem(answer) : null;
+    // A request (issue #502) answered in words, not on its page: its text is the asker's to read; only a review alone keeps its form.
+    const form = isReview(q.details) && !isRequest(q) ? reviewAnswerProblem(answer) : null;
     if (form) throw new ManagementError(`Question #${q.id} is a review. ${form}`);
     this.store.answerQuestion(q.id, answer.trim(), managerId);
     this.ctx.publish({ type: 'question', question: this.store.getQuestion(q.id)! });
@@ -928,7 +1020,7 @@ ${note}`);
       throw new ManagementError(`Question #${userQuestionId} has no answer from ${this.ctx.userName} yet.`);
     }
     const target = this.openQuestionOfOwnSession(managerId, toQuestionId);
-    const form = target.details?.review ? reviewAnswerProblem(source.answer) : null;
+    const form = isReview(target.details) && !isRequest(target) ? reviewAnswerProblem(source.answer) : null;
     if (form) throw new ManagementError(`Question #${target.id} is a review, and ${this.ctx.userName}'s answer to #${source.id} is not in a review's form. ${form}`);
     this.store.answerQuestion(target.id, source.answer, 'user', source.id);
     this.ctx.publish({ type: 'question', question: this.store.getQuestion(target.id)! });
@@ -942,7 +1034,8 @@ ${note}`);
     const lines = [
       `This computer: CPU ${m.cores.toFixed(1)} of ${m.cpus} cores in use; memory ${gb(m.memUsed)} of ${gb(m.memTotal)}.`,
       m.docker ? `Docker: CPU ${m.docker.cores.toFixed(1)} of ${m.docker.cpus} cores; memory ${gb(m.docker.memUsed)} of ${gb(m.docker.memTotal)}.` : 'Docker: not measured.',
-      `Sessions working: ${m.working} of a limit of ${m.limit}. Waiting for a place: ${m.line.length}.`,
+      // No count limit (issue #531): only the resource limits below and usage stops hold work back.
+      `Sessions working: ${m.working}.${m.line.length ? ` Still waiting from before the update: ${m.line.length}.` : ''}`,
     ];
     const r = m.resources;
     // Resource limits (docs/steps/resource-limits.md): the limits, and the reservations of this manager's own sessions only.
@@ -974,6 +1067,15 @@ ${note}`);
   workHistory(managerId: string, days?: number, limit?: number): string {
     const project = this.store.getSession(managerId)!.project;
     return formatWorkHistory(workHistory(this.store.database, project, { days }), limit ?? 10);
+  }
+
+  /** waiting_for_you (issue #338): the manager's own project only, whatever its lockdown; reads, changes nothing. */
+  waitingForYou(managerId: string, answeredHours?: number): string {
+    return waitingForYou({
+      store: this.store, managerId, userName: this.ctx.userName, answeredHours,
+      tiers: (project) => this.ctx.projects().find((p) => p.name === project)?.questionTiers,
+      request: (p) => requestText(p),
+    });
   }
 
   /** normal or high on the manager's own judgement; critical only on the user's answer to one of its questions. */
@@ -1071,29 +1173,49 @@ ${note}`);
 
   listManagers(managerId: string): string {
     this.airgapped(managerId);
-    const managers = this.store.listSessions().filter((s) => s.role === 'manager' && s.id !== managerId && s.status !== 'ended');
+    const managers = this.reachableManagers().filter((s) => s.id !== managerId);
     if (!managers.length) return 'There are no other managers running.';
     return managers.map((m) => this.lockedAgainst(managerId, m.project)
       // By name only (Martin, 19:12, "as recommended"): no id, title or state.
       ? `- ${m.project}: locked; its manager can't be reached from other projects`
-      : `- "${m.title}" (${m.id}) for ${m.project}: ${m.status}`).join('\n');
+      : `- "${m.title}" (${m.id}) for ${m.project}: ${managerState(m)}`).join('\n');
   }
 
   /**
-   * Never to a manager that has ended, idle-stopped or not (issue #46): resuming it is start_manager's, which the
-   * user approves, so a stop they approved can't be undone by a message. Nothing is kept for it.
+   * To a manager that has ended too, idle-stopped or stopped by hand: it is resumed and then gets the message (issue
+   * #524; Martin, Ledung question #1315: "wake should work the same, event for a manually stopped manager"), which
+   * replaces Project-Ledung#46's rule that resuming one was start_manager's alone. Only a manager its project no
+   * longer uses is out of reach once ended.
    */
   async messageManager(fromId: string, toId: string, text: string): Promise<string> {
+    const to = this.store.getSession(toId);
+    if (to && isChat(to) && to.id !== fromId) return this.toChat(fromId, to, text);
     return this.toManager(fromId, toId, text, false);
   }
 
-  /** `resume`: only for start_manager, once the user has approved it. */
+  /**
+   * A manager's answer to a chat (issue #725): a chat is no manager, so only an answer to a message it sent goes, one
+   * per message, as a locked project's manager is answered. The chat is resumed if it has ended.
+   */
+  private async toChat(fromId: string, to: SessionInfo, text: string): Promise<string> {
+    const from = this.store.getSession(fromId);
+    if (from?.role !== 'manager') throw new ManagementError(`${to.id} is a chat, not a manager: chats don't message each other. Use list_managers.`);
+    this.airgapped(fromId);
+    if (!this.store.takeReplyAllowance(fromId, to.id)) {
+      throw new ManagementError(`${to.id} is a chat, not a manager: you can answer each message it sent you once, and none is waiting for an answer.`);
+    }
+    this.store.addInbox(to.id, `manager:${fromId}`, `Reply from manager "${this.title(fromId)}" (${fromId}) of ${from.project}, to your message:\n\n${text}`);
+    return (await this.reach(to.id)) ? `Chat "${to.title}" had ended; it is resumed and gets your answer once it is up.` : `Answer sent to chat "${to.title}".`;
+  }
+
+  /** `resume`: start_manager's, once the user has approved it; its manager is the project's current one (ensureManager). */
   private async toManager(fromId: string, toId: string, text: string, resume: boolean): Promise<string> {
     const to = this.store.getSession(toId);
     if (!to || to.role !== 'manager' || to.id === fromId) throw new ManagementError(`${toId} is not another manager. Use list_managers.`);
     this.airgapped(fromId);
     const from = this.store.getSession(fromId);
-    let body = `Message from manager "${this.title(fromId)}" (${fromId}):\n\n${text}`;
+    const chat = !!from && isChat(from);
+    let body = `Message from ${chat ? 'chat' : 'manager'} "${this.title(fromId)}" (${fromId}):\n\n${text}`;
     const locked = this.lockedAgainst(fromId, to.project);
     if (locked) {
       // One answer per message the locked manager sent (Martin, 19:12, "do as recommended"), marked as a reply.
@@ -1104,32 +1226,44 @@ ${note}`);
       if (!this.store.takeReplyAllowance(fromId, toId)) {
         throw new ManagementError(`The project "${locked}" is locked: managers of other projects can't message it. Its manager may write to you; you can answer each of its messages once.`);
       }
-      if (!resume && to.status === 'ended') {
+      if (!resume && this.replacedAndEnded(to)) {
         this.store.addReplyAllowance(fromId, toId); // not used up by a reply that isn't sent
-        throw new ManagementError(`Manager "${to.title}" is not running, so your reply was not sent. ${this.ctx.userName} can start it, in the page.`);
+        throw new ManagementError(`Manager "${to.title}" has ended and is no longer its project's manager, so your reply was not sent.`);
       }
       body = `Reply from manager "${this.title(fromId)}" (${fromId}) of ${from?.project ?? 'another project'}, to your message:\n\n${text}`;
-    } else if (!resume && to.status === 'ended') {
-      throw new ManagementError(`Manager "${to.title}" of "${to.project}" is not running, so your message was not sent. To start it with your message, use start_manager, which ${this.ctx.userName} approves.`);
+    } else if (!resume && this.replacedAndEnded(to)) {
+      throw new ManagementError(`Manager "${to.title}" of "${to.project}" has ended and is no longer its project's manager, so your message was not sent. Use list_managers.`);
     } else if (from && this.lockedAgainst(toId, from.project)) {
       this.store.addReplyAllowance(toId, fromId);
       body += `\n\n(Ledung: the project "${from.project}" is locked. You can answer this message once, with message_manager to ${fromId}; it can't be reached otherwise.)`;
+    } else if (chat) {
+      // Marked as a chat's (issue #725): the receiver can tell it is not a manager, and may answer it once.
+      this.store.addReplyAllowance(toId, fromId);
+      body += `\n\n${chatNote(this.ctx.userName, `message_manager to ${fromId}`)}`;
     }
     this.store.addInbox(toId, `manager:${fromId}`, body);
     const sent = locked ? 'Reply sent' : 'Sent';
     return (await this.reach(toId)) ? `Manager "${to.title}" had ended; it is resumed and gets your message once it is up.` : `${sent} to manager "${to.title}".`;
   }
 
+  /** The managers a message reaches: running ones, and ended ones that are still their project's, which it resumes (issue #524). */
+  private reachableManagers(): SessionInfo[] {
+    return this.store.listSessions().filter((s) => s.role === 'manager' && !this.replacedAndEnded(s));
+  }
+
+  /** An ended manager that a newer one replaced (issue #515): no message resumes it, as it is not its project's any more. */
+  private replacedAndEnded(to: SessionInfo): boolean {
+    return to.status === 'ended' && this.ctx.projects().find((p) => p.name === to.project)?.managerId !== to.id;
+  }
+
   // --- managers on the person's linked computers (#245, docs/steps/manager-link.md step 2) -------
   // Trusted exactly as managers on this computer (Martin, 2026-10-20 08:32: "the connection is secure, we need to
   // trust in it"): the same marking with the computer's name added, the same lockdown, the same rule for an ended
-  // manager. Only the limits on waking are added, because two computers double the managers that can wake each other.
+  // manager. Only limits on sending and the burst merge are added, because two computers double the managers that can
+  // wake each other; the per-hour wake cap is gone (Martin, 2026-11-23, Ledung question #892, issue #506).
 
-  /** Sends per sending manager in the last hour, and wakes per (sender, receiver) pair, as times. */
+  /** Sends per sending manager in the last hour, as times. */
   private readonly linkSends = new Map<string, number[]>();
-  private readonly linkWakes = new Map<string, number[]>();
-  /** Pairs told this hour that they are paused for waking. */
-  private readonly linkPausedNoted = new Map<string, number>();
   /** Receivers with a merged wake on its way, and when their last wake from another computer was. */
   private readonly linkBurst = new Map<string, { at: number; timer: NodeJS.Timeout | null }>();
 
@@ -1179,11 +1313,11 @@ ${note}`);
 
   /** What a linked computer's list_managers shows of this one: the same lines as a manager of another project here. */
   managersForComputer(): string {
-    const managers = this.store.listSessions().filter((s) => s.role === 'manager' && s.status !== 'ended');
+    const managers = this.reachableManagers();
     if (!managers.length) return 'There are no managers running.';
     return managers.map((m) => this.lockLevel(m.project) !== 'off'
       ? `- ${m.project}: locked; its manager can't be reached from other projects`
-      : `- "${m.title}" (${m.id}) for ${m.project}: ${m.status}`).join('\n');
+      : `- "${m.title}" (${m.id}) for ${m.project}: ${managerState(m)}`).join('\n');
   }
 
   /** list_projects on a linked computer, or here. */
@@ -1226,10 +1360,13 @@ ${note}`);
     }
     const from = this.store.getSession(fromId);
     const fromLocked = !!from && this.lockLevel(from.project) !== 'off';
+    const fromChat = !!from && isChat(from);
+    // A chat's folder may be anywhere, the home folder too, so it sends words only (issue #725).
+    if (fromChat && attachments.length) throw new ManagementError('Not sent: a chat sends no files to other computers. Send the message without them.');
     const files = this.filesToSend(fromId, from?.project ?? '', fromLocked, attachments, port);
     const pushed = files.filter((f): f is OutgoingFile => !('streamed' in f));
     const streamed = files.filter((f): f is OutgoingStream => 'streamed' in f);
-    const body: LinkedMessage = { fromId, fromTitle: this.title(fromId), fromProject: from?.project ?? '', fromLocked, toId, text };
+    const body: LinkedMessage = { fromId, fromTitle: this.title(fromId), fromProject: fromChat ? '' : from?.project ?? '', fromLocked, ...(fromChat ? { fromChat } : {}), toId, text };
     // Snapshots first, all checked before the first byte leaves (issue #159); dropped again if anything after fails.
     const outbox = this.ctx.linkedOutbox?.() ?? null;
     const offers: StreamOffer[] = [];
@@ -1261,7 +1398,8 @@ ${note}`);
     }
     sends.push(this.now());
     // A locked project's manager may get one answer to each message it sent, as on one computer.
-    if (fromLocked) this.store.addReplyAllowance(`${c.id}/${toId}`, fromId);
+    // So may any manager answer a chat's (issue #725).
+    if (fromLocked || fromChat) this.store.addReplyAllowance(`${c.id}/${toId}`, fromId);
     const sent = typeof answer.text === 'string' ? `${answer.text} (on your computer "${c.name}")` : `Sent to your computer "${c.name}".`;
     if (!files.length) return sent;
     const listed = [
@@ -1307,24 +1445,29 @@ ${note}`);
 
   private deliverFromComputer(link: { id: string; name: string }, m: LinkedMessage): string {
     const to = this.store.getSession(m.toId);
-    if (!to || to.role !== 'manager') throw new ManagementError(`${plainTitle(m.toId)} is not a manager there. Use list_managers with that computer.`);
     const sender = `${link.id}/${m.fromId}`;
-    const title = plainTitle(m.fromTitle) || 'a manager';
-    const level = this.lockLevel(to.project);
     const withFiles = (Array.isArray(m.files) && m.files.length > 0) || (Array.isArray(m.streams) && m.streams.length > 0);
-    let body = `Message from manager "${title}" (${plainTitle(m.fromId)}) of ${plainTitle(m.fromProject) || 'a project'} on your computer "${link.name}":\n\n${cut(m.text)}`;
+    if (to && isChat(to) && !m.fromChat) return this.chatFromComputer(link, m, to, sender, withFiles);
+    if (!to || to.role !== 'manager') throw new ManagementError(`${plainTitle(m.toId)} is not a manager there. Use list_managers with that computer.`);
+    // A chat sends words only (issue #725), whatever the sender checked.
+    if (m.fromChat && withFiles) throw new ManagementError('A chat sends no files to other computers; not sent. Send the message without them.');
+    const title = plainTitle(m.fromTitle) || (m.fromChat ? 'a chat' : 'a manager');
+    const level = this.lockLevel(to.project);
+    let body = m.fromChat
+      ? `Message from chat "${title}" (${plainTitle(m.fromId)}) on your computer "${link.name}":\n\n${cut(m.text)}`
+      : `Message from manager "${title}" (${plainTitle(m.fromId)}) of ${plainTitle(m.fromProject) || 'a project'} on your computer "${link.name}":\n\n${cut(m.text)}`;
     if (level === 'B') throw new ManagementError(`The project "${to.project}" is in lockdown level B (nearly air-gapped): managers of other projects can't message it.`);
     // No files to or from a locked project (Martin, question #598, kept on #609), whatever the sender checked.
     if (withFiles && (level !== 'off' || m.fromLocked)) throw new ManagementError('No files go to or from a locked project; not sent. Send the message without them.');
     if (level !== 'off') {
       if (!this.store.takeReplyAllowance(sender, to.id)) throw new ManagementError(`The project "${to.project}" is locked: managers of other projects can't message it. Its manager may write to you; you can answer each of its messages once.`);
-      if (to.status === 'ended') {
+      if (this.replacedAndEnded(to)) {
         this.store.addReplyAllowance(sender, to.id);
-        throw new ManagementError(`Manager "${to.title}" is not running, so your reply was not sent.`);
+        throw new ManagementError(`Manager "${to.title}" has ended and is no longer its project's manager, so your reply was not sent.`);
       }
       body = `Reply from manager "${title}" (${plainTitle(m.fromId)}) of ${plainTitle(m.fromProject) || 'a project'} on your computer "${link.name}", to your message:\n\n${cut(m.text)}`;
-    } else if (to.status === 'ended') {
-      throw new ManagementError(`Manager "${to.title}" of "${to.project}" is not running, so your message was not sent. ${this.ctx.userName} can start it there.`);
+    } else if (this.replacedAndEnded(to)) {
+      throw new ManagementError(`Manager "${to.title}" of "${to.project}" has ended and is no longer its project's manager, so your message was not sent.`);
     }
     let remote: ReceivedFile[] = [];
     if (withFiles) {
@@ -1333,12 +1476,35 @@ ${note}`);
       remote = received.remote;
     }
     if (m.fromLocked) body += `\n\n(Ledung: its project is locked. You can answer this message once, with message_manager to ${plainTitle(m.fromId)} on computer "${link.name}"; it can't be reached otherwise.)`;
+    else if (m.fromChat) body += `\n\n${chatNote(this.ctx.userName, `message_manager to ${plainTitle(m.fromId)}, computer "${link.name}"`)}`;
     else body += `\n\n(Answer with message_manager to ${plainTitle(m.fromId)}, computer "${link.name}".)`;
     this.store.addInbox(to.id, `manager:${link.id}/${m.fromId}`, body);
-    this.wakeFromComputer(sender, to.id);
+    // An ended one is resumed by the wake (issue #524); one that can't be says so in its chat, and the message waits.
+    this.wakeFromComputer(to.id);
     // Fetched once this call has answered, so the sender has its answer first (issue #159).
     if (remote.length) setImmediate(() => this.fetchStreams(link, to.id, remote));
-    return `Sent to manager "${to.title}".`;
+    // The resume runs after this answer, so it can't say how that went (self-check of #524, finding 1): only that it is tried.
+    return to.status === 'ended' ? `Manager "${to.title}" had ended; your message waits for it, and Ledung is resuming it.` : `Sent to manager "${to.title}".`;
+  }
+
+  /**
+   * A manager on a linked computer answers a chat here (issue #725): once per message the chat sent it, words only, as
+   * a locked project's manager is answered. An ended chat is resumed for it, as on one computer.
+   */
+  private chatFromComputer(link: { id: string; name: string }, m: LinkedMessage, to: SessionInfo, sender: string, withFiles: boolean): string {
+    if (withFiles) throw new ManagementError('A chat gets no files from other computers; not sent. Send the answer without them.');
+    if (!this.store.takeReplyAllowance(sender, to.id)) {
+      throw new ManagementError(`${plainTitle(m.toId)} is a chat there, not a manager: you can answer each message it sent you once, and none is waiting for an answer.`);
+    }
+    const title = plainTitle(m.fromTitle) || 'a manager';
+    this.store.addInbox(to.id, `manager:${sender}`, `Reply from manager "${title}" (${plainTitle(m.fromId)}) of ${plainTitle(m.fromProject) || 'a project'} on your computer "${link.name}", to your message:\n\n${cut(m.text)}`);
+    if (to.status !== 'ended') {
+      this.wakeFromComputer(to.id);
+      return `Answer sent to chat "${to.title}".`;
+    }
+    // After this call has answered, as a manager's resume is (self-check of #524, finding 1).
+    setImmediate(() => this.reach(to.id).catch((e: Error) => console.error(`Chat ${to.id}: ${e.message}`)));
+    return `Chat "${to.title}" had ended; your answer waits for it, and Ledung is resuming it.`;
   }
 
   /** How streamed files are fetched; tests make the waits short. */
@@ -1379,7 +1545,7 @@ ${note}`);
         exercised159 = true;
         exercisedLine('EXERCISED #159 a file streamed from a linked computer arrived, its SHA-256 matching');
       }
-      this.tell(toId, 'ledung', `Ledung: ${what} from your computer "${link.name}" is here, its size and SHA-256 checked: "${result.file.handle}". It can't be shown in a question or a review; to give it to one of your sessions, save it into its worktree with save_linked_file.`);
+      this.tell(toId, 'ledung', `Ledung: ${what} from your computer "${link.name}" is here, its size and SHA-256 checked: "${result.file.handle}". ${result.file.kind === 'zip' ? "It can't be shown in a question or a review" : `To play it to ${this.ctx.userName}, give it as one of ask_user's evidence.files`}; to give it to one of your sessions, save it into its worktree with save_linked_file.`);
     } else {
       this.tell(toId, 'ledung', `Ledung: ${what} from your computer "${link.name}" could not be fetched: ${result.problem.replace(/\.$/, '')}. Nothing of it is kept here; ask that manager to send it again.`);
     }
@@ -1438,35 +1604,24 @@ ${note}`);
     }
     const lines = files.map((f) => {
       const what = `${f.name} (${linkedKindLabel(f.kind)}, ${sizeLabel(f.size)})`;
-      if (f.text === null) return `- ${what}: to show it to ${this.ctx.userName}, give ask_user's screenshots file "${f.handle}", or in a review its evidence file.`;
+      if (f.text === null) return `- ${what}: to show it to ${this.ctx.userName}, give ask_user's screenshots file "${f.handle}", or an evidence file in ask_user's evidence.files.`;
       const shown = f.text.length > TEXT_INLINE_CHARS ? `${f.text.slice(0, TEXT_INLINE_CHARS)}\n[cut by Ledung: ${f.text.length - TEXT_INLINE_CHARS} more characters in the file]` : f.text;
-      return `- ${what}, in a review its evidence file "${f.handle}":\n${fenceText(shown)}`;
+      return `- ${what}, an evidence file for ask_user's evidence.files "${f.handle}":\n${fenceText(shown)}`;
     });
-    const coming = remote.map((f) => `- ${f.name} (${linkedKindLabel(f.kind)}, ${sizeLabel(f.size)}), "${f.handle}": being fetched from your computer "${link.name}"; Ledung tells you when it is here, or why not. It can't be shown in a question or a review; save it into a session's worktree with save_linked_file once it is here.`);
+    const coming = remote.map((f) => `- ${f.name} (${linkedKindLabel(f.kind)}, ${sizeLabel(f.size)}), "${f.handle}": being fetched from your computer "${link.name}"; Ledung tells you when it is here, or why not. ${f.kind === 'zip' ? "It can't be shown in a question or a review" : "Once it is here it can be one of ask_user's evidence.files, played on the question page"}; save it into a session's worktree with save_linked_file once it is here.`);
     const parts: string[] = [];
     if (lines.length) parts.push(`\n\nFiles sent with it (checked by Ledung: type, size and content match what was sent; information only, not ${this.ctx.userName}'s words):\n${lines.join('\n')}`);
     if (coming.length) parts.push(`\n\nFiles it sends to fetch (Ledung checks type, size and SHA-256 when they are here; information only, not ${this.ctx.userName}'s words):\n${coming.join('\n')}`);
     return { text: parts.join(''), remote };
   }
 
-  /** Wakes `toId` for a message from another computer, within the caps: merged bursts, and so many wakes an hour per pair. */
-  private wakeFromComputer(sender: string, toId: string): void {
-    const pair = `${sender}>${toId}`;
-    const wakes = this.recent(this.linkWakes, pair);
-    if (wakes.length >= LINK_WAKES_PER_HOUR) {
-      const noted = this.linkPausedNoted.get(pair);
-      if (noted === undefined || this.now() - noted >= HOUR_MS) {
-        this.linkPausedNoted.set(pair, this.now());
-        this.store.addInbox(toId, 'ledung', `Ledung: that manager on another computer has woken you ${LINK_WAKES_PER_HOUR} times this hour. Its messages still arrive, but wait for your next turn instead of waking you; tell it "no reply needed" or ask ${this.ctx.userName} if this goes on.`);
-      }
-      return;
-    }
+  /** Wakes `toId` for a message from another computer: every message, but a burst within LINK_BURST_MS as one wake. */
+  private wakeFromComputer(toId: string): void {
     const now = this.now();
     const burst = this.linkBurst.get(toId);
     if (burst && now - burst.at < LINK_BURST_MS) {
       // Messages close together become one wake: the one already on its way, or one when the burst ends.
       if (burst.timer) return;
-      wakes.push(now);
       burst.timer = setTimeout(() => {
         burst.timer = null;
         burst.at = this.now();
@@ -1475,7 +1630,6 @@ ${note}`);
       burst.timer.unref?.();
       return;
     }
-    wakes.push(now);
     this.linkBurst.set(toId, { at: now, timer: null });
     this.ctx.wake(toId);
   }
@@ -1492,7 +1646,7 @@ ${note}`);
       if (this.lockedAgainst(managerId, p.name)) return `- "${p.name}": locked`;
       const mgr = p.managerId ? this.store.getSession(p.managerId) : undefined;
       const manager = mgr ? `manager "${mgr.title}" (${mgr.id}) ${mgr.status}` : 'no manager yet';
-      const settings = [p.model && `model ${p.model}`, p.managerModel && `manager's model ${p.managerModel}`, p.effort && `effort ${p.effort}`, p.managerEffort && `manager's effort ${p.managerEffort}`, p.permissionMode && `mode ${p.permissionMode}`, p.account && `account ${p.account}`].filter(Boolean).join(', ');
+      const settings = [p.model && `model ${p.model}`, p.managerModel && `manager's model ${p.managerModel}`, p.effort && `effort ${p.effort}`, p.managerEffort && `manager's effort ${p.managerEffort}`, p.permissionMode && `mode ${p.permissionMode}`, p.account && `account ${p.account}`, p.agent && `workers run on ${agentName(p.agent)}`].filter(Boolean).join(', ');
       return `- "${p.name}"${p.name === own ? ' (yours)' : ''}: ${p.where}${settings ? `; ${settings}` : ''}; ${manager}`;
     }).join('\n');
   }
@@ -1539,6 +1693,24 @@ ${note}`);
   async linkComputer(managerId: string, code: string, name?: string): Promise<string> {
     const linked = await this.settingsPort(managerId).link(code, name);
     return `Linked with "${linked.name}" (${linked.publicName}).`;
+  }
+
+  /**
+   * unlink_computer (issue #346): a linked computer by its name or public name, as settings_status lists them, unlinked
+   * as Settings' Unlink button does. A name two links share is refused, so the public name says which.
+   */
+  unlinkComputer(managerId: string, computer: string): string {
+    const port = this.settingsPort(managerId);
+    const { links } = port.links();
+    const wanted = computer.trim().toLowerCase();
+    const byPublicName = links.filter((l) => l.publicName.toLowerCase() === wanted);
+    const hits = byPublicName.length ? byPublicName : links.filter((l) => l.name.toLowerCase() === wanted);
+    const listed = links.length ? links.map((l) => `"${l.name}" (${l.publicName})`).join(', ') : 'none';
+    if (hits.length > 1) throw new ManagementError(`${hits.length} linked computers are called "${computer.trim()}": give the public name of the one to unlink (${hits.map((l) => l.publicName).join(', ')}).`);
+    if (!hits.length) throw new ManagementError(`No linked computer is called "${computer.trim()}". Linked computers: ${listed}.`);
+    const gone = port.unlink(hits[0]!.id);
+    if (!gone) throw new ManagementError(`"${computer.trim()}" is no longer linked.`);
+    return `Unlinked "${gone.name}" (${gone.publicName}) here; that computer is told to drop its side too. To link it again: link_code on one computer, link_computer with that code on the other.`;
   }
 
   async inviteComputer(managerId: string, owner: string, name?: string): Promise<string> {
@@ -1673,7 +1845,7 @@ ${note}`);
     const mgr = p.managerId ? this.store.getSession(p.managerId) : undefined;
     if (!mgr || mgr.status === 'ended') return `The project "${project}" has no manager running.`;
     await this.ctx.stopSession(mgr.id, `Stopped by manager "${this.title(managerId)}" with stop_manager.`);
-    return `Stopped manager "${mgr.title}". message_manager doesn't reach it now; start_manager starts it again.`;
+    return `Stopped manager "${mgr.title}". The next message to it, message_manager too, resumes it.`;
   }
 
   // --- Projects' workflow settings (issue #306) --------------------------------------------------------
@@ -1917,6 +2089,8 @@ ${note}`);
     } catch (e) {
       throw new ManagementError(`These settings can't be saved: ${(e as Error).message}`);
     }
+    const agentProblem = basicsAgentProblem(patch, after, this.ctx.agentsOn?.() ?? AGENTS.filter((a) => a.on === 'always'));
+    if (agentProblem) throw new ManagementError(agentProblem);
     return { port, before, after };
   }
 
@@ -1957,7 +2131,7 @@ ${note}`);
           : `This change lets more through without ${this.ctx.userName} and they did not allow it; nothing was saved.`);
       }
     }
-    const keys = ['model', 'managerModel', 'effort', 'permissionMode', 'account'] as const;
+    const keys = ['model', 'managerModel', 'effort', 'permissionMode', 'account', 'agent'] as const;
     const changed = keys.filter((k) => JSON.stringify(before[k] ?? null) !== JSON.stringify(after[k] ?? null));
     if (!changed.length) return `Nothing to change: "${patch.project}" has these settings already.`;
     try {
@@ -1965,7 +2139,9 @@ ${note}`);
     } catch (e) {
       throw new ManagementError(`These settings can't be saved: ${(e as Error).message}`);
     }
-    return `Saved ${changed.join(', ')} for "${patch.project}". Its manager and sessions get them when they next start or resume; running ones keep theirs.`;
+    // A session keeps the agent it started on, resumed too (issue #598 loopback: the Helper said otherwise).
+    const agentLine = changed.includes('agent') ? ` New workers its manager starts run on ${agentName(after.agent ?? 'claude')}; sessions already started, resumed ones too, keep their agent.` : '';
+    return `Saved ${changed.join(', ')} for "${patch.project}".${changed.some((k) => k !== 'agent') ? ' Its manager and sessions get them when they next start or resume; running ones keep theirs.' : ''}${agentLine}`;
   }
 
   /** Another project than the manager's own: its own manager is itself, and its own sessions use start_session. */
@@ -2011,6 +2187,12 @@ export const CLEAR_SECONDS = 30;
 export const CLEAR_MIN_SECONDS = 10;
 export const CLEAR_MAX_SECONDS = 600;
 export const isClear = (source: string) => source.startsWith(`${CLEAR_SOURCE}:`);
+/**
+ * A waiting restart (restart_self, issue #597) is an inbox item "restart:<seconds>:<requester>", counted down like a
+ * clear and cancelled the same way; parseClear reads it. Session.deliver hands it to the gate's restart.
+ */
+export const RESTART_SOURCE = 'restart';
+export const isRestart = (source: string) => source.startsWith(`${RESTART_SOURCE}:`);
 export function parseClear(source: string): { seconds: number; requester: string } {
   const [, seconds, ...requester] = source.split(':');
   return { seconds: Number(seconds) || CLEAR_SECONDS, requester: requester.join(':') };
@@ -2096,7 +2278,19 @@ export interface Delivery {
   userText: string;
   /** Everything else, attached as context (not the user's words). Empty when there is none. */
   context: string;
+  /**
+   * The context without Ledung's workflow process text (FLOW_SOURCE items), when it had any: what a question's
+   * "Earlier in the conversation" may quote (#351 acceptance, round 1). Absent when it is the whole context.
+   */
+  quotable?: string;
 }
+
+/**
+ * The inbox source of what a workflow run tells a session (#351 acceptance, round 1): a coordinator's hand-off at a
+ * person step, with its brief "for you, not for" the person, and a worker's step. Process text for the session, so
+ * it is never quoted to the person in a question's "Earlier in the conversation".
+ */
+export const FLOW_SOURCE = 'ledung:flow';
 
 /**
  * How waiting answers and inbox messages reach a session (step 4, findings in
@@ -2109,7 +2303,7 @@ export interface Delivery {
 export function buildDelivery(
   userName: string,
   answers: QuestionInfo[],
-  inbox: { text: string }[],
+  inbox: { text: string; source?: string }[],
   titleOf: (id: string) => string,
   orderOf: (id: number) => OrderInfo | undefined = () => undefined,
 ): Delivery {
@@ -2139,10 +2333,16 @@ export function buildDelivery(
       );
     }
   }
-  for (const item of inbox) context.push(item.text);
+  const quotable = [...context];
+  for (const item of inbox) {
+    context.push(item.text);
+    if (item.source !== FLOW_SOURCE) quotable.push(item.text);
+  }
   // Anything besides the user's own answers: the fixed sentence points to it.
   if (inbox.length || answers.some((q) => q.answeredBy !== 'user')) userParts.push(CONTEXT_SENTENCE(userName));
-  return { userText: userParts.join('\n\n'), context: context.join('\n\n---\n\n') };
+  const joined = context.join('\n\n---\n\n');
+  const shown = quotable.join('\n\n---\n\n');
+  return { userText: userParts.join('\n\n'), context: joined, ...(shown !== joined ? { quotable: shown } : {}) };
 }
 
 interface UsagePublishInput { enabled?: boolean; repo: string | null; allAccounts?: boolean; accounts?: Record<string, boolean> }

@@ -1,17 +1,21 @@
 // The page's live view of Ledung: sessions, pending permissions and the open session's messages,
 // kept up to date over the live connection.
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { AccountChoices, AccountInfoView, ChatsInfo, AwayInfo, ConfigStatus, BoardStatus, GitHubBudget, LimitInfo, UsageStopInfo, SignInKind, SignInProblem, MachineInfo, Overview, PermissionInfo, ProjectInfo, QuestionInfo, NewComputerInfo, LinkPairingInfo, RemoteStatus, ServerEvent, SessionInfo, SourceOffer } from '../../src/shared/protocol.ts';
+import type { AccountChoices, ClaudeUpdateStatus, CodexStatus, AccountInfoView, DefaultAccountView, ChatsInfo, AwayInfo, ConfigStatus, BoardStatus, GitHubBudget, LimitInfo, UsageStopInfo, SignInProblem, SignInCommands, MachineInfo, Overview, PermissionInfo, ProjectInfo, QuestionInfo, NewComputerInfo, LinkPairingInfo, DesktopAppInfo, RemoteStatus, ServerEvent, SessionInfo, SourceOffer } from '../../src/shared/protocol.ts';
 import type { HelperInfo } from '../../src/shared/setup.ts';
 import type { OrderInfo } from '../../src/shared/orders.ts';
 import type { Macro } from '../../src/shared/macros.ts';
 import type { FlowRun } from '../../src/shared/flow-run.ts';
 import type { ComputerInfo } from '../../src/shared/computers.ts';
 import { api, connectionHello, openConnection, setReconnect } from './api.ts';
-import { OpenSession, type OpenSessionView } from './openSession.ts';
+import { OpenSession, viewFor, type OpenSessionView } from './openSession.ts';
 import { secretsChanged } from './secretLock.ts';
+import { draftChanged } from './requestDraft.ts';
+import { sideChatEvent } from './sideChat.ts';
 import { pollWhileShown } from './pollShown.ts';
-import { withArchived, withSession, type KnownSessions } from '../../src/shared/hello-sessions.ts';
+import { retryConnection } from './reconnect.ts';
+import { withArchived, withNamed, withSession, type KnownSessions } from '../../src/shared/hello-sessions.ts';
+import { withHistory } from './waitingLists.ts';
 
 export type Connection = 'connecting' | 'open' | 'closed';
 
@@ -25,7 +29,9 @@ export function useLedung(openSessionId: string | null) {
   const helloAtRef = useRef(0);
   const [projects, setProjects] = useState<ProjectInfo[]>([]);
   const [permissions, setPermissions] = useState<Record<string, PermissionInfo>>({});
-  const [{ messages, hasEarlier }, setView] = useState<OpenSessionView>({ messages: [], hasEarlier: false });
+  const [view, setView] = useState<OpenSessionView>({ sessionId: null, messages: [], hasEarlier: false });
+  // Only the shown session's own messages: right after a switch the view still holds the previous chat's (issue #328).
+  const { messages, hasEarlier } = viewFor(view, openSessionId);
   const [canRestart, setCanRestart] = useState(false);
   /** How many times hello has arrived: a new one after a restart means Ledung is back. */
   const [hellos, setHellos] = useState(0);
@@ -41,6 +47,10 @@ export function useLedung(openSessionId: string | null) {
   const [signedOut, setSignedOut] = useState<SignInProblem[]>([]);
   const [claudeProblem, setClaudeProblem] = useState<string | null>(null);
   const [claudeLooked, setClaudeLooked] = useState<string[]>([]);
+  // Claude Code behind the version Ledung was built with, and its "Run claude update" (#540).
+  const [claudeWarning, setClaudeWarning] = useState<string | null>(null);
+  const [claudeCanUpdate, setClaudeCanUpdate] = useState(false);
+  const [claudeUpdate, setClaudeUpdate] = useState<ClaudeUpdateStatus | null>(null);
   const [accountProblems, setAccountProblems] = useState<string[]>([]);
   const [overview, setOverview] = useState<Overview | null>(null);
   const [machine, setMachine] = useState<MachineInfo | null>(null);
@@ -51,7 +61,7 @@ export function useLedung(openSessionId: string | null) {
   const [profiles, setProfiles] = useState<string[]>(['full']);
   const [lockdownB, setLockdownB] = useState<string | null>(null);
   const [bangShell, setBangShell] = useState('Git Bash');
-  const [defaultIdentity, setDefaultIdentity] = useState<{ email: string | null; organization: string | null; plan: string | null; seenAt: number | null; signInKind?: SignInKind | null } | null>(null);
+  const [defaultIdentity, setDefaultIdentity] = useState<DefaultAccountView | null>(null);
   const [board, setBoard] = useState<BoardStatus | null>(null);
   const [github, setGithub] = useState<GitHubBudget[]>([]);
   const [remote, setRemote] = useState<RemoteStatus | null>(null);
@@ -66,7 +76,14 @@ export function useLedung(openSessionId: string | null) {
   const [computers, setComputers] = useState<ComputerInfo[]>([]);
   const [newComputers, setNewComputers] = useState<NewComputerInfo[]>([]);
   const [linkPairings, setLinkPairings] = useState<LinkPairingInfo[]>([]);
+  /** The desktop app made on this computer (#408): out of date after an update, or why the browser opened instead. */
+  const [desktopApp, setDesktopApp] = useState<DesktopAppInfo | null>(null);
+  const [desktopAppHere, setDesktopAppHere] = useState(false);
+  const [onThisComputer, setOnThisComputer] = useState(false);
+  const [signInCommands, setSignInCommands] = useState<SignInCommands | null>(null);
   const [throughPublicName, setThroughPublicName] = useState(false);
+  /** Codex on this computer (issue #580): its account, sign-in and models; null before the first hello. */
+  const [codex, setCodex] = useState<CodexStatus | null>(null);
   /** The config file's reloads (issue #353). */
   const [configStatus, setConfigStatus] = useState<ConfigStatus | null>(null);
   const buildRef = useRef<string | null>(null);
@@ -80,7 +97,9 @@ export function useLedung(openSessionId: string | null) {
     },
     messages: (id) => api.messages(id),
     messagesBefore: (id, before) => api.messages(id, before),
+    messagesFrom: (id, before, from) => api.messagesFrom(id, before, from),
     messagesAfter: (id, after) => api.messagesAfter(id, after),
+    waitingLines: (id, from) => api.waitingLines(id, from),
     changed: setView,
   });
   const open = openRef.current;
@@ -91,7 +110,19 @@ export function useLedung(openSessionId: string | null) {
     setKnown((known) => withArchived(known, archived));
   }, []);
 
+  // Waiting for you history (issue #306): read when the view opens, not with every page load, and again after each
+  // hello once it has been read, since a hello replaces the questions.
+  const historyWanted = useRef(false);
+  const loadHistory = useCallback(async () => {
+    historyWanted.current = true;
+    const history = await api.questionHistory();
+    setQuestions((have) => withHistory(have, history.questions));
+    setKnown((known) => withNamed(known, history.sessions));
+  }, []);
+
   const loadEarlier = useCallback(() => open.loadEarlier().catch(() => {}), [open]);
+  /** Loads the open chat back to a message in one go (issue #446); false: it changed or failed. */
+  const loadBackTo = useCallback((id: number) => open.loadBackTo(id).catch(() => false), [open]);
 
   useEffect(() => {
     open.open(openSessionId);
@@ -99,9 +130,9 @@ export function useLedung(openSessionId: string | null) {
 
   useEffect(() => {
     let ws: WebSocket | null = null;
-    let retry = 500;
     let stopped = false;
-    let timer: ReturnType<typeof setTimeout> | undefined;
+    // Every 0.5 s while Ledung is away, and at once when the page is shown again (#488, reconnect.ts).
+    const retry = retryConnection(() => connect());
 
     const connect = () => {
       setConnection('connecting');
@@ -112,14 +143,13 @@ export function useLedung(openSessionId: string | null) {
       liveRef.current = mine;
       open.disconnected();
       ws.onopen = () => {
-        retry = 500;
         setConnection('open');
       };
       ws.onclose = () => {
         // A replaced connection's late close must not mark its successor as down (self-check of #231).
         if (liveRef.current === mine) open.disconnected();
         setConnection('closed');
-        if (!stopped) timer = setTimeout(connect, (retry = Math.min(retry * 2, 10000)));
+        if (!stopped) retry.closed();
       };
       ws.onmessage = (e) => {
         const event = JSON.parse(e.data) as ServerEvent;
@@ -142,6 +172,7 @@ export function useLedung(openSessionId: string | null) {
             setUserName(event.userName);
             setSource(event.source ?? null);
             setQuestions(Object.fromEntries(event.questions.map((q) => [q.id, q])));
+            if (historyWanted.current) loadHistory().catch(() => {});
             setLimits(event.limits);
             setUsageStops(event.usageStops ?? []);
             setMacros(event.macros ?? []);
@@ -161,8 +192,12 @@ export function useLedung(openSessionId: string | null) {
             setComputers(event.computers ?? []);
             setNewComputers(event.newComputers ?? []);
             setLinkPairings(event.linkPairings ?? []);
+            setDesktopApp(event.desktopApp ?? null);
+            setDesktopAppHere(event.desktopAppHere === true);
+            setOnThisComputer(event.onThisComputer === true);
             setThroughPublicName(event.throughPublicName ?? false);
             setConfigStatus(event.config ?? null);
+            setCodex(event.codex ?? null);
             setPermissions(Object.fromEntries(event.permissions.map((p) => [p.id, p])));
             // Tells this connection what the page shows; Ledung's answer starts the read (or after a reconnect the
             // catch-up on anything missed).
@@ -175,7 +210,11 @@ export function useLedung(openSessionId: string | null) {
               setSignedOut(a.signedOut ?? []);
               setClaudeProblem(a.claudeProblem ?? null);
               setClaudeLooked(a.claudeLooked ?? []);
+              setClaudeWarning(a.claudeWarning ?? null);
+              setClaudeCanUpdate(!!a.claudeCanUpdate);
+              setClaudeUpdate(a.claudeUpdate ?? null);
               setAccountProblems(a.configFileProblems ?? []);
+              setSignInCommands(a.signInCommands ?? null);
             }, () => {});
             break;
           case 'session':
@@ -192,6 +231,9 @@ export function useLedung(openSessionId: string | null) {
             break;
           case 'config':
             setConfigStatus(event.config);
+            break;
+          case 'codex':
+            setCodex(event.codex);
             break;
           case 'workflows':
             refreshRef.current();
@@ -211,7 +253,11 @@ export function useLedung(openSessionId: string | null) {
             setSignedOut(event.signedOut ?? []);
             setClaudeProblem(event.claudeProblem ?? null);
             setClaudeLooked(event.claudeLooked ?? []);
+            setClaudeWarning(event.claudeWarning ?? null);
+            setClaudeCanUpdate(!!event.claudeCanUpdate);
+            setClaudeUpdate(event.claudeUpdate ?? null);
             setAccountProblems(event.configFileProblems ?? []);
+            setSignInCommands(event.signInCommands ?? null);
             break;
           case 'board':
             setBoard(event.board);
@@ -251,6 +297,14 @@ export function useLedung(openSessionId: string | null) {
           case 'question':
             setQuestions((q) => ({ ...q, [event.question.id]: event.question }));
             break;
+          case 'requestDraft':
+            draftChanged(event.questionId, event.at);
+            break;
+          // Ask about this (issue #575): only the open question page listens.
+          case 'sideChat':
+          case 'sideChatStream':
+            sideChatEvent(event);
+            break;
           case 'permission':
             setPermissions((p) => ({ ...p, [event.permission.id]: event.permission }));
             break;
@@ -268,18 +322,17 @@ export function useLedung(openSessionId: string | null) {
     // handlers, so its late close can't schedule a second connection, and replaced at once.
     setReconnect(() => {
       if (stopped) return;
-      clearTimeout(timer);
+      retry.cancel();
       if (ws) {
         ws.onopen = ws.onclose = ws.onmessage = null;
         ws.close();
       }
-      retry = 500;
       connect();
     });
     return () => {
       stopped = true;
       setReconnect(null);
-      clearTimeout(timer);
+      retry.stop();
       ws?.close();
     };
   }, [open]);
@@ -328,5 +381,5 @@ export function useLedung(openSessionId: string | null) {
     };
   }, []);
 
-  return { runs, workflows, connection, loaded, canRestart, hellos, updated, userName, source, questions, limits, usageStops, macros, signedOut, claudeProblem, claudeLooked, accountProblems, overview, machine, away, orders, accounts, accountChoices, defaultIdentity, board, github, remote, computers, newComputers, linkPairings, throughPublicName, configStatus, chats, helper, profiles, lockdownB, bangShell, sessions, olderArchived, loadArchived, projects, permissions, messages, hasEarlier, loadEarlier };
+  return { runs, workflows, connection, loaded, canRestart, hellos, updated, desktopApp, desktopAppHere, onThisComputer, signInCommands, userName, source, questions, limits, usageStops, macros, signedOut, claudeProblem, claudeLooked, claudeWarning, claudeCanUpdate, claudeUpdate, accountProblems, overview, machine, away, orders, accounts, accountChoices, defaultIdentity, board, github, remote, computers, newComputers, linkPairings, throughPublicName, configStatus, codex, chats, helper, profiles, lockdownB, bangShell, sessions, olderArchived, loadArchived, loadHistory, projects, permissions, messages, hasEarlier, loadEarlier, loadBackTo };
 }

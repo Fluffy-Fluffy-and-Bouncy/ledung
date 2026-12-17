@@ -66,8 +66,9 @@ test('the message box asks the touch rule on every key, and says only "Message C
   const composer = app.slice(app.indexOf('function Composer('), app.indexOf('function ClearCountdown('));
   assert.match(composer, /onKeyDown=\{\(e\) => \{\s*if \(enterSends\(\{[^}]*\}, coarsePointer\(\)\)\)/);
   assert.doesNotMatch(composer, /e\.key === 'Enter'/, 'a second Enter rule beside enterSends');
-  // "Claude", or "the Ledung Helper" in the helper's chat (docs/steps/ledung-helper.md).
-  assert.match(composer, /const to = session\.project === HELPER \? 'the Ledung Helper' : 'Claude';/);
+  // Whom it writes to comes from one helper: Claude, Codex, or "the Ledung Helper" in the helper's chat
+  // (docs/steps/ledung-helper.md; issue #595, Martin 15:07, Ledung question #2588 "a"; the words: codex-labels.test.ts).
+  assert.match(composer, /const to = composerTo\(session\);/);
   assert.match(composer, /coarsePointer\(\) \? `Message \$\{to\}` : `Message \$\{to\} \(Enter to send, Shift\+Enter for a new line\)`/);
 });
 

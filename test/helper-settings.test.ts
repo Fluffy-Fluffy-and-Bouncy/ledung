@@ -78,7 +78,7 @@ import { parseProject } from '../src/config.ts';
 test('the helper reads every setting, never a secret', async () => {
   const { run } = await ledung();
   const list = (await run('ledung_settings', {})).text;
-  for (const id of ['browseRoots', 'projectsFolder', 'port', 'lan', 'lanSignIn', 'sensitive', 'profiles', 'board', 'workingLimit', 'usageStop', 'macros', 'updateChannel', 'checkIn', 'relayAddress', 'project.extraFolders', 'project.lockdown']) {
+  for (const id of ['browseRoots', 'projectsFolder', 'port', 'lan', 'lanSignIn', 'sensitive', 'profiles', 'board', 'usageStop', 'macros', 'updateChannel', 'checkIn', 'relayAddress', 'project.extraFolders', 'project.lockdown']) {
     assert.match(list, new RegExp(`\\b${id.replace('.', '\\.')}\\b`), id);
   }
   assert.match(list, /Secrets, never through you/);
@@ -131,7 +131,7 @@ test('every setting that opens or loosens something is asked; the rest runs at o
     assert.match(h.reason, /opens up: /, setting);
     assert.equal((await run('change_ledung_setting', input)).error, true, `${setting} never runs unasked`);
   }
-  for (const [setting, value, project] of [['keepToolResultsDays', 60], ['idleStopMinutes', 0], ['windowsShell', 'powershell'], ['workingLimit', 4], ['updateChannel', 'public'], ['checkIn', false], ['helperModel', 'haiku'], ['project.followFlow', true, 'shop'], ['project.lockdown', 'A', 'shop']] as [string, unknown, string?][]) {
+  for (const [setting, value, project] of [['keepToolResultsDays', 60], ['idleStopMinutes', 0], ['windowsShell', 'powershell'], ['updateChannel', 'public'], ['checkIn', false], ['helperModel', 'haiku'], ['project.followFlow', true, 'shop'], ['project.lockdown', 'A', 'shop']] as [string, unknown, string?][]) {
     const h = await hook({ setting, value, ...(project ? { project } : {}) });
     assert.equal(h.decision, 'allow', `${setting}: ${h.reason}`);
   }

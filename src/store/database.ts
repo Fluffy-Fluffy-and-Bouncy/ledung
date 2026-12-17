@@ -3,6 +3,7 @@
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { userDataDir } from '../platform/paths.ts';
+import { toBlocks } from '../shared/blocks.ts';
 
 // Daily usage totals (migration 38, issue #362): what a call adds to its day's row, and takes away from it.
 const DAILY_COLUMNS = ['at', 'account', 'machine', 'model', 'project', 'role', 'trigger', 'input', 'cache_write', 'cache_read', 'output', 'thinking', 'cost', 'subagent'];
@@ -10,20 +11,50 @@ const dailyDay = (r: string) => `date(${r}.at / 1000, 'unixepoch', 'localtime')`
 const dailySubagent = (r: string) => `CASE WHEN ${r}.subagent IS NULL THEN 0 ELSE ${r}.input + ${r}.cache_write + ${r}.cache_read + ${r}.output END`;
 const dailyKey = (r: string) =>
   `day = ${dailyDay(r)} AND account = ${r}.account AND machine = ${r}.machine AND model = ${r}.model AND project = ${r}.project AND role = ${r}.role AND trigger = ${r}.trigger`;
-const dailyAdd = (r: string) => `
+// With `unpriced` (issue #540) a row also counts its calls without a price; migration 38 keeps the form it had.
+const dailyUnpriced = (r: string) => `CASE WHEN ${r}.cost IS NULL THEN 1 ELSE 0 END`;
+const dailyAdd = (r: string, unpriced = false) => `
   INSERT INTO usage_daily VALUES (${dailyDay(r)}, ${r}.account, ${r}.machine, ${r}.model, ${r}.project, ${r}.role, ${r}.trigger,
-    ${r}.input, ${r}.cache_write, ${r}.cache_read, ${r}.output, COALESCE(${r}.thinking, 0), COALESCE(${r}.cost, 0), 1, ${dailySubagent(r)})
+    ${r}.input, ${r}.cache_write, ${r}.cache_read, ${r}.output, COALESCE(${r}.thinking, 0), COALESCE(${r}.cost, 0), 1, ${dailySubagent(r)}${unpriced ? `, ${dailyUnpriced(r)}` : ''})
   ON CONFLICT DO UPDATE SET input = input + excluded.input, cache_write = cache_write + excluded.cache_write,
     cache_read = cache_read + excluded.cache_read, output = output + excluded.output, thinking = thinking + excluded.thinking,
-    cost = cost + excluded.cost, calls = calls + 1, subagent_tokens = subagent_tokens + excluded.subagent_tokens;`;
-const dailyTake = (r: string) => `
+    cost = cost + excluded.cost, calls = calls + 1, subagent_tokens = subagent_tokens + excluded.subagent_tokens${unpriced ? ', unpriced = unpriced + excluded.unpriced' : ''};`;
+const dailyTake = (r: string, unpriced = false) => `
   UPDATE usage_daily SET input = input - ${r}.input, cache_write = cache_write - ${r}.cache_write, cache_read = cache_read - ${r}.cache_read,
     output = output - ${r}.output, thinking = thinking - COALESCE(${r}.thinking, 0), cost = cost - COALESCE(${r}.cost, 0), calls = calls - 1,
-    subagent_tokens = subagent_tokens - ${dailySubagent(r)}
+    subagent_tokens = subagent_tokens - ${dailySubagent(r)}${unpriced ? `, unpriced = unpriced - ${dailyUnpriced(r)}` : ''}
   WHERE ${dailyKey(r)};
   DELETE FROM usage_daily WHERE ${dailyKey(r)} AND calls <= 0;`;
 
-const MIGRATIONS: string[] = [
+/**
+ * Every question stored before #509 rewritten in blocks (Simon, 2026-11-24, Ledung question #2340 "a"): its details only,
+ * by toBlocks, so its answer, its text and its option labels stay byte-for-byte as they were, and Ledung's own
+ * permission-carrying questions are left as they are. It runs inside the migration's transaction, so a start stopped
+ * half-way leaves nothing changed and the next start runs it again. A row whose details can't be read is left alone.
+ */
+function questionsInBlocks(db: DatabaseSync): void {
+  const read = db.prepare('SELECT id, question, options, details, about_request FROM questions WHERE id > ? ORDER BY id LIMIT 500');
+  const write = db.prepare('UPDATE questions SET details = ? WHERE id = ?');
+  for (let last = 0; ;) {
+    const rows = read.all(last) as { id: number; question: string; options: string | null; details: string | null; about_request: string | null }[];
+    if (!rows.length) return;
+    for (const r of rows) {
+      last = Number(r.id);
+      let details;
+      try {
+        details = toBlocks({ question: r.question, options: r.options ? JSON.parse(r.options) : null, details: r.details ? JSON.parse(r.details) : null, aboutRequest: r.about_request });
+      } catch {
+        continue;
+      }
+      if (details) write.run(JSON.stringify(details), last);
+    }
+  }
+}
+
+/** A migration: SQL, or a step that needs code (it runs in the same transaction). */
+type Migration = string | ((db: DatabaseSync) => void);
+
+const MIGRATIONS: Migration[] = [
   // 1: sessions, messages and permission requests.
   `
   CREATE TABLE sessions (
@@ -778,7 +809,245 @@ const MIGRATIONS: string[] = [
     UNIQUE (project, tool_name, command)
   );
   `,
+  // The link a device paired through the link came by (issue #313): its id in this computer's links, so a computer
+  // that trusts that link's own screen knows the device is its frame. Null: paired here, or before this column.
+  `
+  ALTER TABLE devices ADD COLUMN paired_via_link TEXT;
+  `,
+  // The fork a run is in (issue #193), as JSON RunFork (src/shared/flow-run.ts): a position per branch, each moving on
+  // its own until the join. Null: the run holds one position, at.
+  `
+  ALTER TABLE flow_runs ADD COLUMN fork TEXT;
+  `,
+  // A "Waiting for you" line in a manager's chat (issue #350): the one message per question or permission request, so
+  // a line is never added twice (Done looks like 8) and is found to update in place when it is decided.
+  `
+  CREATE TABLE waiting_lines (
+    item TEXT NOT NULL,
+    ref TEXT NOT NULL,
+    message_id INTEGER NOT NULL REFERENCES messages(id),
+    PRIMARY KEY (item, ref)
+  );
+  `,
+  // Accounts show no email or organisation any more (issue #378): Claude Code reported the computer's own login's for
+  // every account. Who sessions found themselves logged in as is forgotten, the default login's too; the columns stay.
+  `
+  UPDATE accounts SET email = NULL, organization = NULL, plan = NULL, seen_at = NULL;
+  DELETE FROM meta WHERE key = 'default-account-identity';
+  `,
+  // An account switch waiting for a quiet moment, or one that failed (issue #395): JSON { to, failed? }; null: none.
+  // On the session, so a pending switch outlives Restart Ledung and the page gets it with the session. account_chosen:
+  // a chat whose account was picked in New chat, which keeps it when Settings' account for chats changes.
+  `
+  ALTER TABLE sessions ADD COLUMN account_switch TEXT;
+  ALTER TABLE sessions ADD COLUMN account_chosen INTEGER NOT NULL DEFAULT 0;
+  `,
+  // A run's sessions archived when a new session took their block (issue #402), as a JSON array of ids: the run's end
+  // leaves them as they are, so one the coordinator has resumed since is not archived again. Null: none.
+  `
+  ALTER TABLE flow_runs ADD COLUMN retired TEXT;
+  `,
+  // A renewed device cookie whose answer may have been lost (issue #468): the new value, sealed with the cookie it
+  // replaced, until the new one is first used. Till then the old one still works and gets the same new value again,
+  // so a lost answer costs no pairing and a copy of the old one can't push the new one out. Null: none waiting.
+  `
+  ALTER TABLE devices ADD COLUMN new_cookie_sealed TEXT;
+  `,
+  // How long shell calls take, per project and command kind (resource limits round 2, R4): a kind whose calls usually
+  // finish within 10 s is never refused. Only the latest few per kind are kept (JobStore.addCall).
+  `
+  CREATE TABLE command_calls (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    project TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    duration_ms INTEGER NOT NULL,
+    at INTEGER NOT NULL
+  );
+  CREATE INDEX command_calls_by_kind ON command_calls(project, kind, at);
+  `,
+  // Which job records learned their commands from the calls whose own processes were busy (R4; acceptance test round
+  // 1). Older records took every call made during the job, so `git status` or a 3-second script got a build's peak:
+  // those count only for a kind Ledung has since seen take longer than 10 s (JobStore.heavyCommands).
+  `
+  ALTER TABLE job_runs ADD COLUMN by_call INTEGER NOT NULL DEFAULT 0;
+  `,
+  // A request's answer as data (issue #502), beside the text the asker reads: what a run reads to move, part by part.
+  // And the person's draft of an open request (D4: kept in Ledung, so it follows them from the PC to the phone).
+  `
+  ALTER TABLE questions ADD COLUMN answer_parts TEXT;
+  CREATE TABLE request_drafts (
+    question_id INTEGER PRIMARY KEY REFERENCES questions(id) ON DELETE CASCADE,
+    data TEXT NOT NULL,
+    at INTEGER NOT NULL
+  );
+  `,
+  // Every stored question in one shape, its blocks (issue #509): see questionsInBlocks above.
+  questionsInBlocks,
+  // Other trackers (issue #513 part 3): each project's write tools of other MCP servers with the field the person chose
+  // for the signature (answered 0: still to be asked; field NULL when answered: None, never signed), and every write
+  // that went out, with no body (a hash for the repeat check). `listed` 0: the project doesn't record, and the row is
+  // only there for the repeat check of a signed call.
+  `
+  CREATE TABLE tracker_tools (
+    project TEXT NOT NULL,
+    tool TEXT NOT NULL,
+    label TEXT NOT NULL,
+    fields TEXT NOT NULL,
+    field TEXT,
+    answered INTEGER NOT NULL DEFAULT 0,
+    at INTEGER NOT NULL,
+    PRIMARY KEY (project, tool)
+  );
+  CREATE TABLE tracker_posts (
+    id INTEGER PRIMARY KEY,
+    at INTEGER NOT NULL,
+    project TEXT NOT NULL,
+    session_id TEXT NOT NULL,
+    run TEXT,
+    server TEXT NOT NULL,
+    tool TEXT NOT NULL,
+    target TEXT NOT NULL,
+    url TEXT,
+    signed INTEGER NOT NULL,
+    body_hash TEXT,
+    ok INTEGER NOT NULL,
+    listed INTEGER NOT NULL
+  );
+  CREATE INDEX tracker_posts_by_project ON tracker_posts(project, at);
+  CREATE INDEX tracker_posts_by_at ON tracker_posts(at);
+  `,
+  // The Outbox (issue #513 part 4): what the stand-in gh's journals recorded and the board posts that went out, with no
+  // body; tracker writes stay in tracker_posts. Kept 30 days. `kind` 'passed' is a gh call the stand-in handed on
+  // unrecorded (counted, not listed). outbox_journals: how far each session's journal has been read, and `head`, a hash
+  // of the read part's start (at most 4 KB), so that a different file under the same name is read from its start.
+  `
+  CREATE TABLE outbox_posts (
+    id INTEGER PRIMARY KEY,
+    at INTEGER NOT NULL,
+    project TEXT NOT NULL,
+    session_id TEXT,
+    run TEXT,
+    source TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    repo TEXT,
+    url TEXT,
+    label TEXT,
+    signed INTEGER NOT NULL
+  );
+  CREATE INDEX outbox_posts_by_at ON outbox_posts(at);
+  CREATE TABLE outbox_journals (
+    session_id TEXT PRIMARY KEY,
+    offset INTEGER NOT NULL,
+    head TEXT
+  );
+  `,
+  // The calls without a price in each day's totals (issue #540): a total that leaves such calls out says so, rather
+  // than showing $0 or a sum that looks complete. Counted from the calls so far, then kept up by the triggers, made
+  // again with the count. The column only when missing, the triggers IF EXISTS: tests wind a database back and start it
+  // again, and the count is made afresh from the calls either way.
+  (db) => {
+    const columns = db.prepare('PRAGMA table_info(usage_daily)').all() as { name: string }[];
+    if (!columns.some((c) => c.name === 'unpriced')) db.exec('ALTER TABLE usage_daily ADD COLUMN unpriced INTEGER NOT NULL DEFAULT 0');
+    db.exec(UNPRICED_DAILY);
+  },
+  // Calls the auto mode classifier refused (issue #548): recorded on the session rather than asked of the person at
+  // once. `refusal` is the call as a question would carry it (RefusalDetails); state pending, passed, ran or asked.
+  // The session's count is kept on the session, so the page gets it with the session. Only what is missing: tests wind
+  // a database back and start it again, as for #540 above.
+  (db) => {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS refused_calls (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        session_id TEXT NOT NULL REFERENCES sessions(id),
+        tool_use_id TEXT NOT NULL,
+        at INTEGER NOT NULL,
+        refusal TEXT NOT NULL,
+        state TEXT NOT NULL DEFAULT 'pending',
+        question_id INTEGER
+      );
+      CREATE INDEX IF NOT EXISTS refused_calls_session ON refused_calls(session_id, at);
+    `);
+    const columns = db.prepare('PRAGMA table_info(sessions)').all() as { name: string }[];
+    if (!columns.some((c) => c.name === 'refused_calls')) db.exec('ALTER TABLE sessions ADD COLUMN refused_calls INTEGER NOT NULL DEFAULT 0');
+  },
+  // A run's latest step an outcome check refused (issue #497), as JSON (RunRefusal): kept apart from its history,
+  // which code reads as the steps taken. Null: none. Only when missing, as the entry above.
+  (db) => {
+    const columns = db.prepare('PRAGMA table_info(flow_runs)').all() as { name: string }[];
+    if (!columns.some((c) => c.name === 'refused')) db.exec('ALTER TABLE flow_runs ADD COLUMN refused TEXT');
+  },
+  // Codex sessions (issue #579, card 2 of #56): which agent runs a session, `claude` for every session before, and the
+  // Codex thread it resumes (Claude Code's own id stays in claude_session_id). A permission request's own choices when
+  // the agent offers less than Allow once, Allow for this session and Deny (spike change 4), as JSON
+  // (PermissionChoices); null: those three. Only what is missing, as the entries above.
+  (db) => {
+    const sessions = db.prepare('PRAGMA table_info(sessions)').all() as { name: string }[];
+    if (!sessions.some((c) => c.name === 'provider')) db.exec("ALTER TABLE sessions ADD COLUMN provider TEXT NOT NULL DEFAULT 'claude'");
+    if (!sessions.some((c) => c.name === 'thread_id')) db.exec('ALTER TABLE sessions ADD COLUMN thread_id TEXT');
+    const permissions = db.prepare('PRAGMA table_info(permissions)').all() as { name: string }[];
+    if (!permissions.some((c) => c.name === 'choices')) db.exec('ALTER TABLE permissions ADD COLUMN choices TEXT');
+  },
+  // What a countdown in clear_due ends in (issue #597): 'restart' for restart_self; null, as every one before, a clear.
+  (db) => {
+    const sessions = db.prepare('PRAGMA table_info(sessions)').all() as { name: string }[];
+    if (!sessions.some((c) => c.name === 'clear_kind')) db.exec('ALTER TABLE sessions ADD COLUMN clear_kind TEXT');
+  },
+  // The key of the window a computer device's frame is in on the linked computer that paired it (issue #663), as a
+  // hash: pairing that window again removes its earlier device, so Settings lists one row per window. Null: unknown.
+  // Checked first, as the entry before it: tests that wind user_version back run it again on a database that has it.
+  (db) => {
+    const devices = db.prepare('PRAGMA table_info(devices)').all() as { name: string }[];
+    if (!devices.some((c) => c.name === 'window_hash')) db.exec('ALTER TABLE devices ADD COLUMN window_hash TEXT');
+  },
+  // Ask about this (issue #575, docs/steps/side-chat.md): one side chat per question, a fork of the session that asked,
+  // and its messages as text. No sessions row: a side chat is not a session. `conversation` and `fork_at` are where it
+  // forks from (the asker's Claude Code conversation and the ask_user result's uuid; null: its current state), `fork_id`
+  // the fork's own conversation once started. Only what is missing, as the entries above.
+  (db) => {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS side_chats (
+        question_id INTEGER PRIMARY KEY,
+        asker_id TEXT NOT NULL,
+        conversation TEXT,
+        fork_at TEXT,
+        fork_id TEXT,
+        status TEXT NOT NULL DEFAULT 'open',
+        error TEXT,
+        created_at INTEGER NOT NULL,
+        ended_at INTEGER
+      );
+      CREATE TABLE IF NOT EXISTS side_chat_messages (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        question_id INTEGER NOT NULL,
+        at INTEGER NOT NULL,
+        kind TEXT NOT NULL,
+        text TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS side_chat_messages_by_question ON side_chat_messages(question_id, id);
+    `);
+  },
+  // A sensitive prompt's explanation in plain words (issue #730), as JSON (PermissionExplanation), kept with the prompt
+  // so a reload or another device shows it without a second model call. Null: none asked for. Only what is missing.
+  (db) => {
+    const permissions = db.prepare('PRAGMA table_info(permissions)').all() as { name: string }[];
+    if (!permissions.some((c) => c.name === 'explanation')) db.exec('ALTER TABLE permissions ADD COLUMN explanation TEXT');
+  },
 ];
+
+const UNPRICED_DAILY = `
+  UPDATE usage_daily SET unpriced = (
+    SELECT COUNT(*) FROM usage u WHERE u.cost IS NULL AND date(u.at / 1000, 'unixepoch', 'localtime') = usage_daily.day
+      AND u.account = usage_daily.account AND u.machine = usage_daily.machine AND u.model = usage_daily.model
+      AND u.project = usage_daily.project AND u.role = usage_daily.role AND u.trigger = usage_daily.trigger);
+  DROP TRIGGER IF EXISTS usage_daily_insert;
+  DROP TRIGGER IF EXISTS usage_daily_delete;
+  DROP TRIGGER IF EXISTS usage_daily_update;
+  CREATE TRIGGER usage_daily_insert AFTER INSERT ON usage BEGIN ${dailyAdd('new', true)} END;
+  CREATE TRIGGER usage_daily_delete AFTER DELETE ON usage BEGIN ${dailyTake('old', true)} END;
+  CREATE TRIGGER usage_daily_update AFTER UPDATE ON usage
+    WHEN ${DAILY_COLUMNS.map((c) => `old.${c} IS NOT new.${c}`).join(' OR ')}
+    BEGIN ${dailyTake('old', true)} ${dailyAdd('new', true)} END;
+  `;
 
 export function databaseFile(dir = userDataDir()): string {
   return path.join(dir, 'ledung.db');
@@ -790,7 +1059,13 @@ export function openDatabase(file = databaseFile()): DatabaseSync {
   // needs no VACUUM. An older one is switched at a start (compactAtStart, src/store/trim.ts).
   if (db.prepare('SELECT 1 FROM sqlite_master LIMIT 1').get() === undefined) db.exec('PRAGMA auto_vacuum = INCREMENTAL;');
   db.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;');
-  migrate(db);
+  try {
+    migrate(db);
+  } catch (e) {
+    // Rolled back (migrate): closed too, so the file isn't held open by a start that can't go on.
+    db.close();
+    throw e;
+  }
   return db;
 }
 
@@ -799,7 +1074,9 @@ function migrate(db: DatabaseSync): void {
   for (let v = current; v < MIGRATIONS.length; v++) {
     db.exec('BEGIN');
     try {
-      db.exec(MIGRATIONS[v]!);
+      const m = MIGRATIONS[v]!;
+      if (typeof m === 'string') db.exec(m);
+      else m(db);
       db.exec(`PRAGMA user_version = ${v + 1}`);
       db.exec('COMMIT');
     } catch (e) {
