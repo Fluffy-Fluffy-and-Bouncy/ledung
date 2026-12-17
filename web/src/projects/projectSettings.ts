@@ -36,6 +36,8 @@ export interface Settings {
   sessionProfile: string;
   /** Its own skill choices over Settings' defaults (#300). */
   skills: SkillChoices;
+  /** The source of its own project skills (issue #610); empty: auto. */
+  skillSource: '' | 'claude' | 'codex' | 'off';
   /** The project's sensitive list: what is shown is what is enforced (sensitive-always). */
   commandPatterns: string[];
   pathPatterns: string[];
@@ -78,7 +80,7 @@ export interface Settings {
 }
 
 export const emptySettings = (name = ''): Settings => ({
-  name, account: '', agent: '', model: '', managerModel: '', effort: '', managerEffort: '', managerIdleStopMinutes: '', permissionMode: '', managerGrant: '', projectToolsUnasked: false, projectSettingsTools: false, publishUsageName: false, usageRepo: '', managerProfile: '', sessionProfile: '', skills: {}, ...withSuggestions({ commandPatterns: [], pathPatterns: [] }), devShipCommand: '', ticketPattern: '', ticketUrl: '', questionTiers: DEFAULT_TIERS.join('\n'), chatColours: true, extraFolders: '', workflowUse: null, workflowName: '', workflowConfig: '', followFlow: true, worktreeSetup: '', flowChecks: [],
+  name, account: '', agent: '', model: '', managerModel: '', effort: '', managerEffort: '', managerIdleStopMinutes: '', permissionMode: '', managerGrant: '', projectToolsUnasked: false, projectSettingsTools: false, publishUsageName: false, usageRepo: '', managerProfile: '', sessionProfile: '', skills: {}, skillSource: '', ...withSuggestions({ commandPatterns: [], pathPatterns: [] }), devShipCommand: '', ticketPattern: '', ticketUrl: '', questionTiers: DEFAULT_TIERS.join('\n'), chatColours: true, extraFolders: '', workflowUse: null, workflowName: '', workflowConfig: '', followFlow: true, worktreeSetup: '', flowChecks: [],
   lockdownLevel: 'off', lockdownBoard: false, lockdownRemoteControl: false, lockdownNetwork: '', lockdownDockerNetwork: '',
   signatureOff: false, signature: { ...LEDUNG_DEFAULT_SIGNATURE }, recordPosts: true,
 });
@@ -94,6 +96,7 @@ export function settingsOf(p: ProjectInfo): Settings {
     usageRepo: p.usageRepo ?? '',
     managerProfile: p.profiles.manager ?? '', sessionProfile: p.profiles.session ?? '',
     skills: p.skills,
+    skillSource: p.skillSource && p.skillSource !== 'auto' ? p.skillSource : '',
     commandPatterns: p.sensitive.commandPatterns, pathPatterns: p.sensitive.pathPatterns, devShipCommand: p.devShipCommand ?? '',
     ticketPattern: p.tickets?.pattern ?? '', ticketUrl: p.tickets?.url ?? '',
     questionTiers: p.questionTiers.join('\n'),
@@ -129,6 +132,8 @@ export function toApi(s: Settings, keep: ProjectInfo | null): Record<string, unk
       ? { profiles: { ...(s.managerProfile ? { manager: s.managerProfile } : {}), ...(s.sessionProfile ? { session: s.sessionProfile } : {}) } }
       : {}),
     ...(hasSkillChoices(s.skills) ? { skills: s.skills } : {}),
+    // Left out while auto, the default (issue #610).
+    ...(s.skillSource ? { skillSource: s.skillSource } : {}),
     sensitive: { commandPatterns: s.commandPatterns, pathPatterns: s.pathPatterns, mcpTools: keep?.sensitive.mcpTools ?? [] },
     ...(s.devShipCommand.trim() ? { devShipCommand: s.devShipCommand.trim() } : {}),
     ...(s.ticketPattern.trim() && s.ticketUrl.trim() ? { tickets: { pattern: s.ticketPattern.trim(), url: s.ticketUrl.trim() } } : {}),
@@ -221,7 +226,7 @@ export const FIELD_GROUP: Record<keyof Settings, string> = {
   commandPatterns: 'safety', pathPatterns: 'safety',
   managerGrant: 'powers', projectToolsUnasked: 'powers', projectSettingsTools: 'powers', devShipCommand: 'powers',
   lockdownLevel: 'powers', lockdownBoard: 'powers', lockdownRemoteControl: 'powers', lockdownNetwork: 'powers', lockdownDockerNetwork: 'powers',
-  skills: 'skills', managerProfile: 'skills', sessionProfile: 'skills',
+  skills: 'skills', skillSource: 'skills', managerProfile: 'skills', sessionProfile: 'skills',
   workflowUse: 'workflow', workflowName: 'workflow', workflowConfig: 'workflow', followFlow: 'workflow', worktreeSetup: 'workflow', flowChecks: 'workflow',
   ticketPattern: 'tickets', ticketUrl: 'tickets', questionTiers: 'tickets', chatColours: 'tickets',
   signatureOff: 'signature', signature: 'signature', recordPosts: 'signature',

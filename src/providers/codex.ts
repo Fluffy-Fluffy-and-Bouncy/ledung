@@ -117,6 +117,13 @@ export interface CodexExtra {
    * to ask. Undefined: none.
    */
   mcpServers?: Record<string, Record<string, unknown>>;
+  /**
+   * Folders of skills copied for this session (issue #610, project-skills.ts), given with `skills/extraRoots/set`, which
+   * holds for this app-server process alone and writes no config. Undefined: none. `skillsRefused`: told when Codex
+   * refuses them; the session goes on without.
+   */
+  skillRoots?: string[];
+  skillsRefused?: (why: string) => void;
   /** The system the session's commands run on (issue #634's Windows rules); undefined: this one. For tests. */
   platform?: NodeJS.Platform;
   /** Codex's folder grant on (issue #634); undefined: on Windows only (codexFolderGrant). For tests. */
@@ -632,6 +639,10 @@ export class CodexConnection implements AgentConnection {
     await this.request('initialize', { clientInfo: { name: 'ledung', title: 'Ledung', version: '1' }, capabilities: { experimentalApi: true } });
     this.write({ method: 'initialized' });
     await this.hookTrusted();
+    // Before the thread, so its first turn has them (issue #610); a reattached app-server keeps the ones it was given.
+    if (this.extra.skillRoots?.length) {
+      await this.request('skills/extraRoots/set', { extraRoots: this.extra.skillRoots }).catch((e: Error) => this.extra.skillsRefused?.(e.message));
+    }
     const r = this.start.resume
       ? await this.request('thread/resume', { threadId: this.start.resume, ...await this.threadParams(false), excludeTurns: true })
       : await this.request('thread/start', await this.threadParams(true));

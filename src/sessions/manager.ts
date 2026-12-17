@@ -120,10 +120,11 @@ import { PullRequestPoller } from './pr-poll.ts';
 import { macrosProblem, type Macro } from '../shared/macros.ts';
 import { MacroList } from './macro-list.ts';
 import { holdingStop, liftKey, nextReset, stopStates, validStop, windowName, type LiftedStops, type UsageStops } from '../usage/stops.ts';
-import type { AgentsCheckView, ClaudeCheckView, ClaudeCodeView, CodexCheckView, ClaudeUpdateStatus, ConfigStatus, ProfilesView, SignInCommands, SkillListView, UsageStopInfo } from '../shared/protocol.ts';
+import type { AgentsCheckView, ClaudeCheckView, ClaudeCodeView, CodexCheckView, ClaudeUpdateStatus, ConfigStatus, ProfilesView, ProjectSkillsView, SignInCommands, SkillListView, UsageStopInfo } from '../shared/protocol.ts';
 import { canOpenTerminal } from '../platform/open-terminal.ts';
 import { effectiveProfiles, readWorkflowProfiles, type EffectiveProfiles } from './workflow-profiles.ts';
 import { SkillChoicesSetting, skillsFromFiles, type SkillChoices } from './skills.ts';
+import { ProjectSkillSourceSetting, projectSkills, sessionSkillSource, skillSourceSummary, type ProjectSkillSource } from './project-skills.ts';
 import { exercisedLine } from '../platform/exercised.ts';
 import { SecretError, type Secrets, type SecretScope } from '../secrets/secrets.ts';
 import { cleanStaleRuntime, metaPlaceBook, SessionSecrets, type PlaceBook } from '../secrets/live.ts';
@@ -1594,6 +1595,9 @@ export class SessionManager {
       learnedTools: this.learnedToolsFor(project, info, profiles.learnManagerTools && !helper && !launch.airgap),
       // The user's own skills it gets (#300); chats are the user's own and keep them all.
       skills: info.project === CHATS || helper ? null : { role: info.role, defaults: this.skillDefaults(), project: project.skills },
+      // The project's skills for the other agent (issue #610): on this computer only; never for chats, the Helper or a
+      // locked project (sessionSkillSource).
+      projectSkills: sessionSkillSource({ chats: info.project === CHATS, helper, runner: project.runner, locked: isLocked(project), setting: project.runner === 'local' ? project.skillSource : undefined }),
       lockdown: launch.others,
       airgap: launch.airgap,
       // A reattached session runs on the account it started with, not a chats' choice changed since (review of #287).
@@ -3645,7 +3649,21 @@ export class SessionManager {
       runner = new LocalRunner({ name: 'skills', runner: 'local', path: os.homedir() } as LocalProjectConfig, null, this.config.claudeExecutable);
     }
     const [files, texts] = await Promise.all([runner.skillFiles(null), runner.pluginSettingsTexts(null)]);
-    return { skills: skillsFromFiles(files), plugins: pluginIdsIn(texts), defaults: this.skillDefaults() };
+    // The project's own skills, for both agents (issue #610): what its settings show of their source, for each choice,
+    // so the page shows the one picked before it is saved. On this computer only.
+    const project = projectName ? this.projectStore.get(projectName)?.config : undefined;
+    const projectView = project?.runner === 'local' ? await this.projectSkillsView(project.path, project.skillSource ?? 'auto', isLocked(project)) : undefined;
+    return { skills: skillsFromFiles(files), plugins: pluginIdsIn(texts), defaults: this.skillDefaults(), ...(projectView ? { project: projectView } : {}) };
+  }
+
+  /** A local project's skills for both agents and what its setting makes of them (issue #610). */
+  private async projectSkillsView(folder: string, source: ProjectSkillSource, locked: boolean): Promise<ProjectSkillsView> {
+    const found = await projectSkills(folder);
+    return {
+      claude: found.claude.map((s) => s.name), codex: found.codex.map((s) => s.name),
+      summaries: Object.fromEntries(ProjectSkillSourceSetting.options.map((o) => [o, skillSourceSummary(found, o, locked)])) as ProjectSkillsView['summaries'],
+      source,
+    };
   }
 
   // --- The Ledung Helper and the first start (docs/steps/ledung-helper.md) ----------------------------
@@ -5889,6 +5907,7 @@ function projectInfo(p: StoredProject): ProjectInfo {
     colours: p.colours,
     lockdown: lockdownOf(c),
     skills: c.skills ?? {},
+    skillSource: c.runner === 'local' ? c.skillSource ?? null : null,
     signature: c.signature ?? null,
     recordPosts: c.recordPosts !== false,
   };
