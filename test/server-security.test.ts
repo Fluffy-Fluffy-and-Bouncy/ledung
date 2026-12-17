@@ -4272,7 +4272,7 @@ test('GET /api/workflows needs the sign-in and a known Host', async () => {
 });
 
 // A container project's files (issue #122): through a fake runner that runs the container's scripts in a local sh
-// (as test/files.test.ts does), behind the sign-in, inside the project folder, only the approved types, a locked
+// (as test/files.test.ts does), behind the sign-in, inside the project folder, text and the approved image types, a locked
 // project's folder in the same container shut, and the copies kept for questions only to their own project.
 const hasSh = spawnSync('sh', ['-c', 'readlink -f . && head -c 1 /dev/null'], { windowsHide: true }).status === 0;
 test("a container project's files: signed in, inside its folder, the approved types, a locked project's folder shut, copies per project", { skip: !hasSh && 'no sh with readlink here' }, async (t) => {
@@ -4281,7 +4281,7 @@ test("a container project's files: signed in, inside its folder, the approved ty
   const app = path.join(dir, 'app');
   fs.mkdirSync(path.join(app, 'locked'), { recursive: true });
   fs.writeFileSync(path.join(app, 'notes.md'), '# In the container\n');
-  fs.writeFileSync(path.join(app, 'shot.png'), Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 7]));
+  fs.writeFileSync(path.join(app, 'shot.png'), Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 7])); // a NUL, as in a real PNG: no text (#732)
   fs.writeFileSync(path.join(app, 'main.ts'), 'export {};\n');
   fs.writeFileSync(path.join(app, 'big.txt'), 'x'.repeat(3 * 1024 * 1024));
   fs.writeFileSync(path.join(app, 'locked', 'plan.md'), '# locked\n');
@@ -4304,12 +4304,14 @@ test("a container project's files: signed in, inside its folder, the approved ty
 
     assert.equal((await request({ path: '/api/sessions/ct1/file?path=notes.md' })).status, 401);
     assert.equal(JSON.parse((await get('/api/sessions/ct1/file?path=notes.md')).body).content, '# In the container\n');
+    // Any type whose bytes are text opens as text (issue #732).
+    assert.equal(JSON.parse((await get('/api/sessions/ct1/file?path=main.ts')).body).content, 'export {};\n');
     const image = await get('/api/sessions/ct1/image?path=shot.png');
     assert.equal(image.status, 200);
     assert.equal(image.headers['content-type'], 'image/png');
     assert.deepEqual(JSON.parse((await get('/api/sessions/ct1/folders')).body).folders.map((f: { path: string }) => f.path), [posix(app)]);
     assert.deepEqual(JSON.parse((await get('/api/sessions/ct1/tree?in=session')).body).entries.map((e: { name: string }) => e.name), ['locked', 'big.txt', 'main.ts', 'notes.md', 'shot.png']);
-    for (const [bad, why] of [['../outside.md', /inside the project/], [encodeURIComponent(`${posix(dir)}/outside.md`), /inside the project/], ['main.ts', /only \.md/], ['big.txt', /too large/]] as const) {
+    for (const [bad, why] of [['../outside.md', /inside the project/], [encodeURIComponent(`${posix(dir)}/outside.md`), /inside the project/], ['shot.png', /not a text file/], ['big.txt', /too large/]] as const) {
       const res = await get(`/api/sessions/ct1/file?path=${bad}`);
       assert.equal(res.status, 400, bad);
       assert.match(errorOf(res), why, bad);
