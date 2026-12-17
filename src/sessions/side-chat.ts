@@ -135,14 +135,32 @@ export function toolLine(toolName: string, input: Record<string, unknown>, folde
 /** What the fork is told about itself, appended to Claude Code's system prompt. */
 export function sideChatSystem(who: string, questionId: number): string {
   return [
-    `This conversation is a side chat (Ledung's "Ask about this"): a copy of a session's conversation, forked when it asked question #${questionId}. ${who} is reading that question in Ledung's Waiting for you and asks you about it.`,
-    `Explain plainly and briefly; ${who} may be on a phone. You can only read files (Read, Grep, Glob) inside the project folder. You can't change anything, run commands, ask questions, start sessions or message anyone, and nothing said here reaches the session that asked: don't offer to do things. If ${who} wants something done, they can send a note to that session from the side chat, or answer the question.`,
+    // Acceptance round 1 of #701: a Haiku fork took itself for the asker, said its Ledung tools had disconnected and
+    // tried to write; so who it is comes first, here and in every user turn (firstPrompt, followUpPrompt).
+    `You are a side chat (Ledung's "Ask about this"): a read-only copy of a session's conversation, forked when it asked question #${questionId}. You are not that session, and nothing you say reaches it. Its Ledung tools are gone on purpose; they didn't disconnect. ${who} is reading that question in Ledung's Waiting for you and asks you about it.`,
+    `Explain plainly and briefly; ${who} may be on a phone. You can only read files (Read, Grep, Glob) inside the project folder. You can't change anything, run commands, ask questions, start sessions or message anyone, and you can't send anything to the session that asked yourself: don't offer to do things or try to.`,
+    // Issue #701: the fork told the person to type a note into the session's chat by hand, although the side chat
+    // has the two buttons for it.
+    `${who} can send that session a note from the side chat: you may suggest one, and ${who} presses **Use this** on your reply to copy it into the note, edits it, then presses **Send to asker**, and it reaches the session as ${who}'s own message. Never tell ${who} to type it into the session's chat by hand. A note doesn't answer the question; ${who} answers it in Waiting for you.`,
   ].join('\n');
 }
 
-/** The first message: the question as the person sees it, then their words. */
+/**
+ * Who the fork is and how a note gets to the asker, said in the user turn too (acceptance round 1 of #701): Haiku
+ * passed over the appended system text. Only sent to the fork; the page shows the person's own words.
+ */
+export function sideChatReminder(who: string): string {
+  return `[Side chat: you are a read-only copy of the session that asked, not that session. Your tools didn't disconnect: you only have Read, Grep and Glob, so don't try to write, run or send anything. To get something to the session that asked, suggest the note in a short reply and tell ${who} to press **Use this** on it, then **Send to asker**.]`;
+}
+
+/** The first message: who the fork is, the question as the person sees it, then their words. */
 export function firstPrompt(who: string, q: QuestionInfo, text: string): string {
-  return `${who} is reading your question #${q.id} in Waiting for you and asks about it (a side chat: you can only read, and nothing here reaches your session).\n\nThe question as ${who} sees it:\n\n<question>\n${q.question}\n</question>\n\n${who}: ${text}`;
+  return `${sideChatReminder(who)}\n\n${who} is reading your question #${q.id} in Waiting for you and asks you about it here, in a side chat.\n\nThe question as ${who} sees it:\n\n<question>\n${q.question}\n</question>\n\n${who}: ${text}`;
+}
+
+/** Every later message: the short reminder, then the person's words. */
+export function followUpPrompt(who: string, text: string): string {
+  return `${sideChatReminder(who)}\n\n${who}: ${text}`;
 }
 
 /** A failure in plain words for the side chat's box. */
@@ -328,7 +346,7 @@ export class SideChats {
     this.running.set(questionId, run);
     const first = !row.forkId;
     const asked = askingQuestion(q, (id) => store.getQuestion(id));
-    const prompt = first ? firstPrompt(this.deps.userName(), asked, words) : words;
+    const prompt = first ? firstPrompt(this.deps.userName(), asked, words) : followUpPrompt(this.deps.userName(), words);
     void this.inLine(run).then(() => (run.stopped ? undefined : this.turn(questionId, row!, run, prompt)))
       .catch((e) => { if (!run.stopped) store.addSideChatMessage(questionId, 'error', plainError((e as Error).message)); })
       .finally(() => {

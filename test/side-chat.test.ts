@@ -8,7 +8,7 @@ import type { Options } from '@anthropic-ai/claude-agent-sdk';
 import { openDatabase } from '../src/store/database.ts';
 import { Store } from '../src/store/store.ts';
 import type { ServerEvent } from '../src/shared/protocol.ts';
-import { askingQuestion, forkPoint, SideChatError, sideChatHostId, sideChatRunId, sideChatToolProblem, SideChats, toolLine, type SideChatLaunch } from '../src/sessions/side-chat.ts';
+import { askingQuestion, firstPrompt, followUpPrompt, forkPoint, SideChatError, sideChatHostId, sideChatReminder, sideChatRunId, sideChatSystem, sideChatToolProblem, SideChats, toolLine, type SideChatLaunch } from '../src/sessions/side-chat.ts';
 import type { Runner } from '../src/runners/runner.ts';
 import { DockerRunner } from '../src/runners/docker-runner.ts';
 import { containerStopScript } from '../src/host/stop.ts';
@@ -345,4 +345,49 @@ test('a streamed reply reaches the page with locked secrets blanked, never part 
   const frames = events.filter((e) => e.type === 'sideChatStream').map((e) => (e as { text: string }).text).filter((t) => t);
   assert.deepEqual(frames, ['You gave me ', 'You gave me ', 'You gave me 🔑db-password, the database password.'], 'the start of the value is held back until it is whole and blanked');
   assert.equal(store.sideChatMessages(q2.id).find((m) => m.kind === 'claude')!.text, 'You gave me 🔑db-password, the database password.');
+});
+
+// Issue #701: the fork told the person to type a note into the session's chat by hand; it names the two buttons now.
+test("the fork is told about Use this and Send to asker, and that it can't send anything itself", () => {
+  const system = sideChatSystem('Simon', 12);
+  assert.match(system, /^You are a side chat .* You are not that session/, 'who it is comes first');
+  assert.match(system, /they didn't disconnect/);
+  assert.match(system, /\*\*Use this\*\* on your reply/);
+  assert.match(system, /then presses \*\*Send to asker\*\*/);
+  assert.match(system, /Never tell Simon to type it into the session's chat by hand/);
+  assert.match(system, /You can't change anything, run commands, ask questions, start sessions or message anyone, and you can't send anything to the session that asked yourself/);
+  assert.doesNotMatch(system, /nothing said here reaches/);
+  // Acceptance round 1 of #701: Haiku passed over the system text, so the user turns say it too, first.
+  const reminder = sideChatReminder('Simon');
+  assert.match(reminder, /read-only copy of the session that asked, not that session/);
+  assert.match(reminder, /Your tools didn't disconnect: you only have Read, Grep and Glob/);
+  assert.match(reminder, /press \*\*Use this\*\* on it, then \*\*Send to asker\*\*/);
+  assert.ok(reminder.length < 400, 'kept short: it goes with every message');
+  const first = firstPrompt('Simon', { id: 12, question: 'Merge it?' } as never, 'why?');
+  assert.ok(first.startsWith(reminder), 'the first message opens with it');
+  assert.match(first, /<question>\nMerge it\?\n<\/question>\n\nSimon: why\?$/);
+  assert.equal(followUpPrompt('Simon', 'and then?'), `${reminder}\n\nSimon: and then?`);
+});
+
+test('every message to the fork carries the reminder, and the page keeps only the words typed (#701)', async () => {
+  const { store, q2 } = setup();
+  const prompts: string[] = [];
+  const query = ((args: { prompt: AsyncIterable<{ message: { content: string } }> }) => {
+    async function* run() {
+      for await (const m of args.prompt) { prompts.push(m.message.content); break; }
+      yield { type: 'system', subtype: 'init', session_id: 'fork-1' };
+      yield { type: 'assistant', message: { id: `a${prompts.length}`, content: [{ type: 'text', text: 'Here.' }] } };
+      yield { type: 'result', subtype: 'success', is_error: false, num_turns: 1 };
+    }
+    return Object.assign(run(), { close: () => {} });
+  }) as never;
+  const c = chats(store, query);
+  c.send(q2.id, 'Why?');
+  for (let i = 0; i < 50 && !store.sideChatMessages(q2.id).some((m) => m.kind === 'claude'); i++) await settle();
+  c.send(q2.id, 'And the licence?');
+  for (let i = 0; i < 50 && store.sideChatMessages(q2.id).filter((m) => m.kind === 'claude').length < 2; i++) await settle();
+  assert.equal(prompts.length, 2);
+  assert.ok(prompts[0]!.startsWith(sideChatReminder('Simon')) && prompts[0]!.endsWith('Simon: Why?'));
+  assert.equal(prompts[1], followUpPrompt('Simon', 'And the licence?'));
+  assert.deepEqual(store.sideChatMessages(q2.id).filter((m) => m.kind === 'simon').map((m) => m.text), ['Why?', 'And the licence?']);
 });
