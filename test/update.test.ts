@@ -317,6 +317,7 @@ test('an update the Ledung Helper runs moves only to the commit the person allow
   const done = await settled(same);
   assert.equal(done.refused, null);
   assert.equal(git(source, 'rev-parse', 'HEAD'), now);
+  assert.equal(done.steps[1]!.label, `git merge --ff-only ${now.slice(0, 7)}`);
   await new Promise((r) => setTimeout(r, 1700));
   assert.equal(own, 1);
 });

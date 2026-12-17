@@ -408,6 +408,9 @@ export class Updater {
       if (latest.code !== 0) return refuse(0, `git rev-parse origin/${BRANCH} failed.`, latest.tail);
       allowed = latest.out.trim();
       if (!allowed.startsWith(expected)) return refuse(0, `main is now at ${allowed.slice(0, 7)}, not ${expected}, which was the one allowed.`);
+      // The page shows the command that runs (self-check, round 3).
+      labels[1] = `git merge --ff-only ${allowed.slice(0, 7)}`;
+      this.steps = this.steps.map((s, j) => (j === 1 ? { ...s, label: labels[1]! } : s));
     }
     step(0, 'done');
 
