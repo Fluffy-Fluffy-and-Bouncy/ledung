@@ -440,6 +440,21 @@ export interface SkillListView {
   plugins: string[];
   /** The defaults from Settings. */
   defaults: SkillChoices;
+  /** A project on this computer: its own skills for both agents (issue #610); none without one. */
+  project?: ProjectSkillsView;
+}
+
+/** The project's skill source setting (issue #610): auto (each its own, the rest copied), one agent's, or off. */
+export type ProjectSkillSourceView = 'auto' | 'claude' | 'codex' | 'off';
+
+/** A project's own skills, as each agent finds them in its folder, and what each choice of source does with them (issue #610). */
+export interface ProjectSkillsView {
+  claude: string[];
+  codex: string[];
+  /** What the project's settings say for each choice: where they are, the source, what each agent gets. */
+  summaries: Record<ProjectSkillSourceView, string>;
+  /** The choice saved. */
+  source: ProjectSkillSourceView;
 }
 
 export interface ProjectInfo {
@@ -479,6 +494,8 @@ export interface ProjectInfo {
   profileNames?: string[];
   /** Which of the user's own skills its manager and sessions get (#300); empty: Settings' defaults. */
   skills: SkillChoices;
+  /** The source of its project skills (issue #610); null: auto. Always null for a container project. */
+  skillSource?: ProjectSkillSourceView | null;
   sensitive: { commandPatterns: string[]; pathPatterns: string[]; mcpTools: string[] };
   /** The project's dev ship command, a pattern; away mode may let it through (issue #35). */
   devShipCommand: string | null;
