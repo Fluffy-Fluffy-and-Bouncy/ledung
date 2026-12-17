@@ -84,6 +84,7 @@ import { attachSources, type SourceContext } from './sources.ts';
 import type { SessionRole, ShellBlock } from '../shared/protocol.ts';
 import { effortLevel, MODEL_CHOICES, type EffortLevel } from '../shared/protocol.ts';
 import { exercisedLine } from '../platform/exercised.ts';
+import { CARRY_SCAN, carryText, personsLastWords } from './clear-carry.ts';
 import { alwaysOffer, askedMessage, callText, classifierReason, closeRefusalQuestions, declinedMessage, guardedWrite, heldMessage, MANAGER_DECLINED_TOOLS, ONCE_ACTION, ONCE_GRANT_MS, onceGrant, refusalOf, refusalQuestion, sameCall, saysBlocked } from './refusals.ts';
 import { orderNote, type Orders } from './orders.ts';
 import type { ChatImages, ImageBlock } from './chat-images.ts';
@@ -96,6 +97,8 @@ let staleToolsExercised = false;
 let sourcesExercised = false;
 /** The EXERCISED line of issue #405, once per run. */
 let nudgesExercised = false;
+/** The EXERCISED line of issue #705, once per run. */
+let clearCarryExercised = false;
 /** The EXERCISED line of issues #143 and #144, once per run. */
 let pinnedMergeExercised = false;
 /** The EXERCISED line of issue #145, once per run. */
@@ -450,6 +453,8 @@ export class Session {
   private nudgesProblemTold: string | null = null;
   /** Whether this launch's first prompt still owes the start-reading list, its own SessionStart never having reached the hook (#469). */
   private startReadingPending = false;
+  /** The person's last messages a Codex clear owes its next prompt, taken at the clear (issue #705); null: none owed. */
+  private clearCarryPending: string | null = null;
   private readonly flow: (() => Promise<string | null>) | null;
   private readonly runs: (() => Promise<RunHandlers | null>) | null;
   private readonly propose: ProposeHandlers | null;
@@ -2145,9 +2150,11 @@ export class Session {
         // What the session reads first, from its workflow's start-reading list, after every startup, clear, compact
         // and resume (Project-Ledung#469). Added next to the project's own SessionStart hooks, which still run; with
         // no workflow or no list it adds nothing, and it never fails the start.
-        SessionStart: [{ hooks: [async () => {
+        // After a clear, the person's last messages too (issue #705), taken now, before anything reaches the new one.
+        SessionStart: [{ hooks: [async (input) => {
           this.startReadingPending = false;
-          const text = await this.startReadingContext();
+          const carry = (input as { source?: unknown }).source === 'clear' ? this.clearCarry() : null;
+          const text = [await this.startReadingContext(), carry].filter(Boolean).join('\n\n');
           return text ? { hookSpecificOutput: { hookEventName: 'SessionStart' as const, additionalContext: text } } : {};
         }] }],
         // Sessions know the time, without Ledung changing what Simon typed (want 9).
@@ -2203,7 +2210,10 @@ export class Session {
     // A launch's own SessionStart never reaches Ledung's hook (Claude Code runs the startup hooks before the
     // SDK's are registered; loopback of #469), so the launch's first prompt carries the list instead.
     const start = this.startReadingPending ? (this.startReadingPending = false, await this.startReadingContext()) : null;
-    return [time, start, attached ? `Delivered by Ledung (not from ${this.userName}):\n\n${attached}` : null].filter(Boolean).join('\n\n');
+    // A Codex clear's carried messages (issue #705), with the first prompt of the new thread only.
+    const carry = this.clearCarryPending;
+    this.clearCarryPending = null;
+    return [time, start, carry, attached ? `Delivered by Ledung (not from ${this.userName}):\n\n${attached}` : null].filter(Boolean).join('\n\n');
   }
 
   /**
@@ -2219,6 +2229,26 @@ export class Session {
   private async projectFileExists(relative: string): Promise<boolean> {
     if (this.runner.kind === 'docker') return (await this.runner.readProjectFile(relative)) !== null;
     return fs.promises.access(path.join(this.runner.cwd, relative)).then(() => true, () => false);
+  }
+
+  /**
+   * The person's last messages to this session, for a clear's fresh conversation (issue #705): typed, and answers to its
+   * questions as it received them; a locked secret's value blanked, as in what they type. Null: none. Never throws.
+   */
+  private clearCarry(): string | null {
+    try {
+      const words = personsLastWords(this.store.latestUserMessages(this.id, CARRY_SCAN), (id) => this.store.getQuestion(id))
+        .map((w) => ({ ...w, text: this.secrets?.blank(w.text) ?? w.text }));
+      const text = carryText(words, this.userName);
+      if (text && !clearCarryExercised) {
+        clearCarryExercised = true;
+        exercisedLine(`EXERCISED #705 a clear's fresh conversation got the person's last ${words.length} message(s)`);
+      }
+      return text;
+    } catch (e) {
+      console.error(`Messages carried across the clear of session ${this.id}: ${(e as Error).message}`);
+      return null;
+    }
   }
 
   /** The start-reading list's text for this session now (#469), its problem's notice at every start, or null: none. Never throws. */
@@ -2500,6 +2530,8 @@ export class Session {
     if (this.provider === 'codex' && ((sys.type === 'system' && sys.subtype === 'compact_boundary' && !sys.parent_tool_use_id) || sys.type === 'conversation_reset')) {
       this.startReadingPending = true;
     }
+    // A Codex clear has no SessionStart either: the person's last messages are taken now and go with its next prompt (#705).
+    if (this.provider === 'codex' && sys.type === 'conversation_reset') this.clearCarryPending = this.clearCarry();
     if (m.type === 'result' && m.num_turns === 0 && this.shellResultsToSkip > 0) {
       this.shellResultsToSkip--;
       return;

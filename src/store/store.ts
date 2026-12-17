@@ -535,6 +535,12 @@ export class Store {
       .all(sessionId, since).map(toMessage);
   }
 
+  /** The newest `limit` user messages of a session, oldest first, by the same index: what a clear carries (issue #705). */
+  latestUserMessages(sessionId: string, limit: number): StoredMessage[] {
+    return this.db.prepare(`SELECT * FROM messages WHERE session_id = ? AND kind = 'user' ORDER BY at DESC, id DESC LIMIT ?`)
+      .all(sessionId, limit).map(toMessage).reverse();
+  }
+
   /** The session's replies stored from `from` until before `to`, oldest first: a source named by its time (issue #369). */
   repliesBetween(sessionId: string, from: number, to: number): StoredMessage[] {
     return this.db
