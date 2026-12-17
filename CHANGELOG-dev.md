@@ -9,6 +9,10 @@ together, are in [CHANGELOG.md](CHANGELOG.md). Online: https://projectledung.com
 ([docs/changes/README.md](docs/changes/README.md)); `npm run publish:dev` and `npm run publish:public` fold them in
 here under the version they publish, and push the result to main.
 
+## v7.5 — 2026-12-17 11:42 CET
+- A project's own skills reach both agents: a Codex session gets copies of the project's Claude skills it lacks, and a Claude session the project's Codex skills, rebuilt at each start (#610)
+- Project settings show where the project's skills are and which agent's are the source, with a choice: auto, Claude's, Codex's or off (#610)
+
 ## v7.4 — 2026-12-17 11:22 CET
 - The side chat ("Ask about this") now ends in one **Use as answer** button: the side chat writes your answer from the conversation and puts it into the question's own answer form (the option you settled on, the sign-off, a short note), for you to check and send; nothing is sent by itself (#713)
 - Removed from the side chat: **Use this** on each reply, the note box and **Send to asker** (#713)
