@@ -750,6 +750,104 @@ test('Pause interrupts a running Codex turn at once (not an idle one); on Resume
   await worker.stop('Stopped by Martin.', { endsWork: true });
 });
 
+/**
+ * Pause in a running Codex turn, with these commands' approvals on screen (none, one or more), through to Resume: what
+ * the session is told then (issue #679). Codex answers the interrupt and ends the turn as 0.175.0 does.
+ */
+async function pauseAndResume(commands: string[]): Promise<{ said: string; shown: string[]; answers: string[] }> {
+  const t = setup();
+  const worker = t.make('w');
+  t.store.updateSession('w', { status: 'idle' });
+  const c = await connect(worker);
+  void (worker as unknown as { readLoop(a: unknown): Promise<void> }).readLoop(c.conn);
+  c.start.prompts.push('Write first.txt, then second.txt.');
+  const turn = await c.nextSent((m) => m.method === 'turn/start');
+  c.codexSays({ id: turn.id, result: { turn: { id: 't1' } } });
+  c.codexSays({ method: 'turn/started', params: { threadId: 'th-1', turn: { id: 't1', status: 'inProgress' } } });
+  beginTurn(worker);
+  t.store.updateSession('w', { status: 'running' });
+  const approvals = commands.map((command, i) => c.approve(zsh(command), `exec-${i + 1}`));
+  const open = () => t.store.pendingPermissions().filter((p) => p.sessionId === 'w');
+  for (let i = 0; i < 50 && open().length < commands.length; i++) await tick(20);
+  assert.equal(open().length, commands.length, 'the approvals are on screen');
+  const shown = open().map((p) => String(p.input.command)).sort();
+  worker.setPaused(true, 'Martin');
+  const stop = await c.nextSent((m) => m.method === 'turn/interrupt');
+  const answers = await Promise.all(approvals.map((a) => a.answer()));
+  c.codexSays({ id: stop.id, result: {} });
+  c.codexSays({ method: 'turn/completed', params: { threadId: 'th-1', turn: { id: 't1', status: 'interrupted' } } });
+  for (let i = 0; i < 50 && t.store.getSession('w')!.status !== 'idle'; i++) await tick(20);
+  await tick(100);
+  worker.setPaused(false, 'Martin');
+  const next = await c.nextSent((m) => m.method === 'turn/start' && m.id !== turn.id);
+  await worker.stop('Stopped by Martin.', { endsWork: true });
+  return { said: next.params.input.map((i: any) => i.text).join('\n'), shown, answers };
+}
+
+test('Resume after Pause at an open Codex approval names that command as not run, withdrawn by the pause (issue #679)', async () => {
+  const { said, shown, answers } = await pauseAndResume(['echo one > first.txt']);
+  assert.ok(!answers.includes('accept'), 'the withdrawn command never ran');
+  // The command as its prompt showed it (the login-shell wrapper read off), named in the note as not run.
+  assert.deepEqual(shown, ['echo one > first.txt']);
+  assert.match(said, /The call `echo one > first\.txt` was waiting for approval then and did not run: the pause withdrew it\. Run it again if still needed\./);
+  // Not the running command's note for it: that one Codex read as "done" and skipped the command (the issue's evidence).
+  assert.doesNotMatch(said, /A command that was running then may still have finished/);
+  assert.match(said, /Martin paused you while you were working, and Ledung interrupted your turn there\..*pick up where you stopped/s);
+});
+
+test('Resume after Pause with no approval open keeps the running command note, naming nothing as not run (issue #679)', async () => {
+  const { said, shown } = await pauseAndResume([]);
+  assert.deepEqual(shown, [], 'no prompt was open');
+  assert.match(said, /Martin paused you while you were working, and Ledung interrupted your turn there\. A command that was running then may still have finished\. You are going on again now: pick up where you stopped\./);
+  assert.doesNotMatch(said, /did not run/);
+});
+
+test('Resume after Pause at two open Codex approvals names both as not run (issue #679)', async () => {
+  const { said, shown, answers } = await pauseAndResume(['echo one > first.txt', 'echo two > second.txt']);
+  assert.ok(!answers.includes('accept'), 'neither withdrawn command ran');
+  assert.deepEqual(shown, ['echo one > first.txt', 'echo two > second.txt']);
+  assert.match(said, /These were waiting for approval then and did not run, since the pause withdrew them: `echo (one|two) > (first|second)\.txt`; `echo (one|two) > (first|second)\.txt`\. Run them again if still needed\./);
+  assert.match(said, /`echo one > first\.txt`/);
+  assert.match(said, /`echo two > second\.txt`/);
+});
+
+test('Resume after Pause names an approval a usage stop was holding before its prompt as not run (self-check of #679, finding 1)', async () => {
+  let hold: { kind: 'five_hour'; percent: number; since: number; resetsAt: number | null } | null = null;
+  const t = setup({ usageHold: () => hold });
+  const worker = t.make('w');
+  t.store.updateSession('w', { status: 'idle' });
+  const c = await connect(worker);
+  void (worker as unknown as { readLoop(a: unknown): Promise<void> }).readLoop(c.conn);
+  // A turn that began after the usage stop: its approval is held in the gate, with no prompt.
+  hold = { kind: 'five_hour', percent: 95, since: Date.now() - 1000, resetsAt: null };
+  c.start.prompts.push('Write first.txt.');
+  const turn = await c.nextSent((m) => m.method === 'turn/start');
+  c.codexSays({ id: turn.id, result: { turn: { id: 't1' } } });
+  c.codexSays({ method: 'turn/started', params: { threadId: 'th-1', turn: { id: 't1', status: 'inProgress' } } });
+  beginTurn(worker);
+  t.store.updateSession('w', { status: 'running' });
+  const command = c.approve(zsh('echo one > first.txt'), 'exec-1');
+  await tick(150);
+  assert.equal(t.store.pendingPermissions().filter((p) => p.sessionId === 'w').length, 0, 'held, no prompt');
+  worker.setPaused(true, 'Martin');
+  const stop = await c.nextSent((m) => m.method === 'turn/interrupt');
+  // Codex drops the unanswered request with the turn (serverRequest/resolved), then ends the turn.
+  c.codexSays({ method: 'serverRequest/resolved', params: { threadId: 'th-1', requestId: command.rid } });
+  c.codexSays({ id: stop.id, result: {} });
+  c.codexSays({ method: 'turn/completed', params: { threadId: 'th-1', turn: { id: 't1', status: 'interrupted' } } });
+  for (let i = 0; i < 50 && t.store.getSession('w')!.status !== 'idle'; i++) await tick(20);
+  await tick(100);
+  assert.equal(c.answered(command.rid), false, 'never answered, so never run');
+  hold = null;
+  worker.releaseHeld();
+  worker.setPaused(false, 'Martin');
+  const next = await c.nextSent((m) => m.method === 'turn/start' && m.id !== turn.id);
+  const said = next.params.input.map((i: any) => i.text).join('\n');
+  assert.match(said, /The call `echo one > first\.txt` was waiting for approval then and did not run: the pause withdrew it\./);
+  assert.doesNotMatch(said, /A command that was running then may still have finished/);
+  await worker.stop('Stopped by Martin.', { endsWork: true });
+});
+
 test('Pause just after a Codex turn was sent, before Codex names it, interrupts that turn (self-check of #609, finding 2)', async () => {
   const t = setup();
   const worker = t.make('w');

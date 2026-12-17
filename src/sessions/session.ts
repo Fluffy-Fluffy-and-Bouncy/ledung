@@ -105,6 +105,8 @@ let kindDroppedExercised = false;
 let byHandExercised = false;
 /** The EXERCISED line of issue #150, once per run. */
 let subagentGrantExercised = false;
+/** The EXERCISED line of issue #679, once per run. */
+let pausedPromptExercised = false;
 /** A merge by GitHub's CLI (sensitive-suggestions.ts): a Codex manager's is never judged (#606). */
 const MERGE_RE = new RegExp(MERGE_PATTERN);
 /** The stale-tools note for a Codex worker (#606): Codex takes tools only when a thread starts, so a resume can't help. */
@@ -126,6 +128,21 @@ const HOOK_REQUEST = 'codex-hook:';
 function joinNotes(...notes: (string | undefined)[]): string | undefined {
   const given = notes.filter((n): n is string => !!n);
   return given.length ? given.join('\n') : undefined;
+}
+
+/**
+ * What a Codex session is told on Resume after Pause interrupted its turn (#609). A call whose approval prompt the
+ * pause withdrew never ran, and is named so: told only "may still have finished", a real Codex took it as done and
+ * skipped it (issue #679). A command that was running may have finished, as before.
+ */
+export function pausedTurnNote(by: string, withdrawn: readonly string[]): string {
+  const start = `${by} paused you while you were working, and Ledung interrupted your turn there.`;
+  const end = 'You are going on again now: pick up where you stopped.';
+  if (!withdrawn.length) return `${start} A command that was running then may still have finished. ${end}`;
+  const what = withdrawn.length === 1
+    ? `The call ${withdrawn[0]} was waiting for approval then and did not run: the pause withdrew it.`
+    : `These were waiting for approval then and did not run, since the pause withdrew them: ${withdrawn.join('; ')}.`;
+  return `${start} ${what} Run ${withdrawn.length === 1 ? 'it' : 'them'} again if still needed. Any other command that was running then may still have finished. ${end}`;
 }
 
 /**
@@ -2556,6 +2573,25 @@ export class Session {
   private async codexGate(toolName: string, asked: Record<string, unknown>, opts: PermissionOpts): Promise<PermissionAnswer> {
     // Judged as when it was first asked, so its prompt and any grant from it name the same command (self-check finding 4).
     if (opts.requestId && this.store.pendingPermissionByRequest(this.id, opts.requestId)) return this.onPermission(toolName, this.codexJudged(toolName, asked).input, opts);
+    // Not yet a prompt, but held by a pause or usage stop or in the grants: a Pause withdraws it too (self-check of #679).
+    const key = {};
+    this.gated.set(key, { call: judgedCall(toolName, this.codexJudged(toolName, asked).input), signal: opts.signal });
+    try {
+      return await this.codexGateChecks(toolName, asked, opts);
+    } finally {
+      this.gated.delete(key);
+      // Answered to Codex (allowed, refused, or its prompt decided or withdrawn): not one Codex dropped unanswered.
+      if (!opts.signal.aborted) this.gatePassed.add(key);
+    }
+  }
+
+  /** Codex requests in the gate (codexGate): the call each names, and its signal (aborted once Codex dropped it). */
+  private readonly gated = new Map<object, { call: string; signal: AbortSignal }>();
+  /** Requests the gate answered (codexGate): one still unanswered at a pause's interrupt, Codex drops (#679). */
+  private readonly gatePassed = new WeakSet<object>();
+
+  /** codexGate's checks, in the hook's order. */
+  private async codexGateChecks(toolName: string, asked: Record<string, unknown>, opts: PermissionOpts): Promise<PermissionAnswer> {
     const waitFrom = Date.now();
     await this.whilePaused();
     await this.whileHeld();
@@ -3593,6 +3629,13 @@ export class Session {
     if (!this.agent || this.stopping) return;
     this.pausedTurn = true;
     this.quietedReply = null;
+    // The prompts open now are the ones the interrupt withdraws (interrupt cancels them before it awaits anything), so
+    // those calls never ran; Codex read "may still have finished" as done and skipped one (issue #679).
+    const prompts = [...this.pending.values()].map((p) => judgedCall(p.toolName, p.input));
+    // Requests not yet answered in the gate (held by a usage stop, in the grants, before their prompt): the ones still
+    // unanswered when the interrupt is done Codex drops, so they don't run either (self-check of #679, finding 1).
+    // Not one an earlier pause's turn already dropped, still waiting on a usage stop (self-check of #679, round 2).
+    const inGate = [...this.gated].filter(([, g]) => !g.signal.aborted);
     let why: string | null = null;
     try {
       if (!(await this.interrupt())) why = 'no running turn was found';
@@ -3612,7 +3655,12 @@ export class Session {
     this.quietedReply = null;
     // Stopped meanwhile (self-check finding 3): no note about a pause that no longer applies.
     if (this.stopping) return;
-    this.store.addInbox(this.id, 'ledung', `${by} paused you while you were working, and Ledung interrupted your turn there. A command that was running then may still have finished. You are going on again now: pick up where you stopped.`);
+    const withdrawn = [...prompts, ...inGate.filter(([key]) => !this.gatePassed.has(key)).map(([, g]) => g.call)];
+    this.store.addInbox(this.id, 'ledung', pausedTurnNote(by, withdrawn));
+    if (withdrawn.length && !pausedPromptExercised) {
+      pausedPromptExercised = true;
+      exercisedLine('EXERCISED #679 a Codex resume note named the call the pause withdrew');
+    }
     this.deliver();
   }
 
