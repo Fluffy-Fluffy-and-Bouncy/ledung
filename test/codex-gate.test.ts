@@ -848,6 +848,53 @@ test('Resume after Pause names an approval a usage stop was holding before its p
   await worker.stop('Stopped by Martin.', { endsWork: true });
 });
 
+/**
+ * A profile MCP server's tool call (issue #610) passes the same gate as a command, so a Pause withdraws its prompt too
+ * and the resume note names it as not run (issue #679), under its Claude Code name; the code review of PR #698, round
+ * 4, asked whether the two meet. The ask as a real Codex 0.175.0 sent it (codex-mcp.test.ts, ECHO_ASK).
+ */
+test('Resume after Pause at an open Codex MCP tool ask names that tool call as not run (PR #698 with #679)', async () => {
+  const t = setup();
+  const worker = t.make('w');
+  t.store.updateSession('w', { status: 'idle' });
+  const c = await connect(worker);
+  void (worker as unknown as { readLoop(a: unknown): Promise<void> }).readLoop(c.conn);
+  c.start.prompts.push('Echo hello with the stand-in server.');
+  const turn = await c.nextSent((m) => m.method === 'turn/start');
+  c.codexSays({ id: turn.id, result: { turn: { id: 't1' } } });
+  c.codexSays({ method: 'turn/started', params: { threadId: 'th-1', turn: { id: 't1', status: 'inProgress' } } });
+  beginTurn(worker);
+  t.store.updateSession('w', { status: 'running' });
+  c.codexSays({ method: 'item/started', params: { item: { type: 'mcpToolCall', id: 'mcp-echo-1', server: 'standin', tool: 'echo', status: 'inProgress', arguments: { text: 'hello' } } } });
+  c.codexSays({
+    method: 'mcpServer/elicitation/request', id: 900,
+    params: {
+      threadId: 'th-1', turnId: 't1', serverName: 'standin', environmentId: null, mode: 'form',
+      _meta: { codex_approval_kind: 'mcp_tool_call', tool_name: 'echo', tool_description: 'Echoes the text it is given.', tool_params: { text: 'hello' } },
+      message: 'Allow the standin MCP server to run tool "echo"?', requestedSchema: { type: 'object', properties: {} },
+    },
+  });
+  const open = () => t.store.pendingPermissions().filter((p) => p.sessionId === 'w');
+  for (let i = 0; i < 50 && !open().length; i++) await tick(20);
+  // The positive branch: the ask reached the gate and is on screen under its Claude Code name.
+  assert.deepEqual(open().map((p) => p.toolName), ['mcp__standin__echo'], 'the MCP ask is on screen');
+  worker.setPaused(true, 'Martin');
+  const stop = await c.nextSent((m) => m.method === 'turn/interrupt');
+  const answer = await c.nextSent((m) => m.id === 900 && (m.result || m.error));
+  c.codexSays({ id: stop.id, result: {} });
+  c.codexSays({ method: 'turn/completed', params: { threadId: 'th-1', turn: { id: 't1', status: 'interrupted' } } });
+  for (let i = 0; i < 50 && t.store.getSession('w')!.status !== 'idle'; i++) await tick(20);
+  await tick(100);
+  worker.setPaused(false, 'Martin');
+  const next = await c.nextSent((m) => m.method === 'turn/start' && m.id !== turn.id);
+  const said = next.params.input.map((i: any) => i.text).join('\n');
+  await worker.stop('Stopped by Martin.', { endsWork: true });
+  assert.equal(answer.result?.action, 'decline', 'the withdrawn tool call never ran');
+  assert.equal(open().length, 0, 'the prompt went with the pause');
+  assert.match(said, /The call mcp__standin__echo was waiting for approval then and did not run: the pause withdrew it\. Run it again if still needed\./);
+  assert.doesNotMatch(said, /A command that was running then may still have finished/);
+});
+
 test('Pause just after a Codex turn was sent, before Codex names it, interrupts that turn (self-check of #609, finding 2)', async () => {
   const t = setup();
   const worker = t.make('w');
