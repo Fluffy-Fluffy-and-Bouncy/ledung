@@ -87,7 +87,7 @@ import { toWebp } from './webp.ts';
 import { checkLineComments, formatLineComments, lineCommentsMessage, openReviewFor, reviewAnswerWithComments } from '../shared/line-comments.ts';
 import { FLOW_SOURCE, Management, type LinkedMessage, type LinkedPort, type SettingsPort } from './management.ts';
 import { findTickets } from '../usage/links.ts';
-import { claudeEnvironment, RESUMED_EVENT, Session, type SessionOptions, type TurnGate } from './session.ts';
+import { claudeEnvironment, Session, type SessionOptions, type TurnGate } from './session.ts';
 import { ManagerTools } from './manager-tools.ts';
 import {
   checkContainerSignIn, checkSignIn, commandClaude, containerSignInHelp, dockerExecArgs, installHelp, runCommand, sdkClaudeBinary, shellFolder, loginHelp, shownSignIn, signInCommand, signInHelp, signInTerminalCommand, tokenCommand, tokenHelp,
@@ -3790,9 +3790,17 @@ export class SessionManager {
   private onHelperStatus(s: SessionInfo): void {
     // A turn that ended spoke for the step current then (its tools may have moved it on themselves).
     if (s.status === 'idle' && this.stepKey()) this.saidFor(this.stepKey());
-    // A resume Claude Code refused for want of the conversation (#716): a fresh one, not "Ended with an error".
-    if (s.status === 'ended' && conversationGone(s.endReason)) void this.helperFresh(s.id).catch((e: Error) => console.error(`Ledung Helper: ${e.message}`));
+    // A resume Claude Code refused for want of the conversation (#716): a fresh one, not "Ended with an error". Only as it
+    // ends: a later event of a Helper that was already ended so (a model change) starts nothing (self-check, finding 1).
+    const was = this.helperStatus.get(s.id);
+    this.helperStatus.set(s.id, s.status);
+    if (s.status === 'ended' && was !== undefined && was !== 'ended' && conversationGone(s.endReason)) {
+      void this.helperFresh(s.id).catch((e: Error) => console.error(`Ledung Helper: ${e.message}`));
+    }
   }
+
+  /** The Helper's status as its last event gave it, by session (#716). */
+  private helperStatus = new Map<string, SessionInfo['status']>();
 
   /** The Helper's fresh starts under way (#716), by session: the ended event and the resume that saw it share one. */
   private helperFreshing = new Map<string, Promise<void>>();
@@ -3807,8 +3815,8 @@ export class SessionManager {
 
   /**
    * The Helper's conversation can't be resumed: Claude Code has none by that id (#716). The same chat starts a fresh
-   * conversation, says so once, and what went in since the refused resume (the person's words, Ledung's messages)
-   * goes to it again, since the process that took it is gone. The rest of the chat stays on the page as it was.
+   * conversation, says so once, and what the refused process took (the person's words, Ledung's messages) goes to it
+   * again, ahead of what still waits; the rest of the chat stays on the page as it was.
    */
   private async startHelperFresh(id: string): Promise<void> {
     // The refused resume finishes first: its session is the one that ended.
@@ -3817,14 +3825,12 @@ export class SessionManager {
     // Only the Helper's current conversation, still ended on that refusal; a fresh one that never got an id is not retried.
     if (!info || info.project !== HELPER || info.status !== 'ended' || !conversationId(info) || !conversationGone(info.endReason)) return;
     if (this.closing || this.helperSession()?.id !== id) return;
-    const recent = this.store.listMessages(id, { limit: 200 });
-    const from = recent.map((m) => m.kind === 'event' && m.data?.text === RESUMED_EVENT).lastIndexOf(true);
-    const lost = from < 0 ? [] : recent.slice(from + 1).filter((m) => m.kind === 'user' && typeof m.data?.text === 'string');
-    const again = lost.map((m) => (Array.isArray(m.data.images) && m.data.images.length ? { text: m.data.text as string, images: m.data.images as string[] } : m.data.text as string));
+    // As they went in, from the process that took them; what it never took is still held (self-check, finding 2).
+    const again = this.live.get(id)?.inputTaken() ?? [];
     this.store.updateSession(id, { claudeSessionId: null });
     this.publish({ type: 'message', message: this.store.addMessage(id, 'event', { text: HELPER_FRESH_NOTE }) });
     // Already in the chat: held, so they go in without being shown twice (Session.deliver).
-    if (again.length) this.store.setHeldMessages(id, [...this.store.heldMessages(id), ...again]);
+    if (again.length) this.store.setHeldMessages(id, [...again, ...this.store.heldMessages(id)]);
     if (!exercised716) {
       exercised716 = true;
       exercisedLine('EXERCISED #716 the Helper started a fresh conversation in place of one Claude Code could not find');

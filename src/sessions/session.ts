@@ -13,7 +13,7 @@ import { connectHost, type ConnectionHandlers, type HostConnection } from '../ho
 import type { Runner } from '../runners/runner.ts';
 import type { SignInContext } from '../accounts/signin.ts';
 import { LOGIN_ENV } from '../accounts/store.ts';
-import type { Store, StoredRefusedCall } from '../store/store.ts';
+import type { HeldMessage, Store, StoredRefusedCall } from '../store/store.ts';
 import type { CodexModelInfo, UsageStopInfo } from '../shared/protocol.ts';
 import { promptUsageLine, windowName } from '../usage/stops.ts';
 import type { AttachedSource, CompactingInfo, McpServerInfo, PermissionDecision, PermissionMode, PullRequestInfo, QuestionInfo, ServerEvent, SessionInfo, StoredMessage } from '../shared/protocol.ts';
@@ -109,8 +109,6 @@ let byHandExercised = false;
 let subagentGrantExercised = false;
 /** A merge by GitHub's CLI (sensitive-suggestions.ts): a Codex manager's is never judged (#606). */
 const MERGE_RE = new RegExp(MERGE_PATTERN);
-/** The event a resume starts with; the Helper's fresh start (#716) reads what came after it. */
-export const RESUMED_EVENT = 'Session resumed.';
 /** The stale-tools note for a Codex worker (#606): Codex takes tools only when a thread starts, so a resume can't help. */
 
 export const CODEX_STALE_TOOLS_NOTE =
@@ -443,6 +441,11 @@ export class Session {
   private readonly attachTo: string | undefined;
   /** When this session's Claude Code process was launched; 0 when reattached to one launched before (restart_self, #597). */
   private readonly launchedAt: number;
+  /**
+   * The messages this process took, as they went in (a locked secret as Claude reads it, its images by name): the
+   * Helper's fresh start hands them to the next process when Claude Code refused this one's conversation (#716).
+   */
+  private readonly tookInput: HeldMessage[] = [];
   /** The chat was told a restart waits for a "!" command (restart_self, #597). */
   private restartWaitSaid = false;
   private readonly userName: string;
@@ -937,7 +940,7 @@ export class Session {
       this.store.resetHostSeq(this.id);
       // A new Claude Code process has nothing in the background and nothing scheduled yet.
       this.store.setIdleFacts(this.id, FRESH_FACTS);
-      this.record('event', { text: this.resume ? RESUMED_EVENT : 'Session started.' });
+      this.record('event', { text: this.resume ? 'Session resumed.' : 'Session started.' });
     }
     const handlers = {
       onLine: (seq: number, at: number, json: string) => this.onHostLine(seq, at, json),
@@ -3414,6 +3417,7 @@ export class Session {
     if (context) this.contextFor.set(userText, context);
     const input = this.withImages(userText, heldImages);
     this.pushInput(input.text, input.images);
+    this.tookInput.push(heldImages.length ? { text: userText, images: heldImages } : userText);
     this.lastActivity = Date.now();
     this.update({ status: 'running', queuedAt: null });
     this.beginTurn(trigger);
@@ -3474,6 +3478,11 @@ export class Session {
    * Starts a turn's input. A slash command (/clear) ends with a zero-turn result and nothing said before
    * it: that result is its end, not the empty one on resume, so it must not wait for another (#24).
    */
+  /** What this process took of the person's and Ledung's messages (#716), oldest first. */
+  inputTaken(): HeldMessage[] {
+    return [...this.tookInput];
+  }
+
   private pushInput(text: string, images: ImageBlock[] = []): void {
     if (text.startsWith('/')) this.awaitingResumeResult = false;
     this.input.push(text, {}, images);
@@ -3547,6 +3556,7 @@ export class Session {
       // Not pushInput: this joins the turn already running, whose resume guard must stay (review of #24).
       const input = this.withImages(sent.text, images);
       this.input.push(input.text, {}, input.images);
+      this.tookInput.push(images.length ? { text: sent.text, images } : sent.text);
       return;
     }
     const before = this.store.heldMessages(this.id);
