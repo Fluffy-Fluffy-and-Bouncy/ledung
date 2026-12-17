@@ -9,6 +9,9 @@ together, are in [CHANGELOG.md](CHANGELOG.md). Online: https://projectledung.com
 ([docs/changes/README.md](docs/changes/README.md)); `npm run publish:dev` and `npm run publish:public` fold them in
 here under the version they publish, and push the result to main.
 
+## v7.2 — 2026-12-17 09:39 CET
+- Typing a note in Waiting for you on a computer no longer scrolls the question; it stays where it was on every key (#704)
+
 ## v7.1 — 2026-12-17 08:30 CET
 - A Codex session paused while an approval prompt was open is told on Resume that the command did not run, naming it, so it runs it again instead of skipping it (#679)
 
