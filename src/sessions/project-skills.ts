@@ -98,8 +98,10 @@ const list = (skills: ProjectSkill[]) => skills.map((s) => s.name).join(', ');
 const folders = (agent: SkillAgent) => SKILL_FOLDERS[agent].join(', ');
 
 /** What a project's settings say of its skills: where they were found, which is the source, and what each agent gets. */
-export function skillSourceSummary(found: ProjectSkills, source: ProjectSkillSource = 'auto'): string {
+export function skillSourceSummary(found: ProjectSkills, source: ProjectSkillSource = 'auto', locked = false): string {
   const has = (a: SkillAgent) => (found[a].length ? `${AGENT_NAMES[a]}'s (${found[a].length} in ${[...new Set(found[a].map((s) => s.from))].join(', ')}: ${list(found[a])})` : '');
+  // A locked project gets no copies whatever it chooses (sessionSkillSource; self-check round 2, finding 2).
+  if (locked) return `This project is locked, so no skills are copied between agents, whatever is chosen here. Claude reads ${folders('claude')}, Codex ${folders('codex')}, each its own.`;
   if (source === 'off') return `Off: no skills are copied between agents. Claude reads ${folders('claude')}, Codex ${folders('codex')}, each its own.`;
   if (!found.claude.length && !found.codex.length) return `No project skills found (Claude's in ${folders('claude')}, Codex's in ${folders('codex')}).`;
   const gets = (a: SkillAgent) => {

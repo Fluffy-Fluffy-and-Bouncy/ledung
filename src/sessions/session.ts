@@ -1912,7 +1912,13 @@ export class Session {
    * copies it started with). `denied`: what the session is refused, kept out of the copies with the sensitive list.
    */
   private async deliverSkills(agent: SkillAgent, denied: readonly string[]): Promise<SkillCopy | null> {
-    if (this.projectSkillSource === null || this.attachTo || this.helper || (this.runner.kind ?? 'local') !== 'local') return null;
+    if (this.attachTo) return null;
+    if (this.projectSkillSource === null || this.helper || (this.runner.kind ?? 'local') !== 'local') {
+      // Nothing for it now, so none from an earlier start stays either: a project locked since keeps no copy outside its
+      // walls (self-check round 2, finding 1).
+      await fs.promises.rm(skillCopyDir(userDataDir(), this.id), { recursive: true, force: true });
+      return null;
+    }
     const delivered = skillsToDeliver(agent, await projectSkills(this.runner.cwd), this.projectSkillSource);
     // Called with none too, so a copy left from an earlier start goes.
     const copy = await copySkills(agent, delivered, skillCopyDir(userDataDir(), this.id), { denied, pathPatterns: this.sensitiveRules.pathPatterns ?? [] });

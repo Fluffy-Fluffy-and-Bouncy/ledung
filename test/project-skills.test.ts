@@ -98,6 +98,8 @@ test("the project's settings say where its skills are, which is the source and w
   assert.match(skillSourceSummary(both, 'claude'), /^Claude's skills are the source, by this project's setting: .*Codex sessions get copies of a at their start\.$/);
   assert.match(skillSourceSummary(both, 'off'), /^Off: no skills are copied between agents/);
   assert.match(skillSourceSummary(await projectSkills(folder({}))), /^No project skills found/);
+  // A locked project gets none, whatever is chosen, and the page says so (self-check round 2, finding 2).
+  for (const source of ['auto', 'claude', 'codex'] as const) assert.match(skillSourceSummary(both, source, true), /^This project is locked, so no skills are copied between agents/);
 });
 
 test('copies are made for a project on this computer, as its setting says; never for chats, the Ledung Helper, a container project or a locked one', () => {
@@ -273,6 +275,20 @@ test('a Codex session gets no copies when the project has none to give, has its 
     assert.equal(c.extra.skillRoots, undefined);
     assert.doesNotMatch(t.events(), /Skills from this project/);
     c.conn.close();
+  }
+});
+
+test('a start that copies nothing removes a copy left from an earlier one: a project locked since keeps none outside its walls', async () => {
+  const project = folder({ '.claude/skills/review/SKILL.md': skill('review', 'Reviews.'), '.agents/skills/deploy/SKILL.md': skill('deploy', 'Deploys.') });
+  for (const provider of ['codex', 'claude'] as const) {
+    // Locked since its last start: the manager gives no setting (sessionSkillSource), and the old copy is there.
+    const t = sessionIn(project, provider, null);
+    const old = skillCopyDir(userDataDir(), t.id);
+    fs.mkdirSync(path.join(old, 'review'), { recursive: true });
+    fs.writeFileSync(path.join(old, 'review', 'SKILL.md'), skill('review', 'Copied before the lock.'));
+    if (provider === 'codex') (await codexOpened(t)).conn.close();
+    else await t.priv.claudeStart({});
+    assert.equal(fs.existsSync(old), false, `${provider}: the old copy is gone`);
   }
 });
 

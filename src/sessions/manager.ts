@@ -3654,16 +3654,16 @@ export class SessionManager {
     // The project's own skills, for both agents (issue #610): what its settings show of their source, for each choice,
     // so the page shows the one picked before it is saved. On this computer only.
     const project = projectName ? this.projectStore.get(projectName)?.config : undefined;
-    const projectView = project?.runner === 'local' ? await this.projectSkillsView(project.path, project.skillSource ?? 'auto') : undefined;
+    const projectView = project?.runner === 'local' ? await this.projectSkillsView(project.path, project.skillSource ?? 'auto', isLocked(project)) : undefined;
     return { skills: skillsFromFiles(files), plugins: pluginIdsIn(texts), defaults: this.skillDefaults(), ...(projectView ? { project: projectView } : {}) };
   }
 
   /** A local project's skills for both agents and what its setting makes of them (issue #610). */
-  private async projectSkillsView(folder: string, source: ProjectSkillSource): Promise<ProjectSkillsView> {
+  private async projectSkillsView(folder: string, source: ProjectSkillSource, locked: boolean): Promise<ProjectSkillsView> {
     const found = await projectSkills(folder);
     return {
       claude: found.claude.map((s) => s.name), codex: found.codex.map((s) => s.name),
-      summaries: Object.fromEntries(ProjectSkillSourceSetting.options.map((o) => [o, skillSourceSummary(found, o)])) as ProjectSkillsView['summaries'],
+      summaries: Object.fromEntries(ProjectSkillSourceSetting.options.map((o) => [o, skillSourceSummary(found, o, locked)])) as ProjectSkillsView['summaries'],
       source,
     };
   }
