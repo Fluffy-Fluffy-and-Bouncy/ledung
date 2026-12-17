@@ -873,7 +873,12 @@ export class Session {
     if (!this.attachTo) {
       try {
         await this.runner.prepare();
-        if (this.provider === 'codex') await this.codexPreflight();
+        if (this.provider === 'codex') {
+          await this.codexPreflight();
+          // Its profile's settings file, here so a missing or broken one ends the start with its reason, as a Claude
+          // start's does (code review of PR #698, round 2, finding A).
+          await this.readSettingsFile();
+        }
       } catch (e) {
         this.record('event', { text: `Could not start: ${(e as Error).message}` });
         this.update({ status: 'ended', endedAt: Date.now(), endReason: (e as Error).message });
@@ -895,8 +900,7 @@ export class Session {
           if (this.airgap.sandbox) this.airgapTmp = makeAirgapTempFolder(airgapTempFolder(this.id));
         }
         // Read on every start and resume, so an edit is picked up; a missing file stops the start.
-        const file = this.profile?.settingsFile;
-        if (file) this.fileSettings = parseSettingsFile(file, await this.runner.readProjectFile(settingsFilePath(file)));
+        await this.readSettingsFile();
         // After the settings file: it and the project's own settings can sign a session in (review of #333).
         const settings = { ...this.profile?.settings as Record<string, unknown> | undefined, ...this.fileSettings };
         const signIn = await this.signInRefusal?.({ cwd: this.runner.cwd, settings });
@@ -1824,17 +1828,25 @@ export class Session {
     if (this.attachTo && !extra.reattachThread) throw new Error('The Codex thread this session ran is not known, so it cannot be reconnected.');
     // Its profile's MCP servers (issue #610), each tool asked; given at each thread's start, resume and clear.
     // Its deny rules from the profile's own settings and its settings file, the layer a Claude session gets them in.
-    // The file is read here, on every start, resume and reattach (code and test review of PR #698, finding 1): only a
-    // Claude start read it before. A missing or broken file stops the start, as a Claude one's does, rather than give
-    // the session tools the file takes away; a reattach reads it too, since a clear opens a new thread with them.
-    const file = this.profile?.settingsFile;
-    if (file) this.fileSettings = parseSettingsFile(file, await this.runner.readProjectFile(settingsFilePath(file)));
+    // A new start or resume read the file in start() (code and test review of PR #698, finding 1). A reattach reads it
+    // too, since a clear opens a new thread with its rules, but a file that can't be read doesn't end a running session
+    // (round 2, finding B): the transcript says why, and a later thread gets none of the profile's servers, never
+    // more than the file would have left it.
+    let fileProblem: string | null = null;
+    if (this.attachTo) {
+      try {
+        await this.readSettingsFile();
+      } catch (e) {
+        fileProblem = (e as Error).message;
+      }
+    }
     const denyOf = (settings: unknown) => {
       const deny = (settings as { permissions?: { deny?: unknown } } | undefined)?.permissions?.deny;
       return Array.isArray(deny) ? deny.filter((r): r is string => typeof r === 'string') : [];
     };
     const mcp = codexMcpServers(this.profile?.mcpServers, LEDUNG_SERVER, [...(this.profile?.disallowedTools ?? []), ...denyOf(this.profile?.settings), ...denyOf(this.fileSettings)]);
-    extra.mcpServers = mcp.servers;
+    extra.mcpServers = fileProblem ? {} : mcp.servers;
+    if (fileProblem) this.record('event', { text: `${fileProblem} This Codex session keeps running; a new thread (a clear) gets none of its profile's MCP servers until the file is fixed and the session restarted.` });
     if (!this.attachTo) this.noteCodexMcp(mcp);
     // A manager's commands pass Ledung's hook (issue #631). A reattached app-server keeps the hook it started with; the
     // state is written again here, so a Ledung restart keeps the list current.
@@ -1856,6 +1868,12 @@ export class Session {
       this.codexProgram ??= settings ? findCodex(settings.program) : null;
     }
     return { start, extra };
+  }
+
+  /** The profile's settings file (its settingsFile), read from the project folder; throws when it is missing or broken. */
+  private async readSettingsFile(): Promise<void> {
+    const file = this.profile?.settingsFile;
+    if (file) this.fileSettings = parseSettingsFile(file, await this.runner.readProjectFile(settingsFilePath(file)));
   }
 
   /** What the transcript says at a Codex start about its profile's MCP servers (issue #610), when it names any. */

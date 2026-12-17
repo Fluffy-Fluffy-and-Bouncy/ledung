@@ -25,6 +25,10 @@ import { profileChip } from '../web/src/profileChip.ts';
 import { removeTemp } from './temp.ts';
 import { refuseRealSignInStores } from './signin-stores.ts';
 import { WAIT_MS } from './limits.ts';
+import { fileURLToPath } from 'node:url';
+
+/** The stand-in Codex program (fixtures/fake-codex.mjs): a Session's start checks run against it. */
+const FAKE_CODEX = path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtures', 'fake-codex.mjs');
 
 /** The approval a real Codex 0.175.0 sent for the stand-in's `echo`, set to ask (2026-12-17). */
 const ECHO_ASK = {
@@ -89,23 +93,6 @@ test("what a profile takes from a Claude session's MCP tools it takes from a Cod
   }
   assert.deepEqual(codexMcpServers(profile, 'ledung', ['MCP__b__Drop']).servers.b!.disabled_tools, ['Drop'], 'without case, the tool as written');
   assert.ok('b' in codexMcpServers(profile, 'ledung', ['mcp__a__del*']).servers, "another server's wildcard leaves b");
-});
-
-test("a Codex session's profile takes tools away from it as from a Claude session: disallowedTools and settings' deny rules", async () => {
-  // And its settings file's deny rules, the same layer a Claude session gets them in: a file in the project, read by
-  // the session's own start (code and test review of PR #698, finding 1), never set on the session by hand.
-  fs.writeFileSync(path.join(projectRoot, 'codex-profile.json'), JSON.stringify({ permissions: { deny: ['mcp__standin__nuke'] } }));
-  const session = codexSession('m4', ProfileSetting.parse({
-    mcpServers: { standin: { command: 'node' }, gone: { command: 'node' } }, disallowedTools: ['mcp__gone'], settings: { permissions: { deny: ['mcp__standin__wipe'] } },
-    settingsFile: 'codex-profile.json',
-  }));
-  const c = await connectSession(session);
-  assert.deepEqual(c.thread.params.config.mcp_servers, { standin: { command: 'node', default_tools_approval_mode: 'prompt', disabled_tools: ['wipe', 'nuke'] } });
-  assert.match(said('m4'), /Left out: "gone", since the profile takes it away/);
-  c.conn.close();
-  // A settings file that is missing stops the start, as a Claude start's does, rather than give the tools it takes.
-  const missing = codexSession('m5', ProfileSetting.parse({ mcpServers: { standin: { command: 'node' } }, settingsFile: 'no-such-file.json' }));
-  await assert.rejects(connectSession(missing), /settings file no-such-file\.json was not found/);
 });
 
 test('nothing of an entry reaches Codex but where the server is: an extra field is not passed on', () => {
@@ -437,4 +424,82 @@ test("the page shows a Codex session's profile, as a Claude one's, saying what i
   assert.equal(profileChip({ profile: 'lean', provider: 'claude' })?.text, 'lean');
   assert.equal(profileChip({ profile: 'full', provider: 'codex' }), null);
   assert.equal(profileChip({ profile: null, provider: 'codex' }), null);
+});
+
+// ---------------------------------------------------------------- the profile's settings file, through the real start
+
+/**
+ * A Codex session whose start() runs for real against the stand-in Codex, up to the launch, which this test's runner
+ * refuses (no host is started here). `attach`: a session being reattached after a Ledung restart.
+ */
+function startableSession(id: string, profile: Profile, attach = false): { session: Session; internal: { codexStart(h: unknown): Promise<{ extra: CodexExtra }> } } {
+  const home = fs.mkdtempSync(path.join(projectRoot, 'codex-home-'));
+  store.createSession({ id, project: 'p', runner: 'local', title: 't', parentId: null, permissionMode: 'default', role: 'session', provider: 'codex', profile: 'lean' });
+  if (attach) store.updateSession(id, { threadId: 'th-9' });
+  const session = new Session({
+    info: store.getSession(id)!, store, publish: () => {}, userName: 'Simon', management: internals.management, away: new Away(store, () => {}), profile,
+    sensitive: { commandPatterns: [], pathPatterns: [], mcpTools: [] },
+    runner: {
+      kind: 'local', cwd: projectRoot, prepare: async () => {}, currentBranch: async () => null,
+      launchSpec: () => { throw new Error('no host in this test'); },
+      readProjectFile: (rel: string) => fs.promises.readFile(path.join(projectRoot, rel), 'utf8').catch(() => null),
+    } as never,
+    gate: { mayStart: () => true, started: () => {}, ended: () => {} },
+    ...(attach ? { attachTo: 'host-9' } : {}),
+    codex: { settings: () => ({ enabled: true, program: FAKE_CODEX, timeoutMinutes: 1, home }) as never, lockedFolders: () => [] },
+  });
+  return { session, internal: session as never };
+}
+
+/** Runs `f` with the stand-in Codex answering as signed in, its calls noted in the project's scratch folder. */
+async function withFakeCodex<T>(f: () => Promise<T>): Promise<T> {
+  const was = process.env.FAKE_CODEX_LOG;
+  process.env.FAKE_CODEX_LOG = path.join(projectRoot, 'fake-codex.log');
+  try {
+    return await f();
+  } finally {
+    if (was === undefined) delete process.env.FAKE_CODEX_LOG;
+    else process.env.FAKE_CODEX_LOG = was;
+  }
+}
+
+const TAKING = (settingsFile: string) => ProfileSetting.parse({
+  mcpServers: { standin: { command: 'node' }, gone: { command: 'node' } }, disallowedTools: ['mcp__gone'], settings: { permissions: { deny: ['mcp__standin__wipe'] } }, settingsFile,
+});
+
+test("a Codex session's start reads its profile's settings file: its deny rules take tools away, as from a Claude session", async () => {
+  // A file in the project, read by the session's own start() (code and test review of PR #698), never set by hand.
+  fs.writeFileSync(path.join(projectRoot, 'codex-profile.json'), JSON.stringify({ permissions: { deny: ['mcp__standin__nuke'] } }));
+  const { session, internal } = startableSession('f1', TAKING('codex-profile.json'));
+  await withFakeCodex(() => session.start().catch(() => {}));
+  assert.doesNotMatch(said('f1'), /Could not start/, 'the start got past its checks to the launch');
+  // What the thread would be given, from what start() read.
+  const { extra } = await internal.codexStart({});
+  assert.deepEqual(extra.mcpServers, { standin: { command: 'node', default_tools_approval_mode: 'prompt', disabled_tools: ['wipe', 'nuke'] } });
+  assert.match(said('f1'), /Left out: "gone", since the profile takes it away/);
+});
+
+test('a missing settings file ends a Codex start, saying why, as a Claude start does; a resume the same (code review of PR #698, round 2, finding A)', async () => {
+  for (const id of ['f2', 'f3']) {
+    const { session } = startableSession(id, TAKING('no-such-file.json'));
+    if (id === 'f3') (session as unknown as { resume: string }).resume = 'th-1';
+    await withFakeCodex(() => session.start());
+    const ended = store.getSession(id)!;
+    assert.equal(ended.status, 'ended', `${id}: ended, not left starting`);
+    assert.match(ended.endReason ?? '', /settings file no-such-file\.json was not found/, id);
+    assert.match(said(id), /Could not start: The profile's settings file no-such-file\.json was not found/, `${id}: the transcript says why`);
+  }
+});
+
+test("a reattach after Restart Ledung doesn't end a running Codex session over its settings file: it says why, and a new thread gets none of the profile's servers (finding B)", async () => {
+  // The positive branch: with the file there, a reattach gives the profile's servers, its rules applied.
+  fs.writeFileSync(path.join(projectRoot, 'codex-profile.json'), JSON.stringify({ permissions: { deny: ['mcp__standin__nuke'] } }));
+  const ok = startableSession('f4', TAKING('codex-profile.json'), true);
+  assert.deepEqual(Object.keys((await ok.internal.codexStart({})).extra.mcpServers ?? {}), ['standin']);
+  assert.doesNotMatch(said('f4'), /keeps running/);
+  // A file that can't be read: no throw, the transcript says so, and no server rather than ones the file would take.
+  const broken = startableSession('f5', TAKING('no-such-file.json'), true);
+  const { extra } = await broken.internal.codexStart({});
+  assert.deepEqual(extra.mcpServers, {});
+  assert.match(said('f5'), /settings file no-such-file\.json was not found in the project folder\. This Codex session keeps running; a new thread \(a clear\) gets none of its profile's MCP servers/);
 });
