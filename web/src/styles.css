@@ -2369,6 +2369,10 @@ button.link-button:hover:not(:disabled) { border: none; }
    its height free (scroll-padding), so what is scrolled or tabbed to never lands under it. */
 .req { max-width: 900px; margin: 0 auto; padding: 1rem 1rem 0; }
 .request-view .desk { scroll-padding-bottom: calc(var(--req-bar-h, 0px) + 0.5rem); }
+/* Not while the bar's note has the focus, at any width and with any pointer (#704): the caret is in the bar, so it
+   always lies in that room, and the browser brought it clear on every key, scrolling the question up to its end. The
+   phone rule below (#693) came from touch-only typing-answer, so a computer kept the old room. */
+.request-view .desk:has(.req-bar textarea:focus) { scroll-padding-bottom: 0; }
 .req-blocks { display: flex; flex-direction: column; gap: 0.75rem; min-width: 0; }
 .req-block { display: flex; flex-direction: column; gap: 0.5rem; background: var(--panel); border: 1px solid var(--border); border-radius: 8px; padding: 0.75rem 0.9rem; min-width: 0; }
 .req-block .block { margin: 0; }
