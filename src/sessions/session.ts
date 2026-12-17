@@ -40,7 +40,7 @@ import { projectRepo, type PullRequestPoller } from './pr-poll.ts';
 import { helperTools, type HelperHandlers } from './helper-tools.ts';
 import { helperInstructions, helperSkillAllowed } from './helper.ts';
 import { REFRESH_REQUESTER, instructionsFingerprint } from './instructions-refresh.ts';
-import { CONTEXT_TOOLS, instructions, LEDUNG_SERVER, LEDUNG_TOOLS, ledungTools, MCP_LIMIT_ENV, mcpLimitFor, BASICS_TOOLS, LEDUNG_SETTING_TOOLS, SETTINGS_CHANGE_RULE, SETTINGS_CHANGE_TOOLS, SETTINGS_TOOLS, USAGE_PUBLISH_TOOLS, USER_APPROVED_TOOLS, RUN_START_TOOLS, type BoardHandlers, type ManagerHandlers, type ProposeHandlers, type RunHandlers, type ToolHandlers } from './tools.ts';
+import { CONTEXT_TOOLS, instructions, LEDUNG_SERVER, LEDUNG_TOOLS, ledungTools, MCP_LIMIT_ENV, mcpLimitFor, BASICS_TOOLS, LEDUNG_SETTING_TOOLS, SETTINGS_CHANGE_RULE, SETTINGS_CHANGE_TOOLS, SETTINGS_TOOLS, USAGE_PUBLISH_TOOLS, USER_APPROVED_TOOLS, RUN_START_TOOLS, UPDATE_TOOLS, type BoardHandlers, type ManagerHandlers, type ProposeHandlers, type RunHandlers, type ToolHandlers } from './tools.ts';
 import type { Boards } from '../board/boards.ts';
 import { commandKinds, detaches, heavyKinds } from '../resources/commands.ts';
 import { RESOURCE_SOURCE, type ReserveArgs } from '../resources/book.ts';
@@ -307,9 +307,9 @@ export interface SessionOptions {
   /**
    * The Ledung Helper (docs/steps/ledung-helper.md): its own tools in place of every session and manager tool, Claude
    * Code's built-in tools cut to `builtInTools`, and a line at each prompt (the setup's step). `runStart`: its
-   * start_run's hook (#600).
+   * start_run's hook (#600); `update`: its update_ledung's (#717), which always asks.
    */
-  helper?:{ handlers: HelperHandlers; builtInTools: string[]; promptLine: () => string; runStart?: HelperRunStart } | null;
+  helper?:{ handlers: HelperHandlers; builtInTools: string[]; promptLine: () => string; runStart?: HelperRunStart; update?: HelperRunStart } | null;
   /** The project's sensitive patterns (the built-in ones always apply too). */
   sensitive?: Partial<SensitiveRules>;
   /** The managers' project tools run unasked instead of always going to the user (issue #37; opt-in of 2026-10-14). */
@@ -1621,6 +1621,20 @@ export class Session {
     return out('allow', 'Allowed by Ledung: a run whose steps start no session.');
   }
 
+  /** The PreToolUse hook's answer for the Ledung Helper's update_ledung (#717): never let through, only asked or refused. */
+  private async updateHook(raw: unknown): Promise<Record<string, unknown>> {
+    const out = (permissionDecision: 'ask' | 'deny', permissionDecisionReason: string) => ({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision, permissionDecisionReason } });
+    const update = this.helper?.update;
+    if (!update) return out('deny', 'Updating Ledung is not available here.');
+    try {
+      const decision = await update.decide(raw);
+      if ('deny' in decision) return out('deny', decision.deny);
+      return out('ask', `Sensitive: ${'ask' in decision ? decision.ask : update.rule(raw)}`);
+    } catch (e) {
+      return out('ask', `Ledung could not check this update (${(e as Error).message}), so it asks.`);
+    }
+  }
+
   /** What the settings hook makes of a call: by tool, usage_publish, set_project_basics or set_project_settings. */
   private settingsDecision(toolName: string, raw: unknown, note: boolean): ReturnType<Management['settingsChange']> {
     if (USAGE_PUBLISH_TOOLS.includes(toolName)) return this.management.usagePublishChange(this.id, raw, note);
@@ -2085,6 +2099,8 @@ export class Session {
           }
           // The helper's start_run (#600): asked only when the run's steps start sessions, refused when it can't start.
           if (this.helper && RUN_START_TOOLS.includes(toolName)) return await this.runStartHook(i.tool_input);
+          // The helper's update_ledung (#717): asked every time, refused when it can't run as asked.
+          if (this.helper && UPDATE_TOOLS.includes(toolName)) return await this.updateHook(i.tool_input);
           // The helper's project tools are checked before the person is asked: an approval that can't work is never shown.
           const projectProblem = this.helper ? this.management.helperProjectProblem(this.id, toolName, i.tool_input) : null;
           if (projectProblem) return { hookSpecificOutput: { hookEventName: 'PreToolUse' as const, permissionDecision: 'deny' as const, permissionDecisionReason: projectProblem } };
@@ -2750,6 +2766,8 @@ export class Session {
     if (SETTINGS_CHANGE_TOOLS.includes(toolName) && !('sensitive' in route)) route = { sensitive: { rule: this.settingsChangeRule(toolName, input) } };
     // The helper's start_run comes here only when its hook asked: the person's alone, never a grant's or a mode's (#600).
     if (this.helper?.runStart && RUN_START_TOOLS.includes(toolName) && !('sensitive' in route)) route = { sensitive: { rule: this.helper.runStart.rule(input) } };
+    // The helper's update_ledung (#717): the person's alone, never a grant's or a mode's.
+    if (this.helper?.update && UPDATE_TOOLS.includes(toolName) && !('sensitive' in route)) route = { sensitive: { rule: this.helper.update.rule(input) } };
     // A Codex manager's merge is never the judge's, whatever the project's list says (#606): the person's, or away mode's.
     if (!('sensitive' in route) && ownManager && this.provider === 'codex' && toolName === 'Bash' && typeof input.command === 'string' && MERGE_RE.test(input.command)) {
       route = { sensitive: { rule: 'a merge is never left to the judge of a Codex manager\'s calls' } };
@@ -3157,6 +3175,8 @@ export class Session {
       if (SETTINGS_CHANGE_TOOLS.includes(p.toolName)) this.noteApproved(p.toolName, p.input, this.store.getPermission(permissionId)?.sensitive ?? null);
       // The start the person allowed, so start_run may start exactly that one (#600).
       if (RUN_START_TOOLS.includes(p.toolName)) this.helper?.runStart?.approved(p.input);
+      // The update the person allowed, so update_ledung may run exactly that one (#717).
+      if (UPDATE_TOOLS.includes(p.toolName)) this.helper?.update?.approved(p.input);
       const updatedInput = decision.answers ? { ...p.input, answers: decision.answers } : p.input;
       // Not where the agent offers no "this session" (a Codex approval without one, #579): Allow once.
       const scope = decision.scope === 'session' && !p.sensitive && !p.noSession && !decision.answers ? 'session' : 'once';

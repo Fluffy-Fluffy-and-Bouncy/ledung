@@ -37,6 +37,10 @@ export interface HelperHandlers {
   /** Every setting, with its value and how to change it (docs/steps/ledung-helper.md, "Every setting"). */
   ledungSettings(): string;
   changeLedungSetting(input: { setting: string; value?: unknown; project?: string }): string;
+  /** The installed version and the one an update would install (#717). */
+  checkLedungUpdate(): Promise<string>;
+  /** Settings → About's update, only on the person's Allow on its approval card (#717). */
+  updateLedung(to: string): string;
 }
 
 const text = (t: string) => ({ content: [{ type: 'text' as const, text: t }] });
@@ -97,6 +101,12 @@ export function helperTools(who: string, h: HelperHandlers, describe?: DescribeT
       value: z.unknown().optional().describe('The new value, in the form ledung_settings gives; null clears it back to its default.'),
       project: z.string().min(1).optional().describe('For a project.* setting: the project.'),
     }, async (a) => safely(() => h.changeLedungSetting({ setting: a.setting, value: a.value, project: a.project }))) as never,
+    // Updating Ledung (#717): checked first, then run only on the person's Allow, which the tool checks again.
+    tool('check_ledung_update', `Check for an update to Ledung, as Settings → About does: the version installed, the newest on its update channel (or main, for Ledung run from a source folder), and whether an update can run here.`, {},
+      async () => safely(() => h.checkLedungUpdate())) as never,
+    tool('update_ledung', `Update Ledung, as Settings → About's Update does, only when ${who} asked for it: call check_ledung_update first and tell them the two versions. Ledung's approval card then asks ${who}, since the update restarts Ledung (sessions keep running); it runs only on their Allow, never unasked.`, {
+      to: z.string().trim().min(1).max(60).describe('The version (or commit) check_ledung_update named as the newest.'),
+    }, async (a) => safely(() => h.updateLedung(a.to))) as never,
     tool('list_projects', "List Ledung's projects: folder, settings and whether each one's manager runs; a locked project shows its name only.", {}, async () => safely(() => h.listProjects())) as never,
     tool('add_project', `Add an existing folder on this computer as a project. ${who} approves it on a card in this chat first. Its sensitive list starts with Ledung's suggestions.`, {
       ...projectFields,

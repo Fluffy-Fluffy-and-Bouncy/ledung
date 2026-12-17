@@ -11,7 +11,7 @@ import { LocalRunner } from '../src/runners/local-runner.ts';
 import { SessionManager } from '../src/sessions/manager.ts';
 import { openDatabase } from '../src/store/database.ts';
 import { Store } from '../src/store/store.ts';
-import { HELPER, type ServerEvent } from '../src/shared/protocol.ts';
+import { HELPER, type ServerEvent, type UpdateView } from '../src/shared/protocol.ts';
 import { markProblem, setupView, stepLine, type SetupFacts, type SetupState } from '../src/shared/setup.ts';
 import { basicsLoosening, setupPromptLine } from '../src/sessions/helper.ts';
 import { helperToolServer, type HelperHandlers } from '../src/sessions/helper-tools.ts';
@@ -92,8 +92,8 @@ const helperTools = () => Object.keys((helperToolServer('Simon', anyHelper).inst
 
 test('the helper has Ledung\'s settings tools only: no session, manager, board or question tool', () => {
   assert.deepEqual(helperTools(), [
-    'add_project', 'change_ledung_setting', 'create_project', 'ledung_settings', 'list_projects', 'project_settings', 'propose_workflow', 'reply', 'set_project_basics', 'set_project_settings',
-    'set_user_name', 'setup_status', 'setup_step', 'start_run', 'workflow_files', 'workflow_runs',
+    'add_project', 'change_ledung_setting', 'check_ledung_update', 'create_project', 'ledung_settings', 'list_projects', 'project_settings', 'propose_workflow', 'reply', 'set_project_basics', 'set_project_settings',
+    'set_user_name', 'setup_status', 'setup_step', 'start_run', 'update_ledung', 'workflow_files', 'workflow_runs',
   ]);
   // A project's runs are read and started (#600), never moved: no step, stop or answer tool.
   for (const t of ['flow_step', 'flow_status', 'flow_start', 'answer_question', 'forward_answer']) assert.ok(!helperTools().includes(t), t);
@@ -103,6 +103,9 @@ test('the helper has Ledung\'s settings tools only: no session, manager, board o
   }
   for (const t of ['setup_status', 'setup_step', 'set_user_name', 'reply', 'workflow_files', 'propose_workflow', 'workflow_runs']) assert.ok(LEDUNG_TOOLS.includes(`mcp__ledung__${t}`), t);
   assert.ok(!LEDUNG_TOOLS.includes('mcp__ledung__start_run'), 'start_run goes through its hook');
+  // Updating Ledung (#717): the check is unasked, the update never is.
+  assert.ok(LEDUNG_TOOLS.includes('mcp__ledung__check_ledung_update'));
+  assert.ok(!LEDUNG_TOOLS.includes('mcp__ledung__update_ledung') && !unaskedTool('mcp__ledung__update_ledung', USER_APPROVED_TOOLS), 'update_ledung goes through its hook');
 });
 
 // --- In a Ledung ---------------------------------------------------------------------------------------
@@ -522,4 +525,49 @@ test("a double tap sends the same words to the helper once (acceptance round 2, 
   store.addMessage(id, 'reply', { text: 'And this one?' });
   await manager.send(id, 'third-app');
   assert.deepEqual(calls, ['second-app', 'third-app', 'third-app']);
+});
+
+test("updating (#717): the helper says both versions, and Settings → About's update runs only on the person's Allow", async () => {
+  const { manager, store, run, hook, options, helper } = ledung();
+  // Settings → About's updater, as main.ts hands it over: an npm install of 3.14 whose channel offers 3.15.
+  let checked = false;
+  const runs: string[] = [];
+  const v = (): UpdateView => ({
+    available: false, npm: { version: '3.14.0' }, channel: 'public', canRestart: true, running: null, check: null, checkError: null, checking: false, steps: [], updating: false, refused: null, restarting: false,
+    npmCheck: checked ? { checkedAt: 't', channel: 'public', offered: '3.15.0', upToDate: false } : null,
+  });
+  manager.setUpdatePort({ view: v, check: async () => { checked = true; return v(); }, run: () => { runs.push('update'); return { ...v(), updating: true }; } });
+  const id = await helper();
+  // Before a check the hook refuses: the person is never asked about a version nobody saw.
+  assert.equal((await hook(id, 'update_ledung', { to: '3.15.0' })).decision, 'deny');
+  assert.match((await run(id, 'check_ledung_update')).text, /^Installed: v3\.14\. Newest: v3\.15\. Update channel: Public/);
+  // Asked, every time, naming both versions and the restart; the tool alone runs nothing.
+  const asked = await hook(id, 'update_ledung', { to: '3.15.0' });
+  assert.equal(asked.decision, 'ask');
+  assert.match(asked.reason, /^Sensitive: updating Ledung from v3\.14 to v3\.15; Ledung restarts when it is installed/);
+  const unasked = await run(id, 'update_ledung', { to: '3.15.0' });
+  assert.equal(unasked.error, true);
+  assert.match(unasked.text, /runs only on .*'s Allow .* nothing was updated/);
+  assert.deepEqual(runs, []);
+  // The person's Allow on the card, as the page sends it: then the update runs, once.
+  const o = await options(id);
+  const pending = o.canUseTool!('mcp__ledung__update_ledung', { to: '3.15.0' }, { signal: new AbortController().signal, toolUseID: 'tu-717' });
+  let card;
+  for (let i = 0; i < 100 && !card; i++) {
+    await new Promise((r) => setTimeout(r, 10));
+    card = store.pendingPermissions().find((p) => p.sessionId === id && p.toolName === 'mcp__ledung__update_ledung');
+  }
+  assert.ok(card, 'an approval card in the helper chat');
+  assert.match(String(card.sensitive), /updating Ledung from v3\.14 to v3\.15/);
+  manager.decide(card.id, { behavior: 'allow' });
+  assert.equal((await pending).behavior, 'allow');
+  const done = await run(id, 'update_ledung', { to: '3.15.0' });
+  assert.equal(done.error, false, done.text);
+  assert.match(done.text, /^Started updating Ledung from v3\.14 to v3\.15/);
+  assert.deepEqual(runs, ['update']);
+  // Used up: the same call again is refused.
+  assert.equal((await run(id, 'update_ledung', { to: '3.15.0' })).error, true);
+  assert.deepEqual(runs, ['update']);
+  // ledung_settings names what it can't change itself, with where.
+  assert.match((await run(id, 'ledung_settings')).text, /cannot change yourself[^\n]*\n(- .*: (Settings → |that project's page).*\n?)+$/);
 });

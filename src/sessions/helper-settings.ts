@@ -123,6 +123,31 @@ export const SECRET_SETTINGS: { id: string; label: string; open: string; where: 
 
 /** This browser's own: a card's button sets them in the person's browser (an apply card). */
 export const BROWSER_SETTINGS = ['theme', 'autocorrect', 'statusDot', 'archivedLink', 'compactSidebar', 'shortcuts', 'signInStart'] as const;
+/** Where the person changes each of their browser's own settings themselves (Settings' groups, web/src/settingsGroups.ts). */
+const BROWSER_WHERE: Record<typeof BROWSER_SETTINGS[number], { label: string; where: string }> = {
+  theme: { label: 'Appearance (dark or light)', where: 'Settings → Look & feel → Appearance' },
+  autocorrect: { label: 'Autocorrect', where: 'Settings → Look & feel → Typing' },
+  statusDot: { label: 'Status dot', where: 'Settings → Look & feel → Sidebar' },
+  archivedLink: { label: 'Show "Archived" in the sidebar', where: 'Settings → Look & feel → Sidebar' },
+  compactSidebar: { label: 'Compact sidebar', where: 'Settings → Look & feel → Sidebar' },
+  shortcuts: { label: 'Ledung icons on the Desktop and in the Start menu or Applications', where: 'Settings → Update & restart → Shortcuts' },
+  signInStart: { label: 'Start Ledung at sign-in', where: 'Settings → Update & restart → Start at sign-in' },
+};
+
+/**
+ * What the helper sees but can't change itself, each with where the person does (issue #717; Martin, 2026-12-17:
+ * "Any thing else in the settings that you can see but not do?"): secrets, their browser's own (an apply card only
+ * offers the button), and what stays the person's in the page.
+ */
+export function notYoursList(): string[] {
+  return [
+    ...SECRET_SETTINGS.map((s) => `- ${s.label} (a secret): ${s.where}`),
+    ...BROWSER_SETTINGS.map((id) => `- ${BROWSER_WHERE[id].label} (their browser's own; you can offer an apply card, they press it): ${BROWSER_WHERE[id].where}`),
+    "- Notifications and Install as app (their browser asks them itself): Settings → Notifications, and Settings → Look & feel → App",
+    "- Restart Ledung and Stop Ledung (after a change that needs a restart you show a Restart card; they press it): Settings → Update & restart",
+    "- Switching a project's lockdown off or down, and anything of a locked project: that project's page → Manager's powers",
+  ];
+}
 
 export const ALL_SETTINGS: SettingDef[] = [...CONFIG_SETTINGS, ...PAGE_SETTINGS, ...PROJECT_SETTINGS];
 
@@ -734,6 +759,9 @@ export function settingsList(ctx: SettingsCtx): string {
     "A project's (give project): " + PROJECT_SETTINGS.map((d) => `${d.id} (${d.value})`).join('; ') + '. Model, effort, mode, account, the agent its workers run on, grant, sensitive list, workflow, tiers, tickets: set_project_basics and set_project_settings.',
     `Their browser's own (an apply card): ${BROWSER_SETTINGS.map((id) => browserValues(id) ? `${id} (${browserValues(id)})` : id).join(', ')}. Notifications and Install as app: a link card to "settings" (the browser asks them itself).`,
     `Secrets, never through you (a link card): ${SECRET_SETTINGS.map((s) => s.label).join(', ')}.`,
+    'Updating Ledung: check_ledung_update, then update_ledung (their approval card asks them first; the update restarts Ledung).',
+    'What you see here but cannot change yourself, and where they change it:',
+    ...notYoursList(),
   ];
   return lines.join('\n');
 }
