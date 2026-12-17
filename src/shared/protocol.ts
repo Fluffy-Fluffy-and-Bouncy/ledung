@@ -1743,7 +1743,10 @@ export function parseWatch(text: string): PageEvent | null {
   return { type, sessionId };
 }
 
-/** One line of a side chat (issue #575): the person's words, Claude's reply, a read it did, a note sent to the asker, an error. */
+/**
+ * One line of a side chat (issue #575): the person's words, Claude's reply, a read it did, an error. 'note': a note sent to
+ * the asker before Use as answer replaced Send to asker (issue #713), still shown in older side chats.
+ */
 export interface SideChatMessage {
   id: number;
   at: number;
@@ -1762,6 +1765,8 @@ export interface SideChatInfo {
   askerId: string | null;
   /** What a reply is doing now: starting the fork, waiting for a free place, writing; null: nothing under way. */
   busy: 'starting' | 'waiting' | 'replying' | null;
+  /** The turn under way is Use as answer's hidden one (issue #713): the page says "Writing the answer…". */
+  answering: boolean;
   /** Where it forks from: the moment it asked, or (when that can't be found) its current state; null before the first message. */
   forkedAt: 'asked' | 'now' | null;
   /** The asker's context in tokens as Ledung last saw it: what the first message reads (a full cache miss). */
@@ -1769,6 +1774,17 @@ export interface SideChatInfo {
   /** Why it can't be used for this question, in plain words; null: it can. */
   unavailable: string | null;
   messages: SideChatMessage[];
+}
+
+/**
+ * What Use as answer gives the page (issue #713), checked against the question's form: the option picked per decision key
+ * (an ordinary question's one decision has key ""), only those the fork settled on; the sign-off, when it has one and the
+ * fork could tell; and a short answer text. The page puts them into the form; nothing is sent.
+ */
+export interface SideChatAnswer {
+  picks: Record<string, string>;
+  signOff: 'accept' | 'changes' | null;
+  text: string;
 }
 
 export type ServerEvent =

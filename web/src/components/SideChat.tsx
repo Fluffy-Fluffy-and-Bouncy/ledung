@@ -1,9 +1,10 @@
 // Ask about this (issue #575, docs/steps/side-chat.md): a side chat on a question, a read-only fork of the session that
-// asked it. Nothing starts until the person's first message; replies stream in; a note reaches the asker only through
-// Send to asker. On an answered question its messages stay, folded. Everything the fork wrote goes through Markdown,
-// never as HTML.
+// asked it. Nothing starts until the person's first message; replies stream in. It ends in one button, Use as answer
+// (issue #713), which has the fork write the answer into the question's own form; nothing reaches the asker until the
+// person sends that answer. On an answered question its messages stay, folded. Everything the fork wrote goes through
+// Markdown, never as HTML.
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
-import type { SideChatInfo, SideChatMessage } from '../../../src/shared/protocol.ts';
+import type { SideChatAnswer, SideChatInfo, SideChatMessage } from '../../../src/shared/protocol.ts';
 import { api } from '../api.ts';
 import { contextWords, onSideChat } from '../sideChat.ts';
 import { usePlainTyping } from '../usePlainTyping.ts';
@@ -48,19 +49,20 @@ export function SideChat(props: {
   nameOf: (sessionId: string) => string;
   userName: string;
   md: (text: string) => ReactNode;
+  /** Use as answer's result, for the question's form (issue #713). */
+  onAnswer: (answer: SideChatAnswer) => void;
 }) {
   const typing = usePlainTyping();
   const { questionId: id, open } = props;
   const [chat, setChat] = useState<SideChatInfo | null>(null);
   const [stream, setStream] = useState('');
   const [text, setText] = useState('');
-  const [note, setNote] = useState('');
-  const [noteOpen, setNoteOpen] = useState(false);
   const [err, setErr] = useState('');
+  const [answerErr, setAnswerErr] = useState('');
   const [sending, setSending] = useState(false);
+  const [answering, setAnswering] = useState(false);
   const list = useRef<HTMLDivElement>(null);
   const box = useRef<HTMLTextAreaElement>(null);
-  const noteBox = useRef<HTMLTextAreaElement>(null);
 
   useEffect(() => {
     let live = true;
@@ -76,7 +78,6 @@ export function SideChat(props: {
 
   // Every change of the text, the clearing after Send included, sizes the box again.
   useLayoutEffect(() => grow(box.current), [text, chat !== null]);
-  useLayoutEffect(() => grow(noteBox.current), [note, noteOpen]);
 
   // The newest line in view as replies come, within the list only (the page itself doesn't jump).
   const count = chat?.messages.length ?? 0;
@@ -89,7 +90,8 @@ export function SideChat(props: {
   const askerFull = chat.askerId ? props.nameOf(chat.askerId) : 'the session that asked';
   const asker = shortAsker(askerFull);
   const messages = chat.messages;
-  const busy = chat.busy !== null || sending;
+  const busy = chat.busy !== null || sending || answering;
+  // Sent with Send to asker, before Use as answer replaced it (issue #713): still shown in older side chats.
   const notes = messages.filter((m) => m.kind === 'note').length;
 
   const say = async (action: () => Promise<SideChatInfo>, after?: () => void) => {
@@ -109,20 +111,19 @@ export function SideChat(props: {
     if (!words || busy) return;
     void say(() => api.sideChatSend(id, words), () => setText(''));
   };
-  const sendNote = () => {
-    const words = note.trim();
-    if (!words || sending) return;
-    void say(() => api.sideChatNote(id, words), () => { setNote(''); setNoteOpen(false); });
-  };
-  // The note box in view and focused; on a phone the answer bar is below it, so it is kept clear of that (noticed item 4).
-  const showNote = () => {
-    noteBox.current?.focus({ preventScroll: true });
-    noteBox.current?.closest('.sc-note')?.scrollIntoView({ block: 'nearest' });
-  };
-  const toNote = (m: SideChatMessage) => {
-    setNote(m.text);
-    setNoteOpen(true);
-    setTimeout(() => showNote());
+  // The fork writes the answer; the page puts it into the form. A failure stays on the button and the form is untouched.
+  const useAsAnswer = async () => {
+    if (busy) return;
+    setErr('');
+    setAnswerErr('');
+    setAnswering(true);
+    try {
+      props.onAnswer(await api.sideChatAnswer(id));
+    } catch (e) {
+      setAnswerErr((e as Error).message);
+    } finally {
+      setAnswering(false);
+    }
   };
 
   const line = (m: SideChatMessage, last: boolean) => {
@@ -132,7 +133,7 @@ export function SideChat(props: {
       case 'claude':
         return (
           <div key={m.id} className="sc-msg claude">
-            <div className="sc-who"><span title={askerFull}>Claude (fork of {asker})</span>{open && chat.status === 'open' && <button className="small" title="Copy into the note to the asker, to edit" onClick={() => toNote(m)}>Use this</button>}</div>
+            <div className="sc-who"><span title={askerFull}>Claude (fork of {asker})</span></div>
             <div className="sc-text prose">{props.md(m.text)}</div>
           </div>
         );
@@ -167,7 +168,9 @@ export function SideChat(props: {
 
   const context = contextWords(chat.contextTokens);
   const forked = messages.some((m) => m.kind === 'claude' || m.kind === 'tool');
-  const waiting = chat.busy === 'waiting' ? 'Waiting for another side chat to finish…' : chat.busy === 'starting' ? (forked ? 'Starting…' : `Forking ${asker}'s conversation…`) : null;
+  // Use as answer's hidden turn shows no line in the chat (#713, Done 7); its button says "Writing the answer…".
+  const hidden = chat.answering || answering;
+  const waiting = chat.busy === 'waiting' ? 'Waiting for another side chat to finish…' : chat.busy === 'starting' && !hidden ? (forked ? 'Starting…' : `Forking ${asker}'s conversation…`) : null;
   return (
     <section className="req-block side-chat" aria-label="Ask about this">
       <h4 className="req-head">Ask about this</h4>
@@ -175,7 +178,7 @@ export function SideChat(props: {
         <>
           <p className="muted sc-intro">
             {chat.status === 'none'
-              ? <>A side chat with a copy of <span title={askerFull}>{asker}</span>'s conversation, as it was when it asked. It can only read, and the asker sees nothing of it unless you send a note.{context ? ` Your first message reads its ${context} of context.` : ''}</>
+              ? <>A side chat with a copy of <span title={askerFull}>{asker}</span>'s conversation, as it was when it asked. It can only read, and the asker sees nothing of it; <b>Use as answer</b> fills in your answer from it.{context ? ` Your first message reads its ${context} of context.` : ''}</>
               : <>Side chat with a copy of <span title={askerFull}>{asker}</span>'s conversation, read only.{chat.forkedAt === 'now' ? ' The moment it asked could not be found, so this copy is its conversation as it is now.' : ''}</>}
           </p>
           {(messages.length > 0 || stream || waiting) && (
@@ -183,7 +186,7 @@ export function SideChat(props: {
               {lines}
               {stream && <div className="sc-msg claude streaming"><div className="sc-who"><span title={askerFull}>Claude (fork of {asker})</span></div><div className="sc-text prose">{props.md(stream)}<span className="sc-cursor" aria-hidden="true" /></div></div>}
               {!stream && waiting && <div className="sc-tool">{waiting}</div>}
-              {!stream && !waiting && chat.busy === 'replying' && <div className="sc-tool">Reading…</div>}
+              {!stream && !waiting && chat.busy === 'replying' && !hidden && <div className="sc-tool">Reading…</div>}
             </div>
           )}
           <div className="sc-row">
@@ -191,20 +194,13 @@ export function SideChat(props: {
               value={text} onChange={(e) => { setText(e.target.value); grow(e.target); }} onKeyDown={(e) => keepKeys(e, send)} />
             <button className="primary" disabled={busy || !text.trim()} onClick={send}>Send</button>
           </div>
-          {chat.status === 'open' && (noteOpen ? (
-            <div className="sc-note">
-              <label className="lbl" htmlFor={`sc-note-${id}`}>Note to the asker (only this reaches {asker}; the question stays open)</label>
-              <div className="sc-row">
-                <textarea {...typing} ref={noteBox} id={`sc-note-${id}`} className="box sc-field" rows={1} value={note}
-                  onChange={(e) => { setNote(e.target.value); grow(e.target); }} onKeyDown={(e) => keepKeys(e, sendNote)} />
-                <button className="primary" disabled={sending || !note.trim()} onClick={sendNote}>Send to asker</button>
-              </div>
-              <button className="link sc-cancel" onClick={() => setNoteOpen(false)}>Cancel</button>
-            </div>
-          ) : (
-            <button className="link sc-open-note" onClick={() => { setNoteOpen(true); setTimeout(showNote); }}>Send a note to the asker…</button>
-          ))}
           {err && <p className="error" role="status">{err}</p>}
+          {chat.status === 'open' && forked && (
+            <div className="sc-answer">
+              <button disabled={busy} onClick={() => void useAsAnswer()}>{answering || chat.answering ? 'Writing the answer…' : 'Use as answer'}</button>
+              {answerErr ? <span className="error" role="alert">{answerErr}</span> : <span className="muted">Fills in your answer from this chat; nothing is sent.</span>}
+            </div>
+          )}
         </>
       )}
     </section>
