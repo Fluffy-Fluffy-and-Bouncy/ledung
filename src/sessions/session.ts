@@ -40,7 +40,7 @@ import { projectRepo, type PullRequestPoller } from './pr-poll.ts';
 import { helperTools, type HelperHandlers } from './helper-tools.ts';
 import { helperInstructions, helperSkillAllowed } from './helper.ts';
 import { REFRESH_REQUESTER, instructionsFingerprint } from './instructions-refresh.ts';
-import { CONTEXT_TOOLS, instructions, LEDUNG_SERVER, LEDUNG_TOOLS, ledungTools, MCP_LIMIT_ENV, mcpLimitFor, BASICS_TOOLS, LEDUNG_SETTING_TOOLS, SETTINGS_CHANGE_RULE, SETTINGS_CHANGE_TOOLS, SETTINGS_TOOLS, USAGE_PUBLISH_TOOLS, USER_APPROVED_TOOLS, RUN_START_TOOLS, UPDATE_TOOLS, type BoardHandlers, type ManagerHandlers, type ProposeHandlers, type RunHandlers, type ToolHandlers } from './tools.ts';
+import { CONTEXT_TOOLS, instructions, LEDUNG_SERVER, LEDUNG_TOOLS, ledungTools, MCP_LIMIT_ENV, mcpLimitFor, BASICS_TOOLS, LEDUNG_SETTING_TOOLS, SETTINGS_CHANGE_RULE, SETTINGS_CHANGE_TOOLS, SETTINGS_TOOLS, USAGE_PUBLISH_TOOLS, USER_APPROVED_TOOLS, RUN_START_TOOLS, UPDATE_TOOLS, type BoardHandlers, type ManagerHandlers, type ProposeHandlers, type ReachHandlers, type RunHandlers, type ToolHandlers } from './tools.ts';
 import type { Boards } from '../board/boards.ts';
 import { commandKinds, detaches, heavyKinds } from '../resources/commands.ts';
 import { RESOURCE_SOURCE, type ReserveArgs } from '../resources/book.ts';
@@ -83,7 +83,7 @@ import { SECRET_FOR_CLAUDE_START, SECRET_RULE, type SecretInfo } from '../shared
 import { conversationBefore } from './earlier.ts';
 import { attachSources, type SourceContext } from './sources.ts';
 import type { SessionRole, ShellBlock } from '../shared/protocol.ts';
-import { effortLevel, MODEL_CHOICES, type EffortLevel } from '../shared/protocol.ts';
+import { CHATS, effortLevel, MODEL_CHOICES, type EffortLevel } from '../shared/protocol.ts';
 import { exercisedLine } from '../platform/exercised.ts';
 import { CARRY_SCAN, carryText, personsLastWords } from './clear-carry.ts';
 import { alwaysOffer, askedMessage, callText, classifierReason, closeRefusalQuestions, declinedMessage, guardedWrite, heldMessage, MANAGER_DECLINED_TOOLS, ONCE_ACTION, ONCE_GRANT_MS, onceGrant, refusalOf, refusalQuestion, sameCall, saysBlocked } from './refusals.ts';
@@ -801,6 +801,18 @@ export class Session {
       unlinkComputer: (computer) => m.unlinkComputer(id, computer),
       inviteComputer: (owner, name) => m.inviteComputer(id, owner, name),
       usagePublish: (args) => m.usagePublish(id, args),
+    };
+  }
+
+  /** A chat's list_managers and message_manager (issue #725): a manager's, words only; none for any other session. */
+  private reachHandlers(): ReachHandlers | undefined {
+    const info = this.store.getSession(this.id)!;
+    if (info.project !== CHATS || info.role === 'manager') return undefined;
+    const m = this.management;
+    const id = this.id;
+    return {
+      listManagers: (computer) => m.listManagersEverywhere(id, computer),
+      messageManager: (to, text, computer) => (computer ? m.messageComputerManager(id, computer, to, text) : m.messageManager(id, to, text)),
     };
   }
 
@@ -1675,8 +1687,8 @@ export class Session {
    * What Ledung's instructions to this session are made of (tools.ts instructions()): read on every launch, and by the
    * refresh check (issue #546), so both say the same. `flow` decides what a failed read of the project's flow gives.
    */
-  private async instructionFacts(flow: (read: Promise<string | null>) => Promise<string | null>): Promise<Pick<ToolHandlers, 'userName' | 'role' | 'asksWhom' | 'grant' | 'colours' | 'workflow' | 'board' | 'airgap' | 'needRefusedCall'>> {
-    const role = this.store.getSession(this.id)!.role;
+  private async instructionFacts(flow: (read: Promise<string | null>) => Promise<string | null>): Promise<Pick<ToolHandlers, 'userName' | 'role' | 'asksWhom' | 'grant' | 'colours' | 'workflow' | 'board' | 'airgap' | 'chat' | 'needRefusedCall'>> {
+    const { role, project } = this.store.getSession(this.id)!;
     const manager = this.management.managerOf(this.id);
     return {
       // Here and not with the other handlers: its line is in the instructions, so the refresh check must see it as the
@@ -1693,6 +1705,8 @@ export class Session {
       workflow: workflowLines(this.workflow ? workflowInstructions(this.workflow, role) : null, this.flow ? await flow(this.flow()) : null),
       board: role === 'manager' ? this.boardHandlers() : undefined,
       airgap: !!this.airgap,
+      // A chat reaches managers here and on linked computers (issue #725); its line in the instructions says so.
+      chat: project === CHATS && role !== 'manager',
     };
   }
 
@@ -1749,6 +1763,7 @@ export class Session {
       keepFiles: (files) => this.management.keepFiles(this.id, files),
       withdraw: (id, reason) => this.withdraw(id, reason),
       manager: role === 'manager' ? this.managerHandlers() : undefined,
+      reach: this.reachHandlers(),
       runs: (this.runs ? await this.runs().catch(() => null) : null) ?? undefined,
       propose: role === 'manager' ? this.propose ?? undefined : undefined,
       self: role === 'manager' ? undefined : {
