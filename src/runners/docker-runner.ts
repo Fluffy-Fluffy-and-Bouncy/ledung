@@ -45,6 +45,42 @@ function configFolder(configDir: string | null): string {
   return configDir ? shellFolder(configDir) : '"${CLAUDE_CONFIG_DIR:-$HOME/.claude}"';
 }
 
+/** How long `docker inspect` may take before a start is refused as Docker not answering (issue #701). */
+export const INSPECT_TIMEOUT_MS = 20_000;
+
+/**
+ * Why `docker inspect` of `container` failed, in plain words (issue #701): every failure used to be "not found",
+ * which sent the person looking for a missing container while Docker Desktop's engine answered 500 to everything.
+ * `err` is execFile's error: `stderr`, and `killed` when the timeout stopped it.
+ */
+export function inspectFailure(container: string, err: unknown, timeoutMs = INSPECT_TIMEOUT_MS): string {
+  const e = (err ?? {}) as { stderr?: unknown; killed?: boolean; message?: unknown };
+  const stderr = typeof e.stderr === 'string' ? e.stderr : '';
+  if (!e.killed && /no such (object|container)/i.test(stderr)) {
+    return `The container "${container}" was not found. Is the dev container started?`;
+  }
+  const first = (s: string) => s.split(/\r?\n/).map((l) => l.trim()).find(Boolean) ?? '';
+  let said = e.killed ? `no answer within ${Math.round(timeoutMs / 1000)} s` : first(stderr) || first(typeof e.message === 'string' ? e.message : '') || 'it failed';
+  said = said.replace(/[.\s]+$/, '');
+  if (said.length > 200) said = `${said.slice(0, 199)}…`;
+  return `Docker isn't answering: ${said}${said.endsWith('…') ? '' : '.'} Restart Docker Desktop, then try again.`;
+}
+
+/**
+ * `docker inspect [args] container`'s output, with a timeout so a hung Docker refuses the start instead of hanging it;
+ * a failure is thrown as inspectFailure's words. `docker` is the command, replaced in tests.
+ */
+export async function inspectContainer(container: string, args: string[], opts: { maxBuffer?: number; timeoutMs?: number; docker?: string[] } = {}): Promise<string> {
+  const timeoutMs = opts.timeoutMs ?? INSPECT_TIMEOUT_MS;
+  const [file, ...pre] = opts.docker ?? ['docker'];
+  try {
+    const { stdout } = await run(file!, [...pre, 'inspect', ...args, container], { windowsHide: true, timeout: timeoutMs, ...(opts.maxBuffer ? { maxBuffer: opts.maxBuffer } : {}) });
+    return stdout.trim();
+  } catch (err) {
+    throw new Error(inspectFailure(container, err, timeoutMs));
+  }
+}
+
 export class DockerRunner implements Runner {
   readonly kind = 'docker';
   readonly cwd: string;
@@ -67,12 +103,7 @@ export class DockerRunner implements Runner {
   }
 
   async prepare(): Promise<void> {
-    let running: string;
-    try {
-      running = (await run('docker', ['inspect', '-f', '{{.State.Running}}', this.project.container], { windowsHide: true })).stdout.trim();
-    } catch {
-      throw new Error(`The container "${this.project.container}" was not found. Is Docker Desktop running, and is the dev container started?`);
-    }
+    const running = await inspectContainer(this.project.container, ['-f', '{{.State.Running}}']);
     if (running !== 'true') throw new Error(`The container "${this.project.container}" is not running.`);
     // `docker exec -w` into a missing folder fails with exit code 127 and no useful message (finding 4).
     try {
@@ -83,7 +114,7 @@ export class DockerRunner implements Runner {
     // Lockdown level B (issue #109): the container is the wall, so it is checked before every start.
     const lock = lockdownOf(this.project);
     if (lock.level === 'B') {
-      const { stdout } = await run('docker', ['inspect', this.project.container], { windowsHide: true, maxBuffer: 16 * 1024 * 1024 });
+      const stdout = await inspectContainer(this.project.container, [], { maxBuffer: 16 * 1024 * 1024 });
       const problem = containerProblem(JSON.parse(stdout), { container: this.project.container, folder: this.cwd, network: lock.dockerNetwork ?? null });
       if (problem) throw new Error(problem);
     }

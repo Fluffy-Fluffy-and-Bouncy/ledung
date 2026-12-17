@@ -2872,8 +2872,8 @@ export class LedungServer {
           throw new HttpError(400, (e as Error).message);
         }
       // Ask about this (issue #575, docs/steps/side-chat.md): a question's side chat, read with the sign-in like the question.
-      // Sending a message or a note needs Ledung's open page: the words are the person's, the fork reads project files
-      // on their plan, and a note reaches a session (a manager too) as their own words, which can allow a merge.
+      // Sending a message, or asking for the answer, needs Ledung's open page: the words are the person's and the fork reads
+      // project files on their plan.
       case 'GET questions/:id/side-chat':
         return sideChat(() => manager.sideChats.info(Number(id)));
       case 'POST questions/:id/side-chat': {
@@ -2881,11 +2881,10 @@ export class LedungServer {
         const body = await readJson(req);
         return sideChat(() => manager.sideChats.send(Number(id), String(body.text ?? ''), body.again === true));
       }
-      case 'POST questions/:id/side-note': {
+      // Use as answer (issue #713): the fork writes the answer, which the page puts into the question's form; nothing is sent.
+      case 'POST questions/:id/side-answer':
         this.requireOpenPage(req);
-        const body = await readJson(req);
-        return sideChat(() => manager.sideChats.note(Number(id), String(body.text ?? ''), !this.guard.isPublic(req)));
-      }
+        return sideChat(() => manager.sideChats.answer(Number(id)));
       case 'POST questions/:id/withdraw':
         manager.withdrawQuestion(Number(id));
         return;
