@@ -222,7 +222,10 @@ export function answerPrompt(who: string, q: QuestionInfo, m: RequestModel): str
         `- Pick what ${who} settled on in this side chat, decision by decision.`,
         // Issue #719: Simon asked the fork "what do you think we should do?", pressed Use as answer, and nothing was
         // picked; pressing the button without objecting is taking the recommendation.
-        `- If you recommended an option (or, for the sign-off, Accepted or Changes needed) and ${who} didn't disagree after it, pressing Use as answer is ${who} taking your recommendation: pick it.`,
+        `- If, in this side chat (in a reply to ${who}), you recommended an option (or, for the sign-off, Accepted or Changes needed) and ${who} didn't disagree after it, pressing Use as answer is ${who} taking your recommendation: pick it.`,
+        // Review of #719: the fork's history holds the ask_user call that made the question, with the asker's own pick
+        // (opinions, recommended, reviewer); read as "you recommended", it would be picked without Simon choosing it.
+        `- The question's own recommendation (the asker's pick in the question, its opinions or reviewer) isn't a recommendation ${who} took: only what you recommended in this side chat counts.`,
         `- If ${who} chose differently after your recommendation (for example "no, I'd rather a"), ${who}'s choice wins.`,
         `- If ${who} didn't decide and you recommended nothing for a decision or the sign-off, give null for it: never guess.`,
       ]
