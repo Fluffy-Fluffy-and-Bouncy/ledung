@@ -117,6 +117,7 @@ import { errorText, isStalePageError } from './pageError.ts';
 import { guardFor, heldRecently, noteHeld, setLeaveGuard, workflowFromHash, workflowHash } from './flowNav.ts';
 import { asideCount, badgeTitle, type WaitingFocus } from './waitingFocus.ts';
 import { accountChip, assistantName, composerTo } from './sessionAgent.ts';
+import { profileChip } from './profileChip.ts';
 
 /** Shown in a frame on another computer's page (issue #241): fixed for the page's life. */
 const IN_FRAME = inFrame();
@@ -1050,7 +1051,8 @@ const Sidebar = memo(function Sidebar(props: {
     const accounts = [{ name: '', label: "This computer's own login" }, ...(project?.runner === 'docker' ? [] : props.accounts.map((a) => ({ name: a.name, label: a.name })))];
     return groupActions(kind, !!project && !!props.workflows[name], all.every((n) => folded.includes(n)), accounts.length, !!props.codex?.enabled).map((a): MenuEntry => {
       // New session runs the project's own agent (issue #612), named to the server as always (pageStartProvider); the
-      // other agent is the second entry. No profile to choose for Codex: profiles are Claude Code's (issue #580).
+      // other agent is the second entry. A Codex one takes the project's profile for its role, which gives it its MCP
+      // servers (issue #610); no picker for it here.
       const codexProject = project?.agent === 'codex';
       const claudeSession = () => newSession(name, project?.profileNames ?? props.profiles);
       const codexSession = () => props.onStart(name, undefined, 'codex');
@@ -1396,6 +1398,7 @@ export function SessionView(props: {
   const { session, ledung, run } = props;
   const isHelper = session.project === HELPER;
   const chip = accountChip(session);
+  const profileChipOf = profileChip(session);
   // The step's card waits for the helper's words on that step (acceptance round 1, 6.4 and check 14): a step moved on
   // in the page shows its card once the helper has said the new step's message.
   const waitsForPersonNow = session.status === 'idle' || session.status === 'ended';
@@ -1611,10 +1614,8 @@ export function SessionView(props: {
             {chip ? <> · <span className="chip" title={chip.title}>{chip.text}</span></> : null}
             {session.model ? ` · ${session.model}` : ''}
             {effort ? <> · <span title={effort.hint}>{effort.text}</span></> : null}
-            {/* Profiles and Remote Control are Claude Code's; a Codex session has neither (issue #580). */}
-            {session.profile && session.profile !== 'full' && session.provider !== 'codex'
-              ? <> · <span className="chip" title="Its session profile: what it gets of your own plugins, MCP servers and tools">{session.profile}</span></>
-              : null}
+            {/* A Codex session's profile gives it its MCP servers (issue #610); Remote Control is Claude Code's (issue #580). */}
+            {profileChipOf ? <> · <span className="chip" title={profileChipOf.title}>{profileChipOf.text}</span></> : null}
             {session.backgroundTasks > 0 ? ` · ${session.backgroundTasks} background task(s)` : ''}
             {session.branch ? <> · <span className="mono">{session.branch}</span></> : null}
             {session.pr ? <> · <a href={session.pr.url} target="_blank" rel="noreferrer noopener" title={`${session.pr.title} — checks ${session.pr.checks}`}>{prLabel(session.pr)}</a></> : null}

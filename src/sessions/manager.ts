@@ -4479,7 +4479,6 @@ export class SessionManager {
     if (opts.permissionMode !== undefined && !PERMISSION_MODES.includes(opts.permissionMode)) throw new UserError(`Unknown permission mode "${opts.permissionMode}".`);
     const codex = opts.provider === 'codex';
     // What a Codex session can't take, refused before anything is made, as a project's Codex session is (start).
-    if (codex && opts.profile && opts.profile !== 'full') throw new UserError('Session profiles are Claude Code\'s; a Codex chat runs without one.');
     if (codex && opts.model && (MODEL_CHOICES as readonly string[]).includes(opts.model)) throw new UserError(`"${opts.model}" is a Claude model; a Codex chat takes one of Codex's models, or none for Codex's default.`);
     if (codex && opts.permissionMode && opts.permissionMode !== 'default') throw new UserError('A Codex chat has no permission modes: every command and file change it makes is asked.');
     if (codex && opts.account !== undefined && opts.account !== null && opts.account !== '' && opts.account !== DEFAULT_ACCOUNT) throw new UserError('A Codex chat signs in with the Codex account, not a Claude one.');
@@ -4611,8 +4610,8 @@ export class SessionManager {
     // A manager may run on Codex (#606). The Ledung Helper is not started here (its own start makes it, on Claude Code);
     // a Codex Helper is refused in the session's start (codexPreflight).
     if (provider === 'codex' && project.runner === 'docker') throw new UserError(`Codex sessions do not run in a container project yet.${why}`);
-    // Profiles, plugins and skills are Claude Code's (issue #580); so are its model names and permission modes.
-    if (provider === 'codex' && opts.profile && opts.profile !== 'full') throw new UserError(`Session profiles are Claude Code's; a Codex session runs without one.${why}`);
+    // Claude Code's model names and permission modes are its own (issue #580). A profile is taken: a Codex session gets
+    // its MCP servers, each tool asked (issue #610).
     if (provider === 'codex' && opts.model && (MODEL_CHOICES as readonly string[]).includes(opts.model)) throw new UserError(`"${opts.model}" is a Claude model; a Codex session takes one of Codex's models, or none for Codex's default.${why}`);
     if (provider === 'codex' && opts.permissionMode && opts.permissionMode !== 'default') throw new UserError(`A Codex session has no permission modes: every command and file change it makes is asked.${why}`);
     const effort = chosenEffort(opts.effort);

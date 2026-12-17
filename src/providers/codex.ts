@@ -32,6 +32,9 @@ import { sessionConfig } from './codex-profile.ts';
 import { CODEX_FALLBACK_DOCS } from './agent-instructions.ts';
 import { ledungHook } from './codex-hook.ts';
 import { CODEX_VERSIONS, codexVersionsText } from './codex-versions.ts';
+import { codexMcpStatus, elicitationAnswer, mcpToolApproval } from './codex-mcp.ts';
+import { exercisedLine } from '../platform/exercised.ts';
+import type { McpServerInfo } from '../shared/protocol.ts';
 
 /**
  * The Codex versions this provider speaks (research §4.6: app-server's protocol is per version; pin it), a list since
@@ -110,6 +113,11 @@ export interface CodexExtra {
    * lists it, and `held` called when Codex reports that it held a command, and once at the start for any left over.
    */
   hook?: { args: string[]; env: Record<string, string>; command: string; held: () => void };
+  /**
+   * The MCP servers its profile gives the session (issue #610, codexMcpServers): Codex's `mcp_servers`, every tool set
+   * to ask. Undefined: none.
+   */
+  mcpServers?: Record<string, Record<string, unknown>>;
   /** The system the session's commands run on (issue #634's Windows rules); undefined: this one. For tests. */
   platform?: NodeJS.Platform;
   /** Codex's folder grant on (issue #634); undefined: on Windows only (codexFolderGrant). For tests. */
@@ -542,6 +550,9 @@ export const selfReviewRefusal = (reviewer: unknown) =>
 /** JSON-RPC's "method not found", the answer to a request Ledung does not take. */
 const NOT_HANDLED = -32601;
 
+/** The EXERCISED line of issue #610, once per run: a Codex MCP tool call was asked through Ledung's gate. */
+let exercised610 = false;
+
 /** A running Codex session: the app-server behind the host, one thread. */
 export class CodexConnection implements AgentConnection {
   readonly provider = 'codex' as const;
@@ -673,7 +684,13 @@ export class CodexConnection implements AgentConnection {
       // And Codex's loader reads CLAUDE.md where a folder has no AGENTS.md (issue #605): one file for both agents.
       // And the folder grant (issue #634, CODEX_FOLDER_GRANT_FEATURE): a write a command asks for names its folders,
       // which Ledung checks (folderGrantProblem) before the person is asked.
-      config: { ...sessionConfig(this.extra.denied), project_doc_fallback_filenames: CODEX_FALLBACK_DOCS, ...(this.folderGrant ? { features: { [CODEX_FOLDER_GRANT_FEATURE]: true } } : {}) },
+      // And the profile's MCP servers (issue #610), first, so no key of Ledung's after them can be one of theirs; and
+      // Codex's `apps` off, the account's connectors, an MCP server no profile named (codex-mcp.ts).
+      config: {
+        mcp_servers: this.extra.mcpServers ?? {},
+        ...sessionConfig(this.extra.denied), project_doc_fallback_filenames: CODEX_FALLBACK_DOCS,
+        features: { apps: false, ...(this.folderGrant ? { [CODEX_FOLDER_GRANT_FEATURE]: true } : {}) },
+      },
       developerInstructions: [this.extra.instructions ? await this.extra.instructions() : this.start.tools.instructions, ...(this.platform === 'win32' ? [WINDOWS_WRITE_NOTE] : [])].join('\n\n'),
       ...(this.model ? { model: this.model } : {}),
       ...(withTools ? { dynamicTools: codexDynamicTools(this.start.tools) } : {}),
@@ -705,6 +722,15 @@ export class CodexConnection implements AgentConnection {
     if (m.method === 'hook/completed' && m.params?.run?.status === 'blocked') this.extra.hook?.held();
     if (m.method === 'item/started' && m.params?.item?.type === 'fileChange') this.patches.set(m.params.item.id, m.params.item.changes);
     if (m.method === 'item/fileChange/patchUpdated' && m.params?.itemId) this.patches.set(m.params.itemId, m.params.changes);
+    // An MCP call's item comes before its approval, which names only the server and the tool (issue #610).
+    // Each call of a tool on its own (self-check round 2): two at once keep two entries, the oldest asked first.
+    if (m.params?.item?.type === 'mcpToolCall' && (m.method === 'item/started' || m.method === 'item/completed')) {
+      const key = `${m.params.item.server}\u0000${m.params.item.tool}`;
+      const open = (this.mcpCalls.get(key) ?? []).filter((id) => id !== m.params.item.id);
+      if (m.method === 'item/started') open.push(m.params.item.id);
+      if (open.length) this.mcpCalls.set(key, open);
+      else this.mcpCalls.delete(key);
+    }
     // Codex settled a request itself (an interrupted turn): the prompt for it goes.
     if (m.method === 'serverRequest/resolved') this.answering.get(JSON.stringify(m.params?.requestId))?.abort();
     const shown = codexMessage(m, this.start.tools.name);
@@ -728,7 +754,7 @@ export class CodexConnection implements AgentConnection {
     const abort = new AbortController();
     this.answering.set(key, abort);
     try {
-      const result = await this.handle(m.method, m.params ?? {}, abort.signal);
+      const result = await this.handle(m.method, m.params ?? {}, abort.signal, key);
       // Not when Codex settled it itself, nor when Ledung let go (a restart): the host re-sends it to the next Ledung.
       if (!abort.signal.aborted) {
         this.write({ id: m.id, ...('error' in result ? { error: result.error } : { result: result.result }) });
@@ -740,7 +766,7 @@ export class CodexConnection implements AgentConnection {
     }
   }
 
-  private async handle(method: string, p: any, signal: AbortSignal): Promise<{ result: unknown } | { error: { code: number; message: string } }> {
+  private async handle(method: string, p: any, signal: AbortSignal, requestKey: string): Promise<{ result: unknown } | { error: { code: number; message: string } }> {
     switch (method) {
       case 'item/commandExecution/requestApproval': {
         const { decisions, choices } = approvalChoices(p.availableDecisions);
@@ -785,8 +811,39 @@ export class CodexConnection implements AgentConnection {
       }
       case 'item/tool/call':
         return { result: await this.callTool(p, signal) };
-      case 'mcpServer/elicitation/request':
-        return { result: { action: 'decline', content: null, _meta: null } };
+      case 'mcpServer/elicitation/request': {
+        // A tool call Codex asks about (issue #610: every profile server's tools are set to ask): through the gate, as a
+        // Claude session's MCP call, under its Claude Code name; Allow once only, as Codex keeps no grant for it here.
+        // Any other elicitation (a server asking the person for input) is declined, as before.
+        const call = mcpToolApproval(p);
+        // A server by Ledung's tools' own name would pass as them, unasked (unaskedTool): never one of theirs.
+        if (!call || call.server.toLowerCase() === this.start.tools.name.toLowerCase()) return { result: elicitationAnswer(false) };
+        // Only for a call Codex announced (self-check finding 4): a server's own elicitation could carry the same tag
+        // and name any tool, so one with no started call of that tool is declined unasked. After a Ledung restart the
+        // announcement is gone, and the waiting call is declined: the session is told at its next prompt.
+        // The oldest announced call not yet asked about, taken off the list as its ask is taken (code review of PR #698,
+        // finding 3): a later ask of the same tool is shown under its own call, never one already answered.
+        const callKey = `${call.server}\u0000${call.tool}`;
+        const waiting = this.mcpCalls.get(callKey) ?? [];
+        const itemId = waiting.shift();
+        if (waiting.length) this.mcpCalls.set(callKey, waiting);
+        else this.mcpCalls.delete(callKey);
+        if (!itemId) {
+          this.told.push(`Ledung declined the call of ${ledungToolName(call.server, call.tool)} unasked: Codex asked about it with no call of it under way (after a Ledung restart, ask again).`);
+          return { result: elicitationAnswer(false) };
+        }
+        const toolName = ledungToolName(call.server, call.tool);
+        if (!exercised610) {
+          exercised610 = true;
+          exercisedLine('EXERCISED #610 a Codex MCP tool call was asked through the session gate');
+        }
+        const answer = await this.start.onPermission(toolName, call.input, {
+          signal, decisionReason: call.message || undefined, requestId: `codex-mcp:${p.turnId ?? ''}:${requestKey}`,
+          toolUseID: itemId, choices: { session: false, denyEndsTurn: false },
+        });
+        this.tellDeclined(answer, `the call of ${toolName}`, signal);
+        return { result: elicitationAnswer(answer.behavior === 'allow') };
+      }
       default:
         // Network or folder grants, questions to the user and the rest: not offered by Ledung yet; Codex goes on without.
         return { error: { code: NOT_HANDLED, message: `Ledung does not answer ${method}.` } };
@@ -806,6 +863,9 @@ export class CodexConnection implements AgentConnection {
 
   /** What Ledung declined since the last prompt, and why (tellDeclined): said at the start of the next one. */
   private told: string[] = [];
+
+  /** The MCP calls announced and not yet asked about, oldest first, by server and tool (issue #610). */
+  private readonly mcpCalls = new Map<string, string[]>();
 
   /** A file change's changes, by item id, from item/started; its approval comes after it. */
   private readonly patches = new Map<string, unknown>();
@@ -889,6 +949,24 @@ export class CodexConnection implements AgentConnection {
     }
   }
 
+  /** The thread's MCP servers as Codex reports them (issue #610), every page of them. */
+  async mcpServers(): Promise<McpServerInfo[]> {
+    if (!this.threadId) throw new Error('The Codex thread has not started yet.');
+    const all: unknown[] = [];
+    let cursor: string | null = null;
+    do {
+      const r: any = await this.request('mcpServerStatus/list', { threadId: this.threadId, detail: 'toolsAndAuthOnly', ...(cursor ? { cursor } : {}) });
+      all.push(...(Array.isArray(r?.data) ? r.data : []));
+      cursor = typeof r?.nextCursor === 'string' && r.nextCursor ? r.nextCursor : null;
+    } while (cursor && all.length < 1000);
+    return codexMcpStatus(all);
+  }
+
+  /** Reloads the thread's MCP servers (issue #610): Codex starts them again at the next turn, all of them. */
+  async reloadMcpServers(): Promise<void> {
+    await this.request('config/mcpServer/reload', {});
+  }
+
   /** Whether a turn was found to interrupt (issue #609: a Pause that found none says so). */
   async interrupt(): Promise<boolean> {
     let turn = this.turnId;
@@ -939,7 +1017,7 @@ function approvalRequestId(p: any): string {
 
 export const codexProvider: AgentProvider<CodexExtra, CodexConnection> = {
   id: 'codex',
-  capabilities: { profiles: false, skills: false, remoteControl: false, mcpStatus: false, awayMode: true, lockdownB: false, docker: false, permissionModes: false },
+  capabilities: { profiles: true, skills: false, remoteControl: false, mcpStatus: true, awayMode: true, lockdownB: false, docker: false, permissionModes: false },
   async start(start: AgentStart, extra: CodexExtra): Promise<CodexConnection> {
     const { command, args } = commandFor(extra.program);
     const host = start.launch({

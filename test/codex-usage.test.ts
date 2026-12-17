@@ -250,8 +250,9 @@ test("a Codex session's model is one of Codex's own; its effort one Codex has; C
   assert.equal((await manager.setEffort('m1', 'high')).requestedEffort, 'high');
   // Only an effort its model takes (self-check finding 3).
   await assert.rejects(manager.setEffort('m1', 'medium'), (e: Error) => e instanceof UserError && /GPT-6 Luna takes low, high/.test(e.message));
-  // At the start: a profile, a Claude model or a permission mode is Claude Code's.
-  await assert.rejects(manager.start('p', 'x', { provider: 'codex', profile: 'lean' }), /profiles are Claude Code's/);
+  // At the start: a Claude model or a permission mode is Claude Code's. Changed by issue #610: a profile is taken, and
+  // checked as any session's (this config defines no "lean").
+  await assert.rejects(manager.start('p', 'x', { provider: 'codex', profile: 'lean' }), /no session profile named "lean"/);
   await assert.rejects(manager.start('p', 'x', { provider: 'codex', model: 'sonnet' }), /is a Claude model/);
   await assert.rejects(manager.start('p', 'x', { provider: 'codex', permissionMode: 'acceptEdits' }), /no permission modes/);
 });
