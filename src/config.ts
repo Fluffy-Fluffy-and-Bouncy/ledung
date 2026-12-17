@@ -9,6 +9,7 @@ import { EFFORT_LEVELS, PERMISSION_MODES, type EffortLevel, type PermissionMode 
 import { validateSensitive } from './sessions/sensitive.ts';
 import { ProfilesSetting, RoleProfilesSetting, validateProfiles } from './sessions/profiles.ts';
 import { SkillChoicesSetting } from './sessions/skills.ts';
+import { ProjectSkillSourceSetting } from './sessions/project-skills.ts';
 import { LockdownSetting } from './projects/lockdown.ts';
 import { COMPUTER_COLOURS, COMPUTER_NAME_MAX, type ComputerColour } from './shared/computers.ts';
 import { USAGE_REPO } from './shared/published-usage.ts';
@@ -342,6 +343,11 @@ const LocalProject = z.object({
   profiles: RoleProfilesSetting.optional(),
   /** Which of the user's own skills its manager and sessions get (#300); none: Settings' defaults. */
   skills: SkillChoicesSetting.optional(),
+  /**
+   * The source of its project skills (issue #610, project-skills.ts): which agent's skills are copied for the other
+   * agent's sessions; none: auto, each agent uses its own and gets what it lacks from the other's.
+   */
+  skillSource: ProjectSkillSourceSetting.optional(),
   /** Lockdown (issue #109): walled off from other projects' agents; none: off. */
   lockdown: LockdownSetting,
   signature: SignatureSetting,

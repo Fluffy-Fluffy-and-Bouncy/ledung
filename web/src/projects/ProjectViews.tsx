@@ -3,7 +3,7 @@
 // project's manager before it has started.
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import {
-  EFFORT_LEVELS, PERMISSION_MODES, type AccountInfoView, type BoardStatus, type ContainerInfoView, type FolderListingView, type PermissionMode, type ProfilesView, type ProjectInfo, type WorkflowCheckView,
+  EFFORT_LEVELS, PERMISSION_MODES, type AccountInfoView, type BoardStatus, type ContainerInfoView, type FolderListingView, type PermissionMode, type ProfilesView, type ProjectInfo, type ProjectSkillsView, type WorkflowCheckView,
 } from '../../../src/shared/protocol.ts';
 import { FILE_PATH_RULE, SUGGESTIONS, missingSuggestions, suggestionName, withSuggestions } from '../../../src/shared/sensitive-suggestions.ts';
 import { DEFAULT_TIERS } from '../../../src/shared/questions.ts';
@@ -300,7 +300,31 @@ function ProjectSkills(f: FieldProps & { project: string | undefined }) {
         <summary><span className="field-name">Skills</span>{list ? `: ${skillCounts(list, f.value.skills, list.defaults)}` : ''} <span className="muted">(which of your own skills its manager and sessions get; unchosen ones follow Settings)</span></summary>
         <SkillPicker list={list} error={error} value={f.value.skills} onChange={(skills) => f.onChange({ ...f.value, skills })} defaults={list?.defaults ?? {}} />
       </details>
+      {list?.project && <ProjectSkillSource {...f} view={list.project} />}
     </div>
+  );
+}
+
+/**
+ * The source of a project's own skills (issue #610): which agent's skills the other agent's sessions get copies of. Only
+ * for a project on this computer; it says what was found and what the choice does with it.
+ */
+function ProjectSkillSource(f: FieldProps & { view: ProjectSkillsView }) {
+  const choice = f.value.skillSource || 'auto';
+  return (
+    <Field name="Project skills" hint="(this project's own skills, for both agents: a session on the other agent gets copies at its start)">
+      {(id) => (
+        <>
+          <select id={id} value={f.value.skillSource} onChange={(e) => f.onChange({ ...f.value, skillSource: e.target.value as Settings['skillSource'] })}>
+            <option value="">Auto: each agent uses its own and gets the other's it lacks</option>
+            <option value="claude">Claude's (.claude/skills), copied for Codex sessions</option>
+            <option value="codex">Codex's (.agents/skills, .codex/skills), copied for Claude sessions</option>
+            <option value="off">Off: nothing copied</option>
+          </select>
+          <p className="muted">{f.view.summaries[choice]}</p>
+        </>
+      )}
+    </Field>
   );
 }
 

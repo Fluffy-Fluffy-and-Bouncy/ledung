@@ -46,6 +46,7 @@ import { commandKinds, detaches, heavyKinds } from '../resources/commands.ts';
 import { RESOURCE_SOURCE, type ReserveArgs } from '../resources/book.ts';
 import { FRESH_FACTS, pauseReason, waitingDeliveries, type IdleState } from './idle.ts';
 import { skillsFromFiles, skillsOff, withSkillsOff, type SkillChoices } from './skills.ts';
+import { copySkills, deliveryNote, projectSkills, skillCopyDir, skillsToDeliver, type ProjectSkillSource, type SkillAgent, type SkillCopy } from './project-skills.ts';
 import { withLearned, type LearnedTools } from './manager-tools.ts';
 import { needsPluginIds, parseSettingsFile, pluginIdsIn, profileOptions, settingsFilePath, type Profile } from './profiles.ts';
 import { workflowInstructions, type ProjectWorkflow } from './workflow.ts';
@@ -145,6 +146,9 @@ export function pausedTurnNote(by: string, withdrawn: readonly string[]): string
     : `These were waiting for approval then and did not run, since the pause withdrew them: ${withdrawn.join('; ')}.`;
   return `${start} ${what} Run ${withdrawn.length === 1 ? 'it' : 'them'} again if still needed. Any other command that was running then may still have finished. ${end}`;
 }
+
+/** The EXERCISED line of issue #610's skills, once per run: a session was given copies of the other agent's skills. */
+let skillsDeliveredExercised = false;
 
 /**
  * True for a subagent's call (the hook input's agent_id): a grant on the person's word never covers it, nor is used up
@@ -344,6 +348,11 @@ export interface SessionOptions {
   learnedTools?: { limit?: (installed: string[]) => LearnedTools | null; noteCalls?: (content: unknown) => void; noteInit?: (servers: unknown) => void };
   /** Which of the user's own skills it gets (#300); null or none: all of them (chats). */
   skills?: SessionSkills | null;
+  /**
+   * The project's skills setting (issue #610): the other agent's project skills it lacks are copied for it at each start
+   * (project-skills.ts). Null or none: nothing is copied (chats, the Ledung Helper, a container project).
+   */
+  projectSkills?: ProjectSkillSource | null;
   /** Remote Control's name in the Claude app, for a manager (#19); null: no Remote Control. */
   remoteControl?: string | null;
   /** The message boards, for a manager whose project has the board on (decision 9); the tools go to its project's board. */
@@ -575,6 +584,7 @@ export class Session {
   private readonly pluginsOff: string[];
   private readonly learnedTools: SessionOptions['learnedTools'];
   private readonly skills: SessionSkills | null;
+  private readonly projectSkillSource: ProjectSkillSource | null;
   /** The profile's settings file as read at this start or resume (#20 settingsFile). */
   private fileSettings: Record<string, unknown> | undefined;
   /** A turn is under way (between its start and its result). */
@@ -715,6 +725,7 @@ export class Session {
     this.pluginsOff = opts.pluginsOff ?? [];
     this.learnedTools = opts.learnedTools;
     this.skills = opts.skills ?? null;
+    this.projectSkillSource = opts.projectSkills ?? null;
     this.awaitingResumeResult = !!opts.resume && !opts.attachTo;
     this.openQuery = opts.query;
     this.board = opts.board ?? null;
@@ -1885,7 +1896,40 @@ export class Session {
       this.codexDenied = extra.denied ?? null;
       this.codexProgram ??= settings ? findCodex(settings.program) : null;
     }
+    // The project's Claude skills it lacks (issue #610), copied with its deny list kept out; a reattached app-server keeps
+    // the extra skill folder it was given (skills/extraRoots/set holds for its process).
+    const skills = await this.deliverSkills('codex', extra.denied ?? []);
+    if (skills?.folder) {
+      extra.skillRoots = [skills.folder];
+      extra.skillsRefused = (why) => this.record('event', { text: `Codex did not take the copied skills (${why}), so this session runs without them.` });
+    }
     return { start, extra };
+  }
+
+  /**
+   * The other agent's project skills this session lacks (issue #610, project-skills.ts), copied for it at a new process's
+   * start into Ledung's folder for it, rebuilt each time; null when none is delivered (a reattached process keeps the
+   * copies it started with). `denied`: what the session is refused, kept out of the copies with the sensitive list.
+   */
+  private async deliverSkills(agent: SkillAgent, denied: readonly string[]): Promise<SkillCopy | null> {
+    if (this.attachTo) return null;
+    if (this.projectSkillSource === null || this.helper || (this.runner.kind ?? 'local') !== 'local') {
+      // Nothing for it now, so none from an earlier start stays either: a project locked since keeps no copy outside its
+      // walls (self-check round 2, finding 1).
+      await fs.promises.rm(skillCopyDir(userDataDir(), this.id), { recursive: true, force: true });
+      return null;
+    }
+    const delivered = skillsToDeliver(agent, await projectSkills(this.runner.cwd), this.projectSkillSource);
+    // Called with none too, so a copy left from an earlier start goes.
+    const copy = await copySkills(agent, delivered, skillCopyDir(userDataDir(), this.id), { denied, pathPatterns: this.sensitiveRules.pathPatterns ?? [] });
+    const note = deliveryNote(agent, delivered, copy);
+    if (note) this.record('event', { text: note });
+    if (!copy.folder) return null;
+    if (!skillsDeliveredExercised) {
+      skillsDeliveredExercised = true;
+      exercisedLine(`EXERCISED #610 a ${agent === 'codex' ? 'Codex' : 'Claude'} session was given the other agent's project skills`);
+    }
+    return copy;
   }
 
   /** The profile's settings file (its settingsFile), read from the project folder; throws when it is missing or broken. */
@@ -2029,6 +2073,10 @@ export class Session {
         // The Ledung Helper's Skill loads only Ledung's own two skills (review of part 1, finding 3); any other is asked.
         unaskedTool(toolName, this.alwaysAsked) || (this.helper && toolName === 'Skill' && helperSkillAllowed(input)) ? Promise.resolve({ behavior: 'allow' as const, updatedInput: input }) : this.onPermission(toolName, input, opts),
     };
+    // What the session is refused (its data folder, the files of locked secrets, other projects' locked folders) stays
+    // out of the copies of the project's Codex skills (issue #610).
+    const skillCopy = await this.deliverSkills('claude', codexDenied(userDataDir(), this.codex?.lockedFolders() ?? []));
+    const plugins = [...this.ledungPlugins, ...(skillCopy?.folder ? [skillCopy.folder] : [])];
     const options: ClaudeExtra['options'] = {
       ...profile,
       settings: (attribution === undefined ? settings : { ...settings, attribution }) as Options['settings'],
@@ -2038,7 +2086,8 @@ export class Session {
       // settings, skills, commands or CLAUDE.md from its folder or above it (review of part 1, finding 3).
       ...(this.helper ? { tools: this.helper.builtInTools, settingSources: [] } : {}),
       // Ledung's own plugins (part 3e, #1577): passed for this session alone, whatever the profile turns off of the user's.
-      ...(this.ledungPlugins.length ? { plugins: [...(profile.plugins ?? []), ...this.ledungPlugins.map((p) => ({ type: 'local' as const, path: p }))] } : {}),
+      // And the project's Codex skills it lacks (issue #610), copied as a plugin of their own for this session alone.
+      ...(plugins.length ? { plugins: [...(profile.plugins ?? []), ...plugins.map((p) => ({ type: 'local' as const, path: p }))] } : {}),
       // The user's own Claude Code, or the SDK's copy when the config says "bundled" (issue #341).
       pathToClaudeCodeExecutable: this.programPath(),
       hooks: {
