@@ -9,6 +9,9 @@ together, are in [CHANGELOG.md](CHANGELOG.md). Online: https://projectledung.com
 ([docs/changes/README.md](docs/changes/README.md)); `npm run publish:dev` and `npm run publish:public` fold them in
 here under the version they publish, and push the result to main.
 
+## v7.1 — 2026-12-17 08:30 CET
+- A Codex session paused while an approval prompt was open is told on Resume that the command did not run, naming it, so it runs it again instead of skipping it (#679)
+
 ## v7 — 2026-12-16 23:18 CET
 The public release. Everything since v6: v6.1, v6.2, v6.3, v6.4, v6.5, v6.6, v6.7, v6.8, v6.9, v6.10, v6.11, v6.12, v6.13, v6.14, v6.15, v6.16, v6.17, v6.18, v6.19, v6.20, v6.21, v6.22, v6.23, v6.24, v6.25, v6.26, v6.27, v6.28, v6.29, v6.30, v6.31, v6.32, v6.33, v6.34, v6.35.
 
