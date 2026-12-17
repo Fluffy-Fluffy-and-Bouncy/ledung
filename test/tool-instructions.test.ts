@@ -58,10 +58,13 @@ test("a manager's instructions arrive whole: the limit covers them, standing gra
 test("a manager's environment raises Claude Code's limit to cover its instructions; a session's stays at the default with ordinary names", () => {
   const manager = instructions(handlers('manager'));
   assert.equal(claudeEnvironment({ PATH: 'p' }, undefined, manager)[MCP_LIMIT_ENV], String(manager.length));
-  // A managed session with ordinary names and colours off fits the default; the estimates rule (#254) took the rest of
-  // the room. The colour notation's lines (#537) raise it, as the design accepted, only as far as the text needs.
+  // A managed session with ordinary names and colours off fitted the default once the estimates rule (#254) took the
+  // rest of the room. The line saying it can't reach other computers (#725; Martin, 2026-12-17, Ledung question #2705:
+  // "a — Raise the two budgets") takes it past, as the colour notation's lines (#537) do: raised only as far as the text needs.
   const ordinary = { ...handlers('session'), userName: 'Simon', asksWhom: 'your manager "Manager: Project Ledung"' };
-  assert.equal(claudeEnvironment({ PATH: 'p' }, undefined, instructions({ ...ordinary, colours: false }))[MCP_LIMIT_ENV], '2048');
+  const plain = instructions({ ...ordinary, colours: false });
+  assert.ok(plain.length > 2048 && plain.length <= 2048 + 200, `a plain session's instructions are ${plain.length}`);
+  assert.equal(claudeEnvironment({ PATH: 'p' }, undefined, plain)[MCP_LIMIT_ENV], String(plain.length));
   const coloured = instructions(ordinary);
   assert.equal(claudeEnvironment({ PATH: 'p' }, undefined, coloured)[MCP_LIMIT_ENV], String(coloured.length));
   const long = instructions(handlers('session'));
