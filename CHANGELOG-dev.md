@@ -9,6 +9,10 @@ together, are in [CHANGELOG.md](CHANGELOG.md). Online: https://projectledung.com
 ([docs/changes/README.md](docs/changes/README.md)); `npm run publish:dev` and `npm run publish:public` fold them in
 here under the version they publish, and push the result to main.
 
+## v7.7 — 2026-12-17 14:57 CET
+- A chat can now list the managers on this computer and on linked computers and send them messages, marked as from that chat; the manager can answer each message once (#725)
+- A session with no way to reach another computer is told so, why and whom to ask, so it says that instead of guessing (#725)
+
 ## v7.6 — 2026-12-17 13:33 CET
 - The Ledung Helper can update Ledung when you ask: it says which version you have and which it would install, and updates only after you allow it on its approval card (#717)
 - Asked what it can see but not change, the Helper names each such setting (secrets, your browser's own, Restart and Stop, lockdown) with where you change it (#717)
