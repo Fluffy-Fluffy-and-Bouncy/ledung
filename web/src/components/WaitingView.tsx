@@ -560,6 +560,7 @@ function ReviewPage({ ctx, item, list, onAnswered }: { ctx: DeskContext; item: I
   const images = evidenceImages(evidence);
   const [shown, setShown] = useState<number | null>(null);
   const [noteFocus, setNoteFocus] = useState(0);
+  const [fill, setFill] = useState<{ text: string; verdict: 'accept' | 'changes' | null; n: number } | null>(null);
   const idx = list.findIndex((i) => i.q.id === q.id);
   const step = (d: number) => { const t = list[idx + d]; if (idx >= 0 && t) props.onOpenQuestion(t.q.id); };
 
@@ -647,9 +648,10 @@ function ReviewPage({ ctx, item, list, onAnswered }: { ctx: DeskContext; item: I
             <Suspense fallback={<p className="muted">Loading the diagrams…</p>}><FlowProposalView project={q.details.flowProject ?? project} id={q.details.flowProposal} /></Suspense>
           )}
           {evidence.length > 0 && <EvidenceBlock q={q} files={evidence} shown={shown} onShow={show} />}
-          <ReviewAnswer q={q} answeredBy={answeredBy} noteFocus={noteFocus} onAnswered={() => onAnswered(q.id)} />
-          {/* Ask about this (issue #575), as on the request page. */}
-          <SideChat questionId={q.id} open={q.status === 'open' && q.addressedTo === 'user'} nameOf={nameOf} userName={props.userName} md={(text) => <Markdown text={text} sessionId={q.sessionId} />} />
+          <ReviewAnswer q={q} answeredBy={answeredBy} noteFocus={noteFocus} onAnswered={() => onAnswered(q.id)} fill={fill ?? undefined} />
+          {/* Ask about this (issue #575), as on the request page; Use as answer fills the box above (#713). */}
+          <SideChat questionId={q.id} open={q.status === 'open' && q.addressedTo === 'user'} nameOf={nameOf} userName={props.userName} md={(text) => <Markdown text={text} sessionId={q.sessionId} />}
+            onAnswer={(a) => setFill((f) => ({ text: a.text, verdict: a.signOff, n: (f?.n ?? 0) + 1 }))} />
           <div className="keys">
             {q.status === 'open' && <span><kbd>N</kbd> note</span>}
             <span><kbd>←</kbd><kbd>→</kbd> previous / next</span><span><kbd>C</kbd> conversation</span><span><kbd>Esc</kbd> queue</span><span><kbd>S</kbd> sidebar</span>

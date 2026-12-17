@@ -362,8 +362,6 @@ export class SessionManager {
       store, publish: this.publish, userName: () => this.config.userName,
       unavailable: (q, asker) => this.sideChatUnavailable(q, asker),
       launchFor: (id, runId) => this.sideChatLaunch(id, runId),
-      // As the person's own message, like one typed in its chat (design, "Send to asker").
-      sendNote: (id, text, here) => this.send(id, text, here, undefined, true),
       contextOf: (id) => this.store.getSession(id)?.contextTokens ?? null,
       // A locked secret's value never reaches the page (issue #468), not even part of one mid-stream.
       blank: (text) => this.secrets?.blankUnfinished(text) ?? text,
@@ -5382,8 +5380,7 @@ ${firstMessage}`);
    * not through the public name, so it can name a manager's Settings action (issue #263).
    */
   /** images: names of images uploaded to this session (issue #128); only the person's own messages from the page carry them. */
-  /** quiet: a side chat's note (issue #575), whose own turn doesn't wake the manager (design point 6). */
-  async send(id: string, text: string, here = false, images?: unknown, quiet = false): Promise<void> {
+  async send(id: string, text: string, here = false, images?: unknown): Promise<void> {
     let names: string[] = [];
     if (images !== undefined && images !== null) {
       if (!this.store.getSession(id)) throw new UserError('No such session.');
@@ -5406,7 +5403,7 @@ ${firstMessage}`);
       if (last && !spokeSince && last.data?.text === text && Date.now() - last.at < 5000) return;
     }
     await this.resumeIfEnded(id);
-    this.liveSession(id).send(text, here, names, quiet);
+    this.liveSession(id).send(text, here, names);
   }
 
   /**

@@ -33,6 +33,11 @@ export function ReviewAnswer(props: {
   answeredBy: string;
   noteFocus: number;
   onAnswered: () => void;
+  /**
+   * Use as answer (issue #713): the side chat's answer, put in the box; its verdict, if it could tell, is the button
+   * marked and focused. `n` counts the presses, so the same answer twice fills it again. Nothing is sent.
+   */
+  fill?: { text: string; verdict: 'accept' | 'changes' | null; n: number };
 }) {
   const typing = usePlainTyping();
   const { q } = props;
@@ -42,6 +47,17 @@ export function ReviewAnswer(props: {
   const box = useRef<HTMLTextAreaElement>(null);
   const [focusAt] = useState(props.noteFocus);
   useEffect(() => { if (props.noteFocus !== focusAt) box.current?.focus(); }, [props.noteFocus]);
+  const accept = useRef<HTMLButtonElement>(null);
+  const changes = useRef<HTMLButtonElement>(null);
+  const fill = props.fill;
+  useEffect(() => {
+    if (!fill) return;
+    if (fill.text) setText(fill.text);
+    setErr('');
+    const to = fill.verdict === 'accept' ? accept.current : fill.verdict === 'changes' ? changes.current : box.current;
+    to?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+    to?.focus({ preventScroll: true });
+  }, [fill?.n]);
 
   const act = async (action: () => Promise<unknown>) => {
     setBusy(true);
@@ -87,9 +103,9 @@ export function ReviewAnswer(props: {
       <label className="muted rev-box-label" htmlFor={`rev-${q.id}`}>A note with Accept (optional), or what needs changing (required for Changes needed)</label>
       <textarea {...typing} id={`rev-${q.id}`} ref={box} className="box" placeholder={coarsePointer() ? 'Write here' : 'N to write, Esc to leave'} value={text} onChange={(e) => { setText(e.target.value); setErr(''); }} />
       <div className="send">
-        <button className="allow" disabled={busy} onClick={() => send('accept')}>Accept</button>
-        <button className="deny" disabled={busy} onClick={() => send('changes')}>Changes needed</button>
-        <span className="status" role="status">{err}</span>
+        <button ref={accept} className={`allow${fill?.verdict === 'accept' ? ' on' : ''}`} disabled={busy} onClick={() => send('accept')}>Accept</button>
+        <button ref={changes} className={`deny${fill?.verdict === 'changes' ? ' on' : ''}`} disabled={busy} onClick={() => send('changes')}>Changes needed</button>
+        <span className="status" role="status">{err || (fill?.verdict ? `From the side chat: ${fill.verdict === 'accept' ? 'Accept' : 'Changes needed'}. Check it, then press it to send.` : '')}</span>
       </div>
       <Withdraw busy={busy} onWithdraw={() => void act(() => api.withdrawQuestion(q.id))} />
     </section>

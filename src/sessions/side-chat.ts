@@ -9,8 +9,9 @@ import path from 'node:path';
 import { query as sdkQuery, type Options, type SDKUserMessage } from '@anthropic-ai/claude-agent-sdk';
 import { connectHost, hostsDir, type HostConnection } from '../host/client.ts';
 import type { Runner } from '../runners/runner.ts';
-import { conversationId, type QuestionInfo, type ServerEvent, type SideChatInfo, type StoredMessage } from '../shared/protocol.ts';
+import { conversationId, type QuestionInfo, type ServerEvent, type SideChatAnswer, type SideChatInfo, type StoredMessage } from '../shared/protocol.ts';
 import { isAskUser } from '../shared/quiet-reply.ts';
+import { requestModel, type RequestModel } from '../shared/requests.ts';
 import type { SideChatRow, Store } from '../store/store.ts';
 import { UsageRecorder, type SessionFacts } from '../usage/recorder.ts';
 
@@ -20,7 +21,11 @@ export const SIDE_CHAT_TOOLS = ['Read', 'Grep', 'Glob'];
 export const SIDE_CHAT_MAX = 3;
 /** How far a manager's passed-on question is followed back to the session that wrote it. */
 const ASKER_HOPS = 5;
-/** The longest message or note the person sends. */
+/** Claude Code's tool a turn with a JSON schema answers through (issue #713): allowed in Use as answer's turn only. */
+export const STRUCTURED_OUTPUT_TOOL = 'StructuredOutput';
+/** The longest answer text Use as answer puts into the form. */
+const ANSWER_TEXT_MAX = 4000;
+/** The longest message the person sends. */
 export const SIDE_CHAT_TEXT_MAX = 8000;
 /** How often a streaming reply is sent to the page. */
 const STREAM_EVERY_MS = 150;
@@ -139,9 +144,9 @@ export function sideChatSystem(who: string, questionId: number): string {
     // tried to write; so who it is comes first, here and in every user turn (firstPrompt, followUpPrompt).
     `You are a side chat (Ledung's "Ask about this"): a read-only copy of a session's conversation, forked when it asked question #${questionId}. You are not that session, and nothing you say reaches it. Its Ledung tools are gone on purpose; they didn't disconnect. ${who} is reading that question in Ledung's Waiting for you and asks you about it.`,
     `Explain plainly and briefly; ${who} may be on a phone. You can only read files (Read, Grep, Glob) inside the project folder. You can't change anything, run commands, ask questions, start sessions or message anyone, and you can't send anything to the session that asked yourself: don't offer to do things or try to.`,
-    // Issue #701: the fork told the person to type a note into the session's chat by hand, although the side chat
-    // has the two buttons for it.
-    `${who} can send that session a note from the side chat: you may suggest one, and ${who} presses **Use this** on your reply to copy it into the note, edits it, then presses **Send to asker**, and it reaches the session as ${who}'s own message. Never tell ${who} to type it into the session's chat by hand. A note doesn't answer the question; ${who} answers it in Waiting for you.`,
+    // Issue #701: the fork told the person to type a note into the session's chat by hand; since #713 the side chat ends
+    // in one button, Use as answer, which has you write the answer into the question's own form.
+    `When ${who} has made up their mind, they press **Use as answer** under the side chat: you are then asked to write the answer, and it goes into the question's own answer form for ${who} to check and send. Never tell ${who} to type anything into the session's chat by hand.`,
   ].join('\n');
 }
 
@@ -150,7 +155,7 @@ export function sideChatSystem(who: string, questionId: number): string {
  * passed over the appended system text. Only sent to the fork; the page shows the person's own words.
  */
 export function sideChatReminder(who: string): string {
-  return `[Side chat: you are a read-only copy of the session that asked, not that session. Your tools didn't disconnect: you only have Read, Grep and Glob, so don't try to write, run or send anything. To get something to the session that asked, suggest the note in a short reply and tell ${who} to press **Use this** on it, then **Send to asker**.]`;
+  return `[Side chat: you are a read-only copy of the session that asked, not that session. Your tools didn't disconnect: you only have Read, Grep and Glob, so don't try to write, run or send anything. Once ${who} has decided, they press **Use as answer**, which puts the answer into the question's own form.]`;
 }
 
 /** The first message: who the fork is, the question as the person sees it, then their words. */
@@ -163,11 +168,92 @@ export function followUpPrompt(who: string, text: string): string {
   return `${sideChatReminder(who)}\n\n${who}: ${text}`;
 }
 
-/** A failure in plain words for the side chat's box. */
-export function plainError(message: string): string {
+/** A failure in plain words for the side chat's box (`lead`: what couldn't be done). */
+export function plainError(message: string, lead = "The side chat couldn't reply"): string {
   if (/no conversation found|session.*not found|could not find.*session/i.test(message)) return "The asking session's conversation can't be found, so there is nothing to fork.";
   if (/not logged in|login|authenticat|401/i.test(message)) return `The fork couldn't sign in to Claude: ${message}`;
-  return `The side chat couldn't reply: ${message}`;
+  return `${lead}: ${message}`;
+}
+
+/** A decision's key as the fork is told it: an ordinary question's one decision has none (""). */
+const decisionName = (key: string) => (key === '' ? 'question' : key);
+
+/**
+ * The JSON schema of Use as answer's output (issue #713): one pick per decision with options, the sign-off when the
+ * question has one, and the text. A pick may be null (not settled), so nothing is forced.
+ */
+export function answerSchema(m: RequestModel): Record<string, unknown> {
+  const decisions = m.decisions.filter((x) => x.options.length);
+  const properties: Record<string, unknown> = {
+    text: { type: 'string', description: 'The answer text: what the person concluded or wants, short, as their answer to the session that asked.' },
+  };
+  if (decisions.length) {
+    properties.picks = {
+      type: 'array',
+      items: {
+        type: 'object',
+        properties: { decision: { type: 'string', enum: decisions.map((x) => decisionName(x.key)) }, option: { type: ['string', 'null'] } },
+        required: ['decision', 'option'],
+        additionalProperties: false,
+      },
+    };
+  }
+  if (m.signOff) properties.signOff = { type: ['string', 'null'], enum: ['accept', 'changes', null] };
+  return { type: 'object', properties, required: Object.keys(properties), additionalProperties: false };
+}
+
+/** Use as answer's hidden turn (issue #713): the question's form as the fork must fill it, and how. */
+export function answerPrompt(who: string, q: QuestionInfo, m: RequestModel): string {
+  const form: string[] = [];
+  for (const x of m.decisions) {
+    if (!x.options.length) continue;
+    const title = x.key === '' ? 'The question\'s options' : `Decision "${x.key}": ${x.title}`;
+    form.push(`${title} (decision "${decisionName(x.key)}"):\n${x.options.map((o) => `- option "${o.key}": ${o.label}`).join('\n')}`);
+  }
+  if (m.signOff) form.push('A sign-off: "accept" (Accepted) or "changes" (Changes needed). With "changes", the text says what to change.');
+  return [
+    `[Side chat: ${who} pressed **Use as answer**. Write ${who}'s answer to question #${q.id} from this side chat; it goes into the question's answer form, where ${who} checks it and sends it. Nothing is sent now, and this message isn't shown in the side chat.]`,
+    '',
+    form.length ? `The form:\n\n${form.join('\n\n')}` : 'The form has no options to pick: only the text.',
+    '',
+    'Fill it in:',
+    ...(form.length ? ['- Pick only what ' + who + ' settled on in this side chat. If ' + who + ' didn\'t settle a decision or the sign-off, give null for it: never guess.'] : []),
+    `- The text: what ${who} concluded or wants, in a few short sentences, written as ${who}'s answer to the session that asked. Add anything from the files you read that the session needs for it. Don't retell the conversation or repeat the picked option's name.`,
+    // Try-out of #713: Haiku's text said "the side chat cannot run git"; the session reading it knows of no side chat.
+    `- Never mention the side chat, a fork or copy, any button, or what you can or can't do here: the session reads it as ${who}'s own answer.`,
+    `- Write it in the language ${who} used in this side chat.`,
+    '',
+    'Give it as the structured output.',
+  ].join('\n');
+}
+
+/**
+ * What the fork wrote, checked against the form (issue #713): a pick for a decision the question doesn't have, or an
+ * option it doesn't offer, is left out (left unpicked); a sign-off only on a question that has one. `raw` is the
+ * structured output, or the reply's text when Claude Code gave none (a JSON object in it is read).
+ */
+export function parseAnswer(m: RequestModel, raw: unknown): SideChatAnswer {
+  let data = raw;
+  if (typeof data === 'string') {
+    const at = data.indexOf('{');
+    const end = data.lastIndexOf('}');
+    try {
+      data = at >= 0 && end > at ? JSON.parse(data.slice(at, end + 1)) : null;
+    } catch {
+      data = null;
+    }
+  }
+  const d = data && typeof data === 'object' && !Array.isArray(data) ? data as Record<string, unknown> : {};
+  const picks: Record<string, string> = {};
+  for (const p of Array.isArray(d.picks) ? d.picks : []) {
+    if (!p || typeof p !== 'object') continue;
+    const { decision, option } = p as Record<string, unknown>;
+    const x = m.decisions.find((y) => decisionName(y.key) === decision);
+    if (x && typeof option === 'string' && x.options.some((o) => o.key === option)) picks[x.key] = option;
+  }
+  const signOff = m.signOff && (d.signOff === 'accept' || d.signOff === 'changes') ? d.signOff : null;
+  const text = typeof d.text === 'string' ? d.text.trim().slice(0, ANSWER_TEXT_MAX) : '';
+  return { picks, signOff, text };
 }
 
 /** What a question's side chat hosts' ids start with (#575, code review of fix round 2). */
@@ -233,8 +319,6 @@ export interface SideChatDeps {
   /** What a fork of the session runs with; throws a readable error. */
   /** `runId`: the id this turn's fork runs under (sideChatRunId), never the asker's. */
   launchFor: (askerId: string, runId: string) => Promise<SideChatLaunch>;
-  /** Puts the note into the asker's conversation as the person's own message. */
-  sendNote: (askerId: string, text: string, here: boolean) => Promise<void>;
   /** The asker's context in tokens, as Ledung last saw it. */
   contextOf: (askerId: string) => number | null;
   /**
@@ -257,6 +341,8 @@ interface Running {
   stream: string;
   lastStream: number;
   streamTimer: NodeJS.Timeout | null;
+  /** Use as answer's turn (issue #713): its schema; nothing of it is shown or kept as a message. */
+  answer?: { schema: Record<string, unknown>; output: unknown };
 }
 
 /** Every question's side chat: started, sent to, ended. */
@@ -285,6 +371,7 @@ export class SideChats {
       status: row?.status ?? 'none',
       askerId,
       busy: run ? run.stage : null,
+      answering: !!run?.answer,
       forkedAt: row ? (row.forkAt ? 'asked' : 'now') : null,
       contextTokens: this.deps.contextOf(askerId),
       unavailable: row ? null : this.deps.unavailable(q, asker),
@@ -347,18 +434,60 @@ export class SideChats {
     const first = !row.forkId;
     const asked = askingQuestion(q, (id) => store.getQuestion(id));
     const prompt = first ? firstPrompt(this.deps.userName(), asked, words) : followUpPrompt(this.deps.userName(), words);
-    void this.inLine(run).then(() => (run.stopped ? undefined : this.turn(questionId, row!, run, prompt)))
+    void this.inLine(run).then(() => (run.stopped ? null : this.turn(questionId, row!, run, prompt)))
+      .then((failed) => { if (failed && !run.stopped) store.addSideChatMessage(questionId, 'error', plainError(failed)); })
       .catch((e) => { if (!run.stopped) store.addSideChatMessage(questionId, 'error', plainError((e as Error).message)); })
       .finally(() => {
-        this.running.delete(questionId);
         if (store.sideChatMessages(questionId).at(-1)?.kind !== 'error') this.typed.delete(questionId);
-        if (run.streamTimer) clearTimeout(run.streamTimer);
-        this.deps.publish({ type: 'sideChatStream', questionId, text: '' });
-        this.changed(questionId);
-        this.line.shift()?.();
+        this.done(questionId, run);
       });
     this.changed(questionId);
     return this.info(questionId);
+  }
+
+  /** A turn has ended: its place is free for the next one waiting. */
+  private done(questionId: number, run: Running): void {
+    this.running.delete(questionId);
+    if (run.streamTimer) clearTimeout(run.streamTimer);
+    this.deps.publish({ type: 'sideChatStream', questionId, text: '' });
+    this.changed(questionId);
+    this.line.shift()?.();
+  }
+
+  /**
+   * Use as answer (issue #713): one more turn of the fork, hidden, that writes the answer from the whole side chat as
+   * structured output, checked against the question's form. Nothing is sent and nothing is kept as a message: the page
+   * puts it into the form. A failure is thrown in plain words, for the button.
+   */
+  async answer(questionId: number): Promise<SideChatAnswer> {
+    const { store } = this.deps;
+    const q = this.openQuestion(questionId);
+    if (this.running.has(questionId)) throw new SideChatError('A reply is still coming: wait for it, then press Use as answer.');
+    const row = store.sideChat(questionId);
+    if (row?.status === 'ended') throw new SideChatError('This side chat has ended.');
+    if (!row?.forkId) throw new SideChatError('Ask something first: the answer is written from the side chat.');
+    const m = requestModel(q);
+    const run: Running = { stage: 'waiting', connection: null, close: null, stopped: false, stream: '', lastStream: 0, streamTimer: null, answer: { schema: answerSchema(m), output: undefined } };
+    this.running.set(questionId, run);
+    this.changed(questionId);
+    const lead = "Couldn't write the answer";
+    try {
+      await this.inLine(run);
+      if (run.stopped) throw new SideChatError('This side chat has ended.');
+      let failed: string | null;
+      try {
+        failed = await this.turn(questionId, row, run, answerPrompt(this.deps.userName(), q, m));
+      } catch (e) {
+        failed = (e as Error).message;
+      }
+      if (run.stopped) throw new SideChatError('This side chat has ended.');
+      if (failed) throw new SideChatError(plainError(failed, lead));
+      const out = parseAnswer(m, run.answer!.output);
+      if (!out.text && !Object.keys(out.picks).length && !out.signOff) throw new SideChatError(`${lead}: the fork gave nothing to put into the form.`);
+      return out;
+    } finally {
+      this.done(questionId, run);
+    }
   }
 
   /** Waits for a free place: at most SIDE_CHAT_MAX reply at once. */
@@ -374,18 +503,18 @@ export class SideChats {
     }));
   }
 
-  /** One turn of the fork: started in a host from the asker's launch, ended with its result. */
-  private async turn(questionId: number, row: SideChatRow, run: Running, prompt: string): Promise<void> {
+  /** One turn of the fork: started in a host from the asker's launch, ended with its result; what failed, or null. */
+  private async turn(questionId: number, row: SideChatRow, run: Running, prompt: string): Promise<string | null> {
     const { store } = this.deps;
     this.changed(questionId);
     // A host of its own per turn (the last one may still be closing); the earlier turns' logs go (code review note 1).
     const hostId = `${sideChatHostId(questionId)}-${Date.now()}`;
     const launch = await this.deps.launchFor(row.askerId, sideChatRunId(hostId));
-    if (run.stopped) return;
+    if (run.stopped) return null;
     const folder = launch.runner.cwd;
     const local = launch.runner.kind === 'local';
     const real = local ? realPathOrNull : null;
-    const problem = (name: string, input: unknown) => sideChatToolProblem(name, input && typeof input === 'object' ? input as Record<string, unknown> : {}, folder, real);
+    const problem = (name: string, input: unknown) => run.answer && name === STRUCTURED_OUTPUT_TOOL ? null : sideChatToolProblem(name, input && typeof input === 'object' ? input as Record<string, unknown> : {}, folder, real);
     const first = !row.forkId;
     const recorder = new UsageRecorder();
     recorder.startTurn('side-chat');
@@ -418,6 +547,7 @@ export class SideChats {
       ...(launch.settings ? { settings: launch.settings as Options['settings'] } : {}),
       systemPrompt: { type: 'preset', preset: 'claude_code', append: sideChatSystem(this.deps.userName(), questionId) },
       includePartialMessages: true,
+      ...(run.answer ? { outputFormat: { type: 'json_schema' as const, schema: run.answer.schema } } : {}),
       ...(launch.program ? { pathToClaudeCodeExecutable: launch.program } : {}),
       canUseTool: async (name, input) => {
         const why = problem(name, input);
@@ -454,11 +584,15 @@ export class SideChats {
         }
         if (m.type === 'system' && m.subtype === 'init' && first && typeof m.session_id === 'string' && !store.sideChat(questionId)?.forkId) {
           store.setSideChatFork(questionId, m.session_id);
+        } else if (run.answer) {
+          // Use as answer's turn shows nothing (issue #713, Done 7): only its result is read.
+          if (m.type === 'result' && !m.is_error && m.subtype === 'success') run.answer.output = m.structured_output ?? m.result;
         } else if (m.type === 'stream_event' && !m.parent_tool_use_id) {
           this.streamed(questionId, run, m.event);
         } else if (m.type === 'assistant' && !m.parent_tool_use_id) {
           this.assistant(questionId, run, m, folder);
-        } else if (m.type === 'result') {
+        }
+        if (m.type === 'result') {
           if (m.is_error || m.subtype !== 'success') failed = Array.isArray(m.errors) && m.errors.length ? m.errors.join('; ') : typeof m.result === 'string' && m.result ? m.result : m.subtype;
           resultSeen();
           break;
@@ -476,7 +610,7 @@ export class SideChats {
         // Already closed.
       }
     }
-    if (failed && !run.stopped) store.addSideChatMessage(questionId, 'error', plainError(failed));
+    return failed;
   }
 
   /** A streamed piece of the reply: the text so far, sent to the page now and then. */
@@ -505,24 +639,6 @@ export class SideChats {
     run.stream = '';
     this.deps.publish({ type: 'sideChatStream', questionId, text: '' });
     if (text || blocks.some((b) => b?.type === 'tool_use')) this.changed(questionId);
-  }
-
-  /**
-   * Send to asker (#575 check 7): the person's note goes into the asking session's conversation as their own message.
-   * Only the note reaches it; the question stays open.
-   */
-  async note(questionId: number, text: string, here: boolean): Promise<SideChatInfo> {
-    this.openQuestion(questionId);
-    const row = this.deps.store.sideChat(questionId);
-    if (!row) throw new SideChatError('Ask something first: the note goes with a side chat.');
-    if (row.status === 'ended') throw new SideChatError('This side chat has ended.');
-    const words = text.trim();
-    if (!words) throw new SideChatError('The note is empty.');
-    if (words.length > SIDE_CHAT_TEXT_MAX) throw new SideChatError(`The note is longer than ${SIDE_CHAT_TEXT_MAX} characters.`);
-    await this.deps.sendNote(row.askerId, `From ${this.deps.userName()}, after a side chat about your question #${questionId}:\n\n${words}`, here);
-    this.deps.store.addSideChatMessage(questionId, 'note', words);
-    this.changed(questionId);
-    return this.info(questionId);
   }
 
   /** Ends a question's side chat (answered, withdrawn, its asker archived): a running reply is stopped. */
