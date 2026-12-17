@@ -240,7 +240,6 @@ export function resumedState(info: SessionInfo): {
 let exercised425 = false;
 let exercised96 = false;
 let exercised160 = false;
-let exercised716 = false;
 
 /** How long the sidebar's read of which projects have a flow waits for one project (a container's docker exec). */
 const WORKFLOWS_READ_MS = 5000;
@@ -3856,10 +3855,6 @@ export class SessionManager {
     this.publish({ type: 'message', message: this.store.addMessage(id, 'event', { text: HELPER_FRESH_NOTE }) });
     // Already in the chat: held, so they go in without being shown twice (Session.deliver).
     if (again.length) this.store.setHeldMessages(id, [...again, ...this.store.heldMessages(id)]);
-    if (!exercised716) {
-      exercised716 = true;
-      exercisedLine('EXERCISED #716 the Helper started a fresh conversation in place of one Claude Code could not find');
-    }
     await this.resume(id, { fresh: true });
   }
 
