@@ -46,6 +46,18 @@ test('refuses folders, binary files and missing files', () => {
   assert.throws(() => readProjectFile(root, 'nope.md'), /no file/);
 });
 
+// Issue #732: a type the viewer has no viewer of its own for opens as text when its bytes are text.
+test('reads text of unknown or no extension as text, and refuses a binary of an unknown type', () => {
+  fs.writeFileSync(path.join(root, 'Main.java'), 'class Main {}\n');
+  fs.writeFileSync(path.join(root, 'data.csv'), 'a,b\n1,2\n');
+  fs.writeFileSync(path.join(root, 'notes.xyz'), 'plain\n');
+  fs.writeFileSync(path.join(root, 'Makefile'), 'all:\n');
+  fs.writeFileSync(path.join(root, 'data.bin'), Buffer.from([1, 2, 0, 3, 0xff]));
+  for (const f of ['Main.java', 'data.csv', 'notes.xyz', 'Makefile']) assert.equal(readProjectFile(root, f).kind, 'text', f);
+  assert.equal(readProjectFile(root, 'data.csv').content, 'a,b\n1,2\n');
+  assert.throws(() => readProjectFile(root, 'data.bin'), /data\.bin is not a text file/);
+});
+
 // Images (decision 2026-10-14: PNG and JPEG only).
 const PNG = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(16)]);
 const JPEG = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(16)]);
@@ -607,6 +619,11 @@ fs.writeFileSync(path.join(ctDir, 'shots', 'fake.png'), 'not a png');
 fs.writeFileSync(path.join(ctDir, 'notes.md'), '# Notes\n');
 fs.writeFileSync(path.join(ctDir, 'run.log'), 'ok\n');
 fs.writeFileSync(path.join(ctDir, 'main.ts'), 'export {};\n');
+fs.writeFileSync(path.join(ctDir, 'Main.java'), 'class Main {}\n');
+fs.writeFileSync(path.join(ctDir, 'data.csv'), 'a,b\n1,2\n');
+fs.writeFileSync(path.join(ctDir, 'Makefile'), 'all:\n');
+fs.writeFileSync(path.join(ctDir, 'data.bin'), Buffer.from([1, 2, 0, 3, 0xff]));
+fs.writeFileSync(path.join(ctDir, '.hidden', 'notes.txt'), 'hidden\n');
 fs.writeFileSync(path.join(ctDir, '.env'), 'TOKEN=x\n');
 fs.writeFileSync(path.join(ctDir, 'big.txt'), 'x'.repeat(3 * 1024 * 1024));
 fs.writeFileSync(path.join(ctDir, 'deploy-keys.txt'), 'secret\n');
@@ -625,12 +642,15 @@ async function containerFiles() {
   return { ...cf, access };
 }
 
-test("a container's file viewer: .md, .txt and .log text and PNG or JPEG images, inside the project folder only", { skip: !hasSh && 'no sh with readlink here' }, async () => {
+test("a container's file viewer: text files of any type and PNG or JPEG images, inside the project folder only", { skip: !hasSh && 'no sh with readlink here' }, async () => {
   const { access, readContainerText, readContainerImage } = await containerFiles();
   assert.deepEqual(await readContainerText(access(), ctRoot, 'notes.md'), { path: 'notes.md', kind: 'markdown', content: '# Notes\n' });
   assert.equal((await readContainerText(access(), ctRoot, 'run.log#end')).kind, 'text');
   assert.equal((await readContainerText(access(), ctRoot, `${ctRoot}/notes.md`)).path, 'notes.md', 'absolute inside the folder');
   assert.equal((await readContainerText(access(), ctRoot, 'shots%2F..%2Fnotes.md')).path, 'notes.md', 'encoded');
+  // Issue #732: any type whose bytes are text, by the local reader's rule.
+  for (const f of ['main.ts', 'Main.java', 'data.csv', 'Makefile']) assert.equal((await readContainerText(access(), ctRoot, f)).kind, 'text', f);
+  assert.equal((await readContainerText(access(), ctRoot, 'data.csv')).content, 'a,b\n1,2\n');
   const image = await readContainerImage(access(), ctRoot, 'shots/home.png');
   assert.equal(image.type, 'image/png');
   assert.deepEqual(image.bytes, PNG_BYTES);
@@ -642,8 +662,9 @@ test("a container's files: a path that leads out, the wrong type, too large or a
   await assert.rejects(readContainerText(a, ctRoot, '../outside.md'), /inside the project folder/);
   await assert.rejects(readContainerText(a, ctRoot, `${posix(ctBase)}/outside.md`), /inside the project folder/);
   await assert.rejects(readContainerText(a, ctRoot, '..%2Foutside.md'), /inside the project folder/);
-  await assert.rejects(readContainerText(a, ctRoot, 'main.ts'), /only \.md, \.txt and \.log/);
-  await assert.rejects(readContainerText(a, ctRoot, '.env'), /only \.md, \.txt and \.log/);
+  await assert.rejects(readContainerText(a, ctRoot, 'data.bin'), /data\.bin is not a text file/);
+  await assert.rejects(readContainerText(a, ctRoot, '.env'), /hidden file/);
+  await assert.rejects(readContainerText(a, ctRoot, '.hidden/notes.txt'), /hidden folder/);
   await assert.rejects(readContainerImage(a, ctRoot, 'notes.md'), /not a PNG or JPEG/);
   await assert.rejects(readContainerImage(a, ctRoot, 'shots/fake.png'), /not really a PNG/);
   await assert.rejects(readContainerText(a, ctRoot, 'big.txt'), /too large/);
@@ -682,7 +703,7 @@ test("a container's files: another locked project's folder, sensitive paths and 
 test("a container's Files pane tree: hidden names, links out and the secrets files left out, node_modules greyed", { skip: !hasSh && 'no sh with readlink here' }, async () => {
   const { access, listContainerFolder } = await containerFiles();
   const top = await listContainerFolder(access(), ctRoot, '');
-  assert.deepEqual(top.entries.map((e) => e.name), ['locked', 'node_modules', 'shots', 'big.txt', 'deploy-keys.txt', 'main.ts', 'notes.md', 'run.log']);
+  assert.deepEqual(top.entries.map((e) => e.name), ['locked', 'node_modules', 'shots', 'big.txt', 'data.bin', 'data.csv', 'deploy-keys.txt', 'Main.java', 'main.ts', 'Makefile', 'notes.md', 'run.log']);
   assert.equal(top.entries.find((e) => e.name === 'node_modules')!.skipped, 'heavy');
   assert.equal(top.entries.find((e) => e.name === 'notes.md')!.size, 8);
   assert.deepEqual((await listContainerFolder(access(), ctRoot, 'shots')).entries.map((e) => e.path), ['shots/fake.png', 'shots/home.png']);

@@ -1,8 +1,9 @@
 // Reading files from a container project (issue #122), read-only: for the file viewer, the Files pane, and
 // ask_user's screenshots and a review's evidence. Each read is one `docker exec` of a fixed script with every
 // value as an argument ("$1" …), never spliced into it, and a time limit. The path is resolved inside the
-// container (readlink -f), so a link can't lead out of the project folder; only PNG, JPEG, .md, .txt and .log
-// (Simon's approval on question #1626), their size checked before the read and capped while reading.
+// container (readlink -f), so a link can't lead out of the project folder. The viewer shows PNG and JPEG images and any
+// text file that isn't hidden (issue #732; it was .md, .txt and .log only, Simon's approval on question #1626), their
+// size checked before the read and capped while reading.
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -38,7 +39,6 @@ const LIST_TIMEOUT_MS = 20000;
 /** The viewer's limits, as for a local project (src/sessions/files.ts). */
 export const CONTAINER_TEXT_MAX_BYTES = 2 * 1024 * 1024;
 export const CONTAINER_IMAGE_MAX_BYTES = 10 * 1024 * 1024;
-const TEXT_NAME = /\.(md|txt|log)$/i;
 const IMAGE_NAME = /\.(png|jpe?g)$/i;
 const TREE_MAX_ENTRIES = 1000;
 const hiddenName = (name: string) => name.startsWith('.') || name.startsWith('$');
@@ -239,11 +239,15 @@ export async function readContainerBytes(access: ContainerAccess, root: string, 
   return { path: inside, bytes };
 }
 
-/** The file viewer's text, from a container: only .md, .txt and .log, as approved. */
+/**
+ * The file viewer's text, from a container: any file whose bytes are text, by the local reader's rule (no NUL in the
+ * first 8 KB), so .java, .csv or a Makefile open too (issue #732). A hidden name anywhere on its path (.env, .ssh/…)
+ * stays refused, as the name list refused it before and as the container's tree leaves it out.
+ */
 export async function readContainerText(access: ContainerAccess, root: string, link: string): Promise<ProjectFile> {
-  const f = await readContainerBytes(access, root, link, CONTAINER_TEXT_MAX_BYTES, (inside) => (TEXT_NAME.test(inside) ? null : `${inside} can't be shown from a container: only .md, .txt and .log text files and PNG or JPEG images.`));
+  const f = await readContainerBytes(access, root, link, CONTAINER_TEXT_MAX_BYTES, (inside) => (inside.split('/').some(hiddenName) ? `${inside} is a hidden file or in a hidden folder (names starting with . or $); those are not shown from a container.` : null));
   if (f.bytes.subarray(0, 8192).includes(0)) throw new FileError(`${f.path} is not a text file.`);
-  return { path: f.path, kind: /\.md$/i.test(f.path) ? 'markdown' : 'text', content: f.bytes.toString('utf8') };
+  return { path: f.path, kind: /\.(md|markdown)$/i.test(f.path) ? 'markdown' : 'text', content: f.bytes.toString('utf8') };
 }
 
 /** The file viewer's image, from a container: a PNG or JPEG by its name and its first bytes. */
