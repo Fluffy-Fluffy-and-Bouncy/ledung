@@ -15,7 +15,7 @@ import type { AgentStart } from '../src/providers/provider.ts';
 import { Management } from '../src/sessions/management.ts';
 import { Session } from '../src/sessions/session.ts';
 import {
-  copySkills, PROJECT_SKILLS_PLUGIN, projectSkills, skillCopyDir, skillSourceSummary, skillsToDeliver, type ProjectSkillSource,
+  copySkills, PROJECT_SKILLS_PLUGIN, projectSkills, sessionSkillSource, skillCopyDir, skillSourceSummary, skillsToDeliver, type ProjectSkillSource,
 } from '../src/sessions/project-skills.ts';
 import { userDataDir } from '../src/platform/paths.ts';
 import { openDatabase } from '../src/store/database.ts';
@@ -98,6 +98,18 @@ test("the project's settings say where its skills are, which is the source and w
   assert.match(skillSourceSummary(both, 'claude'), /^Claude's skills are the source, by this project's setting: .*Codex sessions get copies of a at their start\.$/);
   assert.match(skillSourceSummary(both, 'off'), /^Off: no skills are copied between agents/);
   assert.match(skillSourceSummary(await projectSkills(folder({}))), /^No project skills found/);
+});
+
+test('copies are made for a project on this computer, as its setting says; never for chats, the Ledung Helper, a container project or a locked one', () => {
+  const plain = { chats: false, helper: false, runner: 'local' as const, locked: false };
+  // The positive branch: a plain project's sessions get the setting, auto when none is set.
+  assert.equal(sessionSkillSource(plain), 'auto');
+  assert.equal(sessionSkillSource({ ...plain, setting: 'claude' }), 'claude');
+  assert.equal(sessionSkillSource({ ...plain, chats: true }), null);
+  assert.equal(sessionSkillSource({ ...plain, helper: true }), null);
+  assert.equal(sessionSkillSource({ ...plain, runner: 'docker', setting: 'claude' }), null);
+  // A locked project's copies would be readable outside its walls, by other projects' sessions.
+  assert.equal(sessionSkillSource({ ...plain, locked: true, setting: 'claude' }), null);
 });
 
 // ---------------------------------------------------------------- the copies
@@ -198,6 +210,8 @@ function sessionIn(cwd: string, provider: 'codex' | 'claude', projectSkills: Pro
     ensureManager: async () => { throw new Error('not used'); },
   });
   const id = `ps-${nextId++}`;
+  // Its copies go when the file ends, with the other scratch folders (self-check finding 6).
+  temps.push(skillCopyDir(userDataDir(), id));
   const info = store.createSession({ id, project: 'p', runner: 'local', title: 't', parentId: null, permissionMode: 'default', provider });
   const session = new Session({
     info, store, publish: () => {}, userName: 'Martin', management, projectSkills,

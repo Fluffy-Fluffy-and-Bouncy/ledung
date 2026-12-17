@@ -36,6 +36,16 @@ const AGENT_NAMES: Record<SkillAgent, string> = { claude: 'Claude', codex: 'Code
 export const ProjectSkillSourceSetting = z.enum(['auto', 'claude', 'codex', 'off']);
 export type ProjectSkillSource = z.infer<typeof ProjectSkillSourceSetting>;
 
+/**
+ * The skill setting a session is started with, or null when nothing is copied for it: not for chats or the Ledung Helper
+ * (no project's skills), not for a container project (the copy is on this computer, not in the container), and not for a
+ * locked project (issue #109): its copies would sit in Ledung's runtime folder, outside the walls that keep other
+ * projects' sessions from its folder (self-check of #610 part 2, finding 1).
+ */
+export function sessionSkillSource(o: { chats: boolean; helper: boolean; runner: 'local' | 'docker'; locked: boolean; setting?: ProjectSkillSource }): ProjectSkillSource | null {
+  return o.chats || o.helper || o.runner !== 'local' || o.locked ? null : o.setting ?? 'auto';
+}
+
 /** A skill found in a project: its name (its folder's) and its folder. */
 export interface ProjectSkill {
   name: string;

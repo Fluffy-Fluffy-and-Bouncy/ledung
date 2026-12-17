@@ -146,13 +146,13 @@ export function pausedTurnNote(by: string, withdrawn: readonly string[]): string
   return `${start} ${what} Run ${withdrawn.length === 1 ? 'it' : 'them'} again if still needed. Any other command that was running then may still have finished. ${end}`;
 }
 
+/** The EXERCISED line of issue #610's skills, once per run: a session was given copies of the other agent's skills. */
+let skillsDeliveredExercised = false;
+
 /**
  * True for a subagent's call (the hook input's agent_id): a grant on the person's word never covers it, nor is used up
  * by it; it is asked as usual (Martin 2026-11-06, Ledung question #618, issue #150).
  */
-/** The EXERCISED line of issue #610's skills, once per run: a session was given copies of the other agent's skills. */
-let skillsDeliveredExercised = false;
-
 function subagentCall(agentId: unknown, grant: string): boolean {
   if (!agentId) return false;
   if (!subagentGrantExercised) {
