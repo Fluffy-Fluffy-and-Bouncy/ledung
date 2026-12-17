@@ -1,6 +1,6 @@
 // Ask about this (issue #575, docs/steps/side-chat.md): the fork's asker and fork point, its read-only rule, and a side
-// chat's life with a stand-in Claude Code: one fork per question, a second send refused while busy, the note to the
-// asker, the end on answer, and no session made.
+// chat's life with a stand-in Claude Code: one fork per question, a second send refused while busy, Use as answer's
+// hidden turn (issue #713), the end on answer, and no session made.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
@@ -8,12 +8,13 @@ import type { Options } from '@anthropic-ai/claude-agent-sdk';
 import { openDatabase } from '../src/store/database.ts';
 import { Store } from '../src/store/store.ts';
 import type { ServerEvent } from '../src/shared/protocol.ts';
-import { askingQuestion, forkPoint, SideChatError, sideChatHostId, sideChatRunId, sideChatToolProblem, SideChats, toolLine, type SideChatLaunch } from '../src/sessions/side-chat.ts';
+import { answerPrompt, answerSchema, askingQuestion, firstPrompt, parseAnswer, STRUCTURED_OUTPUT_TOOL, followUpPrompt, forkPoint, SideChatError, sideChatHostId, sideChatReminder, sideChatRunId, sideChatSystem, sideChatToolProblem, SideChats, toolLine, type SideChatLaunch } from '../src/sessions/side-chat.ts';
 import type { Runner } from '../src/runners/runner.ts';
 import { DockerRunner } from '../src/runners/docker-runner.ts';
 import { containerStopScript } from '../src/host/stop.ts';
 import { sideChatRunner } from '../src/sessions/manager.ts';
 import { Secrets } from '../src/secrets/secrets.ts';
+import { requestModel, type RequestModel } from '../src/shared/requests.ts';
 
 const FOLDER = path.resolve('/work/proj');
 
@@ -51,10 +52,10 @@ function standIn(calls: Options[], script: (o: Options) => Promise<unknown[]>, h
 const runner = { kind: 'local', cwd: FOLDER, launchSpec: () => { throw new Error('no host in a test'); } } as unknown as Runner;
 const launch = (): SideChatLaunch => ({ runner, env: {}, facts: { sessionId: 'worker', project: 'p', role: 'session', team: 'boss', branch: null }, contextTokens: 1200, model: 'haiku' });
 
-function chats(store: Store, query: unknown, notes: [string, string][] = [], events: ServerEvent[] = [], blank = (s: string) => s) {
+function chats(store: Store, query: unknown, events: ServerEvent[] = [], blank = (s: string) => s) {
   return new SideChats({
     store, publish: (e) => events.push(e), userName: () => 'Simon', unavailable: () => null,
-    launchFor: async () => launch(), sendNote: async (id, text) => { notes.push([id, text]); }, contextOf: () => 1200, query: query as never, blank,
+    launchFor: async () => launch(), contextOf: () => 1200, query: query as never, blank,
   });
 }
 
@@ -116,8 +117,7 @@ test('the first message forks the asker at the moment it asked; the next resumes
       { type: 'assistant', message: { id: 'm2', model: 'claude-haiku-4-5', content: [{ type: 'text', text: 'It is about notes.txt.' }], usage: { input_tokens: 10, output_tokens: 5, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 } } },
     ];
   });
-  const notes: [string, string][] = [];
-  const c = chats(store, query, notes);
+  const c = chats(store, query);
   assert.equal(c.info(q2.id).status, 'none', 'opening it starts nothing');
   const first = c.send(q2.id, 'What file is this about?');
   assert.equal(first.askerId, 'worker', 'the session that wrote it, not the manager');
@@ -153,12 +153,6 @@ test('the first message forks the asker at the moment it asked; the next resumes
   const usage = store.database.prepare("SELECT session_id, trigger FROM usage").all() as { session_id: string; trigger: string }[];
   assert.ok(usage.length > 0);
   assert.ok(usage.every((u) => u.session_id === 'worker' && u.trigger === 'side-chat'));
-
-  // Send to asker: the note goes to the worker, as the person's words; the question stays open.
-  await c.note(q2.id, 'Use the config file.', true);
-  assert.deepEqual(notes, [['worker', 'From Simon, after a side chat about your question #2:\n\nUse the config file.']]);
-  assert.equal(store.getQuestion(q2.id)?.status, 'open');
-  assert.equal(c.info(q2.id).messages.at(-1)?.kind, 'note');
 });
 
 test('a second send while a reply is coming is refused; answering ends it and stops the reply', async () => {
@@ -183,7 +177,7 @@ test('a second send while a reply is coming is refused; answering ends it and st
   // Its messages stay readable; nothing more is sent.
   assert.equal(info.messages[0]?.text, 'Hello?');
   assert.throws(() => c.send(q2.id, 'More?'), /answered/);
-  await assert.rejects(c.note(q2.id, 'x', true), /answered/);
+  await assert.rejects(c.answer(q2.id), /answered/);
 });
 
 test('a fork that fails says so in plain words, and Try again sends the same words once', async () => {
@@ -281,7 +275,7 @@ test("each turn's fork gets an id of its own, from its question, so quick turns 
   const c = new SideChats({
     store, publish: () => {}, userName: () => 'Simon', unavailable: () => null,
     launchFor: async (id, runId) => { asked.push([id, runId]); return launch(); },
-    sendNote: async () => {}, contextOf: () => 1200, query: standIn([], async () => []) as never, blank: (s) => s,
+    contextOf: () => 1200, query: standIn([], async () => []) as never, blank: (s) => s,
   });
   c.send(q2.id, 'Why?');
   await settle();
@@ -339,10 +333,198 @@ test('a streamed reply reaches the page with locked secrets blanked, never part 
     return Object.assign(run(), { close: () => {} });
   }) as never;
   const events: ServerEvent[] = [];
-  const c = chats(store, query, [], events, (s) => secrets.blankUnfinished(s));
+  const c = chats(store, query, events, (s) => secrets.blankUnfinished(s));
   c.send(q2.id, 'What did I give you?');
   for (let i = 0; i < 50 && !store.sideChatMessages(q2.id).some((m) => m.kind === 'claude'); i++) await settle();
   const frames = events.filter((e) => e.type === 'sideChatStream').map((e) => (e as { text: string }).text).filter((t) => t);
   assert.deepEqual(frames, ['You gave me ', 'You gave me ', 'You gave me 🔑db-password, the database password.'], 'the start of the value is held back until it is whole and blanked');
   assert.equal(store.sideChatMessages(q2.id).find((m) => m.kind === 'claude')!.text, 'You gave me 🔑db-password, the database password.');
+});
+
+// Issue #701: the fork told the person to type a note into the session's chat by hand; since #713 it names the one
+// button, Use as answer.
+test("the fork is told about Use as answer, and that it can't send anything itself", () => {
+  const system = sideChatSystem('Simon', 12);
+  assert.match(system, /^You are a side chat .* You are not that session/, 'who it is comes first');
+  assert.match(system, /they didn't disconnect/);
+  assert.match(system, /they press \*\*Use as answer\*\* under the side chat/);
+  assert.match(system, /goes into the question's own answer form/);
+  assert.match(system, /Never tell Simon to type anything into the session's chat by hand/);
+  assert.doesNotMatch(system, /Use this|Send to asker/);
+  assert.match(system, /You can't change anything, run commands, ask questions, start sessions or message anyone, and you can't send anything to the session that asked yourself/);
+  assert.doesNotMatch(system, /nothing said here reaches/);
+  // Acceptance round 1 of #701: Haiku passed over the system text, so the user turns say it too, first.
+  const reminder = sideChatReminder('Simon');
+  assert.match(reminder, /read-only copy of the session that asked, not that session/);
+  assert.match(reminder, /Your tools didn't disconnect: you only have Read, Grep and Glob/);
+  assert.match(reminder, /they press \*\*Use as answer\*\*, which puts the answer into the question's own form/);
+  assert.doesNotMatch(reminder, /Use this|Send to asker/);
+  assert.ok(reminder.length < 400, 'kept short: it goes with every message');
+  const first = firstPrompt('Simon', { id: 12, question: 'Merge it?' } as never, 'why?');
+  assert.ok(first.startsWith(reminder), 'the first message opens with it');
+  assert.match(first, /<question>\nMerge it\?\n<\/question>\n\nSimon: why\?$/);
+  assert.equal(followUpPrompt('Simon', 'and then?'), `${reminder}\n\nSimon: and then?`);
+});
+
+test('every message to the fork carries the reminder, and the page keeps only the words typed (#701)', async () => {
+  const { store, q2 } = setup();
+  const prompts: string[] = [];
+  const query = ((args: { prompt: AsyncIterable<{ message: { content: string } }> }) => {
+    async function* run() {
+      for await (const m of args.prompt) { prompts.push(m.message.content); break; }
+      yield { type: 'system', subtype: 'init', session_id: 'fork-1' };
+      yield { type: 'assistant', message: { id: `a${prompts.length}`, content: [{ type: 'text', text: 'Here.' }] } };
+      yield { type: 'result', subtype: 'success', is_error: false, num_turns: 1 };
+    }
+    return Object.assign(run(), { close: () => {} });
+  }) as never;
+  const c = chats(store, query);
+  c.send(q2.id, 'Why?');
+  for (let i = 0; i < 50 && !store.sideChatMessages(q2.id).some((m) => m.kind === 'claude'); i++) await settle();
+  c.send(q2.id, 'And the licence?');
+  for (let i = 0; i < 50 && store.sideChatMessages(q2.id).filter((m) => m.kind === 'claude').length < 2; i++) await settle();
+  assert.equal(prompts.length, 2);
+  assert.ok(prompts[0]!.startsWith(sideChatReminder('Simon')) && prompts[0]!.endsWith('Simon: Why?'));
+  assert.equal(prompts[1], followUpPrompt('Simon', 'And the licence?'));
+  assert.deepEqual(store.sideChatMessages(q2.id).filter((m) => m.kind === 'simon').map((m) => m.text), ['Why?', 'And the licence?']);
+});
+
+// Use as answer (issue #713): the fork's hidden turn writes the answer for the question's form; nothing is sent or shown.
+const reviewModel = { preset: 'review', decisions: [], signOff: true, shots: 0, parts: 1 } as RequestModel;
+const optionsModel = {
+  preset: 'question', signOff: false, shots: 0, parts: 1,
+  decisions: [{ key: '', title: 'Merge it?', issue: '', opinions: [], moves: false, options: [{ key: 'a', label: 'Merge now', detail: '', cost: '', answer: 'Merge now' }, { key: 'b', label: 'Wait', detail: '', cost: '', answer: 'Wait' }] }],
+} as RequestModel;
+const decisionsModel = {
+  preset: 'request', signOff: true, shots: 0, parts: 3,
+  decisions: [
+    { key: 'layout', title: 'Layout', issue: '', opinions: [], moves: false, options: [{ key: 'a', label: 'One column', detail: '', cost: '', answer: '' }, { key: 'b', label: 'Two columns', detail: '', cost: '', answer: '' }] },
+    { key: 'colour', title: 'Colour', issue: '', opinions: [], moves: false, options: [{ key: 'x', label: 'Teal', detail: '', cost: '', answer: '' }] },
+  ],
+} as RequestModel;
+
+test("Use as answer's prompt names the form's decisions, options and sign-off, and asks for no retelling", () => {
+  const p = answerPrompt('Simon', { id: 7 } as never, decisionsModel);
+  assert.match(p, /^\[Side chat: Simon pressed \*\*Use as answer\*\*/);
+  assert.match(p, /isn't shown in the side chat/);
+  assert.match(p, /Decision "layout": Layout \(decision "layout"\):\n- option "a": One column\n- option "b": Two columns/);
+  assert.match(p, /Decision "colour": Colour/);
+  assert.match(p, /A sign-off: "accept" \(Accepted\) or "changes" \(Changes needed\)/);
+  assert.match(p, /give null for it: never guess/);
+  assert.match(p, /Don't retell the conversation or repeat the picked option's name/);
+  assert.match(p, /Never mention the side chat, a fork or copy, any button, or what you can or can't do here/);
+  assert.match(answerPrompt('Simon', { id: 7 } as never, optionsModel), /The question's options \(decision "question"\):\n- option "a": Merge now/);
+  assert.match(answerPrompt('Simon', { id: 7 } as never, { ...optionsModel, decisions: [{ ...optionsModel.decisions[0]!, options: [] }] }), /no options to pick: only the text/);
+  // The schema asks for what the form has, and nulls are allowed.
+  const s = answerSchema(decisionsModel) as { required: string[]; properties: Record<string, any> };
+  assert.deepEqual(s.required, ['text', 'picks', 'signOff']);
+  assert.deepEqual(s.properties.picks.items.properties.decision.enum, ['layout', 'colour']);
+  assert.deepEqual(s.properties.signOff.enum, ['accept', 'changes', null]);
+  assert.deepEqual((answerSchema(reviewModel) as { required: string[] }).required, ['text', 'signOff']);
+});
+
+test("Use as answer's output is checked against the form: unknown decisions and options are left unpicked", () => {
+  assert.deepEqual(parseAnswer(optionsModel, { picks: [{ decision: 'question', option: 'b' }], text: ' Wait for CI. ' }), { picks: { '': 'b' }, signOff: null, text: 'Wait for CI.' });
+  assert.deepEqual(parseAnswer(optionsModel, { picks: [{ decision: 'question', option: 'z' }], text: 'Hm.' }).picks, {}, 'an option it does not offer');
+  assert.deepEqual(parseAnswer(optionsModel, { picks: [{ decision: 'question', option: null }], text: 'Not sure.' }).picks, {}, 'not settled');
+  assert.deepEqual(parseAnswer(decisionsModel, { picks: [{ decision: 'layout', option: 'b' }, { decision: 'nope', option: 'a' }, { decision: 'colour', option: 'a' }], signOff: 'changes', text: 'Make it wider.' }),
+    { picks: { layout: 'b' }, signOff: 'changes', text: 'Make it wider.' });
+  assert.equal(parseAnswer(reviewModel, { signOff: 'maybe', text: 'x' }).signOff, null);
+  assert.equal(parseAnswer(optionsModel, { signOff: 'accept', text: 'x' }).signOff, null, 'no sign-off on a question without one');
+  // Without structured output, a JSON object in the reply's text is read; anything else gives nothing.
+  assert.deepEqual(parseAnswer(reviewModel, 'Here:\n```json\n{"signOff":"accept","text":"Good."}\n```'), { picks: {}, signOff: 'accept', text: 'Good.' });
+  assert.deepEqual(parseAnswer(reviewModel, 'no json'), { picks: {}, signOff: null, text: '' });
+  assert.deepEqual(parseAnswer(reviewModel, null), { picks: {}, signOff: null, text: '' });
+});
+
+test('Use as answer runs one hidden turn on the fork: nothing shown, nothing sent, the question stays open', async () => {
+  const { store } = setup();
+  const q = store.createQuestion({ sessionId: 'worker', question: 'Merge it?', options: ['Merge now', 'Wait'], addressedTo: 'user' });
+  const key = requestModel(q).decisions[0]!.options[1]!.key;
+  const prompts: string[] = [];
+  const calls: Options[] = [];
+  let toolAllowed: string | undefined;
+  const query = ((args: { prompt: AsyncIterable<{ message: { content: string } }>; options: Options }) => {
+    calls.push(args.options);
+    async function* run() {
+      for await (const m of args.prompt) { prompts.push(m.message.content); break; }
+      yield { type: 'system', subtype: 'init', session_id: args.options.forkSession ? 'fork-1' : args.options.resume };
+      if (args.options.outputFormat) {
+        const r = await args.options.canUseTool!(STRUCTURED_OUTPUT_TOOL, {} as never, { signal: new AbortController().signal } as never);
+        toolAllowed = r?.behavior;
+        yield { type: 'stream_event', event: { type: 'content_block_delta', delta: { type: 'text_delta', text: 'thinking aloud' } } };
+        yield { type: 'assistant', message: { id: 'h', content: [{ type: 'text', text: 'Hidden reply' }, { type: 'tool_use', id: 't', name: 'Read', input: { file_path: 'a' } }] } };
+        yield { type: 'result', subtype: 'success', is_error: false, num_turns: 1, result: '', structured_output: { picks: [{ decision: 'question', option: key }], text: 'Wait until CI is green.' } };
+      } else {
+        yield { type: 'assistant', message: { id: `a${prompts.length}`, content: [{ type: 'text', text: 'Wait for CI, I think.' }] } };
+        yield { type: 'result', subtype: 'success', is_error: false, num_turns: 1 };
+      }
+    }
+    return Object.assign(run(), { close: () => {} });
+  }) as never;
+  const events: ServerEvent[] = [];
+  const c = chats(store, query, events);
+  await assert.rejects(c.answer(q.id), /Ask something first/, 'nothing to write from yet');
+  c.send(q.id, 'Should I merge?');
+  for (let i = 0; i < 50 && !store.sideChatMessages(q.id).some((m) => m.kind === 'claude'); i++) await settle();
+  const before = store.sideChatMessages(q.id);
+  const streamsBefore = events.filter((e) => e.type === 'sideChatStream' && e.text).length;
+  const answering = c.answer(q.id);
+  assert.equal(c.info(q.id).answering, true, 'the page can say "Writing the answer…"');
+  assert.throws(() => c.send(q.id, 'And?'), /still coming/);
+  const out = await answering;
+  assert.deepEqual(out, { picks: { '': key }, signOff: null, text: 'Wait until CI is green.' });
+  // The hidden turn resumes the fork with the schema, and may use the structured output tool (only then).
+  const last = calls.at(-1)!;
+  assert.equal(last.resume, 'fork-1');
+  assert.equal(last.forkSession, undefined);
+  assert.equal((last.outputFormat as { type: string }).type, 'json_schema');
+  assert.equal(calls[0]!.outputFormat, undefined);
+  assert.equal(toolAllowed, 'allow');
+  assert.ok(prompts.at(-1)!.startsWith('[Side chat: Simon pressed **Use as answer**'));
+  // Nothing of it is shown or kept (Done 7), and nothing reached the asker (Done 2).
+  assert.deepEqual(store.sideChatMessages(q.id), before);
+  assert.equal(events.filter((e) => e.type === 'sideChatStream' && e.text).length, streamsBefore);
+  assert.equal(store.getQuestion(q.id)!.status, 'open');
+  assert.equal(store.heldMessages('worker').length + store.undeliveredInbox('worker').length, 0);
+  assert.equal(c.info(q.id).answering, false);
+});
+
+test("Use as answer's structured output tool is refused in an ordinary side chat turn", async () => {
+  const { store, q2 } = setup();
+  const calls: Options[] = [];
+  let refused = '';
+  const c = chats(store, standIn(calls, async (o) => {
+    const r = await o.canUseTool!(STRUCTURED_OUTPUT_TOOL, {} as never, { signal: new AbortController().signal } as never);
+    refused = r?.behavior ?? '';
+    return [];
+  }));
+  c.send(q2.id, 'Why?');
+  await settle();
+  assert.equal(refused, 'deny');
+});
+
+test('a Use as answer whose fork fails throws in plain words and keeps nothing', async () => {
+  const { store, q2 } = setup();
+  let fail = false;
+  const query = ((args: { options: Options }) => {
+    async function* run() {
+      yield { type: 'system', subtype: 'init', session_id: args.options.forkSession ? 'fork-1' : args.options.resume };
+      if (fail) throw new Error('The container "box" was not found. Is the dev container started?');
+      yield { type: 'assistant', message: { id: 'z', content: [{ type: 'text', text: 'Hi.' }] } };
+      yield { type: 'result', subtype: 'success', is_error: false, num_turns: 1 };
+    }
+    return Object.assign(run(), { close: () => {} });
+  }) as never;
+  const c = chats(store, query);
+  c.send(q2.id, 'Why?');
+  for (let i = 0; i < 50 && !store.sideChatMessages(q2.id).some((m) => m.kind === 'claude'); i++) await settle();
+  const before = store.sideChatMessages(q2.id);
+  fail = true;
+  await assert.rejects(c.answer(q2.id), /Couldn't write the answer: The container "box" was not found/);
+  assert.deepEqual(store.sideChatMessages(q2.id), before, 'no error line in the chat: the button shows it');
+  assert.equal(c.info(q2.id).busy, null);
+  // A reply that gives nothing usable is refused too.
+  fail = false;
+  await assert.rejects(c.answer(q2.id), /gave nothing to put into the form/);
 });

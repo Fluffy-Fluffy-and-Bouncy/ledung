@@ -6,14 +6,14 @@
 // draft is kept in Ledung as the person goes (D4). Everything a session wrote is shown as text or through Markdown,
 // never as HTML (design section 8).
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { projectLabel, type QuestionInfo } from '../../../src/shared/protocol.ts';
+import { projectLabel, type QuestionInfo, type SideChatAnswer } from '../../../src/shared/protocol.ts';
 import { isRequest, requestModel, type RequestDecision } from '../../../src/shared/requests.ts';
 import { VERDICT_LABEL, VERDICTS } from '../../../src/shared/shots.ts';
 import { findTickets } from '../../../src/shared/tickets.ts';
 import { plainColours } from '../../../src/shared/chat-colours.ts';
 import { api } from '../api.ts';
 import { questionLabel } from '../nameTint.ts';
-import { draftParts, emptyRequestDraft, isEmptyDraft, nextOpen, onDraftChanged, openParts, readDraft, rebaseDraft, requestDrafts, sameDraft, type RequestDraft } from '../requestDraft.ts';
+import { answerIntoDraft, draftParts, emptyRequestDraft, isEmptyDraft, nextOpen, onDraftChanged, openParts, readDraft, rebaseDraft, requestDrafts, sameDraft, type RequestDraft } from '../requestDraft.ts';
 import { emptyDraft as emptyShotDraft, type ShotDraft } from '../shotDrafts.ts';
 import { requestKey } from '../requestKeys.ts';
 import { NARROW_QUERY } from '../sidebarSize.ts';
@@ -250,6 +250,16 @@ export function RequestPage({ ctx, item, list, onAnswered }: { ctx: DeskContext;
       el?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
       // The part's Tab stop: the option or sign-off button that holds it (issue #542), else its box.
       el?.querySelector<HTMLElement>('[data-rove][tabindex="0"], textarea')?.focus({ preventScroll: true });
+    });
+  };
+  // Use as answer (issue #713): the side chat's answer goes into the form, which is shown; nothing is sent.
+  const useAnswer = (a: SideChatAnswer) => {
+    const { draft: d, part } = answerIntoDraft(m, draftNow.current, a);
+    setDraft(d);
+    if (part) jump(part);
+    else setTimeout(() => {
+      noteRef.current?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+      noteRef.current?.focus({ preventScroll: true });
     });
   };
   const currentPart = () => (document.activeElement as HTMLElement | null)?.closest<HTMLElement>('[data-part]')?.dataset.part ?? null;
@@ -595,7 +605,7 @@ Note: `))?.key ?? null
             {signOffBlock}
             {doneBlock}
             {/* Ask about this (issue #575): a read-only side chat with a fork of the asker; folded once answered. */}
-            <SideChat questionId={q.id} open={open && q.addressedTo === 'user'} nameOf={nameOf} userName={props.userName} md={md} />
+            <SideChat questionId={q.id} open={open && q.addressedTo === 'user'} nameOf={nameOf} userName={props.userName} md={md} onAnswer={useAnswer} />
             {/* The short line first (issue #542, Done 5); the rest under it. Both hidden on a touch screen. */}
             {open && (
               <div className="keys req-keys" aria-hidden="true">

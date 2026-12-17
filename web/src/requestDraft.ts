@@ -1,6 +1,7 @@
 // A request's draft on the page (issue #502): every pick, verdict and note as the person gives them, kept in Ledung
 // (D4) so it follows them from the PC to the phone and back, and in this tab for the list's "3 to answer" chip. Pure
 // apart from the map, for tests.
+import type { SideChatAnswer } from '../../src/shared/protocol.ts';
 import type { ShotJudgement } from '../../src/shared/shots.ts';
 import type { AnswerParts, RequestModel } from '../../src/shared/requests.ts';
 
@@ -104,6 +105,39 @@ export function draftChanged(questionId: number, at: number): void {
 export function onDraftChanged(f: (questionId: number, at: number) => void): () => void {
   draftListeners.add(f);
   return () => { draftListeners.delete(f); };
+}
+
+/**
+ * Use as answer (issue #713): the side chat's answer put into the draft. Each decision it picked is picked; one it left
+ * unpicked stays as it was. The text goes where the question takes it: the sign-off's note when it has one, the "Other"
+ * box of a question with no options, else the note to the asker. Returns the draft and the part to show (null: the note).
+ */
+export function answerIntoDraft(m: RequestModel, d: RequestDraft, a: SideChatAnswer): { draft: RequestDraft; part: string | null } {
+  const decisions = { ...d.decisions };
+  let part: string | null = null;
+  for (const x of m.decisions) {
+    const pick = a.picks[x.key];
+    if (pick !== undefined && x.options.some((o) => o.key === pick)) {
+      decisions[x.key] = { pick };
+      part ??= `d:${x.key}`;
+    }
+  }
+  const out: RequestDraft = { ...d, decisions };
+  const text = a.text.trim();
+  if (m.signOff) {
+    out.signOff = { verdict: a.signOff ?? d.signOff.verdict, note: text || d.signOff.note };
+    if (!out.signOff.verdict) delete out.signOff.verdict;
+    if (a.signOff || text) part ??= 'sign-off';
+  } else if (m.decisions.length === 1 && !m.decisions[0]!.options.length) {
+    const key = m.decisions[0]!.key;
+    if (text) {
+      decisions[key] = { other: text };
+      part ??= `d:${key}`;
+    }
+  } else if (text) {
+    out.note = text;
+  }
+  return { draft: out, part };
 }
 
 /** The draft as the parts the answer is built from (requestAnswer checks them). */
