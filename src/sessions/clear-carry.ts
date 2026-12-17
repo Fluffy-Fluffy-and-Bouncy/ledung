@@ -2,6 +2,7 @@
 // Ledung question #2672: "a — Both"): a request typed only in the chat is otherwise lost with the context, since the
 // "then" note is the old conversation's own summary and a /clear the person types has none.
 import type { QuestionInfo, StoredMessage } from '../shared/protocol.ts';
+import { refusalOf } from './refusals.ts';
 
 /** How many of the person's messages a clear carries (issue #705). */
 export const CARRY_COUNT = 3;
@@ -39,6 +40,10 @@ export function personsLastWords(rows: StoredMessage[], question: (id: number) =
     for (const id of Array.isArray(m.data.answerTo) ? m.data.answerTo : []) {
       const q = typeof id === 'number' ? question(id) : undefined;
       if (q?.answeredBy !== 'user' || q.answer === null) continue;
+      // Ledung's own questions on the session's behalf (a refused call, an order to keep at away's end): the session never
+      // asked them and was given Ledung's text about them, so a bare "Answer to your question" would read as a stray
+      // permission; their answer has already done its work (self-check finding 1).
+      if (refusalOf(q) || q.details?.order) continue;
       words.push({ at: q.answeredAt ?? m.at, text: `Answer to your question #${q.id}:\n\n${q.answer}` });
     }
   }

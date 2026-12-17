@@ -36,8 +36,8 @@ function setup(provider: 'claude' | 'codex') {
   /** The person types a message and its turn ends. */
   const typed = (text: string) => { session.send(text); turnEnds(); };
   /** A question of the session's, answered by `by` ('user' or a manager's id) and delivered to it. */
-  const answered = (question: string, answer: string, by: string) => {
-    const q = store.createQuestion({ sessionId: 's', question, options: null, addressedTo: by });
+  const answered = (question: string, answer: string, by: string, details?: Parameters<Store['createQuestion']>[0]['details']) => {
+    const q = store.createQuestion({ sessionId: 's', question, options: null, addressedTo: by, details });
     store.answerQuestion(q.id, answer, by);
     session.deliver();
     turnEnds();
@@ -75,13 +75,15 @@ test('a Claude session cleared by the person gets their last 3 messages, answers
   const ours = t.answered('Merge it?', 'yes, merge', 'user');
   t.fromManager('MANAGER-WORDS: carry on with step 2.');
   t.answered('Which port?', 'MANAGER-DECISION 4399', 'mgr');
+  // Ledung's own question about a refused call: the person's answer, but not to a question the session asked.
+  t.answered('Run it?', 'REFUSAL-ALLOW once', 'user', { refusal: { toolName: 'Bash', input: { command: 'deploy' }, reason: 'r', toolUseId: 'r1' } });
   t.typed('Three: and copy the last 3 messages.');
   t.session.send('/clear');
   t.clearEnds();
   const text = await sessionStart(t.session, 'clear');
   assert.deepEqual(carried(text), ['Two: please fix the build.', `Answer to your question #${ours}:\n\nyes, merge`, 'Three: and copy the last 3 messages.']);
   assert.match(text, /^Your conversation was just cleared\. The last 3 messages Martin sent this session before the clear/);
-  for (const not of ['One: the oldest', 'MANAGER-WORDS', 'MANAGER-DECISION', '/clear']) assert.ok(!text.includes(not), `not carried: ${not}`);
+  for (const not of ['One: the oldest', 'MANAGER-WORDS', 'MANAGER-DECISION', 'REFUSAL-ALLOW', '/clear']) assert.ok(!text.includes(not), `not carried: ${not}`);
   // Only a clear carries them: the same probe on a startup, a resume or a compact finds nothing.
   for (const source of ['startup', 'resume', 'compact']) assert.equal(await sessionStart(t.session, source), '', source);
 });
