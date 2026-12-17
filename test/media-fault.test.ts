@@ -9,7 +9,7 @@ import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -301,4 +301,21 @@ test('a probe that stalls is cut off by its time limit and says stopped loading'
   const mov = await m.mediaProblem(`${base}/api/sessions/s1/video?path=clip.mov`, { ...said, canPlay: (t: string) => (types.push(t), '') }, words);
   assert.deepEqual(types, ['video/quicktime']);
   assert.equal(mov.kind, 'format');
+});
+
+test("every <video> and <audio> in the page takes its failure from the shared check, so none blames the format on its own", () => {
+  const src = path.join(root, 'web', 'src');
+  const files = (readdirSync(src, { recursive: true }) as string[]).filter((f) => f.endsWith('.tsx')).map((f) => ({ rel: f.split(path.sep).join('/'), text: readFileSync(path.join(src, f), 'utf8') }));
+  const players: string[] = [];
+  const unchecked: string[] = [];
+  for (const f of files) {
+    // A JSX player: `<video` or `<audio` at a line's start (after indentation), up to its closing `/>`.
+    for (const m of f.text.matchAll(/^\s*<(video|audio)\b[\s\S]*?\/>/gm)) {
+      players.push(`${f.rel} <${m[1]}>`);
+      if (!/onError=\{onError\}/.test(m[0]) || !/useMediaFault\(/.test(f.text)) unchecked.push(`${f.rel} <${m[1]}>`);
+    }
+  }
+  // The premise: the scan finds the four players the issue names.
+  assert.deepEqual(players.sort(), ['components/EvidenceBlock.tsx <audio>', 'components/EvidenceBlock.tsx <video>', 'components/ProjectAudio.tsx <audio>', 'components/ProjectVideo.tsx <video>']);
+  assert.deepEqual(unchecked, []);
 });
