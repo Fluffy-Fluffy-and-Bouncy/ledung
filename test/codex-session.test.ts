@@ -63,3 +63,12 @@ test('the manager refuses a model and a permission mode for a Codex session, and
   assert.ok(!sessionControls({ ...shown, provider: 'codex' } as never).menu.includes('permissions'));
   assert.ok(sessionControls({ ...shown, provider: 'claude' } as never).menu.includes('permissions'));
 });
+
+test("a Codex session's prompt is explained on the project's Claude account, so its usage is never counted as Codex's (#730 review 1)", async () => {
+  const launchOf = (id: string) => (manager as unknown as { sideChatLaunch: (id: string, runId: string) => Promise<{ facts: { account?: string } }> }).sideChatLaunch(id, `explain-${id}-`);
+  store.createSession({ id: 'c5', project: 'p', runner: 'local', title: 't', parentId: null, permissionMode: 'default', role: 'session', provider: 'codex' });
+  assert.equal((await launchOf('c5')).facts.account, 'default', "the project's Claude login (none set: the default), not codex");
+  store.createSession({ id: 'k1', project: 'p', runner: 'local', title: 't', parentId: null, permissionMode: 'default', role: 'session' });
+  store.updateSession('k1', { account: 'work' });
+  assert.equal((await launchOf('k1')).facts.account, 'work', "a Claude session's own account, as before");
+});

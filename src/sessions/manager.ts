@@ -115,7 +115,7 @@ import { PLACE_LABELS, SIGNATURE_PLACES, sameSignature, signatureTexts, type Sig
 import type { RepoDirectory } from '../board/repos.ts';
 import { BoardStore } from '../board/store.ts';
 import { BoardError, type BoardBackend } from '../board/types.ts';
-import type { BoardStatus, GitHubBudget } from '../shared/protocol.ts';
+import type { BoardStatus, GitHubBudget, PermissionInfo } from '../shared/protocol.ts';
 import { PullRequestPoller } from './pr-poll.ts';
 import { macrosProblem, type Macro } from '../shared/macros.ts';
 import { MacroList } from './macro-list.ts';
@@ -146,6 +146,7 @@ import { stepsText } from '../shared/setup-steps.ts';
 import { usageAccount } from '../usage/recorder.ts';
 import { localSecretsDir, oldLocalSecretsDir } from '../secrets/runtime.ts';
 import { SideChats, SideChatError, type SideChatLaunch } from './side-chat.ts';
+import { Explainer } from './explain.ts';
 import { boundarySettings, withBoundary } from './boundary.ts';
 import { airgapEnvironment, airgapSettings, withAirgapSettings, withOthersSettings } from '../projects/lockdown.ts';
 import type { ProposeHandlers, RunHandlers } from './tools.ts';
@@ -321,6 +322,8 @@ export class SessionManager {
   readonly orders: Orders;
   /** Ask about this (issue #575): side chats on questions, forks of the sessions that asked. */
   readonly sideChats: SideChats;
+  /** "What this does" on sensitive prompts (issue #730). */
+  private readonly explainer: Explainer;
   /** The message boards between managers, one per repo the projects name (docs/steps/message-board.md, "Per project"). */
   boards: Boards | null = null;
   /** Locked secrets (issue #468); null: none in this Ledung (tests that don't attach them). */
@@ -359,6 +362,8 @@ export class SessionManager {
       // Answering or withdrawing a question ends its side chat, and archiving the asker ends the ones on its questions (#575 check 8).
       if (event.type === 'question' && event.question.status !== 'open') this.sideChats?.end(event.question.id);
       if (event.type === 'session' && event.session.archivedAt !== null) this.sideChats?.endFor(event.session.id);
+      // A sensitive prompt for the person gets its "What this does" (issue #730); never waited for.
+      if (event.type === 'permission') this.explainPermission(event.permission);
     };
     this.sideChats = new SideChats({
       store, publish: this.publish, userName: () => this.config.userName,
@@ -367,6 +372,11 @@ export class SessionManager {
       contextOf: (id) => this.store.getSession(id)?.contextTokens ?? null,
       // A locked secret's value never reaches the page (issue #468), not even part of one mid-stream.
       blank: (text) => this.secrets?.blankUnfinished(text) ?? text,
+    });
+    this.explainer = new Explainer({
+      store, publish: this.publish,
+      launchFor: (id, runId) => this.sideChatLaunch(id, runId),
+      blank: (text) => this.secrets?.blank(text) ?? text,
     });
     this.projectStore = new ProjectStore(store.database);
     this.accounts = new AccountStore(store.database);
@@ -5814,6 +5824,17 @@ ${firstMessage}`);
     }
   }
 
+  /**
+   * A prompt was published: a sensitive one for the person is explained (issue #730). Not the Ledung Helper's, whose
+   * card already says it in plain words.
+   */
+  private explainPermission(p: PermissionInfo): void {
+    if (!this.explainer) return;
+    const info = this.store.getSession(p.sessionId);
+    if (!info || info.project === HELPER) return;
+    this.explainer.seen(p);
+  }
+
   /** Why a question has no side chat (issue #575), or null: Ledung's own cards, a Codex session's or the helper's questions. */
   private sideChatUnavailable(q: QuestionInfo, asker: QuestionInfo): string | null {
     if (q.aboutRequest || q.details?.refusal || q.details?.order || q.details?.orderCommand) return 'Ask about this is for questions a session wrote; Ledung wrote this one.';
@@ -5856,7 +5877,9 @@ ${firstMessage}`);
       facts: {
         sessionId: info.id, project: info.project, role: info.role,
         team: info.role === 'manager' ? info.id : this.management.managerOf(info.id)?.id ?? null,
-        branch: info.branch, account: usageAccount(info),
+        // What runs here is always Claude Code on the project's Claude login, even for a Codex session's prompt
+        // (issue #730 review 1): its usage is that account's, never Codex's.
+        branch: info.branch, account: info.provider === 'codex' ? project.account ?? 'default' : usageAccount(info),
       },
       contextTokens: info.contextTokens,
     };
@@ -5873,6 +5896,8 @@ ${firstMessage}`);
     this.live.clear();
     // A side chat isn't reattached (choice 3): a reply under way is cut off, and the next message resumes the fork.
     this.sideChats.stopAll();
+    // An explanation under way is cut off too (issue #730); the prompt, re-sent to the next Ledung, is explained again.
+    this.explainer.stopAll();
   }
 
   /** Stops every live session; used when Ledung is closed. Sessions can be resumed afterwards. */
@@ -5891,6 +5916,7 @@ ${firstMessage}`);
     await Promise.all([...this.live.values()].map((s) => s.stop(reason).catch(() => {})));
     this.live.clear();
     this.sideChats.stopAll();
+    this.explainer.stopAll();
   }
 }
 

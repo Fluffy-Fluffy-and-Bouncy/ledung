@@ -1026,6 +1026,12 @@ const MIGRATIONS: Migration[] = [
       CREATE INDEX IF NOT EXISTS side_chat_messages_by_question ON side_chat_messages(question_id, id);
     `);
   },
+  // A sensitive prompt's explanation in plain words (issue #730), as JSON (PermissionExplanation), kept with the prompt
+  // so a reload or another device shows it without a second model call. Null: none asked for. Only what is missing.
+  (db) => {
+    const permissions = db.prepare('PRAGMA table_info(permissions)').all() as { name: string }[];
+    if (!permissions.some((c) => c.name === 'explanation')) db.exec('ALTER TABLE permissions ADD COLUMN explanation TEXT');
+  },
 ];
 
 const UNPRICED_DAILY = `
