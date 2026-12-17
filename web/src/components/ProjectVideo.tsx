@@ -2,6 +2,7 @@
 // Ledung's. The server streams it in parts (Range), so it starts at once and a seek reads only from there. The kinds
 // Chromium plays (Martin, question #1192); a .mov in a codec it can't decode gets the sentence below.
 import { useState } from 'react';
+import { MediaFaultView, useMediaFault, type MediaWords } from './MediaFault.tsx';
 
 export const isVideoPath = (path: string): boolean => /\.(mp4|m4v|mov|webm|ogv)$/i.test(path.replace(/[?#].*$/, ''));
 
@@ -13,40 +14,28 @@ export const CANT_PLAY = "This browser can't play this video. It may use a forma
 /** Said when the sound plays but there is no picture the browser can show. */
 export const NO_PICTURE = "Only the sound can be played: this browser can't show the video's picture. It may use a format such as HEVC (H.265) or ProRes.";
 
-/**
- * Why a <video> that failed failed: the server's own sentence when it refused the file (outside the folder, not an
- * MP4), otherwise the browser's decoding is the cause. The browser itself says nothing about which.
- */
-export const videoProblem = (src: string): Promise<string> => mediaProblem(src, CANT_PLAY, 'The video could not be played.');
+/** Said when the load broke off (issue #734): Chrome reports that with the same code as an unsupported format. */
+export const STOPPED_VIDEO = 'The video stopped loading; the connection to it may have dropped.';
 
-/** videoProblem for any player (an <audio> too, issue #569): `cantPlay` when the file came, `failed` when nothing did. */
-export async function mediaProblem(src: string, cantPlay: string, failed: string): Promise<string> {
-  try {
-    const r = await fetch(src, { credentials: 'same-origin', headers: { Range: 'bytes=0-0' } });
-    if (r.ok) return cantPlay;
-    const d = (await r.json()) as { error?: string };
-    return d.error ?? failed;
-  } catch {
-    return failed;
-  }
-}
+export const VIDEO_WORDS: MediaWords = { cantPlay: CANT_PLAY, stopped: STOPPED_VIDEO, failed: 'The video could not be played.' };
 
 export function ProjectVideo(props: { sessionId: string; path: string; folder?: 'session' | 'project' }) {
-  const [problem, setProblem] = useState<string | null>(null);
   const [noPicture, setNoPicture] = useState(false);
   const src = videoUrl(props.sessionId, props.path, props.folder);
-  if (problem) return <p className="error">{problem}</p>;
+  const { fault, round, onError, retry } = useMediaFault(src, VIDEO_WORDS);
+  if (fault) return <MediaFaultView fault={fault} download={`${src}&download=1`} onRetry={retry} />;
   return (
     <>
       {noPicture && <p className="error">{NO_PICTURE}</p>}
       <video
+        key={round}
         src={src}
         className="project-video"
         controls
         preload="metadata"
         playsInline
         aria-label={props.path}
-        onError={() => void videoProblem(src).then(setProblem)}
+        onError={onError}
         // A picture the browser can't decode often still loads, with the sound and no size; say so rather than show black.
         onLoadedMetadata={(e) => setNoPicture(e.currentTarget.videoWidth === 0)}
       />

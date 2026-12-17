@@ -10,8 +10,9 @@ import { shownFile, type ReviewEvidence } from '../../../src/shared/questions.ts
 import { api } from '../api.ts';
 import { CopyButton, Markdown } from './Markdown.tsx';
 import { imageUrl } from './ProjectImage.tsx';
-import { CANT_PLAY_AUDIO } from './ProjectAudio.tsx';
-import { CANT_PLAY, mediaProblem, NO_PICTURE } from './ProjectVideo.tsx';
+import { AUDIO_WORDS } from './ProjectAudio.tsx';
+import { NO_PICTURE, VIDEO_WORDS } from './ProjectVideo.tsx';
+import { MediaFaultView, useMediaFault } from './MediaFault.tsx';
 import { ZoomImage } from './ZoomImage.tsx';
 import { PageFrame } from './ProjectPage.tsx';
 import { evidencePageUrl } from '../pages.ts';
@@ -157,33 +158,33 @@ function PageEvidence({ q, n, ev }: { q: Asked; n: number; ev: ReviewEvidence })
 /**
  * A video or an audio file in the browser's own player, streamed from the project file (design section 4). Changed
  * since it was asked: it still plays, under a chip that says so; gone: said, so the history is never misleading. A
- * file the browser can't decode gets the side panel's sentence and a Download link.
+ * player that fails says why as the side panel's does (issue #734), with Retry when another try can help and Download.
  */
 function MediaEvidence({ q, n, ev }: { q: Asked; n: number; ev: ReviewEvidence }) {
   const { got, problem: readProblem } = useEvidence(q, n);
-  const [problem, setProblem] = useState<string | null>(null);
   const [noPicture, setNoPicture] = useState(false);
   const src = `/api/questions/${q.id}/evidence/${n}/media`;
   const video = ev.kind === 'video';
+  const { fault, round, onError, retry } = useMediaFault(src, video ? VIDEO_WORDS : AUDIO_WORDS);
   const gone = got?.media?.gone ?? readProblem;
   return (
     <div className="rev-text rev-media">
       <FileHead ev={ev}>{got?.media?.changed && !gone && <span className="chip warn">changed since asked</span>}</FileHead>
-      {gone ? <p className="muted">{gone}</p> : problem ? (
-        <p className="error">{problem} <a href={`${src}?download=1`}>Download</a></p>
+      {gone ? <p className="muted">{gone}</p> : fault ? (
+        <MediaFaultView fault={fault} download={`${src}?download=1`} onRetry={retry} />
       ) : (
         <>
           {noPicture && <p className="error">{NO_PICTURE}</p>}
           {video ? (
             <video
-              className="ev-video" src={src} controls preload="metadata" playsInline aria-label={ev.caption}
-              onError={() => void mediaProblem(src, CANT_PLAY, 'The video could not be played.').then(setProblem)}
+              key={round} className="ev-video" src={src} controls preload="metadata" playsInline aria-label={ev.caption}
+              onError={onError}
               onLoadedMetadata={(e) => setNoPicture(e.currentTarget.videoWidth === 0)}
             />
           ) : (
             <audio
-              className="ev-audio" src={src} controls preload="metadata" aria-label={ev.caption}
-              onError={() => void mediaProblem(src, CANT_PLAY_AUDIO, 'The audio file could not be played.').then(setProblem)}
+              key={round} className="ev-audio" src={src} controls preload="metadata" aria-label={ev.caption}
+              onError={onError}
             />
           )}
         </>

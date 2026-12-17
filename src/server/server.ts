@@ -1069,16 +1069,17 @@ export class LedungServer {
         res.end(found.bytes);
         return;
       }
-      // A video for the page's player (issue #520): the file viewer's rules, then streamed in parts from disk, never held.
+      // A video for the page's player (issue #520): the file viewer's rules, then streamed in parts from disk, never held;
+      // ?download=1 sends it as a file, as a question's evidence does, for a player that failed (issue #734).
       const video = req.method === 'GET' ? /^\/api\/sessions\/([^/]+)\/video$/.exec(url.pathname) : null;
       if (video) {
-        await this.serveMedia(req, res, this.opts.manager.openVideo(decodeURIComponent(video[1]!), url.searchParams.get('path') ?? '', paneFolder(url)));
+        await this.serveMedia(req, res, this.opts.manager.openVideo(decodeURIComponent(video[1]!), url.searchParams.get('path') ?? '', paneFolder(url)), url.searchParams.get('download') === '1');
         return;
       }
-      // An audio file for the page's player (issue #569), by the video's rules and streaming.
+      // An audio file for the page's player (issue #569), by the video's rules and streaming, and its download.
       const audio = req.method === 'GET' ? /^\/api\/sessions\/([^/]+)\/audio$/.exec(url.pathname) : null;
       if (audio) {
-        await this.serveMedia(req, res, this.opts.manager.openAudio(decodeURIComponent(audio[1]!), url.searchParams.get('path') ?? '', paneFolder(url)));
+        await this.serveMedia(req, res, this.opts.manager.openAudio(decodeURIComponent(audio[1]!), url.searchParams.get('path') ?? '', paneFolder(url)), url.searchParams.get('download') === '1');
         return;
       }
       // A question's audio or video evidence (issue #576): only a file the question lists as one, opened again now, and
