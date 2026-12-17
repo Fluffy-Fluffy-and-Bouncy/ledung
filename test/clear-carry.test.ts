@@ -8,8 +8,15 @@ import { openDatabase } from '../src/store/database.ts';
 import { Store } from '../src/store/store.ts';
 import { Management } from '../src/sessions/management.ts';
 import { Session } from '../src/sessions/session.ts';
+import { Secrets } from '../src/secrets/secrets.ts';
+import { LocalSecretRuntime } from '../src/secrets/runtime.ts';
+import { metaPlaceBook, SessionSecrets } from '../src/secrets/live.ts';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { removeTemp } from './temp.ts';
 
-function setup(provider: 'claude' | 'codex') {
+function setup(provider: 'claude' | 'codex', locked: SessionSecrets | null = null) {
   const store = new Store(openDatabase(':memory:'));
   const management = new Management({
     store, userName: 'Martin', publish: () => {}, wake: () => {}, resume: async () => {},
@@ -23,7 +30,7 @@ function setup(provider: 'claude' | 'codex') {
   store.createSession({ id: 'mgr', project: 'p', runner: 'local', title: 'Manager', parentId: null, permissionMode: 'default', role: 'manager' });
   const info = store.createSession({ id: 's', project: 'p', runner: 'local', title: 'Worker', parentId: 'mgr', permissionMode: 'default', provider });
   const session = new Session({
-    info, store, publish: () => {}, userName: 'Martin', management, workflow: null,
+    info, store, publish: () => {}, userName: 'Martin', management, workflow: null, secrets: locked,
     runner: { kind: 'local', cwd: '.', currentBranch: async () => null, launchSpec: () => ({}) } as never,
     gate: { mayStart: () => true, started: () => {}, ended: () => {} },
     codex: { settings: () => ({ enabled: true }) as never, lockedFolders: () => [] },
@@ -122,4 +129,30 @@ test('a Codex session gets the person\'s last 3 messages with the first prompt a
   assert.deepEqual(carried(first), ['Beta.', 'Gamma.', 'Delta.']);
   assert.ok(!first.includes('MANAGER-WORDS'));
   assert.ok(!(await t.priv.promptContext('next')).includes('Your conversation was just cleared'), 'once only');
+});
+
+test('a locked value the person typed is blanked in what the clear carries, the message around it kept', async () => {
+  // The store blanks locked values when it writes, but a value locked after the message was stored is still in its row:
+  // the carry turns a stored row back into the agent's input, so it blanks again (#468's rule). This store has no
+  // blanker, so the row keeps the value, as such an older row does.
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ledung-carry-705-'));
+  try {
+    const VALUE = 'hunter2-correct-horse';
+    const vault = Secrets.memory();
+    const scope = { sessionId: 's', project: 'p' };
+    await vault.add(scope, 'npm-token', VALUE, 'session');
+    const meta = new Map<string, string>();
+    const book = metaPlaceBook({ get: (k) => meta.get(k) ?? null, set: (k, v) => void meta.set(k, v) });
+    const live = new SessionSecrets({ secrets: vault, scope, runtime: new LocalSecretRuntime(dir, 's', null), book, log: () => {} });
+    const t = setup('claude', live);
+    t.typed(`Publish with ${VALUE} please.`);
+    assert.ok(t.store.listMessages('s', { limit: 50 }).some((m) => m.kind === 'user' && String(m.data.text).includes(VALUE)), 'premise: the stored row holds the value');
+    t.session.send('/clear');
+    t.clearEnds();
+    const text = await sessionStart(t.session, 'clear');
+    assert.ok(!text.includes(VALUE), 'the value never reaches the fresh conversation');
+    assert.deepEqual(carried(text), ['Publish with 🔑npm-token please.'], 'the message is carried, the value as its blanked form');
+  } finally {
+    removeTemp(dir);
+  }
 });
