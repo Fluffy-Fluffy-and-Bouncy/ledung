@@ -1,7 +1,7 @@
 // A permission request waiting for Simon: what the session wants to do, with Allow and Deny.
 // Claude's multiple-choice questions (AskUserQuestion) arrive the same way and get a question card.
 import { useState } from 'react';
-import { approvalButtons, type PermissionInfo } from '../../../src/shared/protocol.ts';
+import { approvalButtons, type PermissionExplanation, type PermissionInfo } from '../../../src/shared/protocol.ts';
 import { api } from '../api.ts';
 import { ToolPreview } from './ToolPreview.tsx';
 import { toolLabel } from '../../../src/shared/tool-call.ts';
@@ -83,6 +83,7 @@ function ApprovalCard({ permission, managerTitle, plain }: { permission: Permiss
       )}
       {permission.reason && <p className="muted">{permission.reason}</p>}
       <ToolPreview toolName={permission.toolName} input={permission.input} />
+      {permission.explanation && <Explanation explanation={permission.explanation} />}
       {denying && (
         <textarea {...typing}
           className="deny-message"
@@ -113,6 +114,25 @@ function ApprovalCard({ permission, managerTitle, plain }: { permission: Permiss
         )}
       </div>
       {error && <p className="error">{error}</p>}
+    </div>
+  );
+}
+
+/**
+ * A sensitive prompt's "What this does" (issue #730), written by a small model under the command: being written, the
+ * three parts, or a quiet line when there is none. The buttons never wait for it.
+ */
+function Explanation({ explanation }: { explanation: PermissionExplanation }) {
+  if (explanation.state === 'writing') return <p className="explain muted" aria-live="polite">Explaining…</p>;
+  if (explanation.state === 'failed') return <p className="explain muted">No explanation</p>;
+  return (
+    <div className="explain" aria-live="polite">
+      <h4>What this does</h4>
+      <ol>{explanation.does.map((s, i) => <li key={i}>{s}</li>)}</ol>
+      <h4>Why it's flagged</h4>
+      <p>{explanation.why}</p>
+      <h4>What can't be undone</h4>
+      <p>{explanation.undo}</p>
     </div>
   );
 }

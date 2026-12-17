@@ -484,6 +484,13 @@ button.conv svg, .conv-row svg { width: 16px; height: 16px; }
 .msg.answer .msg-body { border-left: 3px solid var(--accent); }
 .delivered-context { margin-top: 0.3rem; font-size: 0.85em; color: var(--muted); }
 .sensitive-note { background: var(--del-bg); color: var(--del-text); border-radius: 6px; padding: 0.3rem 0.5rem; font-size: 0.9em; }
+/* A sensitive prompt's "What this does" (issue #730), under the command. */
+.card.permission .explain { background: var(--panel-2); border-radius: 6px; padding: 0.4rem 0.6rem; margin: 0.4rem 0; font-size: 0.92em; overflow-wrap: anywhere; }
+.card.permission p.explain { padding: 0.25rem 0.6rem; }
+.card.permission .explain h4 { margin: 0.35rem 0 0.15rem; font-size: 0.95em; }
+.card.permission .explain h4:first-child { margin-top: 0; }
+.card.permission .explain p, .card.permission .explain ol { margin: 0; }
+.card.permission .explain ol { padding-left: 1.3rem; }
 .delivered-context summary { cursor: pointer; }
 .delivered-context .plain { background: var(--panel-2); border-radius: 6px; padding: 0.4rem 0.6rem; margin-top: 0.3rem; color: var(--text); }
 .quote-button { margin-left: auto; font-size: 0.8em; padding: 0 0.45rem; opacity: 0.55; }

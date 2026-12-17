@@ -874,6 +874,8 @@ export interface PermissionInfo {
   uac?: boolean;
   /** What the agent lets the person answer, when it is less than the usual three (Codex, #579). Left out: the usual. */
   choices?: PermissionChoices;
+  /** A sensitive prompt's "What this does" (issue #730), made once by a small model. Left out: none asked for. */
+  explanation?: PermissionExplanation;
   /** 'user', 'ledung', or the manager session that decided. */
   decidedBy: string | null;
   decidedAt: number | null;
@@ -890,6 +892,15 @@ export interface PermissionChoices {
   /** Deny ends the agent's turn (Codex's cancel, when it offers no decline). */
   denyEndsTurn: boolean;
 }
+
+/**
+ * A sensitive prompt's explanation in plain words (issue #730): being written, written, or none (the model call
+ * failed; the card then says nothing more than a quiet "No explanation").
+ */
+export type PermissionExplanation =
+  | { state: 'writing' }
+  | { state: 'done'; does: string[]; why: string; undo: string }
+  | { state: 'failed' };
 
 /**
  * The approval card's buttons beyond Allow once (issue #579): "Allow for this session" unless the request is sensitive

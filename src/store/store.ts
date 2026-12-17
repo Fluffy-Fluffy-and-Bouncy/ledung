@@ -6,6 +6,7 @@ import type {
   LimitInfo,
   GrantInfo,
   PermissionChoices,
+  PermissionExplanation,
   PermissionInfo,
   ProviderId,
   PermissionStatus,
@@ -127,6 +128,7 @@ function toPermission(r: Row): PermissionInfo {
     message: r.message ?? null,
     uac: raisesUac(r.session_runner, process.platform) && elevates(r.tool_name, input),
     ...(r.choices ? { choices: JSON.parse(r.choices) } : {}),
+    ...(r.explanation ? { explanation: JSON.parse(r.explanation) } : {}),
   };
 }
 
@@ -1295,6 +1297,20 @@ export class Store {
 
   pendingPermissions(): PermissionInfo[] {
     return this.db.prepare(`${PERMISSION_ROWS} WHERE status = 'pending' ORDER BY at`).all().map(toPermission);
+  }
+
+  /**
+   * Keeps a sensitive prompt's explanation (issue #730), with locked secrets' values blanked as everything kept is.
+   * `only`: written only while the stored one is in that state (null: none yet), so it is made once per prompt.
+   */
+  setPermissionExplanation(id: string, explanation: PermissionExplanation, only?: PermissionExplanation['state'] | null): boolean {
+    const json = this.json(explanation);
+    const result = only === undefined
+      ? this.db.prepare('UPDATE permissions SET explanation = ? WHERE id = ?').run(json, id)
+      : only === null
+        ? this.db.prepare('UPDATE permissions SET explanation = ? WHERE id = ? AND explanation IS NULL').run(json, id)
+        : this.db.prepare(`UPDATE permissions SET explanation = ? WHERE id = ? AND json_extract(explanation, '$.state') = ?`).run(json, id, only);
+    return Number(result.changes) === 1;
   }
 
   /** Records a decision. Returns false if the request was no longer pending. */
