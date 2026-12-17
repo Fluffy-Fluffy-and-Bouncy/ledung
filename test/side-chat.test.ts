@@ -411,10 +411,20 @@ test("Use as answer's prompt names the form's decisions, options and sign-off, a
   assert.match(p, /Decision "colour": Colour/);
   assert.match(p, /A sign-off: "accept" \(Accepted\) or "changes" \(Changes needed\)/);
   assert.match(p, /give null for it: never guess/);
+  // Issue #719: a recommendation the person didn't object to is taken; a later choice of theirs wins; the reasons are theirs.
+  assert.match(p, /If, in this side chat \(in a reply to Simon\), you recommended an option \(or, for the sign-off, Accepted or Changes needed\) and Simon didn't disagree after it, pressing Use as answer is Simon taking your recommendation: pick it/);
+  // Review of #719: the asker's own pick in the question is in the fork's history and must not count as taken.
+  assert.match(p, /The question's own recommendation \(the asker's pick in the question, its opinions or reviewer\) isn't a recommendation Simon took: only what you recommended in this side chat counts/);
+  assert.match(p, /If Simon chose differently after your recommendation .*, Simon's choice wins/);
+  assert.match(p, /If Simon didn't decide and you recommended nothing for a decision or the sign-off, give null/);
+  assert.match(p, /give its reasons as Simon's own, in Simon's voice .*never as "the side chat recommends"/);
+  assert.doesNotMatch(p, /Pick only what/);
   assert.match(p, /Don't retell the conversation or repeat the picked option's name/);
   assert.match(p, /Never mention the side chat, a fork or copy, any button, or what you can or can't do here/);
   assert.match(answerPrompt('Simon', { id: 7 } as never, optionsModel), /The question's options \(decision "question"\):\n- option "a": Merge now/);
-  assert.match(answerPrompt('Simon', { id: 7 } as never, { ...optionsModel, decisions: [{ ...optionsModel.decisions[0]!, options: [] }] }), /no options to pick: only the text/);
+  const textOnly = answerPrompt('Simon', { id: 7 } as never, { ...optionsModel, decisions: [{ ...optionsModel.decisions[0]!, options: [] }] });
+  assert.match(textOnly, /no options to pick: only the text/);
+  assert.doesNotMatch(textOnly, /pick it/, 'no pick rules when there is nothing to pick');
   // The schema asks for what the form has, and nulls are allowed.
   const s = answerSchema(decisionsModel) as { required: string[]; properties: Record<string, any> };
   assert.deepEqual(s.required, ['text', 'picks', 'signOff']);

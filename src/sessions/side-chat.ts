@@ -217,8 +217,20 @@ export function answerPrompt(who: string, q: QuestionInfo, m: RequestModel): str
     form.length ? `The form:\n\n${form.join('\n\n')}` : 'The form has no options to pick: only the text.',
     '',
     'Fill it in:',
-    ...(form.length ? ['- Pick only what ' + who + ' settled on in this side chat. If ' + who + ' didn\'t settle a decision or the sign-off, give null for it: never guess.'] : []),
-    `- The text: what ${who} concluded or wants, in a few short sentences, written as ${who}'s answer to the session that asked. Add anything from the files you read that the session needs for it. Don't retell the conversation or repeat the picked option's name.`,
+    ...(form.length
+      ? [
+        `- Pick what ${who} settled on in this side chat, decision by decision.`,
+        // Issue #719: Simon asked the fork "what do you think we should do?", pressed Use as answer, and nothing was
+        // picked; pressing the button without objecting is taking the recommendation.
+        `- If, in this side chat (in a reply to ${who}), you recommended an option (or, for the sign-off, Accepted or Changes needed) and ${who} didn't disagree after it, pressing Use as answer is ${who} taking your recommendation: pick it.`,
+        // Review of #719: the fork's history holds the ask_user call that made the question, with the asker's own pick
+        // (opinions, recommended, reviewer); read as "you recommended", it would be picked without Simon choosing it.
+        `- The question's own recommendation (the asker's pick in the question, its opinions or reviewer) isn't a recommendation ${who} took: only what you recommended in this side chat counts.`,
+        `- If ${who} chose differently after your recommendation (for example "no, I'd rather a"), ${who}'s choice wins.`,
+        `- If ${who} didn't decide and you recommended nothing for a decision or the sign-off, give null for it: never guess.`,
+      ]
+      : []),
+    `- The text: what ${who} concluded or wants, in a few short sentences, written as ${who}'s answer to the session that asked. When ${who} took your recommendation, give its reasons as ${who}'s own, in ${who}'s voice (e.g. "Go with this: …"), never as "the side chat recommends". With Changes needed, say what to change. Add anything from the files you read that the session needs for it. Don't retell the conversation or repeat the picked option's name.`,
     // Try-out of #713: Haiku's text said "the side chat cannot run git"; the session reading it knows of no side chat.
     `- Never mention the side chat, a fork or copy, any button, or what you can or can't do here: the session reads it as ${who}'s own answer.`,
     `- Write it in the language ${who} used in this side chat.`,
