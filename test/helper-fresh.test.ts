@@ -132,6 +132,22 @@ test('#716: Claude Code refusing during the start: the send is not refused, and 
   assert.equal(notes().length, 1);
 });
 
+test('#716: a second message that joined the refused turn while it ran reaches the fresh conversation too (test review of PR #720)', async () => {
+  gone.add('conv-gone-e');
+  refuseAfterSend = true;
+  holdAtRefusal = false;
+  const { manager, id, notes } = await ledung('conv-gone-e');
+  await manager.send(id, 'First.');
+  // The turn runs: the second joins it, as typed during a reply.
+  await manager.send(id, 'And second.');
+  await settle();
+  assert.deepEqual(starts, ['conv-gone-e', null]);
+  assert.deepEqual(took[0], ['First.', 'And second.'], 'the refused process took both, the second joining its turn');
+  // A delivery puts what waits into one message, a blank line between (Session.deliver).
+  assert.deepEqual(took[1], ['First.\n\nAnd second.'], 'both go to the fresh conversation, once each');
+  assert.equal(notes().length, 1);
+});
+
 test('#716: a message still held when Claude Code refused goes to the fresh conversation once, not twice (self-check, finding 2)', async () => {
   gone.add('conv-gone-c');
   refuseAfterSend = true;
