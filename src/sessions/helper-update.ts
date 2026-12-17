@@ -3,7 +3,6 @@
 // install; update_ledung runs Settings → About's own update, and only on the person's Allow on Ledung's approval card,
 // which names both versions and says Ledung restarts. The Allow is checked here as well as in the hook, so no mode,
 // grant or prompt-less path updates Ledung unasked.
-import { exercisedLine } from '../platform/exercised.ts';
 import type { UpdateView } from '../shared/protocol.ts';
 import { displayVersion } from '../shared/version.ts';
 
@@ -73,7 +72,6 @@ export class HelperUpdate {
   /** When each Allow was given, by helper and version. */
   private readonly approvals = new Map<string, number[]>();
   private readonly now: () => number;
-  private traced = false;
   private readonly port: () => UpdatePort | null;
 
   constructor(port: () => UpdatePort | null, now: () => number = Date.now) {
@@ -142,10 +140,6 @@ export class HelperUpdate {
     // The updater checks again that it installs this very version (self-check, finding 1).
     const v = p.run(to);
     if (v.refused) throw new Error(`The update did not start: ${v.refused}`);
-    if (!this.traced) {
-      this.traced = true;
-      exercisedLine(`EXERCISED #717 the Ledung Helper started an update to ${to} on the person's Allow`);
-    }
     return `Started updating Ledung from ${t.shownFrom} to ${t.shownTo}, as Settings → About does. Ledung restarts when it is installed; sessions keep running, and this chat picks up again after the restart. If it stops on the way, Settings → About says why.`;
   }
 }
