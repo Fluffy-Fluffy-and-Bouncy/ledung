@@ -9,6 +9,11 @@ together, are in [CHANGELOG.md](CHANGELOG.md). Online: https://projectledung.com
 ([docs/changes/README.md](docs/changes/README.md)); `npm run publish:dev` and `npm run publish:public` fold them in
 here under the version they publish, and push the result to main.
 
+## v7.6 — 2026-12-17 13:33 CET
+- The Ledung Helper can update Ledung when you ask: it says which version you have and which it would install, and updates only after you allow it on its approval card (#717)
+- Asked what it can see but not change, the Helper names each such setting (secrets, your browser's own, Restart and Stop, lockdown) with where you change it (#717)
+- The Ledung Helper whose earlier conversation Claude Code can no longer find starts a fresh one and answers, saying so once, instead of ending with an error (#716)
+
 ## v7.5 — 2026-12-17 11:42 CET
 - A project's own skills reach both agents: a Codex session gets copies of the project's Claude skills it lacks, and a Claude session the project's Codex skills, rebuilt at each start (#610)
 - Project settings show where the project's skills are and which agent's are the source, with a choice: auto, Claude's, Codex's or off (#610)
