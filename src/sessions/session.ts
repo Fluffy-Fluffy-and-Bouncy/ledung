@@ -106,8 +106,6 @@ let kindDroppedExercised = false;
 let byHandExercised = false;
 /** The EXERCISED line of issue #150, once per run. */
 let subagentGrantExercised = false;
-/** The EXERCISED line of issue #679, once per run. */
-let pausedPromptExercised = false;
 /** A merge by GitHub's CLI (sensitive-suggestions.ts): a Codex manager's is never judged (#606). */
 const MERGE_RE = new RegExp(MERGE_PATTERN);
 /** The stale-tools note for a Codex worker (#606): Codex takes tools only when a thread starts, so a resume can't help. */
@@ -3702,10 +3700,6 @@ export class Session {
     if (this.stopping) return;
     const withdrawn = [...prompts, ...inGate.filter(([key]) => !this.gatePassed.has(key)).map(([, g]) => g.call)];
     this.store.addInbox(this.id, 'ledung', pausedTurnNote(by, withdrawn));
-    if (withdrawn.length && !pausedPromptExercised) {
-      pausedPromptExercised = true;
-      exercisedLine('EXERCISED #679 a Codex resume note named the call the pause withdrew');
-    }
     this.deliver();
   }
 
