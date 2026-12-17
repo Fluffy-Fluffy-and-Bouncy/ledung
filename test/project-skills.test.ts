@@ -116,7 +116,7 @@ test('copies are made for a project on this computer, as its setting says; never
 
 // ---------------------------------------------------------------- the copies
 
-test('a copy holds no link and no file the session is refused; a plain file is copied; each start rebuilds it', async () => {
+test('a copy holds no link and no file the session is refused; a plain file is copied; each start rebuilds it', async (t) => {
   const outside = folder({ 'secret.txt': 'OUTSIDE-SECRET' });
   const denied = folder({ 'token': 'DENIED-TOKEN' });
   const root = folder({
@@ -126,8 +126,16 @@ test('a copy holds no link and no file the session is refused; a plain file is c
     '.claude/skills/review/ledung-secrets.txt': 'LOCKED-VALUE',
     '.claude/skills/review/private/notes.md': 'SENSITIVE-NOTES',
   });
-  fs.symlinkSync(path.join(outside, 'secret.txt'), path.join(root, '.claude/skills/review/linked.txt'));
-  fs.symlinkSync(path.join(denied, 'token'), path.join(root, '.claude/skills/review/token'));
+  try {
+    fs.symlinkSync(path.join(outside, 'secret.txt'), path.join(root, '.claude/skills/review/linked.txt'));
+    fs.symlinkSync(path.join(denied, 'token'), path.join(root, '.claude/skills/review/token'));
+  } catch (e) {
+    // A Windows account without the right to make file links (as #699): the links are this test's subject, so it is
+    // skipped there, saying why; it runs wherever links can be made (CI, macOS, Linux).
+    if ((e as NodeJS.ErrnoException).code !== 'EPERM') throw e;
+    t.skip('this machine does not allow file links (EPERM), so the copy of a skill with links in it was not tested');
+    return;
+  }
   const found = await projectSkills(root);
   const dest = path.join(folder({}), 'copy');
   const copy = await copySkills('codex', found.claude, dest, { denied: [denied], pathPatterns: [ENV_FILES, 'review[\\\\/]private'] });
