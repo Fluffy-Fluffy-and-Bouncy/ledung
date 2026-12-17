@@ -33,7 +33,6 @@ import { CODEX_FALLBACK_DOCS } from './agent-instructions.ts';
 import { ledungHook } from './codex-hook.ts';
 import { CODEX_VERSIONS, codexVersionsText } from './codex-versions.ts';
 import { codexMcpStatus, elicitationAnswer, mcpToolApproval } from './codex-mcp.ts';
-import { exercisedLine } from '../platform/exercised.ts';
 import type { McpServerInfo } from '../shared/protocol.ts';
 
 /**
@@ -550,9 +549,6 @@ export const selfReviewRefusal = (reviewer: unknown) =>
 /** JSON-RPC's "method not found", the answer to a request Ledung does not take. */
 const NOT_HANDLED = -32601;
 
-/** The EXERCISED line of issue #610, once per run: a Codex MCP tool call was asked through Ledung's gate. */
-let exercised610 = false;
-
 /** A running Codex session: the app-server behind the host, one thread. */
 export class CodexConnection implements AgentConnection {
   readonly provider = 'codex' as const;
@@ -833,10 +829,6 @@ export class CodexConnection implements AgentConnection {
           return { result: elicitationAnswer(false) };
         }
         const toolName = ledungToolName(call.server, call.tool);
-        if (!exercised610) {
-          exercised610 = true;
-          exercisedLine('EXERCISED #610 a Codex MCP tool call was asked through the session gate');
-        }
         const answer = await this.start.onPermission(toolName, call.input, {
           signal, decisionReason: call.message || undefined, requestId: `codex-mcp:${p.turnId ?? ''}:${requestKey}`,
           toolUseID: itemId, choices: { session: false, denyEndsTurn: false },
