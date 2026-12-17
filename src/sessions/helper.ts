@@ -12,6 +12,15 @@ import { AGENTS, agentName, DEFAULT_AGENT, type AgentDef } from '../shared/agent
 /** Its own folder, in Ledung's data folder: never a project's. */
 export const helperFolder = (dataDir: string) => path.join(dataDir, 'helper');
 
+/**
+ * Claude Code refused to resume because it has no conversation by that id (#716): its transcript is gone, or is in
+ * another account's Claude folder. Claude Code says it on stderr, which ends up in the session's end reason.
+ */
+export const conversationGone = (reason: string | null | undefined): boolean => /no conversation found with session id/i.test(reason ?? '');
+
+/** Said once in the Helper's chat when it starts a fresh conversation in place of one it couldn't continue (#716). */
+export const HELPER_FRESH_NOTE = "The Helper's earlier conversation could not be continued (Claude Code no longer has it), so it starts a fresh one; what you sent goes to it.";
+
 /** Sonnet unless changed in Settings: setup shouldn't spend Opus (Simon, 2026-11-12). */
 export const HELPER_DEFAULT_MODEL = 'sonnet';
 export const HELPER_MODELS = ['sonnet', 'haiku', 'opus'] as const;

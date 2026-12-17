@@ -1,0 +1,161 @@
+// The Ledung Helper whose conversation Claude Code can't find (#716): a resume refused with "No conversation found"
+// starts a fresh conversation in the same chat, says so once, and the message that resumed it goes to the fresh one,
+// instead of the Helper ending with an error. Claude Code is never started: the Session's start stands in for it,
+// refusing a resume of a conversation the test calls gone the way Claude Code does (exit code 1, its stderr line in
+// the end reason, as Martin's page showed it on 2026-12-17). The manager's own handling runs as it is.
+import { after, test } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { parseConfig } from '../src/config.ts';
+import { SessionManager } from '../src/sessions/manager.ts';
+import { Session } from '../src/sessions/session.ts';
+import { openDatabase } from '../src/store/database.ts';
+import { Store } from '../src/store/store.ts';
+import { HELPER } from '../src/shared/protocol.ts';
+import { removeTemp } from './temp.ts';
+import { refuseRealSignInStores } from './signin-stores.ts';
+
+const original = { start: Session.prototype.start, deliver: Session.prototype.deliver, send: Session.prototype.send };
+
+/** Conversations Claude Code no longer has. */
+const gone = new Set<string>();
+/** When Claude Code exits on a refused resume: during the start, or after the message went in (Martin's case). */
+let refuseAfterSend = true;
+/** Each start: the conversation it resumed, or null for a fresh one. */
+const starts: (string | null)[] = [];
+/** What each delivery handed Claude Code of the held messages. */
+const delivered: string[][] = [];
+/** The messages sent to a running session. */
+const sent: string[] = [];
+
+type Inside = { id: string; resume?: string; store: Store; record(kind: string, data: unknown): void; update(f: object): void };
+const refusal = (id: string) => `Claude Code exited with code 1.\nNo conversation found with session ID: ${id}`;
+
+Session.prototype.start = async function (this: Session) {
+  const s = this as unknown as Inside;
+  starts.push(s.resume ?? null);
+  // The events Session.start records.
+  s.record('event', { text: s.resume ? 'Session resumed.' : 'Session started.' });
+  if (s.resume && gone.has(s.resume)) {
+    const end = () => s.update({ status: 'ended', endedAt: Date.now(), endReason: refusal(s.resume!) });
+    if (refuseAfterSend) setTimeout(end, 20);
+    else end();
+    return;
+  }
+  s.update({ status: 'idle' });
+};
+Session.prototype.deliver = function (this: Session) {
+  const s = this as unknown as Inside;
+  const held = s.store.heldMessages(s.id).map((h) => (typeof h === 'string' ? h : h.text));
+  if (held.length) delivered.push(held);
+  s.store.setHeldMessages(s.id, []);
+};
+Session.prototype.send = function (this: Session, text: string) {
+  const s = this as unknown as Inside;
+  s.record('user', { text });
+  sent.push(text);
+};
+
+const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'ledung-helper-fresh-')));
+const home = path.join(base, 'home');
+process.env.USERPROFILE = home;
+process.env.HOME = home;
+process.env.LEDUNG_DATA_DIR = path.join(home, 'ledung-data');
+fs.mkdirSync(process.env.LEDUNG_DATA_DIR, { recursive: true });
+fs.mkdirSync(path.join(home, 'shop'), { recursive: true });
+
+const made: SessionManager[] = [];
+after(() => {
+  Object.assign(Session.prototype, original);
+  for (const m of made) m.detachAll();
+  removeTemp(base);
+});
+
+const settle = () => new Promise((r) => setTimeout(r, 150));
+
+/** A Ledung whose Helper had a conversation, `conv`, and ended (stopped when idle); a project session as well. */
+async function ledung(conv: string) {
+  starts.length = 0;
+  delivered.length = 0;
+  sent.length = 0;
+  const store = new Store(openDatabase(':memory:'));
+  const manager = refuseRealSignInStores(new SessionManager(parseConfig({
+    userName: 'Martin', browseRoots: [home], projects: [{ name: 'shop', runner: 'local', path: path.join(home, 'shop') }],
+  }), store, () => {}));
+  made.push(manager);
+  await manager.openHelper();
+  const id = manager.helperInfo().sessionId!;
+  store.updateSession(id, { claudeSessionId: conv, status: 'ended', endedAt: 1, endReason: 'Stopped.' });
+  starts.length = 0;
+  const notes = () => store.listMessages(id).filter((m) => m.kind === 'event' && /could not be continued/.test(m.data.text));
+  return { store, manager, id, notes };
+}
+
+test("#716: a message to the Helper whose conversation is gone goes to a fresh conversation, said once, not \"Ended with an error\"", async () => {
+  gone.add('conv-gone-a');
+  refuseAfterSend = true;
+  const { store, manager, id, notes } = await ledung('conv-gone-a');
+  await manager.send(id, 'I want you to be able to update ledung if asked to.');
+  await settle();
+  assert.deepEqual(starts, ['conv-gone-a', null], 'the refused resume, then one fresh start');
+  const info = store.getSession(id)!;
+  assert.notEqual(info.status, 'ended', 'the Helper runs on');
+  assert.equal(info.project, HELPER);
+  assert.equal(info.endReason, null);
+  assert.equal(manager.helperInfo().sessionId, id, 'the same chat, not a new one');
+  assert.deepEqual(delivered, [['I want you to be able to update ledung if asked to.']], 'the message goes to the fresh conversation once');
+  assert.equal(notes().length, 1, 'the page says it once');
+  // Shown once in the chat: handed over again, not stored a second time.
+  assert.equal(store.listMessages(id).filter((m) => m.kind === 'user').length, 1);
+});
+
+test('#716: Claude Code refusing during the start: the send is not refused, and reaches the fresh conversation', async () => {
+  gone.add('conv-gone-b');
+  refuseAfterSend = false;
+  const { store, manager, id, notes } = await ledung('conv-gone-b');
+  await manager.send(id, 'Hello again?');
+  await settle();
+  assert.deepEqual(starts, ['conv-gone-b', null]);
+  assert.deepEqual(sent, ['Hello again?'], 'sent once, to the fresh conversation');
+  assert.notEqual(store.getSession(id)!.status, 'ended');
+  assert.equal(notes().length, 1);
+});
+
+test('#716: only that refusal of the Helper starts fresh: another error, or a project session refused the same way, still ends with it', async () => {
+  refuseAfterSend = false;
+  // A conversation that is there: resumed as before, no fresh start, no note.
+  const kept = await ledung('conv-kept');
+  await kept.manager.send(kept.id, 'Still there?');
+  await settle();
+  assert.deepEqual(starts, ['conv-kept']);
+  assert.equal(kept.notes().length, 0);
+  // The Helper ending for another reason ends as before.
+  const other = await ledung('conv-other');
+  const orig = Session.prototype.start;
+  Session.prototype.start = async function (this: Session) {
+    const s = this as unknown as Inside;
+    // deepEqual above narrowed the list's type.
+    (starts as (string | null)[]).push(s.resume ?? null);
+    s.update({ status: 'ended', endedAt: Date.now(), endReason: 'Claude Code exited with code 1.\nSomething else went wrong' });
+  };
+  try {
+    await assert.rejects(other.manager.send(other.id, 'Hi?'), /could not be resumed: Claude Code exited with code 1/);
+  } finally {
+    Session.prototype.start = orig;
+  }
+  await settle();
+  assert.deepEqual(starts, ['conv-other'], 'no fresh start');
+  assert.equal(other.notes().length, 0);
+  // A project's session whose conversation is gone keeps today's error: only the Helper starts fresh.
+  gone.add('conv-shop');
+  const { store, manager } = await ledung('unused');
+  store.createSession({ id: 'w', project: 'shop', runner: 'local', title: 'Worker', parentId: null, permissionMode: 'default', role: 'session' });
+  store.updateSession('w', { claudeSessionId: 'conv-shop', status: 'ended', endedAt: 1, endReason: 'Stopped.' });
+  starts.length = 0;
+  await assert.rejects(manager.send('w', 'Go on.'), /No conversation found with session ID: conv-shop/);
+  await settle();
+  assert.deepEqual(starts, ['conv-shop']);
+  assert.equal(store.getSession('w')!.status, 'ended');
+});

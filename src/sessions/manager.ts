@@ -87,7 +87,7 @@ import { toWebp } from './webp.ts';
 import { checkLineComments, formatLineComments, lineCommentsMessage, openReviewFor, reviewAnswerWithComments } from '../shared/line-comments.ts';
 import { FLOW_SOURCE, Management, type LinkedMessage, type LinkedPort, type SettingsPort } from './management.ts';
 import { findTickets } from '../usage/links.ts';
-import { claudeEnvironment, Session, type SessionOptions, type TurnGate } from './session.ts';
+import { claudeEnvironment, RESUMED_EVENT, Session, type SessionOptions, type TurnGate } from './session.ts';
 import { ManagerTools } from './manager-tools.ts';
 import {
   checkContainerSignIn, checkSignIn, commandClaude, containerSignInHelp, dockerExecArgs, installHelp, runCommand, sdkClaudeBinary, shellFolder, loginHelp, shownSignIn, signInCommand, signInHelp, signInTerminalCommand, tokenCommand, tokenHelp,
@@ -151,7 +151,7 @@ import type { ProposeHandlers, RunHandlers } from './tools.ts';
 import { buildProposal, ProposalStore, proposalSummary, type ProposedChange } from './flow-propose.ts';
 import type { FlowProposal } from '../shared/flow-proposal.ts';
 
-import { helperFolder, HELPER_BUILT_IN_TOOLS, HELPER_DEFAULT_MODEL, HELPER_MODELS, HELPER_PROFILE, agentsSetupLine, parseStartRun, setupKickoff, setupPromptLine, startRunKey, startRunRule } from './helper.ts';
+import { conversationGone, helperFolder, HELPER_BUILT_IN_TOOLS, HELPER_FRESH_NOTE, HELPER_DEFAULT_MODEL, HELPER_MODELS, HELPER_PROFILE, agentsSetupLine, parseStartRun, setupKickoff, setupPromptLine, startRunKey, startRunRule } from './helper.ts';
 import type { HelperHandlers } from './helper-tools.ts';
 import { planSetting, settingRule, settingsList, type SettingPlan, type SettingsCtx } from './helper-settings.ts';
 import { applyCardProblem, cardLooksLikeApproval, CardSchema, type HelperCard } from '../shared/helper-cards.ts';
@@ -238,6 +238,7 @@ export function resumedState(info: SessionInfo): {
 let exercised425 = false;
 let exercised96 = false;
 let exercised160 = false;
+let exercised716 = false;
 
 /** How long the sidebar's read of which projects have a flow waits for one project (a container's docker exec). */
 const WORKFLOWS_READ_MS = 5000;
@@ -3791,6 +3792,46 @@ export class SessionManager {
   private onHelperStatus(s: SessionInfo): void {
     // A turn that ended spoke for the step current then (its tools may have moved it on themselves).
     if (s.status === 'idle' && this.stepKey()) this.saidFor(this.stepKey());
+    // A resume Claude Code refused for want of the conversation (#716): a fresh one, not "Ended with an error".
+    if (s.status === 'ended' && conversationGone(s.endReason)) void this.helperFresh(s.id).catch((e: Error) => console.error(`Ledung Helper: ${e.message}`));
+  }
+
+  /** The Helper's fresh starts under way (#716), by session: the ended event and the resume that saw it share one. */
+  private helperFreshing = new Map<string, Promise<void>>();
+
+  private helperFresh(id: string): Promise<void> {
+    const under = this.helperFreshing.get(id);
+    if (under) return under;
+    const p = this.startHelperFresh(id).finally(() => this.helperFreshing.delete(id));
+    this.helperFreshing.set(id, p);
+    return p;
+  }
+
+  /**
+   * The Helper's conversation can't be resumed: Claude Code has none by that id (#716). The same chat starts a fresh
+   * conversation, says so once, and what went in since the refused resume (the person's words, Ledung's messages)
+   * goes to it again, since the process that took it is gone. The rest of the chat stays on the page as it was.
+   */
+  private async startHelperFresh(id: string): Promise<void> {
+    // The refused resume finishes first: its session is the one that ended.
+    await this.resuming.get(id)?.catch(() => {});
+    const info = this.store.getSession(id);
+    // Only the Helper's current conversation, still ended on that refusal; a fresh one that never got an id is not retried.
+    if (!info || info.project !== HELPER || info.status !== 'ended' || !conversationId(info) || !conversationGone(info.endReason)) return;
+    if (this.closing || this.helperSession()?.id !== id) return;
+    const recent = this.store.listMessages(id, { limit: 200 });
+    const from = recent.map((m) => m.kind === 'event' && m.data?.text === RESUMED_EVENT).lastIndexOf(true);
+    const lost = from < 0 ? [] : recent.slice(from + 1).filter((m) => m.kind === 'user' && typeof m.data?.text === 'string');
+    const again = lost.map((m) => (Array.isArray(m.data.images) && m.data.images.length ? { text: m.data.text as string, images: m.data.images as string[] } : m.data.text as string));
+    this.store.updateSession(id, { claudeSessionId: null });
+    this.publish({ type: 'message', message: this.store.addMessage(id, 'event', { text: HELPER_FRESH_NOTE }) });
+    // Already in the chat: held, so they go in without being shown twice (Session.deliver).
+    if (again.length) this.store.setHeldMessages(id, [...this.store.heldMessages(id), ...again]);
+    if (!exercised716) {
+      exercised716 = true;
+      exercisedLine('EXERCISED #716 the Helper started a fresh conversation in place of one Claude Code could not find');
+    }
+    await this.resume(id, { fresh: true });
   }
 
   /** The step the helper speaks for now; the page shows a step's card only under the helper's words for it. */
@@ -4767,7 +4808,7 @@ ${firstMessage}`);
    * Starts an ended session again from its Claude Code session id. History stays on the same Ledung
    * session. One resume at a time per session: a second call gets the one under way.
    */
-  resume(id: string, opts: { account?: string | null } = {}): Promise<SessionInfo> {
+  resume(id: string, opts: { account?: string | null; fresh?: boolean } = {}): Promise<SessionInfo> {
     const under = this.resuming.get(id);
     if (under) return under;
     const resuming = this.startResumed(id, opts).finally(() => this.resuming.delete(id));
@@ -4775,11 +4816,12 @@ ${firstMessage}`);
     return resuming;
   }
 
-  private async startResumed(id: string, opts: { account?: string | null } = {}): Promise<SessionInfo> {
+  private async startResumed(id: string, opts: { account?: string | null; fresh?: boolean } = {}): Promise<SessionInfo> {
     const info = this.store.getSession(id);
     if (!info) throw new UserError('No such session.');
     if (this.live.has(id) && info.status !== 'ended') throw new UserError('The session is still running.');
-    if (!conversationId(info)) throw new UserError(this.endedEarly(info));
+    // fresh: a new conversation in the same session, for the Helper whose conversation is gone (#716).
+    if (!opts.fresh && !conversationId(info)) throw new UserError(this.endedEarly(info));
     // An account switch's own (issue #395); a chat keeps the account it started with, unless it waits to switch:
     // then it takes the new one now. A project's sessions get the project's account in any case.
     const pending = info.accountSwitch && !info.accountSwitch.failed ? info.accountSwitch.to : undefined;
@@ -4797,7 +4839,7 @@ ${firstMessage}`);
     this.store.updateSession(id, update);
     const options = this.sessionOptions(project, info);
     this.store.updateSession(id, { account: project.account ?? null });
-    const session = new Session({ info: this.store.getSession(id)!, ...options, resume: conversationId(info) ?? undefined });
+    const session = new Session({ info: this.store.getSession(id)!, ...options, resume: opts.fresh ? undefined : conversationId(info) ?? undefined });
     this.noteLaunch(project, info);
     this.live.set(id, session);
     this.publish({ type: 'session', session: session.info });
@@ -5419,7 +5461,12 @@ ${firstMessage}`);
     const info = this.store.getSession(id);
     if (!info) throw new UserError('No such session.');
     if (!this.resuming.has(id) && this.live.has(id) && info.status !== 'ended') return;
-    const after = await this.resume(id);
+    let after = await this.resume(id);
+    // The Helper's conversation is gone (#716): its fresh start takes what is sent instead.
+    if (after.status === 'ended' && after.project === HELPER && conversationGone(after.endReason)) {
+      await this.helperFresh(id);
+      after = this.store.getSession(id) ?? after;
+    }
     if (after.status === 'ended') throw new UserError(`The session could not be resumed: ${after.endReason ?? 'unknown reason'}`);
     this.wakeFailures.delete(id);
   }

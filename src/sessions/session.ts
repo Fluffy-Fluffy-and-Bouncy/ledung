@@ -109,7 +109,10 @@ let byHandExercised = false;
 let subagentGrantExercised = false;
 /** A merge by GitHub's CLI (sensitive-suggestions.ts): a Codex manager's is never judged (#606). */
 const MERGE_RE = new RegExp(MERGE_PATTERN);
+/** The event a resume starts with; the Helper's fresh start (#716) reads what came after it. */
+export const RESUMED_EVENT = 'Session resumed.';
 /** The stale-tools note for a Codex worker (#606): Codex takes tools only when a thread starts, so a resume can't help. */
+
 export const CODEX_STALE_TOOLS_NOTE =
   "Ledung was updated after this Codex thread's tools were loaded, so your Ledung tools may lack new parameters or tools. Codex takes tools only when a thread starts, so a restart or resume keeps the old ones: a clear (clear_self) or a new session brings the new tools.";
 /** A Codex manager's away line about merges (#606): the form away mode runs one in, which Codex must send itself. */
@@ -940,7 +943,7 @@ export class Session {
       this.store.resetHostSeq(this.id);
       // A new Claude Code process has nothing in the background and nothing scheduled yet.
       this.store.setIdleFacts(this.id, FRESH_FACTS);
-      this.record('event', { text: this.resume ? 'Session resumed.' : 'Session started.' });
+      this.record('event', { text: this.resume ? RESUMED_EVENT : 'Session started.' });
     }
     const handlers = {
       onLine: (seq: number, at: number, json: string) => this.onHostLine(seq, at, json),
