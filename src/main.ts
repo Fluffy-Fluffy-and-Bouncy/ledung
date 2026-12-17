@@ -331,6 +331,8 @@ async function main(): Promise<void> {
     checkIn: () => checkIn.view().on,
     setCheckIn: (on) => { checkIn.act(on ? 'on' : 'off'); },
   });
+  // The Ledung Helper's update tools (#717): the very update Settings → About runs.
+  manager.setUpdatePort({ view: () => updater.view(), check: () => updater.checkForUpdates(), run: (expected) => updater.runUpdate(expected) });
   manager.boards?.start();
   usagePublisher.start();
 

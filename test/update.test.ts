@@ -296,3 +296,28 @@ test("the steps don't inherit this Ledung's settings, only its data folder and c
   assert.equal(env.LEDUNG_DATA_DIR, dataDir);
   assert.equal(env.LEDUNG_CONFIG, path.join(base, 'config.json'));
 });
+
+test('an update the Ledung Helper runs moves only to the commit the person allowed (#717)', async () => {
+  const allowed = git(other, 'rev-parse', 'HEAD');
+  // main moved on after the person allowed it: refused before the pull, the source folder untouched.
+  change(other, 'Third, after the Allow. (#8)');
+  git(other, 'push', '-q', 'origin', 'main');
+  const stale = updater();
+  stale.runUpdate(allowed.slice(0, 7));
+  const v = await settled(stale);
+  assert.match(v.refused ?? '', new RegExp(`main is now at ${git(other, 'rev-parse', 'HEAD').slice(0, 7)}, not ${allowed.slice(0, 7)}, which was the one allowed\\. The running Ledung was not changed\\.`));
+  assert.equal(v.steps[0]!.state, 'failed');
+  assert.equal(git(source, 'rev-parse', 'HEAD'), released);
+  // The same probe with main's commit allowed: it updates to exactly that one.
+  const now = git(other, 'rev-parse', 'HEAD');
+  // Its own count: an earlier test's restart, 1.5 s after it, may land in the shared one.
+  let own = 0;
+  const same = updater({ onRestart: () => { own++; } });
+  same.runUpdate(now.slice(0, 7));
+  const done = await settled(same);
+  assert.equal(done.refused, null);
+  assert.equal(git(source, 'rev-parse', 'HEAD'), now);
+  assert.equal(done.steps[1]!.label, `git merge --ff-only ${now.slice(0, 7)}`);
+  await new Promise((r) => setTimeout(r, 1700));
+  assert.equal(own, 1);
+});

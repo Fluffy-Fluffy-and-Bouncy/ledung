@@ -57,7 +57,7 @@ const USER_APPROVED = ['add_project', 'create_project', 'start_manager', 'stop_m
  * The Ledung Helper's tools that run without a prompt (helper-tools.ts): reading, the setup's marks, the name, cards,
  * and a workflow proposal, which is itself the person's review. Its project tools keep the managers' names below.
  */
-const HELPER_TOOLS = ['setup_status', 'setup_step', 'set_user_name', 'list_projects', 'project_settings', 'workflow_files', 'propose_workflow', 'workflow_runs', 'reply', 'ledung_settings'];
+const HELPER_TOOLS = ['setup_status', 'setup_step', 'set_user_name', 'list_projects', 'project_settings', 'workflow_files', 'propose_workflow', 'workflow_runs', 'reply', 'ledung_settings', 'check_ledung_update'];
 const fullNames = (tools: string[]) => tools.map((t) => `mcp__${LEDUNG_SERVER}__${t}`);
 /** Ledung's tools never need a permission prompt of their own, except the ones the user approves. */
 export const LEDUNG_TOOLS = fullNames([...SESSION_TOOLS, ...MANAGER_TOOLS, ...HELPER_TOOLS]);
@@ -81,6 +81,11 @@ export const BASICS_TOOLS = fullNames(['set_project_basics']);
  * no session run, and asks the person for one whose steps do, as a sensitive call.
  */
 export const RUN_START_TOOLS = fullNames(['start_run']);
+/**
+ * The Ledung Helper's update_ledung (#717): never unasked by the tool list; its PreToolUse hook asks the person every
+ * time, as a sensitive call, since the update restarts Ledung, and refuses one that can't run.
+ */
+export const UPDATE_TOOLS = fullNames(['update_ledung']);
 /** usage_publish (issue #376): through the same hook, asked when it switches publishing on or moves it. */
 export const USAGE_PUBLISH_TOOLS = fullNames(['usage_publish']);
 /** The rule a set_project_settings prompt names when the hook's own reason is not at hand. */

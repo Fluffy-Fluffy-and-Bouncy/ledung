@@ -196,3 +196,23 @@ test('a clone release keeps its git update whatever the channel: npm is never as
   assert.match(v.checkError ?? '', /not a git clone/);
   assert.equal(asked, 0);
 });
+
+test('an update the Ledung Helper runs installs only the version the person allowed (#717)', async () => {
+  // npm now offers 1.2.0 on Dev; the person allowed 1.1.0: nothing is installed or restarted.
+  const stale = npmUpdater();
+  stale.u.setChannel('dev');
+  stale.u.runUpdate('1.1.0');
+  const refused = await settled(stale.u);
+  assert.match(refused.refused ?? '', /npm now offers v1\.2, not v1\.1, which was the one allowed\. The running Ledung was not changed\./);
+  assert.deepEqual(stale.installs, []);
+  // The same probe with the version allowed: it installs and restarts.
+  const same = npmUpdater();
+  same.u.setChannel('dev');
+  same.u.runUpdate('1.2.0');
+  const v = await settled(same.u);
+  assert.equal(v.refused, null);
+  assert.deepEqual(same.installs, ['ledung@1.2.0']);
+  await afterRestartDelay();
+  assert.equal(same.restarts(), 1);
+  assert.equal(stale.restarts(), 0);
+});

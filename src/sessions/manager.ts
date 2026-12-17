@@ -155,6 +155,7 @@ import type { FlowProposal } from '../shared/flow-proposal.ts';
 import { helperFolder, HELPER_BUILT_IN_TOOLS, HELPER_DEFAULT_MODEL, HELPER_MODELS, HELPER_PROFILE, agentsSetupLine, parseStartRun, setupKickoff, setupPromptLine, startRunKey, startRunRule } from './helper.ts';
 import type { HelperHandlers } from './helper-tools.ts';
 import { planSetting, settingRule, settingsList, type SettingPlan, type SettingsCtx } from './helper-settings.ts';
+import { HelperUpdate, type UpdatePort } from './helper-update.ts';
 import { applyCardProblem, cardLooksLikeApproval, CardSchema, type HelperCard } from '../shared/helper-cards.ts';
 import { isSetupStep, markProblem, setupView, stepLine, STEPS_PHASES, type HelperInfo, type SetupFacts, type SetupPhase, type SetupState, type SetupStepId, type SetupView } from '../shared/setup.ts';
 import { ASKED_KEY as SHORTCUTS_ASKED_KEY } from '../platform/shortcuts.ts';
@@ -1642,6 +1643,12 @@ export class SessionManager {
             return 'args' in parsed ? startRunRule(parsed.args) : "starting a run in a project's workflow";
           },
           approved: (raw: unknown) => this.noteRunStartApproval(info.id, raw),
+        },
+        // update_ledung (#717): always asked of the person, and run only on their Allow for that very version.
+        update: {
+          decide: async (raw: unknown) => this.helperUpdate.decide(raw),
+          rule: (raw: unknown) => this.helperUpdate.rule(raw),
+          approved: (raw: unknown) => this.helperUpdate.approved(info.id, raw),
         },
       } : null,
       remoteControl: launch.remoteControl,
@@ -4089,6 +4096,12 @@ export class SessionManager {
   private configWriter: { file: string; reload(): void } | null = null;
   /** This computer's update channel and check-in, from the server's own parts (main.ts). */
   private serverSettings: SettingsCtx['server'] = null;
+  /** Settings → About's update, for the Ledung Helper's update tools (#717); null where there is no updater. */
+  private updatePort: UpdatePort | null = null;
+  private readonly helperUpdate = new HelperUpdate(() => this.updatePort);
+  setUpdatePort(port: UpdatePort | null): void {
+    this.updatePort = port;
+  }
 
   setConfigWriter(w: { file: string; reload(): void } | null): void {
     this.configWriter = w;
@@ -4350,6 +4363,8 @@ export class SessionManager {
       reply: (text, card) => this.helperReply(id, text, card),
       ledungSettings: () => settingsList(this.settingsCtx()),
       changeLedungSetting: (input) => this.helperNoted(id, m.changeLedungSetting(id, input)),
+      checkLedungUpdate: () => this.helperUpdate.check(),
+      updateLedung: (to) => this.helperUpdate.run(id, { to }, this.config.userName),
     };
   }
 
