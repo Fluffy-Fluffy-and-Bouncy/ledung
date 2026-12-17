@@ -416,7 +416,7 @@ test("a manager's options, profile and all, raise Claude Code's tool server limi
         if (role === 'manager') assert.ok(limit > MCP_INSTRUCTIONS_LIMIT, `a manager's limit is ${limit}`);
         // A session the person talks to directly has the file-link line too; with the estimates rule (#254) and the colour
         // notation's lines (#537, about 900 characters), the refused-call line (#548, about 150) and the line saying it
-        // can't reach other computers (#725, about 160; Martin, Ledung question #2705: "a — Raise the two budgets") that
+        // can't reach other computers (#725, about 160; Martin, Ledung question #2706 on magto-mini: "a — Raise the two budgets") that
         // takes it past the default, raised only as far as its text needs.
         else assert.ok(limit >= MCP_INSTRUCTIONS_LIMIT && limit <= MCP_INSTRUCTIONS_LIMIT + 256 + 900 + 150 + 160, `a session's limit is ${limit}`);
         // The account's login is still the one the session gets.

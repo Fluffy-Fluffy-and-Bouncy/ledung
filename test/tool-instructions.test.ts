@@ -59,7 +59,7 @@ test("a manager's environment raises Claude Code's limit to cover its instructio
   const manager = instructions(handlers('manager'));
   assert.equal(claudeEnvironment({ PATH: 'p' }, undefined, manager)[MCP_LIMIT_ENV], String(manager.length));
   // A managed session with ordinary names and colours off fitted the default once the estimates rule (#254) took the
-  // rest of the room. The line saying it can't reach other computers (#725; Martin, 2026-12-17, Ledung question #2705:
+  // rest of the room. The line saying it can't reach other computers (#725; Martin, 2026-12-17, Ledung question #2706 on magto-mini:
   // "a — Raise the two budgets") takes it past, as the colour notation's lines (#537) do: raised only as far as the text needs.
   const ordinary = { ...handlers('session'), userName: 'Simon', asksWhom: 'your manager "Manager: Project Ledung"' };
   const plain = instructions({ ...ordinary, colours: false });
