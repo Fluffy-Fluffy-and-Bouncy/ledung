@@ -98,8 +98,6 @@ let staleToolsExercised = false;
 let sourcesExercised = false;
 /** The EXERCISED line of issue #405, once per run. */
 let nudgesExercised = false;
-/** The EXERCISED line of issue #705, once per run. */
-let clearCarryExercised = false;
 /** The EXERCISED line of issues #143 and #144, once per run. */
 let pinnedMergeExercised = false;
 /** The EXERCISED line of issue #145, once per run. */
@@ -2283,10 +2281,6 @@ export class Session {
       const words = personsLastWords(this.store.latestUserMessages(this.id, CARRY_SCAN), (id) => this.store.getQuestion(id))
         .map((w) => ({ ...w, text: this.secrets?.blank(w.text) ?? w.text }));
       const text = carryText(words, this.userName);
-      if (text && !clearCarryExercised) {
-        clearCarryExercised = true;
-        exercisedLine(`EXERCISED #705 a clear's fresh conversation got the person's last ${words.length} message(s)`);
-      }
       return text;
     } catch (e) {
       console.error(`Messages carried across the clear of session ${this.id}: ${(e as Error).message}`);
