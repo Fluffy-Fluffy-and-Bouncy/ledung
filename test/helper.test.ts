@@ -536,7 +536,7 @@ test("updating (#717): the helper says both versions, and Settings → About's u
     available: false, npm: { version: '3.14.0' }, channel: 'public', canRestart: true, running: null, check: null, checkError: null, checking: false, steps: [], updating: false, refused: null, restarting: false,
     npmCheck: checked ? { checkedAt: 't', channel: 'public', offered: '3.15.0', upToDate: false } : null,
   });
-  manager.setUpdatePort({ view: v, check: async () => { checked = true; return v(); }, run: () => { runs.push('update'); return { ...v(), updating: true }; } });
+  manager.setUpdatePort({ view: v, check: async () => { checked = true; return v(); }, run: (to) => { runs.push(`update ${to}`); return { ...v(), updating: true }; } });
   const id = await helper();
   // Before a check the hook refuses: the person is never asked about a version nobody saw.
   assert.equal((await hook(id, 'update_ledung', { to: '3.15.0' })).decision, 'deny');
@@ -564,10 +564,10 @@ test("updating (#717): the helper says both versions, and Settings → About's u
   const done = await run(id, 'update_ledung', { to: '3.15.0' });
   assert.equal(done.error, false, done.text);
   assert.match(done.text, /^Started updating Ledung from v3\.14 to v3\.15/);
-  assert.deepEqual(runs, ['update']);
+  assert.deepEqual(runs, ['update 3.15.0']);
   // Used up: the same call again is refused.
   assert.equal((await run(id, 'update_ledung', { to: '3.15.0' })).error, true);
-  assert.deepEqual(runs, ['update']);
+  assert.deepEqual(runs, ['update 3.15.0']);
   // ledung_settings names what it can't change itself, with where.
   assert.match((await run(id, 'ledung_settings')).text, /cannot change yourself[^\n]*\n(- .*: (Settings → |that project's page).*\n?)+$/);
 });

@@ -1623,6 +1623,7 @@ export class Session {
     try {
       const decision = await update.decide(raw);
       if ('deny' in decision) return out('deny', decision.deny);
+      // The guard's type allows an "allow" (start_run's); this one never gives it, and would be asked even so.
       return out('ask', `Sensitive: ${'ask' in decision ? decision.ask : update.rule(raw)}`);
     } catch (e) {
       return out('ask', `Ledung could not check this update (${(e as Error).message}), so it asks.`);

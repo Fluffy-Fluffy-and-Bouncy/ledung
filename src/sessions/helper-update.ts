@@ -11,7 +11,8 @@ import { displayVersion } from '../shared/version.ts';
 export interface UpdatePort {
   view(): UpdateView;
   check(): Promise<UpdateView>;
-  run(): UpdateView;
+  /** Runs the update only if it still installs `expected` (Updater.runUpdate). */
+  run(expected: string): UpdateView;
 }
 
 /** What an update would do now, from the last check: from → to (shown), or why it can't. */
@@ -64,14 +65,20 @@ const toOf = (raw: unknown) => {
   return typeof to === 'string' ? to.trim() : '';
 };
 
+/** How long an Allow waits for its call to reach the tool; one whose call never came (an interrupt) then lapses. */
+const ALLOW_MS = 10 * 60_000;
+
 /** The update tools' state for one Ledung: the person's Allows, by helper and version, until the tool uses one. */
 export class HelperUpdate {
-  private readonly approvals = new Map<string, number>();
+  /** When each Allow was given, by helper and version. */
+  private readonly approvals = new Map<string, number[]>();
+  private readonly now: () => number;
   private traced = false;
   private readonly port: () => UpdatePort | null;
 
-  constructor(port: () => UpdatePort | null) {
+  constructor(port: () => UpdatePort | null, now: () => number = Date.now) {
     this.port = port;
+    this.now = now;
   }
 
   private target(): UpdateTarget {
@@ -104,17 +111,22 @@ export class HelperUpdate {
   /** The person allowed this update on its card: the tool may run exactly that one, once. */
   approved(helperId: string, raw: unknown): void {
     const key = `${helperId}\n${toOf(raw)}`;
-    this.approvals.set(key, (this.approvals.get(key) ?? 0) + 1);
-    // An Allow whose call never reached the tool must not keep its place for ever.
+    this.approvals.set(key, [...this.fresh(key), this.now()]);
     if (this.approvals.size > 20) this.approvals.delete(this.approvals.keys().next().value!);
+  }
+
+  /** An Allow whose call never reached the tool lapses after ALLOW_MS (self-check, finding 2). */
+  private fresh(key: string): number[] {
+    return (this.approvals.get(key) ?? []).filter((t) => this.now() - t < ALLOW_MS);
   }
 
   private take(helperId: string, to: string): boolean {
     const key = `${helperId}\n${to}`;
-    const n = this.approvals.get(key) ?? 0;
-    if (n > 1) this.approvals.set(key, n - 1);
+    const [, ...rest] = this.fresh(key);
+    const had = this.fresh(key).length > 0;
+    if (rest.length) this.approvals.set(key, rest);
     else this.approvals.delete(key);
-    return n > 0;
+    return had;
   }
 
   /** update_ledung: runs Settings → About's update only on the person's Allow for this very version. */
@@ -127,7 +139,8 @@ export class HelperUpdate {
     const t = this.target();
     if (!p || 'problem' in t) throw new Error(`Nothing was updated: ${'problem' in t ? t.problem : 'updating is not available in this Ledung.'}`);
     if (t.to !== to) throw new Error(`The newest changed to ${t.shownTo} while ${userName} was asked, so this is not what they allowed; nothing was updated. Call update_ledung again to ask.`);
-    const v = p.run();
+    // The updater checks again that it installs this very version (self-check, finding 1).
+    const v = p.run(to);
     if (v.refused) throw new Error(`The update did not start: ${v.refused}`);
     if (!this.traced) {
       this.traced = true;

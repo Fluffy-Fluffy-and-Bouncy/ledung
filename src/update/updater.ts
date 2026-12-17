@@ -188,9 +188,13 @@ export class Updater {
     return this.opts.npmVersion ? this.runNpmCheck() : this.runCheck();
   }
 
-  /** Update Ledung: on npm installs the channel's version and restarts (#461), otherwise pulls main and releases. */
-  runUpdate(): UpdateView {
-    return this.opts.npmVersion ? this.startNpmUpdate() : this.startUpdate();
+  /**
+   * Update Ledung: on npm installs the channel's version and restarts (#461), otherwise pulls main and releases.
+   * `expected`: the version (npm) or the start of main's commit (clone) the person allowed (#717); when what the update
+   * would install now is another, it stops before changing anything.
+   */
+  runUpdate(expected?: string): UpdateView {
+    return this.opts.npmVersion ? this.startNpmUpdate(expected) : this.startUpdate(expected);
   }
 
   /** Asks npm for the channel's version and says whether it is newer than the installed one. */
@@ -229,7 +233,7 @@ export class Updater {
   }
 
   /** Installs the channel's version globally with npm, then restarts into it; refusals as for a git update. */
-  startNpmUpdate(): UpdateView {
+  startNpmUpdate(expected?: string): UpdateView {
     const installed = this.opts.npmVersion;
     if (!installed || this.updating) return this.view();
     if (this.checking) {
@@ -244,13 +248,13 @@ export class Updater {
       return this.view();
     }
     this.updating = true;
-    void this.npmUpdate(installed).finally(() => {
+    void this.npmUpdate(installed, expected).finally(() => {
       this.updating = false;
     });
     return this.view();
   }
 
-  private async npmUpdate(installed: string): Promise<void> {
+  private async npmUpdate(installed: string, expected?: string): Promise<void> {
     const channel = this.channel();
     this.steps = [`Ask npm for the ${channel === 'dev' ? 'Dev' : 'Public'} version`, `npm install -g ${PACKAGE}@${CHANNEL_TAG[channel]}`, 'Restart Ledung'].map((label) => ({ label, state: 'waiting' }));
     const step = (i: number, state: UpdateStepView['state'], output?: string, label?: string) => {
@@ -274,6 +278,8 @@ export class Updater {
     this.npmCheck = { checkedAt: new Date().toISOString(), channel, offered, upToDate: compareVersions(offered, installed) <= 0 };
     // Never down: a Dev install switched to Public keeps its newer build until a public release passes it.
     if (this.npmCheck.upToDate) return refuse(0, `${displayVersion(installed)} is already the newest on this channel.`);
+    // The person allowed one version (#717): a newer one published since is not it.
+    if (expected && offered !== expected) return refuse(0, `npm now offers ${displayVersion(offered)}, not ${displayVersion(expected)}, which was the one allowed.`);
     step(0, 'done');
 
     const spec = `${PACKAGE}@${offered}`;
@@ -353,7 +359,7 @@ export class Updater {
    * Starts the update and returns at once; the page follows it through view(). Refusals and
    * failures are steps marked failed plus a reason, never an exception the page has to catch.
    */
-  startUpdate(): UpdateView {
+  startUpdate(expected?: string): UpdateView {
     if (this.updating) return this.view();
     // A check and an update both fetch in the source folder; two git commands at once in one clone
     // can trip over its lock (review of PR #101).
@@ -374,13 +380,13 @@ export class Updater {
       return this.view();
     }
     this.updating = true;
-    void this.update(running.source).finally(() => {
+    void this.update(running.source, expected).finally(() => {
       this.updating = false;
     });
     return this.view();
   }
 
-  private async update(src: string): Promise<void> {
+  private async update(src: string, expected?: string): Promise<void> {
     const labels = ['Check the source folder', `git pull --ff-only origin ${BRANCH}`, 'npm install', 'npm run release', 'Restart Ledung'];
     this.steps = labels.map((label) => ({ label, state: 'waiting' }));
     const step = (i: number, state: UpdateStepView['state'], output?: string) => {
@@ -394,6 +400,11 @@ export class Updater {
     step(0, 'running');
     const problem = await this.precheck(src);
     if (problem) return refuse(0, problem.reason, problem.output);
+    // The person allowed main at one commit (#717): main moved on since is not it. The precheck has just fetched.
+    if (expected) {
+      const latest = (await this.run({ cmd: 'git', args: ['rev-parse', `origin/${BRANCH}`] }, src)).out.trim();
+      if (!latest.startsWith(expected)) return refuse(0, `main is now at ${latest.slice(0, 7)}, not ${expected}, which was the one allowed.`);
+    }
     step(0, 'done');
 
     const commands: Command[] = [

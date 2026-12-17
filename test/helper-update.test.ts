@@ -16,8 +16,9 @@ const npmBehind = () => view({ npm: { version: '3.14.0' }, channel: 'dev', npmCh
 /** A port that records each update it is asked to run; the view is what Settings â†’ About would show. */
 function port(v: () => UpdateView) {
   const runs: number[] = [];
-  const p: UpdatePort = { view: v, check: async () => v(), run: () => { runs.push(1); return { ...v(), updating: true }; } };
-  return { p, runs };
+  const expected: string[] = [];
+  const p: UpdatePort = { view: v, check: async () => v(), run: (to) => { runs.push(1); expected.push(to); return { ...v(), updating: true }; } };
+  return { p, runs, expected };
 }
 
 test('the update an npm install would run: from the installed version to the channel\'s, or why none', () => {
@@ -62,6 +63,21 @@ test('update_ledung is refused without the person\'s Allow, and runs Settings â†
   u.approved('h1', { to: '3.15.0' });
   assert.match(u.run('h1', { to: '3.15.0' }, 'Ada'), /^Started updating Ledung from v?3\.14\S* to v?3\.15\S*/);
   assert.equal(runs.length, 1);
+  assert.throws(() => u.run('h1', { to: '3.15.0' }, 'Ada'), /did not allow it/);
+  assert.equal(runs.length, 1);
+});
+
+test('the updater is told the version allowed, and an Allow whose call never came lapses', () => {
+  let now = 0;
+  const { p, runs, expected } = port(npmBehind);
+  const u = new HelperUpdate(() => p, () => now);
+  u.approved('h1', { to: '3.15.0' });
+  assert.match(u.run('h1', { to: '3.15.0' }, 'Ada'), /^Started/);
+  // The updater refuses for itself when npm offers another by the time it asks (update-channel.test.ts).
+  assert.deepEqual(expected, ['3.15.0']);
+  // An Allow ten minutes old is no longer one.
+  u.approved('h1', { to: '3.15.0' });
+  now += 10 * 60_000;
   assert.throws(() => u.run('h1', { to: '3.15.0' }, 'Ada'), /did not allow it/);
   assert.equal(runs.length, 1);
 });
