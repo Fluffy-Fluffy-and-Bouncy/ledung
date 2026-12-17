@@ -9,6 +9,12 @@ together, are in [CHANGELOG.md](CHANGELOG.md). Online: https://projectledung.com
 ([docs/changes/README.md](docs/changes/README.md)); `npm run publish:dev` and `npm run publish:public` fold them in
 here under the version they publish, and push the result to main.
 
+## v7.4 — 2026-12-17 11:22 CET
+- The side chat ("Ask about this") now ends in one **Use as answer** button: the side chat writes your answer from the conversation and puts it into the question's own answer form (the option you settled on, the sign-off, a short note), for you to check and send; nothing is sent by itself (#713)
+- Removed from the side chat: **Use this** on each reply, the note box and **Send to asker** (#713)
+- A container session that can't start because Docker isn't answering (engine down, errors, no answer within 20 s) now says so, with Docker's own error and "Restart Docker Desktop", instead of "container not found"; a hung Docker no longer hangs the start (#701)
+- The side chat no longer tells you to type a note into the asking session's chat by hand; it also no longer takes itself for the asking session, says its tools disconnected or tries to write files (#701)
+
 ## v7.3 — 2026-12-17 09:50 CET
 - After a clear (asked by a manager, by the session itself or by the workflow, or /clear typed in the chat), the fresh conversation gets the person's last 3 messages to that session, word for word with their times, answers to its questions included, so a request made only in the chat is not lost; Claude and Codex alike (#705)
 - A Codex session takes a session profile: it gets the profile's MCP servers, each tool asked before it runs, so a tool on the sensitive list reaches you (#610)
