@@ -647,6 +647,7 @@ const PNG_BYTES = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1
 const SECRETS_NAME = 'ledung-1234abcd-0000-0000-0000-000000000000.env.txt';
 fs.mkdirSync(path.join(ctDir, 'shots'), { recursive: true });
 fs.mkdirSync(path.join(ctDir, '.hidden'), { recursive: true });
+fs.mkdirSync(path.join(ctDir, '.github'), { recursive: true });
 fs.mkdirSync(path.join(ctDir, 'node_modules'), { recursive: true });
 fs.mkdirSync(path.join(ctDir, 'locked'), { recursive: true });
 fs.writeFileSync(path.join(ctDir, 'shots', 'home.png'), PNG_BYTES);
@@ -659,6 +660,7 @@ fs.writeFileSync(path.join(ctDir, 'data.csv'), 'a,b\n1,2\n');
 fs.writeFileSync(path.join(ctDir, 'Makefile'), 'all:\n');
 fs.writeFileSync(path.join(ctDir, 'data.bin'), Buffer.from([1, 2, 0, 3, 0xff]));
 fs.writeFileSync(path.join(ctDir, '.hidden', 'notes.txt'), 'hidden\n');
+fs.writeFileSync(path.join(ctDir, '.github', 'x.md'), '# CI\n');
 fs.writeFileSync(path.join(ctDir, '.env'), 'TOKEN=x\n');
 fs.writeFileSync(path.join(ctDir, 'big.txt'), 'x'.repeat(3 * 1024 * 1024));
 fs.writeFileSync(path.join(ctDir, 'deploy-keys.txt'), 'secret\n');
@@ -686,6 +688,9 @@ test("a container's file viewer: text files of any type and PNG or JPEG images, 
   // Issue #732: any type whose bytes are text, by the local reader's rule.
   for (const f of ['main.ts', 'Main.java', 'data.csv', 'Makefile']) assert.equal((await readContainerText(access(), ctRoot, f)).kind, 'text', f);
   assert.equal((await readContainerText(access(), ctRoot, 'data.csv')).content, 'a,b\n1,2\n');
+  // A file in a hidden folder opens, as in a local project (acceptance round 1 of #732); the tree still leaves it out.
+  assert.deepEqual(await readContainerText(access(), ctRoot, '.github/x.md'), { path: '.github/x.md', kind: 'markdown', content: '# CI\n' });
+  assert.equal((await readContainerText(access(), ctRoot, '.hidden/notes.txt')).content, 'hidden\n');
   const image = await readContainerImage(access(), ctRoot, 'shots/home.png');
   assert.equal(image.type, 'image/png');
   assert.deepEqual(image.bytes, PNG_BYTES);
@@ -698,8 +703,6 @@ test("a container's files: a path that leads out, the wrong type, too large or a
   await assert.rejects(readContainerText(a, ctRoot, `${posix(ctBase)}/outside.md`), /inside the project folder/);
   await assert.rejects(readContainerText(a, ctRoot, '..%2Foutside.md'), /inside the project folder/);
   await assert.rejects(readContainerText(a, ctRoot, 'data.bin'), /data\.bin is not a text file/);
-  await assert.rejects(readContainerText(a, ctRoot, '.env'), /hidden file/);
-  await assert.rejects(readContainerText(a, ctRoot, '.hidden/notes.txt'), /hidden folder/);
   await assert.rejects(readContainerImage(a, ctRoot, 'notes.md'), /not a PNG or JPEG/);
   await assert.rejects(readContainerImage(a, ctRoot, 'shots/fake.png'), /not really a PNG/);
   await assert.rejects(readContainerText(a, ctRoot, 'big.txt'), /too large/);
@@ -732,6 +735,11 @@ test("a container's files: another locked project's folder, sensitive paths and 
   await assert.rejects(readContainerText(sensitive, ctRoot, 'deploy-keys.txt'), /sensitive path pattern/);
   assert.ok(!(await listContainerFolder(sensitive, ctRoot, '')).entries.some((e) => e.name === 'deploy-keys.txt'));
   await assert.rejects(readContainerText(access(), ctRoot, SECRETS_NAME), /inside the project folder/);
+  // A .env: refused by the suggested sensitive path pattern, as a local project's viewer refuses it (#732).
+  const { SUGGESTIONS } = await import('../src/shared/sensitive-suggestions.ts');
+  const envRules = access({ pathPatterns: [SUGGESTIONS.find((s) => s.name === '.env files')!.pattern] });
+  await assert.rejects(readContainerText(envRules, ctRoot, '.env'), /\.env is not shown: it matches a sensitive path pattern/);
+  assert.equal((await readContainerText(envRules, ctRoot, '.github/x.md')).path, '.github/x.md', 'other hidden files still open');
   assert.ok(!(await listContainerFolder(access(), ctRoot, '')).entries.some((e) => e.name === SECRETS_NAME));
 });
 

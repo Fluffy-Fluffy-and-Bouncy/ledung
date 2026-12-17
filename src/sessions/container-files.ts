@@ -2,14 +2,14 @@
 // ask_user's screenshots and a review's evidence. Each read is one `docker exec` of a fixed script with every
 // value as an argument ("$1" …), never spliced into it, and a time limit. The path is resolved inside the
 // container (readlink -f), so a link can't lead out of the project folder. The viewer shows PNG and JPEG images and any
-// text file that isn't hidden (issue #732; it was .md, .txt and .log only, Simon's approval on question #1626), their
-// size checked before the read and capped while reading.
+// text file by a local project's rules (issue #732; it was .md, .txt and .log only, Simon's approval on question #1626),
+// their size checked before the read and capped while reading.
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { SECRET_RUNTIME_PATTERN } from '../shared/secrets.ts';
 import { bytesKind, type AttachmentKind } from '../board/attachments.ts';
-import { FileError, imageKindsWords, motionKind, MOTION_NAME, PAGE_NAME, pageBytesOk, type MotionKind, type ProjectFile, type ProjectImage } from './files.ts';
+import { FileError, imageKindsWords, motionKind, MOTION_NAME, PAGE_NAME, pageBytesOk, sensitivePathProblem, type MotionKind, type ProjectFile, type ProjectImage } from './files.ts';
 import type { TreeEntry, TreeListing } from '../shared/files-pane.ts';
 import { GIT_READ_MAX_BYTES, type GitRead } from './git-read.ts';
 import { isWebp } from './webp.ts';
@@ -175,16 +175,7 @@ function insideOf(root: string, real: string): string | null {
 /** Why the real path is never shown from here, or null: a running session's secrets file, or a sensitive path. */
 function ruleProblem(access: ContainerAccess, real: string, inside: string): string | null {
   if (SECRET_RUNTIME_PATTERN.test(real)) return 'Only files inside the project folder can be shown.';
-  for (const p of access.pathPatterns) {
-    let re: RegExp;
-    try {
-      re = new RegExp(p, 'i');
-    } catch {
-      continue;
-    }
-    if (re.test(real) || re.test(inside)) return `${inside} is not shown: it matches a sensitive path pattern.`;
-  }
-  return null;
+  return sensitivePathProblem(access.pathPatterns, real, inside);
 }
 
 /** Splits a NUL-ended run of fields. */
@@ -242,11 +233,12 @@ export async function readContainerBytes(access: ContainerAccess, root: string, 
 
 /**
  * The file viewer's text, from a container: any file whose bytes are text, by the local reader's rule (no NUL in the
- * first 8 KB), so .java, .csv or a Makefile open too (issue #732). A hidden name anywhere on its path (.env, .ssh/…)
- * stays refused, as the name list refused it before and as the container's tree leaves it out.
+ * first 8 KB), so .java, .csv or a Makefile open too (issue #732). Refused as for a local project: the sensitive path
+ * patterns (.env by the suggested one), the secrets files and other locked projects' folders (readContainerBytes);
+ * a file in a hidden folder (.github/x.md) opens, as it does locally (acceptance round 1).
  */
 export async function readContainerText(access: ContainerAccess, root: string, link: string): Promise<ProjectFile> {
-  const f = await readContainerBytes(access, root, link, CONTAINER_TEXT_MAX_BYTES, (inside) => (inside.split('/').some(hiddenName) ? `${inside} is a hidden file or in a hidden folder (names starting with . or $); those are not shown from a container.` : null));
+  const f = await readContainerBytes(access, root, link, CONTAINER_TEXT_MAX_BYTES, () => null);
   if (f.bytes.subarray(0, 8192).includes(0)) throw new FileError(`${f.path} is not a text file.`);
   return { path: f.path, kind: /\.(md|markdown)$/i.test(f.path) ? 'markdown' : 'text', content: f.bytes.toString('utf8') };
 }

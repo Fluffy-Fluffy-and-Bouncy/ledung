@@ -15,6 +15,26 @@ export interface ProjectFile {
 
 export class FileError extends Error {}
 
+/**
+ * Why a file the viewer would show is not shown, or null: it matches one of the sensitive path patterns (the config's
+ * and the project's, case-insensitive regular expressions, as tool calls are matched), on its real path or its path
+ * inside the project. The same rule for a local and a container project (issue #732, acceptance round 1), so a .env
+ * the suggested pattern names stays shut in both while other hidden files (.github/x.md) open in both.
+ */
+export function sensitivePathProblem(patterns: readonly string[], real: string, inside: string): string | null {
+  const slashed = real.split(path.sep).join('/');
+  for (const p of patterns) {
+    let re: RegExp;
+    try {
+      re = new RegExp(p, 'i');
+    } catch {
+      continue;
+    }
+    if (re.test(real) || re.test(slashed) || re.test(inside)) return `${inside} is not shown: it matches a sensitive path pattern.`;
+  }
+  return null;
+}
+
 /** Resolves `link` (see readProjectFile) to a file inside `root`: its real path and its project-relative path. */
 function resolveInside(root: string, link: string): { real: string; inside: string } {
   let wanted = link.replace(/[?#].*$/, '');

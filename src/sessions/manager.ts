@@ -75,7 +75,7 @@ import {
 import { resolveWorkFolder, WorkFolderError } from './work-folder.ts';
 import { saveIntoWorktree, type Saved } from './save-file.ts';
 import { saveDrop, type Dropped } from './drops.ts';
-import { FileError, handoffProblem, hiddenProblem, openProjectAudio, openProjectVideo, PAGE_NAME, readProjectFile, readProjectImage, readProjectPage, type ProjectAudio, type ProjectFile, type ProjectImage, type ProjectMedia, type ProjectVideo } from './files.ts';
+import { FileError, handoffProblem, hiddenProblem, sensitivePathProblem, openProjectAudio, openProjectVideo, PAGE_NAME, readProjectFile, readProjectImage, readProjectPage, type ProjectAudio, type ProjectFile, type ProjectImage, type ProjectMedia, type ProjectVideo } from './files.ts';
 import { listTree, type TreeListing } from './tree.ts';
 import type { PaneFolderKey, PaneFolders } from '../shared/files-pane.ts';
 import { sessionChanges, type SessionChanges } from './changes.ts';
@@ -4964,7 +4964,7 @@ ${firstMessage}`);
   async readFile(sessionId: string, link: string, folder?: PaneFolderKey): Promise<ProjectFile> {
     const { project, root } = this.paneRoot(sessionId, folder);
     if (project.runner === 'docker') return this.fromContainer(() => readContainerText(this.containerAccess(project), root, link));
-    return this.readFrom(sessionId, link, readProjectFile, folder);
+    return this.readFrom(sessionId, link, readProjectFile, folder, true);
   }
 
   /**
@@ -4984,12 +4984,12 @@ ${firstMessage}`);
     }
     const { project, root } = this.paneRoot(sessionId, folder);
     if (project.runner === 'docker') return this.fromContainer(() => readContainerImage(this.containerAccess(project), root, link));
-    return this.readImageHere(sessionId, link, folder);
+    return this.readImageHere(sessionId, link, folder, false, true);
   }
 
   /** `motion`: a GIF or WebP too, for a question's shot (issue #552); the file viewer stays PNG and JPEG. */
-  private readImageHere(sessionId: string, link: string, folder?: PaneFolderKey, motion = false): ProjectImage {
-    return this.readFrom(sessionId, link, (root, l) => readProjectImage(root, l, motion), folder);
+  private readImageHere(sessionId: string, link: string, folder?: PaneFolderKey, motion = false, viewer = false): ProjectImage {
+    return this.readFrom(sessionId, link, (root, l) => readProjectImage(root, l, motion), folder, viewer);
   }
 
   /**
@@ -4999,7 +4999,7 @@ ${firstMessage}`);
   openVideo(sessionId: string, link: string, folder?: PaneFolderKey): ProjectVideo {
     const { project } = this.paneRoot(sessionId, folder);
     if (project.runner === 'docker') throw new UserError("Playing video from a container project's files is not available yet.");
-    return this.readFrom(sessionId, link, openProjectVideo, folder);
+    return this.readFrom(sessionId, link, openProjectVideo, folder, true);
   }
 
   /**
@@ -5009,7 +5009,7 @@ ${firstMessage}`);
   readPage(sessionId: string, link: string, folder?: PaneFolderKey): { path: string; bytes: Buffer } {
     const { project } = this.paneRoot(sessionId, folder);
     if (project.runner === 'docker') throw new UserError("Showing an HTML page from a container project's files is not available yet.");
-    return this.readFrom(sessionId, link, readProjectPage, folder);
+    return this.readFrom(sessionId, link, readProjectPage, folder, true);
   }
 
   /**
@@ -5019,7 +5019,7 @@ ${firstMessage}`);
   openAudio(sessionId: string, link: string, folder?: PaneFolderKey): ProjectAudio {
     const { project } = this.paneRoot(sessionId, folder);
     if (project.runner === 'docker') throw new UserError("Playing audio from a container project's files is not available yet.");
-    return this.readFrom(sessionId, link, openProjectAudio, folder);
+    return this.readFrom(sessionId, link, openProjectAudio, folder, true);
   }
 
   // --- A container project's files (issue #122) --------------------------------------------------------
@@ -5428,7 +5428,8 @@ ${firstMessage}`);
     return { sentTo: to, reviewId: null };
   }
 
-  private readFrom<T>(sessionId: string, link: string, read: (root: string, link: string) => T, folder?: PaneFolderKey): T {
+  /** `viewer`: the file viewer's own reads, which a project's sensitive path patterns shut, as a container's do (issue #732). */
+  private readFrom<T>(sessionId: string, link: string, read: (root: string, link: string) => T, folder?: PaneFolderKey, viewer = false): T {
     const { info, project, root } = this.paneRoot(sessionId, folder);
     // A container's files are read in the container (readFile, readImage, keepContainerFiles); not from this computer's disk.
     if (project.runner !== 'local') throw new UserError('Attaching files from a container project here is not available yet.');
@@ -5447,6 +5448,12 @@ ${firstMessage}`);
       // Through the Files pane, a locked project's folder stays shut as in its tree (issue #225).
       if (folder && real && this.lockedFoldersBesides(info.project).some((f) => nativeWithin(f, real))) {
         throw new UserError("That file is in a locked project's folder.");
+      }
+      // A project's sensitive path patterns (.env by the suggested one) shut the viewer here as in a container (#732).
+      if (viewer && real && info.project !== CHATS) {
+        const inside = path.relative(fs.realpathSync.native(root), real).split(path.sep).join('/');
+        const sensitive = sensitivePathProblem([...this.config.sensitive.pathPatterns, ...project.sensitive.pathPatterns], real, inside);
+        if (sensitive) throw new UserError(sensitive);
       }
       // The session's own folder when it has one (decision of 2026-10-14): links in its chat are relative to it.
       return read(root, link);
