@@ -400,15 +400,19 @@ export class Updater {
     step(0, 'running');
     const problem = await this.precheck(src);
     if (problem) return refuse(0, problem.reason, problem.output);
-    // The person allowed main at one commit (#717): main moved on since is not it. The precheck has just fetched.
+    // The person allowed main at one commit (#717): main moved on since is not it. The precheck has just fetched, and
+    // the pull below then moves to exactly that commit without fetching again, so main can't move in between.
+    let allowed: string | null = null;
     if (expected) {
-      const latest = (await this.run({ cmd: 'git', args: ['rev-parse', `origin/${BRANCH}`] }, src)).out.trim();
-      if (!latest.startsWith(expected)) return refuse(0, `main is now at ${latest.slice(0, 7)}, not ${expected}, which was the one allowed.`);
+      const latest = await this.run({ cmd: 'git', args: ['rev-parse', `origin/${BRANCH}`] }, src);
+      if (latest.code !== 0) return refuse(0, `git rev-parse origin/${BRANCH} failed.`, latest.tail);
+      allowed = latest.out.trim();
+      if (!allowed.startsWith(expected)) return refuse(0, `main is now at ${allowed.slice(0, 7)}, not ${expected}, which was the one allowed.`);
     }
     step(0, 'done');
 
     const commands: Command[] = [
-      { cmd: 'git', args: ['pull', '--ff-only', 'origin', BRANCH] },
+      allowed ? { cmd: 'git', args: ['merge', '--ff-only', allowed] } : { cmd: 'git', args: ['pull', '--ff-only', 'origin', BRANCH] },
       this.opts.install ?? NPM_INSTALL,
       this.opts.release ?? NPM_RELEASE,
     ];
