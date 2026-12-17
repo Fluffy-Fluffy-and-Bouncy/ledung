@@ -491,6 +491,7 @@ button.conv svg, .conv-row svg { width: 16px; height: 16px; }
 .card.permission .explain h4:first-child { margin-top: 0; }
 .card.permission .explain p, .card.permission .explain ol { margin: 0; }
 .card.permission .explain ol { padding-left: 1.3rem; }
+.card.permission .explain .explain-by { font-size: 0.9em; margin-bottom: 0.25rem; }
 .delivered-context summary { cursor: pointer; }
 .delivered-context .plain { background: var(--panel-2); border-radius: 6px; padding: 0.4rem 0.6rem; margin-top: 0.3rem; color: var(--text); }
 .quote-button { margin-left: auto; font-size: 0.8em; padding: 0 0.45rem; opacity: 0.55; }

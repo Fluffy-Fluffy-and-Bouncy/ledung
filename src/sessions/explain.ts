@@ -151,7 +151,7 @@ export class Explainer {
     this.running.set(p.id, stop);
     this.changed(p.id);
     void this.inLine()
-      .then(() => this.explain(p.id, stopping))
+      .then((waited) => this.explain(p.id, stopping, waited))
       .catch((e) => {
         console.error(`Explaining prompt ${p.id}: ${(e as Error).message}`);
         return { state: 'failed' } as const;
@@ -179,23 +179,27 @@ export class Explainer {
     if (p) this.deps.publish({ type: 'permission', permission: p });
   }
 
-  private inLine(): Promise<void> {
+  /** A place among the calls under way; true when it had to wait for one. */
+  private inLine(): Promise<boolean> {
     if (this.busy < EXPLAIN_MAX) {
       this.busy++;
-      return Promise.resolve();
+      return Promise.resolve(false);
     }
     return new Promise((resolve) => this.line.push(() => {
       this.busy++;
-      resolve();
+      resolve(true);
     }));
   }
 
   /** One model call, in a host of its own; the explanation, or null when there is none to show. */
-  private async explain(id: string, stopping: Promise<void>): Promise<PermissionExplanation | null> {
+  private async explain(id: string, stopping: Promise<void>, waited: boolean): Promise<PermissionExplanation | null> {
     const { store } = this.deps;
     // From the store, so what is sent has locked secrets' values blanked as everything kept has.
     const p = store.getPermission(id);
     if (!p || !p.sensitive || this.stopped) return null;
+    // Decided while it waited in line behind others (issue #730 review 1): nobody will read it, so no model call.
+    // One that starts at once is explained even if decided meanwhile, as a call under way is.
+    if (waited && p.status !== 'pending') return null;
     const hostId = `${explainHostId(id)}-${Date.now()}`;
     if (!this.deps.connect) dropOldLogs();
     const launch = await this.deps.launchFor(p.sessionId, `${hostId}-`);

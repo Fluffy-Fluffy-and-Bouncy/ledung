@@ -127,6 +127,8 @@ function Explanation({ explanation }: { explanation: PermissionExplanation }) {
   if (explanation.state === 'failed') return <p className="explain muted">No explanation</p>;
   return (
     <div className="explain" aria-live="polite">
+      {/* A small model's reading of a command the agent wrote, which can steer it (issue #730 review 1): said so. */}
+      <p className="explain-by muted">Written by Haiku from the command above; the command is what runs.</p>
       <h4>What this does</h4>
       <ol>{explanation.does.map((s, i) => <li key={i}>{s}</li>)}</ol>
       <h4>Why it's flagged</h4>

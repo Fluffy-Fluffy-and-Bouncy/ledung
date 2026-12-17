@@ -218,3 +218,21 @@ test("a locked secret's value is neither sent to the model nor shown (#730 Done 
   assert.ok(shown.state === 'done');
   assert.doesNotMatch(JSON.stringify(shown), /tok-9f8e7d6c5b/, 'not shown');
 });
+
+test('a prompt decided while it waits in line gets no model call when its turn comes (#730 review 1)', async () => {
+  const store = setup();
+  const calls: { options: Options; prompt: string }[] = [];
+  let release!: () => void;
+  const held = new Promise<void>((r) => (release = r));
+  const e = explainer(store, standIn(calls, async () => { await held; return success(GOOD); }));
+  const first = [ask(store), ask(store), ask(store)];
+  for (const p of first) e.seen(p);
+  const fourth = ask(store);
+  e.seen(fourth);
+  await until(() => calls.length === 3);
+  assert.equal(store.decidePermission(fourth.id, 'denied', 'user', null, 'once'), true);
+  release();
+  await until(() => first.every((p) => store.getPermission(p.id)!.explanation?.state === 'done'));
+  await until(() => store.getPermission(fourth.id)!.explanation?.state === 'failed');
+  assert.equal(calls.length, 3, 'only the three that were waiting');
+});

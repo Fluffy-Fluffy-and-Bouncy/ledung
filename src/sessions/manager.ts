@@ -5877,7 +5877,9 @@ ${firstMessage}`);
       facts: {
         sessionId: info.id, project: info.project, role: info.role,
         team: info.role === 'manager' ? info.id : this.management.managerOf(info.id)?.id ?? null,
-        branch: info.branch, account: usageAccount(info),
+        // What runs here is always Claude Code on the project's Claude login, even for a Codex session's prompt
+        // (issue #730 review 1): its usage is that account's, never Codex's.
+        branch: info.branch, account: info.provider === 'codex' ? project.account ?? 'default' : usageAccount(info),
       },
       contextTokens: info.contextTokens,
     };
