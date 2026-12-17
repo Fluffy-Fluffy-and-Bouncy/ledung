@@ -661,6 +661,14 @@ fs.writeFileSync(path.join(ctDir, 'Makefile'), 'all:\n');
 fs.writeFileSync(path.join(ctDir, 'data.bin'), Buffer.from([1, 2, 0, 3, 0xff]));
 fs.writeFileSync(path.join(ctDir, '.hidden', 'notes.txt'), 'hidden\n');
 fs.writeFileSync(path.join(ctDir, '.github', 'x.md'), '# CI\n');
+// Credential files that sit under hidden names: refused in a container as before #732 (review of PR #733).
+for (const d of ['.claude/agents', '.git', '.ssh', '.docker', '$cache']) fs.mkdirSync(path.join(ctDir, d), { recursive: true });
+fs.writeFileSync(path.join(ctDir, '.claude', 'agents', 'x.md'), '# agent\n');
+fs.writeFileSync(path.join(ctDir, '.npmrc'), '//registry/:_authToken=x\n');
+fs.writeFileSync(path.join(ctDir, '.git', 'config'), '[core]\n');
+fs.writeFileSync(path.join(ctDir, '.ssh', 'id_rsa'), 'KEY\n');
+fs.writeFileSync(path.join(ctDir, '.docker', 'config.json'), '{}\n');
+fs.writeFileSync(path.join(ctDir, '$cache', 'a.json'), '{}\n');
 fs.writeFileSync(path.join(ctDir, '.env'), 'TOKEN=x\n');
 fs.writeFileSync(path.join(ctDir, 'big.txt'), 'x'.repeat(3 * 1024 * 1024));
 fs.writeFileSync(path.join(ctDir, 'deploy-keys.txt'), 'secret\n');
@@ -688,8 +696,9 @@ test("a container's file viewer: text files of any type and PNG or JPEG images, 
   // Issue #732: any type whose bytes are text, by the local reader's rule.
   for (const f of ['main.ts', 'Main.java', 'data.csv', 'Makefile']) assert.equal((await readContainerText(access(), ctRoot, f)).kind, 'text', f);
   assert.equal((await readContainerText(access(), ctRoot, 'data.csv')).content, 'a,b\n1,2\n');
-  // A file in a hidden folder opens, as in a local project (acceptance round 1 of #732); the tree still leaves it out.
+  // A .md, .txt or .log in a hidden folder opens, as before #732 (acceptance round 1); the tree still leaves it out.
   assert.deepEqual(await readContainerText(access(), ctRoot, '.github/x.md'), { path: '.github/x.md', kind: 'markdown', content: '# CI\n' });
+  assert.equal((await readContainerText(access(), ctRoot, '.claude/agents/x.md')).kind, 'markdown');
   assert.equal((await readContainerText(access(), ctRoot, '.hidden/notes.txt')).content, 'hidden\n');
   const image = await readContainerImage(access(), ctRoot, 'shots/home.png');
   assert.equal(image.type, 'image/png');
@@ -703,6 +712,10 @@ test("a container's files: a path that leads out, the wrong type, too large or a
   await assert.rejects(readContainerText(a, ctRoot, `${posix(ctBase)}/outside.md`), /inside the project folder/);
   await assert.rejects(readContainerText(a, ctRoot, '..%2Foutside.md'), /inside the project folder/);
   await assert.rejects(readContainerText(a, ctRoot, 'data.bin'), /data\.bin is not a text file/);
+  // Any other type under a name starting with . or $ is refused, so credential files stay shut (review of PR #733).
+  for (const f of ['.npmrc', '.git/config', '.ssh/id_rsa', '.docker/config.json', '$cache/a.json']) {
+    await assert.rejects(readContainerText(a, ctRoot, f), /in a hidden folder .*only \.md, \.txt and \.log/, f);
+  }
   await assert.rejects(readContainerImage(a, ctRoot, 'notes.md'), /not a PNG or JPEG/);
   await assert.rejects(readContainerImage(a, ctRoot, 'shots/fake.png'), /not really a PNG/);
   await assert.rejects(readContainerText(a, ctRoot, 'big.txt'), /too large/);
