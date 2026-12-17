@@ -8,7 +8,7 @@ import type { Options } from '@anthropic-ai/claude-agent-sdk';
 import { openDatabase } from '../src/store/database.ts';
 import { Store } from '../src/store/store.ts';
 import type { ServerEvent } from '../src/shared/protocol.ts';
-import { askingQuestion, forkPoint, SideChatError, sideChatHostId, sideChatRunId, sideChatToolProblem, SideChats, toolLine, type SideChatLaunch } from '../src/sessions/side-chat.ts';
+import { askingQuestion, firstPrompt, forkPoint, SideChatError, sideChatHostId, sideChatRunId, sideChatSystem, sideChatToolProblem, SideChats, toolLine, type SideChatLaunch } from '../src/sessions/side-chat.ts';
 import type { Runner } from '../src/runners/runner.ts';
 import { DockerRunner } from '../src/runners/docker-runner.ts';
 import { containerStopScript } from '../src/host/stop.ts';
@@ -345,4 +345,17 @@ test('a streamed reply reaches the page with locked secrets blanked, never part 
   const frames = events.filter((e) => e.type === 'sideChatStream').map((e) => (e as { text: string }).text).filter((t) => t);
   assert.deepEqual(frames, ['You gave me ', 'You gave me ', 'You gave me 🔑db-password, the database password.'], 'the start of the value is held back until it is whole and blanked');
   assert.equal(store.sideChatMessages(q2.id).find((m) => m.kind === 'claude')!.text, 'You gave me 🔑db-password, the database password.');
+});
+
+// Issue #701: the fork told the person to type a note into the session's chat by hand; it names the two buttons now.
+test("the fork is told about Use this and Send to asker, and that it can't send anything itself", () => {
+  const system = sideChatSystem('Simon', 12);
+  assert.match(system, /\*\*Use this\*\* on your reply/);
+  assert.match(system, /then presses \*\*Send to asker\*\*/);
+  assert.match(system, /Never tell Simon to type it into the session's chat by hand/);
+  assert.match(system, /You can't change anything, run commands, ask questions, start sessions or message anyone, and you can't send anything to the session that asked yourself/);
+  assert.doesNotMatch(system, /nothing said here reaches/);
+  const first = firstPrompt('Simon', { id: 12, question: 'Merge it?' } as never, 'why?');
+  assert.match(first, /only a note Simon sends with Send to asker reaches your session/);
+  assert.doesNotMatch(first, /nothing here reaches/);
 });

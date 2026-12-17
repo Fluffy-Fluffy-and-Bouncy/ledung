@@ -136,13 +136,16 @@ export function toolLine(toolName: string, input: Record<string, unknown>, folde
 export function sideChatSystem(who: string, questionId: number): string {
   return [
     `This conversation is a side chat (Ledung's "Ask about this"): a copy of a session's conversation, forked when it asked question #${questionId}. ${who} is reading that question in Ledung's Waiting for you and asks you about it.`,
-    `Explain plainly and briefly; ${who} may be on a phone. You can only read files (Read, Grep, Glob) inside the project folder. You can't change anything, run commands, ask questions, start sessions or message anyone, and nothing said here reaches the session that asked: don't offer to do things. If ${who} wants something done, they can send a note to that session from the side chat, or answer the question.`,
+    `Explain plainly and briefly; ${who} may be on a phone. You can only read files (Read, Grep, Glob) inside the project folder. You can't change anything, run commands, ask questions, start sessions or message anyone, and you can't send anything to the session that asked yourself: don't offer to do things.`,
+    // Issue #701: the fork told the person to type a note into the session's chat by hand, although the side chat
+    // has the two buttons for it.
+    `${who} can send that session a note from the side chat: you may suggest one, and ${who} presses **Use this** on your reply to copy it into the note, edits it, then presses **Send to asker**, and it reaches the session as ${who}'s own message. Never tell ${who} to type it into the session's chat by hand. ${who} can also answer the question.`,
   ].join('\n');
 }
 
 /** The first message: the question as the person sees it, then their words. */
 export function firstPrompt(who: string, q: QuestionInfo, text: string): string {
-  return `${who} is reading your question #${q.id} in Waiting for you and asks about it (a side chat: you can only read, and nothing here reaches your session).\n\nThe question as ${who} sees it:\n\n<question>\n${q.question}\n</question>\n\n${who}: ${text}`;
+  return `${who} is reading your question #${q.id} in Waiting for you and asks about it (a side chat: you can only read, and only a note ${who} sends with Send to asker reaches your session).\n\nThe question as ${who} sees it:\n\n<question>\n${q.question}\n</question>\n\n${who}: ${text}`;
 }
 
 /** A failure in plain words for the side chat's box. */
