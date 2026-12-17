@@ -9,6 +9,13 @@ together, are in [CHANGELOG.md](CHANGELOG.md). Online: https://projectledung.com
 ([docs/changes/README.md](docs/changes/README.md)); `npm run publish:dev` and `npm run publish:public` fold them in
 here under the version they publish, and push the result to main.
 
+## v7.8 — 2026-12-17 23:34 CET
+- A video or audio file whose load broke off says it stopped loading, with Retry, instead of blaming the format (#734)
+- "Can't play this format" shows only when the browser names the format; any other failure shows the browser's own words (#734)
+- The side panel's video and audio players offer Download when they fail, as a question's evidence does (#734)
+- A sensitive permission prompt waiting for you now explains its command in plain words under it: what it does step by step, why it's flagged and what can't be undone, written once by Haiku on the project's Claude account and marked as Haiku's reading of the command; the prompt never waits for it (#730)
+- Use as answer takes the side chat's recommendation: if you asked for its view and didn't object, the recommended option or sign-off is picked, with its reasons as your answer; a choice of your own after it still wins (#719)
+
 ## v7.7 — 2026-12-17 14:57 CET
 - A chat can now list the managers on this computer and on linked computers and send them messages, marked as from that chat; the manager can answer each message once (#725)
 - A session with no way to reach another computer is told so, why and whom to ask, so it says that instead of guessing (#725)
