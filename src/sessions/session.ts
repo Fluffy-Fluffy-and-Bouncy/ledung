@@ -44,7 +44,7 @@ import { CONTEXT_TOOLS, instructions, LEDUNG_SERVER, LEDUNG_TOOLS, ledungTools, 
 import type { Boards } from '../board/boards.ts';
 import { commandKinds, detaches, heavyKinds } from '../resources/commands.ts';
 import { RESOURCE_SOURCE, type ReserveArgs } from '../resources/book.ts';
-import { FRESH_FACTS, isQuiet, pauseReason, waitingDeliveries, type IdleState } from './idle.ts';
+import { FRESH_FACTS, pauseReason, waitingDeliveries, type IdleState } from './idle.ts';
 import { skillsFromFiles, skillsOff, withSkillsOff, type SkillChoices } from './skills.ts';
 import { withLearned, type LearnedTools } from './manager-tools.ts';
 import { needsPluginIds, parseSettingsFile, pluginIdsIn, profileOptions, settingsFilePath, type Profile } from './profiles.ts';
@@ -478,12 +478,6 @@ export class Session {
   private lastReply = '';
   /** It asked a question this turn: the question itself already tells the manager. */
   private askedThisTurn = false;
-  /**
-   * A note from a side chat (issue #575) held for delivery, and whether the turn under way is that note's alone: its end
-   * wakes neither the manager nor a run's coordinator (design point 6), only that turn (fix round 1 of #575, check 10).
-   */
-  private quietNote: string | null = null;
-  private quietTurn = false;
   /** Who allowed a call, for the note after it (issue #18). */
   private readonly allowedBy = new AllowedNotes();
   /** The latest tool calls by id, so a refusal in a tool result can be shown with its exact input (issue #104). */
@@ -2549,7 +2543,7 @@ export class Session {
         }
       }
       // A real turn ended (not the empty one on resume): tell the manager, unless a question already did.
-      if (m.num_turns > 0 && !this.askedThisTurn && !this.quietTurn) {
+      if (m.num_turns > 0 && !this.askedThisTurn) {
         // Background work or a wake-up means Claude Code starts the next turn itself: a pause, no wake (2026-10-13).
         if (this.pausedTurn) this.quietedReply = this.lastReply;
         this.management.onTurnFinished(this.id, this.lastReply, this.pausedTurn ? PAUSED_TURN : pauseReason(this.allBackgroundTasks, this.store.idleFacts(this.id)));
@@ -2557,7 +2551,6 @@ export class Session {
       this.pausedTurn = false;
       if (m.num_turns > 0) this.refreshBranch();
       this.askedThisTurn = false;
-      if (m.num_turns > 0) this.quietTurn = false;
       this.lastReply = '';
       this.turnStartedAt = null;
       this.endTurn();
@@ -3413,11 +3406,6 @@ export class Session {
     }
     if (status === 'queued') this.record('event', { text: force ? `Started now by ${this.userName}, above the limit.` : 'A place came free; starting.' });
     const userText = [...held, deliveredText].filter(Boolean).join('\n\n');
-    // The side chat's note alone starts this turn: nothing else of the person's, no answer, no message from anyone. Ledung's
-    // own notes that went in with it (an instructions refresh, "Ledung allows …", a job's notice) don't make it a turn the
-    // manager must hear about (#575, acceptance round 2); a manager's or session's message, a board post or a workflow step does.
-    this.quietTurn = this.quietNote !== null && held.length === 1 && held[0] === this.quietNote && !answers.length && inbox.every(isLedungNote);
-    this.quietNote = null;
     const trigger = held.length ? 'user'
       : answers.some((a) => a.answeredBy === 'user') ? 'answer'
         : answers.length || inbox.some((i) => i.source.startsWith('manager:')) ? 'manager'
@@ -3541,8 +3529,7 @@ export class Session {
    */
   /** here: typed on this computer (issue #263), kept with the message for settingsOnWord. */
   /** images: names of the person's images uploaded for this message (issue #128), checked by the manager. */
-  /** quiet: a side chat's note (issue #575); the turn it starts by itself doesn't wake the manager. */
-  send(text: string, here = false, images: string[] = [], quiet = false): void {
+  send(text: string, here = false, images: string[] = []): void {
     // A new session waiting for memory to start holds the person's messages for its start (acceptance test, finding 3).
     if (this.stopping || (!this.agent && !this.waitingToStart)) throw new Error('The session is not running.');
     const info = this.store.getSession(this.id)!;
@@ -3557,16 +3544,12 @@ export class Session {
     if (info.clearDue != null) this.cancelClear(`${this.userName} (wrote to the session)`);
     if (info.status === 'running' || info.status === 'waiting') {
       this.usage.startTurn('user');
-      // A message joining a note's quiet turn makes it an ordinary turn, which tells the manager (code review round 2 of
-      // fix round 3, #575); a note joining a running turn leaves it as it was.
-      if (!quiet) this.quietTurn = false;
       // Not pushInput: this joins the turn already running, whose resume guard must stay (review of #24).
       const input = this.withImages(sent.text, images);
       this.input.push(input.text, {}, input.images);
       return;
     }
     const before = this.store.heldMessages(this.id);
-    this.quietNote = quiet && !before.length && !images.length ? sent.text : null;
     this.store.setHeldMessages(this.id, [...before, images.length ? { text: sent.text, images } : sent.text]);
     this.deliver();
   }
@@ -4164,9 +4147,4 @@ export class Session {
 /** A Ledung tool that runs without a prompt: any but the project tools, and those too when not always asked. */
 export function unaskedTool(toolName: string, alwaysAsked: readonly string[]): boolean {
   return LEDUNG_TOOLS.includes(toolName) || (USER_APPROVED_TOOLS.includes(toolName) && !alwaysAsked.includes(toolName));
-}
-
-/** An inbox item that is Ledung's own note, not a message from a person, manager or session, nor a step to take. */
-function isLedungNote(i: { source: string }): boolean {
-  return i.source === 'ledung' || isQuiet(i.source) || i.source === RESOURCE_SOURCE;
 }

@@ -2556,14 +2556,17 @@ button.link-button:hover:not(:disabled) { border: none; }
 .sc-row { display: flex; gap: 0.5rem; align-items: flex-end; }
 .sc-row button { flex: none; }
 textarea.box.sc-field { flex: 1; min-width: 0; min-height: 2.3rem; height: 2.3rem; resize: none; }
-.sc-note { display: flex; flex-direction: column; gap: 0.3rem; background: color-mix(in srgb, var(--panel-2) 60%, transparent); border: 1px solid var(--border); border-radius: 6px; padding: 0.5rem 0.6rem; }
-.sc-note .lbl { font-size: 0.8em; color: var(--muted); }
-.sc-open-note, .sc-cancel { align-self: flex-start; font-size: 0.85em; text-align: left; }
+/* Use as answer (issue #713): the side chat's one way out, into the question's form. */
+.sc-answer { display: flex; flex-wrap: wrap; align-items: center; gap: 0.3rem 0.6rem; }
+.sc-answer button { flex: none; }
+.sc-answer > span { font-size: 0.85em; min-width: 0; overflow-wrap: anywhere; }
+/* On a review card, the verdict the side chat's answer settled on is marked (#713); pressing it still sends. */
+.send button.allow.on, .send button.deny.on { outline: 2px solid var(--text); outline-offset: 2px; }
 .side-chat.done summary { cursor: pointer; color: var(--muted); font-size: 0.85em; }
 .side-chat.done .sc-list { margin-top: 0.5rem; }
 /* The page keeps the answer bar's height free (scroll-padding, issue #682): what the side chat scrolls into view keeps
    a little room above the bar as well. */
-.side-chat .sc-field, .side-chat .sc-note, .side-chat .sc-open-note { scroll-margin-bottom: 0.5rem; }
+.side-chat .sc-field, .side-chat .sc-answer { scroll-margin-bottom: 0.5rem; }
 @media (max-width: 600px) {
   .sc-msg, .sc-note-sent { max-width: 100%; }
   .sc-list { max-height: 60vh; }
