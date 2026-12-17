@@ -230,6 +230,9 @@ export interface BoardHandlers {
   threads(all: boolean): string;
 }
 
+/** list_managers and message_manager for a chat (issue #725): a manager's, words only. */
+export type ReachHandlers = Pick<ManagerHandlers, 'listManagers' | 'messageManager'>;
+
 export interface ToolHandlers {
   /** The name sessions use for the person using Ledung. */
   userName: string;
@@ -264,6 +267,10 @@ export interface ToolHandlers {
    */
   needRefusedCall?(why: string, which?: string): string;
   manager?: ManagerHandlers;
+  /** A chat (issue #211), which reaches managers here and on linked computers since issue #725. */
+  chat?: boolean;
+  /** A chat's list_managers and message_manager (issue #725); a manager's come with `manager`. */
+  reach?: ReachHandlers;
   /** Managers only, and only when their project has the board on (decision 9). */
   board?: BoardHandlers;
   /** Only in a project that has a flow and follows it (workflow part 3); short descriptions, as they are in every turn's context. */
@@ -531,6 +538,13 @@ export function instructions(h: ToolHandlers): string {
   // The page opens a link without a scheme beside the chat, relative to the session's folder (Markdown.tsx).
   if (h.role === 'manager' || h.asksWhom === who) {
     lines.push(`To show ${who} a file from your folder (a PNG or JPEG screenshot, Markdown, code or a log), link its path in your reply, e.g. [after](review-evidence/after.png): it opens beside the chat when clicked; only files inside your folder open.`);
+  }
+  // Who can't reach another computer says so instead of guessing (issue #725; Martin, 2026-12-17, Ledung question #1237
+  // on mack-benack: "if they cant reach it they should say why and not just guess").
+  if (h.role !== 'manager') {
+    lines.push(h.chat && !h.airgap
+      ? `Other computers: list_managers and message_manager reach the managers here and on ${who}'s linked computers (give message_manager the computer); work there goes through its manager. Your messages are marked as from this chat, words only; a manager can answer each once, as a new message. A locked project's manager can't be reached: say so.`
+      : `You can't reach other computers or other projects' managers${h.airgap ? ' (lockdown level B)' : h.chat ? '' : ': only managers can'}. If your task needs them, say so and why, and ask ${h.asksWhom}; never guess what is there.`);
   }
   // Colour in messages (issue #537), for every role; a project with it off teaches none, so its sessions write plain text.
   if (h.colours !== false) lines.push(...colourInstructions());
@@ -1091,20 +1105,37 @@ export function ledungTools(h: ToolHandlers, describe?: DescribeTools): LedungTo
     );
   }
 
+  // Other managers, here and on linked computers: a manager's, and a chat's since issue #725 (words only, no files: a
+  // chat's folder may be anywhere). None at lockdown level B (issue #109).
+  const reach: ReachHandlers | undefined = h.role === 'manager' ? m : h.chat ? h.reach : undefined;
+  if (reach && !h.airgap) {
+    const chat = h.role !== 'manager';
+    tools.push(
+      tool('list_managers', chat
+        ? 'List the managers, on this computer and on your linked computers: running ones, and ended ones a message resumes.'
+        : 'List the other managers, on this computer and on your linked computers: running ones, and ended ones a message resumes.', {
+        computer: z.string().min(1).optional().describe('Only this linked computer, as list_managers names it.'),
+      }, async (a) => safely(() => reach.listManagers(a.computer))) as never,
+      chat
+        ? tool('message_manager', 'Send a message to a manager, here or on a linked computer, marked as from this chat. It arrives when that manager is free; an ended one is resumed and then gets it. It can answer each of your messages once; its answer arrives as a new message.', {
+          id: z.string().min(8).describe('The manager id, as list_managers shows it.'),
+          computer: z.string().min(1).optional().describe('The linked computer it runs on, as list_managers names it; leave out for this computer.'),
+          text: z.string().min(1),
+        }, async (a) => safely(() => reach.messageManager(a.id, a.text, a.computer))) as never
+        : tool('message_manager', 'Send a message to another manager, here or on a linked computer. It arrives when that manager is free. A manager that has ended, stopped when idle or by hand, is resumed and then gets it.', {
+          id: z.string().min(8).describe('The manager id, as list_managers shows it.'),
+          computer: z.string().min(1).optional().describe('The linked computer it runs on, as list_managers names it; leave out for this computer.'),
+          text: z.string().min(1),
+          attachments: z.array(z.string().min(1)).min(1).max(5).optional().describe(
+            'Only with computer: files from your project folder, relative to it, that the other manager gets with the message: PNG or JPEG images (at most 5 MB) or .txt, .log or .md text (at most 512 KB); or .wav, .mp3, .flac, .ogg or .m4a audio and .zip files (as large as the other computer takes, 2 GB each by default; a zip is checked entry by entry first). It gets images as files it can show in its questions, and text inline; audio and zips are fetched from here after the message, and it saves them with save_linked_file.',
+          ),
+        }, async (a) => safely(() => reach.messageManager(a.id, a.text, a.computer, a.attachments))) as never,
+    );
+  }
+
   // Tools that reach beyond the manager's own project; none at lockdown level B (issue #109).
   if (h.role === 'manager' && m && !h.airgap) {
     tools.push(
-      tool('list_managers', 'List the other managers, on this computer and on your linked computers: running ones, and ended ones a message resumes.', {
-        computer: z.string().min(1).optional().describe('Only this linked computer, as list_managers names it.'),
-      }, async (a) => safely(() => m.listManagers(a.computer))) as never,
-      tool('message_manager', 'Send a message to another manager, here or on a linked computer. It arrives when that manager is free. A manager that has ended, stopped when idle or by hand, is resumed and then gets it.', {
-        id: z.string().min(8).describe('The manager id, as list_managers shows it.'),
-        computer: z.string().min(1).optional().describe('The linked computer it runs on, as list_managers names it; leave out for this computer.'),
-        text: z.string().min(1),
-        attachments: z.array(z.string().min(1)).min(1).max(5).optional().describe(
-          'Only with computer: files from your project folder, relative to it, that the other manager gets with the message: PNG or JPEG images (at most 5 MB) or .txt, .log or .md text (at most 512 KB); or .wav, .mp3, .flac, .ogg or .m4a audio and .zip files (as large as the other computer takes, 2 GB each by default; a zip is checked entry by entry first). It gets images as files it can show in its questions, and text inline; audio and zips are fetched from here after the message, and it saves them with save_linked_file.',
-        ),
-      }, async (a) => safely(() => m.messageManager(a.id, a.text, a.computer, a.attachments))) as never,
       tool('list_projects', "List Ledung's projects: folder, settings and whether each one's manager runs. On a linked computer: names and managers only.", {
         computer: z.string().min(1).optional().describe('A linked computer, as list_managers names it; leave out for this one.'),
       }, async (a) => safely(() => m.listProjects(a.computer))) as never,

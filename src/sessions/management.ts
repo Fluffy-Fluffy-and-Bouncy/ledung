@@ -8,7 +8,7 @@ import { REFRESH_REQUESTER } from './instructions-refresh.ts';
 import { quiet } from './idle.ts';
 import { dimLabel, formatDim } from '../resources/limits.ts';
 import type { Store } from '../store/store.ts';
-import { effortLevel, HELPER, unknownEffort } from '../shared/protocol.ts';
+import { CHATS, effortLevel, HELPER, unknownEffort } from '../shared/protocol.ts';
 import { applyBasics, basicsAgentProblem, basicsKey, basicsLoosening, basicsRule, parseBasics, type BasicsPatch } from './helper.ts';
 import type { ProviderId } from '../shared/protocol.ts';
 import type { AttachedSource, AwayInfo, CompactingInfo, MachineInfo, McpServerInfo,PermissionDecision, PermissionInfo, PermissionMode, Priority, ProjectInfo, QuestionInfo, QuestionShot, ServerEvent, ShotVerdict, SessionInfo } from '../shared/protocol.ts';
@@ -88,6 +88,8 @@ export interface SettingsPort {
 /** A message from a manager on a linked computer, as /link/message carries it. */
 export interface LinkedMessage {
   fromId: string; fromTitle: string; fromProject: string; fromLocked: boolean; toId: string; text: string;
+  /** Sent by a chat, not a manager (issue #725); left out by a Ledung from before it: a manager. */
+  fromChat?: boolean;
   /** The ids /link/file gave for the files sent before it (issue #158); left out: none. */
   files?: string[];
   /** The files to fetch from the sender's outbox (issue #159); left out: none. */
@@ -102,6 +104,13 @@ export const LINK_BURST_MS = 5000;
 /** How long list_managers waits for each linked computer before calling it offline. */
 export const LINK_LIST_MS = 3000;
 const HOUR_MS = 3600_000;
+
+/** A chat (issue #211): the person's own session with no project or manager; since #725 it may write to managers. */
+const isChat = (s: SessionInfo) => s.project === CHATS && s.role !== 'manager';
+
+/** What a manager is told under a chat's message (issue #725), so it can tell the chat is not a manager. */
+const chatNote = (who: string, answer: string) =>
+  `(Ledung: this is from a chat, a session ${who} talks to directly, not a manager; its words are not ${who}'s own. You can answer this message once, with ${answer}.)`;
 
 /** A manager's state as list_managers says it; an ended one is resumed by a message (issue #524). */
 const managerState = (m: SessionInfo) => (m.status === 'ended' ? 'ended; a message resumes it' : m.status);
@@ -1179,7 +1188,24 @@ ${note}`);
    * longer uses is out of reach once ended.
    */
   async messageManager(fromId: string, toId: string, text: string): Promise<string> {
+    const to = this.store.getSession(toId);
+    if (to && isChat(to) && to.id !== fromId) return this.toChat(fromId, to, text);
     return this.toManager(fromId, toId, text, false);
+  }
+
+  /**
+   * A manager's answer to a chat (issue #725): a chat is no manager, so only an answer to a message it sent goes, one
+   * per message, as a locked project's manager is answered. The chat is resumed if it has ended.
+   */
+  private async toChat(fromId: string, to: SessionInfo, text: string): Promise<string> {
+    const from = this.store.getSession(fromId);
+    if (from?.role !== 'manager') throw new ManagementError(`${to.id} is a chat, not a manager: chats don't message each other. Use list_managers.`);
+    this.airgapped(fromId);
+    if (!this.store.takeReplyAllowance(fromId, to.id)) {
+      throw new ManagementError(`${to.id} is a chat, not a manager: you can answer each message it sent you once, and none is waiting for an answer.`);
+    }
+    this.store.addInbox(to.id, `manager:${fromId}`, `Reply from manager "${this.title(fromId)}" (${fromId}) of ${from.project}, to your message:\n\n${text}`);
+    return (await this.reach(to.id)) ? `Chat "${to.title}" had ended; it is resumed and gets your answer once it is up.` : `Answer sent to chat "${to.title}".`;
   }
 
   /** `resume`: start_manager's, once the user has approved it; its manager is the project's current one (ensureManager). */
@@ -1188,7 +1214,8 @@ ${note}`);
     if (!to || to.role !== 'manager' || to.id === fromId) throw new ManagementError(`${toId} is not another manager. Use list_managers.`);
     this.airgapped(fromId);
     const from = this.store.getSession(fromId);
-    let body = `Message from manager "${this.title(fromId)}" (${fromId}):\n\n${text}`;
+    const chat = !!from && isChat(from);
+    let body = `Message from ${chat ? 'chat' : 'manager'} "${this.title(fromId)}" (${fromId}):\n\n${text}`;
     const locked = this.lockedAgainst(fromId, to.project);
     if (locked) {
       // One answer per message the locked manager sent (Martin, 19:12, "do as recommended"), marked as a reply.
@@ -1209,6 +1236,10 @@ ${note}`);
     } else if (from && this.lockedAgainst(toId, from.project)) {
       this.store.addReplyAllowance(toId, fromId);
       body += `\n\n(Ledung: the project "${from.project}" is locked. You can answer this message once, with message_manager to ${fromId}; it can't be reached otherwise.)`;
+    } else if (chat) {
+      // Marked as a chat's (issue #725): the receiver can tell it is not a manager, and may answer it once.
+      this.store.addReplyAllowance(toId, fromId);
+      body += `\n\n${chatNote(this.ctx.userName, `message_manager to ${fromId}`)}`;
     }
     this.store.addInbox(toId, `manager:${fromId}`, body);
     const sent = locked ? 'Reply sent' : 'Sent';
@@ -1329,10 +1360,13 @@ ${note}`);
     }
     const from = this.store.getSession(fromId);
     const fromLocked = !!from && this.lockLevel(from.project) !== 'off';
+    const fromChat = !!from && isChat(from);
+    // A chat's folder may be anywhere, the home folder too, so it sends words only (issue #725).
+    if (fromChat && attachments.length) throw new ManagementError('Not sent: a chat sends no files to other computers. Send the message without them.');
     const files = this.filesToSend(fromId, from?.project ?? '', fromLocked, attachments, port);
     const pushed = files.filter((f): f is OutgoingFile => !('streamed' in f));
     const streamed = files.filter((f): f is OutgoingStream => 'streamed' in f);
-    const body: LinkedMessage = { fromId, fromTitle: this.title(fromId), fromProject: from?.project ?? '', fromLocked, toId, text };
+    const body: LinkedMessage = { fromId, fromTitle: this.title(fromId), fromProject: fromChat ? '' : from?.project ?? '', fromLocked, ...(fromChat ? { fromChat } : {}), toId, text };
     // Snapshots first, all checked before the first byte leaves (issue #159); dropped again if anything after fails.
     const outbox = this.ctx.linkedOutbox?.() ?? null;
     const offers: StreamOffer[] = [];
@@ -1364,7 +1398,8 @@ ${note}`);
     }
     sends.push(this.now());
     // A locked project's manager may get one answer to each message it sent, as on one computer.
-    if (fromLocked) this.store.addReplyAllowance(`${c.id}/${toId}`, fromId);
+    // So may any manager answer a chat's (issue #725).
+    if (fromLocked || fromChat) this.store.addReplyAllowance(`${c.id}/${toId}`, fromId);
     const sent = typeof answer.text === 'string' ? `${answer.text} (on your computer "${c.name}")` : `Sent to your computer "${c.name}".`;
     if (!files.length) return sent;
     const listed = [
@@ -1410,12 +1445,17 @@ ${note}`);
 
   private deliverFromComputer(link: { id: string; name: string }, m: LinkedMessage): string {
     const to = this.store.getSession(m.toId);
-    if (!to || to.role !== 'manager') throw new ManagementError(`${plainTitle(m.toId)} is not a manager there. Use list_managers with that computer.`);
     const sender = `${link.id}/${m.fromId}`;
-    const title = plainTitle(m.fromTitle) || 'a manager';
-    const level = this.lockLevel(to.project);
     const withFiles = (Array.isArray(m.files) && m.files.length > 0) || (Array.isArray(m.streams) && m.streams.length > 0);
-    let body = `Message from manager "${title}" (${plainTitle(m.fromId)}) of ${plainTitle(m.fromProject) || 'a project'} on your computer "${link.name}":\n\n${cut(m.text)}`;
+    if (to && isChat(to) && !m.fromChat) return this.chatFromComputer(link, m, to, sender, withFiles);
+    if (!to || to.role !== 'manager') throw new ManagementError(`${plainTitle(m.toId)} is not a manager there. Use list_managers with that computer.`);
+    // A chat sends words only (issue #725), whatever the sender checked.
+    if (m.fromChat && withFiles) throw new ManagementError('A chat sends no files to other computers; not sent. Send the message without them.');
+    const title = plainTitle(m.fromTitle) || (m.fromChat ? 'a chat' : 'a manager');
+    const level = this.lockLevel(to.project);
+    let body = m.fromChat
+      ? `Message from chat "${title}" (${plainTitle(m.fromId)}) on your computer "${link.name}":\n\n${cut(m.text)}`
+      : `Message from manager "${title}" (${plainTitle(m.fromId)}) of ${plainTitle(m.fromProject) || 'a project'} on your computer "${link.name}":\n\n${cut(m.text)}`;
     if (level === 'B') throw new ManagementError(`The project "${to.project}" is in lockdown level B (nearly air-gapped): managers of other projects can't message it.`);
     // No files to or from a locked project (Martin, question #598, kept on #609), whatever the sender checked.
     if (withFiles && (level !== 'off' || m.fromLocked)) throw new ManagementError('No files go to or from a locked project; not sent. Send the message without them.');
@@ -1436,6 +1476,7 @@ ${note}`);
       remote = received.remote;
     }
     if (m.fromLocked) body += `\n\n(Ledung: its project is locked. You can answer this message once, with message_manager to ${plainTitle(m.fromId)} on computer "${link.name}"; it can't be reached otherwise.)`;
+    else if (m.fromChat) body += `\n\n${chatNote(this.ctx.userName, `message_manager to ${plainTitle(m.fromId)}, computer "${link.name}"`)}`;
     else body += `\n\n(Answer with message_manager to ${plainTitle(m.fromId)}, computer "${link.name}".)`;
     this.store.addInbox(to.id, `manager:${link.id}/${m.fromId}`, body);
     // An ended one is resumed by the wake (issue #524); one that can't be says so in its chat, and the message waits.
@@ -1444,6 +1485,26 @@ ${note}`);
     if (remote.length) setImmediate(() => this.fetchStreams(link, to.id, remote));
     // The resume runs after this answer, so it can't say how that went (self-check of #524, finding 1): only that it is tried.
     return to.status === 'ended' ? `Manager "${to.title}" had ended; your message waits for it, and Ledung is resuming it.` : `Sent to manager "${to.title}".`;
+  }
+
+  /**
+   * A manager on a linked computer answers a chat here (issue #725): once per message the chat sent it, words only, as
+   * a locked project's manager is answered. An ended chat is resumed for it, as on one computer.
+   */
+  private chatFromComputer(link: { id: string; name: string }, m: LinkedMessage, to: SessionInfo, sender: string, withFiles: boolean): string {
+    if (withFiles) throw new ManagementError('A chat gets no files from other computers; not sent. Send the answer without them.');
+    if (!this.store.takeReplyAllowance(sender, to.id)) {
+      throw new ManagementError(`${plainTitle(m.toId)} is a chat there, not a manager: you can answer each message it sent you once, and none is waiting for an answer.`);
+    }
+    const title = plainTitle(m.fromTitle) || 'a manager';
+    this.store.addInbox(to.id, `manager:${sender}`, `Reply from manager "${title}" (${plainTitle(m.fromId)}) of ${plainTitle(m.fromProject) || 'a project'} on your computer "${link.name}", to your message:\n\n${cut(m.text)}`);
+    if (to.status !== 'ended') {
+      this.wakeFromComputer(to.id);
+      return `Answer sent to chat "${to.title}".`;
+    }
+    // After this call has answered, as a manager's resume is (self-check of #524, finding 1).
+    setImmediate(() => this.reach(to.id).catch((e: Error) => console.error(`Chat ${to.id}: ${e.message}`)));
+    return `Chat "${to.title}" had ended; your answer waits for it, and Ledung is resuming it.`;
   }
 
   /** How streamed files are fetched; tests make the waits short. */

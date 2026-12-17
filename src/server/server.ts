@@ -1244,7 +1244,7 @@ export class LedungServer {
           const capped = Array.isArray(body.streams) && body.streams.length > 0 ? this.relayCap(false) : null;
           if (capped) throw new HttpError(429, capped);
           answer = { text: this.opts.manager.linkMessage({ id: computer.id, name: computer.name }, {
-            fromId: text('fromId'), fromTitle: text('fromTitle'), fromProject: text('fromProject'), fromLocked: body.fromLocked === true, toId: text('toId'), text: text('text'),
+            fromId: text('fromId'), fromTitle: text('fromTitle'), fromProject: text('fromProject'), fromLocked: body.fromLocked === true, ...(body.fromChat === true ? { fromChat: true } : {}), toId: text('toId'), text: text('text'),
             ...(body.files !== undefined ? { files: body.files as string[] } : {}),
             // Checked where they are claimed (LinkedFiles.expect), all or none.
             ...(body.streams !== undefined ? { streams: body.streams as StreamOffer[] } : {}),
