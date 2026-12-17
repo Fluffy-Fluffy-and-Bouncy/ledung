@@ -9,6 +9,15 @@ together, are in [CHANGELOG.md](CHANGELOG.md). Online: https://projectledung.com
 ([docs/changes/README.md](docs/changes/README.md)); `npm run publish:dev` and `npm run publish:public` fold them in
 here under the version they publish, and push the result to main.
 
+## v7.3 — 2026-12-17 09:50 CET
+- After a clear (asked by a manager, by the session itself or by the workflow, or /clear typed in the chat), the fresh conversation gets the person's last 3 messages to that session, word for word with their times, answers to its questions included, so a request made only in the chat is not lost; Claude and Codex alike (#705)
+- A Codex session takes a session profile: it gets the profile's MCP servers, each tool asked before it runs, so a tool on the sensitive list reaches you (#610)
+- A Codex session's MCP servers are listed and can be reconnected, as a Claude session's; a reconnect reloads them all at its next turn (#610)
+- A Codex session gets no MCP server its profile doesn't name: Codex's own connectors server is off (#610)
+- The session row shows a Codex session's profile (#610)
+- A profile that tries to set the approval policy, the reviewer, the permission profile or the deny list, or how an MCP server's tools are asked, is refused with a message saying so (#610)
+- What a profile takes away of MCP tools (disallowed tools, deny rules) is taken from Codex sessions too (#610)
+
 ## v7.2 — 2026-12-17 09:39 CET
 - Typing a note in Waiting for you on a computer no longer scrolls the question; it stays where it was on every key (#704)
 
