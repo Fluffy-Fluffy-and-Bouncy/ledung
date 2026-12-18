@@ -106,7 +106,14 @@ async function drawn() {
     await page.act(async () => { await el.play(); });
     await until(() => true);
   };
-  return { container, videos, watch, play, done: () => { page.act(() => reactRoot.unmount()); container.remove(); } };
+  let closed = false;
+  const done = () => {
+    if (closed) return;
+    closed = true;
+    page.act(() => reactRoot.unmount());
+    container.remove();
+  };
+  return { container, videos, watch, play, done };
 }
 
 test('every video on the page loads nothing until it is played; the sound player keeps loading its head (#744)', async () => {
@@ -176,6 +183,14 @@ test("playing one video stops and empties every other the page has played, a que
     await p.play(p.videos()[1]);
     assert.notEqual(p.videos()[0], a3, 'released');
     assert.equal(p.videos()[0].currentTime, 0, 'from the start, not its end');
+
+    // The page closed mid-play: the playing element is emptied, not only taken off the page.
+    const playing = p.videos()[1];
+    const seenPlaying = p.watch(playing);
+    assert.deepEqual(seenPlaying, { paused: false, emptied: false }, 'premise: still playing before the close');
+    p.done();
+    assert.deepEqual(seenPlaying, { paused: true, emptied: true }, 'let go of its file and decoder on the close');
+    assert.equal(playing.hasAttribute('src'), false);
   } finally {
     p.done();
   }

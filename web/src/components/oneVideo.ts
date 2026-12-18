@@ -8,6 +8,17 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 
 type Player = { release: () => void };
 
+/**
+ * Lets go of a video's file and decoder at once: without its source and loaded again (HTML's own way to release a
+ * media element). An element only taken off the page would keep them until the browser collects it.
+ */
+function empty(v: HTMLVideoElement) {
+  if (!v.hasAttribute('src')) return;
+  v.pause();
+  v.removeAttribute('src');
+  v.load();
+}
+
 /** The video that last started playing, whose file stays loaded until another one plays. */
 let holder: Player | null = null;
 
@@ -26,11 +37,8 @@ export function useOneVideo() {
       if (v) {
         // One played to its end starts again from the start, as the browser's own player does when ended.
         stoppedAt.current = v.ended ? 0 : v.currentTime;
-        v.pause();
-        // Without its source and loaded again, the browser lets go of the file and its decoder at once (HTML's own
-        // way to release a media element); the new element below takes its place.
-        v.removeAttribute('src');
-        v.load();
+        // The new element below takes its place.
+        empty(v);
       }
       setGeneration((n) => n + 1);
     },
@@ -40,6 +48,9 @@ export function useOneVideo() {
   }, []);
   // Stable, so React calls it once per element, not on every draw (a seek mid-play otherwise).
   const ref = useCallback((v: HTMLVideoElement | null) => {
+    // An element leaving the page (the question or the side panel closed mid-play, a Retry) is emptied too, so the
+    // next video never starts while this one still holds a decoder (code review of PR #745).
+    if (!v && element.current) empty(element.current);
     element.current = v;
     // Before anything is loaded, the time is only where playing will start: it loads nothing.
     if (v && stoppedAt.current) {
