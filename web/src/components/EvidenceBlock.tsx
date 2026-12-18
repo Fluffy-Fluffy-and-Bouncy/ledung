@@ -13,6 +13,7 @@ import { imageUrl } from './ProjectImage.tsx';
 import { AUDIO_WORDS } from './ProjectAudio.tsx';
 import { NO_PICTURE, VIDEO_WORDS } from './ProjectVideo.tsx';
 import { MediaFaultView, useMediaFault } from './MediaFault.tsx';
+import { useOneVideo } from './oneVideo.ts';
 import { ZoomImage } from './ZoomImage.tsx';
 import { PageFrame } from './ProjectPage.tsx';
 import { evidencePageUrl } from '../pages.ts';
@@ -159,6 +160,7 @@ function PageEvidence({ q, n, ev }: { q: Asked; n: number; ev: ReviewEvidence })
  * A video or an audio file in the browser's own player, streamed from the project file (design section 4). Changed
  * since it was asked: it still plays, under a chip that says so; gone: said, so the history is never misleading. A
  * player that fails says why as the side panel's does (issue #734), with Retry when another try can help and Download.
+ * A video loads only when played, and only one at a time on the page (issue #744, oneVideo.ts).
  */
 function MediaEvidence({ q, n, ev }: { q: Asked; n: number; ev: ReviewEvidence }) {
   const { got, problem: readProblem } = useEvidence(q, n);
@@ -166,6 +168,7 @@ function MediaEvidence({ q, n, ev }: { q: Asked; n: number; ev: ReviewEvidence }
   const src = `/api/questions/${q.id}/evidence/${n}/media`;
   const video = ev.kind === 'video';
   const { fault, round, onError, retry } = useMediaFault(src, video ? VIDEO_WORDS : AUDIO_WORDS);
+  const one = useOneVideo();
   const gone = got?.media?.gone ?? readProblem;
   return (
     <div className="rev-text rev-media">
@@ -177,7 +180,8 @@ function MediaEvidence({ q, n, ev }: { q: Asked; n: number; ev: ReviewEvidence }
           {noPicture && <p className="error">{NO_PICTURE}</p>}
           {video ? (
             <video
-              key={round} className="ev-video" src={src} controls preload="metadata" playsInline aria-label={ev.caption}
+              key={`${round}.${one.generation}`} ref={one.ref} className="ev-video" src={src} controls preload="none" playsInline
+              aria-label={ev.caption} onPlay={one.onPlay}
               onError={onError}
               onLoadedMetadata={(e) => setNoPicture(e.currentTarget.videoWidth === 0)}
             />
