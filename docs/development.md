@@ -69,7 +69,7 @@ npm removes publishing with a token in January 2027, so `ledung` is published fr
 - **A dry run** of either: `-f dry_run=true`. It checks, builds and packs on the runner and prints what it would publish. `npm run publish:dev -- --dry-run` on a computer does the same locally.
 - **When the changelog commit doesn't reach main** after a publish, the run keeps it as a patch in its `unpushed-changelog-commit` artifact; apply it on main with `git am` and push it.
 
-**Sessions do all of it but one 2FA approval** (Martin, 2026-12-18, Ledung question #2781: "a — Sessions do everything but one 2FA approval"). The manager starts every run with `gh workflow run`: dry runs and dev ships as before, and a public release on an owner's word (its `gh` signs in as an owner, so the owner check passes).
+**Sessions do all of it but the owner's 2FA approvals** (Martin, 2026-12-18, Ledung question #2781: "a — Sessions do everything but one 2FA approval"; the setup below turned out to need two, issue #746). The manager starts every run with `gh workflow run`: dry runs and dev ships as before, and a public release on an owner's word (its `gh` signs in as an owner, so the owner check passes).
 
 The one-time setup, telling npm to trust this workflow, is the manager's too, with the approvals of the owner of the npm account. It was done on 2026-12-18 and is needed again only if the trust is removed or the workflow file is renamed. npm refuses it with a bypass-2FA token ("Granular Access Tokens (GAT) with the bypass 2FA option are not supported", `npm help trust`), so it needs that person's own sign-in. The manager runs it on a computer with npm 11.15 or newer.
 
