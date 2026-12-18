@@ -24,7 +24,8 @@ export function useOneVideo() {
     release: () => {
       const v = element.current;
       if (v) {
-        stoppedAt.current = v.currentTime;
+        // One played to its end starts again from the start, as the browser's own player does when ended.
+        stoppedAt.current = v.ended ? 0 : v.currentTime;
         v.pause();
         // Without its source and loaded again, the browser lets go of the file and its decoder at once (HTML's own
         // way to release a media element); the new element below takes its place.

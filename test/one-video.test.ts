@@ -169,6 +169,13 @@ test("playing one video stops and empties every other the page has played, a que
     assert.notEqual(p.videos()[3], side);
     assert.equal(p.videos()[3].getAttribute('src'), '/api/sessions/s1/video?path=clips%2Fside.webm');
     assert.equal(p.videos()[0], a3, 'the one now playing is untouched');
+
+    // One played to its end, released: played again, it starts from the start, as the browser does for an ended video.
+    a3.currentTime = 20;
+    Object.defineProperty(a3, 'ended', { value: true, configurable: true });
+    await p.play(p.videos()[1]);
+    assert.notEqual(p.videos()[0], a3, 'released');
+    assert.equal(p.videos()[0].currentTime, 0, 'from the start, not its end');
   } finally {
     p.done();
   }
