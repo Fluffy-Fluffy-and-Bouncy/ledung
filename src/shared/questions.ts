@@ -266,6 +266,8 @@ export interface QuestionDetails {
 
 /** A command an ask_user question asks the person to confirm as an order (issue #105). */
 export interface OrderCommandDetails {
+  /** An MCP call's full tool name (issue #736), with its arguments as JSON in `command`; absent: a shell command. */
+  tool?: string;
   command: string;
   match: 'exact' | 'pattern';
   /** The answer that confirms it: what Ledung's own Confirm order option gives, as the page sends it (one of CONFIRM_ANSWERS). */

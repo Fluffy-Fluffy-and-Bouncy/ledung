@@ -87,7 +87,7 @@ import { CHATS, effortLevel, MODEL_CHOICES, type EffortLevel } from '../shared/p
 import { exercisedLine } from '../platform/exercised.ts';
 import { CARRY_SCAN, carryText, personsLastWords } from './clear-carry.ts';
 import { alwaysOffer, askedMessage, callText, classifierReason, closeRefusalQuestions, declinedMessage, guardedWrite, heldMessage, MANAGER_DECLINED_TOOLS, ONCE_ACTION, ONCE_GRANT_MS, onceGrant, refusalOf, refusalQuestion, sameCall, saysBlocked } from './refusals.ts';
-import { orderNote, type Orders } from './orders.ts';
+import { canonical, orderNote, type Orders } from './orders.ts';
 import type { ChatImages, ImageBlock } from './chat-images.ts';
 import { heldImageNames, heldText } from '../store/store.ts';
 import { onToolServerConnected, STALE_TOOLS_NOTE, toolSchemaHash } from './tool-schema.ts';
@@ -100,6 +100,8 @@ let sourcesExercised = false;
 let nudgesExercised = false;
 /** The EXERCISED line of issues #143 and #144, once per run. */
 let pinnedMergeExercised = false;
+/** Once per Ledung: an MCP call ran under an order (issue #736). */
+let mcpOrderExercised = false;
 /** The EXERCISED line of issue #145, once per run. */
 let otherRefusalExercised = false;
 /** The EXERCISED line of issue #146, once per run. */
@@ -1154,8 +1156,8 @@ export class Session {
   }
 
   /**
-   * A command the person ordered (issue #105): an order in force for this session, as its manager or the session it
-   * went to, covers exactly this call. Allowed past the sensitive list and the classifier, as the merge on an answer
+   * A command the person ordered (issue #105), or an MCP call (issue #736): an order in force for this session, as its
+   * manager or the session it went to, covers exactly this call. Allowed past the sensitive list and the classifier, as the merge on an answer
    * is, with a note that quotes the words. While the person is away, an order recorded during the away period runs
    * only when away mode allows "ordered"; otherwise it is held as before (asked, with away mode's reason) and the order
    * reads refused. Either way away_log records it. Settings actions keep their own rule. A subagent's call is not
@@ -1165,7 +1167,8 @@ export class Session {
     if (!this.orders || settingsAction(toolName) || SETTINGS_CHANGE_TOOLS.includes(toolName)) return null;
     const o = this.orders.covering(this.id, toolName, input);
     if (!o || subagentCall(agentId, 'an order')) return null;
-    const command = String(input.command);
+    // An MCP order's call (issue #736) is logged as its tool and arguments; it is never a merge, so no floors below.
+    const command = o.tool ? `${toolName} ${canonical(input)}` : String(input.command);
     const away = this.away?.current() ?? null;
     const here = o.sessionId === this.id && o.sessionId !== o.managerId ? ` (run by its session "${this.store.getSession(this.id)?.title ?? this.id}")` : '';
     const log = (allowed: boolean, reason: string, merge: { pr: number | null; repo: string | null; floors: Floor[]; command?: string } = { pr: null, repo: null, floors: [] }) =>
@@ -1178,7 +1181,7 @@ export class Session {
     }
     // While the person is away, an ordered merge still passes away mode's floors: the order replaces the ask, not the
     // checks (Martin 2026-11-03, Ledung question #1290; review of PR #107, finding 3). Held, it is asked as before.
-    const floors = away ? await orderedMergeFloors(this.userName, command, this.floorReader(toolUseId)) : null;
+    const floors = away && !o.tool ? await orderedMergeFloors(this.userName, command, this.floorReader(toolUseId)) : null;
     // With the pinned command, so an allowed ordered merge is recorded as it runs (issue #149).
     const merge = floors ? { pr: floors.pr, repo: floors.repo, floors: floors.floors, ...(floors.command ? { command: floors.command } : {}) } : undefined;
     if (floors && !floors.allowed) {
@@ -1193,6 +1196,10 @@ export class Session {
     if (!this.orders.take(o)) return null;
     if (away) log(true, `Allowed by order #${o.id}: ${this.userName}'s own words, "${o.words.replace(/\s+/g, ' ').trim()}"${floors ? `; PR #${floors.pr} ${floors.floors.map((f) => f.detail).join(', ')}` : ''}`, merge);
     if (toolUseId) this.orderedRuns.set(toolUseId, o.id);
+    if (o.tool && !mcpOrderExercised) {
+      mcpOrderExercised = true;
+      exercisedLine('EXERCISED #736 an MCP tool call allowed by an order for exactly that tool and its arguments');
+    }
     const why = orderNote(o, this.userName);
     this.record('event', { text: why });
     this.allowedBy.ordered(toolUseId, why);

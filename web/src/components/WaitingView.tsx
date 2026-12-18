@@ -32,7 +32,7 @@ const FlowProposalView = lazy(() => import('./FlowProposal.tsx'));
 import { NewComputerCard } from './RelaySettings.tsx';
 import { LinkPairingCard } from './LinkPairingCard.tsx';
 import { OrderCard } from './OrderCards.tsx';
-import type { OrderInfo } from '../../../src/shared/orders.ts';
+import { callText, mcpWhat, type OrderInfo } from '../../../src/shared/orders.ts';
 import { plainColours } from '../../../src/shared/chat-colours.ts';
 
 export { waitingCount } from '../../../src/shared/waiting.ts';
@@ -789,8 +789,8 @@ function QuestionPage({ ctx, item, list, onAnswered }: { ctx: DeskContext; item:
           {q.details?.orderCommand && (
             <section className="block">
               <h4>The order you confirm</h4>
-              <div className="muted">Answering "{q.details.orderCommand.confirm}" lets {q.details.orderCommand.match === 'exact' ? 'exactly this command' : 'commands of this pattern'} run without a prompt:</div>
-              <pre className="order-command">{q.details.orderCommand.command}</pre>
+              <div className="muted">Answering "{q.details.orderCommand.confirm}" lets {q.details.orderCommand.tool ? mcpWhat(q.details.orderCommand, true) : q.details.orderCommand.match === 'exact' ? 'exactly this command' : 'commands of this pattern'} run without a prompt:</div>
+              <pre className="order-command">{callText(q.details.orderCommand)}</pre>
             </section>
           )}
           {v.evidence && <section className="block"><details className="ev"><summary>Evidence</summary><div className="prose">{mdText(v.evidence)}</div></details></section>}

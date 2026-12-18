@@ -9,7 +9,7 @@ import { Store } from '../src/store/store.ts';
 import { buildDelivery, Management } from '../src/sessions/management.ts';
 import { Session } from '../src/sessions/session.ts';
 import { Away, formatLog } from '../src/sessions/away.ts';
-import { commandProblem, covers, Orders } from '../src/sessions/orders.ts';
+import { commandProblem, covers, mcpProblem, orderedCall, Orders } from '../src/sessions/orders.ts';
 import { askedQuestion } from '../src/sessions/tools.ts';
 import { CANCEL, CONFIRM, DROP, KEEP, statusText } from '../src/shared/orders.ts';
 import { waitingLists } from '../web/src/waitingLists.ts';
@@ -97,6 +97,11 @@ function setup() {
       /** hookExtra: more of the hook's own input, such as a subagent's agent_id. */
       decide: async (command: string, toolUseId: string, extra: Record<string, unknown> = {}, hookExtra: Record<string, unknown> = {}) => {
         const out = await pre({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command, description: 'Run it', ...extra }, ...hookExtra } as never, toolUseId, signal) as { hookSpecificOutput?: { permissionDecision?: string } };
+        return out.hookSpecificOutput?.permissionDecision === 'allow' ? 'allow' : null;
+      },
+      /** Ledung's PreToolUse answer for any tool's call, such as an MCP tool's (issue #736): 'allow', or null. */
+      decideTool: async (toolName: string, toolInput: Record<string, unknown>, toolUseId: string) => {
+        const out = await pre({ hook_event_name: 'PreToolUse', tool_name: toolName, tool_input: toolInput } as never, toolUseId, signal) as { hookSpecificOutput?: { permissionDecision?: string } };
         return out.hookSpecificOutput?.permissionDecision === 'allow' ? 'allow' : null;
       },
       /** The input Claude Code runs instead of the one sent, when the hook gives one (issues #143, #144). */
@@ -613,4 +618,126 @@ test('while the person is away, an ordered merge still passes the floors: the or
   // A merge away mode can't check is held: a floor fails closed.
   assert.equal(await (await t.hooksOf('w2')).decide(ADMIN, 'c'), null);
   assert.match(t.store.getOrder(2)!.note!, /away mode can't check this merge's floors: away mode does not let --admin through/);
+});
+
+// Issue #736: an order for an MCP tool call, the tool's full name and its arguments, exactly or as a narrow pattern.
+const PLAN = 'mcp__sites__deploy_plan';
+const APPLY = 'mcp__sites__deploy_apply';
+const SITE = { site: 'example.org', dir: 'dist/site', dry_run: false };
+
+test('#736: an MCP order is the tool named in full and its arguments; a pattern varies only text values that start plain', () => {
+  // Refused: no full MCP name, Ledung's own tools, no arguments object, both forms, a pattern with no * or one that starts with *.
+  assert.match(mcpProblem('deploy_plan', {}, 'exact')!, /not an MCP tool's full name/);
+  assert.match(mcpProblem('mcp__sites__*', {}, 'exact')!, /not an MCP tool's full name/);
+  assert.match(mcpProblem('mcp__ledung__start_session', {}, 'exact')!, /Ledung's own tools/);
+  assert.match(mcpProblem(PLAN, ['example.org'], 'exact')!, /as an object/);
+  assert.match(mcpProblem(PLAN, undefined, 'exact')!, /as an object/);
+  assert.match(mcpProblem(PLAN, { site: 'example.org' }, 'pattern')!, /needs a `\*` in a text value/);
+  assert.match(mcpProblem(PLAN, { site: '*' }, 'pattern')!, /start with plain text/);
+  assert.match(mcpProblem(PLAN, { site: '*.org' }, 'pattern')!, /start with plain text/);
+  assert.match(mcpProblem(PLAN, { site: 'x'.repeat(4001) }, 'exact')!, /longer than 4000/);
+  assert.equal(mcpProblem(PLAN, {}, 'exact'), null);
+  assert.equal(mcpProblem(PLAN, { site: 'example.org', dir: 'dist/*' }, 'pattern'), null);
+  assert.match((orderedCall({ command: 'ls', tool: PLAN, arguments: {} }, 'exact') as { error: string }).error, /not both/);
+  assert.match((orderedCall({ command: 'ls', arguments: {} }, 'exact') as { error: string }).error, /Arguments go with tool/);
+  // Stored with sorted keys, so the same arguments in another order are the same order.
+  assert.deepEqual(orderedCall({ tool: PLAN, arguments: { site: 'a', dir: 'b' } }, 'exact'), { tool: PLAN, command: '{"dir":"b","site":"a"}' });
+  assert.deepEqual(orderedCall({ command: ' ls -la ' }, 'exact'), { tool: null, command: 'ls -la' });
+
+  const exact = { tool: PLAN, command: (orderedCall({ tool: PLAN, arguments: SITE }, 'exact') as { command: string }).command, match: 'exact' as const };
+  assert.equal(covers(exact, PLAN, { ...SITE }), true);
+  assert.equal(covers(exact, PLAN, { dir: 'dist/site', dry_run: false, site: 'example.org' }), true, 'keys in another order');
+  assert.equal(covers(exact, PLAN, { ...SITE, site: 'other.org' }), false, 'another value');
+  assert.equal(covers(exact, PLAN, { ...SITE, dry_run: true }), false, 'another non-text value');
+  assert.equal(covers(exact, PLAN, { ...SITE, force: true }), false, 'an argument the order does not name');
+  assert.equal(covers(exact, PLAN, { site: 'example.org', dir: 'dist/site' }), false, 'an argument missing');
+  assert.equal(covers(exact, APPLY, { ...SITE }), false, 'another tool of the same server');
+  assert.equal(covers(exact, 'Bash', { command: 'deploy' }), false, 'a shell call');
+
+  const pattern = { tool: APPLY, command: (orderedCall({ tool: APPLY, arguments: { site: 'example.org', plan: 'plan-*', opts: { tag: 'v*' } } }, 'pattern') as { command: string }).command, match: 'pattern' as const };
+  assert.equal(covers(pattern, APPLY, { site: 'example.org', plan: 'plan-42', opts: { tag: 'v*' } }), true);
+  assert.equal(covers(pattern, APPLY, { site: 'example.org', plan: 'plan-', opts: { tag: 'v*' } }), true, '* may stand for no text, as in a shell pattern');
+  assert.equal(covers(pattern, APPLY, { site: 'example.org', plan: 'other-42', opts: { tag: 'v*' } }), false, 'the plain start must match');
+  assert.equal(covers(pattern, APPLY, { site: 'example.org', plan: 'plan-1\nplan-2', opts: { tag: 'v*' } }), false, '* is one line');
+  assert.equal(covers(pattern, APPLY, { site: 'example.org', plan: 42, opts: { tag: 'v*' } }), false, 'not text');
+  assert.equal(covers(pattern, APPLY, { site: 'other.org', plan: 'plan-42', opts: { tag: 'v*' } }), false, 'a plain value stays exact');
+  assert.equal(covers(pattern, APPLY, { site: 'example.org', plan: 'plan-42', opts: { tag: 'v9' } }), false, '* in a nested value is plain text');
+  assert.equal(covers(pattern, APPLY, { site: 'example.org', plan: 'plan-42', opts: { tag: 'v*' }, force: true }), false, 'an extra argument');
+  assert.equal(covers(pattern, APPLY, { site: 'example.org', opts: { tag: 'v*' } }), false, 'a missing argument');
+  // A shell order is untouched by the new field: tool null reads as before.
+  assert.equal(covers({ tool: null, command: DEPLOY, match: 'exact' }, 'Bash', { command: DEPLOY }), true);
+  assert.equal(covers({ tool: null, command: DEPLOY, match: 'exact' }, PLAN, { command: DEPLOY }), false);
+});
+
+test('#736: an ordered MCP call runs without a prompt in the session and its manager; other arguments or another tool still do not', async () => {
+  const t = setup();
+  const asked = askedQuestion({ question: 'Upload the site?', options: ['Yes', 'No'], order_command: { tool: PLAN, arguments: SITE } });
+  assert.deepEqual(asked.details!.orderCommand, { tool: PLAN, command: '{"dir":"dist/site","dry_run":false,"site":"example.org"}', match: 'exact', confirm: CONFIRM });
+  // The question shows the tool and its arguments, laid out, as it shows a command.
+  assert.match(asked.question, /lets exactly this call of the tool `mcp__sites__deploy_plan`, with exactly these arguments run without a prompt:\n\n```\nmcp__sites__deploy_plan\n\{\n {2}"dir": "dist\/site",\n {2}"dry_run": false,\n {2}"site": "example\.org"\n\}\n```$/);
+  assert.throws(() => askedQuestion({ question: 'Upload?', options: ['Yes', 'No'], order_command: { tool: 'mcp__ledung__start_session', arguments: {} } }), /Ledung's own tools/);
+  const q = t.store.createQuestion({ sessionId: 'mgr', question: asked.question, options: asked.options, addressedTo: 'user', details: asked.details });
+  t.store.answerQuestion(q.id, CONFIRM, 'user', null, true);
+  // The confirmed question binds the call: not the same tool with other arguments, not another tool.
+  await assert.rejects(t.management.startSession('mgr', { task: 'Upload.', order: { tool: PLAN, arguments: { ...SITE, site: 'other.org' }, question: q.id } }), /showed the person another call \(exact: mcp__sites__deploy_plan /);
+  await assert.rejects(t.management.startSession('mgr', { task: 'Upload.', order: { tool: APPLY, arguments: SITE, question: q.id } }), /showed the person another call/);
+  // Keys in another order are the same call.
+  const started = await t.management.startSession('mgr', { task: 'Upload.', order: { tool: PLAN, arguments: { site: 'example.org', dry_run: false, dir: 'dist/site' }, question: q.id } });
+  assert.match(started, /Order #1 recorded \(answer to question #\d+, \d\d:\d\d, where Simon confirmed this exact call\)/);
+  assert.equal(t.store.getOrder(1)!.tool, PLAN);
+  assert.match(t.tasks[0]!, /confirmed this exact call, recorded as order #1\. It allows exactly this call of the tool `mcp__sites__deploy_plan`/);
+  assert.match(t.tasks[0]!, /Any other call, or this tool with other arguments, is asked as usual\./);
+  const worker = await t.hooksOf('w1');
+  // Not covered: other arguments, an extra one, another tool, a shell call.
+  assert.equal(await worker.decideTool(PLAN, { ...SITE, site: 'other.org' }, 'a1'), null);
+  assert.equal(await worker.decideTool(PLAN, { ...SITE, force: true }, 'a2'), null);
+  assert.equal(await worker.decideTool(APPLY, { ...SITE }, 'a3'), null);
+  assert.equal(await worker.decide('mcp__sites__deploy_plan', 'a4'), null);
+  // The ordered call: allowed, with the note that quotes the words.
+  assert.equal(await worker.decideTool(PLAN, { ...SITE }, 'a5'), 'allow');
+  assert.match((await worker.ran('a5'))!, /under order #1: Simon's own words/);
+  assert.equal(t.store.getOrder(1)!.status, 'done', 'a once-order is done after it ran');
+  assert.equal(await worker.decideTool(PLAN, { ...SITE }, 'a6'), null, 'used up');
+  // The order page's record shows the call laid out.
+  assert.ok(t.published.some((e) => e.type === 'orders' && e.orders[0]?.tool === PLAN));
+});
+
+test('#736: an MCP once-order that failed stays in force; an until-done pattern order covers its calls in the manager until marked done', async () => {
+  const t = setup();
+  const ask = (order_command: { tool: string; arguments: Record<string, unknown>; match?: 'exact' | 'pattern' }) => {
+    const a = askedQuestion({ question: 'Upload?', options: ['Yes', 'No'], order_command });
+    const q = t.store.createQuestion({ sessionId: 'mgr', question: a.question, options: a.options, addressedTo: 'user', details: a.details });
+    t.store.answerQuestion(q.id, CONFIRM, 'user', null, true);
+    return q.id;
+  };
+  await t.management.startSession('mgr', { task: 'Plan.', order: { tool: PLAN, arguments: SITE, question: ask({ tool: PLAN, arguments: SITE }) } });
+  const worker = await t.hooksOf('w1');
+  assert.equal(await worker.decideTool(PLAN, { ...SITE }, 'b1'), 'allow');
+  await worker.failed('b1', 'the server did not answer');
+  assert.equal(t.store.getOrder(1)!.status, 'open');
+  assert.equal(t.store.getOrder(1)!.note, 'the server did not answer');
+  assert.equal(await worker.decideTool(PLAN, { ...SITE }, 'b2'), 'allow', 'given back after the failure');
+
+  const applyArgs = { site: 'example.org', plan: 'plan-*' };
+  await t.management.sendMessage('mgr', 'w1', 'Apply.', { tool: APPLY, arguments: applyArgs, match: 'pattern', until: 'done', question: ask({ tool: APPLY, arguments: applyArgs, match: 'pattern' }) });
+  const manager = await t.hooksOf('mgr');
+  assert.equal(await manager.decideTool(APPLY, { site: 'example.org', plan: 'plan-7' }, 'c1'), 'allow');
+  assert.equal(await manager.decideTool(APPLY, { site: 'example.org', plan: 'plan-8' }, 'c2'), 'allow', 'until done: again');
+  assert.equal(await manager.decideTool(APPLY, { site: 'other.org', plan: 'plan-8' }, 'c3'), null);
+  assert.match(t.management.orderDone('mgr', 2), /Order #2 is done/);
+  assert.equal(await manager.decideTool(APPLY, { site: 'example.org', plan: 'plan-9' }, 'c4'), null, 'done: nothing more');
+});
+
+test('#736: words alone propose an MCP order; the confirm question shows the tool and its arguments', async () => {
+  const t = setup();
+  t.store.createSession({ id: 'w0', project: 'p', runner: 'local', title: 'Worker 0', parentId: 'mgr', permissionMode: 'auto' });
+  const sent = await t.management.sendMessage('mgr', 'w0', 'Plan it.', { tool: PLAN, arguments: SITE, question: t.answered('Yes, publish') });
+  assert.match(sent, /Order #1 proposed .*until Simon confirms this exact call/);
+  const worker = await t.hooksOf('w0');
+  assert.equal(await worker.decideTool(PLAN, { ...SITE }, 'd1'), null, 'proposed: allows nothing');
+  const cq = t.confirmQ(1);
+  assert.match(cq.question, /Confirmed, it lets exactly this call of the tool `mcp__sites__deploy_plan`, with exactly these arguments run without a prompt in "Worker 0"/);
+  assert.match(cq.question, /```\nmcp__sites__deploy_plan\n\{\n {2}"dir": "dist\/site",/);
+  t.confirm(1);
+  assert.equal(await worker.decideTool(PLAN, { ...SITE }, 'd2'), 'allow');
 });

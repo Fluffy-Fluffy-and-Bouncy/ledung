@@ -11,7 +11,7 @@
 // from it that is not done asks whether it stays ("a failed goal/order couldnt stay forever", question #1278).
 import type { Store } from '../store/store.ts';
 import type { AwayInfo, ServerEvent } from '../shared/protocol.ts';
-import { CANCEL, CONFIRM, CONFIRM_ANSWERS, DROP, KEEP, inForce, picked, sourceText, statusText, type OrderInfo, type OrderSource } from '../shared/orders.ts';
+import { CANCEL, CONFIRM, CONFIRM_ANSWERS, DROP, KEEP, callText, inForce, mcpWhat, picked, sourceText, statusText, type OrderInfo, type OrderSource } from '../shared/orders.ts';
 import type { QuestionDetails } from '../shared/questions.ts';
 import type { QuestionInfo } from '../shared/protocol.ts';
 import { words as plainWords } from './away.ts';
@@ -26,9 +26,26 @@ const SHELLS = ['Bash', 'PowerShell'];
 /** Input fields of a shell call that don't change what runs; any other set field (a sandbox switch, say) is another call. */
 const HARMLESS = new Set(['command', 'description', 'timeout', 'run_in_background']);
 
-/** What a manager sends: the command, how it matches, how long it holds, and where the person said it. */
+/**
+ * An MCP tool's full name as Claude Code gives it (issue #736): `mcp__<server>__<tool>`, with the characters Claude Code
+ * keeps in a server's name.
+ */
+const MCP_TOOL = /^mcp__[A-Za-z0-9_-]+__[A-Za-z0-9_.-]+$/;
+/** Ledung's own tools have their own checks and are never ordered. */
+const OWN_TOOLS = 'mcp__ledung__';
+/** The longest an MCP order's arguments may be, as JSON: more than a command's 2000, since JSON spells out its keys. */
+const MAX_ARGUMENTS = 4000;
+
+/**
+ * What a manager sends: the command (or, issue #736, an MCP tool and its arguments), how it matches, how long it
+ * holds, and where the person said it.
+ */
 export interface OrderSpec {
-  command: string;
+  command?: string;
+  /** An MCP tool's full name, instead of a command. */
+  tool?: string;
+  /** That tool's arguments, as the call will send them. */
+  arguments?: Record<string, unknown>;
   match?: 'exact' | 'pattern';
   until?: 'once' | 'done';
   /** The number of the manager's own question the person answered. */
@@ -58,6 +75,51 @@ const hhmm = (ms: number) => {
   return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
 };
 
+const plainObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
+
+/** JSON with every object's keys sorted, so equal arguments give equal text whatever order they came in. */
+export function canonical(v: unknown): string {
+  const sorted = (x: unknown): unknown => Array.isArray(x) ? x.map(sorted)
+    : plainObject(x) ? Object.fromEntries(Object.keys(x).filter((k) => x[k] !== undefined).sort().map((k) => [k, sorted(x[k])]))
+    : x;
+  return JSON.stringify(sorted(v)) ?? 'null';
+}
+
+/** The whole-text match of a value with `*` in it: `*` is any text on one line, as in a shell pattern. */
+const glob = (pattern: string) => new RegExp(`^${pattern.split('*').map((p) => p.replace(/[.+?^${}()|[\]\\]/g, '\\$&')).join('.*')}$`);
+
+/**
+ * The call an order is for, from what the manager sent: a shell command (tool null), or an MCP tool with its arguments
+ * as canonical JSON (issue #736); or why it can't be an order.
+ */
+export function orderedCall(spec: Pick<OrderSpec, 'command' | 'tool' | 'arguments'>, match: 'exact' | 'pattern'): { tool: string | null; command: string } | { error: string } {
+  if (spec.tool === undefined) {
+    if (spec.arguments !== undefined) return { error: 'Arguments go with tool, the MCP tool they are for.' };
+    const bad = commandProblem(spec.command ?? '', match);
+    return bad ? { error: bad } : { tool: null, command: (spec.command ?? '').trim() };
+  }
+  if (spec.command !== undefined) return { error: 'Give either command (a shell command) or tool with its arguments (an MCP call), not both.' };
+  const bad = mcpProblem(spec.tool, spec.arguments, match);
+  return bad ? { error: bad } : { tool: spec.tool, command: canonical(spec.arguments) };
+}
+
+/**
+ * Why this MCP call can't be an order (issue #736), or null. The tool is always named in full, never a pattern. A
+ * pattern keeps the same keys and every value but text values with `*`, each of which starts with plain text, as a
+ * shell pattern starts with its program: `*` alone would allow any value. `*` inside a nested value is plain text.
+ */
+export function mcpProblem(tool: string, args: unknown, match: 'exact' | 'pattern'): string | null {
+  if (!MCP_TOOL.test(tool)) return `"${tool}" is not an MCP tool's full name; give it as mcp__<server>__<tool>, as the call shows it.`;
+  if (tool.startsWith(OWN_TOOLS)) return "Ledung's own tools have their own checks; an order is for another server's tool.";
+  if (!plainObject(args)) return 'Give the call\'s arguments as an object, as the call will send them ({} for none).';
+  if (canonical(args).length > MAX_ARGUMENTS) return `The arguments are longer than ${MAX_ARGUMENTS} characters as JSON.`;
+  if (match === 'exact') return null;
+  const starred = Object.values(args).filter((v): v is string => typeof v === 'string' && v.includes('*'));
+  if (!starred.length) return 'A pattern needs a `*` in a text value where any text may stand; for one call, give match "exact".';
+  if (starred.some((v) => v.startsWith('*'))) return 'Each value with a `*` must start with plain text before it: `*` alone would allow any value.';
+  return null;
+}
+
 /** Why the command can't be an order, or null. A pattern must start with a plain word and use only `*`. */
 export function commandProblem(command: string, match: 'exact' | 'pattern'): string | null {
   const c = command.trim();
@@ -76,7 +138,8 @@ export function commandProblem(command: string, match: 'exact' | 'pattern'): str
  * plain command (nothing chained, piped, redirected or computed) that the pattern matches in full. Any other set input
  * field makes it another call.
  */
-export function covers(o: Pick<OrderInfo, 'command' | 'match'>, toolName: string, input: Record<string, unknown>): boolean {
+export function covers(o: Pick<OrderInfo, 'command' | 'match'> & { tool?: string | null }, toolName: string, input: Record<string, unknown>): boolean {
+  if (o.tool) return coversMcp(o.tool, o.command, o.match, toolName, input);
   if (!SHELLS.includes(toolName) || typeof input.command !== 'string') return false;
   for (const [k, v] of Object.entries(input)) if (!HARMLESS.has(k) && v !== undefined && v !== false && v !== null) return false;
   const command = input.command.trim();
@@ -84,6 +147,28 @@ export function covers(o: Pick<OrderInfo, 'command' | 'match'>, toolName: string
   if (!Array.isArray(plainWords(command))) return false;
   const pattern = o.command.trim().split('*').map((p) => p.replace(/[.+?^${}()|[\]\\]/g, '\\$&')).join('.*');
   return new RegExp(`^${pattern}$`).test(command);
+}
+
+/**
+ * Whether an MCP order covers this call (issue #736): the same tool, and the same arguments, exactly, or for a pattern
+ * the same keys, every value equal but the ordered text values with `*`, which match their text in full. An argument
+ * the order does not name makes it another call.
+ */
+function coversMcp(tool: string, ordered: string, match: 'exact' | 'pattern', toolName: string, input: Record<string, unknown>): boolean {
+  if (toolName !== tool) return false;
+  let want: unknown;
+  try {
+    want = JSON.parse(ordered);
+  } catch {
+    return false;
+  }
+  if (!plainObject(want)) return false;
+  if (match === 'exact') return canonical(input) === canonical(want);
+  const keys = (x: Record<string, unknown>) => Object.keys(x).filter((k) => x[k] !== undefined).sort();
+  if (canonical(keys(input)) !== canonical(keys(want))) return false;
+  return Object.entries(want).every(([k, v]) => typeof v === 'string' && v.includes('*')
+    ? typeof input[k] === 'string' && glob(v).test(input[k] as string)
+    : canonical(input[k]) === canonical(v));
 }
 
 /** The time a manager gave for typed words: "HH:MM" (the latest such minute in the window) or a full date and time. */
@@ -106,7 +191,7 @@ function typedAt(at: string): ((t: number) => boolean) | null {
  * manager's that showed the person this exact command (order_command) and whose Confirm order option, Ledung's own,
  * they picked; it confirms one order only.
  */
-export function attest(store: Store, managerId: string, spec: Pick<OrderSpec, 'command' | 'match' | 'question' | 'typed'>, now: number): Attested | { error: string } {
+export function attest(store: Store, managerId: string, spec: Pick<OrderSpec, 'match' | 'question' | 'typed'> & { command: string; tool?: string | null }, now: number): Attested | { error: string } {
   const since = now - WORDS_WINDOW_MS;
   if ((spec.question === undefined) === (spec.typed === undefined)) {
     return { error: 'Give the source of the order as exactly one of: question (the number of your question the person answered) or typed (their words and the time they typed them).' };
@@ -124,7 +209,8 @@ export function attest(store: Store, managerId: string, spec: Pick<OrderSpec, 'c
     const c = q!.details?.orderCommand;
     const used = c ? store.orderFromQuestion(q!.id) : undefined;
     const bound = !c ? null
-      : c.command !== (spec.command ?? '').trim() || c.match !== (spec.match ?? 'exact') ? `question #${q!.id} showed the person another command (${c.match}: ${c.command})`
+      : c.command !== (spec.command ?? '').trim() || (c.tool ?? null) !== (spec.tool ?? null) || c.match !== (spec.match ?? 'exact')
+        ? `question #${q!.id} showed the person another ${c.tool ? `call (${c.match}: ${c.tool} ${c.command})` : `command (${c.match}: ${c.command})`}`
       // Only Ledung's own Confirm order option, never a label the manager wrote (review round 2 of PR #107, finding 1).
       : !CONFIRM_ANSWERS.includes(c.confirm) || !picked(q!.answer, c.confirm) ? `the person did not pick Ledung's "${CONFIRM}" in question #${q!.id}`
       : used !== undefined ? `question #${q!.id} has already confirmed order #${used}; ask again for another`
@@ -150,8 +236,8 @@ export function attest(store: Store, managerId: string, spec: Pick<OrderSpec, 'c
 }
 
 /** What the order allows, in a sentence. */
-function allowsText(o: Pick<OrderInfo, 'match' | 'until'>, where: 'session' | 'manager'): string {
-  const what = o.match === 'exact' ? 'exactly this command' : 'commands that match this pattern in full (`*` is any text; one plain command only)';
+function allowsText(o: Pick<OrderInfo, 'match' | 'until' | 'tool'>, where: 'session' | 'manager'): string {
+  const what = o.tool ? mcpWhat(o) : o.match === 'exact' ? 'exactly this command' : 'commands that match this pattern in full (`*` is any text; one plain command only)';
   const place = where === 'session' ? 'here and in your manager' : 'in you and in that session';
   return `${what} to run without a prompt, ${place}, ${o.until === 'once' ? 'once' : `until ${where === 'session' ? 'your manager marks' : 'you mark'} the order done`}`;
 }
@@ -163,6 +249,9 @@ function fenced(text: string): string {
   return `${fence}\n${text}\n${fence}`;
 }
 
+/** What the order is for, in a word: a command, or an MCP call (issue #736). */
+const noun = (o: Pick<OrderInfo, 'tool'>) => o.tool ? 'call' : 'command';
+
 /** Whether the order is proposed: waiting on the person's confirm, with no run before it. */
 const proposed = (o: Pick<OrderInfo, 'status' | 'runs'>) => o.status === 'waiting' && o.runs === 0;
 
@@ -172,10 +261,10 @@ export function orderPreamble(o: OrderInfo, userName: string): string {
   return [
     o.words,
     proposed(o)
-      ? `${head} and proposed as order #${o.id}. It allows nothing until ${userName} confirms this exact command on the page; then it allows ${allowsText(o, 'session')}, and you are told:`
-      : `${head}; ${userName} confirmed this exact command, recorded as order #${o.id}. It allows ${allowsText(o, 'session')}:`,
-    fenced(o.command),
-    'Any other command, or this one with anything chained onto it, is asked as usual.',
+      ? `${head} and proposed as order #${o.id}. It allows nothing until ${userName} confirms this exact ${noun(o)} on the page; then it allows ${allowsText(o, 'session')}, and you are told:`
+      : `${head}; ${userName} confirmed this exact ${noun(o)}, recorded as order #${o.id}. It allows ${allowsText(o, 'session')}:`,
+    fenced(callText(o)),
+    o.tool ? 'Any other call, or this tool with other arguments, is asked as usual.' : 'Any other command, or this one with anything chained onto it, is asked as usual.',
     '---',
   ].join('\n\n');
 }
@@ -184,10 +273,10 @@ export function orderPreamble(o: OrderInfo, userName: string): string {
 export function orderRecorded(o: OrderInfo, userName: string): string {
   const done = o.until === 'done' ? ' Mark it done with order_done when it is.' : '';
   if (proposed(o)) {
-    return `Order #${o.id} proposed (${sourceText(o)}): it allows nothing until ${userName} confirms this exact command; Ledung asks them first in Waiting for you, and you are told their answer. ` +
+    return `Order #${o.id} proposed (${sourceText(o)}): it allows nothing until ${userName} confirms this exact ${noun(o)}; Ledung asks them first in Waiting for you, and you are told their answer. ` +
       `Confirmed, it allows ${allowsText(o, 'manager')}. The session's message starts with the person's words.${done}`;
   }
-  return `Order #${o.id} recorded (${sourceText(o)}, where ${userName} confirmed this exact command): it allows ${allowsText(o, 'manager')}. The session's message starts with the person's words. ` +
+  return `Order #${o.id} recorded (${sourceText(o)}, where ${userName} confirmed this exact ${noun(o)}): it allows ${allowsText(o, 'manager')}. The session's message starts with the person's words. ` +
     `The order shows on the page, where the person can cancel it.${done}`;
 }
 
@@ -197,8 +286,8 @@ export function confirmQuestion(o: OrderInfo, userName: string, tier: string | u
   const issue = [
     `Your manager "${managerTitle}" proposes an order for its session "${sessionTitle}", resting on your own words (${sourceText(o)}):`,
     o.words.split('\n').map((l) => `> ${l}`).join('\n'),
-    `Confirmed, it lets ${o.match === 'exact' ? 'exactly this command' : 'commands of this pattern (`*` is any text; one plain command only)'} run without a prompt in "${sessionTitle}" and in "${managerTitle}", ${o.until === 'once' ? 'once' : 'until the manager marks it done'}:`,
-    fenced(o.command),
+    `Confirmed, it lets ${o.tool ? mcpWhat(o) : o.match === 'exact' ? 'exactly this command' : 'commands of this pattern (`*` is any text; one plain command only)'} run without a prompt in "${sessionTitle}" and in "${managerTitle}", ${o.until === 'once' ? 'once' : 'until the manager marks it done'}:`,
+    fenced(callText(o)),
     ...(o.awaySince !== null ? ['It was proposed while you were away.'] : []),
     `**${CONFIRM}** puts it in force. **${CANCEL}** drops it. Until you answer, it allows nothing.`,
   ].join('\n\n');
@@ -221,8 +310,8 @@ export function keepQuestion(o: OrderInfo, userName: string, tier: string | unde
   const issue = [
     `Your order, in your own words (${sourceText(o)}):`,
     o.words.split('\n').map((l) => `> ${l}`).join('\n'),
-    `It allows ${o.match === 'exact' ? 'exactly this command' : 'commands of this pattern'}, ${o.until === 'once' ? 'once' : 'until it is marked done'}:`,
-    fenced(o.command),
+    `It allows ${o.tool ? mcpWhat(o) : o.match === 'exact' ? 'exactly this command' : 'commands of this pattern'}, ${o.until === 'once' ? 'once' : 'until it is marked done'}:`,
+    fenced(callText(o)),
     `**Not done.**${why} Ran ${o.runs} time${o.runs === 1 ? '' : 's'}.`,
     `**${KEEP}** puts it back in force: your manager goes on with it as the top item. **${DROP}** ends it; nothing more runs under it. Until you answer, it allows nothing (waiting on your word).`,
   ].join('\n\n');
@@ -235,11 +324,11 @@ export function keepAnswerText(q: QuestionInfo, o: OrderInfo | undefined, userNa
   const head = `${userName} answered Ledung's question #${q.id} about order #${q.details!.order!.orderId}`;
   if (!o) return `${head}, which no longer exists: ${a}`;
   if (q.details!.order!.confirm) {
-    if (picked(a, CONFIRM)) return `${head}: confirmed. Order #${o.id} is in force; it allows ${allowsText(o, 'manager')}:\n\n${fenced(o.command)}${note(a, CONFIRM)}`;
+    if (picked(a, CONFIRM)) return `${head}: confirmed. Order #${o.id} is in force; it allows ${allowsText(o, 'manager')}:\n\n${fenced(callText(o))}${note(a, CONFIRM)}`;
     if (picked(a, CANCEL)) return `${head}: cancelled. Order #${o.id} is dropped; it allows nothing.${note(a, CANCEL)}`;
     return `${head} without confirming or cancelling it, so it stays proposed and allows nothing:\n\n${a}`;
   }
-  if (a.startsWith(KEEP)) return `${head}: keep it. Order #${o.id} is open again and is your top item; it allows ${allowsText(o, 'manager')}:\n\n${fenced(o.command)}${note(a, KEEP)}`;
+  if (a.startsWith(KEEP)) return `${head}: keep it. Order #${o.id} is open again and is your top item; it allows ${allowsText(o, 'manager')}:\n\n${fenced(callText(o))}${note(a, KEEP)}`;
   if (a.startsWith(DROP)) return `${head}: drop it. Order #${o.id} is dropped; nothing more runs under it.${note(a, DROP)}`;
   return `${head} without keeping or dropping it, so it stays waiting on their word and allows nothing:\n\n${a}`;
 }
@@ -283,14 +372,14 @@ export class Orders {
   record(managerId: string, sessionId: string | null, spec: OrderSpec, away: AwayInfo | null, now = Date.now()): OrderInfo | { error: string } {
     const match = spec.match ?? 'exact';
     const until = spec.until ?? 'once';
-    const bad = commandProblem(spec.command ?? '', match);
-    if (bad) return { error: `Order refused: ${bad}` };
-    const attested = attest(this.o.store, managerId, spec, now);
+    const call = orderedCall(spec, match);
+    if ('error' in call) return { error: `Order refused: ${call.error}` };
+    const attested = attest(this.o.store, managerId, { ...spec, ...call }, now);
     if ('error' in attested) return attested;
     const { confirmed, ...word } = attested;
     // Not confirmed: proposed, waiting on the person's word (one of the process's five statuses), allowing nothing.
     const o = this.o.store.addOrder({
-      managerId, sessionId: sessionId ?? '', command: spec.command.trim(), match, until, ...word, createdAt: now, awaySince: away?.since ?? null,
+      managerId, sessionId: sessionId ?? '', ...call, match, until, ...word, createdAt: now, awaySince: away?.since ?? null,
     }, confirmed ? 'open' : 'waiting');
     if (sessionId) {
       if (!confirmed) this.askConfirm(o, now);
@@ -324,7 +413,7 @@ export class Orders {
 
   /** The order in force for this session that covers this call, if any. */
   covering(sessionId: string, toolName: string, input: Record<string, unknown>): OrderInfo | null {
-    if (!SHELLS.includes(toolName)) return null;
+    if (!SHELLS.includes(toolName) && !MCP_TOOL.test(toolName)) return null;
     return this.o.store.ordersInForce(sessionId).find((o) => covers(o, toolName, input)) ?? null;
   }
 
@@ -364,7 +453,7 @@ export class Orders {
     if (!o) throw new Error(`There is no order #${id}.`);
     const note = `cancelled by ${this.o.userName} on the page at ${hhmm(now)}`;
     if (!this.o.store.setOrderStatus(id, 'dropped', note, now, ['open', 'refused', 'waiting'])) throw new Error(`Order #${id} is already ${statusText(o, this.o.userName)}.`);
-    const text = `Ledung: ${this.o.userName} cancelled order #${id} on the page at ${hhmm(now)}. It is dropped: nothing runs under it any more.\n\n${fenced(o.command)}`;
+    const text = `Ledung: ${this.o.userName} cancelled order #${id} on the page at ${hhmm(now)}. It is dropped: nothing runs under it any more.\n\n${fenced(callText(o))}`;
     this.o.tell(o.managerId, text);
     if (o.sessionId && o.sessionId !== o.managerId) this.o.tell(o.sessionId, text);
     this.changed();
@@ -428,7 +517,7 @@ export class Orders {
         && this.o.store.setOrderStatus(id, 'dropped', `cancelled on ${this.o.userName}'s word`, now, ['waiting'], null);
       const o = this.o.store.getOrder(id)!;
       if (confirmed && o.sessionId && o.sessionId !== o.managerId) {
-        this.o.tell(o.sessionId, `Ledung: ${this.o.userName} confirmed order #${id} on the page at ${hhmm(now)}. It allows ${allowsText(o, 'session')}:\n\n${fenced(o.command)}`);
+        this.o.tell(o.sessionId, `Ledung: ${this.o.userName} confirmed order #${id} on the page at ${hhmm(now)}. It allows ${allowsText(o, 'session')}:\n\n${fenced(callText(o))}`);
       }
       if (confirmed || cancelled) this.changed();
       return;
