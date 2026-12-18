@@ -9,6 +9,9 @@ together, are in [CHANGELOG.md](CHANGELOG.md). Online: https://projectledung.com
 ([docs/changes/README.md](docs/changes/README.md)); `npm run publish:dev` and `npm run publish:public` fold them in
 here under the version they publish, and push the result to main.
 
+## v7.9 — 2026-12-18 10:21 CET
+- An order can now be for an MCP tool call: its tool and exact arguments (or a narrow pattern) run without an Allow tap in the session it went to and in its manager; the order page and its question show the tool and arguments (#736)
+
 ## v7.8 — 2026-12-17 23:34 CET
 - A video or audio file whose load broke off says it stopped loading, with Retry, instead of blaming the format (#734)
 - "Can't play this format" shows only when the browser names the format; any other failure shows the browser's own words (#734)
