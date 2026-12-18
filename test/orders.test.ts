@@ -635,6 +635,7 @@ test('#736: an MCP order is the tool named in full and its arguments; a pattern 
   assert.match(mcpProblem(PLAN, { site: 'example.org' }, 'pattern')!, /needs a `\*` in a text value/);
   assert.match(mcpProblem(PLAN, { site: '*' }, 'pattern')!, /start with plain text/);
   assert.match(mcpProblem(PLAN, { site: '*.org' }, 'pattern')!, /start with plain text/);
+  assert.match(mcpProblem(PLAN, { site: ' *' }, 'pattern')!, /start with plain text/);
   assert.match(mcpProblem(PLAN, { site: 'x'.repeat(4001) }, 'exact')!, /longer than 4000/);
   assert.equal(mcpProblem(PLAN, {}, 'exact'), null);
   assert.equal(mcpProblem(PLAN, { site: 'example.org', dir: 'dist/*' }, 'pattern'), null);
@@ -740,4 +741,25 @@ test('#736: words alone propose an MCP order; the confirm question shows the too
   assert.match(cq.question, /```\nmcp__sites__deploy_plan\n\{\n {2}"dir": "dist\/site",/);
   t.confirm(1);
   assert.equal(await worker.decideTool(PLAN, { ...SITE }, 'd2'), 'allow');
+});
+
+test('#736: while the person is away, an MCP order is held and asked as before, whatever away mode allows; back, it runs', async () => {
+  const t = setup();
+  const a = askedQuestion({ question: 'Upload?', options: ['Yes', 'No'], order_command: { tool: PLAN, arguments: SITE } });
+  const q = t.store.createQuestion({ sessionId: 'mgr', question: a.question, options: a.options, addressedTo: 'user', details: a.details });
+  t.store.answerQuestion(q.id, CONFIRM, 'user', null, true);
+  await t.management.startSession('mgr', { task: 'Plan.', order: { tool: PLAN, arguments: SITE, question: q.id, until: 'done' } });
+  // Recorded before the period: in the same millisecond it would count as the period's own.
+  await new Promise((r) => setTimeout(r, 5));
+  t.goAway(['merge', 'ordered']);
+  const worker = await t.hooksOf('w1');
+  assert.equal(await worker.decideTool(PLAN, { ...SITE }, 'e1'), null, 'held while away, even with "ordered" allowed');
+  const log = formatLog(t.away.log('mgr'), t.away.current(), 'Simon');
+  assert.match(log, /HELD · ordered/);
+  assert.match(log, /mcp__sites__deploy_plan \{"dir":"dist\/site","dry_run":false,"site":"example\.org"\}/);
+  assert.match(statusText(t.store.getOrder(1)!, 'Simon'), /^refused: held for Simon: order #1 is for an MCP call/);
+  // Back: the order (still in force, refused) lets the call through again.
+  t.away.end();
+  assert.equal(t.store.getOrder(1)!.status, 'refused', 'recorded before the away period: no keep-it question at its end');
+  assert.equal(await worker.decideTool(PLAN, { ...SITE }, 'e2'), 'allow');
 });

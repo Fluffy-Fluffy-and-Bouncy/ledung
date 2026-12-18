@@ -1167,21 +1167,29 @@ export class Session {
     if (!this.orders || settingsAction(toolName) || SETTINGS_CHANGE_TOOLS.includes(toolName)) return null;
     const o = this.orders.covering(this.id, toolName, input);
     if (!o || subagentCall(agentId, 'an order')) return null;
-    // An MCP order's call (issue #736) is logged as its tool and arguments; it is never a merge, so no floors below.
+    // An MCP order's call (issue #736) is logged as its tool and arguments.
     const command = o.tool ? `${toolName} ${canonical(input)}` : String(input.command);
     const away = this.away?.current() ?? null;
     const here = o.sessionId === this.id && o.sessionId !== o.managerId ? ` (run by its session "${this.store.getSession(this.id)?.title ?? this.id}")` : '';
     const log = (allowed: boolean, reason: string, merge: { pr: number | null; repo: string | null; floors: Floor[]; command?: string } = { pr: null, repo: null, floors: [] }) =>
       this.awayRecord(o.managerId, command, { kind: 'ordered', allowed, reason: `${reason}${here}`, ...merge });
     if (away && o.awaySince === away.since && !away.allow.includes('ordered')) {
-      const reason = `held for ${this.userName}: order #${o.id} was recorded while ${this.userName} was away, and away mode does not allow ordered commands`;
+      const reason = `held for ${this.userName}: order #${o.id} was recorded while ${this.userName} was away, and away mode does not allow ordered ${o.tool ? 'calls' : 'commands'}`;
+      log(false, reason);
+      this.orders.refused(o.id, reason);
+      return null;
+    }
+    // While the person is away, an MCP order is held (issue #736, self-check finding 1): an MCP tool may merge, and away
+    // mode's floors can only be read for a shell merge, so its checks can't be kept. Held, it is asked as before.
+    if (away && o.tool) {
+      const reason = `held for ${this.userName}: order #${o.id} is for an MCP call, and away mode's checks can't be read for one, so it waits until ${this.userName} is back`;
       log(false, reason);
       this.orders.refused(o.id, reason);
       return null;
     }
     // While the person is away, an ordered merge still passes away mode's floors: the order replaces the ask, not the
     // checks (Martin 2026-11-03, Ledung question #1290; review of PR #107, finding 3). Held, it is asked as before.
-    const floors = away && !o.tool ? await orderedMergeFloors(this.userName, command, this.floorReader(toolUseId)) : null;
+    const floors = away ? await orderedMergeFloors(this.userName, command, this.floorReader(toolUseId)) : null;
     // With the pinned command, so an allowed ordered merge is recorded as it runs (issue #149).
     const merge = floors ? { pr: floors.pr, repo: floors.repo, floors: floors.floors, ...(floors.command ? { command: floors.command } : {}) } : undefined;
     if (floors && !floors.allowed) {

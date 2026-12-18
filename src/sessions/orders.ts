@@ -31,7 +31,7 @@ const HARMLESS = new Set(['command', 'description', 'timeout', 'run_in_backgroun
  * keeps in a server's name.
  */
 const MCP_TOOL = /^mcp__[A-Za-z0-9_-]+__[A-Za-z0-9_.-]+$/;
-/** Ledung's own tools have their own checks and are never ordered. */
+/** Ledung's own tools have their own checks and are never ordered. LEDUNG_SERVER's prefix, written out: tools.ts imports this file. */
 const OWN_TOOLS = 'mcp__ledung__';
 /** The longest an MCP order's arguments may be, as JSON: more than a command's 2000, since JSON spells out its keys. */
 const MAX_ARGUMENTS = 4000;
@@ -116,7 +116,8 @@ export function mcpProblem(tool: string, args: unknown, match: 'exact' | 'patter
   if (match === 'exact') return null;
   const starred = Object.values(args).filter((v): v is string => typeof v === 'string' && v.includes('*'));
   if (!starred.length) return 'A pattern needs a `*` in a text value where any text may stand; for one call, give match "exact".';
-  if (starred.some((v) => v.startsWith('*'))) return 'Each value with a `*` must start with plain text before it: `*` alone would allow any value.';
+  // Plain text, not a space (self-check finding 2): " *" would allow any value as much as "*" does.
+  if (starred.some((v) => !/^[^\s*]/.test(v))) return 'Each value with a `*` must start with plain text before it: `*` alone would allow any value.';
   return null;
 }
 
