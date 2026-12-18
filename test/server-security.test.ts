@@ -37,6 +37,7 @@ import { stopRunning } from '../src/platform/background.ts';
 import { WAIT_MS } from './limits.ts';
 import { Secrets } from '../src/secrets/secrets.ts';
 import { runCappedBytes } from '../src/sessions/git-read.ts';
+import { SUGGESTIONS } from '../src/shared/sensitive-suggestions.ts';
 import { containerFailure } from '../src/sessions/container-files.ts';
 import { ChatImages, MAX_CHAT_IMAGE_BYTES } from '../src/sessions/chat-images.ts';
 
@@ -4282,7 +4283,7 @@ test('GET /api/workflows needs the sign-in and a known Host', async () => {
 });
 
 // A container project's files (issue #122): through a fake runner that runs the container's scripts in a local sh
-// (as test/files.test.ts does), behind the sign-in, inside the project folder, only the approved types, a locked
+// (as test/files.test.ts does), behind the sign-in, inside the project folder, text and the approved image types, a locked
 // project's folder in the same container shut, and the copies kept for questions only to their own project.
 const hasSh = spawnSync('sh', ['-c', 'readlink -f . && head -c 1 /dev/null'], { windowsHide: true }).status === 0;
 test("a container project's files: signed in, inside its folder, the approved types, a locked project's folder shut, copies per project", { skip: !hasSh && 'no sh with readlink here' }, async (t) => {
@@ -4291,7 +4292,7 @@ test("a container project's files: signed in, inside its folder, the approved ty
   const app = path.join(dir, 'app');
   fs.mkdirSync(path.join(app, 'locked'), { recursive: true });
   fs.writeFileSync(path.join(app, 'notes.md'), '# In the container\n');
-  fs.writeFileSync(path.join(app, 'shot.png'), Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 7]));
+  fs.writeFileSync(path.join(app, 'shot.png'), Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 7])); // a NUL, as in a real PNG: no text (#732)
   fs.writeFileSync(path.join(app, 'main.ts'), 'export {};\n');
   fs.writeFileSync(path.join(app, 'big.txt'), 'x'.repeat(3 * 1024 * 1024));
   fs.writeFileSync(path.join(app, 'locked', 'plan.md'), '# locked\n');
@@ -4314,12 +4315,14 @@ test("a container project's files: signed in, inside its folder, the approved ty
 
     assert.equal((await request({ path: '/api/sessions/ct1/file?path=notes.md' })).status, 401);
     assert.equal(JSON.parse((await get('/api/sessions/ct1/file?path=notes.md')).body).content, '# In the container\n');
+    // Any type whose bytes are text opens as text (issue #732).
+    assert.equal(JSON.parse((await get('/api/sessions/ct1/file?path=main.ts')).body).content, 'export {};\n');
     const image = await get('/api/sessions/ct1/image?path=shot.png');
     assert.equal(image.status, 200);
     assert.equal(image.headers['content-type'], 'image/png');
     assert.deepEqual(JSON.parse((await get('/api/sessions/ct1/folders')).body).folders.map((f: { path: string }) => f.path), [posix(app)]);
     assert.deepEqual(JSON.parse((await get('/api/sessions/ct1/tree?in=session')).body).entries.map((e: { name: string }) => e.name), ['locked', 'big.txt', 'main.ts', 'notes.md', 'shot.png']);
-    for (const [bad, why] of [['../outside.md', /inside the project/], [encodeURIComponent(`${posix(dir)}/outside.md`), /inside the project/], ['main.ts', /only \.md/], ['big.txt', /too large/]] as const) {
+    for (const [bad, why] of [['../outside.md', /inside the project/], [encodeURIComponent(`${posix(dir)}/outside.md`), /inside the project/], ['shot.png', /not a text file/], ['big.txt', /too large/]] as const) {
       const res = await get(`/api/sessions/ct1/file?path=${bad}`);
       assert.equal(res.status, 400, bad);
       assert.match(errorOf(res), why, bad);
@@ -4359,6 +4362,56 @@ test("a container project's files: signed in, inside its folder, the approved ty
   } finally {
     sessions.containerExecFor = before.exec;
     sessions.containerCopiesDir = before.copies;
+    const page = await livePage();
+    for (const name of added.reverse()) await change(`/api/projects/${name}/remove`, {}, { 'x-ledung-page': page.key });
+    page.close();
+    removeTemp(dir);
+  }
+});
+
+// One rule for the file viewer in a local and a container project (issue #732, acceptance round 1): a file in a hidden
+// folder (.github, .claude) opens in both, and a .env the suggested sensitive path pattern names is refused in both.
+test('the file viewer: a hidden folder\'s .md opens and a .env is refused, alike in a local and a container project', { skip: !hasSh && 'no sh with readlink here' }, async () => {
+  const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'ledung-732-')));
+  const posix = (p: string) => (process.platform === 'win32' ? p.replace(/^([A-Za-z]):/, (_, d: string) => `/${d.toLowerCase()}`) : p).replaceAll('\\', '/');
+  for (const at of ['local', 'ct']) {
+    fs.mkdirSync(path.join(dir, at, '.github'), { recursive: true });
+    fs.mkdirSync(path.join(dir, at, '.claude', 'agents'), { recursive: true });
+    fs.writeFileSync(path.join(dir, at, '.github', 'x.md'), '# workflow notes\n');
+    fs.writeFileSync(path.join(dir, at, '.claude', 'agents', 'x.md'), '# agent\n');
+    fs.writeFileSync(path.join(dir, at, '.env'), 'TOKEN=x\n');
+    fs.mkdirSync(path.join(dir, at, 'config'));
+    fs.writeFileSync(path.join(dir, at, 'config', '.env.local'), 'TOKEN=x\n');
+  }
+  const envPattern = SUGGESTIONS.find((s) => s.name === '.env files')!.pattern;
+  const sensitive = { commandPatterns: [], pathPatterns: [envPattern], mcpTools: [] };
+  const before = sessions.containerExecFor;
+  sessions.containerExecFor = () => (script, args, opts) => runCappedBytes('sh', ['-c', script, 'sh', ...args], opts);
+  const added: string[] = [];
+  const add = async (body: Record<string, unknown>) => {
+    const res = await change('/api/projects', body);
+    assert.equal(res.status, 200, res.body);
+    added.push(String(body.name));
+  };
+  const get = (p: string) => request({ path: p, headers: { cookie: COOKIE } });
+  try {
+    await add({ name: 'h-local', runner: 'local', path: path.join(dir, 'local'), sensitive });
+    await add({ name: 'h-ct', runner: 'docker', container: 'ledung-test-732', pathInContainer: posix(path.join(dir, 'ct')), sensitive });
+    paneStore.createSession({ id: 'h732l', project: 'h-local', runner: 'local', title: 't', parentId: null, permissionMode: 'default', role: 'session' });
+    paneStore.createSession({ id: 'h732c', project: 'h-ct', runner: 'docker', title: 't', parentId: null, permissionMode: 'default', role: 'session' });
+    for (const id of ['h732l', 'h732c']) {
+      const md = await get(`/api/sessions/${id}/file?path=.github/x.md`);
+      assert.equal(md.status, 200, `${id}: ${md.body}`);
+      assert.deepEqual(JSON.parse(md.body), { path: '.github/x.md', kind: 'markdown', content: '# workflow notes\n' }, id);
+      assert.equal(JSON.parse((await get(`/api/sessions/${id}/file?path=.claude/agents/x.md`)).body).content, '# agent\n', id);
+      for (const bad of ['.env', 'config/.env.local', encodeURIComponent('config/../.env')]) {
+        const res = await get(`/api/sessions/${id}/file?path=${bad}`);
+        assert.equal(res.status, 400, `${id}: ${bad}`);
+        assert.match(errorOf(res), /sensitive path pattern/, `${id}: ${bad}`);
+      }
+    }
+  } finally {
+    sessions.containerExecFor = before;
     const page = await livePage();
     for (const name of added.reverse()) await change(`/api/projects/${name}/remove`, {}, { 'x-ledung-page': page.key });
     page.close();

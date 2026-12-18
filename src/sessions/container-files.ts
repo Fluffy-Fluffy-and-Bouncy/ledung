@@ -1,14 +1,15 @@
 // Reading files from a container project (issue #122), read-only: for the file viewer, the Files pane, and
 // ask_user's screenshots and a review's evidence. Each read is one `docker exec` of a fixed script with every
 // value as an argument ("$1" …), never spliced into it, and a time limit. The path is resolved inside the
-// container (readlink -f), so a link can't lead out of the project folder; only PNG, JPEG, .md, .txt and .log
-// (Simon's approval on question #1626), their size checked before the read and capped while reading.
+// container (readlink -f), so a link can't lead out of the project folder. The viewer shows PNG and JPEG images, .md,
+// .txt and .log files anywhere, and any other text file outside hidden folders (issue #732; it was .md, .txt and .log
+// only, Simon's approval on question #1626), their size checked before the read and capped while reading.
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { SECRET_RUNTIME_PATTERN } from '../shared/secrets.ts';
 import { bytesKind, type AttachmentKind } from '../board/attachments.ts';
-import { FileError, imageKindsWords, motionKind, MOTION_NAME, PAGE_NAME, pageBytesOk, type MotionKind, type ProjectFile, type ProjectImage } from './files.ts';
+import { FileError, imageKindsWords, motionKind, MOTION_NAME, PAGE_NAME, pageBytesOk, sensitivePathProblem, type MotionKind, type ProjectFile, type ProjectImage } from './files.ts';
 import type { TreeEntry, TreeListing } from '../shared/files-pane.ts';
 import { GIT_READ_MAX_BYTES, type GitRead } from './git-read.ts';
 import { isWebp } from './webp.ts';
@@ -39,6 +40,7 @@ const LIST_TIMEOUT_MS = 20000;
 /** The viewer's limits, as for a local project (src/sessions/files.ts). */
 export const CONTAINER_TEXT_MAX_BYTES = 2 * 1024 * 1024;
 export const CONTAINER_IMAGE_MAX_BYTES = 10 * 1024 * 1024;
+/** Text files that open anywhere in a container project, hidden folders too, as before issue #732. */
 const TEXT_NAME = /\.(md|txt|log)$/i;
 const IMAGE_NAME = /\.(png|jpe?g)$/i;
 const TREE_MAX_ENTRIES = 1000;
@@ -175,16 +177,7 @@ function insideOf(root: string, real: string): string | null {
 /** Why the real path is never shown from here, or null: a running session's secrets file, or a sensitive path. */
 function ruleProblem(access: ContainerAccess, real: string, inside: string): string | null {
   if (SECRET_RUNTIME_PATTERN.test(real)) return 'Only files inside the project folder can be shown.';
-  for (const p of access.pathPatterns) {
-    let re: RegExp;
-    try {
-      re = new RegExp(p, 'i');
-    } catch {
-      continue;
-    }
-    if (re.test(real) || re.test(inside)) return `${inside} is not shown: it matches a sensitive path pattern.`;
-  }
-  return null;
+  return sensitivePathProblem(access.pathPatterns, real, inside);
 }
 
 /** Splits a NUL-ended run of fields. */
@@ -240,11 +233,19 @@ export async function readContainerBytes(access: ContainerAccess, root: string, 
   return { path: inside, bytes };
 }
 
-/** The file viewer's text, from a container: only .md, .txt and .log, as approved. */
+/**
+ * The file viewer's text, from a container: a .md, .txt or .log file anywhere, as before (so .github/x.md opens), and
+ * any other file whose bytes are text (no NUL in the first 8 KB, the local reader's rule) when no part of its real path
+ * starts with . or $, so .java, .csv or a Makefile open too (issue #732). The hidden-path rule keeps credential files
+ * (.npmrc, .git/config, .ssh/id_rsa, .docker/config.json) refused, as they were (review of PR #733): nothing here is
+ * looser than before. Refused as ever: the sensitive path patterns, the secrets files and other locked projects'
+ * folders (readContainerBytes).
+ */
 export async function readContainerText(access: ContainerAccess, root: string, link: string): Promise<ProjectFile> {
-  const f = await readContainerBytes(access, root, link, CONTAINER_TEXT_MAX_BYTES, (inside) => (TEXT_NAME.test(inside) ? null : `${inside} can't be shown from a container: only .md, .txt and .log text files and PNG or JPEG images.`));
+  const f = await readContainerBytes(access, root, link, CONTAINER_TEXT_MAX_BYTES, (inside) =>
+    TEXT_NAME.test(inside) || !inside.split('/').some(hiddenName) ? null : `${inside} can't be shown from a container: in a hidden folder (a name starting with . or $), only .md, .txt and .log files are shown.`);
   if (f.bytes.subarray(0, 8192).includes(0)) throw new FileError(`${f.path} is not a text file.`);
-  return { path: f.path, kind: /\.md$/i.test(f.path) ? 'markdown' : 'text', content: f.bytes.toString('utf8') };
+  return { path: f.path, kind: /\.(md|markdown)$/i.test(f.path) ? 'markdown' : 'text', content: f.bytes.toString('utf8') };
 }
 
 /**
