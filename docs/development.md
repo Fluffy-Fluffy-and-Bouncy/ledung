@@ -58,7 +58,34 @@ clone it runs as before: `npm install` then `npm start` in `desktop/`, with Ledu
 
 **The package installs exactly the dependency versions Ledung was tested with.** Its `package.json` names the lockfile's versions, and an `npm-shrinkwrap.json` made from this folder's `package-lock.json` pins everything below them, so the Agent SDK, and the Claude Code version it needs, are the ones `npm run check` ran. The shrinkwrap leaves out the Agent SDK's per-platform copies of Claude Code: npm would install all eight of them on every computer. So an npm-installed Ledung has no Claude Code of its own, and `"claudeExecutable": "bundled"` says so; it runs your installed one.
 
-To build the package from this folder: `npm run pack` builds the page, bundles the core, the session host and the `ledung` command to plain JavaScript with esbuild (Node doesn't strip types under `node_modules`), and packs `dist/package/` into `dist/ledung-<version>.tgz`, which `npm install -g ./dist/ledung-<version>.tgz` installs (the `./` matters: without it npm reads `dist/…` as a GitHub repository). The package's own `package.json` leaves out this folder's scripts and devDependencies, and pins the dependencies (above); a `package-lock.json` out of step with `package.json` stops the build. Publishing it, `npm publish ./dist/ledung-<version>.tgz`, is the owner's. The publishing npm account's e-mail is public (`npm view ledung maintainers`), so publish from the account on martin@projectledung.com, the address the package names as its author.
+To build the package from this folder: `npm run pack` builds the page, bundles the core, the session host and the `ledung` command to plain JavaScript with esbuild (Node doesn't strip types under `node_modules`), and packs `dist/package/` into `dist/ledung-<version>.tgz`, which `npm install -g ./dist/ledung-<version>.tgz` installs (the `./` matters: without it npm reads `dist/…` as a GitHub repository). The package's own `package.json` leaves out this folder's scripts and devDependencies, and pins the dependencies (above); a `package-lock.json` out of step with `package.json` stops the build. Nobody runs `npm publish` by hand: publishing goes through `npm run publish:dev` and `npm run publish:public` ([CLAUDE.md](../CLAUDE.md), "Commands"). The publishing npm account's e-mail is public (`npm view ledung maintainers`), so it is the account on martin@projectledung.com, the address the package names as its author.
+
+### Publishing from GitHub Actions
+
+npm removes publishing with a token in January 2027, so `ledung` is published from the **Publish** workflow (`.github/workflows/publish.yml`) on the public repository with npm's trusted publishing (issue #75; Martin, 2026-12-08, Ledung question #2081): npm trusts that one workflow file through GitHub's OIDC token, and no npm token exists anywhere. The workflow runs the same `npm run publish:dev` or `npm run publish:public -- --confirm <version>` as a computer does, on macOS, so the refusals, the Agent SDK update, the check, the version, the changelog fold, the publish to the channel's own tag and the changelog commit pushed to main are the same. It is started only by hand, on `main`:
+
+- **A dev build:** Actions tab → Publish → Run workflow, channel `dev`; or `gh workflow run publish.yml -R Fluffy-Fluffy-and-Bouncy/ledung -f channel=dev`.
+- **A public release** (the owners' word only, Martin or FFBuddha; the workflow refuses anyone else): first a dry run to see the version, `-f channel=public -f dry_run=true`, then `-f channel=public -f confirm=<version>`.
+- **A dry run** of either: `-f dry_run=true`. It checks, builds and packs on the runner and prints what it would publish. `npm run publish:dev -- --dry-run` on a computer does the same locally.
+- **When the changelog commit doesn't reach main** after a publish, the run keeps it as a patch in its `unpushed-changelog-commit` artifact; apply it on main with `git am` and push it.
+
+**Sessions do all of it but one 2FA approval** (Martin, 2026-12-18, Ledung question #2781: "a — Sessions do everything but one 2FA approval"). The manager starts every run with `gh workflow run`: dry runs and dev ships as before, and a public release on an owner's word (its `gh` signs in as an owner, so the owner check passes).
+
+The one-time setup, telling npm to trust this workflow, is the manager's too, with one approval from the owner of the npm account. npm refuses it with the bypass-2FA token the dev ship used ("Granular Access Tokens (GAT) with the bypass 2FA option are not supported", `npm help trust`), so it needs that person's own sign-in. The manager runs it on a computer with npm 11.15 or newer, as **one block in a single shell call**, in the background because `npm login` waits for the approval. A session's shell keeps no variables from one call to the next, so steps split over calls would sign in to a temporary file and then run `npm trust` and `npm logout` without it, leaving the sign-in behind (code review of PR #741). The block keeps npm's settings in a temporary folder, and signs out and deletes that folder when it ends, failed or not:
+
+```sh
+D=$(mktemp -d); export NPM_CONFIG_USERCONFIG="$D/npmrc"
+trap 'npm logout; rm -rf "$D"' EXIT
+npm login --auth-type=web &&
+  npm trust github ledung --repo Fluffy-Fluffy-and-Bouncy/ledung --file publish.yml --allow-publish --yes &&
+  npm trust list ledung
+```
+
+- `npm login` prints a link. The manager passes it on; the owner opens it, signs in to the account that publishes `ledung` and approves the two-factor prompt. That is the one approval.
+- If `npm trust` asks for two-factor approval again, the owner approves it in the same browser and may tick "skip for the next 5 minutes".
+- It worked when `npm trust list` prints a GitHub Actions entry for `Fluffy-Fluffy-and-Bouncy/ledung` and `publish.yml` (no environment). The block's output ends with npm's "logged out" line.
+
+Then the manager starts a dry run, then a real dev ship, and checks `npm view ledung dist-tags` shows the new X.Y on `dev` with `latest` unchanged and the changelog commit is on main. Until that first dev ship from Actions has gone through, `npm run publish:dev` on magto-mini with the token stays the way dev builds are published. The "disallow tokens" switch in the package's publishing settings stays off until then, or that route stops too.
 
 ## Layout
 

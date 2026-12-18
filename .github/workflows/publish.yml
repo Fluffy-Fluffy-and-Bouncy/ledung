@@ -1,0 +1,115 @@
+name: Publish
+
+# Publishes `ledung` to npm with trusted publishing (issue #75; Martin, 2026-12-08, Ledung question #2081: "a —
+# Trusted publishing from GitHub Actions"): npm trusts this workflow file on this repository through GitHub's OIDC
+# token, so no npm token exists in the repository, its secrets or on any computer. npm's one-time setup for it (the
+# trusted publisher naming this file) is run by the manager, with one two-factor approval from the npm account's owner
+# (Martin, 2026-12-18, Ledung question #2781; docs/development.md, "Publishing from GitHub Actions").
+#
+# It runs the same `npm run publish:dev` / `npm run publish:public -- --confirm <version>` as a computer does
+# (scripts/publish.ts): the same refusals, Agent SDK update, check, version, changelog fold, build, publish to the
+# channel's own tag and the changelog commit pushed to main. Only by hand, from the Actions tab or
+# `gh workflow run publish.yml`: a dev build after merges, a public release on an owner's word with the version
+# typed in. `dry_run` checks, builds and packs without publishing, as `-- --dry-run` does.
+# Actions are pinned to a full commit SHA, the tag in a comment (audit L19), the same as CI's.
+on:
+  workflow_dispatch:
+    inputs:
+      channel:
+        description: 'dev (the next X.Y, to the dev tag) or public (the next X, to latest: the owners'' word only)'
+        type: choice
+        options: [dev, public]
+        default: dev
+      confirm:
+        description: 'Public only: the version, typed back (e.g. 8.0.0); a dry run shows it'
+        type: string
+        default: ''
+      dry_run:
+        description: 'Dry run: check, build and pack, publish nothing'
+        type: boolean
+        default: false
+
+# Nothing by default; the job asks for what it needs.
+permissions: {}
+
+# One publish at a time, and none cancelled half-way: two at once would count the same version.
+concurrency:
+  group: npm-publish
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    # macOS, where dev builds were published from until now (magto-mini) and where CI's weekly run checks.
+    runs-on: macos-latest
+    timeout-minutes: 30
+    permissions:
+      # The changelog commit is pushed to main.
+      contents: write
+      # GitHub's OIDC token, which npm takes in place of a publish token (trusted publishing).
+      id-token: write
+    env:
+      # The changelog heading's time (scripts/changelog.ts), in the owners' zone as on their computers.
+      TZ: Europe/Stockholm
+    steps:
+      # Refused, not skipped, so a run that publishes nothing never looks like one that did: main only
+      # (scripts/publish.ts refuses anything else too), and a public release only when an owner starts it. The
+      # triggering actor, not github.actor: a re-run keeps the first starter as github.actor.
+      - name: Who and where may publish
+        env:
+          CHANNEL: ${{ inputs.channel }}
+          REF: ${{ github.ref }}
+          STARTER: ${{ github.triggering_actor }}
+        run: |
+          if [ "$REF" != refs/heads/main ]; then echo "Refused: publish only from main, not $REF." >&2; exit 1; fi
+          if [ "$CHANNEL" = public ] && [ "$STARTER" != Magto ] && [ "$STARTER" != FFBuddha ]; then
+            echo "Refused: a public release is the owners' word (Martin or FFBuddha); $STARTER started this run." >&2
+            exit 1
+          fi
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          # Whole history: the publish fetches origin/main and may rebase its changelog commit onto a newer main.
+          fetch-depth: 0
+      # No registry-url: that writes an .npmrc asking for a token, and trusted publishing needs none.
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+      # Trusted publishing needs npm 11.5.1 or newer.
+      - name: npm new enough for trusted publishing
+        run: |
+          if ! node -e 'const [a,b,c]=process.argv[1].split(".").map(Number); process.exit(a>11||(a==11&&(b>5||(b==5&&c>=1)))?0:1)' "$(npm -v)"; then
+            npm install -g npm@11.6.2 --no-audit --no-fund
+          fi
+          npm -v
+      - run: npm ci
+      # The commit the publish makes: the changelog fold, and package.json and the lock file when the SDK moved.
+      - name: Git identity for the changelog commit
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+      # The publish has just run `npm run check` on this tree, so the pre-push hook (which `npm ci` switched on)
+      # would only run it a second time; a flake there would leave the changelog commit on a runner that is gone.
+      - name: Pre-push hook off on the runner
+        run: git config --unset core.hooksPath || true
+      - name: Publish
+        env:
+          CHANNEL: ${{ inputs.channel }}
+          CONFIRM: ${{ inputs.confirm }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          args=()
+          if [ "$CHANNEL" = public ] && [ -n "$CONFIRM" ]; then args+=(--confirm "$CONFIRM"); fi
+          if [ "$DRY_RUN" = true ]; then args+=(--dry-run); fi
+          npm run "publish:$CHANNEL" -- "${args[@]}"
+      # A publish whose changelog commit did not reach main leaves it here only: keep it as a patch to apply by hand.
+      - name: Keep an unpushed changelog commit
+        if: failure()
+        run: |
+          mkdir -p "$RUNNER_TEMP/unpushed"
+          git fetch -q origin main || true
+          git format-patch -o "$RUNNER_TEMP/unpushed" origin/main..HEAD || true
+      - if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: unpushed-changelog-commit
+          path: ${{ runner.temp }}/unpushed
+          if-no-files-found: ignore
