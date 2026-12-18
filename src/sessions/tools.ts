@@ -14,8 +14,8 @@ import {
 } from '../shared/questions.ts';
 import type { ShotInput } from './management.ts';
 import { DECISION_KEY, isRequest, MAX_DECISIONS, MAX_REQUEST_FILES, movingDecisions, requestKinds } from '../shared/requests.ts';
-import { commandProblem, type OrderSpec } from './orders.ts';
-import { CONFIRM, CONFIRM_KEY } from '../shared/orders.ts';
+import { orderedCall, type OrderSpec } from './orders.ts';
+import { CONFIRM, CONFIRM_KEY, callText, mcpWhat } from '../shared/orders.ts';
 import { SETTINGS_ACTIONS } from './word.ts';
 import { colourInstructions } from '../shared/chat-colours.ts';
 import { SETTINGS_PATCH, type SettingsPatch } from '../projects/settings-tools.ts';
@@ -126,8 +126,10 @@ export interface NewProjectArgs extends Omit<ProjectArgs, 'folder'> {
  * said it. Ledung checks the words against its own record before anything is sent.
  */
 const orderSchema = z.object({
-  command: z.string().min(1).describe('The command as it will run: exactly, or (match "pattern") with * where any text may stand.'),
-  match: z.enum(['exact', 'pattern']).optional().describe('Default exact. A pattern matches one plain command only, never a chained one.'),
+  command: z.string().min(1).optional().describe('The shell command as it will run: exactly, or (match "pattern") with * where any text may stand. Or give tool and arguments instead.'),
+  tool: z.string().min(1).optional().describe('Instead of command, an MCP call: the tool\'s full name as the call shows it, mcp__<server>__<tool>. Never a pattern.'),
+  arguments: z.record(z.string(), z.unknown()).optional().describe('With tool: the call\'s arguments as it will send them ({} for none). Exactly these, or (match "pattern") the same keys and values, where a text value may have * for any text after plain text it starts with.'),
+  match: z.enum(['exact', 'pattern']).optional().describe('Default exact. A pattern matches one plain command only, never a chained one; for an MCP call, only its text values with * vary.'),
   until: z.enum(['once', 'done']).optional().describe('once (default): until it has run once without failing; done: until you mark it done with order_done.'),
   question: z.number().int().positive().optional().describe('The source: the number of your own question the person answered, on this computer, in the last two days.'),
   typed: z.object({
@@ -136,12 +138,12 @@ const orderSchema = z.object({
   }).optional().describe('Or the source: words the person typed to you on this computer in the last two days. Give exactly one of question or typed.'),
 }).describe(
   "An order from the person, on record: Ledung checks the source against its own record (only the person's own words count), shows the order on the page where they can cancel it, " +
-  "starts the session's message with their words verbatim, and lets exactly this command run without a prompt in you and in that session. Never for anything the person did not order.",
+  "starts the session's message with their words verbatim, and lets exactly this command, or this MCP call, run without a prompt in you and in that session. Never for anything the person did not order.",
 );
 
 /** The order as the handlers take it. */
 function orderSpec(o: z.infer<typeof orderSchema> | undefined): OrderSpec | undefined {
-  return o && { command: o.command, match: o.match, until: o.until, question: o.question, typed: o.typed };
+  return o && { command: o.command, tool: o.tool, arguments: o.arguments, match: o.match, until: o.until, question: o.question, typed: o.typed };
 }
 
 /** The manager's tools, already bound to the manager they belong to. */
@@ -334,7 +336,7 @@ export interface AskArgs {
   about_request?: string;
   sources?: SourceInput[];
   /** The exact command the question asks the person to confirm as an order (issue #105); Ledung adds the option that confirms it. */
-  order_command?: { command: string; match?: 'exact' | 'pattern' };
+  order_command?: { command?: string; tool?: string; arguments?: Record<string, unknown>; match?: 'exact' | 'pattern' };
   /** A run's person step this question writes up (#291): the answer moves the run. */
   run?: string;
   block?: string;
@@ -349,25 +351,28 @@ export interface AskArgs {
 function orderCommandDetails(a: AskArgs, objects: QuestionOption[] | undefined): { orderCommand: OrderCommandDetails; objects?: QuestionOption[]; plain?: string[] } {
   const c = a.order_command!;
   const match = c.match ?? 'exact';
-  const bad = commandProblem(c.command ?? '', match);
-  if (bad) throw new Error(`order_command: ${bad} Nothing was asked.`);
+  const call = orderedCall(c, match);
+  if ('error' in call) throw new Error(`order_command: ${call.error} Nothing was asked.`);
+  const shown = { ...(call.tool ? { tool: call.tool } : {}), command: call.command };
   const labels = objects ? objects.map((o) => splitOption(o.text).label.replace(/\*\*|`/g, '')) : (a.options as string[] | undefined) ?? [];
   if (labels.some((l) => l.trim().toLowerCase().startsWith(CONFIRM.toLowerCase()))) {
     throw new Error(`order_command: "${CONFIRM}" is Ledung's own option, which it adds itself; none of yours may start with it. Nothing was asked.`);
   }
   if (objects?.some((o) => o.key === CONFIRM_KEY)) throw new Error(`order_command: the key "${CONFIRM_KEY}" is for Ledung's own ${CONFIRM} option. Nothing was asked.`);
-  const what = match === 'exact' ? 'exactly the command shown' : 'commands of the pattern shown';
+  const what = call.tool ? (match === 'exact' ? 'exactly the call shown' : 'calls of the pattern shown') : match === 'exact' ? 'exactly the command shown' : 'commands of the pattern shown';
   if (objects) {
     const mine: QuestionOption = { key: CONFIRM_KEY, text: `**${CONFIRM}**: Ledung's own option. It lets ${what} run without a prompt; no other option does.` };
-    return { orderCommand: { command: c.command.trim(), match, confirm: optionAnswer(mine) }, objects: [...objects, mine] };
+    return { orderCommand: { ...shown, match, confirm: optionAnswer(mine) }, objects: [...objects, mine] };
   }
-  return { orderCommand: { command: c.command.trim(), match, confirm: CONFIRM }, plain: [...labels, CONFIRM] };
+  return { orderCommand: { ...shown, match, confirm: CONFIRM }, plain: [...labels, CONFIRM] };
 }
 
 /** What the question shows of its order command, after the asker's text, so the chat and the phone show it too. */
 function orderCommandText(c: OrderCommandDetails): string {
-  const fence = '`'.repeat(Math.max(2, ...(c.command.match(/`+/g) ?? []).map((s) => s.length)) + 1);
-  return `**Order for Ledung**: answering "${c.confirm}" confirms an order that lets ${c.match === 'exact' ? 'exactly this command' : 'commands of this pattern (`*` is any text; one plain command only)'} run without a prompt:\n\n${fence}\n${c.command}\n${fence}`;
+  const text = callText(c);
+  const fence = '`'.repeat(Math.max(2, ...(text.match(/`+/g) ?? []).map((s) => s.length)) + 1);
+  const what = c.tool ? mcpWhat(c) : c.match === 'exact' ? 'exactly this command' : 'commands of this pattern (`*` is any text; one plain command only)';
+  return `**Order for Ledung**: answering "${c.confirm}" confirms an order that lets ${what} run without a prompt:\n\n${fence}\n${text}\n${fence}`;
 }
 
 /** What a request with keyed decisions doesn't take at the top: they belong inside a decision (issue #502). */
@@ -833,10 +838,12 @@ export function ledungTools(h: ToolHandlers, describe?: DescribeTools): LedungTo
             about_question: z.number().int().positive().optional().describe("The number of the question from one of your sessions that this is about; later pass the answer on with forward_answer."),
             about_request: z.string().min(8).optional().describe(`A permission request from one of your sessions to put to ${who}: Ledung writes the question with the exact request, your question text becomes your note under it, and ${who}'s answer decides the request.`),
             order_command: z.object({
-              command: z.string().min(1).describe('The command as it will run: exactly, or (match "pattern") with * where any text may stand.'),
+              command: z.string().min(1).optional().describe('The shell command as it will run: exactly, or (match "pattern") with * where any text may stand. Or give tool and arguments instead.'),
+              tool: z.string().min(1).optional().describe('Instead of command, an MCP call: the tool\'s full name, mcp__<server>__<tool>.'),
+              arguments: z.record(z.string(), z.unknown()).optional().describe('With tool: the call\'s arguments ({} for none); for match "pattern", a text value may have * after plain text it starts with.'),
               match: z.enum(['exact', 'pattern']).optional().describe('Default exact.'),
             }).optional().describe(
-              `The exact command this question asks ${who} to confirm as an order. Ledung shows it on the question page and adds its own last option, "${CONFIRM}"; ` +
+              `The exact command (or MCP call) this question asks ${who} to confirm as an order. Ledung shows it on the question page and adds its own last option, "${CONFIRM}"; ` +
               `none of your options confirms, and none may start with those words. If ${who} picks it, ` +
               'an order you then give with start_session or send_message, citing this question, is in force at once, for exactly this command. ' +
               `Without it an answer only proposes an order, which ${who} must confirm on the page first.`,

@@ -1338,11 +1338,11 @@ export class Store {
 
   // ------------------------------------------------------------ orders on record (issue #105)
 
-  /** `status`: open when the person confirmed the exact command, waiting (proposed) when they still must (issue #105). */
-  addOrder(o: Omit<OrderInfo, 'id' | 'project' | 'status' | 'statusAt' | 'note' | 'runs' | 'lastRunAt' | 'keepQuestion'>, status: 'open' | 'waiting'): OrderInfo {
-    const r = this.db.prepare(`INSERT INTO orders (manager_id, session_id, command, match, until, source_kind, source_ref, words, words_at, created_at, away_since, status, status_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`)
-      .get(o.managerId, o.sessionId || null, o.command, o.match, o.until, o.source.kind,
+  /** `tool` null or absent: a shell order (issue #736). `status`: open when the person confirmed the exact command, waiting (proposed) when they still must (issue #105). */
+  addOrder(o: Omit<OrderInfo, 'id' | 'project' | 'status' | 'statusAt' | 'note' | 'runs' | 'lastRunAt' | 'keepQuestion' | 'tool'> & { tool?: string | null }, status: 'open' | 'waiting'): OrderInfo {
+    const r = this.db.prepare(`INSERT INTO orders (manager_id, session_id, tool, command, match, until, source_kind, source_ref, words, words_at, created_at, away_since, status, status_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`)
+      .get(o.managerId, o.sessionId || null, o.tool ?? null, o.command, o.match, o.until, o.source.kind,
         o.source.kind === 'question' ? o.source.questionId : o.source.messageId, o.words, o.wordsAt, o.createdAt, o.awaySince, status, o.createdAt) as { id: number };
     return this.getOrder(Number(r.id))!;
   }
@@ -1435,7 +1435,7 @@ const ORDERS = `SELECT o.*, COALESCE(s.project, '') AS project FROM orders o LEF
 /** An orders row as the core and the page see it (issue #105). */
 function toOrder(r: Record<string, any>): OrderInfo {
   return {
-    id: Number(r.id), managerId: r.manager_id, sessionId: r.session_id ?? '', project: r.project, command: r.command,
+    id: Number(r.id), managerId: r.manager_id, sessionId: r.session_id ?? '', project: r.project, tool: r.tool ?? null, command: r.command,
     match: r.match === 'pattern' ? 'pattern' : 'exact', until: r.until === 'done' ? 'done' : 'once',
     source: r.source_kind === 'question' ? { kind: 'question', questionId: Number(r.source_ref) } : { kind: 'typed', messageId: Number(r.source_ref) },
     words: r.words, wordsAt: Number(r.words_at), createdAt: Number(r.created_at), awaySince: r.away_since === null ? null : Number(r.away_since),

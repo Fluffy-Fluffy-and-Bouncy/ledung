@@ -17,7 +17,12 @@ export interface OrderInfo {
   /** The session the order went to with start_session or send_message. */
   sessionId: string;
   project: string;
-  /** The command as ordered: exactly this, or a pattern where `*` stands for any text. */
+  /**
+   * Null: a shell order, for `command`. Otherwise the full name of the MCP tool it is for (`mcp__<server>__<tool>`,
+   * issue #736), and `command` holds the call's arguments as JSON with sorted keys.
+   */
+  tool: string | null;
+  /** The command as ordered (or an MCP call's arguments): exactly this, or a pattern where `*` stands for any text. */
   command: string;
   match: 'exact' | 'pattern';
   /** `once`: until it has run once without failing; `done`: until the manager marks it done. */
@@ -86,6 +91,32 @@ export function statusText(o: Pick<OrderInfo, 'status' | 'statusAt' | 'note' | '
     case 'waiting': return `waiting on your word${o.keepQuestion !== null ? ` (Ledung question #${o.keepQuestion})` : ''}`;
     case 'dropped': return `dropped on ${userName}'s word ${hhmm(o.statusAt)}`;
   }
+}
+
+/**
+ * What an order lets through, as the page and its questions show it: the command, or an MCP call's tool on the first
+ * line and its arguments, laid out, below (issue #736).
+ */
+export function callText(o: { tool?: string | null; command: string }): string {
+  if (!o.tool) return o.command;
+  let args = o.command;
+  try {
+    args = JSON.stringify(JSON.parse(o.command), null, 2);
+  } catch {
+    // Shown as stored.
+  }
+  return `${o.tool}\n${args}`;
+}
+
+/**
+ * An MCP order's reach in words (issue #736); a shell order's keeps its own wording where it is used. Markdown by
+ * default, where the name goes in backticks (its `__` would read as bold); `plain` for the page's own text.
+ */
+export function mcpWhat(o: { tool?: string | null; match: 'exact' | 'pattern' }, plain = false): string {
+  const q = plain ? '' : '`';
+  return o.match === 'exact'
+    ? `exactly this call of the tool ${q}${o.tool}${q}, with exactly these arguments`
+    : `calls of the tool ${q}${o.tool}${q} whose arguments match these in full (${q}*${q} in a text value is any text on one line)`;
 }
 
 /** Where the words come from, for the page, the note after a call and the session's task. */
