@@ -158,7 +158,7 @@ test('managers and chats are told how to show a file; a session under a manager 
 for (const role of ['session', 'manager'] as const) {
   test(`a ${role}'s ask_user tells it, where it attaches files, to attach H.264 MP4 or limited-range video, not full-range VP9 WebM`, () => {
     const ask = served(handlers(role)).tools.ask_user as { inputSchema: z.ZodType };
-    const schema = z.toJSONSchema(ask.inputSchema) as { properties: { evidence: { anyOf: { properties?: { files?: { description?: string } } }[] } } };
+    const schema = z.toJSONSchema(ask.inputSchema) as unknown as { properties: { evidence: { anyOf: { properties?: { files?: { description?: string } } }[] } } };
     const files = schema.properties.evidence.anyOf.find((v) => v.properties?.files)?.properties?.files?.description ?? '';
     assert.match(files, /video \(MP4, M4V, MOV, WebM, OGV\) of any size/, 'the evidence.files description');
     assert.ok(files.includes('H.264 MP4 (or limited-range video), not full-range VP9 WebM'), files);
