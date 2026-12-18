@@ -6,8 +6,11 @@
 // the player does, and the format is blamed only when the browser says so.
 import { useState, type SyntheticEvent } from 'react';
 
-/** The sentences one kind of player uses: the format is the cause, the load stopped, or something else failed. */
-export type MediaWords = { cantPlay: string; stopped: string; failed: string };
+/**
+ * The sentences one kind of player uses: the format is the cause, the load stopped, or something else failed; `decode`,
+ * when given, for a decode error (code 3), where the browser read the format but its decoder failed on the encoding.
+ */
+export type MediaWords = { cantPlay: string; stopped: string; failed: string; decode?: string };
 
 /**
  * What went wrong: `refused` the server's own sentence (outside the folder, gone, not a media file), `stopped` the load
@@ -90,7 +93,9 @@ export async function mediaProblem(src: string, said: PlayerSaid, words: MediaWo
   if (!p.ok) return p.refused ? { kind: 'refused', text: p.refused, detail: null } : { kind: 'stopped', text: words.stopped, detail };
   // Code 2 is the browser's own word for a network error: the probe got through, the player's read did not.
   if (said.code === 2) return { kind: 'stopped', text: words.stopped, detail };
-  if (formatIsTheCause(said, p.type)) return { kind: 'format', text: words.cantPlay, detail };
+  // A decode error is the encoding meeting this computer's decoder, not a format the browser lacks (issue #742's repro:
+  // a full-range VP9 WebM fails this way on the hardware decoder, opened straight from disk too).
+  if (formatIsTheCause(said, p.type)) return { kind: 'format', text: said.code === 3 && words.decode ? words.decode : words.cantPlay, detail };
   return { kind: 'other', text: words.failed, detail };
 }
 

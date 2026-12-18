@@ -276,6 +276,38 @@ for (const p of PLAYERS) {
   });
 }
 
+// Issue #742: Martin's player said this for a full-range VP9 WebM, and the repro on the issue got the same words opened
+// straight from disk, whenever the Mac's hardware decoder took the file. The format is known; the decoder failed.
+const VP9_DECODE = 'PipelineStatus::PIPELINE_ERROR_DECODE: video decode error!';
+
+for (const p of PLAYERS) {
+  test(`${p.name}: a decode error says what to do about the encoding, not that the format is unsupported (#742)`, async () => {
+    mode = 'serve';
+    const decode = await failed(p, { code: 3, message: VP9_DECODE });
+    // The premise in the same player: a format Chrome lacks (ProRes) still gets the HEVC/ProRes sentence.
+    const prores = await failed(p, { code: 4, message: PRORES });
+    try {
+      assert.equal(decode.detail(), `The browser said: ${VP9_DECODE}`, "the browser's own words, small");
+      assert.equal(decode.retry(), undefined, 'no Retry: the same decoder fails the same way');
+      assert.match(decode.download() ?? '', p.download, 'Download, to play it elsewhere');
+      if (p.player === 'video') {
+        assert.match(decode.text(), /decoder failed on how it is encoded/);
+        assert.match(decode.text(), /full colour range/, 'names the known cause');
+        assert.match(decode.text(), /H\.264 in an MP4, or in limited \(TV\) colour range, it plays/, 'says what plays');
+        assert.doesNotMatch(decode.text(), /HEVC|ProRes|doesn't support/, 'not blamed on a format the browser lacks');
+        assert.match(prores.text(), /HEVC \(H\.265\) or ProRes/, 'premise: the format sentence is still there for a real format problem');
+      } else {
+        // An audio file has no such case known: the audio player keeps its format sentence.
+        assert.match(decode.text(), p.cantPlay);
+        assert.doesNotMatch(decode.text(), /colour range/);
+      }
+    } finally {
+      decode.done();
+      prores.done();
+    }
+  });
+}
+
 test('a probe that stalls is cut off by its time limit and says stopped loading', async () => {
   // Its own bundle, so the players' tests above still run against a page without this module.
   const out = path.join(dir, 'fault.mjs');
