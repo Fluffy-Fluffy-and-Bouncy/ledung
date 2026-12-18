@@ -505,6 +505,12 @@ export function askedQuestion(a: AskArgs): { question: string; options: string[]
   return { question, options: buttons, details: hasDetails(details) ? details : null };
 }
 
+/**
+ * How to make a video the page plays, in ask_user's evidence.files (issue #747): H.264 MP4 or limited-range video, with
+ * one ffmpeg command, so a session reads it where it attaches one.
+ */
+export const VIDEO_ADVICE = 'Record or convert video as H.264 MP4 (or limited-range video), not full-range VP9 WebM, which the browser\'s hardware decoder often fails to play: e.g. `ffmpeg -i in.webm -c:v libx264 -pix_fmt yuv420p -color_range tv out.mp4`.';
+
 /** Claude Code cuts an MCP server's instructions, and each tool's description, after this many
  *  characters (2.1.295) and adds "… [truncated]"; a manager lost everything after its first
  *  paragraph (issue #32). The setting below raises it. */
@@ -756,7 +762,11 @@ export function ledungTools(h: ToolHandlers, describe?: DescribeTools): LedungTo
             text: z.string().min(1).optional().describe('What you checked, in Markdown: test results, quotes, links. Shown folded.'),
             files: z.array(evidenceFile).min(1).optional().describe(`Files that show it, on any question, no verdict per file; at most ${MAX_EVIDENCE_FILES}, and ${MAX_REQUEST_FILES} with the screenshots. ` +
               'PNG, JPEG, GIF or WebP up to 5 MB; .txt, .log or .md up to 512 KB (.md is shown rendered); .html or .htm up to 2 MB, shown as the live page, its scripts running in a sandbox (only what the file holds inline: nothing loads from your folder or the network); audio (WAV, MP3, Ogg, Opus, FLAC, M4A, AAC) and video (MP4, M4V, MOV, WebM, OGV) of any size, ' +
-              'played from your folder and not copied, so leave the file in place; not from a container project. Each is checked when you ask; another kind, or a file outside your folder, is refused.'),
+              'played from your folder and not copied, so leave the file in place; not from a container project. ' +
+              // The browser's hardware decoder fails full-range VP9 about 1 play in 5, even one video at a time (#744, PR #745);
+              // Martin chose telling sessions over re-encoding on attach (2026-12-18, Ledung question #2814, issue #747).
+              `${VIDEO_ADVICE} ` +
+              'Each is checked when you ask; another kind, or a file outside your folder, is refused.'),
           }),
         ]).optional().describe('What you checked: Markdown text (test results, quotes, links; shown folded), or { text, files } with files that show it. The kinds and limits are in the description above.'),
         opinions: z.array(z.object({
