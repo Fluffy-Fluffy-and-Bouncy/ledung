@@ -9,6 +9,11 @@ together, are in [CHANGELOG.md](CHANGELOG.md). Online: https://projectledung.com
 ([docs/changes/README.md](docs/changes/README.md)); `npm run publish:dev` and `npm run publish:public` fold them in
 here under the version they publish, and push the result to main.
 
+## v7.12 — 2026-12-18 18:51 CET
+- ask_user tells sessions to attach video as H.264 MP4 (or limited-range video), not full-range VP9 WebM, with an example ffmpeg command, since the browser often fails to play full-range VP9 (#747)
+- The side panel opens files of any type as text when they are text, such as .java, .csv or a Makefile, in container projects too; a binary file still says it is not a text file. In a container, a folder or file whose name starts with . or $ still shows only .md, .txt and .log files, so files such as .npmrc or .git/config stay closed (#732)
+- The side panel refuses a file the project's sensitive path list names, such as a .env, in local projects as it already did in container projects (#732)
+
 ## v7.11 — 2026-12-18 16:09 CET
 - A question's videos and the side panel's video load only when played, and playing one stops the one before, so fewer of several videos on one page fail with a decode error; a full-range VP9 video can still fail on some computers (#744)
 
