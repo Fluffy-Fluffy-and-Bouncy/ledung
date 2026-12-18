@@ -69,14 +69,21 @@ npm removes publishing with a token in January 2027, so `ledung` is published fr
 - **A dry run** of either: `-f dry_run=true`. It checks, builds and packs on the runner and prints what it would publish. `npm run publish:dev -- --dry-run` on a computer does the same locally.
 - **When the changelog commit doesn't reach main** after a publish, the run keeps it as a patch in its `unpushed-changelog-commit` artifact; apply it on main with `git am` and push it.
 
-**Sessions do all of it but one 2FA approval** (Martin, 2026-12-18, Ledung question #2780: "a — Sessions do everything but one 2FA approval"). The manager starts every run with `gh workflow run`: dry runs and dev ships as before, and a public release on an owner's word (its `gh` signs in as an owner, so the owner check passes).
+**Sessions do all of it but one 2FA approval** (Martin, 2026-12-18, Ledung question #2781: "a — Sessions do everything but one 2FA approval"). The manager starts every run with `gh workflow run`: dry runs and dev ships as before, and a public release on an owner's word (its `gh` signs in as an owner, so the owner check passes).
 
-The one-time setup, telling npm to trust this workflow, is the manager's too, with one approval from the owner of the npm account. npm refuses it with the bypass-2FA token the dev ship used ("Granular Access Tokens (GAT) with the bypass 2FA option are not supported", `npm help trust`), so it needs that person's own sign-in. The manager runs, on a computer with npm 11.15 or newer, with npm's settings in a temporary file so no sign-in stays on disk:
+The one-time setup, telling npm to trust this workflow, is the manager's too, with one approval from the owner of the npm account. npm refuses it with the bypass-2FA token the dev ship used ("Granular Access Tokens (GAT) with the bypass 2FA option are not supported", `npm help trust`), so it needs that person's own sign-in. The manager runs it on a computer with npm 11.15 or newer, as **one block in a single shell call**, in the background because `npm login` waits for the approval. A session's shell keeps no variables from one call to the next, so steps split over calls would sign in to a temporary file and then run `npm trust` and `npm logout` without it, leaving the sign-in behind (code review of PR #741). The block keeps npm's settings in a temporary folder, and signs out and deletes that folder when it ends, failed or not:
 
-1. `export NPM_CONFIG_USERCONFIG="$(mktemp -d)/npmrc"`, then `npm login --auth-type=web`. npm prints a link; the owner opens it, signs in to the account that publishes `ledung` and approves the two-factor prompt. That is the one approval.
-2. `npm trust github ledung --repo Fluffy-Fluffy-and-Bouncy/ledung --file publish.yml --allow-publish --yes` (no environment). If npm asks for two-factor approval again, the owner approves it in the same browser and may tick "skip for the next 5 minutes".
-3. `npm trust list ledung` shows the GitHub Actions entry for `Fluffy-Fluffy-and-Bouncy/ledung` and `publish.yml`.
-4. `npm logout`, then delete the temporary file's folder and unset `NPM_CONFIG_USERCONFIG`.
+```sh
+D=$(mktemp -d); export NPM_CONFIG_USERCONFIG="$D/npmrc"
+trap 'npm logout; rm -rf "$D"' EXIT
+npm login --auth-type=web &&
+  npm trust github ledung --repo Fluffy-Fluffy-and-Bouncy/ledung --file publish.yml --allow-publish --yes &&
+  npm trust list ledung
+```
+
+- `npm login` prints a link. The manager passes it on; the owner opens it, signs in to the account that publishes `ledung` and approves the two-factor prompt. That is the one approval.
+- If `npm trust` asks for two-factor approval again, the owner approves it in the same browser and may tick "skip for the next 5 minutes".
+- It worked when `npm trust list` prints a GitHub Actions entry for `Fluffy-Fluffy-and-Bouncy/ledung` and `publish.yml` (no environment). The block's output ends with npm's "logged out" line.
 
 Then the manager starts a dry run, then a real dev ship, and checks `npm view ledung dist-tags` shows the new X.Y on `dev` with `latest` unchanged and the changelog commit is on main. Until that first dev ship from Actions has gone through, `npm run publish:dev` on magto-mini with the token stays the way dev builds are published. The "disallow tokens" switch in the package's publishing settings stays off until then, or that route stops too.
 

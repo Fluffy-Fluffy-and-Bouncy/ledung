@@ -3,7 +3,8 @@ name: Publish
 # Publishes `ledung` to npm with trusted publishing (issue #75; Martin, 2026-12-08, Ledung question #2081: "a —
 # Trusted publishing from GitHub Actions"): npm trusts this workflow file on this repository through GitHub's OIDC
 # token, so no npm token exists in the repository, its secrets or on any computer. npm's one-time setup for it (the
-# trusted publisher on npmjs.com, naming this file) is an owner's, Martin's or FFBuddha's.
+# trusted publisher naming this file) is run by the manager, with one two-factor approval from the npm account's owner
+# (Martin, 2026-12-18, Ledung question #2781; docs/development.md, "Publishing from GitHub Actions").
 #
 # It runs the same `npm run publish:dev` / `npm run publish:public -- --confirm <version>` as a computer does
 # (scripts/publish.ts): the same refusals, Agent SDK update, check, version, changelog fold, build, publish to the
