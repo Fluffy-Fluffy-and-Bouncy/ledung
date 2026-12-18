@@ -87,7 +87,7 @@ import { CHATS, effortLevel, MODEL_CHOICES, type EffortLevel } from '../shared/p
 import { exercisedLine } from '../platform/exercised.ts';
 import { CARRY_SCAN, carryText, personsLastWords } from './clear-carry.ts';
 import { alwaysOffer, askedMessage, callText, classifierReason, closeRefusalQuestions, declinedMessage, guardedWrite, heldMessage, MANAGER_DECLINED_TOOLS, ONCE_ACTION, ONCE_GRANT_MS, onceGrant, refusalOf, refusalQuestion, sameCall, saysBlocked } from './refusals.ts';
-import { orderNote, type Orders } from './orders.ts';
+import { canonical, orderNote, type Orders } from './orders.ts';
 import type { ChatImages, ImageBlock } from './chat-images.ts';
 import { heldImageNames, heldText } from '../store/store.ts';
 import { onToolServerConnected, STALE_TOOLS_NOTE, toolSchemaHash } from './tool-schema.ts';
@@ -1154,8 +1154,8 @@ export class Session {
   }
 
   /**
-   * A command the person ordered (issue #105): an order in force for this session, as its manager or the session it
-   * went to, covers exactly this call. Allowed past the sensitive list and the classifier, as the merge on an answer
+   * A command the person ordered (issue #105), or an MCP call (issue #736): an order in force for this session, as its
+   * manager or the session it went to, covers exactly this call. Allowed past the sensitive list and the classifier, as the merge on an answer
    * is, with a note that quotes the words. While the person is away, an order recorded during the away period runs
    * only when away mode allows "ordered"; otherwise it is held as before (asked, with away mode's reason) and the order
    * reads refused. Either way away_log records it. Settings actions keep their own rule. A subagent's call is not
@@ -1165,13 +1165,22 @@ export class Session {
     if (!this.orders || settingsAction(toolName) || SETTINGS_CHANGE_TOOLS.includes(toolName)) return null;
     const o = this.orders.covering(this.id, toolName, input);
     if (!o || subagentCall(agentId, 'an order')) return null;
-    const command = String(input.command);
+    // An MCP order's call (issue #736) is logged as its tool and arguments.
+    const command = o.tool ? `${toolName} ${canonical(input)}` : String(input.command);
     const away = this.away?.current() ?? null;
     const here = o.sessionId === this.id && o.sessionId !== o.managerId ? ` (run by its session "${this.store.getSession(this.id)?.title ?? this.id}")` : '';
     const log = (allowed: boolean, reason: string, merge: { pr: number | null; repo: string | null; floors: Floor[]; command?: string } = { pr: null, repo: null, floors: [] }) =>
       this.awayRecord(o.managerId, command, { kind: 'ordered', allowed, reason: `${reason}${here}`, ...merge });
     if (away && o.awaySince === away.since && !away.allow.includes('ordered')) {
-      const reason = `held for ${this.userName}: order #${o.id} was recorded while ${this.userName} was away, and away mode does not allow ordered commands`;
+      const reason = `held for ${this.userName}: order #${o.id} was recorded while ${this.userName} was away, and away mode does not allow ordered ${o.tool ? 'calls' : 'commands'}`;
+      log(false, reason);
+      this.orders.refused(o.id, reason);
+      return null;
+    }
+    // While the person is away, an MCP order is held (issue #736, self-check finding 1): an MCP tool may merge, and away
+    // mode's floors can only be read for a shell merge, so its checks can't be kept. Held, it is asked as before.
+    if (away && o.tool) {
+      const reason = `held for ${this.userName}: order #${o.id} is for an MCP call, and away mode's checks can't be read for one, so it waits until ${this.userName} is back`;
       log(false, reason);
       this.orders.refused(o.id, reason);
       return null;

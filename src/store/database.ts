@@ -1032,6 +1032,12 @@ const MIGRATIONS: Migration[] = [
     const permissions = db.prepare('PRAGMA table_info(permissions)').all() as { name: string }[];
     if (!permissions.some((c) => c.name === 'explanation')) db.exec('ALTER TABLE permissions ADD COLUMN explanation TEXT');
   },
+  // An order for an MCP call (issue #736): the tool's full name, its arguments as JSON in `command`. Null: a shell
+  // order, as every order before. Only what is missing.
+  (db) => {
+    const orders = db.prepare('PRAGMA table_info(orders)').all() as { name: string }[];
+    if (!orders.some((c) => c.name === 'tool')) db.exec('ALTER TABLE orders ADD COLUMN tool TEXT');
+  },
 ];
 
 const UNPRICED_DAILY = `

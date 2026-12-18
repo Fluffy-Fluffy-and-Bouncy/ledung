@@ -576,6 +576,12 @@ test('project video (issue #520): the sign-in, this host and the own page, then 
   const webm = await request({ path: '/api/sessions/s1/video?path=clip.webm', headers: { cookie: COOKIE, range: 'bytes=0-' } });
   assert.equal(webm.status, 206);
   assert.equal(webm.headers['content-type'], 'video/webm');
+  // For a player that failed (issue #734): the same file as a download, as a question's evidence gives it; played, not.
+  assert.equal(whole.headers['content-disposition'], undefined, 'played, not downloaded');
+  const download = await request({ path: `${url}&download=1`, headers: { cookie: COOKIE } });
+  assert.equal(download.status, 200);
+  assert.equal(download.headers['content-disposition'], `attachment; filename="clip.mp4"; filename*=UTF-8''clip.mp4`);
+  assert.equal((await request({ path: `${url}&download=1` })).status, 401, 'a download still needs the sign-in');
 
   // Outside the folder (beside it, climbed to, absolute, through a link inside), not a video, not really one, missing:
   // refused with the reason, no bytes.
@@ -624,6 +630,10 @@ test('project audio (issue #569): the sign-in, this host and the own page, then 
   const mp3 = await request({ path: '/api/sessions/s1/audio?path=song.mp3', headers: { cookie: COOKIE, range: 'bytes=0-' } });
   assert.equal(mp3.status, 206);
   assert.equal(mp3.headers['content-type'], 'audio/mpeg');
+  assert.equal(whole.headers['content-disposition'], undefined, 'played, not downloaded');
+  const download = await request({ path: `${url}&download=1`, headers: { cookie: COOKIE } });
+  assert.equal(download.headers['content-disposition'], `attachment; filename="beep.wav"; filename*=UTF-8''beep.wav`, 'its download (issue #734)');
+  assert.equal((await request({ path: `${url}&download=1` })).status, 401, 'a download still needs the sign-in');
 
   // Outside the folder (beside it, climbed to, absolute, through a link inside), not audio (a picture, a video), not
   // really a WAV, missing: refused with the reason, no bytes.
