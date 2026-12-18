@@ -9,6 +9,9 @@ together, are in [CHANGELOG.md](CHANGELOG.md). Online: https://projectledung.com
 ([docs/changes/README.md](docs/changes/README.md)); `npm run publish:dev` and `npm run publish:public` fold them in
 here under the version they publish, and push the result to main.
 
+## v7.10 — 2026-12-18 14:18 CET
+- A video that the browser's decoder fails on (a decode error, as a full-range VP9 WebM gets on some computers) now says so and what plays instead (H.264 in an MP4, or limited colour range), not that the format is unsupported (#742)
+
 ## v7.9 — 2026-12-18 10:21 CET
 - An order can now be for an MCP tool call: its tool and exact arguments (or a narrow pattern) run without an Allow tap in the session it went to and in its manager; the order page and its question show the tool and arguments (#736)
 
