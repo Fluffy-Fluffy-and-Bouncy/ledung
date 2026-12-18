@@ -13,7 +13,8 @@ type Player = { release: () => void };
  * media element). An element only taken off the page would keep them until the browser collects it.
  */
 function empty(v: HTMLVideoElement) {
-  if (!v.hasAttribute('src')) return;
+  // A player that failed has already stopped: nothing to let go of, and its source stays as it failed (Retry's check).
+  if (!v.hasAttribute('src') || v.error) return;
   v.pause();
   v.removeAttribute('src');
   v.load();
