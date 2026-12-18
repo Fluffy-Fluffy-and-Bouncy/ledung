@@ -71,21 +71,31 @@ npm removes publishing with a token in January 2027, so `ledung` is published fr
 
 **Sessions do all of it but one 2FA approval** (Martin, 2026-12-18, Ledung question #2781: "a — Sessions do everything but one 2FA approval"). The manager starts every run with `gh workflow run`: dry runs and dev ships as before, and a public release on an owner's word (its `gh` signs in as an owner, so the owner check passes).
 
-The one-time setup, telling npm to trust this workflow, is the manager's too, with one approval from the owner of the npm account. npm refuses it with the bypass-2FA token the dev ship used ("Granular Access Tokens (GAT) with the bypass 2FA option are not supported", `npm help trust`), so it needs that person's own sign-in. The manager runs it on a computer with npm 11.15 or newer, as **one block in a single shell call**, in the background because `npm login` waits for the approval. A session's shell keeps no variables from one call to the next, so steps split over calls would sign in to a temporary file and then run `npm trust` and `npm logout` without it, leaving the sign-in behind (code review of PR #741). The block keeps npm's settings in a temporary folder, and signs out and deletes that folder when it ends, failed or not:
+The one-time setup, telling npm to trust this workflow, is the manager's too, with the approvals of the owner of the npm account. It was done on 2026-12-18 and is needed again only if the trust is removed or the workflow file is renamed. npm refuses it with a bypass-2FA token ("Granular Access Tokens (GAT) with the bypass 2FA option are not supported", `npm help trust`), so it needs that person's own sign-in. The manager runs it on a computer with npm 11.15 or newer.
+
+**Run it as one file, under a pseudo-terminal, in the background** (issue #746). A session's shell has no terminal, and with none npm doesn't wait for a two-factor approval in the browser: `npm trust` fails with `EOTP` ("This operation requires a one-time password"), as the first try on 2026-12-18 did. `script` gives the block a terminal. One file in one call also keeps the block's variables together: a session's shell keeps none from one call to the next, so steps split over calls would sign in to a temporary file and then run `npm trust` and `npm logout` without it, leaving the sign-in behind (code review of PR #741). The block keeps npm's settings in a temporary folder, and signs out and deletes that folder when it ends, failed or not. Save it to a file, `trust-setup.sh` here:
 
 ```sh
 D=$(mktemp -d); export NPM_CONFIG_USERCONFIG="$D/npmrc"
 trap 'npm logout; rm -rf "$D"' EXIT
-npm login --auth-type=web &&
-  npm trust github ledung --repo Fluffy-Fluffy-and-Bouncy/ledung --file publish.yml --allow-publish --yes &&
-  npm trust list ledung
+npm login --auth-type=web --browser=false &&
+  npm trust github ledung --repo Fluffy-Fluffy-and-Bouncy/ledung --file publish.yml --allow-publish --yes --browser=false
 ```
 
-- `npm login` prints a link. The manager passes it on; the owner opens it, signs in to the account that publishes `ledung` and approves the two-factor prompt. That is the one approval.
-- If `npm trust` asks for two-factor approval again, the owner approves it in the same browser and may tick "skip for the next 5 minutes".
-- It worked when `npm trust list` prints a GitHub Actions entry for `Fluffy-Fluffy-and-Bouncy/ledung` and `publish.yml` (no environment). The block's output ends with npm's "logged out" line.
+and run it in the background, because npm waits for each approval:
 
-Then the manager starts a dry run, then a real dev ship, and checks `npm view ledung dist-tags` shows the new X.Y on `dev` with `latest` unchanged and the changelog commit is on main. Until that first dev ship from Actions has gone through, `npm run publish:dev` on magto-mini with the token stays the way dev builds are published. The "disallow tokens" switch in the package's publishing settings stays off until then, or that route stops too.
+- macOS: `script -q /dev/null bash trust-setup.sh`
+- Linux: `script -q -c "bash trust-setup.sh" /dev/null`
+
+**The owner approves twice**, once for each link npm prints (`--browser=false` makes npm print it rather than try to open a browser on the computer it runs on). The manager reads the output as it comes and passes on each link as soon as it appears:
+
+1. **The sign-in link** from `npm login`: the owner opens it, signs in to the account that publishes `ledung` and approves the two-factor prompt.
+2. **The trust step's own link**, "Authenticate your account at:", from `npm trust`: the owner opens it and approves again. Ticking "skip for the next 5 minutes" at the first approval might spare this one; that has not been seen.
+
+- It worked when the output says "Trust configuration created successfully for ledung". The block's output ends with npm's "logged out" line.
+- Don't add `npm trust list ledung` to check: it asks for a third approval. If the owner wants to see the entry, it is a GitHub Actions entry for `Fluffy-Fluffy-and-Bouncy/ledung` and `publish.yml` (no environment), and listing it costs that third approval.
+
+Then the manager starts a dry run, then a real dev ship, and checks `npm view ledung dist-tags` shows the new X.Y on `dev` with `latest` unchanged and the changelog commit is on main. The first dev ship from Actions went through on 2026-12-18 (ledung 7.11.0, run 50321897650; the #75 play check, https://github.com/Fluffy-Fluffy-and-Bouncy/ledung/issues/75#issuecomment-7844560074), so Actions is now the only way dev builds are published; the token route on a computer is no longer used. The "disallow tokens" switch in the package's publishing settings was kept off while that route stayed; whether to turn it on now is the npm account owner's call.
 
 ## Layout
 
