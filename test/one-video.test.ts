@@ -7,7 +7,7 @@
 // to load, and which elements are stopped, emptied and replaced when one plays.
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -172,4 +172,21 @@ test("playing one video stops and empties every other the page has played, a que
   } finally {
     p.done();
   }
+});
+
+test('every <video> in the page loads nothing until played and takes its turn through the one-video rule (#744)', () => {
+  const src = path.join(root, 'web', 'src');
+  const files = (readdirSync(src, { recursive: true }) as string[]).filter((f) => f.endsWith('.tsx')).map((f) => ({ rel: f.split(path.sep).join('/'), text: readFileSync(path.join(src, f), 'utf8') }));
+  const players: string[] = [];
+  const loose: string[] = [];
+  for (const f of files) {
+    // A JSX player: `<video` at a line's start (after indentation), up to its closing `/>`.
+    for (const m of f.text.matchAll(/^\s*<video\b[\s\S]*?\/>/gm)) {
+      players.push(f.rel);
+      if (!/preload="none"/.test(m[0]) || !/onPlay=\{one\.onPlay\}/.test(m[0]) || !/ref=\{one\.ref\}/.test(m[0]) || !/one\.generation/.test(m[0]) || !/useOneVideo\(/.test(f.text)) loose.push(f.rel);
+    }
+  }
+  // The premise: the scan finds the two video players the issue names.
+  assert.deepEqual(players.sort(), ['components/EvidenceBlock.tsx', 'components/ProjectVideo.tsx']);
+  assert.deepEqual(loose, []);
 });
