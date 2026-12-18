@@ -9,6 +9,9 @@ together, are in [CHANGELOG.md](CHANGELOG.md). Online: https://projectledung.com
 ([docs/changes/README.md](docs/changes/README.md)); `npm run publish:dev` and `npm run publish:public` fold them in
 here under the version they publish, and push the result to main.
 
+## v7.11 — 2026-12-18 16:09 CET
+- A question's videos and the side panel's video load only when played, and playing one stops the one before, so fewer of several videos on one page fail with a decode error; a full-range VP9 video can still fail on some computers (#744)
+
 ## v7.10 — 2026-12-18 14:18 CET
 - A video that the browser's decoder fails on (a decode error, as a full-range VP9 WebM gets on some computers) now says so and what plays instead (H.264 in an MP4, or limited colour range), not that the format is unsupported (#742)
 
