@@ -76,3 +76,49 @@ test('a public release is started only by an owner, Martin or FFBuddha, and anyo
   assert.ok(steps.indexOf('STARTER') < steps.indexOf('actions/checkout'));
   assert.ok(steps.indexOf('STARTER') < steps.indexOf('npm run "publish'));
 });
+
+/**
+ * Why a failed gate would not stop the publish (test review of PR #741): any key on the job or on a step up to and
+ * including the publish that lets a failure pass or skips a step (`continue-on-error`, or an `if:`, such as
+ * `inputs.channel == 'dev'` on the gate or `always()` on the publish). Empty when the gate holds.
+ */
+function gateBypasses(text: string): string[] {
+  const lines = text.split(/\r?\n/).map((l) => l.replace(/(^|\s)#.*$/, ''));
+  const at = lines.findIndex((l) => /^ {4}steps:$/.test(l));
+  const job = lines.slice(lines.findIndex((l) => /^ {2}publish:$/.test(l)), at);
+  const out = job.filter((l) => /^ {4}(continue-on-error|if):/.test(l)).map((l) => `job: ${l.trim()}`);
+  // The steps, each from its `      - ` line to the next.
+  const steps: string[][] = [];
+  for (const l of lines.slice(at + 1)) {
+    if (/^ {6}- /.test(l)) steps.push([l]);
+    else if (/^ {0,5}\S/.test(l)) break;
+    else steps.at(-1)?.push(l);
+  }
+  const publish = steps.findIndex((s) => s.some((l) => /npm run "publish:/.test(l)));
+  if (publish < 0) return ['no publish step'];
+  const gate = steps.findIndex((s) => s.some((l) => /STARTER/.test(l)));
+  if (gate < 0 || gate > publish) out.push('no gate step before the publish');
+  steps.slice(0, publish + 1).forEach((s, i) => {
+    for (const l of s) if (/^ {6}(- )?(continue-on-error|if):/.test(l) || /^ {8}(continue-on-error|if):/.test(l)) out.push(`step ${i + 1}: ${l.trim()}`);
+  });
+  return out;
+}
+
+test('nothing on the job or the steps up to the publish lets it run past a failed gate', () => {
+  assert.deepEqual(gateBypasses(workflow), []);
+  // The positive branch: each one-line weakening the test review found is caught.
+  const gateLine = '      - name: Who and where may publish\n';
+  const publishLine = '      - name: Publish\n';
+  assert.ok(workflow.includes(gateLine) && workflow.includes(publishLine));
+  const weakened = {
+    'continue-on-error on the gate': workflow.replace(gateLine, `${gateLine}        continue-on-error: true\n`),
+    'the gate only for dev': workflow.replace(gateLine, `${gateLine}        if: inputs.channel == 'dev'\n`),
+    'the publish after a failure': workflow.replace(publishLine, `${publishLine}        if: always()\n`),
+    'continue-on-error on the job': workflow.replace('    timeout-minutes: 30\n', '    timeout-minutes: 30\n    continue-on-error: true\n'),
+    'the gate step gone': workflow.replace(/ {6}- name: Who and where may publish\n[\s\S]*?(?= {6}- uses: actions\/checkout)/, ''),
+  };
+  for (const [what, text] of Object.entries(weakened)) {
+    assert.notEqual(text, workflow, what);
+    assert.notDeepEqual(gateBypasses(text), [], what);
+  }
+});
