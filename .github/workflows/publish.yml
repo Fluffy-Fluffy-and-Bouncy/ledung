@@ -38,10 +38,6 @@ concurrency:
 
 jobs:
   publish:
-    # main only (scripts/publish.ts refuses anything else too); a public release only when an owner starts it.
-    if: >-
-      github.ref == 'refs/heads/main' &&
-      (inputs.channel == 'dev' || github.actor == 'Magto' || github.actor == 'FFBuddha')
     # macOS, where dev builds were published from until now (magto-mini) and where CI's weekly run checks.
     runs-on: macos-latest
     timeout-minutes: 30
@@ -54,6 +50,20 @@ jobs:
       # The changelog heading's time (scripts/changelog.ts), in the owners' zone as on their computers.
       TZ: Europe/Stockholm
     steps:
+      # Refused, not skipped, so a run that publishes nothing never looks like one that did: main only
+      # (scripts/publish.ts refuses anything else too), and a public release only when an owner starts it. The
+      # triggering actor, not github.actor: a re-run keeps the first starter as github.actor.
+      - name: Who and where may publish
+        env:
+          CHANNEL: ${{ inputs.channel }}
+          REF: ${{ github.ref }}
+          STARTER: ${{ github.triggering_actor }}
+        run: |
+          if [ "$REF" != refs/heads/main ]; then echo "Refused: publish only from main, not $REF." >&2; exit 1; fi
+          if [ "$CHANNEL" = public ] && [ "$STARTER" != Magto ] && [ "$STARTER" != FFBuddha ]; then
+            echo "Refused: a public release is the owners' word (Martin or FFBuddha); $STARTER started this run." >&2
+            exit 1
+          fi
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           # Whole history: the publish fetches origin/main and may rebase its changelog commit onto a newer main.

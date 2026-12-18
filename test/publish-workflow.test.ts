@@ -36,7 +36,8 @@ test('the publish only starts by hand, from main, one at a time', () => {
   assert.match('on:\n  schedule:\n    - cron: x', AUTOMATIC);
   assert.doesNotMatch(code, AUTOMATIC);
   assert.match(code, /^on:\n\s{2}workflow_dispatch:$/m);
-  assert.match(code, /github\.ref == 'refs\/heads\/main'/);
+  assert.match(code, /REF: \$\{\{ github\.ref \}\}/);
+  assert.match(code, /if \[ "\$REF" != refs\/heads\/main \]; then [^\n]*exit 1; fi/);
   assert.match(code, /^concurrency:\n\s+group: npm-publish\n\s+cancel-in-progress: false$/m);
 });
 
@@ -53,13 +54,25 @@ test('the publish runs the same scripts/publish.ts as a computer, for the channe
   // The version typed in reaches the script as --confirm, only for a public release; a dry run as --dry-run.
   assert.match(code, /if \[ "\$CHANNEL" = public \] && \[ -n "\$CONFIRM" \]; then args\+=\(--confirm "\$CONFIRM"\); fi/);
   assert.match(code, /if \[ "\$DRY_RUN" = true \]; then args\+=\(--dry-run\); fi/);
-  // The inputs reach the shell through env, never pasted into the script, so a typed value can't run as a command.
-  assert.doesNotMatch(code, /run:[^\n]*\$\{\{\s*inputs\./);
-  assert.doesNotMatch(code.split('steps:')[1] ?? '', /^\s+(?!CHANNEL|CONFIRM|DRY_RUN)\S+: [^\n]*\$\{\{ inputs\./m);
+  // The inputs reach the shell through env, never pasted into a script, so a typed value can't run as a command:
+  // every `${{ inputs.… }}` in the steps is a whole env value. The probe finds one pasted into a run block.
+  const pasted = (text: string) => text.split('\n').filter((l) => /\$\{\{\s*inputs\./.test(l) && !/^\s+[A-Z_]+: \$\{\{ inputs\.\w+ \}\}$/.test(l));
+  assert.deepEqual(pasted('        run: |\n          npm run publish:dev -- --confirm ${{ inputs.confirm }}'), ['          npm run publish:dev -- --confirm ${{ inputs.confirm }}']);
+  assert.deepEqual(pasted('          CONFIRM: ${{ inputs.confirm }}'), []);
+  const steps = code.slice(code.indexOf('    steps:'));
+  assert.ok(steps.includes('${{ inputs.'), 'the steps read the inputs');
+  assert.deepEqual(pasted(steps), []);
   // npm checks the package's repository against the repository the OIDC token names.
   assert.equal(pkg.repository.url, 'git+https://github.com/Fluffy-Fluffy-and-Bouncy/ledung.git');
 });
 
-test('a public release is started only by an owner, Martin or FFBuddha', () => {
-  assert.match(code, /\(inputs\.channel == 'dev' \|\| github\.actor == 'Magto' \|\| github\.actor == 'FFBuddha'\)/);
+test('a public release is started only by an owner, Martin or FFBuddha, and anyone else\'s run fails before anything runs', () => {
+  // The one who started this run, re-runs included (github.actor would stay the first starter's).
+  assert.match(code, /STARTER: \$\{\{ github\.triggering_actor \}\}/);
+  assert.doesNotMatch(code, /github\.actor\b/);
+  assert.match(code, /if \[ "\$CHANNEL" = public \] && \[ "\$STARTER" != Magto \] && \[ "\$STARTER" != FFBuddha \]; then\n[^\n]*\n\s+exit 1\n/);
+  // The gate is the first step: nothing is checked out, installed or published before it.
+  const steps = code.slice(code.indexOf('    steps:'));
+  assert.ok(steps.indexOf('STARTER') < steps.indexOf('actions/checkout'));
+  assert.ok(steps.indexOf('STARTER') < steps.indexOf('npm run "publish'));
 });
