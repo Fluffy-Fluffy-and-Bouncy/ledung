@@ -100,8 +100,6 @@ let sourcesExercised = false;
 let nudgesExercised = false;
 /** The EXERCISED line of issues #143 and #144, once per run. */
 let pinnedMergeExercised = false;
-/** Once per Ledung: an MCP call ran under an order (issue #736). */
-let mcpOrderExercised = false;
 /** The EXERCISED line of issue #145, once per run. */
 let otherRefusalExercised = false;
 /** The EXERCISED line of issue #146, once per run. */
@@ -1204,10 +1202,6 @@ export class Session {
     if (!this.orders.take(o)) return null;
     if (away) log(true, `Allowed by order #${o.id}: ${this.userName}'s own words, "${o.words.replace(/\s+/g, ' ').trim()}"${floors ? `; PR #${floors.pr} ${floors.floors.map((f) => f.detail).join(', ')}` : ''}`, merge);
     if (toolUseId) this.orderedRuns.set(toolUseId, o.id);
-    if (o.tool && !mcpOrderExercised) {
-      mcpOrderExercised = true;
-      exercisedLine('EXERCISED #736 an MCP tool call allowed by an order for exactly that tool and its arguments');
-    }
     const why = orderNote(o, this.userName);
     this.record('event', { text: why });
     this.allowedBy.ordered(toolUseId, why);
