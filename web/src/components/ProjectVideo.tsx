@@ -3,6 +3,7 @@
 // Chromium plays (Martin, question #1192); a .mov in a codec it can't decode gets the sentence below.
 import { useState } from 'react';
 import { MediaFaultView, useMediaFault, type MediaWords } from './MediaFault.tsx';
+import { useOneVideo } from './oneVideo.ts';
 
 export const isVideoPath = (path: string): boolean => /\.(mp4|m4v|mov|webm|ogv)$/i.test(path.replace(/[?#].*$/, ''));
 
@@ -29,17 +30,21 @@ export function ProjectVideo(props: { sessionId: string; path: string; folder?: 
   const [noPicture, setNoPicture] = useState(false);
   const src = videoUrl(props.sessionId, props.path, props.folder);
   const { fault, round, onError, retry } = useMediaFault(src, VIDEO_WORDS);
+  // Loaded only when played, one video at a time on the page, a question's too (issue #744, oneVideo.ts).
+  const one = useOneVideo();
   if (fault) return <MediaFaultView fault={fault} download={`${src}&download=1`} onRetry={retry} />;
   return (
     <>
       {noPicture && <p className="error">{NO_PICTURE}</p>}
       <video
-        key={round}
+        key={`${round}.${one.generation}`}
+        ref={one.ref}
         src={src}
         className="project-video"
         controls
-        preload="metadata"
+        preload="none"
         playsInline
+        onPlay={one.onPlay}
         aria-label={props.path}
         onError={onError}
         // A picture the browser can't decode often still loads, with the sound and no size; say so rather than show black.
