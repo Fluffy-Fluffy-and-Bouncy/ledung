@@ -1961,6 +1961,8 @@ button.settings-menu-item.danger { color: var(--danger); }
 .flow-block-runs { color: var(--s2); font-weight: 600; }
 .flow-block-top { display: flex; justify-content: space-between; align-items: center; }
 .flow-kind { font-size: 10px; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); }
+/* A block whose session runs on another agent than the project's (#751): its agent's name, in the top row. */
+.flow-block-agent { font-size: 10px; line-height: 14px; padding: 0 5px; border: 1px solid currentColor; border-radius: 4px; color: var(--accent); white-space: nowrap; }
 .flow-block-title { display: block; font-weight: 600; font-size: 13px; margin: 0.1rem 0; }
 .flow-block-actor, .flow-block-brief, .flow-list-arrow { display: block; color: var(--muted); font-size: 11px; }
 /* A block's brief and the overlays that amend it (#318), on one line. */

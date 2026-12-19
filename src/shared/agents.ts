@@ -29,6 +29,14 @@ export interface AgentDef {
   /** Its sessions can be a project's workers; container projects too. */
   readonly workers: boolean;
   readonly containers: boolean;
+  /**
+   * Its own model names, as a pattern (issue #751): a workflow block that names one of them on another agent is refused,
+   * so the model never reaches an agent that doesn't have it. A name no agent's pattern takes is left to the agent;
+   * none: no name is known to be its.
+   */
+  readonly models?: string;
+  /** The tool another agent's session hands it a bounded job with (Codex's codex_job, #573), and which agents have it. */
+  readonly job?: { tool: string; from: readonly string[] };
 }
 
 export const AGENTS = [
@@ -37,6 +45,8 @@ export const AGENTS = [
     program: { key: 'claudeExecutable', default: 'installed', value: '"installed", "bundled" or a full path to Claude Code' },
     signIn: { link: 'accounts', where: 'Settings → Claude & usage → Accounts', how: "this computer's own Claude login is enough to start; more accounts are other subscriptions, each signed in once with the command the page shows" },
     workers: true, containers: true,
+    // Its aliases (opus, sonnet, haiku, fable, opusplan, with a [1m] or such after) and its full ids (claude-…).
+    models: '^(?:claude-|opus|sonnet|haiku|fable)',
   },
   {
     id: 'codex', name: 'Codex', maker: 'OpenAI', on: { key: 'codex', field: 'enabled', default: false },
@@ -44,6 +54,9 @@ export const AGENTS = [
     home: { key: 'codex', field: 'home', value: "a full path to Codex's sign-in folder (CODEX_HOME), or null for the Codex account Ledung makes" },
     signIn: { link: 'accounts', where: 'Settings → Claude & usage → Accounts → Codex', how: "one Codex account per computer: Add Codex account, then sign in with Codex's own login in their own terminal (the page shows the command)" },
     workers: true, containers: false,
+    // OpenAI's names: gpt-…, the o-series (o3, o4-mini), codex-….
+    models: '^(?:gpt-|o\\d|codex-)',
+    job: { tool: 'codex_job', from: ['claude'] },
   },
 ] as const satisfies readonly AgentDef[];
 
@@ -69,4 +82,18 @@ export function agentOn(config: Record<string, unknown>, agent: AgentDef): boole
 /** An agent's name by its id; an id this Ledung doesn't know, as it is. */
 export function agentName(id: string, agents: readonly AgentDef[] = AGENTS): string {
   return agents.find((a) => a.id === id)?.name ?? id;
+}
+
+/** An agent by its id; undefined for one this Ledung doesn't know. */
+export function agentById(id: string, agents: readonly AgentDef[] = AGENTS): AgentDef | undefined {
+  return agents.find((a) => a.id === id);
+}
+
+/**
+ * The agents a model name is known to be of (issue #751): those whose own names take it, and those that offer it here
+ * (`offered`, by agent id: Codex's model/list). Empty: no agent claims it, so nothing can be said about it.
+ */
+export function modelAgents(model: string, offered: Readonly<Record<string, readonly string[]>> = {}, agents: readonly AgentDef[] = AGENTS): string[] {
+  const m = model.trim();
+  return agents.filter((a) => (a.models !== undefined && new RegExp(a.models, 'i').test(m)) || (offered[a.id] ?? []).includes(m)).map((a) => a.id);
 }

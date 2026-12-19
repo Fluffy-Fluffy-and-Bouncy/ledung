@@ -96,6 +96,11 @@ export interface FlowSubstep {
   /** How the subagent acts, as a block's brief: "briefs/reviewer.md" makes it a reviewer. */
   brief?: string;
   model?: string;
+  /**
+   * The agent the subagent runs on (#751), an id of src/shared/agents.ts; none: its block's. Another agent than the
+   * block's only where the block's can hand it a job (a Claude Code session gives Codex one with codex_job).
+   */
+  agent?: string;
   /** None: when the block's work is done. */
   when?: (typeof SUBSTEP_WHEN)[number];
   outcomes?: FlowSubstepOutcome[];
@@ -114,6 +119,11 @@ export interface FlowBlock {
   /** For a session: the model and session profile it starts with, by name. */
   model?: string;
   profile?: string;
+  /**
+   * For a session (#751): the agent it runs on, an id of src/shared/agents.ts ("claude", "codex"). None: a continued
+   * block's is the agent of the block that started its session, a new session's the project's worker agent (#598).
+   */
+  agent?: string;
   /** How the one doing the step acts, as markdown inside the workflow folder: "briefs/builder.md" makes a builder. Blocks may share one. "folder:…" is in the folder the workflow folder is in (ledung#111). */
   brief?: string;
   /** The subagents its one starts, in the order they run (#322). */

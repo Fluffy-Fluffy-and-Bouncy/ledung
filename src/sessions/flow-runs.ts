@@ -9,7 +9,8 @@ import { makeWorktree, removeWorktree, type WorktreeHost } from './run-worktrees
 import { checkSaid, runCheck, type CheckCommand, type CheckResult } from './outcome-check.ts';
 import { FLOW_CHECK_SECONDS } from '../config.ts';
 import { decideStep, OPEN_STATES, outcomeList, runLabel, startBlock, type FlowRun, type RunBranch, type RunFork, type RunRefusal, type RunStep } from '../shared/flow-run.ts';
-import { inFolder, sessionOf } from '../shared/flow-check.ts';
+import { agentOf, blockAgentProblems, inFolder, sessionOf, type FlowAgents } from '../shared/flow-check.ts';
+import { agentById, agentName, DEFAULT_AGENT } from '../shared/agents.ts';
 import { exercisedLine } from '../platform/exercised.ts';
 import { ACCEPTED, CHANGES_NEEDED, optionAnswer, ownDecision, questionText, stepTier, type QuestionDetails, type QuestionOption, type QuestionRun } from '../shared/questions.ts';
 import { isRequest, movingAnswer } from '../shared/requests.ts';
@@ -33,6 +34,8 @@ export interface BlockSessionStart {
   task: string;
   model?: string;
   profile?: string;
+  /** The agent it runs on (#751), checked by the run: the block's, else the project's worker agent. */
+  agent?: string;
   runBlock: RunBlock;
   /** The run's worktree, where the session works (part 3f); none: the project folder. */
   cwd?: string;
@@ -59,6 +62,11 @@ export interface FlowRunsPorts {
   tell(sessionId: string, text: string): void;
   /** The project's runs changed: the page is told. */
   changed(project: string): void;
+  /**
+   * What the agent checks know of the project and this computer, read now (#751). Left out: a block naming no agent
+   * runs on Claude Code, and every agent counts as on.
+   */
+  agents?(project: string): FlowAgents;
   /** Starts a block's session (part 3b); throws with the reason. */
   startSession(s: BlockSessionStart): Promise<SessionInfo>;
   /** Hands a session the next block: in its inbox, resumed first if it ended; throws when it can't be. */
@@ -122,6 +130,19 @@ function briefPlace(folder: string, brief: string): string {
 
 /** EXERCISED #142 is logged once per run of Ledung, not per step. */
 let exercised142 = false;
+/**
+ * A block refused for its agent (#751): not something the coordinator may do in its place, as that would run the step
+ * on another agent (self-check, finding 1).
+ */
+class AgentRefusal extends Error {}
+
+/** What the coordinator may do when Ledung could not do a block's step. */
+const nextOf = (e: unknown): string => (e instanceof AgentRefusal
+  ? "Don't do the step yourself or on another agent: switch the agent on or change the block's agent in the flow, then start the work again, or stop the run."
+  : 'Do the step yourself, or stop the run.');
+
+/** EXERCISED #751 too: a block's session started on an agent other than Claude Code. */
+let exercised751 = false;
 
 /** flow_start's and start_run's input. */
 export interface StartArgs {
@@ -969,8 +990,11 @@ export class FlowRuns {
         const s = await this.blockSession(flows, run, flow, block, handoff);
         return `At ${at}: ${s}. Ledung tells you when it finishes a turn. ${outs} ${report}`;
       }
+      // The coordinator's own step (#751, self-check finding 2): its sub-steps' agents are checked now too.
+      const wrong = blockAgentProblems(flow, block, this.p.agents?.(run.project)).filter((p) => !p.hint);
+      if (wrong.length) throw new AgentRefusal(wrong.map((p) => p.message).join(' '));
     } catch (e) {
-      return `At ${at}, but Ledung could not do it: ${(e as Error).message} Do the step yourself, or stop the run. ${outs} ${report}`;
+      return `At ${at}, but Ledung could not do it: ${(e as Error).message} ${nextOf(e)} ${outs} ${report}`;
     }
     const brief = await this.briefOf(flows, block);
     const subs = block.substeps?.length ? `\n\n${this.substepsLine(flows, block)}` : '';
@@ -1038,7 +1062,7 @@ export class FlowRuns {
       try {
         return `${at}: ${await this.blockSession(flows, run, flow, block, handoff)}. ${outs}`;
       } catch (e) {
-        return `${at}, but Ledung could not do it: ${(e as Error).message} Do the step yourself, or stop the run. ${outs}`;
+        return `${at}, but Ledung could not do it: ${(e as Error).message} ${nextOf(e)} ${outs}`;
       }
     }
     // A person, a wait, a Run flow block inside a branch is not run by Ledung yet: it holds one question and one wait per
@@ -1118,8 +1142,11 @@ export class FlowRuns {
       : `The brief: read ${where}.`;
   }
 
-  private substepsLine(flows: ProjectFlows, block: FlowBlock): string {
+  /** `agent`: the one the block's session runs on, so a sub-step on another agent is said as a job handed to it (#751). */
+  private substepsLine(flows: ProjectFlows, block: FlowBlock, agent?: string): string {
     const subs = (block.substeps ?? []).map((sub) => {
+      const def = sub.agent === undefined || sub.agent === agent ? undefined : agentById(sub.agent);
+      const job = def?.job ? `, on ${def.name}: hand it over with the ${def.job.tool} tool` : def ? `, on ${def.name}` : '';
       const outs = (sub.outcomes ?? []).map((o) => `"${o.word}"${o.times ? ` (${ordinal(o.times)} time)` : ''} → ${o.to}`).join(', ');
       // Named where it is, as the block's own brief is: the subagent has no workflow folder to look in (ledung#142).
       const brief = sub.brief ? `, brief ${briefPlace(flows.folder, sub.brief)}` : '';
@@ -1127,7 +1154,7 @@ export class FlowRuns {
         exercised142 = true;
         exercisedLine('EXERCISED #142 sub-step brief named with its folder');
       }
-      return `- ${sub.title} (${sub.kind}, when ${sub.when ?? 'done'}${sub.model ? `, model ${sub.model}` : ''}${brief})${outs ? `: ${outs}` : ''}`;
+      return `- ${sub.title} (${sub.kind}, when ${sub.when ?? 'done'}${sub.model ? `, model ${sub.model}` : ''}${job}${brief})${outs ? `: ${outs}` : ''}`;
     });
     // Part 3d: four reviewers at once, say; their results come back as one report.
     return block.parallel
@@ -1136,7 +1163,7 @@ export class FlowRuns {
   }
 
   /** The step for a block's session: which run and block, the brief, the sub-steps, the handoff, the words to end with. */
-  private async handoffText(flows: ProjectFlows, run: FlowRun, block: FlowBlock, handoff: Handoff): Promise<string> {
+  private async handoffText(flows: ProjectFlows, run: FlowRun, block: FlowBlock, handoff: Handoff, agent?: string): Promise<string> {
     const words = [...new Map((block.outcomes ?? []).map((o) => [endingKey(o.word), o.word])).values()];
     const flow = flows.flows.get(run.flow);
     const titleOf = (id: string) => flow?.blocks.find((b) => b.id === id)?.title ?? id;
@@ -1149,7 +1176,7 @@ export class FlowRuns {
       // #193: a branch's session knows the others run beside it.
       branchOf ? `This is the "${branchOf.word}" branch of the fork "${titleOf(branchOf.fork)}": its other branches (${others}) run at the same time, each in its own step.` : '',
       await this.briefOf(flows, block),
-      block.substeps?.length ? this.substepsLine(flows, block) : '',
+      block.substeps?.length ? this.substepsLine(flows, block, agent) : '',
       handoff ? `What "${handoff.from}" handed on:\n\n${handoff.text}` : '',
       words.length ? `When you are done, end your report with how it went, one of: ${words.map((w) => `"${w}"`).join(', ')}. Your coordinator reads it and decides.` : '',
     ].filter(Boolean).join('\n\n');
@@ -1157,7 +1184,13 @@ export class FlowRuns {
 
   /** A new session for the block, or the session it continues, given the step; recorded on the run. */
   private async blockSession(flows: ProjectFlows, run: FlowRun, flow: Flow, block: FlowBlock, handoff: Handoff): Promise<string> {
-    const text = await this.handoffText(flows, run, block, handoff);
+    // #751: the block's agent checked again now, as the flow check does: one switched off since the flow was saved is
+    // refused here, never run on another agent in its place.
+    const agents = this.p.agents?.(run.project);
+    const wrong = blockAgentProblems(flow, block, agents).filter((p) => !p.hint);
+    if (wrong.length) throw new AgentRefusal(`${wrong.map((p) => p.message).join(' ')} Nothing was started.`);
+    const agent = agentOf(flow, block, agents?.default ?? DEFAULT_AGENT);
+    const text = await this.handoffText(flows, run, block, handoff, agent);
     const runBlock: RunBlock = { run: run.id, block: block.id, runTitle: run.title, blockTitle: block.title, flow: run.flow };
     // The session that ran the block it continues, or the one that started that chain (Fix continues Build); in a flow
     // handed its caller's session (part 3d), a new-session block continues that one.
@@ -1168,6 +1201,11 @@ export class FlowRuns {
       ? run.sessions[block.continues ?? ''] ?? run.sessions[sessionOf(flow, block.id) ?? ''] ?? handed
       : handed;
     if (own && this.p.getSession(own)) {
+      // A session keeps its agent (#751): a block that names another one doesn't get it, whoever's session it is (the
+      // caller's handed one too, which the flow check can't see).
+      const named = block.agent ?? (block.runs === 'continue' ? flow.blocks.find((b) => b.id === sessionOf(flow, block.id))?.agent : undefined);
+      const has = this.p.getSession(own)!.provider ?? DEFAULT_AGENT;
+      if (named !== undefined && named !== has) throw new AgentRefusal(`"${block.title}" runs on ${agentName(named)}, but the session it would continue, "${this.p.getSession(own)!.title}" (${own}), runs on ${agentName(has)}: a session keeps its agent. Nothing was handed on.`);
       // A fresh context first, when the block says so (part 3f): compacted, or cleared with the step as its handoff.
       await this.p.continueSession(own, text, runBlock, block.runs === 'continue' && block.context ? { context: block.context, by: run.coordinator } : undefined);
       this.p.runs.update(run.id, { sessions: { ...run.sessions, [block.id]: own } }, this.now());
@@ -1182,7 +1220,8 @@ export class FlowRuns {
     const from = block.runs === 'continue' ? flow.blocks.find((b) => b.id === sessionOf(flow, block.id)) ?? block : block;
     const s = await this.p.startSession({
       project: run.project, coordinator: run.coordinator, title: short(`${block.title}: ${run.title}`, 80), task: text,
-      model: block.model ?? from.model, profile: block.profile ?? from.profile, runBlock,
+      // With nothing known of agents (no port), none is given, and the session starts on Claude Code as before.
+      model: block.model ?? from.model, profile: block.profile ?? from.profile, ...(agents ? { agent } : {}), runBlock,
       ...(run.worktree ? { cwd: run.worktree.path } : {}),
     });
     // The block's session from an earlier round has done its part: stopped, unless another block of the run still uses
@@ -1196,8 +1235,14 @@ export class FlowRuns {
     }
     this.p.runs.update(run.id, { sessions: { ...run.sessions, [block.id]: s.id } }, this.now());
     this.p.changed(run.project);
+    // Its agent said when it isn't Claude Code, as a person reads the session list (#751).
+    const on = s.provider && s.provider !== DEFAULT_AGENT ? ` on ${agentName(s.provider)}` : '';
+    if (on && !exercised751) {
+      exercised751 = true;
+      exercisedLine(`EXERCISED #751 block session started on ${s.provider}`);
+    }
     const settings = [s.requestedModel ? `model ${s.requestedModel}` : '', s.profile ? `profile ${s.profile}` : ''].filter(Boolean).join(', ');
-    return `Ledung started session "${s.title}" (${s.id})${settings ? ` with ${settings}` : ''}${block.runs === 'continue' ? `, as no session of "${from.title}" was there to continue` : ''}${replaced}`;
+    return `Ledung started session "${s.title}" (${s.id})${on}${settings ? ` with ${settings}` : ''}${block.runs === 'continue' ? `, as no session of "${from.title}" was there to continue` : ''}${replaced}`;
   }
 
   /**

@@ -7,17 +7,19 @@ import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import { Background, Controls, MarkerType, ReactFlow, type Edge, type Node } from '@xyflow/react';
 import '@xyflow/react/dist/style.css';
 import { api } from '../api.ts';
-import { DEFAULT_FLOW, FLOW_FILE, type Flow, type FlowBlock, type FlowEntry, type FlowView } from '../../../src/shared/flow.ts';
+import { DEFAULT_FLOW, FLOW_FILE, runsSession, type Flow, type FlowBlock, type FlowEntry, type FlowView } from '../../../src/shared/flow.ts';
 import { actorLine, arrowsFrom, flowLine, frameOf, KIND_LABEL, layoutFlow, outcomeHandles, readingOrder, substepText, type FlowLayout } from '../flowLayout.ts';
 import { amendedBy, newDraft, single, withOrigin, workspaceFromView, workspaceWrites, type Workspace } from '../flowEdit.ts';
 import { originName, withoutRepo } from '../../../src/shared/flow-origin.ts';
 import { OriginLine } from './OriginLine.tsx';
-import { ARROW_COLOUR, continueHandles, EDGE_TYPES, FlowMiniMap, FlowTabs, frameColour, frameNode, lightArrows, NODE_TYPES, useEscapeClears, useMeasured, useNarrow, useOpeningView, useRefitOnResize, withLabelSpots, type BlockData } from './FlowDiagram.tsx';
+import { agentMark, ARROW_COLOUR, continueHandles, EDGE_TYPES, FlowMiniMap, FlowTabs, frameColour, frameNode, lightArrows, NODE_TYPES, useEscapeClears, useMeasured, useNarrow, useOpeningView, useRefitOnResize, withLabelSpots, type BlockData } from './FlowDiagram.tsx';
+import { agentOf, type FlowAgents } from '../../../src/shared/flow-check.ts';
+import { AGENTS, agentName, DEFAULT_AGENT } from '../../../src/shared/agents.ts';
 import { FlowBuilder } from './FlowBuilder.tsx';
 import { Markdown } from './Markdown.tsx';
 import { usePaneWidth } from './PaneResizer.tsx';
 import type { FlowRun } from '../../../src/shared/flow-run.ts';
-import type { SessionInfo } from '../../../src/shared/protocol.ts';
+import type { CodexStatus, SessionInfo } from '../../../src/shared/protocol.ts';
 import { RunsPanel } from './FlowRuns.tsx';
 import { blockRuns, followLine, openRun, pinCounts, runPath, type RunMarks } from '../flowRuns.ts';
 
@@ -35,12 +37,14 @@ const flowTitles = (flows: readonly FlowEntry[]) => (name: string): string | und
   return f ? f.flow?.title ?? f.name : undefined;
 };
 
-export function Diagram({ flow, layout, texts, selected, lit: lighting, onSelect, onClear, narrow, flowTitle, marks, fit = false, still = false }: {
+export function Diagram({ flow, layout, texts, selected, lit: lighting, onSelect, onClear, narrow, flowTitle, marks, agents, fit = false, still = false }: {
   flow: Flow; layout: FlowLayout; texts: Record<string, string>; selected: string | null; onSelect: (id: string) => void; narrow: boolean; flowTitle: (name: string) => string | undefined; marks: RunMarks;
   /** Clears the selected block (#124): a click on empty space, or Esc. */
   onClear?: () => void;
   /** The block whose arrows are lit, when it isn't the selected one (the Workflow pane's own block is marked, not lit). */
   lit?: string | null;
+  /** What the page knows of the project's agents (#751): a block on another agent than the project's is marked. None: no marks. */
+  agents?: FlowAgents;
   /** Opened fitted whatever its size: a before and after side by side are read as shapes (part 3e). */
   fit?: boolean;
   /** Doesn't take a swipe or the wheel, so the page around it scrolls (a proposal's review on a phone, part 3e). */
@@ -56,7 +60,7 @@ export function Diagram({ flow, layout, texts, selected, lit: lighting, onSelect
     ...layout.blocks.map(({ block, x, y }): Node<BlockData> => ({
       id: block.id, type: 'block', position: { x, y }, ...(sizes[block.id] ? { measured: sizes[block.id] } : {}),
       data: {
-        block, hasBrief: !!block.brief && texts[block.brief] !== undefined, selected: block.id === selected, overlays: amended.get(block.id), runsFlow: flowLine(block, flowTitle), ...(block.continues ? { continuesTitle: title(block.continues) } : {}),
+        block, hasBrief: !!block.brief && texts[block.brief] !== undefined, selected: block.id === selected, overlays: amended.get(block.id), runsFlow: flowLine(block, flowTitle), agent: agentMark(flow, block, agents), ...(block.continues ? { continuesTitle: title(block.continues) } : {}),
         // The runs in it, its counted pins' progress and the chosen run's path (part 3c).
         runs: marks.at.get(block.id), counts: marks.counts.get(block.id), path: marks.path.get(block.id),
       },
@@ -109,7 +113,7 @@ export function Diagram({ flow, layout, texts, selected, lit: lighting, onSelect
   );
 }
 
-function BlockList({ flow, layout, texts, onSelect, flowTitle, marks }: { flow: Flow; layout: FlowLayout; texts: Record<string, string>; onSelect: (id: string) => void; flowTitle: (name: string) => string | undefined; marks: RunMarks }) {
+function BlockList({ flow, layout, texts, onSelect, flowTitle, marks, agents }: { flow: Flow; layout: FlowLayout; texts: Record<string, string>; onSelect: (id: string) => void; flowTitle: (name: string) => string | undefined; marks: RunMarks; agents: FlowAgents }) {
   const title = titles(flow);
   // A frame's title (#446) above the first of its blocks in the list, when the one before was in no frame or another.
   const frames = frameOf(layout.blocks, flow.frames);
@@ -124,6 +128,7 @@ function BlockList({ flow, layout, texts, onSelect, flowTitle, marks }: { flow: 
         <li>
           <button className={`flow-list-item kind-${b.kind}${marks.path.get(b.id) ? ` on-path ${marks.path.get(b.id)}` : ''}`} onClick={() => onSelect(b.id)}>
             <span className="flow-block-top"><span className="flow-kind">{KIND_LABEL[b.kind]}</span>
+              {agentMark(flow, b, agents) && <span className="flow-block-agent" title={`Its session runs on ${agentMark(flow, b, agents)}, not on the project's worker agent`}>{agentMark(flow, b, agents)}</span>}
               {(marks.at.get(b.id) ?? []).map((r) => <span key={r.id} className={`flow-run-marker${r.waiting ? ' waiting' : ''}`} title={r.title}>● {r.label}</span>)}</span>
             <span className="flow-block-title">{b.title}</span>
             {actorLine(b, title) && <span className="flow-block-actor">{actorLine(b, title)}</span>}
@@ -156,7 +161,7 @@ function Brief({ file, texts, open = false }: { file: string; texts: Record<stri
 }
 
 /** The selected block: who runs it, where its arrows go, its sub-steps and its brief; for a Run flow block, the flow it runs. */
-function BlockPanel({ block, flow, layout, texts, onBlock, onClose, flowTitle, onFlow }: { block: FlowBlock; flow: Flow; layout: FlowLayout; texts: Record<string, string>; onBlock: (id: string) => void; onClose: () => void; flowTitle: (name: string) => string | undefined; onFlow: (name: string) => void }) {
+function BlockPanel({ block, flow, layout, texts, onBlock, onClose, flowTitle, onFlow, agents }: { block: FlowBlock; flow: Flow; layout: FlowLayout; texts: Record<string, string>; onBlock: (id: string) => void; onClose: () => void; flowTitle: (name: string) => string | undefined; onFlow: (name: string) => void; agents: FlowAgents }) {
   const amended = flow.overlays.filter((o) => o.blocks.includes(block.id));
   const title = titles(flow);
   const continuedBy = flow.blocks.filter((b) => b.runs === 'continue' && b.continues === block.id);
@@ -170,6 +175,8 @@ function BlockPanel({ block, flow, layout, texts, onBlock, onClose, flowTitle, o
       {block.kind === 'flow' && (block.flow !== undefined && flowTitle(block.flow) !== undefined
         ? <p>Starts the flow <button className="link" onClick={() => onFlow(block.flow!)}>{flowTitle(block.flow)}</button> for a piece of work of its own and waits for it to end; the word it ends with is this block's outcome.</p>
         : <p className="flow-problem-inline">{flowLine(block, flowTitle)}.</p>)}
+      {/* #751: the agent its session runs on, and whether it is the project's own. */}
+      {runsSession(block) && <p className="muted">Runs on {agentName(agentOf(flow, block, agents.default))}{agentOf(flow, block, agents.default) === agents.default ? ", the project's worker agent" : `, not the project's worker agent (${agentName(agents.default)})`}.</p>}
       {block.runs === 'continue' && block.continues && <p className="muted">Runs in the session of <button className="link" onClick={() => onBlock(block.continues!)}>{title(block.continues)}</button>, which knows the work.</p>}
       {continuedBy.length > 0 && <p className="muted">Its session goes on in {continuedBy.map((b, i) => <span key={b.id}>{i ? ', ' : ''}<button className="link" onClick={() => onBlock(b.id)}>{b.title}</button></span>)}.</p>}
       {arrowsFrom(layout, block.id).length > 0 && <ul className="flow-panel-arrows">{arrowsFrom(layout, block.id).map((l, i) => <li key={i}>{l}</li>)}</ul>}
@@ -253,8 +260,10 @@ function notEditable(view: FlowView): string | null {
   return null;
 }
 
-export function WorkflowView({ project, profiles, onSettings, shownFlow, onShowFlow, onRenamedFlow, liveRuns, connected = 0, sessions }: {
+export function WorkflowView({ project, profiles, projectAgent, container = false, codex, onSettings, shownFlow, onShowFlow, onRenamedFlow, liveRuns, connected = 0, sessions }: {
   project: string; profiles: string[]; onSettings: () => void;
+  /** The project's worker agent (#598, none: Claude Code), whether it runs in a container, and Codex here (#751). */
+  projectAgent?: string | null; container?: boolean; codex?: CodexStatus;
   /** The project's runs as the live connection last sent them (part 3c); none yet: those read on opening. */
   liveRuns?: FlowRun[];
   /** The live connection's hellos: a reconnect reads the runs again (review of 3c). */
@@ -267,6 +276,16 @@ export function WorkflowView({ project, profiles, onSettings, shownFlow, onShowF
    */
   shownFlow: string | null; onShowFlow: (name: string) => void; onRenamedFlow: (name: string) => void;
 }) {
+  // #751: what the agent checks, fields and marks know, the same object while it stays so (the builder's live checks
+  // are kept by it). The page knows Codex's switch only; an agent that is always on is on.
+  const codexOn = !!codex?.enabled;
+  const codexModels = (codex?.models ?? []).map((m) => m.id).join('\n');
+  const agents = useMemo<FlowAgents>(() => ({
+    default: projectAgent ?? DEFAULT_AGENT,
+    on: AGENTS.filter((a) => a.on === 'always' || (a.id === 'codex' && codexOn)).map((a) => a.id),
+    models: { codex: codexModels ? codexModels.split('\n') : [] },
+    container,
+  }), [projectAgent, container, codexOn, codexModels]);
   const [view, setView] = useState<FlowView | null>(null);
   const side = usePaneWidth<HTMLElement>('flow-panel');
   const [error, setError] = useState<string | null>(null);
@@ -353,7 +372,7 @@ export function WorkflowView({ project, profiles, onSettings, shownFlow, onShowF
   if (view && editing) {
     return (
       <FlowBuilder
-        project={project} view={view} initial={editing} shown={shownName} onShowFlow={onShowFlow} onRenamedFlow={onRenamedFlow} profiles={profiles} narrow={narrow}
+        project={project} view={view} initial={editing} shown={shownName} onShowFlow={onShowFlow} onRenamedFlow={onRenamedFlow} profiles={profiles} agents={agents} narrow={narrow}
         onCancel={() => setEditing(null)}
         onSaved={(v, files, shownThen) => {
           setView(v);
@@ -465,13 +484,13 @@ export function WorkflowView({ project, profiles, onSettings, shownFlow, onShowF
               </div>
             )}
             {showDiagram
-              ? <Diagram key={`${view.project}:${shown?.name}`} flow={flow!} layout={layout} texts={view.texts} selected={selected} onSelect={choose} onClear={() => select(null)} narrow={narrow} flowTitle={flowTitle} marks={marks} />
-              : <BlockList flow={flow!} layout={layout} texts={view.texts} onSelect={choose} flowTitle={flowTitle} marks={marks} />}
+              ? <Diagram key={`${view.project}:${shown?.name}`} flow={flow!} layout={layout} texts={view.texts} selected={selected} onSelect={choose} onClear={() => select(null)} narrow={narrow} flowTitle={flowTitle} marks={marks} agents={agents} />
+              : <BlockList flow={flow!} layout={layout} texts={view.texts} onSelect={choose} flowTitle={flowTitle} marks={marks} agents={agents} />}
           </div>
           {side.handle}
           <aside className="flow-panel" ref={side.ref}>
             {block
-              ? <BlockPanel block={block} flow={flow!} layout={layout} texts={view.texts} onBlock={select} onClose={() => select(null)} flowTitle={flowTitle} onFlow={show} />
+              ? <BlockPanel block={block} flow={flow!} layout={layout} texts={view.texts} onBlock={select} onClose={() => select(null)} flowTitle={flowTitle} onFlow={show} agents={agents} />
               : managerShown
                 ? <ManagerPanel flow={view.flow!} texts={view.texts} onClose={() => setManager(false)} />
                 : <>
