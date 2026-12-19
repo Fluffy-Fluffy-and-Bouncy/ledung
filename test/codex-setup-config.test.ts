@@ -209,9 +209,10 @@ test('#754: a refused Codex start names every problem it can see at once, and ru
   });
   // Only its version was asked: no sign-in on an untested version, and no sandbox run with the person's config there.
   assert.deepEqual(calls(s.log), ['--version']);
-  // A tested version, signed out, with the person's config: both named; still no sandbox run.
+  // A tested version, signed out, with the person's config: both named; still no sandbox run. Off Windows, so the
+  // Windows sandbox guess (a third problem there, as above) is not part of it (#754's Windows evidence on PR #756).
   fs.rmSync(s.log, { force: true });
-  await assert.rejects(withFake({ log: s.log, mode: 'signed-out' }, () => codexSession({ project: s.project, home: s.home }).internal.codexPreflight()), (e: Error) => {
+  await assert.rejects(withFake({ log: s.log, mode: 'signed-out' }, () => codexSession({ project: s.project, home: s.home, platform: 'linux' }).internal.codexPreflight()), (e: Error) => {
     assert.match(e.message, /^Ledung found 2 problems/);
     assert.match(e.message, /\n1\. Codex is not signed in \(sign-in folder .*\)\. Sign in on this computer with/);
     assert.match(e.message, /\n2\. Codex's own setup in its sign-in folder/);
