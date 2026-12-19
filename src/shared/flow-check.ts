@@ -9,6 +9,7 @@
 import { z } from 'zod';
 import { NAME_COLOURS } from './name-colours.ts';
 import { EARLIER_MAX, ORIGIN_HASH } from './flow-origin.ts';
+import { AGENTS, agentById, agentName, DEFAULT_AGENT, modelAgents } from './agents.ts';
 import { STOPPED_ENDING, BLOCK_KINDS, DEFAULT_FLOW, drawnArrows, endingKey, flowEndings, FLOW_FILE, outcomeName, RUNS, runsSession, SUBSTEP_KINDS, SUBSTEP_TO, SUBSTEP_WHEN, type DrawnArrow, type Flow, type FlowBlock, type FlowProblem } from './flow.ts';
 
 const ID = /^[a-z0-9][a-z0-9-]{0,47}$/;
@@ -99,6 +100,8 @@ const Substep = z.object({
   title: Text(80),
   brief: BriefPath.optional(),
   model: Text(80).optional(),
+  /** #751: any id; checkFlow says when this Ledung doesn't know it, so a flow naming a newer agent still loads. */
+  agent: Id.optional(),
   when: z.enum(SUBSTEP_WHEN, { message: 'is "start", "done" (when the block\'s own work is done) or "brief" (where the brief says)' }).optional(),
   outcomes: z.array(SubstepOutcome).max(20).optional(),
 });
@@ -112,6 +115,8 @@ const Block = z.object({
   continues: Id.optional(),
   model: Text(80).optional(),
   profile: Text(48).optional(),
+  /** #751: the agent its session runs on, any id (see the sub-step's). */
+  agent: Id.optional(),
   brief: BriefPath.optional(),
   substeps: z.array(Substep).max(20).optional(),
   outcomes: z.array(Outcome).max(50).optional(),
@@ -368,9 +373,10 @@ export function machinePathIn(file: string, text: string): FlowProblem | null {
  * nowhere, a session with no brief. `exists` says whether a path inside the workflow folder is a file there;
  * `profiles`, when given, are the session profiles the project's sessions can use; `gated`, the flows a person
  * decides in on every way to their end (personGatedFlows, #447), so a Run flow block running one limits a loop as a
- * person block does.
+ * person block does; `agents`, the project's worker agent and the agents on this computer (#751), without which a block
+ * naming none runs on Claude Code and every agent counts as on.
  */
-export function checkFlow(flow: Flow, exists: (file: string) => boolean, profiles?: readonly string[], gated?: ReadonlySet<string>): FlowProblem[] {
+export function checkFlow(flow: Flow, exists: (file: string) => boolean, profiles?: readonly string[], gated?: ReadonlySet<string>, agents?: FlowAgents): FlowProblem[] {
   const problems: FlowProblem[] = [];
   const add = (at: string, message: string) => problems.push({ at, message });
   const hint = (at: string, message: string) => problems.push({ at, message, hint: true });
@@ -427,7 +433,7 @@ export function checkFlow(flow: Flow, exists: (file: string) => boolean, profile
     if ((b.kind === 'fork' || b.kind === 'join') && b.runs) add(`${at}.runs`, `A ${b.kind} only splits or joins the work; nobody runs it: take "runs" out.`);
     // Part 3d: a wait is on something outside; the manager reports how it came out.
     if (b.kind === 'wait') {
-      for (const f of ['runs', 'continues', 'model', 'profile', 'substeps'] as const) {
+      for (const f of ['runs', 'continues', 'model', 'profile', 'agent', 'substeps'] as const) {
         if (b[f] !== undefined) add(`${at}.${f}`, `"${b.title}" waits on something outside the flow; nobody here runs it: take "${f}" out (its brief may say what it waits for).`);
       }
     }
@@ -462,7 +468,7 @@ export function checkFlow(flow: Flow, exists: (file: string) => boolean, profile
     // A Run flow block (#447): the flow it runs does the step, so nobody here runs it and it has no brief.
     if (b.kind === 'flow') {
       if (b.flow === undefined) add(`${at}.flow`, `The Run flow block "${b.title}" doesn't say which flow it runs: give "flow", the name of one of the project's flows.`);
-      for (const f of ['runs', 'continues', 'model', 'profile', 'brief', 'substeps', 'parallel'] as const) {
+      for (const f of ['runs', 'continues', 'model', 'profile', 'agent', 'brief', 'substeps', 'parallel'] as const) {
         if (b[f] !== undefined) add(`${at}.${f}`, `A Run flow block is done by the flow it runs: take "${f}" out of "${b.title}".`);
       }
     } else if (b.flow !== undefined) add(`${at}.flow`, `Only a Run flow block (kind "flow") runs a flow: take "flow" out, or make "${b.title}" one.`);
@@ -475,6 +481,9 @@ export function checkFlow(flow: Flow, exists: (file: string) => boolean, profile
     if (b.brief && !exists(b.brief)) add(`${at}.brief`, missingBrief(b.brief));
     // By name, as the config and the workflow's profiles file give them (#298): the flow carries no profiles of its own.
     if (b.profile && profiles && !profiles.includes(b.profile)) add(`${at}.profile`, `There is no session profile "${b.profile}" for this project (${profiles.length ? `there are: ${profiles.join(', ')}` : 'it has none'}).`);
+    // #751: only a session runs on an agent of its own (a wait's and a Run flow block's are said above).
+    if (b.agent !== undefined && !runsSession(b) && b.kind !== 'wait' && b.kind !== 'flow') add(`${at}.agent`, `"agent" says which agent a block's session runs on: "${b.title}" runs ${b.runs === 'manager' ? 'as the manager, on the manager\'s own agent' : b.kind === 'person' || b.runs === 'person' ? "as a person's step" : 'as no session'}; take it out, or set "runs" to a new session.`);
+    problems.push(...blockAgentProblems(flow, b, agents));
   }
   const overlayIds = new Set<string>();
   for (const o of flow.overlays) {
@@ -673,6 +682,93 @@ export function sessionOf(flow: Flow, id: string): string | undefined {
     if (b.runs !== 'continue') return undefined;
   }
   return undefined;
+}
+
+/**
+ * What the agent checks need to know of the project and this computer (#751): the agent a block naming none runs on
+ * (the project's worker agent, #598), the agents switched on here, the models an agent offers here beyond its own names
+ * (Codex's model/list, by agent id), and whether the project runs in a container.
+ */
+export interface FlowAgents {
+  default: string;
+  /** None: every agent counts as on (a check with no computer behind it, such as an origin's). */
+  on?: readonly string[];
+  models?: Readonly<Record<string, readonly string[]>>;
+  container?: boolean;
+}
+
+/**
+ * The agent a block's session runs on (#751): its own; for a continued block, that of the block that started its
+ * session, as a session keeps its agent; else `fallback`, the project's worker agent.
+ */
+export function agentOf(flow: Flow, block: FlowBlock, fallback: string): string {
+  if (block.agent !== undefined) return block.agent;
+  const from = block.runs === 'continue' ? sessionOf(flow, block.id) : undefined;
+  return (from === undefined ? undefined : flow.blocks.find((b) => b.id === from)?.agent) ?? fallback;
+}
+
+/**
+ * The agent checks of one block and its sub-steps (#751), which checkFlow runs on every block and a run again when it
+ * reaches the block, so an agent switched off since the flow was saved is refused there too: an agent this Ledung
+ * doesn't know, one switched off here, one that can't run in the project's container, a model of another agent, a
+ * continued session of another agent, and a sub-step on an agent its block's can't hand a job to. Never a fallback.
+ */
+export function blockAgentProblems(flow: Flow, b: FlowBlock, agents?: FlowAgents): FlowProblem[] {
+  const problems: FlowProblem[] = [];
+  const add = (at: string, message: string) => problems.push({ at, message });
+  const at = `blocks.${b.id}`;
+  const fallback = agents?.default ?? DEFAULT_AGENT;
+  const known = AGENTS.map((a) => `${a.name} ("${a.id}")`).join(', ');
+  /** What is wrong with running `agent` here, for `title`; null: nothing. `own`: the block or sub-step names it. */
+  const usable = (agent: string, title: string, own: boolean): string | null => {
+    const def = agentById(agent);
+    const whose = own ? `"${title}" names the agent "${agent}"` : `"${title}" runs on the project's worker agent, "${agent}"`;
+    if (!def) return `${whose}, which this Ledung doesn't know: it knows ${known}.`;
+    if (agents?.on && !agents.on.includes(agent)) return `"${title}" runs on ${def.name}, which is switched off on this computer: switch it on, or give the block another agent. Ledung never runs it on another agent instead.`;
+    if (agents?.container && !def.containers) return `"${title}" runs on ${def.name}, which doesn't run in a container project yet: give it an agent that does.`;
+    return null;
+  };
+  /** A model of another agent than the one it runs on. */
+  const model = (m: string | undefined, agent: string, title: string): string | null => {
+    if (m === undefined) return null;
+    const owners = modelAgents(m, agents?.models);
+    if (!owners.length || owners.includes(agent)) return null;
+    return `"${title}" names the model "${m}", which is ${agentName(owners[0]!)}'s, but runs on ${agentName(agent)}: give a ${agentName(agent)} model, or "agent": "${owners[0]}".`;
+  };
+  if (runsSession(b)) {
+    const agent = agentOf(flow, b, fallback);
+    const wrong = usable(agent, b.title, b.agent !== undefined);
+    if (wrong) add(`${at}.agent`, wrong);
+    const m = wrong ? null : model(b.model, agent, b.title);
+    if (m) add(`${at}.model`, m);
+    // A session keeps its agent: continuing one of another agent would hand the step to the wrong one.
+    const from = b.runs === 'continue' ? sessionOf(flow, b.id) : undefined;
+    const starter = from === undefined || from === b.id ? undefined : flow.blocks.find((x) => x.id === from);
+    if (starter && b.agent !== undefined && agentOf(flow, starter, fallback) !== b.agent) {
+      add(`${at}.agent`, `"${b.title}" runs on ${agentName(b.agent)} but continues the session of "${starter.title}", which runs on ${agentName(agentOf(flow, starter, fallback))}: a session keeps its agent. Take "agent" out, give both the same one, or run "${b.title}" as a new session.`);
+    }
+  }
+  // A sub-step is a subagent of its block's one: on the same agent, or handed as a job to one the block's agent can reach.
+  const blockAgent = runsSession(b) ? agentOf(flow, b, fallback) : undefined;
+  for (const s of b.substeps ?? []) {
+    const sat = `${at}.substeps.${s.id}`;
+    const agent = s.agent ?? blockAgent;
+    if (s.agent !== undefined) {
+      const wrong = usable(s.agent, s.title, true);
+      if (wrong) {
+        add(`${sat}.agent`, wrong);
+        continue;
+      }
+      const def = agentById(s.agent)!;
+      if (blockAgent !== undefined && s.agent !== blockAgent && !def.job?.from.includes(blockAgent)) {
+        add(`${sat}.agent`, `"${s.title}" runs on ${def.name}, but a sub-step is a subagent of its block's one, which runs on ${agentName(blockAgent)}, and ${agentName(blockAgent)} can't hand ${def.name} a job: take "agent" out, or make it a block of its own.`);
+        continue;
+      }
+    }
+    const m = agent === undefined ? null : model(s.model, agent, s.title);
+    if (m) add(`${sat}.model`, m);
+  }
+  return problems;
 }
 
 /**

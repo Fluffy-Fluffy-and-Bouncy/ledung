@@ -7,6 +7,7 @@ import { NAME_COLOURS } from '../../../src/shared/name-colours.ts';
 import { NARROW_QUERY } from '../sidebarSize.ts';
 export { lightArrows } from '../flowLight.ts';
 import { actorLine, blockSize, briefName, KIND_LABEL, labelSpots, openingView, pinnedRoute, roundedPath, SIDE_HANDLE_Y, substepText, type Box, type Point } from '../flowLayout.ts';
+export { agentMark } from '../flowLayout.ts';
 
 export function useNarrow(): boolean {
   const [narrow, setNarrow] = useState(() => typeof matchMedia === 'function' && matchMedia(NARROW_QUERY).matches);
@@ -34,6 +35,8 @@ export type BlockData = {
   onAddOutcome?: () => void;
   /** For a Run flow block (#447): what it runs, in words ("runs Asset"). */
   runsFlow?: string | null;
+  /** The agent its session runs on, by name, when it isn't the project's (#751): marked on the block. */
+  agent?: string;
   /** The runs at this block now (workflow part 3c): a marker each, above the block. */
   runs?: { id: string; label: string; title: string; waiting: boolean }[];
   /** Per outcome, its counted pin's progress, or null (part 3c): "2 of 3" on the pin beside its word. */
@@ -78,6 +81,7 @@ function BlockNode({ data }: NodeProps<Node<BlockData>>) {
       <Handle type="source" position={Position.Left} id="ls" className="h-hidden" style={SIDE} />
       <div className="flow-block-top">
         <span className="flow-kind">{data.start ? '▶ ' : ''}{KIND_LABEL[b.kind]}</span>
+        {data.agent && <span className="flow-block-agent" title={`Its session runs on ${data.agent}, not on the project's worker agent`}>{data.agent}</span>}
         {data.onAddOutcome && <button className="flow-add-pin nodrag" onClick={(e) => { e.stopPropagation(); data.onAddOutcome!(); }} title="Add an outcome: name it in the panel, then drag its pin to the block it leads to" aria-label={`Add an outcome to ${b.title}`}>+ outcome</button>}
       </div>
       <div className="flow-block-title">{b.title}</div>

@@ -8,7 +8,7 @@
 // flows (#447): the builder edits them together as a workspace, one draft each, sharing the rules and texts, so one
 // undo history and one save cover them all.
 import { BLOCK_KINDS, DEFAULT_FLOW, FLOW_FILE, flowFileOf, FLOW_IN_FOLDER, linkedTexts, MANAGER_FILE, RULES_FILE, WRITABLE_FLOW_FILE, type BlockKind, type Flow, type FlowBlock, type FlowFileWrite, type FlowFrame, type FlowOrigin, type FlowOutcome, type FlowOutcomeCheck, type FlowOverlay, type FlowProblem, type FlowSubstep, type FlowTidy, type FlowView, type FlowWorktree } from '../../src/shared/flow.ts';
-import { checkFlow, checkFlowCalls, machinePathIn, parseFlow, personGatedFlows } from '../../src/shared/flow-check.ts';
+import { checkFlow, checkFlowCalls, machinePathIn, parseFlow, personGatedFlows, type FlowAgents } from '../../src/shared/flow-check.ts';
 import { ownCredit } from '../../src/shared/flow-origin.ts';
 import { blockSize, layoutFlow } from './flowLayout.ts';
 
@@ -390,7 +390,7 @@ export function workspaceWrites(ws: Workspace): FlowFileWrite[] {
  * The checks of part 1 on the draft as it would be written, live while editing: the format's, the flow's and the
  * texts'. A field this Ledung doesn't know is kept by the builder rather than left out.
  */
-export function draftProblems(base: DraftBase, draft: Draft, profiles?: readonly string[], gated?: ReadonlySet<string>): FlowProblem[] {
+export function draftProblems(base: DraftBase, draft: Draft, profiles?: readonly string[], gated?: ReadonlySet<string>, agents?: FlowAgents): FlowProblem[] {
   if (!draft.blocks.length) return [{ at: 'blocks', message: 'A flow needs at least one block: drag one from the left.' }];
   const parsed = parseFlow(flowText(base, draft));
   const format = parsed.problems.map((p) => ({ ...p, message: p.message.replace(/[Ii]t is left out\.$/, 'the builder keeps it as it is.') }));
@@ -398,7 +398,7 @@ export function draftProblems(base: DraftBase, draft: Draft, profiles?: readonly
   const exists = (f: string) => draft.texts[f] !== undefined;
   const linked = linkedTexts(parsed.flow);
   const texts = [...(draft.rules === null ? [] : [machinePathIn(RULES_FILE, draft.rules)]), ...linked.map((f) => (draft.texts[f] === undefined ? null : machinePathIn(f, draft.texts[f])))];
-  return [...format, ...checkFlow(parsed.flow, exists, profiles, gated), ...texts.filter((p): p is FlowProblem => p !== null)];
+  return [...format, ...checkFlow(parsed.flow, exists, profiles, gated, agents), ...texts.filter((p): p is FlowProblem => p !== null)];
 }
 
 /** The problems that keep the draft from being saved at all: flow.json would not be a flow. */
@@ -1078,12 +1078,12 @@ export function deleteFlow(ws: Workspace, key: string): Workspace {
 }
 
 /** Each flow's problems, by its key: its own checks and those between the flows (#447). */
-export function workspaceProblems(ws: Workspace, profiles?: readonly string[]): Map<string, FlowProblem[]> {
+export function workspaceProblems(ws: Workspace, profiles?: readonly string[], agents?: FlowAgents): Map<string, FlowProblem[]> {
   const parsed = ws.flows.map((f) => ({ f, flow: f.draft.blocks.length ? parseFlow(flowText(f.base, f.draft)).flow : null }));
   const all = new Map(parsed.map(({ f, flow }) => [f.name, flow]));
   // A Run flow block whose flow a person decides in limits a loop as a person does (#447).
   const gated = personGatedFlows(all);
-  const each = parsed.map(({ f, flow }) => ({ f, flow, own: draftProblems(f.base, f.draft, profiles, gated) }));
+  const each = parsed.map(({ f, flow }) => ({ f, flow, own: draftProblems(f.base, f.draft, profiles, gated, agents) }));
   const calls = checkFlowCalls(all);
   return new Map(each.map(({ f, own, flow }, i) => [f.key, [
     ...own,

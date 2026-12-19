@@ -6,6 +6,7 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { FLOW_FILE, FLOW_IN_FOLDER, FLOW_TEXT_FILE, MANAGER_FILE, RULES_FILE, type Flow, type FlowFileWrite, type FlowProblem, type FlowView } from '../shared/flow.ts';
 import type { FlowProposal, ProposalFlow, ProposalState } from '../shared/flow-proposal.ts';
+import type { FlowAgents } from '../shared/flow-check.ts';
 import { FileError } from './files.ts';
 import { flowWrites, readFlowView, type FileRead, type FlowPlace } from './flow-files.ts';
 import { sortedJson } from './flow-origin.ts';
@@ -95,7 +96,7 @@ function flowsOf(view: FlowView): ProposalFlow[] {
  * version each replaces (none for a new file), the flows that change, before and after, the texts that change and the
  * problems the checks find in the result. Throws FileError with the reason when it can't be proposed.
  */
-export async function buildProposal(view: FlowView, changes: ProposedChange[], why: string, profiles?: readonly string[]): Promise<Omit<FlowProposal, 'id' | 'project' | 'question' | 'state'>> {
+export async function buildProposal(view: FlowView, changes: ProposedChange[], why: string, profiles?: readonly string[], agents?: FlowAgents): Promise<Omit<FlowProposal, 'id' | 'project' | 'question' | 'state'>> {
   // A project whose folder is a shared workflow's is read-only (ledung#109): its flow is every follower's.
   if (view.readOnly) throw new FileError(view.readOnly);
   if (view.source?.kind === 'workflow') {
@@ -144,7 +145,7 @@ export async function buildProposal(view: FlowView, changes: ProposedChange[], w
   // The builder's own rules for what may be written (#311): the format's files, the limits, a flow.json that is a flow.
   flowWrites(writes);
   if (!after.has(FLOW_FILE)) throw new FileError(`A workflow needs ${FLOW_FILE}, its default flow.`);
-  const result = await readFlowView(view.project, [placeOf(view.saveTo, after)], profiles);
+  const result = await readFlowView(view.project, [placeOf(view.saveTo, after)], profiles, agents);
   const old = flowsOf(view);
   const now = flowsOf(result);
   const changed = (f: ProposalFlow) => writes.some((w) => w.path === f.file);
