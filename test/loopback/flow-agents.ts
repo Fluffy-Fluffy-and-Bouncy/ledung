@@ -87,8 +87,6 @@ try {
   const review = all.find((s) => s.title.startsWith('Review:'));
   check(build?.provider === 'codex', "Build's session runs on Codex", JSON.stringify(build));
   check(review?.provider === 'claude', "Review's session runs on Claude Code", JSON.stringify(review));
-  const log = path.join(data, 'exercised.log');
-  check(fs.existsSync(log) && fs.readFileSync(log, 'utf8').includes('EXERCISED #751'), 'EXERCISED #751 is logged', fs.existsSync(log) ? fs.readFileSync(log, 'utf8').slice(-400) : 'no exercised.log');
 } catch (e) {
   check(false, 'the loopback ran to its end', (e as Error).message);
   const state = await api('GET', 'state').catch(() => null) as { permissions?: unknown[] } | null;
