@@ -2,7 +2,7 @@
 // src/shared/agents.ts); left out, the project's worker agent. The flow check refuses an agent this Ledung doesn't
 // know or that is switched off here, a model of another agent, and continuing a session of another agent, naming the
 // block; a run checks the block again when it gets there and starts its session on that agent, never another one.
-import { test } from 'node:test';
+import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { openDatabase } from '../src/store/database.ts';
 import { Store } from '../src/store/store.ts';
@@ -13,6 +13,17 @@ import { RunStore } from '../src/sessions/run-store.ts';
 import type { Flow, FlowBlock, FlowProblem } from '../src/shared/flow.ts';
 import { agentMark, substepText } from '../web/src/flowLayout.ts';
 import type { ProviderId } from '../src/shared/protocol.ts';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { parseProject } from '../src/config.ts';
+import { flowPlaces, readFlowView } from '../src/sessions/flow-files.ts';
+import { buildProposal } from '../src/sessions/flow-propose.ts';
+import { workspaceFromView, workspaceProblems } from '../web/src/flowEdit.ts';
+import { removeTemp } from './temp.ts';
+
+const temps: string[] = [];
+after(() => temps.forEach(removeTemp));
 
 /** A flow of these blocks, read through the format as a file would be. */
 function flowOf(blocks: unknown[]): Flow {
@@ -220,4 +231,87 @@ test('#751: a run never hands a block to a session of another agent than the one
   const said = await runs.step('manager-1', { run: 'run-1', outcome: 'Changes' });
   assert.match(said, /"Fix" runs on Codex, but the session it would continue, "Build: Cart total" \(block-1\), runs on Claude Code: a session keeps its agent\. Nothing was handed on\./);
   assert.deepEqual(continued, []);
+});
+
+// Test review of PR #752: the agent checks reach every place a flow is checked, the workflow page's read, the builder's
+// live checks and a proposal, each refusing with the block and the agent named (and passing once the agent is on).
+
+/** A project whose default flow has each kind of agent problem, and a second flow with a Codex block. */
+function agentProject(): { dir: string; main: unknown; side: unknown } {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ledung-agents-'));
+  temps.push(dir);
+  const folder = path.join(dir, '.ledung', 'workflow');
+  fs.mkdirSync(path.join(folder, 'flows'), { recursive: true });
+  const main = {
+    version: 1, title: 'Mixed',
+    blocks: [
+      { id: 'build', kind: 'work', title: 'Build', runs: 'new-session', agent: 'codex', outcomes: [{ word: 'PR opened', to: 'review' }] },
+      { id: 'review', kind: 'check', title: 'Review', runs: 'new-session', agent: 'claude', model: 'gpt-5-codex', outcomes: [{ word: 'Approved', to: 'probe' }, { word: 'Changes', to: 'fix' }, { word: 'Changes', times: 3, end: true }] },
+      { id: 'fix', kind: 'work', title: 'Fix', runs: 'continue', continues: 'build', agent: 'claude', outcomes: [{ word: 'Fixed', to: 'review' }] },
+      { id: 'probe', kind: 'work', title: 'Probe', runs: 'new-session', agent: 'gemini', outcomes: [{ word: 'Done', end: true }] },
+    ],
+  };
+  const side = { version: 1, title: 'Side', blocks: [{ id: 'side-build', kind: 'work', title: 'Side build', runs: 'new-session', agent: 'codex', outcomes: [{ word: 'Done', end: true }] }] };
+  fs.writeFileSync(path.join(folder, 'flow.json'), JSON.stringify(main, null, 2));
+  fs.writeFileSync(path.join(folder, 'flows', 'side.json'), JSON.stringify(side, null, 2));
+  return { dir, main, side };
+}
+
+const OFF_HERE: FlowAgents = { default: 'claude', on: ['claude'] };
+/** The agent problems by where they are, each as "at: message", for one flow's list. */
+const agentLines = (problems: readonly FlowProblem[]) => problems.filter((p) => !p.hint && /\.(agent|model)$/.test(p.at)).map((p) => `${p.at}: ${p.message}`).sort();
+
+/** What every path must say with Codex switched off, in the default flow and the side flow. */
+function assertRefusals(mainLines: string[], sideLines: string[], codexOn: boolean): void {
+  const has = (lines: string[], at: string, re: RegExp) => assert.ok(lines.some((l) => l.startsWith(`${at}: `) && re.test(l)), `${at} ${re} in:\n${lines.join('\n')}`);
+  has(mainLines, 'blocks.review.model', /"Review" names the model "gpt-5-codex", which is Codex's, but runs on Claude Code/);
+  has(mainLines, 'blocks.fix.agent', /"Fix" runs on Claude Code but continues the session of "Build", which runs on Codex/);
+  has(mainLines, 'blocks.probe.agent', /"Probe" names the agent "gemini", which this Ledung doesn't know/);
+  const off = /runs on Codex, which is switched off on this computer/;
+  if (codexOn) {
+    // The positive branch: the same read with Codex on finds the other problems but no switched-off one.
+    assert.ok(!mainLines.some((l) => off.test(l)) && !sideLines.some((l) => off.test(l)), mainLines.concat(sideLines).join('\n'));
+    assert.deepEqual(sideLines, []);
+  } else {
+    has(mainLines, 'blocks.build.agent', /"Build" runs on Codex, which is switched off on this computer/);
+    has(sideLines, 'blocks.side-build.agent', /"Side build" runs on Codex, which is switched off on this computer/);
+  }
+}
+
+test('#751: the workflow page\'s read refuses each agent problem in every flow, naming the block and the agent', async () => {
+  const { dir } = agentProject();
+  const project = parseProject({ name: 'shop', runner: 'local', path: dir });
+  for (const [agents, on] of [[OFF_HERE, false], [ON_HERE, true]] as const) {
+    const view = await readFlowView('shop', flowPlaces(project, undefined), undefined, agents);
+    assertRefusals(agentLines(view.problems), agentLines(view.flows.find((f) => f.name === 'side')!.problems), on);
+  }
+});
+
+test('#751: the builder\'s live checks refuse each agent problem in every flow, naming the block and the agent', async () => {
+  const { dir } = agentProject();
+  const view = await readFlowView('shop', flowPlaces(parseProject({ name: 'shop', runner: 'local', path: dir }), undefined));
+  const ws = workspaceFromView(view);
+  assert.ok(ws);
+  for (const [agents, on] of [[OFF_HERE, false], [ON_HERE, true]] as const) {
+    const byFlow = workspaceProblems(ws, undefined, agents);
+    const of = (name: string) => byFlow.get(ws.flows.find((f) => f.name === name)!.key) ?? [];
+    assertRefusals(agentLines(of('main')), agentLines(of('side')), on);
+  }
+});
+
+test('#751: a proposal is checked for agents, refusing each problem with the block and the agent named', async () => {
+  const { dir, main, side } = agentProject();
+  const view = await readFlowView('shop', flowPlaces(parseProject({ name: 'shop', runner: 'local', path: dir }), undefined));
+  // The proposal changes both flows' titles, so both are read again as proposed.
+  const changes = [
+    { file: 'flow.json', text: JSON.stringify({ ...(main as object), title: 'Mixed, proposed' }, null, 2) },
+    { file: 'flows/side.json', text: JSON.stringify({ ...(side as object), title: 'Side, proposed' }, null, 2) },
+  ];
+  for (const [agents, on] of [[OFF_HERE, false], [ON_HERE, true]] as const) {
+    const p = await buildProposal(view, changes, 'Retitle both.', undefined, agents);
+    const sidePrefix = 'flows/side.json: ';
+    const mainLines = agentLines(p.problems.filter((x) => !x.at.startsWith(sidePrefix)));
+    const sideLines = agentLines(p.problems.filter((x) => x.at.startsWith(sidePrefix)).map((x) => ({ ...x, at: x.at.slice(sidePrefix.length) })));
+    assertRefusals(mainLines, sideLines, on);
+  }
 });
