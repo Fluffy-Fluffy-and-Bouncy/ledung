@@ -4275,7 +4275,8 @@ export class SessionManager {
     }
     return projectStatusText({
       project: name, account, endedEarly,
-      signIn: this.helperSignIn(account ?? DEFAULT_ACCOUNT),
+      // A container project's own login is the container's, which the computer's check says nothing about.
+      signIn: project.runner === 'docker' && !account ? { state: 'container' } : this.helperSignIn(account ?? DEFAULT_ACCOUNT),
       manager: manager ? this.statusSession(manager) : null,
       sessions: sessions.map((s) => this.statusSession(s)),
     });

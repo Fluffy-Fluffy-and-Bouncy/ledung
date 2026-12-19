@@ -79,7 +79,7 @@ export interface ProjectStatus {
   /** The account its manager and sessions run on; null: the computer's own login. */
   account: string | null;
   /** That account's sign-in at the page's last check: out (with how to sign it in), in, or not known. */
-  signIn: { state: 'out'; help: string } | { state: 'in' } | { state: 'unknown' };
+  signIn: { state: 'out'; help: string } | { state: 'in' } | { state: 'unknown' } | { state: 'container' };
   /** The manager's own explanation when it ended before it got going (issue #514's words), else null. */
   endedEarly: string | null;
   manager: StatusSession | null;
@@ -93,7 +93,8 @@ function sessionLines(s: StatusSession, why = false): string[] {
   const ended = s.status === 'ended'
     ? `ended${s.endedAt ? ` ${shownTime(s.endedAt)}` : ''}${why ? '' : s.endReason?.trim() ? `: ${withoutSecrets(s.endReason)}` : ', no reason given'}`
     : s.status;
-  const out = [`"${s.title}" (${s.id}): ${ended}${s.neverGotGoing && s.status === 'ended' ? ' (it never got going, so it cannot be resumed)' : ''}`];
+  // A title can be the opening words of its first message, so it is masked as a reason is (code review, finding 1).
+  const out = [`"${withoutSecrets(s.title)}" (${s.id}): ${ended}${s.neverGotGoing && s.status === 'ended' ? ' (it never got going, so it cannot be resumed)' : ''}`];
   for (const l of s.lines) out.push(`  ${shownTime(l.at)} ${withoutSecrets(l.text)}`);
   return out;
 }
@@ -103,8 +104,11 @@ export function projectStatusText(p: ProjectStatus): string {
   const out: string[] = [];
   // Said in every case, so "nothing checked" never reads as signed in (self-check, finding 3).
   const signIn = p.signIn.state === 'out' ? `not signed in at the last check. ${withoutSecrets(p.signIn.help)}`
-    : p.signIn.state === 'in' ? 'signed in at the last check' : 'its sign-in not checked yet';
-  const account = `Account: ${accountName(p.account)}, ${signIn.replace(/\.$/, '')}.`;
+    : p.signIn.state === 'in' ? 'signed in at the last check'
+    : p.signIn.state === 'container' ? "checked in the container when a session starts, which says how to sign in there if it isn't" : 'its sign-in not checked yet';
+  // A container project with no account runs on the container's own login, not the computer's (code review, minor 2).
+  const name = p.signIn.state === 'container' ? "the container's own login" : accountName(p.account);
+  const account = `Account: ${name}, ${signIn.replace(/\.$/, '')}.`;
   if (!p.manager) out.push(`"${p.project}" has no manager yet; start_manager starts one.`);
   else {
     out.push(`Manager ${sessionLines(p.manager, p.manager.status === 'ended' && (!!p.endedEarly || p.manager.neverGotGoing))[0]}`);

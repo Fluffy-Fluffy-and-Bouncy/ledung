@@ -14,7 +14,7 @@ import { SessionManager } from '../src/sessions/manager.ts';
 import { Session } from '../src/sessions/session.ts';
 import { openDatabase } from '../src/store/database.ts';
 import { Store } from '../src/store/store.ts';
-import { isStatusLine, projectStatusText, withoutSecrets } from '../src/sessions/helper-status.ts';
+import { isStatusLine, projectStatusText, shownTime, withoutSecrets } from '../src/sessions/helper-status.ts';
 import { removeTemp } from './temp.ts';
 import { refuseRealSignInStores } from './signin-stores.ts';
 
@@ -127,8 +127,12 @@ test('#758: asked why a manager isn\'t running, the Helper reads the login not s
   t.store.addMessage(dead, 'user', { text: 'CONVERSATION-TEXT from Simon' });
   t.store.addMessage(dead, 'event', { text: 'Allowed under a grant from Simon: deploy --token CMD-SECRET' });
 
+  // Its end pinned well away from its start, so the time shown is the end's and nothing else's (test review, finding 2).
+  const endedAt = Date.UTC(2026, 10, 3, 7, 41);
+  t.store.updateSession(dead, { endedAt });
   const r = await t.run('project_status', { project: 'gen' });
   assert.equal(r.error, false, r.text);
+  assert.ok(r.text.includes(`): ended ${shownTime(endedAt)} (it never got going, so it cannot be resumed)\n`), r.text);
   assert.match(r.text, /^Manager "Manager: gen" \([^)]+\): ended \d{4}-\d\d-\d\d \d\d:\d\d \(it never got going, so it cannot be resumed\)$/m, 'its state and when it ended');
   assert.match(r.text, /^Why: It ended before it got going.*The computer's own login is not signed in here\. Sign it in under Settings → Claude & usage → Accounts/m, 'the login by name, with the sign-in step');
   assert.match(r.text, /^ {2}\d{4}-\d\d-\d\d \d\d:\d\d Could not start: Claude Code is not signed in/m, 'the start error as a status line');
@@ -188,12 +192,16 @@ test('#758: a session\'s end reason is read with its secrets masked', async () =
   const t = await ledung();
   const key = 'sk-ant-api03-Zx9Qw8Er7Ty6Ui5Op4As3Df2Gh1Jk0LzXcVbNm';
   t.store.createSession({ id: 'w1', project: 'gen', runner: 'local', title: 'Build: cart', parentId: null, permissionMode: 'default', role: 'session' });
+  // A title taken from a first message, as Ledung names a new session (code review, finding 1).
+  t.store.createSession({ id: 'w2', project: 'gen', runner: 'local', title: 'deploy with token=ghp_TitleSecret99 to staging', parentId: null, permissionMode: 'default', role: 'session' });
   t.store.updateSession('w1', { status: 'ended', endedAt: Date.now(), endReason: `Claude Code exited with code 1.\nANTHROPIC_API_KEY=${key}` });
   t.store.addMessage('w1', 'event', { text: `Claude Code exited with code 1.\nANTHROPIC_API_KEY=${key}` });
   const r = await t.run('project_status', { project: 'gen' });
   assert.match(r.text, /^- "Build: cart" \(w1\): ended \d{4}-\d\d-\d\d \d\d:\d\d: Claude Code exited with code 1\. ANTHROPIC_API_KEY=••• \(it never got going, so it cannot be resumed\)$/m);
   assert.match(r.text, /^ {4}\d{4}-\d\d-\d\d \d\d:\d\d Claude Code exited with code 1\. ANTHROPIC_API_KEY=•••$/m, 'its status line, masked too');
   assert.ok(!r.text.includes(key), r.text);
+  assert.match(r.text, /^- "deploy with token=••• to staging" \(w2\): /m, 'a title is masked too');
+  assert.ok(!r.text.includes('ghp_TitleSecret99'), r.text);
 });
 
 test('#758: a sign-in never checked is said so, and a replaced manager among the sessions is named as an earlier one', () => {
@@ -208,4 +216,41 @@ test('#758: a sign-in never checked is said so, and a replaced manager among the
   assert.match(text, /^Account: the account "work", its sign-in not checked yet\.$/m);
   assert.match(text, /^- an earlier manager, "Manager: gen" \(m0\): ended .*: Stopped by Simon\.$/m);
   assert.match(text, /^- "Build: cart" \(w1\): idle$/m, 'a worker is not called a manager');
+});
+
+test('#758: a manager that ended after a conversation is said to resume, and start_manager resumes it under the same id', async () => {
+  const t = await ledung();
+  t.signIn.state = 'in';
+  const endedAt = Date.UTC(2026, 10, 4, 9, 15);
+  t.store.createSession({ id: 'mgr', project: 'gen', runner: 'local', title: 'Manager: gen', parentId: null, permissionMode: 'default', role: 'manager' });
+  t.store.updateSession('mgr', { status: 'ended', claudeSessionId: 'cc-mgr', endedAt, endReason: 'Stopped by Simon.' });
+  t.manager.projectStore.setManager('gen', 'mgr');
+  const status = await t.run('project_status', { project: 'gen' });
+  assert.match(status.text, new RegExp(`^Manager "Manager: gen" \\(mgr\\): ended ${shownTime(endedAt)}: Stopped by Simon\\.$`, 'm'), status.text);
+  assert.match(status.text, /^It can be started again with start_manager, which resumes it\.$/m);
+  assert.doesNotMatch(status.text, /never got going/, 'it had a conversation');
+
+  let resumedWith: string | undefined;
+  Session.prototype.start = async function (this: Session) {
+    resumedWith = (this as unknown as { resume?: string }).resume;
+    (this as unknown as { store: Store }).store.updateSession(this.id, { status: 'idle' });
+  };
+  try {
+    const r = await t.run('start_manager', { project: 'gen' });
+    assert.equal(r.error, false, r.text);
+    assert.equal(r.text, 'Started manager "Manager: gen" (mgr) of "gen", resuming its conversation; it is idle.');
+    assert.equal(t.manager.projectStore.get('gen')!.managerId, 'mgr', 'the same manager, not a fresh one');
+    assert.equal(resumedWith, 'cc-mgr', 'its own conversation');
+  } finally {
+    Session.prototype.start = original.start;
+  }
+});
+
+test('#758: a container project with no account is said to run on the container\'s own login, not the computer\'s', () => {
+  const base = { project: 'box', account: null, endedEarly: null, manager: null, sessions: [] };
+  const box = projectStatusText({ ...base, signIn: { state: 'container' } });
+  assert.match(box, /^Account: the container's own login, checked in the container when a session starts/m);
+  assert.doesNotMatch(box, /computer's own login/);
+  // The positive branch: a project on this computer is still the computer's own login.
+  assert.match(projectStatusText({ ...base, signIn: { state: 'in' } }), /^Account: the computer's own login, signed in at the last check\.$/m);
 });
