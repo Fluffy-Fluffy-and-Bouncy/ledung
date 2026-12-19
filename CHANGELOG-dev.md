@@ -9,6 +9,11 @@ together, are in [CHANGELOG.md](CHANGELOG.md). Online: https://projectledung.com
 ([docs/changes/README.md](docs/changes/README.md)); `npm run publish:dev` and `npm run publish:public` fold them in
 here under the version they publish, and push the result to main.
 
+## v7.13 — 2026-12-19 18:47 CET
+- Each workflow block can name the agent its session runs on (`"agent": "codex"` or `"claude"`), so a run can mix them: Codex builds, Claude Code reviews; left out, the project's worker agent (#751)
+- The flow check refuses an agent unknown or switched off on this computer, a model of another agent, and a continued block on another agent than its session's, naming the block; a run checks again at the block and never starts it on another agent instead (#751)
+- The workflow builder sets each block's and sub-step's agent, the block panel names it, and the diagram marks a block whose agent isn't the project's (#751)
+
 ## v7.12 — 2026-12-18 18:51 CET
 - ask_user tells sessions to attach video as H.264 MP4 (or limited-range video), not full-range VP9 WebM, with an example ffmpeg command, since the browser often fails to play full-range VP9 (#747)
 - The side panel opens files of any type as text when they are text, such as .java, .csv or a Makefile, in container projects too; a binary file still says it is not a text file. In a container, a folder or file whose name starts with . or $ still shows only .md, .txt and .log files, so files such as .npmrc or .git/config stay closed (#732)
