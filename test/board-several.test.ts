@@ -14,7 +14,7 @@ import { BoardStore } from '../src/board/store.ts';
 import { ProjectStore } from '../src/projects/store.ts';
 import { FakeBackend, FakeBoard } from '../src/board/fake.ts';
 import { withHeader } from '../src/board/address.ts';
-import { boardPostMark, parseBoardItem } from '../web/src/boardMarks.ts';
+import { boardPostMark, parseBoardItem, postedBoard } from '../web/src/boardMarks.ts';
 import { removeTemp } from './temp.ts';
 
 const A = 'org/team';
@@ -135,10 +135,12 @@ test('board_post: a reply goes to its thread\'s board; a new thread to the board
   await r.poll();
   const sent = () => [r.backends.get(A)!.sent.length, r.backends.get(B)!.sent.length];
   // Thread 1 is known only on the family board.
-  await r.boards.post('m-proj', 'Proj', { thread: '1', text: 'answer' });
+  const answer = await r.boards.post('m-proj', 'Proj', { thread: '1', text: 'answer' });
   assert.deepEqual(sent(), [0, 1]);
+  // The chat's card for the manager's own post reads the board from the answer, so "Open in Board" opens it there.
+  assert.equal(postedBoard(answer), B);
   // New threads: alice only on the team board, bob only on the family board.
-  await r.boards.post('m-proj', 'Proj', { to: ['@alice'], text: 'to alice' });
+  assert.equal(postedBoard(await r.boards.post('m-proj', 'Proj', { to: ['@alice'], text: 'to alice' })), A);
   assert.deepEqual(sent(), [1, 1]);
   await r.boards.post('m-proj', 'Proj', { to: ['@bob'], text: 'to bob' });
   assert.deepEqual(sent(), [1, 2]);
@@ -197,6 +199,9 @@ test('a project with one board reads exactly as before: no board marks, no board
   await r.poll();
   assert.match(r.inbox[0]!.text, /^Board message in thread 1 "About hello"/);
   assert.match(r.inbox[0]!.text, /board_post \(thread: "1"\) only if/);
+  const posted = await r.boards.post('m-proj', 'Proj', { thread: '1', text: 'reply' });
+  assert.match(posted, /^Posted to board thread 1 "About hello" as @me,/, 'the answer reads as before');
+  assert.equal(postedBoard(posted), undefined);
   assert.equal(parseBoardItem(r.inbox[0]!.text)?.repo, undefined, "the card opens the project's first board, as before");
   assert.equal(parseBoardItem(r.inbox[0]!.text)?.text, 'hello');
   assert.doesNotMatch(r.boards.threads('Proj', true), /on board/);

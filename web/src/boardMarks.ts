@@ -192,6 +192,14 @@ function parseBoardWhole(text: string): { mark: BoardMark; length: number } | nu
   return mark ? { mark, length } : null;
 }
 
+/**
+ * The board a manager's own post went to, from the tool's answer ("Posted to board thread 3 "…" on board owner/name as
+ * @me"): a reply without a board argument goes to its thread's board, which only the answer says (issue #755).
+ */
+export function postedBoard(result: string | undefined): string | undefined {
+  return result ? /^Posted to board thread \S+ ".*" on board (\S+) as @/.exec(result)?.[1] : undefined;
+}
+
 /** "mcp__ledung__board_post" and the like: the manager's own post. */
 export const isBoardPostTool = (name: string): boolean => /(^|__)board_post$/.test(name);
 

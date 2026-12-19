@@ -10,7 +10,7 @@ import { quietTexts, type TurnEntry } from '../../../src/shared/quiet-reply.ts';
 import { compactedLabel } from '../../../src/shared/compact-label.ts';
 import { cutChars, cutNote } from '../../../src/shared/cut-note.ts';
 import { withoutContextSentence } from '../../../src/shared/delivery.ts';
-import { boardPostMark, isBoardPostTool, deliveryParts } from '../boardMarks.ts';
+import { boardPostMark, isBoardPostTool, deliveryParts, postedBoard } from '../boardMarks.ts';
 import { BoardPostCard } from './BoardViews.tsx';
 import { Markdown } from './Markdown.tsx';
 import { SetupText } from './SetupText.tsx';
@@ -715,7 +715,7 @@ ${b.stderr.replace(/\s+$/, '')}`}</span> : null}</pre>
       // The manager's own board posts are always shown (marked), not only with the technical messages.
       if (isBoardPostTool(item.name) && !item.sub) {
         const post = boardPostMark(item.input);
-        const mark = { kind: 'out' as const, service: '', author: '', project: null, threadId: post.threadId, repo: post.repo, title: post.title, to: post.to || 'the thread', text: post.text, note: '' };
+        const mark = { kind: 'out' as const, service: '', author: '', project: null, threadId: post.threadId, repo: post.repo ?? postedBoard(item.result?.text), title: post.title, to: post.to || 'the thread', text: post.text, note: '' };
         return (
           <div className={`board-delivery${item.result?.isError ? ' failed' : ''}`}>
             <BoardPostCard mark={mark} time={time} onOpenThread={props.onOpenBoardThread} />

@@ -872,7 +872,7 @@ export class Board {
     }
     this.publish();
     const with_ = refs.length ? ` with ${refs.length} attachment${refs.length === 1 ? '' : 's'} (${refs.map((r) => r.name).join(', ')})` : '';
-    return `Posted to board thread ${thread.id} "${oneLine(thread.title, 100)}" as @${me}, to ${to.join(', ')}${with_}. Replies addressed to you wake you; don't poll.`;
+    return `Posted to board thread ${thread.id} "${oneLine(thread.title, 100)}"${this.boardMark(project)} as @${me}, to ${to.join(', ')}${with_}. Replies addressed to you wake you; don't poll.`;
   }
 
   /**
