@@ -15,7 +15,7 @@ import type { ProjectConfig, WorkflowConfig } from '../config.ts';
 import { DEFAULT_FLOW, FLOW_FILE, FLOW_FOLDER, FLOW_IN_FOLDER, FLOW_TEXT_FOLDERS, FLOWS_FOLDER, linkedTexts, MANAGER_FILE, RULES_FILE, WRITABLE_FLOW_FILE, type Flow, type FlowEntry, type FlowFileWrite, type FlowProblem, type FlowView } from '../shared/flow.ts';
 import { FileError, readProjectBytes } from './files.ts';
 import { sameFolder } from '../accounts/store.ts';
-import { checkFlow, checkFlowCalls, inFolder, machinePathIn, parseFlow, personGatedFlows } from '../shared/flow-check.ts';
+import { checkFlow, checkFlowCalls, inFolder, machinePathIn, parseFlow, personGatedFlows, type FlowAgents } from '../shared/flow-check.ts';
 import { projectWorkflow } from './workflow.ts';
 
 /** flow.json, rules.md and every brief: big enough for long judgement, small enough for one answer to the page. */
@@ -374,7 +374,7 @@ export async function findFlow(places: FlowPlace[]): Promise<{ place: FlowPlace;
 }
 
 /** The workflow page's view of a project's flow: the flow, its texts and every problem the checks find. */
-export async function readFlowView(project: string, places: FlowPlace[], profiles?: readonly string[]): Promise<FlowView> {
+export async function readFlowView(project: string, places: FlowPlace[], profiles?: readonly string[], agents?: FlowAgents): Promise<FlowView> {
   const expected = `${FLOW_FOLDER}/${FLOW_FILE}`;
   const saveTo = places.find((p) => p.kind === 'project' && p.write)?.folder ?? null;
   // Why there is nowhere to save, for the page (ledung#109).
@@ -425,9 +425,9 @@ export async function readFlowView(project: string, places: FlowPlace[], profile
   // Between the flows (#447): what a Run flow block runs, how it can end, and whether a person decides in it.
   const byName = new Map<string, Flow | null>([[DEFAULT_FLOW, parsed.flow], ...flows.map((f): [string, Flow | null] => [f.name, f.flow])]);
   const gated = personGatedFlows(byName);
-  const checked = parsed.flow ? checkFlow(parsed.flow, exists, profiles, gated) : [];
+  const checked = parsed.flow ? checkFlow(parsed.flow, exists, profiles, gated, agents) : [];
   const calls = checkFlowCalls(byName);
-  for (const f of flows) if (f.flow) f.problems.push(...checkFlow(f.flow, exists, profiles, gated), ...calls.get(f.name)!);
+  for (const f of flows) if (f.flow) f.problems.push(...checkFlow(f.flow, exists, profiles, gated, agents), ...calls.get(f.name)!);
   if (all.includes(reserved)) refused.push({ at: reserved, message: `"${DEFAULT_FLOW}" is the default flow's name, which is ${FLOW_FILE}'s: give this flow another name; it is left out.` });
   const ruleText = rules && 'text' in rules ? rules.text : null;
   if (ruleText !== null) versions[RULES_FILE] = textVersion(ruleText);

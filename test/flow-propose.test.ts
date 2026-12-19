@@ -230,3 +230,28 @@ test("part 3e with ledung#109: a proposal accepted after its project became a sh
   assert.match(store.undeliveredInbox('mgr').at(-1)!.text, /could not be saved: .*shared workflow "proc"'s folder/);
   assert.equal(flowJson(dir).blocks.length, 8);
 });
+
+test('#751 test review: the manager checks the workflow page and a proposal against the project\'s own agents', async () => {
+  // The example's Build names "model": "opus". On a project whose workers run on Codex, Build runs on Codex, so both the
+  // flow read and a proposal must say the model is Claude Code's; on Claude Code (the positive branch) neither does.
+  const modelProblems = (problems: readonly { at: string; message: string; hint?: boolean }[]) => problems.filter((p) => !p.hint && /(^|: )blocks\.build\.model$/.test(p.at)).map((p) => p.message);
+  for (const agent of ['codex', 'claude'] as const) {
+    const dir = copy();
+    const store = new Store(openDatabase(':memory:'));
+    const manager = refuseRealSignInStores(new SessionManager(parseConfig({ userName: 'Simon', codex: { enabled: true }, projects: [{ name: 'shop', runner: 'local', path: dir, agent }] }), store, () => {}));
+    store.createSession({ id: 'mgr', project: 'shop', runner: 'local', title: 'Manager: shop', parentId: null, permissionMode: 'default', role: 'manager' });
+    const shown = modelProblems((await manager.flowView('shop')).problems);
+    await manager.proposeFlow('mgr', [{ file: 'flow.json', text: withSecondReview(dir) }, { file: 'briefs/second.md', text: '# Second reviewer\n' }], 'A second reviewer.');
+    const q = store.listQuestions().find((x) => x.details?.flowProposal !== undefined)!;
+    const proposedProblems = modelProblems(manager.flowProposal('shop', q.details!.flowProposal!).problems);
+    if (agent === 'codex') {
+      for (const [where, list] of [['the workflow page', shown], ['the proposal', proposedProblems]] as const) {
+        assert.equal(list.length, 1, `${where}: ${JSON.stringify(list)}`);
+        assert.match(list[0]!, /"Build" names the model "opus", which is Claude Code's, but runs on Codex/, where);
+      }
+    } else {
+      assert.deepEqual(shown, []);
+      assert.deepEqual(proposedProblems, []);
+    }
+  }
+});

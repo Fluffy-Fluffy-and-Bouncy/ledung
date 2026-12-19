@@ -61,7 +61,8 @@ Keep what is drawn: leave each block's `at` (its place on the canvas) and the `f
 | `kind` | `work`, `check`, `person`, `fork`, `join`, `timer`, `flow` (Run flow), `wait` |
 | `title` | its name in the diagram (at most 80 characters) |
 | `runs` | who does it: `manager`, `new-session`, `continue` (with `continues`: the earlier block whose session takes this step), `person` |
-| `model`, `profile` | for a session: `opus`, `sonnet`, `haiku`; a session profile by name |
+| `model`, `profile` | for a session: `opus`, `sonnet`, `haiku` (a Codex model on a Codex block); a session profile by name |
+| `agent` | for a session: the agent it runs on, `claude` or `codex` (any agent this Ledung knows); none: a continued block keeps its session's, a new session gets the project's worker agent. The check refuses an agent unknown or switched off on this computer, a model of another agent, and a continued block naming another agent than its session's, so Codex can build and Claude Code review |
 | `brief` | `briefs/<name>.md`: how the one doing it acts and what counts as done |
 | `substeps` | subagents the block's one starts (below) |
 | `parallel` | `true`: its sub-steps run at once, results merged into one report |
@@ -96,7 +97,7 @@ Each block's `outcomes` are `[{ "word", "to" }]`: the word names a result ("Appr
 
 ## Sub-steps
 
-Subagents the block's one starts, inside the block: `{ "id", "kind": "work" | "check", "title", "brief", "model", "when": "start" | "done" | "brief", "outcomes" }`. Their outcomes stay inside the block: `{ "word", "to": "done" | "owner" | "report" | "ask-manager", "times"? }`. "owner" sends it back to the block's one to fix and it runs again, so it needs a counted outcome of the same word that leads out ("Findings (3rd time) → report"). Sub-steps have no runs, continues, profile or sub-steps of their own.
+Subagents the block's one starts, inside the block: `{ "id", "kind": "work" | "check", "title", "brief", "model", "agent", "when": "start" | "done" | "brief", "outcomes" }`; `agent` other than the block's only where the block's agent can hand it a job (`"codex"` in a Claude Code block, through `codex_job`, read only). Their outcomes stay inside the block: `{ "word", "to": "done" | "owner" | "report" | "ask-manager", "times"? }`. "owner" sends it back to the block's one to fix and it runs again, so it needs a counted outcome of the same word that leads out ("Findings (3rd time) → report"). Sub-steps have no runs, continues, profile or sub-steps of their own.
 
 ## Run flow
 

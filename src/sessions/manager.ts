@@ -131,13 +131,13 @@ import { cleanStaleRuntime, metaPlaceBook, SessionSecrets, type PlaceBook } from
 import { DockerSecretRuntime, LocalSecretRuntime } from '../secrets/runtime.ts';
 import type { SecretInfo, SecretLifetime } from '../shared/secrets.ts';
 import { FlowRunError, FlowRuns, lastReplyOf } from './flow-runs.ts';
-import { uncheckedHints } from '../shared/flow-check.ts';
+import { uncheckedHints, type FlowAgents } from '../shared/flow-check.ts';
 import { dockerWorktreeHost, localWorktreeHost } from './run-worktrees.ts';
 import { RunStore } from './run-store.ts';
 import type { FlowRun } from '../shared/flow-run.ts';
 import type { RunBlock, SessionStatus } from '../shared/protocol.ts';
 import { conversationId, type CodexModelInfo, type CodexStatus, type ProviderId } from '../shared/protocol.ts';
-import { AGENTS, agentName, agentOn, PROVIDER_IDS, type AgentDef } from '../shared/agents.ts';
+import { AGENTS, agentName, agentOn, DEFAULT_AGENT, PROVIDER_IDS, type AgentDef } from '../shared/agents.ts';
 import { codexEnv, findCodex, signedIn as codexSignedIn } from '../runners/codex-job.ts';
 import { codexVersion, codexVersionProblem, readCodexVersion } from '../providers/codex.ts';
 import { codexHomeOf, codexUserConfig, userConfigRefusal } from '../providers/codex-profile.ts';
@@ -530,10 +530,14 @@ export class SessionManager {
         });
       },
       changed: (project) => this.publish({ type: 'runs', project, runs: this.flowRuns.list(project) }),
+      agents: (name) => this.flowAgents(this.project(name)),
       // Part 3b: a block's session is started under the run's coordinator with the block's settings, its step from Ledung.
       startSession: async (b) => {
+        // #751: on the block's agent, which the run has checked; never another one in its place.
+        if (b.agent !== undefined && !(PROVIDER_IDS as readonly string[]).includes(b.agent)) throw new Error(`"${b.agent}" is an agent this Ledung doesn't know.`);
         const s = await this.start(b.project, b.task, {
           parentId: b.coordinator, title: b.title, model: b.model, profile: b.profile, runBlock: b.runBlock, ...(b.cwd ? { cwd: b.cwd, runWorktree: true } : {}),
+          ...(b.agent !== undefined ? { provider: b.agent as ProviderId } : {}),
           intro: `Your step, from Ledung's workflow (run ${b.runBlock.run}, block ${b.runBlock.block}):`,
         });
         // A start that failed ends the session rather than throwing (review of 3b, finding 2).
@@ -2285,6 +2289,20 @@ export class SessionManager {
   }
 
   /**
+   * What a project's flow checks know of agents (#751): its worker agent (#598), the agents switched on in the running
+   * config, the models Codex offered here, and whether it runs in a container. Read now, so a run's check at a block
+   * sees an agent switched off since the flow was saved.
+   */
+  private flowAgents(project: ProjectConfig): FlowAgents {
+    return {
+      default: project.agent ?? DEFAULT_AGENT,
+      on: this.agentsOn().map((a) => a.id),
+      models: { codex: this.codexAccounts.models().map((m) => m.id) },
+      container: project.runner === 'docker',
+    };
+  }
+
+  /**
    * The profiles a project's sessions can use (#298): its workflow's file, read now, under this computer's config.
    * Chats and projects that follow no workflow, or one without a profiles file, get the computer's own.
    */
@@ -2371,7 +2389,7 @@ export class SessionManager {
     const view = await this.plainFlowView(project.name);
     let data;
     try {
-      data = await buildProposal(view, changes, why, profileNames(this.profilesFor(project).profiles));
+      data = await buildProposal(view, changes, why, profileNames(this.profilesFor(project).profiles), this.flowAgents(project));
     } catch (e) {
       throw e instanceof FileError ? new Error(`${e.message} Nothing was proposed.`) : e;
     }
@@ -2538,7 +2556,7 @@ export class SessionManager {
     const project = this.projectStore.get(name)?.config;
     if (!project) throw new UserError(`There is no project named "${name}".`);
     // A block's profile is checked against what the project's sessions can use: the config and its workflow's profiles file (#298).
-    return readFlowView(project.name, this.flowPlacesOf(project), profileNames(this.profilesFor(project).profiles));
+    return readFlowView(project.name, this.flowPlacesOf(project), profileNames(this.profilesFor(project).profiles), this.flowAgents(project));
   }
 
   /** The person dismissed "Record where this came from" for a project's older copy (workflow-origin.md, section 4). */
@@ -4682,7 +4700,7 @@ export class SessionManager {
   ): Promise<SessionInfo> {
     const project = this.project(projectName);
     // A worker started without an agent runs on the project's (issue #598); a manager always on Claude Code, and a
-    // workflow block's session as its block says (workflow runs on other agents are #600).
+    // workflow block's session on the agent the run gives it, its block's or the project's (#751).
     const projectAgent = opts.role !== 'manager' && !opts.runBlock ? project.agent : undefined;
     if (projectAgent !== undefined && !(PROVIDER_IDS as readonly string[]).includes(projectAgent)) throw new UserError(`The project "${project.name}" runs its workers on "${projectAgent}", an agent this Ledung doesn't know; change it in the Ledung Helper (set_project_basics agent).`);
     const provider = opts.provider ?? (projectAgent as ProviderId | undefined) ?? 'claude';

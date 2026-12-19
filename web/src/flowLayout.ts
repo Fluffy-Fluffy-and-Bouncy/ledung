@@ -9,7 +9,9 @@
 // is wider and taller; a block that continues another's session gets a dashed arrow from that one, drawn over the
 // layout rather than laid out with it, since it is no way the work goes.
 import dagre from '@dagrejs/dagre';
-import { drawnArrows, outcomeName, type DrawnArrow, type Flow, type FlowBlock, type FlowFrame, type FlowSubstep, type SubstepTo } from '../../src/shared/flow.ts';
+import { agentName } from '../../src/shared/agents.ts';
+import { drawnArrows, outcomeName, runsSession, type DrawnArrow, type Flow, type FlowBlock, type FlowFrame, type FlowSubstep, type SubstepTo } from '../../src/shared/flow.ts';
+import { agentOf, type FlowAgents } from '../../src/shared/flow-check.ts';
 
 export const BLOCK_WIDTH = 210;
 export const BLOCK_HEIGHT = 78;
@@ -53,9 +55,20 @@ export function substepToText(owner: FlowBlock, to: SubstepTo): string {
  * block's work, which is allowed and marked: "the author reads this" (#322).
  */
 export function substepText(owner: FlowBlock, s: FlowSubstep): { head: string; detail: string; outcomes: string | null; note: string | null } {
-  const detail = ['subagent', s.model, s.brief && `${briefName(s.brief)}.md`].filter(Boolean).join(' · ');
+  // #751: a sub-step on an agent of its own names it ("subagent · Codex · reviewer.md").
+  const detail = ['subagent', s.agent && agentName(s.agent), s.model, s.brief && `${briefName(s.brief)}.md`].filter(Boolean).join(' · ');
   const outcomes = s.outcomes?.length ? s.outcomes.map((o) => `${outcomeName(o)} → ${substepToText(owner, o.to)}`).join(' · ') : null;
   return { head: `↳ ${WHEN_TEXT[s.when ?? 'done']}: ${s.title}`, detail, outcomes, note: s.kind === 'check' ? 'the author reads this' : null };
+}
+
+/**
+ * The agent a block's mark names (#751): the one its session runs on, by name, when it isn't the project's worker agent;
+ * none for a block that runs no session, or with nothing known of the project's agents.
+ */
+export function agentMark(flow: Flow, b: FlowBlock, agents?: FlowAgents): string | undefined {
+  if (!agents || !runsSession(b)) return undefined;
+  const agent = agentOf(flow, b, agents.default);
+  return agent === agents.default ? undefined : agentName(agent);
 }
 
 /** How large a block is drawn: its sub-steps' rows make it wider and taller, and each outcome's pin a row taller (#446). */

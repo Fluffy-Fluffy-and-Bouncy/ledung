@@ -11,13 +11,14 @@ import { api } from '../api.ts';
 import { usePlainTyping } from '../usePlainTyping.ts';
 import { BLOCK_KINDS, DEFAULT_BRANCH, DEFAULT_FLOW, DEFAULT_TIDY, STOPPED_ENDING, FLOW_FILE, flowEndings, flowFileOf, MANAGER_FILE, outcomeName, runsSession, SUBSTEP_TO, SUBSTEP_WHEN, WRITABLE_FLOW_FILE, type BlockKind, type FlowBlock, type FlowProblem, type FlowSubstep, type FlowSubstepOutcome, type FlowView, type FlowWorktree, type Runs, type SubstepTo } from '../../../src/shared/flow.ts';
 import { NAME_COLOURS, type NameColour } from '../../../src/shared/name-colours.ts';
-import { inFolder } from '../../../src/shared/flow-check.ts';
+import { agentOf, inFolder, type FlowAgents } from '../../../src/shared/flow-check.ts';
+import { AGENTS, agentById, agentName, DEFAULT_AGENT } from '../../../src/shared/agents.ts';
 import { actorLine, BLOCK_HEIGHT, BLOCK_WIDTH, blockSize, flowLine, KIND_LABEL, layoutFlow, outcomeHandles, substepText, substepToText, type PlacedKind, type Point } from '../flowLayout.ts';
 import { addBlock, addEndings, addFlow, addFrame, addOutcome, addOverlay, addSubstep, amendedBy, arrange, boxRound, connect, deleteBlocks, deleteFlow, deleteFrame, deleteOutcome, deleteOverlay, deleteSubstep, flowNameProblem, flowOf, frameMembers, framesInside, moveBlock, moveFrame, moveSubstep, newBrief, newManagerFile, newOverlayFile, newSubstepBrief, outcomeKeys, PALETTE, pinned, renameFlow, setBlock, setCredit, setFollow, setFlowTitle, setFrame, setManager, setOutcome, setOutcomeCheck, setOverlay, setSubstep, substepKeys, toggleAmends, wireOutcome, withDraft, withOrigin, workspaceBlocksSaving, workspaceProblems, workspaceWrites, type Draft, type DraftFlow, type Workspace } from '../flowEdit.ts';
 import { setLeaveGuard } from '../flowNav.ts';
 import { originName, withoutRepo } from '../../../src/shared/flow-origin.ts';
 import { OriginLine } from './OriginLine.tsx';
-import { ARROW_COLOUR, continueHandles, EDGE_TYPES, FlowMiniMap, FlowTabs, frameColour, frameNode, lightArrows, NODE_TYPES, useMeasured, useOpeningView, useRefitOnResize, withLabelSpots, type BlockData } from './FlowDiagram.tsx';
+import { agentMark, ARROW_COLOUR, continueHandles, EDGE_TYPES, FlowMiniMap, FlowTabs, frameColour, frameNode, lightArrows, NODE_TYPES, useMeasured, useOpeningView, useRefitOnResize, withLabelSpots, type BlockData } from './FlowDiagram.tsx';
 import { usePaneWidth } from './PaneResizer.tsx';
 
 /**
@@ -53,8 +54,10 @@ const frameId = (key: string) => `frame:${key}`;
 /** The block a problem is about ("blocks.code-review.outcomes" → "code-review"). */
 const problemBlock = (p: FlowProblem) => /^blocks\.([a-z0-9][a-z0-9-]*)/.exec(p.at)?.[1] ?? null;
 
-export function FlowBuilder({ project, view, initial, shown, onShowFlow, onRenamedFlow, profiles, narrow, onCancel, onSaved }: {
+export function FlowBuilder({ project, view, initial, shown, onShowFlow, onRenamedFlow, profiles, agents, narrow, onCancel, onSaved }: {
   project: string; view: FlowView; initial: Workspace; profiles: string[]; narrow: boolean;
+  /** What the agent checks and fields know of the project and this computer (#751). */
+  agents: FlowAgents;
   /** The flow shown, by name, from the address (#447): switching is a history step, a rename replaces it. */
   shown: string; onShowFlow: (name: string) => void; onRenamedFlow: (name: string) => void;
   onCancel: () => void; onSaved: (view: FlowView, files: number, shown: string) => void;
@@ -90,7 +93,7 @@ export function FlowBuilder({ project, view, initial, shown, onShowFlow, onRenam
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [showProblems, setShowProblems] = useState(true);
-  const byFlow = useMemo(() => workspaceProblems(ws, profiles), [ws, profiles]);
+  const byFlow = useMemo(() => workspaceProblems(ws, profiles, agents), [ws, profiles, agents]);
   const all = byFlow.get(entry.key) ?? [];
   // Hints (#1184) are shown apart and don't ask before saving.
   const problems = useMemo(() => all.filter((p) => !p.hint), [all]);
@@ -284,7 +287,7 @@ export function FlowBuilder({ project, view, initial, shown, onShowFlow, onRenam
 
   const close = () => setSelection(null);
   const panel = selectedBlock
-    ? <BlockFields key={`${entry.key}:${selectedBlock.key}`} draft={draft} entry={selectedBlock} focus={selection?.outcome} naming={selection?.naming} profiles={profiles} narrow={narrow} commit={commit} onDelete={removeSelected} onClose={close} onSelect={setSelection} choices={choices.filter((c) => c.name !== entry.name)} onOpenFlow={openFlow} />
+    ? <BlockFields key={`${entry.key}:${selectedBlock.key}`} draft={draft} entry={selectedBlock} focus={selection?.outcome} naming={selection?.naming} profiles={profiles} agents={agents} narrow={narrow} commit={commit} onDelete={removeSelected} onClose={close} onSelect={setSelection} choices={choices.filter((c) => c.name !== entry.name)} onOpenFlow={openFlow} />
     : selectedManager
         ? <ManagerFields draft={draft} narrow={narrow} commit={commit} onClose={close} onSelect={setSelection} />
         : selectedOverlay
@@ -368,7 +371,7 @@ export function FlowBuilder({ project, view, initial, shown, onShowFlow, onRenam
             setSelection({ kind: 'block', key: made.key });
           }} onFrame={() => newFrame()} />
           <ReactFlowProvider>
-            <Canvas key={entry.key} draft={draft} selection={selection} problems={problems} commit={commit} onSelect={setSelection} onFrame={newFrame} choices={choices} />
+            <Canvas key={entry.key} draft={draft} selection={selection} problems={problems} commit={commit} onSelect={setSelection} onFrame={newFrame} choices={choices} agents={agents} />
           </ReactFlowProvider>
           {side.handle}
           <aside className="flow-panel" ref={side.ref}>{panel}</aside>
@@ -412,9 +415,9 @@ function Palette({ onAdd, onFrame }: { onAdd: (kind: BlockKind, at?: { x: number
  * The canvas: blocks where they are put, arrows from their outcomes' pins, comment frames behind (#446); drop a kind
  * to add it, drag a pin or the bottom dot to connect, drag a frame's title to move it with its blocks.
  */
-function Canvas({ draft, selection, problems, commit, onSelect, onFrame, choices }: {
+function Canvas({ draft, selection, problems, commit, onSelect, onFrame, choices, agents }: {
   draft: Draft; selection: Selection; problems: FlowProblem[]; commit: (next: Draft, group?: string) => void; onSelect: (s: Selection) => void;
-  onFrame: (at: { x: number; y: number }) => void; choices: FlowChoice[];
+  onFrame: (at: { x: number; y: number }) => void; choices: FlowChoice[]; agents: FlowAgents;
 }) {
   const flowTitle = (name: string) => choices.find((c) => c.name === name)?.title;
   const flow = useReactFlow();
@@ -440,6 +443,8 @@ function Canvas({ draft, selection, problems, commit, onSelect, onFrame, choices
   const titleOf = (id: string) => draft.blocks.find((b) => b.block.id === id)?.block.title ?? id;
 
   const focusOf = (b: Draft['blocks'][number]) => (selection?.kind === 'block' && selection.key === b.key && selection.outcome !== undefined && selection.outcome < (b.block.outcomes?.length ?? 0) ? selection.outcome : undefined);
+  // #751: the flow as drawn, for each block's agent mark.
+  const drawnFlow = flowOf(draft);
   const blockNodes: Node<BlockData>[] = draft.blocks.map((b, i) => {
     const p = placed.get(b.block);
     const focus = focusOf(b);
@@ -449,7 +454,7 @@ function Canvas({ draft, selection, problems, commit, onSelect, onFrame, choices
       data: {
         block: b.block, hasBrief: !!b.block.brief && draft.texts[b.block.brief] !== undefined, selected: selection?.kind === 'block' && selection.key === b.key, problem: bad.has(b.block.id), start: b.block.id === start, overlays: amended.get(b.block.id), marked: !!editedOverlay?.blocks.includes(b.block.id), ...(b.block.continues ? { continuesTitle: titleOf(b.block.continues) } : {}),
         ...(focus !== undefined ? { focusOutcome: focus } : {}),
-        runsFlow: flowLine(b.block, flowTitle),
+        runsFlow: flowLine(b.block, flowTitle), agent: agentMark(drawnFlow, b.block, agents),
         // "+ outcome" (#446): its name is asked for in the panel, then its pin is drawn to a block.
         onAddOutcome: () => onSelect({ kind: 'block', key: b.key, naming: Date.now() }),
       },
@@ -690,8 +695,8 @@ function Field({ label, children, hint }: { label: string; children: ReactNode; 
 const optional = (v: string) => (v === '' ? undefined : v);
 
 /** The selected block's fields, as the design's table has them. */
-function BlockFields({ draft, entry, focus, naming, profiles, narrow, commit, onDelete, onClose, onSelect, choices, onOpenFlow }: {
-  draft: Draft; entry: Draft['blocks'][number]; focus?: number; naming?: number; profiles: string[]; narrow: boolean;
+function BlockFields({ draft, entry, focus, naming, profiles, agents, narrow, commit, onDelete, onClose, onSelect, choices, onOpenFlow }: {
+  draft: Draft; entry: Draft['blocks'][number]; focus?: number; naming?: number; profiles: string[]; agents: FlowAgents; narrow: boolean;
   commit: (next: Draft, group?: string) => void; onDelete: () => void; onClose: () => void; onSelect: (s: Selection) => void;
   /** The flows a Run flow block may run (#447): the others. */
   choices: FlowChoice[]; onOpenFlow: (name: string) => void;
@@ -737,9 +742,9 @@ function BlockFields({ draft, entry, focus, naming, profiles, narrow, commit, on
           // A person block is a person's, and a fork or join nobody's (#322); work leaving a person's hands goes to a session.
           const runs = kind === 'person' ? 'person' : kind === 'fork' || kind === 'join' || kind === 'flow' || kind === 'wait' ? undefined : b.kind === 'person' && b.runs === 'person' ? 'new-session' : b.runs;
           // A Run flow block (#447) is done by its flow: nobody here runs it, with no brief, model or sub-steps.
-          const flowed = kind === 'flow' ? { flow: b.flow ?? choices[0]?.name, model: undefined, profile: undefined, brief: undefined, substeps: undefined, parallel: undefined } : { flow: undefined, session: undefined };
+          const flowed = kind === 'flow' ? { flow: b.flow ?? choices[0]?.name, model: undefined, profile: undefined, agent: undefined, brief: undefined, substeps: undefined, parallel: undefined } : { flow: undefined, session: undefined };
           // A wait (part 3d) waits on something outside: nobody here runs it or starts subagents.
-          const waited = kind === 'wait' ? { model: undefined, profile: undefined, substeps: undefined, parallel: undefined } : {};
+          const waited = kind === 'wait' ? { model: undefined, profile: undefined, agent: undefined, substeps: undefined, parallel: undefined } : {};
           set({ kind, runs, ...(runs === 'continue' ? {} : { continues: undefined, context: undefined }), ...(kind === 'person' ? { ask: b.ask ?? 'question' } : { ask: undefined }), ...(kind === 'timer' ? { timer: b.timer ?? { clock: 'daily' } } : { timer: undefined, guard: undefined }), ...(kind === 'person' ? {} : { person: undefined, tier: undefined }), ...flowed, ...waited });
         }}>
           {BLOCK_KINDS.map((k) => <option key={k} value={k}>{KIND_LABEL[k]}</option>)}
@@ -795,7 +800,8 @@ function BlockFields({ draft, entry, focus, naming, profiles, narrow, commit, on
           <Field label="Runs as">
             <select value={b.runs ?? ''} disabled={b.kind === 'person'} onChange={(e) => {
               const runs = optional(e.target.value) as Runs | undefined;
-              set({ runs, continues: runs === 'continue' ? b.continues ?? sessions[0]?.block.id : undefined });
+              // #751: only a session runs on an agent of its own.
+              set({ runs, continues: runs === 'continue' ? b.continues ?? sessions[0]?.block.id : undefined, ...(runs === 'new-session' || runs === 'continue' ? {} : { agent: undefined }) });
             }}>
               <option value="">(not said)</option>
               {(Object.keys(RUNS_LABEL) as Runs[]).map((r) => <option key={r} value={r}>{RUNS_LABEL[r]}</option>)}
@@ -813,11 +819,16 @@ function BlockFields({ draft, entry, focus, naming, profiles, narrow, commit, on
         </div>
       )}
       {b.kind !== 'fork' && b.kind !== 'join' && b.kind !== 'flow' && b.kind !== 'wait' && <span className="muted flow-field-hint">{b.runs === 'continue' ? 'The session that did that block takes this step too: it knows the work.' : 'Who does this step; its brief says how.'}</span>}
+      {runsSession(b) && (
+        <Field label="Agent" hint={b.runs === 'continue' ? 'A continued session keeps its agent: leave it on the one that started it.' : `What its session runs on. Not said: the project's worker agent, ${agentName(agents.default)}.`}>
+          <AgentSelect value={b.agent} agents={agents} none={b.runs === 'continue' ? '(the session\'s own)' : `(the project's: ${agentName(agents.default)})`} onChange={(agent) => set({ agent })} />
+        </Field>
+      )}
       {b.kind !== 'flow' && b.kind !== 'wait' && <div className="flow-field-row">
         <Field label="Model">
           <input {...typing} list="flow-models" value={b.model ?? ''} onChange={(e) => set({ model: optional(e.target.value) }, 'model')} />
         </Field>
-        <datalist id="flow-models">{MODELS.map((m) => <option key={m} value={m} />)}</datalist>
+        <datalist id="flow-models">{modelsOf(runsSession(b) ? agentOf(flowOf(draft), b, agents.default) : agents.default, agents).map((m) => <option key={m} value={m} />)}</datalist>
         <Field label="Profile">
           <select value={b.profile ?? ''} onChange={(e) => set({ profile: optional(e.target.value) })}>
             <option value="">(none)</option>
@@ -869,7 +880,7 @@ function BlockFields({ draft, entry, focus, naming, profiles, narrow, commit, on
           </Field>
         )}
       </fieldset>}
-      {b.kind !== 'flow' && <Substeps draft={draft} entry={entry} narrow={narrow} commit={commit} />}
+      {b.kind !== 'flow' && <Substeps draft={draft} entry={entry} narrow={narrow} agents={agents} commit={commit} />}
       <label className="flow-check"><input type="checkbox" checked={start} disabled={start && !draft.start} onChange={(e) => commit({ ...draft, start: e.target.checked ? b.id : undefined })} /> Work starts here{start && !draft.start ? ' (the first block, as no other is said)' : ''}</label>
       {!narrow && <button className="small" onClick={() => {
         const made = addFrame(draft, 'New frame', { blocks: [key] });
@@ -1063,10 +1074,29 @@ function Outcomes({ draft, entry, focus, naming, commit, onFocus }: { draft: Dra
 }
 
 /**
+ * A choice of agent (#751): every agent this Ledung knows, those switched off here said so, and one the flow names that
+ * this Ledung doesn't know kept as it is, so opening a flow from a newer Ledung changes nothing. `none`: not said.
+ */
+function AgentSelect({ value, agents, none, onChange }: { value?: string; agents: FlowAgents; none: string; onChange: (agent: string | undefined) => void }) {
+  return (
+    <select value={value ?? ''} onChange={(e) => onChange(optional(e.target.value))}>
+      <option value="">{none}</option>
+      {AGENTS.map((a) => <option key={a.id} value={a.id}>{a.name}{agents.on && !agents.on.includes(a.id) ? ' (switched off here)' : ''}</option>)}
+      {value !== undefined && !agentById(value) && <option value={value}>{value} (not known here)</option>}
+    </select>
+  );
+}
+
+/** The model names the builder offers for an agent (#751): Claude Code's own, or those the agent offered here. */
+function modelsOf(agent: string, agents: FlowAgents): readonly string[] {
+  return agent === DEFAULT_AGENT ? MODELS : agents.models?.[agent] ?? [];
+}
+
+/**
  * A block's sub-steps (#322): the subagents its one starts, in the order they run; each added, changed, moved and taken
  * out here. A person, a fork or a join starts none, so those get no Add.
  */
-function Substeps({ draft, entry, narrow, commit }: { draft: Draft; entry: Draft['blocks'][number]; narrow: boolean; commit: (next: Draft, group?: string) => void }) {
+function Substeps({ draft, entry, narrow, agents, commit }: { draft: Draft; entry: Draft['blocks'][number]; narrow: boolean; agents: FlowAgents; commit: (next: Draft, group?: string) => void }) {
   const typing = usePlainTyping();
   const b = entry.block;
   const key = entry.key;
@@ -1128,6 +1158,10 @@ function Substeps({ draft, entry, narrow, commit }: { draft: Draft; entry: Draft
               </Field>
               <Field label="Model"><input {...typing} list="flow-models" value={s.model ?? ''} onChange={(e) => set(i, { model: optional(e.target.value) }, 'model')} /></Field>
             </div>
+            {/* #751: another agent than the block's only as a job its agent can hand over (Codex through codex_job). */}
+            <Field label="Agent" hint="Not said: the block's own. Another agent takes it as a job the block's session hands over, where its agent can (Codex, from a Claude Code session).">
+              <AgentSelect value={s.agent} agents={agents} none="(the block's)" onChange={(agent) => set(i, { agent })} />
+            </Field>
             <div className="flow-field-row flow-new-brief">
               <input {...typing} placeholder="new-brief-name" value={briefName[sk] ?? ''} onChange={(e) => { setBriefName((n) => ({ ...n, [sk]: e.target.value })); setProblem(null); }} aria-label={`A new brief's name for ${s.title}`} />
               <button className="small" onClick={() => {
