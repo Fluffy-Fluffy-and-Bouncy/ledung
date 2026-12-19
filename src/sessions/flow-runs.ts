@@ -141,9 +141,6 @@ const nextOf = (e: unknown): string => (e instanceof AgentRefusal
   ? "Don't do the step yourself or on another agent: switch the agent on or change the block's agent in the flow, then start the work again, or stop the run."
   : 'Do the step yourself, or stop the run.');
 
-/** EXERCISED #751 too: a block's session started on an agent other than Claude Code. */
-let exercised751 = false;
-
 /** flow_start's and start_run's input. */
 export interface StartArgs {
   title: string;
@@ -1237,10 +1234,6 @@ export class FlowRuns {
     this.p.changed(run.project);
     // Its agent said when it isn't Claude Code, as a person reads the session list (#751).
     const on = s.provider && s.provider !== DEFAULT_AGENT ? ` on ${agentName(s.provider)}` : '';
-    if (on && !exercised751) {
-      exercised751 = true;
-      exercisedLine(`EXERCISED #751 block session started on ${s.provider}`);
-    }
     const settings = [s.requestedModel ? `model ${s.requestedModel}` : '', s.profile ? `profile ${s.profile}` : ''].filter(Boolean).join(', ');
     return `Ledung started session "${s.title}" (${s.id})${on}${settings ? ` with ${settings}` : ''}${block.runs === 'continue' ? `, as no session of "${from.title}" was there to continue` : ''}${replaced}`;
   }
