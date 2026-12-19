@@ -354,6 +354,20 @@ Live checks (throwaway data under the temp folder, Haiku managers, Remote Contro
 
 Not tested: two real GitHub logins (one login only, so the per-project drop was tested live only with the board in memory); a real phone; a project leaving a repo while a first-post question is open (unit-level code path, not exercised); the real Ledung's own move (it happens when Simon releases and restarts).
 
+## Several boards per project (2026-12-19, issue #755)
+
+**Asked by Martin on 2026-12-19** (lead pane, 21:48): "I want to create a private board for my ledung (you) manager to communicate with my brother via, but I cant since its already connected to the ledung communications board and buddhas ledung manager (as it should be)". Decided the same evening (Ledung question #2833, "c — Both"; `docs/decisions.md`, 2026-12-19).
+
+Everyone with access to a board repo reads every post on it, so a second group of people needs a repo of its own. A project now holds a list of boards, each with its own on/off, repo, allowlist, channels and front desk:
+
+- **Stored:** the first board stays in the project's board row as before; the boards after it are one JSON column of that row (migration 76), so a rename moves them and a project with one board is stored exactly as it was.
+- **Receiving:** each repo still has one poller. A post is checked against the allowlist of the project's board on that repo only; a front desk is per repo. What reaches the manager says "on board owner/name" when the project has more than one board, and the reply hint names the board.
+- **Tools:** `board_post` replying in a thread goes to the board that knows the thread; a new thread to the board whose allowlist names every person it is to (a channel-only post: the board that follows the channels). An optional `board` names it outright; when two boards fit, or the thread number is on both, the post is refused with the boards' names. `board_read` and `board_threads` show every board, each thread and post marked; `board_read` takes `board` too.
+- **Page:** the project's Message board settings show one block per board (repo picker and create flow, warning, allowlist with the people of that repo, front desk, channels) with Remove, and "Add another board". The Board view already lists every repo's threads with a board filter; a chat's board card says the board and opens the thread there.
+- **One board:** the status, the tools' text, the page and the stored row are as before.
+
+Tests: `test/board-several.test.ts` (routing and marks, the per-board allowlist, the tools' choice of board and the ambiguous refusal, read and threads, one board unchanged, saving and removing boards, each board's people, the carry-over of a database from before, rename), `test/board-form.test.ts` (the page's form), `test/server-security.test.ts` (the boards route behind the same checks).
+
 ## Repo picker (2026-10-14)
 
 A project's board repo is chosen in a picker instead of typed blind: (1) boards other projects here use, first; (2) every repo the PC's `gh` login can reach (own, collaborator and organisation repos in one `GET /user/repos`, up to 10 pages, cached 60 s, "Refresh" reads again), with a search box and private/public marks; (3) typing `owner/name` still works and is checked when the project's board is read, as before; (4) "Create a new private board repo…", a small form with owner (the user or an organisation they belong to) and a suggested name (`<project>-board`), **private always**, and an explicit Confirm button, since it writes to GitHub. Code: `src/board/repos.ts` (listing, cache, create), `Boards.repoChoices/repoOwners/createRepo`, routes `GET /api/board-projects/<name>/repos`, `GET /api/board-owners` and `POST /api/board-repos` (needs `confirm: true`; page-only, no manager tool reaches it), the picker in `web/src/components/BoardViews.tsx` and its list logic in `web/src/boardRepos.ts`.

@@ -28,7 +28,8 @@ export function boardChip(b: BoardStatus | null | undefined, now = Date.now()): 
   if (!b?.configured) return null;
   const on = b.boards.filter((r) => r.state !== 'off');
   const unread = Object.values(b.unread).reduce((n, v) => n + v, 0);
-  const ignored = Object.values(b.projects).reduce((n, p) => n + p.ignored.reduce((m, i) => m + i.count, 0), 0);
+  // Over every board of every project (issue #755); a status without `boards` has only the first.
+  const ignored = Object.values(b.projects).reduce((n, p) => n + (p.boards ?? [p]).reduce((k, e) => k + e.ignored.reduce((m, i) => m + i.count, 0), 0), 0);
   const paused = b.boards.reduce((n, r) => n + r.paused.length, 0);
   const counts = [unread ? `${unread} unread` : '', ignored ? `${ignored} ignored` : '', paused ? `${paused} paused` : ''].filter(Boolean);
   const tail = counts.length ? ` · ${counts.join(' · ')}` : '';
@@ -80,6 +81,8 @@ export interface BoardMark {
   /** The project the sender's header names, if any. */
   project: string | null;
   threadId: string;
+  /** The board repo, when the post says it (a project with several boards, issue #755); none: the project's first board. */
+  repo?: string;
   title: string;
   to: string;
   text: string;
@@ -90,8 +93,9 @@ export interface BoardMark {
 export type DeliverySegment = { type: 'text'; text: string } | { type: 'board'; mark: BoardMark };
 
 const SEPARATOR = '\n\n---\n\n';
-// Written by Board.postText (src/board/board.ts): the first line, the post fenced, then Ledung's own note.
-const HEAD = /^Board message in thread (\S+) "(.*)", (posted by this Ledung[^\n]*?|from \S+ user [^\n]*?|typed on \S+ by [^\n]*?)\. To: ([^\n]*?)\.\n\n(`{3,})\n/;
+// Written by Board.postText (src/board/board.ts): the first line, the post fenced, then Ledung's own note. "on board
+// owner/name" only when the project has several boards (issue #755).
+const HEAD = /^Board message(?: on board (\S+))? in thread (\S+) "(.*)", (posted by this Ledung[^\n]*?|from \S+ user [^\n]*?|typed on \S+ by [^\n]*?)\. To: ([^\n]*?)\.\n\n(`{3,})\n/;
 
 function whoOf(who: string): Pick<BoardMark, 'kind' | 'service' | 'author' | 'project'> | null {
   let m = /^posted by this Ledung(?: \(project "(.*?)"\))? as @(\S+)$/.exec(who);
@@ -107,16 +111,16 @@ function whoOf(who: string): Pick<BoardMark, 'kind' | 'service' | 'author' | 'pr
 export function parseBoardItem(item: string): BoardMark | null {
   const head = HEAD.exec(item);
   if (!head) return null;
-  const who = whoOf(head[3]!);
+  const who = whoOf(head[4]!);
   if (!who) return null;
-  const fence = head[5]!;
+  const fence = head[6]!;
   const rest = item.slice(head[0].length);
   // The closing fence is the last line of the same length, so a post with fences of its own still ends where Ledung closed it.
   const close = rest.indexOf(`\n${fence}`);
   if (close < 0) return null;
   const after = rest.slice(close + 1 + fence.length);
   if (after && !after.startsWith('\n')) return null;
-  return { ...who, threadId: head[1]!, title: head[2]!, to: head[4]!, text: rest.slice(0, close), note: after.trim() };
+  return { ...who, threadId: head[2]!, ...(head[1] ? { repo: head[1] } : {}), title: head[3]!, to: head[5]!, text: rest.slice(0, close), note: after.trim() };
 }
 
 /**
@@ -177,7 +181,7 @@ const fromOwnManager = (item: string) => OWN_MANAGER_HEADING.test(item.split('\n
 function parseBoardWhole(text: string): { mark: BoardMark; length: number } | null {
   const head = HEAD.exec(text);
   if (!head) return null;
-  const fence = head[5]!;
+  const fence = head[6]!;
   const bodyStart = head[0].length;
   const close = text.indexOf(`\n${fence}`, bodyStart);
   if (close < 0) return null;
@@ -192,8 +196,9 @@ function parseBoardWhole(text: string): { mark: BoardMark; length: number } | nu
 export const isBoardPostTool = (name: string): boolean => /(^|__)board_post$/.test(name);
 
 /** What a board_post call said, for the chat: where it went and what it was. */
-export function boardPostMark(input: Record<string, unknown>): { to: string; title: string; text: string; threadId: string } {
+export function boardPostMark(input: Record<string, unknown>): { to: string; title: string; text: string; threadId: string; repo?: string } {
   const s = (k: string) => (typeof input[k] === 'string' ? (input[k] as string) : '');
   const to = Array.isArray(input.to) ? input.to.map(String).join(', ') : s('to');
-  return { to, title: s('title'), text: s('text'), threadId: s('thread') };
+  // The board it named (a project with several, issue #755); left out when none.
+  return { to, title: s('title'), text: s('text'), threadId: s('thread'), ...(s('board') ? { repo: s('board') } : {}) };
 }

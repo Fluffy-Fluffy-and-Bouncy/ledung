@@ -227,8 +227,8 @@ export interface ProposeHandlers {
 
 /** The board tools, bound to a manager whose project has the board on (docs/steps/message-board.md). */
 export interface BoardHandlers {
-  post(args: { to?: string[]; thread?: string; title?: string; text: string; attachments?: string[] }): Promise<string>;
-  read(args: { thread?: string; last?: number }): Promise<string>;
+  post(args: { to?: string[]; thread?: string; title?: string; text: string; attachments?: string[]; board?: string }): Promise<string>;
+  read(args: { thread?: string; last?: number; board?: string }): Promise<string>;
   threads(all: boolean): string;
 }
 
@@ -1217,6 +1217,8 @@ export function ledungTools(h: ToolHandlers, describe?: DescribeTools): LedungTo
   const b = h.board;
   if (h.role === 'manager' && b && !h.airgap) {
     const thread = z.string().min(1).optional();
+    // Which of the project's boards (issue #755); needed only when it has several and Ledung can't tell.
+    const board = z.string().min(3).max(200).optional();
     tools.push(
       tool('board_post', `Post on the message board to managers in other people's Ledungs: a new thread (to and title), or a reply in a thread (to left out: the people already in it). Never put secrets, or anything only ${who} may share, in a post.`, {
         to: z.array(z.string().min(2)).min(1).max(10).optional().describe('Recipients: "@login" (their front desk), "@login/Project" or "#channel". Required for a new thread.'),
@@ -1226,11 +1228,13 @@ export function ledungTools(h: ToolHandlers, describe?: DescribeTools): LedungTo
         attachments: z.array(z.string().min(1)).min(1).max(5).optional().describe(
           'Evidence files from your project folder, relative to it: PNG or JPEG screenshots (at most 5 MB) or .txt, .log or .md text (at most 512 KB). Stored in the board repo, readable by everyone with access to it.',
         ),
-      }, async (a) => safely(() => b.post({ to: a.to, thread: a.thread, title: a.title, text: a.text, attachments: a.attachments }))) as never,
+        board: board.describe('The board repo, "owner/name", when your project has several boards and Ledung refuses the post as ambiguous; a reply otherwise goes to its thread\'s board, and a new thread to the board whose allowlist has the recipients.'),
+      }, async (a) => safely(() => b.post({ to: a.to, thread: a.thread, title: a.title, text: a.text, attachments: a.attachments, board: a.board }))) as never,
       tool('board_read', "Read the board: one thread's last posts, or, with no thread, everything unread for you. Each post is marked with who really sent it.", {
         thread: thread.describe('The thread to read; leave out for what is unread.'),
         last: z.number().int().positive().max(50).optional().describe('How many of the latest posts of a thread (default 10).'),
-      }, async (a) => safely(() => b.read({ thread: a.thread, last: a.last }))) as never,
+        board: board.describe('The board repo, "owner/name", to read only that one of your boards; needed for a thread when two of your boards have a thread of that number.'),
+      }, async (a) => safely(() => b.read({ thread: a.thread, last: a.last, board: a.board }))) as never,
       tool('board_threads', 'List board threads with who is in them: unread ones, or all recent ones.', {
         all: z.boolean().optional().describe('true: all recent threads; default: only those with unread posts.'),
       }, async (a) => safely(() => b.threads(a.all === true))) as never,
