@@ -9,6 +9,9 @@ together, are in [CHANGELOG.md](CHANGELOG.md). Online: https://projectledung.com
 ([docs/changes/README.md](docs/changes/README.md)); `npm run publish:dev` and `npm run publish:public` fold them in
 here under the version they publish, and push the result to main.
 
+## v7.15 — 2026-12-19 23:18 CET
+- The Ledung Helper can say why a project's manager isn't running (its end reason, an account not signed in with how to sign it in, or a start error, and when it ended), and can start that manager again once you allow it on its card (#758)
+
 ## v7.14 — 2026-12-19 22:55 CET
 - Codex sessions start beside the config.toml Codex writes when you set up its Windows sandbox; a folder it trusts there is marked untrusted for Ledung's sessions, so no project's own Codex config, hooks or rules load (#754)
 - The Codex sandbox setup message is written for PowerShell: `codex.cmd`, and how to set `CODEX_HOME` there (#754)
