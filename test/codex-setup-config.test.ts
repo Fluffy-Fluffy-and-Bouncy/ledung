@@ -164,13 +164,18 @@ test("#754: a Codex session starts beside the reported config.toml, its app-serv
   const { store, internal } = codexSession({ project: s.project, home: s.home });
   await withFake({ log: s.log }, () => internal.codexPreflight());
   assert.deepEqual(calls(s.log), ['--version', 'login', 'sandbox'], 'every start check ran, and passed');
+  // The sandbox check runs under the session's own config: the same flag (self-check finding 1).
+  const sandboxArgs = (log: string) => fs.readFileSync(log, 'utf8').trim().split('\n').map((l) => (JSON.parse(l) as { args: string[] }).args).find((a) => a[0] === 'sandbox')!;
+  assert.ok(sandboxArgs(s.log).includes('projects={"c:\\\\users\\\\USERNAME"={trust_level="untrusted"}}'), JSON.stringify(sandboxArgs(s.log)));
   const { extra } = await internal.codexStart({});
   assert.deepEqual(extra.configArgs, ['-c', 'projects={"c:\\\\users\\\\USERNAME"={trust_level="untrusted"}}']);
   assert.ok(events(store).some((t) => t.includes("Codex's config trusts c:\\users\\USERNAME. Ledung marks it untrusted for this session")), events(store).join('\n'));
   // The positive branch's other side: with no trust line, no flag and no note.
   fs.writeFileSync(path.join(s.home, 'config.toml'), '[windows]\nsandbox = "elevated"\n');
   const plain = codexSession({ project: s.project, home: s.home });
+  fs.rmSync(s.log, { force: true });
   await withFake({ log: s.log }, () => plain.internal.codexPreflight());
+  assert.ok(!sandboxArgs(s.log).some((a) => a.startsWith('projects=')), 'no trust flag when nothing is trusted');
   assert.deepEqual((await plain.internal.codexStart({})).extra.configArgs, []);
   assert.ok(!events(plain.store).some((t) => t.includes('trusts')));
 });

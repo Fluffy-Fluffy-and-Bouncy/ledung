@@ -2055,7 +2055,10 @@ export class Session {
   private async codexDeny(env: Record<string, string>, home: string | undefined): Promise<{ denied: string[] } | { problem: string }> {
     const dataDir = userDataDir();
     const denied = await this.codexDenyList(home, true);
-    const check = await sandboxCheck(this.codexProgram ?? '', env, this.runner.cwd, denied, canaryFile(dataDir), undefined, { args: sessionProfileArgs(denied), name: SESSION_PROFILE });
+    // With the trusted folders marked untrusted, as the session's own app-server is (issue #754, self-check finding 1),
+    // so the check runs under the config the session will.
+    const untrust = untrustArgs(codexTrustedFolders(codexHomeOf(env)));
+    const check = await sandboxCheck(this.codexProgram ?? '', env, this.runner.cwd, denied, canaryFile(dataDir), undefined, { args: [...untrust, ...sessionProfileArgs(denied)], name: SESSION_PROFILE });
     if (!check.holds) {
       // Codex's elevated Windows sandbox not set up yet (issue #626): the step that sets it up, not a failed check.
       if (ELEVATED_SANDBOX_MISSING.test(check.said)) return { problem: elevatedSandboxHelp('Codex sessions', home) };
