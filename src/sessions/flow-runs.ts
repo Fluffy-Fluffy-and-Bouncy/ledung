@@ -130,6 +130,17 @@ function briefPlace(folder: string, brief: string): string {
 
 /** EXERCISED #142 is logged once per run of Ledung, not per step. */
 let exercised142 = false;
+/**
+ * A block refused for its agent (#751): not something the coordinator may do in its place, as that would run the step
+ * on another agent (self-check, finding 1).
+ */
+class AgentRefusal extends Error {}
+
+/** What the coordinator may do when Ledung could not do a block's step. */
+const nextOf = (e: unknown): string => (e instanceof AgentRefusal
+  ? "Don't do the step yourself or on another agent: switch the agent on or change the block's agent in the flow, then start the work again, or stop the run."
+  : 'Do the step yourself, or stop the run.');
+
 /** EXERCISED #751 too: a block's session started on an agent other than Claude Code. */
 let exercised751 = false;
 
@@ -979,8 +990,11 @@ export class FlowRuns {
         const s = await this.blockSession(flows, run, flow, block, handoff);
         return `At ${at}: ${s}. Ledung tells you when it finishes a turn. ${outs} ${report}`;
       }
+      // The coordinator's own step (#751, self-check finding 2): its sub-steps' agents are checked now too.
+      const wrong = blockAgentProblems(flow, block, this.p.agents?.(run.project)).filter((p) => !p.hint);
+      if (wrong.length) throw new AgentRefusal(wrong.map((p) => p.message).join(' '));
     } catch (e) {
-      return `At ${at}, but Ledung could not do it: ${(e as Error).message} Do the step yourself, or stop the run. ${outs} ${report}`;
+      return `At ${at}, but Ledung could not do it: ${(e as Error).message} ${nextOf(e)} ${outs} ${report}`;
     }
     const brief = await this.briefOf(flows, block);
     const subs = block.substeps?.length ? `\n\n${this.substepsLine(flows, block)}` : '';
@@ -1048,7 +1062,7 @@ export class FlowRuns {
       try {
         return `${at}: ${await this.blockSession(flows, run, flow, block, handoff)}. ${outs}`;
       } catch (e) {
-        return `${at}, but Ledung could not do it: ${(e as Error).message} Do the step yourself, or stop the run. ${outs}`;
+        return `${at}, but Ledung could not do it: ${(e as Error).message} ${nextOf(e)} ${outs}`;
       }
     }
     // A person, a wait, a Run flow block inside a branch is not run by Ledung yet: it holds one question and one wait per
@@ -1174,7 +1188,7 @@ export class FlowRuns {
     // refused here, never run on another agent in its place.
     const agents = this.p.agents?.(run.project);
     const wrong = blockAgentProblems(flow, block, agents).filter((p) => !p.hint);
-    if (wrong.length) throw new Error(`${wrong.map((p) => p.message).join(' ')} Nothing was started.`);
+    if (wrong.length) throw new AgentRefusal(`${wrong.map((p) => p.message).join(' ')} Nothing was started.`);
     const agent = agentOf(flow, block, agents?.default ?? DEFAULT_AGENT);
     const text = await this.handoffText(flows, run, block, handoff, agent);
     const runBlock: RunBlock = { run: run.id, block: block.id, runTitle: run.title, blockTitle: block.title, flow: run.flow };
@@ -1191,7 +1205,7 @@ export class FlowRuns {
       // caller's handed one too, which the flow check can't see).
       const named = block.agent ?? (block.runs === 'continue' ? flow.blocks.find((b) => b.id === sessionOf(flow, block.id))?.agent : undefined);
       const has = this.p.getSession(own)!.provider ?? DEFAULT_AGENT;
-      if (named !== undefined && named !== has) throw new Error(`"${block.title}" runs on ${agentName(named)}, but the session it would continue, "${this.p.getSession(own)!.title}" (${own}), runs on ${agentName(has)}: a session keeps its agent. Nothing was handed on.`);
+      if (named !== undefined && named !== has) throw new AgentRefusal(`"${block.title}" runs on ${agentName(named)}, but the session it would continue, "${this.p.getSession(own)!.title}" (${own}), runs on ${agentName(has)}: a session keeps its agent. Nothing was handed on.`);
       // A fresh context first, when the block says so (part 3f): compacted, or cleared with the step as its handoff.
       await this.p.continueSession(own, text, runBlock, block.runs === 'continue' && block.context ? { context: block.context, by: run.coordinator } : undefined);
       this.p.runs.update(run.id, { sessions: { ...run.sessions, [block.id]: own } }, this.now());

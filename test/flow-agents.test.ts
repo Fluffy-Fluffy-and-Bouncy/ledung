@@ -190,7 +190,24 @@ test('#751: an agent switched off since the flow was saved is refused when the r
   on = ['claude'];
   const refused = await runs.start('manager-1', { title: 'Other work', again: true });
   assert.match(refused, /At "Build" \(build\), but Ledung could not do it: "Build" runs on Codex, which is switched off on this computer.*Nothing was started\./);
+  // Never an invitation to do the step on another agent (self-check, finding 1); other failures still offer it.
+  assert.match(refused, /Don't do the step yourself or on another agent: switch the agent on or change the block's agent in the flow/);
+  assert.doesNotMatch(refused, /Do the step yourself, or stop the run/);
   assert.equal(started.length, 2);
+});
+
+test('#751: a manager\'s own step with a sub-step on an agent switched off since is refused when the run gets there', async () => {
+  const flow = flowOf([
+    { id: 'triage', kind: 'work', title: 'Triage', runs: 'manager', substeps: [{ id: 'second', kind: 'check', title: 'Second look', agent: 'codex' }], outcomes: [{ word: 'Ready', end: true }] },
+  ]);
+  let on: string[] = ['claude', 'codex'];
+  const { runs } = engine(flow, () => ({ default: 'claude', on }));
+  // On: the step is the manager's, with the sub-step handed to Codex as a job.
+  assert.match(await runs.start('manager-1', { title: 'First' }), /At "Triage" \(triage\): your own step\.[\s\S]*- Second look \(check, when done, on Codex: hand it over with the codex_job tool\)/);
+  on = ['claude'];
+  const refused = await runs.start('manager-1', { title: 'Second', again: true });
+  assert.match(refused, /At "Triage" \(triage\), but Ledung could not do it: "Second look" runs on Codex, which is switched off on this computer/);
+  assert.match(refused, /Don't do the step yourself or on another agent/);
 });
 
 test('#751: a run never hands a block to a session of another agent than the one it names', async () => {
