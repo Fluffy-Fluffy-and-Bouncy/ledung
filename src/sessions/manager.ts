@@ -242,8 +242,6 @@ export function resumedState(info: SessionInfo): {
 let exercised425 = false;
 let exercised96 = false;
 let exercised160 = false;
-/** EXERCISED #758: the Helper's project_status named why a project's manager ended. */
-let exercised758 = false;
 
 /** How long the sidebar's read of which projects have a flow waits for one project (a container's docker exec). */
 const WORKFLOWS_READ_MS = 5000;
@@ -4270,10 +4268,6 @@ export class SessionManager {
       .sort((a, b) => b.createdAt - a.createdAt).slice(0, 8);
     const account = project.account ?? null;
     const endedEarly = manager && manager.status === 'ended' && !conversationId(manager) ? this.endedEarly(manager) : null;
-    if (manager?.status === 'ended' && !exercised758) {
-      exercised758 = true;
-      exercisedLine(`EXERCISED #758 the Helper read why the manager of a project ended`);
-    }
     return projectStatusText({
       project: name, account, endedEarly,
       // A container project's own login is the container's, which the computer's check says nothing about.
