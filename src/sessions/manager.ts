@@ -4030,7 +4030,8 @@ export class SessionManager {
     const env = codexEnv(process.env, settings.home);
     const version = codexVersion(await readCodexVersion(program, env));
     const own = codexUserConfig(codexHomeOf(env));
-    const problem = codexVersionProblem(version) ?? (own.length ? userConfigRefusal(codexHomeOf(env), own) : null);
+    // Both at once, as a session's start names every problem it sees (issue #754).
+    const problem = [codexVersionProblem(version), own.length ? userConfigRefusal(codexHomeOf(env), own) : null].filter(Boolean).join('\n') || null;
     this.codexSignedIn = await codexSignedIn(program, env);
     const login = `${settings.home ? `CODEX_HOME="${settings.home}" ` : ''}${settings.program ? `"${program}"` : 'codex'} login`;
     return {

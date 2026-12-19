@@ -65,10 +65,10 @@ import { airgapEnvironment, airgapSettings, airgapTempFolder, makeAirgapTempFold
 import { codexHookEntry, userDataDir } from '../platform/paths.ts';
 import { CODEX_INTERNAL_TYPES, CodexConnection, codexMessage } from '../providers/codex.ts';
 import { CODEX_RELOAD_NOTE, codexMcpServers } from '../providers/codex-mcp.ts';
-import { canaryFile, codexDenied, codexEnv, codexHookRuns, codexHookTrust, codexRefusal, ELEVATED_SANDBOX_MISSING, elevatedSandboxHelp, findCodex, runCodexJob, runCodexJudge, sandboxCheck, signedIn, signInHelp, windowsShortPath, type CodexResult, type CodexSettings } from '../runners/codex-job.ts';
+import { canaryFile, codexDenied, codexEnv, codexHookRuns, codexHookTrust, codexRefusal, ELEVATED_SANDBOX_MISSING, elevatedSandboxHelp, findCodex, runCodexJob, runCodexJudge, sandboxCheck, savedWindowsSandbox, signedIn, signInHelp, windowsShortPath, type CodexResult, type CodexSettings } from '../runners/codex-job.ts';
 import {
-  APPROVED_READ, approvedReadManagerRefusal, approvedReadRefusal, CODEX_UNSEEN_NOTE, codexHoldsNote, codexHomeOf, codexSearchCutNote, codexUserConfig, MAX_ENTRIES, SESSION_PROFILE, sensitiveFiles, sessionDenied,
-  sessionProfileArgs, userConfigRefusal,
+  APPROVED_READ, approvedReadManagerRefusal, approvedReadRefusal, CODEX_UNSEEN_NOTE, codexHoldsNote, codexHomeOf, codexSearchCutNote, codexStartRefusal, codexTrustedFolders, codexUserConfig, MAX_ENTRIES, SESSION_PROFILE, sensitiveFiles, sessionDenied,
+  sessionProfileArgs, untrustArgs, untrustNote, userConfigRefusal,
 } from '../providers/codex-profile.ts';
 import { MERGE_PATTERN } from '../shared/sensitive-suggestions.ts';
 import { HOOK_STATE_VAR, hookCommand, hookFlag, hookLauncher, hookTrustFlag, takeHeld, WINDOWS_PLAIN_PATH, writeHookLauncher, writeHookState, type HeldCommand } from '../providers/codex-hook.ts';
@@ -98,6 +98,8 @@ let staleToolsExercised = false;
 let sourcesExercised = false;
 /** The EXERCISED line of issue #405, once per run. */
 let nudgesExercised = false;
+/** The EXERCISED line of issue #754, once per run. */
+let untrustExercised = false;
 /** The EXERCISED line of issues #143 and #144, once per run. */
 let pinnedMergeExercised = false;
 /** The EXERCISED line of issue #145, once per run. */
@@ -1808,23 +1810,42 @@ export class Session {
     const program = findCodex(settings.program);
     if (!program) throw new Error(`Codex was not found${settings.program ? ` at ${settings.program}` : ' on the PATH'}. Install it with \`npm install -g @openai/codex@${CODEX_NEWEST}\`, or set "codex": {"program": "<full path>"} in Ledung's config.`);
     const env = codexEnv(process.env, settings.home);
+    // Every problem this start can see, named together (issue #754: one refusal each took the reporter three rounds).
+    const problems: string[] = [];
     const version = codexVersion(await readCodexVersion(program, env));
-    const problem = codexVersionProblem(version);
-    if (problem) throw new Error(problem);
-    if (!(await signedIn(program, env))) throw new Error(`Codex is not signed in${settings.home ? ` (sign-in folder ${settings.home})` : ''}. ${signInHelp(settings).replace(/, then call it again\.$/, ', then resume this session.')}`);
+    const versionProblem = codexVersionProblem(version);
+    if (versionProblem) problems.push(versionProblem);
+    // Asked only of a tested version: an untested one may not answer as these do.
+    if (!versionProblem && !(await signedIn(program, env))) problems.push(`Codex is not signed in${settings.home ? ` (sign-in folder ${settings.home})` : ''}. ${signInHelp(settings).replace(/, then call it again\.$/, '.')}`);
     // None of the person's own Codex setup, as a Codex job loads none (issue #603, D1 (a)); app-server can't skip it.
     const home = codexHomeOf(env);
     const own = codexUserConfig(home);
-    if (own.length) throw new Error(userConfigRefusal(home, own));
+    if (own.length) problems.push(userConfigRefusal(home, own));
     // An approved command must keep the deny list: refused where Ledung's real-Codex check showed it doesn't (#603).
     // A manager, with no manager above it reading its commands, only where that check has passed (#606).
     const { platform, proofs } = this.approvedRead;
-    // By version too (issue #651): each tested version is proven on each system on its own.
-    const approved = manager ? approvedReadManagerRefusal(platform, version, proofs) : approvedReadRefusal(platform, version, proofs);
-    if (approved) throw new Error(approved);
+    // By version too (issue #651): each tested version is proven on each system on its own. An untested version's own
+    // refusal already says what this would.
+    const approved = versionProblem ? null : manager ? approvedReadManagerRefusal(platform, version, proofs) : approvedReadRefusal(platform, version, proofs);
+    if (approved) problems.push(approved);
     this.codexProgram = program;
     this.codexVersionRead = version;
-    this.codexDenied = await this.codexDeny(env, settings.home);
+    // The sandbox is checked by running Codex, so only a tested version with none of the person's own setup, where an
+    // approved command keeps the deny list, is run (#603: nothing of theirs runs; self-check finding 2: nothing else
+    // runs where the record says it doesn't keep it). Otherwise, on Windows, a sign-in folder with no sandbox mode saved
+    // is one whose elevated sandbox isn't set up yet (Codex saves the mode when it is, #626): named now too (#754).
+    let denied: string[] | null = null;
+    if (!versionProblem && !own.length && !approved) {
+      const deny = await this.codexDeny(env, settings.home);
+      if ('problem' in deny) problems.push(deny.problem);
+      else denied = deny.denied;
+    } else if (platform === 'win32' && !savedWindowsSandbox(home)) {
+      problems.push(elevatedSandboxHelp('Codex sessions', settings.home));
+    }
+    if (problems.length) throw new Error(codexStartRefusal(problems, !!this.resume));
+    this.codexDenied = denied;
+    // The page can't show what the sandbox stops (spike change 3): said once, where the session's calls are shown.
+    if (!this.resume) this.record('event', { text: CODEX_UNSEEN_NOTE });
     // A manager's sensitive commands meet Ledung's check before Codex runs them (issue #631): its hook, trusted with the
     // hash Codex itself gives it. Without it the manager doesn't start, as its sensitive commands would run unchecked.
     if (manager) {
@@ -1891,6 +1912,19 @@ export class Session {
       },
     };
     if (this.attachTo && !extra.reattachThread) throw new Error('The Codex thread this session ran is not known, so it cannot be reconnected.');
+    // The folders Codex's own setup trusted, marked untrusted on the app-server this start launches (issue #754), so no
+    // project's own .codex config, hooks or rules load; a reattached app-server keeps the flags it started with.
+    if (!this.attachTo) {
+      const trusted = codexTrustedFolders(codexHomeOf(codexEnv(process.env, settings?.home)));
+      extra.configArgs = untrustArgs(trusted);
+      if (trusted.length) {
+        this.record('event', { text: untrustNote(trusted) });
+        if (!untrustExercised) {
+          untrustExercised = true;
+          exercisedLine("EXERCISED #754 a Codex session started with its config's trusted folders marked untrusted");
+        }
+      }
+    }
     // Its profile's MCP servers (issue #610), each tool asked; given at each thread's start, resume and clear.
     // Its deny rules from the profile's own settings and its settings file, the layer a Claude session gets them in.
     // A new start or resume read the file in start() (code and test review of PR #698, finding 1). A reattach reads it
@@ -2018,18 +2052,16 @@ export class Session {
    * folder unread: otherwise the session is refused, as a Codex job is, since nothing else would stop a command
    * reading the sign-in token.
    */
-  private async codexDeny(env: Record<string, string>, home: string | undefined): Promise<string[]> {
+  private async codexDeny(env: Record<string, string>, home: string | undefined): Promise<{ denied: string[] } | { problem: string }> {
     const dataDir = userDataDir();
     const denied = await this.codexDenyList(home, true);
     const check = await sandboxCheck(this.codexProgram ?? '', env, this.runner.cwd, denied, canaryFile(dataDir), undefined, { args: sessionProfileArgs(denied), name: SESSION_PROFILE });
     if (!check.holds) {
       // Codex's elevated Windows sandbox not set up yet (issue #626): the step that sets it up, not a failed check.
-      if (ELEVATED_SANDBOX_MISSING.test(check.said)) throw new Error(elevatedSandboxHelp('Codex sessions', home));
-      throw new Error("Codex's sandbox on this computer did not keep Ledung's data folder unread, so Codex sessions can't run here.");
+      if (ELEVATED_SANDBOX_MISSING.test(check.said)) return { problem: elevatedSandboxHelp('Codex sessions', home) };
+      return { problem: "Codex's sandbox on this computer did not keep Ledung's data folder unread, so Codex sessions can't run here." };
     }
-    // The page can't show what the sandbox stops (spike change 3): said once, where the session's calls are shown.
-    if (!this.resume) this.record('event', { text: CODEX_UNSEEN_NOTE });
-    return denied;
+    return { denied };
   }
 
   /** What the provider is given for this start (issue #578): what any agent needs, and what only Claude Code takes. */
