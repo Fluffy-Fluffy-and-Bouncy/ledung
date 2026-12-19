@@ -194,10 +194,15 @@ const codexHome = (env: Record<string, string | undefined>) => env.CODEX_HOME ||
  */
 export const ELEVATED_SANDBOX_MISSING = /elevated Windows sandbox|windows sandbox setup/i;
 
-/** What to do when Codex's elevated Windows sandbox isn't set up (ELEVATED_SANDBOX_MISSING); `what`: sessions or jobs. */
+/**
+ * What to do when Codex's elevated Windows sandbox isn't set up (ELEVATED_SANDBOX_MISSING); `what`: sessions or jobs.
+ * Written for PowerShell, Windows' own terminal (issue #754): `codex.cmd`, since `codex` there runs npm's codex.ps1,
+ * which PowerShell's script blocking stops, and the sign-in folder set the way PowerShell sets a variable.
+ */
 export const elevatedSandboxHelp = (what: string, home?: string) =>
   `Codex needs its elevated Windows sandbox to keep Ledung's data folder unread, and it isn't set up on this computer, so ${what} can't run here yet. `
-  + `Set it up once: in a terminal, run \`codex\`${home ? ` with CODEX_HOME set to ${home}` : ''}, and when Codex offers to set up its Windows sandbox, accept and allow the administrator prompt. Then try again.`;
+  + `Set it up once: in PowerShell, run ${home ? `\`$env:CODEX_HOME = "${home}"\`, then ` : ''}\`codex.cmd\` (not \`codex\`, which PowerShell may refuse to run as a script), and when Codex offers to set up its Windows sandbox, accept and allow the administrator prompt. `
+  + 'Codex saves that setup in its config.toml, which Ledung accepts.';
 
 /** `codex exec`'s arguments for a job: the prompt comes on standard input ("-"). */
 export function execArgs(o: { cwd: string; denied: string[]; model?: string; schemaFile?: string; windowsSandbox?: string | null }): string[] {
@@ -343,7 +348,7 @@ export async function runCodexJob(o: {
   const check = await sandboxCheck(program, env, o.cwd, o.denied, canaryFile(o.dataDir), o.signal);
   if (!check.holds) {
     stopped();
-    if (ELEVATED_SANDBOX_MISSING.test(check.said)) throw new Error(`${elevatedSandboxHelp('Codex jobs', o.settings.home)} Nothing was run.`);
+    if (ELEVATED_SANDBOX_MISSING.test(check.said)) throw new Error(`${elevatedSandboxHelp('Codex jobs', o.settings.home)} Then call it again. Nothing was run.`);
     throw new Error("Codex's sandbox on this computer did not keep Ledung's data folder unread, so no Codex job runs here. Nothing was run.");
   }
   stopped();

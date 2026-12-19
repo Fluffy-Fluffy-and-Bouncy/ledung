@@ -80,6 +80,8 @@ export interface CodexExtra {
   program: string;
   /** Codex's sign-in folder (CODEX_HOME); undefined: Codex's own. */
   home?: string;
+  /** `-c` flags for the app-server it starts: the trusted folders marked untrusted (issue #754, untrustArgs). */
+  configArgs?: string[];
   /**
    * Reattaching after a Ledung restart: the app-server is running and initialized, with this thread open; nothing is
    * started again. Undefined: a new process, which starts a thread, or resumes `start.resume`.
@@ -1024,7 +1026,7 @@ export const codexProvider: AgentProvider<CodexExtra, CodexConnection> = {
   async start(start: AgentStart, extra: CodexExtra): Promise<CodexConnection> {
     const { command, args } = commandFor(extra.program);
     const host = start.launch({
-      command, args: [...args, 'app-server', ...(extra.hook?.args ?? [])], cwd: start.cwd,
+      command, args: [...args, 'app-server', ...(extra.configArgs ?? []), ...(extra.hook?.args ?? [])], cwd: start.cwd,
       env: { ...start.env, ...(extra.home ? { CODEX_HOME: extra.home } : {}), ...(extra.hook?.env ?? {}) },
     });
     return new CodexConnection(host, start, extra);

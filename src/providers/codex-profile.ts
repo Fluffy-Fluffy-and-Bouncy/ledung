@@ -43,48 +43,127 @@ export function codexHomeOf(env: Record<string, string | undefined>, home = os.h
 
 /**
  * The files and folders of CODEX_USER_CONFIG that are in `home`, by their full paths. Not a config.toml that holds only
- * the mode of Codex's Windows sandbox (windowsSandboxOnly), which Codex saves when the person sets that sandbox up
- * (issue #626) and which Ledung sets for its sessions itself.
+ * what Codex's own setup saves (codexSetupOnly): the mode of its Windows sandbox, which Codex saves when the person
+ * sets that sandbox up (issue #626), with the display state and folder trust its interactive run saves beside it (#754).
  */
 export function codexUserConfig(home: string): string[] {
   return CODEX_USER_CONFIG.map((f) => path.join(home, f)).filter((f) => fs.existsSync(f) && !(path.basename(f) === 'config.toml' && windowsSandboxOnly(f)));
 }
 
 /**
- * Whether a config.toml sets nothing but the Windows sandbox's mode: blank lines, comments, a `[windows]` table with
- * only `sandbox` and `sandbox_private_desktop` in it, or those as `windows.<key>` at the top. Anything else, or a file
- * that can't be read, is the person's own setup.
+ * Whether a config.toml holds only what Codex's own setup saves (codexSetupOnly). Its name is from #626, when that was
+ * the Windows sandbox's mode alone.
  */
 export function windowsSandboxOnly(file: string): boolean {
+  return codexSetupOnly(file) !== null;
+}
+
+/** A TOML key as written in a header or before `=`: bare, 'literal' or "basic"; null for any other form (a dotted one). */
+function tomlKey(s: string): string | null {
+  if (/^[A-Za-z0-9_-]+$/.test(s)) return s;
+  if (/^'[^'\r\n]*'$/.test(s)) return s.slice(1, -1);
+  if (/^"(?:[^"\\\r\n]|\\.)*"$/.test(s)) {
+    try {
+      return JSON.parse(s) as string;
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+/**
+ * What a config.toml holds when it is only what Codex's own setup saves, or null when it is the person's own setup (or
+ * can't be read). Accepted, besides blank lines and comments (issue #754, the file Codex wrote in the reporter's
+ * Windows sandbox setup):
+ * - the Windows sandbox's mode (#626): `[windows]` with only `sandbox` and `sandbox_private_desktop`, or those as
+ *   `windows.<key>` at the top;
+ * - display state: `[tui]` and `[tui.<name>]` tables of plain values, which only Codex's interactive screen reads, never
+ *   the app-server a session runs in;
+ * - folder trust: `[projects.<folder>]` with only `trust_level`. A trusted folder makes Codex load that project's own
+ *   `.codex` config, hooks and rules (#754's check with a real Codex), so `trusted` lists them, and Ledung starts its
+ *   sessions' Codex with each marked untrusted (untrustArgs).
+ * Anything else (hooks, MCP servers, approvals, an unknown key or table, an inline table) is the person's own setup.
+ */
+export function codexSetupOnly(file: string): { trusted: string[] } | null {
   let text: string;
   try {
     text = fs.readFileSync(file, 'utf8');
   } catch {
-    return false;
+    return null;
   }
-  const value = String.raw`\s*=\s*(?:"[a-z_]*"|true|false)\s*(?:#.*)?$`;
-  const top = new RegExp(String.raw`^windows\.(?:sandbox|sandbox_private_desktop)${value}`);
-  const inTable = new RegExp(String.raw`^(?:sandbox|sandbox_private_desktop)${value}`);
-  let table: string | null = null;
+  const comment = String.raw`\s*(?:#.*)?$`;
+  const sandbox = String.raw`\s*=\s*(?:"[a-z_]*"|true|false)${comment}`;
+  const top = new RegExp(String.raw`^windows\.(?:sandbox|sandbox_private_desktop)${sandbox}`);
+  const inWindows = new RegExp(String.raw`^(?:sandbox|sandbox_private_desktop)${sandbox}`);
+  // A plain value: a string without quotes or escapes inside, a number, true or false.
+  const plain = new RegExp(String.raw`^([A-Za-z0-9_-]+|"[^"\\\r\n]*"|'[^'\r\n]*')\s*=\s*(?:"[^"\\\r\n]*"|'[^'\r\n]*'|-?\d+(?:\.\d+)?|true|false)${comment}`);
+  const trust = new RegExp(String.raw`^trust_level\s*=\s*(?:"(trusted|untrusted)"|'(trusted|untrusted)')${comment}`);
+  const trusted: string[] = [];
+  let table: { kind: 'top' | 'windows' | 'tui' } | { kind: 'project'; folder: string } = { kind: 'top' };
   for (const raw of text.split(/\r?\n/)) {
     const line = raw.trim();
     if (!line || line.startsWith('#')) continue;
-    const header = /^\[([^\]]*)\]\s*(?:#.*)?$/.exec(line);
+    // A header: [windows], [tui], [tui.<name>] or [projects.<folder>], the folder quoted as Codex writes it.
+    const header = /^\[([^[\]]*|projects\.(?:'[^'\r\n]*'|"(?:[^"\\\r\n]|\\.)*"))\]\s*(?:#.*)?$/.exec(line);
     if (header) {
-      table = header[1]!.trim();
-      if (table !== 'windows') return false;
-    } else if (!(table === null ? top : inTable).test(line)) {
-      return false;
+      const name = header[1]!.trim();
+      const project = /^projects\.(.+)$/.exec(name);
+      const folder = project ? tomlKey(project[1]!) : null;
+      if (name === 'windows') table = { kind: 'windows' };
+      else if (name === 'tui' || (/^tui\./.test(name) && tomlKey(name.slice(4)) !== null)) table = { kind: 'tui' };
+      else if (folder) table = { kind: 'project', folder };
+      else return null;
+      continue;
+    }
+    if (table.kind === 'top' ? !top.test(line) : table.kind === 'windows' ? !inWindows.test(line) : table.kind === 'tui' ? !plain.test(line) : false) return null;
+    if (table.kind === 'project') {
+      const m = trust.exec(line);
+      if (!m) return null;
+      if ((m[1] ?? m[2]) === 'trusted' && !trusted.includes(table.folder)) trusted.push(table.folder);
     }
   }
-  return true;
+  return { trusted };
 }
+
+/** The folders a config.toml in `home` trusts, when it is only Codex's own setup (codexSetupOnly); none otherwise. */
+export function codexTrustedFolders(home: string): string[] {
+  return codexSetupOnly(path.join(home, 'config.toml'))?.trusted ?? [];
+}
+
+/**
+ * The app-server's `-c` flag that marks each of `folders` untrusted (issue #754), or none: a trusted folder would load
+ * its project's own `.codex` config, MCP servers, hooks and rules into a session (#754's check with Codex 0.175.0: the
+ * thread's model came from the project's config, its hook was listed and enabled), and with this flag none of them
+ * load. The whole `projects` table in one flag: a dotted `projects."<folder>".trust_level` key was not applied.
+ */
+export function untrustArgs(folders: readonly string[]): string[] {
+  if (!folders.length) return [];
+  const toml = (s: string) => JSON.stringify(s);
+  return ['-c', `projects={${folders.map((f) => `${toml(f)}={trust_level="untrusted"}`).join(',')}}`];
+}
+
+/** What a Codex session's transcript says when Ledung marked trusted folders untrusted for it (untrustArgs). */
+export const untrustNote = (folders: readonly string[]) =>
+  `Codex's config trusts ${folders.join(', ')}. Ledung marks ${folders.length > 1 ? 'them' : 'it'} untrusted for this session, so no project's own Codex config, hooks or rules load here; Codex's own trust is unchanged outside Ledung.`;
 
 /** Why a session is refused when its sign-in folder holds the person's own Codex setup (codexUserConfig). */
 export const userConfigRefusal = (home: string, found: readonly string[]) =>
   `Codex's own setup in its sign-in folder ${home} would apply to this session (${found.map((f) => path.basename(f)).join(', ')}), so Ledung did not start it: `
   + 'rules there can run commands without asking Ledung, and its config can add hooks, MCP servers or its own approvals reviewer. '
-  + "Move them out of that folder, or give Ledung's Codex a sign-in folder of its own (\"codex\": {\"home\": \"<folder>\"} in Ledung's config, then sign in there), and resume this session.";
+  + "Move them out of that folder, or give Ledung's Codex a sign-in folder of its own (\"codex\": {\"home\": \"<folder>\"} in Ledung's config, then sign in there).";
+
+/**
+ * A Codex start's refusal (issue #754): every problem its start could see, in one message, so the person fixes them in
+ * one round. `resume`: the start was a resume of a thread, which works again once they are fixed; a new start that is
+ * refused has no thread, so it can't be resumed (the reply to a message would say there is nothing to resume) and the
+ * person starts a new session.
+ */
+export function codexStartRefusal(problems: readonly string[], resume: boolean): string {
+  const then = resume ? 'resume this session' : "start a new Codex session: this one ended before Codex started, so it can't be resumed";
+  if (problems.length === 1) return `${problems[0]} Then ${then}.`;
+  return `Ledung found ${problems.length} problems with Codex on this computer. Fix them all, then ${then}.\n${problems.map((p, i) => `${i + 1}. ${p}`).join('\n')}`;
+}
 
 /** What #603's check showed on one system with one Codex version: `held` proven, `failed` it read the denied file. */
 export type ApprovedRead = 'held' | 'failed';
