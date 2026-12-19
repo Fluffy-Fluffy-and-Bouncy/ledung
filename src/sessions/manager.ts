@@ -155,7 +155,7 @@ import type { FlowProposal } from '../shared/flow-proposal.ts';
 
 import { conversationGone, helperFolder, HELPER_BUILT_IN_TOOLS, HELPER_FRESH_NOTE, HELPER_DEFAULT_MODEL, HELPER_MODELS, HELPER_PROFILE, agentsSetupLine, parseStartRun, setupKickoff, setupPromptLine, startRunKey, startRunRule } from './helper.ts';
 import type { HelperHandlers } from './helper-tools.ts';
-import { isStatusLine, projectStatusText, type ProjectStatus, type StatusSession } from './helper-status.ts';
+import { isStatusLine, projectStatusText, withoutSecrets, type ProjectStatus, type StatusSession } from './helper-status.ts';
 import { planSetting, settingRule, settingsList, type SettingPlan, type SettingsCtx } from './helper-settings.ts';
 import { HelperUpdate, type UpdatePort } from './helper-update.ts';
 import { applyCardProblem, cardLooksLikeApproval, CardSchema, type HelperCard } from '../shared/helper-cards.ts';
@@ -4313,13 +4313,14 @@ export class SessionManager {
     try {
       id = reachable ? (await this.resume(reachable.id)).id : (await this.start(name, undefined, { role: 'manager' })).id;
     } catch (e) {
-      throw new Error(`The manager of "${name}" did not start: ${(e as Error).message}`);
+      // Masked as project_status masks the same reasons: a start error can carry a program's output (code review, round 2).
+      throw new Error(withoutSecrets(`The manager of "${name}" did not start: ${(e as Error).message}`));
     }
     const now = this.live.get(id)?.info ?? this.store.getSession(id)!;
     if (now.status === 'ended') {
-      throw new Error(`Manager "${now.title}" of "${name}" did not start. ${conversationId(now) ? `It ended with: ${now.endReason?.trim() || 'no reason was given.'}` : this.endedEarly(now)}`);
+      throw new Error(withoutSecrets(`Manager "${now.title}" of "${name}" did not start. ${conversationId(now) ? `It ended with: ${now.endReason?.trim() || 'no reason was given.'}` : this.endedEarly(now)}`));
     }
-    return `Started manager "${now.title}" (${id}) of "${name}"${reachable ? ', resuming its conversation' : ''}; it is ${now.status}.`;
+    return `Started manager "${withoutSecrets(now.title)}" (${id}) of "${name}"${reachable ? ', resuming its conversation' : ''}; it is ${now.status}.`;
   }
 
   /** The hook's answer for the helper's start_run (#600): refused when it can't start, asked when its steps start sessions. */

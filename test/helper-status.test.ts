@@ -47,13 +47,14 @@ type Hook = (input: unknown, id: string) => Promise<{ hookSpecificOutput?: { per
 type Tool = { handler(a: unknown): Promise<{ content: { text: string }[]; isError?: boolean }> };
 type Opts = { hooks?: { PreToolUse?: { hooks: Hook[] }[] }; mcpServers?: Record<string, { instance: { _registeredTools: Record<string, Tool> } }> };
 
-async function ledung() {
+async function ledung(extra: object[] = []) {
   const store = new Store(openDatabase(':memory:'));
   const manager = refuseRealSignInStores(new SessionManager(parseConfig({
     userName: 'Simon', browseRoots: [home],
     projects: [
       { name: 'gen', runner: 'local', path: path.join(home, 'gen') },
       { name: 'vault', runner: 'local', path: path.join(home, 'vault'), lockdown: { level: 'A' } },
+      ...extra,
     ],
   }), store, () => {}));
   made.push(manager);
@@ -253,4 +254,36 @@ test('#758: a container project with no account is said to run on the container\
   assert.doesNotMatch(box, /computer's own login/);
   // The positive branch: a project on this computer is still the computer's own login.
   assert.match(projectStatusText({ ...base, signIn: { state: 'in' } }), /^Account: the computer's own login, signed in at the last check\.$/m);
+});
+
+test('#758: a start_manager that fails says why with its secrets masked, as project_status does', async () => {
+  const t = await ledung();
+  t.signIn.state = 'in';
+  const key = 'sk-ant-api03-Zx9Qw8Er7Ty6Ui5Op4As3Df2Gh1Jk0LzXcVbNm';
+  t.store.createSession({ id: 'mgr', project: 'gen', runner: 'local', title: 'Manager: gen', parentId: null, permissionMode: 'default', role: 'manager' });
+  t.store.updateSession('mgr', { status: 'ended', claudeSessionId: 'cc-mgr', endedAt: Date.now(), endReason: 'Stopped by Simon.' });
+  t.manager.projectStore.setManager('gen', 'mgr');
+  // Its resume ends at once, with a program's output that holds a key.
+  Session.prototype.start = async function (this: Session) {
+    (this as unknown as { store: Store }).store.updateSession(this.id, { status: 'ended', endedAt: Date.now(), endReason: `Claude Code exited with code 1.\nANTHROPIC_API_KEY=${key}` });
+  };
+  try {
+    const r = await t.run('start_manager', { project: 'gen' });
+    assert.equal(r.error, true, r.text);
+    assert.match(r.text, /^Manager "Manager: gen" of "gen" did not start\. It ended with: Claude Code exited with code 1\. ANTHROPIC_API_KEY=•••$/, r.text);
+    assert.ok(!r.text.includes(key), r.text);
+  } finally {
+    Session.prototype.start = original.start;
+  }
+});
+
+test('#758: in a Ledung, a container project with no account is read as on the container\'s own login', async () => {
+  const t = await ledung([{ name: 'box', runner: 'docker', container: 'test-box', pathInContainer: '/work' }]);
+  await t.manager.checkSignIns();
+  const box = await t.run('project_status', { project: 'box' });
+  assert.equal(box.error, false, box.text);
+  assert.match(box.text, /^Account: the container's own login, checked in the container when a session starts/m, box.text);
+  // The positive branch, in the same Ledung: a project on this computer reads the computer's own login and its check.
+  const gen = await t.run('project_status', { project: 'gen' });
+  assert.match(gen.text, /^Account: the computer's own login, not signed in at the last check\./m, gen.text);
 });
