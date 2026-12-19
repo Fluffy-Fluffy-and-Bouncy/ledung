@@ -180,7 +180,8 @@ test("a Codex job where the elevated Windows sandbox isn't set up says so, with 
   });
   await assert.rejects(job('unelevated'), (e: Error) => {
     assert.match(e.message, /needs its elevated Windows sandbox/);
-    assert.match(e.message, /Set it up once: in a terminal, run `codex` with CODEX_HOME set to C:\\Users\\me\\codex-ledung/);
+    // Changed by issue #754: written for PowerShell, codex.cmd and its way of setting CODEX_HOME.
+    assert.match(e.message, /Set it up once: in PowerShell, run `\$env:CODEX_HOME = "C:\\Users\\me\\codex-ledung"`, then `codex\.cmd`/);
     assert.match(e.message, /administrator prompt/);
     assert.match(e.message, /Nothing was run\./);
     assert.doesNotMatch(e.message, /did not keep/);
