@@ -155,6 +155,7 @@ import type { FlowProposal } from '../shared/flow-proposal.ts';
 
 import { conversationGone, helperFolder, HELPER_BUILT_IN_TOOLS, HELPER_FRESH_NOTE, HELPER_DEFAULT_MODEL, HELPER_MODELS, HELPER_PROFILE, agentsSetupLine, parseStartRun, setupKickoff, setupPromptLine, startRunKey, startRunRule } from './helper.ts';
 import type { HelperHandlers } from './helper-tools.ts';
+import { isStatusLine, projectStatusText, withoutSecrets, type ProjectStatus, type StatusSession } from './helper-status.ts';
 import { planSetting, settingRule, settingsList, type SettingPlan, type SettingsCtx } from './helper-settings.ts';
 import { HelperUpdate, type UpdatePort } from './helper-update.ts';
 import { applyCardProblem, cardLooksLikeApproval, CardSchema, type HelperCard } from '../shared/helper-cards.ts';
@@ -241,6 +242,8 @@ export function resumedState(info: SessionInfo): {
 let exercised425 = false;
 let exercised96 = false;
 let exercised160 = false;
+/** EXERCISED #758: the Helper's project_status named why a project's manager ended. */
+let exercised758 = false;
 
 /** How long the sidebar's read of which projects have a flow waits for one project (a container's docker exec). */
 const WORKFLOWS_READ_MS = 5000;
@@ -452,6 +455,7 @@ export class SessionManager {
       addProject: (config) => this.addProject(this.withFirstWorkflow(config)),
       createProject: (opts) => this.createProject({ ...opts, settings: this.withFirstWorkflow(opts.settings) }),
       ensureManager: (project) => this.ensureManager(project),
+      helperStartProblem: (project) => this.helperStartProblem(project),
       onRunSessionTurn: (id, reply) => this.flowRuns.onSessionTurn(id, reply),
       // The page's own save, with its checks (issue #306); the tools decide what they may change and what is asked.
       projectSettings: {
@@ -4233,6 +4237,93 @@ export class SessionManager {
     return project;
   }
 
+  /** A project's manager, as it is now: the live one's state, else the stored one's; undefined: none yet. */
+  private currentManager(name: string): SessionInfo | undefined {
+    const id = this.projectStore.get(name)?.managerId;
+    return id ? this.live.get(id)?.info ?? this.store.getSession(id) ?? undefined : undefined;
+  }
+
+  /** Whether a project's manager runs here now: live, and not ended (a stored status alone can be one left from before a restart). */
+  private managerRuns(m: SessionInfo | undefined): m is SessionInfo {
+    return !!m && this.live.has(m.id) && m.status !== 'ended';
+  }
+
+  /** A session as project_status shows it (#758): its state and Ledung's own lifecycle lines, never its conversation. */
+  private statusSession(s: SessionInfo): StatusSession {
+    const lines = this.store.eventMessages(s.id).filter((m) => isStatusLine(m.data?.text)).slice(-5).map((m) => ({ at: m.at, text: m.data.text as string }));
+    return {
+      id: s.id, title: s.title, role: s.role === 'manager' ? 'manager' : 'session', status: s.status, account: s.account,
+      endedAt: s.endedAt, endReason: s.endReason, neverGotGoing: !conversationId(s), lines,
+    };
+  }
+
+  /**
+   * The Helper's project_status (#758): why a project's manager isn't running (its end reason, an account not signed
+   * in by name with the sign-in step, a start error) and when it ended, then its newest sessions' state and status
+   * lines. Never a locked project's (helperRunsProject refuses it), and nothing of what was said in them.
+   */
+  private helperProjectStatus(name: string): string {
+    const project = this.helperRunsProject(name);
+    const manager = this.currentManager(name);
+    const sessions = this.sessions()
+      .filter((s) => s.project === name && s.id !== manager?.id && !s.archivedAt)
+      .sort((a, b) => b.createdAt - a.createdAt).slice(0, 8);
+    const account = project.account ?? null;
+    const endedEarly = manager && manager.status === 'ended' && !conversationId(manager) ? this.endedEarly(manager) : null;
+    if (manager?.status === 'ended' && !exercised758) {
+      exercised758 = true;
+      exercisedLine(`EXERCISED #758 the Helper read why the manager of a project ended`);
+    }
+    return projectStatusText({
+      project: name, account, endedEarly,
+      // A container project's own login is the container's, which the computer's check says nothing about.
+      signIn: project.runner === 'docker' && !account ? { state: 'container' } : this.helperSignIn(account ?? DEFAULT_ACCOUNT),
+      manager: manager ? this.statusSession(manager) : null,
+      sessions: sessions.map((s) => this.statusSession(s)),
+    });
+  }
+
+  /** An account's sign-in at the page's last check, for project_status (#758): out with how to sign in, in, or not known. */
+  private helperSignIn(name: string): ProjectStatus['signIn'] {
+    const out = this.signedOut().find((s) => s.account === name);
+    if (out) return { state: 'out', help: out.help };
+    return this.signIns.get(name)?.state === 'in' ? { state: 'in' } : { state: 'unknown' };
+  }
+
+  /** Why the Helper's start_manager can't run (#758), for its hook, so no approval card is shown for nothing. */
+  private helperStartProblem(name: string): string | null {
+    try {
+      this.helperRunsProject(name);
+    } catch (e) {
+      return (e as Error).message;
+    }
+    const m = this.currentManager(name);
+    return this.managerRuns(m) ? `Manager "${m.title}" of "${name}" already runs (${m.status}); nothing to start. project_status says how it is.` : null;
+  }
+
+  /**
+   * The Helper's start_manager (#758), on the person's Allow on its approval card (a manager's project tool, always
+   * asked): the project's manager resumed when it has a conversation, else started afresh, as a manager's
+   * start_manager does, and the one that never got going hands it what waited for it. No message goes with it.
+   */
+  private async helperStartManager(name: string): Promise<string> {
+    const problem = this.helperStartProblem(name);
+    if (problem) throw new Error(problem);
+    const reachable = this.reachableManager(name);
+    let id: string;
+    try {
+      id = reachable ? (await this.resume(reachable.id)).id : (await this.start(name, undefined, { role: 'manager' })).id;
+    } catch (e) {
+      // Masked as project_status masks the same reasons: a start error can carry a program's output (code review, round 2).
+      throw new Error(withoutSecrets(`The manager of "${name}" did not start: ${(e as Error).message}`));
+    }
+    const now = this.live.get(id)?.info ?? this.store.getSession(id)!;
+    if (now.status === 'ended') {
+      throw new Error(withoutSecrets(`Manager "${now.title}" of "${name}" did not start. ${conversationId(now) ? `It ended with: ${now.endReason?.trim() || 'no reason was given.'}` : this.endedEarly(now)}`));
+    }
+    return `Started manager "${withoutSecrets(now.title)}" (${id}) of "${name}"${reachable ? ', resuming its conversation' : ''}; it is ${now.status}.`;
+  }
+
   /** The hook's answer for the helper's start_run (#600): refused when it can't start, asked when its steps start sessions. */
   private async helperRunStartDecision(raw: unknown): Promise<{ deny: string } | { ask: string } | { allow: true }> {
     const parsed = parseStartRun(raw);
@@ -4431,6 +4522,8 @@ export class SessionManager {
         const { project, ...start } = args;
         return this.helperNoted(id, await this.flowRuns.startForPerson(project, start));
       },
+      projectStatus: (name) => this.helperProjectStatus(name),
+      startManager: async (name) => this.helperNoted(id, await this.helperStartManager(name)),
       reply: (text, card) => this.helperReply(id, text, card),
       ledungSettings: () => settingsList(this.settingsCtx()),
       changeLedungSetting: (input) => this.helperNoted(id, m.changeLedungSetting(id, input)),
