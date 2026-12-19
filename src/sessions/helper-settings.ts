@@ -760,6 +760,7 @@ export function settingsList(ctx: SettingsCtx): string {
     `Their browser's own (an apply card): ${BROWSER_SETTINGS.map((id) => browserValues(id) ? `${id} (${browserValues(id)})` : id).join(', ')}. Notifications and Install as app: a link card to "settings" (the browser asks them itself).`,
     `Secrets, never through you (a link card): ${SECRET_SETTINGS.map((s) => s.label).join(', ')}.`,
     'Updating Ledung: check_ledung_update, then update_ledung (their approval card asks them first; the update restarts Ledung).',
+    "A project's manager that isn't running: project_status says why, start_manager starts it (their approval card asks them first).",
     'What you see here but cannot change yourself, and where they change it:',
     ...notYoursList(),
   ];

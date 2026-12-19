@@ -479,6 +479,12 @@ export class Store {
     return toMessage(r!);
   }
 
+  /** The newest `limit` of Ledung's own event lines in a session's chat, oldest first (the Helper's project_status, #758). */
+  eventMessages(sessionId: string, limit = 200): StoredMessage[] {
+    return this.db.prepare(`SELECT * FROM messages WHERE session_id = ? AND kind = 'event' ORDER BY id DESC LIMIT ?`)
+      .all(sessionId, Math.min(limit, 1000)).map(toMessage).reverse();
+  }
+
   /**
    * The newest `limit` messages of a session, oldest first; with `beforeId`, the ones before it; with `afterId`,
    * the first `limit` after it, so a page that reconnects adds what it missed instead of reloading (issue #178).

@@ -92,16 +92,16 @@ const helperTools = () => Object.keys((helperToolServer('Simon', anyHelper).inst
 
 test('the helper has Ledung\'s settings tools only: no session, manager, board or question tool', () => {
   assert.deepEqual(helperTools(), [
-    'add_project', 'change_ledung_setting', 'check_ledung_update', 'create_project', 'ledung_settings', 'list_projects', 'project_settings', 'propose_workflow', 'reply', 'set_project_basics', 'set_project_settings',
-    'set_user_name', 'setup_status', 'setup_step', 'start_run', 'update_ledung', 'workflow_files', 'workflow_runs',
+    'add_project', 'change_ledung_setting', 'check_ledung_update', 'create_project', 'ledung_settings', 'list_projects', 'project_settings', 'project_status', 'propose_workflow', 'reply', 'set_project_basics', 'set_project_settings',
+    'set_user_name', 'setup_status', 'setup_step', 'start_manager', 'start_run', 'update_ledung', 'workflow_files', 'workflow_runs',
   ]);
   // A project's runs are read and started (#600), never moved: no step, stop or answer tool.
   for (const t of ['flow_step', 'flow_status', 'flow_start', 'answer_question', 'forward_answer']) assert.ok(!helperTools().includes(t), t);
   // What creates a project, changes settings or starts a run is never unasked by the tool list.
-  for (const t of ['add_project', 'create_project', 'set_project_settings', 'set_project_basics', 'change_ledung_setting', 'start_run']) {
+  for (const t of ['add_project', 'create_project', 'set_project_settings', 'set_project_basics', 'change_ledung_setting', 'start_run', 'start_manager']) {
     assert.ok(!unaskedTool(`mcp__ledung__${t}`, USER_APPROVED_TOOLS), t);
   }
-  for (const t of ['setup_status', 'setup_step', 'set_user_name', 'reply', 'workflow_files', 'propose_workflow', 'workflow_runs']) assert.ok(LEDUNG_TOOLS.includes(`mcp__ledung__${t}`), t);
+  for (const t of ['setup_status', 'setup_step', 'set_user_name', 'reply', 'workflow_files', 'propose_workflow', 'workflow_runs', 'project_status']) assert.ok(LEDUNG_TOOLS.includes(`mcp__ledung__${t}`), t);
   assert.ok(!LEDUNG_TOOLS.includes('mcp__ledung__start_run'), 'start_run goes through its hook');
   // Updating Ledung (#717): the check is unasked, the update never is.
   assert.ok(LEDUNG_TOOLS.includes('mcp__ledung__check_ledung_update'));
