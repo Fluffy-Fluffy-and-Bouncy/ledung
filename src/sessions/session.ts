@@ -98,8 +98,6 @@ let staleToolsExercised = false;
 let sourcesExercised = false;
 /** The EXERCISED line of issue #405, once per run. */
 let nudgesExercised = false;
-/** The EXERCISED line of issue #754, once per run. */
-let untrustExercised = false;
 /** The EXERCISED line of issues #143 and #144, once per run. */
 let pinnedMergeExercised = false;
 /** The EXERCISED line of issue #145, once per run. */
@@ -1919,10 +1917,6 @@ export class Session {
       extra.configArgs = untrustArgs(trusted);
       if (trusted.length) {
         this.record('event', { text: untrustNote(trusted) });
-        if (!untrustExercised) {
-          untrustExercised = true;
-          exercisedLine("EXERCISED #754 a Codex session started with its config's trusted folders marked untrusted");
-        }
       }
     }
     // Its profile's MCP servers (issue #610), each tool asked; given at each thread's start, resume and clear.
