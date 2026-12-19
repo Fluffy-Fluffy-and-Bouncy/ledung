@@ -43,7 +43,9 @@ export function withoutSecrets(text: string): string {
   // The bearer token first: "Authorization: Bearer …" would otherwise mask only the word Bearer.
   const masked = text
     .replace(/\b(bearer|basic)\s+[\w.~+/=-]{8,}/gi, '$1 •••')
-    .replace(/(?<![\w-])([\w-]*(?:key|token|secret|password|passwd|auth)[\w-]*)(\s*[=:]\s*|\s+)("[^"]*"|'[^']*'|(?!•••)\S+)/gi, (all: string, name: string, sep: string) =>
+    // The term ends the name or is joined by "_" or "-" (api_key, AUTH_TOKEN, --password), so Authentication, Keychain
+    // and Author are words, not names (self-check, finding 2); a quote may close a JSON key before its ":" (finding 1).
+    .replace(/(?<![\w-])((?:[\w-]*[_-])?(?:api[_-]?key|key|token|secret|password|passwd|auth)(?:[_-][\w-]*)?)("?\s*[=:]\s*|\s+)("[^"]*"|'[^']*'|(?!•••)\S+)/gi, (all: string, name: string, sep: string) =>
       /\s/.test(sep) && !/[=:]/.test(sep) && !name.startsWith('-') ? all : `${name}${sep}•••`)
     .replace(/[\w+=-]{32,}/g, (run) => (UUID.test(run) || !/\d/.test(run) || !/[a-z]/i.test(run) ? run : '•••'))
     .replace(/\s+/g, ' ')
@@ -76,8 +78,8 @@ export interface ProjectStatus {
   project: string;
   /** The account its manager and sessions run on; null: the computer's own login. */
   account: string | null;
-  /** That account's sign-in now: how to sign it in when the last check found it signed out, else null. */
-  signedOutHelp: string | null;
+  /** That account's sign-in at the page's last check: out (with how to sign it in), in, or not known. */
+  signIn: { state: 'out'; help: string } | { state: 'in' } | { state: 'unknown' };
   /** The manager's own explanation when it ended before it got going (issue #514's words), else null. */
   endedEarly: string | null;
   manager: StatusSession | null;
@@ -99,7 +101,10 @@ function sessionLines(s: StatusSession, why = false): string[] {
 /** project_status' answer: the manager first, with why it isn't running, then its sessions, read only. */
 export function projectStatusText(p: ProjectStatus): string {
   const out: string[] = [];
-  const account = `Account: ${accountName(p.account)}${p.signedOutHelp ? `, not signed in now. ${withoutSecrets(p.signedOutHelp)}` : ''}.`;
+  // Said in every case, so "nothing checked" never reads as signed in (self-check, finding 3).
+  const signIn = p.signIn.state === 'out' ? `not signed in at the last check. ${withoutSecrets(p.signIn.help)}`
+    : p.signIn.state === 'in' ? 'signed in at the last check' : 'its sign-in not checked yet';
+  const account = `Account: ${accountName(p.account)}, ${signIn.replace(/\.$/, '')}.`;
   if (!p.manager) out.push(`"${p.project}" has no manager yet; start_manager starts one.`);
   else {
     out.push(`Manager ${sessionLines(p.manager, p.manager.status === 'ended' && (!!p.endedEarly || p.manager.neverGotGoing))[0]}`);
@@ -115,7 +120,8 @@ export function projectStatusText(p: ProjectStatus): string {
   out.push(account);
   if (p.sessions.length) {
     out.push('Its sessions, newest first:');
-    for (const s of p.sessions) out.push(...sessionLines(s).map((l, i) => (i ? `  ${l}` : `- ${l}`)));
+    // A manager its project no longer uses (a newer one replaced it) is said as such (self-check, finding 4).
+    for (const s of p.sessions) out.push(...sessionLines(s).map((l, i) => (i ? `  ${l}` : `- ${s.role === 'manager' ? 'an earlier manager, ' : ''}${l}`)));
   }
   return out.join('\n');
 }

@@ -14,7 +14,7 @@ import { SessionManager } from '../src/sessions/manager.ts';
 import { Session } from '../src/sessions/session.ts';
 import { openDatabase } from '../src/store/database.ts';
 import { Store } from '../src/store/store.ts';
-import { isStatusLine, withoutSecrets } from '../src/sessions/helper-status.ts';
+import { isStatusLine, projectStatusText, withoutSecrets } from '../src/sessions/helper-status.ts';
 import { removeTemp } from './temp.ts';
 import { refuseRealSignInStores } from './signin-stores.ts';
 
@@ -98,12 +98,16 @@ test('#758: a secret in a reason is masked; ordinary words, paths and session id
     ['Authorization: Bearer abc.def-123456789', 'abc.def-123456789'],
     [`fatal: could not read from remote ${ghp}`, ghp],
     ['--password "hunter2 again"', 'hunter2'],
+    ['Claude Code said {"api_key":"abc123secret","x":1}', 'abc123secret'],
+    ['AUTH_TOKEN=tok-77 and apikey: zz9', 'tok-77'],
   ] as const) {
     const out = withoutSecrets(raw);
     assert.ok(!out.includes(secret), `${raw} → ${out}`);
     assert.match(out, /•••/, out);
   }
-  assert.equal(withoutSecrets('Your API key expired; sign in again.'), 'Your API key expired; sign in again.', 'a word after "key" is no value');
+  for (const kept of ['Your API key expired; sign in again.', 'Authentication: failed for account work', 'Keychain: could not read item', 'Author: Simon']) {
+    assert.equal(withoutSecrets(kept), kept, 'words, not secret names');
+  }
   const plain = 'Could not start: the folder /Volumes/dev/projects/some-long-project-name-here is missing (session 0f8fad5b-d9cb-469f-a165-70867728950e).';
   assert.equal(withoutSecrets(plain), plain, 'nothing secret: unchanged');
   assert.equal(withoutSecrets('a\n  b'), 'a b', 'one line');
@@ -128,7 +132,7 @@ test('#758: asked why a manager isn\'t running, the Helper reads the login not s
   assert.match(r.text, /^Manager "Manager: gen" \([^)]+\): ended \d{4}-\d\d-\d\d \d\d:\d\d \(it never got going, so it cannot be resumed\)$/m, 'its state and when it ended');
   assert.match(r.text, /^Why: It ended before it got going.*The computer's own login is not signed in here\. Sign it in under Settings → Claude & usage → Accounts/m, 'the login by name, with the sign-in step');
   assert.match(r.text, /^ {2}\d{4}-\d\d-\d\d \d\d:\d\d Could not start: Claude Code is not signed in/m, 'the start error as a status line');
-  assert.match(r.text, /^Account: the computer's own login, not signed in now\./m, 'the sign-in now, from the page\'s own check');
+  assert.match(r.text, /^Account: the computer's own login, not signed in at the last check\./m, 'the sign-in now, from the page\'s own check');
   assert.doesNotMatch(r.text, /CONVERSATION-TEXT|CMD-SECRET|Allowed under a grant/, 'no conversation text, no other event');
 });
 
@@ -171,7 +175,9 @@ test('#758: with the login signed in, start_manager starts a fresh manager that 
     const again = await t.hook('start_manager', { project: 'gen' });
     assert.equal(again.decision, 'deny');
     assert.match(again.reason, /already runs \(idle\)/);
+    await t.manager.checkSignIns();
     const status = await t.run('project_status', { project: 'gen' });
+    assert.match(status.text, /^Account: the computer's own login, signed in at the last check\.$/m);
     assert.match(status.text, new RegExp(`^Manager "Manager: gen" \\(${fresh}\\): idle$`, 'm'));
   } finally {
     Session.prototype.start = original.start;
@@ -188,4 +194,18 @@ test('#758: a session\'s end reason is read with its secrets masked', async () =
   assert.match(r.text, /^- "Build: cart" \(w1\): ended \d{4}-\d\d-\d\d \d\d:\d\d: Claude Code exited with code 1\. ANTHROPIC_API_KEY=••• \(it never got going, so it cannot be resumed\)$/m);
   assert.match(r.text, /^ {4}\d{4}-\d\d-\d\d \d\d:\d\d Claude Code exited with code 1\. ANTHROPIC_API_KEY=•••$/m, 'its status line, masked too');
   assert.ok(!r.text.includes(key), r.text);
+});
+
+test('#758: a sign-in never checked is said so, and a replaced manager among the sessions is named as an earlier one', () => {
+  const at = Date.UTC(2026, 11, 19, 12, 0);
+  const text = projectStatusText({
+    project: 'gen', account: 'work', signIn: { state: 'unknown' }, endedEarly: null, manager: null,
+    sessions: [
+      { id: 'm0', title: 'Manager: gen', role: 'manager', status: 'ended', account: 'work', endedAt: at, endReason: 'Stopped by Simon.', neverGotGoing: false, lines: [] },
+      { id: 'w1', title: 'Build: cart', role: 'session', status: 'idle', account: 'work', endedAt: null, endReason: null, neverGotGoing: false, lines: [] },
+    ],
+  });
+  assert.match(text, /^Account: the account "work", its sign-in not checked yet\.$/m);
+  assert.match(text, /^- an earlier manager, "Manager: gen" \(m0\): ended .*: Stopped by Simon\.$/m);
+  assert.match(text, /^- "Build: cart" \(w1\): idle$/m, 'a worker is not called a manager');
 });

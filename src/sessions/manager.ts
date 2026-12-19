@@ -155,7 +155,7 @@ import type { FlowProposal } from '../shared/flow-proposal.ts';
 
 import { conversationGone, helperFolder, HELPER_BUILT_IN_TOOLS, HELPER_FRESH_NOTE, HELPER_DEFAULT_MODEL, HELPER_MODELS, HELPER_PROFILE, agentsSetupLine, parseStartRun, setupKickoff, setupPromptLine, startRunKey, startRunRule } from './helper.ts';
 import type { HelperHandlers } from './helper-tools.ts';
-import { isStatusLine, projectStatusText, type StatusSession } from './helper-status.ts';
+import { isStatusLine, projectStatusText, type ProjectStatus, type StatusSession } from './helper-status.ts';
 import { planSetting, settingRule, settingsList, type SettingPlan, type SettingsCtx } from './helper-settings.ts';
 import { HelperUpdate, type UpdatePort } from './helper-update.ts';
 import { applyCardProblem, cardLooksLikeApproval, CardSchema, type HelperCard } from '../shared/helper-cards.ts';
@@ -4275,10 +4275,17 @@ export class SessionManager {
     }
     return projectStatusText({
       project: name, account, endedEarly,
-      signedOutHelp: this.signedOut().find((s) => s.account === (account ?? DEFAULT_ACCOUNT))?.help ?? null,
+      signIn: this.helperSignIn(account ?? DEFAULT_ACCOUNT),
       manager: manager ? this.statusSession(manager) : null,
       sessions: sessions.map((s) => this.statusSession(s)),
     });
+  }
+
+  /** An account's sign-in at the page's last check, for project_status (#758): out with how to sign in, in, or not known. */
+  private helperSignIn(name: string): ProjectStatus['signIn'] {
+    const out = this.signedOut().find((s) => s.account === name);
+    if (out) return { state: 'out', help: out.help };
+    return this.signIns.get(name)?.state === 'in' ? { state: 'in' } : { state: 'unknown' };
   }
 
   /** Why the Helper's start_manager can't run (#758), for its hook, so no approval card is shown for nothing. */
