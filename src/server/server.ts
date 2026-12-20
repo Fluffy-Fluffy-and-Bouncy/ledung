@@ -14,6 +14,7 @@ import { listenAddresses } from '../platform/port-claim.ts';
 import { readRepository, sourceOffer } from './source.ts';
 import type { SessionManager } from '../sessions/manager.ts';
 import { UserError } from '../sessions/manager.ts';
+import type { TypedOn } from '../sessions/session.ts';
 import { SideChatError } from '../sessions/side-chat.ts';
 import type { Store } from '../store/store.ts';
 import { AWAY_DEFAULT, AWAY_KINDS, EFFORT_LEVELS, HELPER, type AwayKind, type PermissionDecision, type PermissionMode, type RemoteStatus, type ServerEvent, parseWatch } from '../shared/protocol.ts';
@@ -1865,6 +1866,15 @@ export class LedungServer {
     }
   }
 
+  /**
+   * Where the person typed what this request sends (issue #765): true on this computer's own page, which can name a
+   * manager's Settings action (issue #263); 'public' through the public name, where the guard already required a
+   * signed-in device, which backs an order but no Settings action.
+   */
+  private typedOn(req: IncomingMessage): TypedOn {
+    return this.guard.isPublic(req) ? 'public' : true;
+  }
+
   /** Paired devices are managed only on this computer: a device can't pair others or list them. */
   private requireLocal(req: IncomingMessage, what = 'Devices are managed'): void {
     if (this.guard.isPublic(req)) throw new HttpError(403, `${what} in Settings on the computer Ledung runs on.`);
@@ -2424,7 +2434,7 @@ export class LedungServer {
         this.requireOpenPage(req);
         const body = await readJson(req);
         // The page's agent choice for a manager it starts (#606).
-        return manager.messageManager(decodeURIComponent(id), String(body.text ?? ''), !this.guard.isPublic(req), pageStartProvider(body));
+        return manager.messageManager(decodeURIComponent(id), String(body.text ?? ''), this.typedOn(req), pageStartProvider(body));
       }
       // The message boards (docs/steps/message-board.md, "Per project"): the chip and each project's setting
       // (repo, allowlist, channels, front desk) with who has access to its repo. Behind the same checks as every route above.
@@ -2647,8 +2657,8 @@ export class LedungServer {
           // The page's New session choice; left out: the project's (#20).
           profile: typeof body.profile === 'string' && body.profile ? body.profile : undefined,
           provider: pageStartProvider(body),
-          // Typed here: it can name a manager's Settings action (issue #263).
-          here: !this.guard.isPublic(req),
+          // Typed here: it can name a manager's Settings action (issue #263); through the public name, back an order (#765).
+          here: this.typedOn(req),
         });
       }
       // Chats (issue #211): sessions with no project. Taking a pattern out of their sensitive list is the user's
@@ -2716,8 +2726,9 @@ export class LedungServer {
       case 'POST sessions/:id/messages': {
         this.requirePageForManager(req, id);
         const body = await readJson(req);
-        // Typed here, not through the public name: it can name a manager's Settings action (issue #263, Martin's b on question #447).
-        await manager.send(id, String(body.text ?? ''), !this.guard.isPublic(req), body.images);
+        // Typed here, not through the public name: it can name a manager's Settings action (issue #263, Martin's b on
+        // question #447). Either way it is the person's, typed on the page, and can back an order (issue #765).
+        await manager.send(id, String(body.text ?? ''), this.typedOn(req), body.images);
         return;
       }
       // An image for the message box's next message (issue #128): the bytes alone, one per request, checked again by

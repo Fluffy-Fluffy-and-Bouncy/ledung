@@ -4,10 +4,12 @@
 // session's hooks are called as Claude Code calls them.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import os from 'node:os';
 import { openDatabase } from '../src/store/database.ts';
 import { Store } from '../src/store/store.ts';
 import { buildDelivery, Management } from '../src/sessions/management.ts';
 import { Session } from '../src/sessions/session.ts';
+import { LocalRunner } from '../src/runners/local-runner.ts';
 import { Away, formatLog } from '../src/sessions/away.ts';
 import { commandProblem, covers, mcpProblem, orderedCall, Orders } from '../src/sessions/orders.ts';
 import { askedQuestion } from '../src/sessions/tools.ts';
@@ -50,7 +52,7 @@ function setup() {
   });
   store.createSession({ id: 'mgr', project: 'p', runner: 'local', title: 'Manager', parentId: null, permissionMode: 'auto', role: 'manager' });
   store.createSession({ id: 'mgr2', project: 'p', runner: 'local', title: 'Other manager', parentId: null, permissionMode: 'auto', role: 'manager' });
-  /** A question of `asker` the person answered, here (on this computer) or not. */
+  /** A question of `asker` the person answered, here (on this computer) or through the public name (`here: false`). */
   const answered = (answer: string, opts: { asker?: string; here?: boolean; forwarded?: number | null; at?: number } = {}) => {
     const q = store.createQuestion({ sessionId: opts.asker ?? 'mgr', question: 'Publish the stats?', options: ['Yes, publish', 'Not yet'], addressedTo: 'user' });
     store.answerQuestion(q.id, answer, 'user', opts.forwarded ?? null, opts.here ?? true);
@@ -78,8 +80,8 @@ function setup() {
   };
   /** What GitHub says of a PR, for away mode's floors. */
   const github = { json: JSON.stringify({ state: 'OPEN', mergeable: 'MERGEABLE', statusCheckRollup: [] }) };
-  /** Words the person typed into the manager: on this computer (here) unless told otherwise, and with no `from`. */
-  const typed = (text: string, at = Date.now(), data: Record<string, unknown> = { here: true }) => store.addMessage('mgr', 'user', { text, ...data }, at);
+  /** Words the person typed into the manager: on this computer's page (here) unless told otherwise, and with no `from`. */
+  const typed = (text: string, at = Date.now(), data: Record<string, unknown> = { here: true, page: true }) => store.addMessage('mgr', 'user', { text, ...data }, at);
   const hooksOf = async (id: string) => {
     const session = new Session({
       info: store.getSession(id)!, store, userName: 'Simon', management, away, orders,
@@ -131,13 +133,19 @@ test("start_session and send_message take an order on the person's own word; any
   const refused = async (source: object, why: RegExp) => {
     await assert.rejects(t.management.sendMessage('mgr', 'w0', 'Deploy.', { command: DEPLOY, ...source }), why);
   };
-  await refused({ question: t.answered('Yes, publish', { asker: 'mgr2' }) }, /not one of your own questions/);
-  await refused({ question: t.answered('Yes, publish', { here: false }) }, /not answered on this computer/);
+  await refused({ question: t.answered('Yes, publish', { asker: 'mgr2' }) }, /not one of your own questions; give the number of a question you asked the person with ask_user/);
   const original = t.answered('Yes, publish');
-  await refused({ question: t.answered('Yes, publish', { forwarded: original }) }, /not answered by the person themself/);
-  await refused({ question: t.answered('Yes, publish', { at: Date.now() - 3 * 24 * HOUR }) }, /more than two days old/);
+  await refused({ question: t.answered('Yes, publish', { forwarded: original }) }, new RegExp(`passing on the answer to question #${original}, not by the person themself; give that question if it is yours, or ask the person`));
+  // A manager's own answer to its question (answer_question): not the person's.
+  const byManager = t.store.createQuestion({ sessionId: 'mgr', question: 'Publish?', options: null, addressedTo: 'user' });
+  t.store.answerQuestion(byManager.id, 'Yes, publish', 'mgr2', null, true);
+  await refused({ question: byManager.id }, /not answered by the person themself \(a manager answered it\); ask the person/);
+  await refused({ question: t.answered('Yes, publish', { at: Date.now() - 3 * 24 * HOUR }) }, /more than two days old; ask the person again/);
   const open = t.store.createQuestion({ sessionId: 'mgr', question: 'Publish?', options: null, addressedTo: 'user' });
-  await refused({ question: open.id }, /has no answer/);
+  await refused({ question: open.id }, /has no answer yet; wait for the person's answer/);
+  const gone = t.store.createQuestion({ sessionId: 'mgr', question: 'Publish?', options: null, addressedTo: 'user' });
+  t.store.database.prepare("UPDATE questions SET status = 'withdrawn' WHERE id = ?").run(gone.id);
+  await refused({ question: gone.id }, /has no answer \(it was withdrawn or closed\); ask the person again/);
   // Ledung's own questions about one call (test review F2): the person's "Allow once" to a refused call, a keep-it answer.
   for (const details of [
     { refusal: { toolName: 'Bash', input: { command: DEPLOY }, reason: 'r', toolUseId: 'r1' } },
@@ -147,11 +155,14 @@ test("start_session and send_message take an order on the person's own word; any
     t.store.answerQuestion(lq.id, 'Allow once', 'user', null, true);
     await refused({ question: lq.id }, /about a single request, not an order/);
   }
-  t.typed('publish the stats now', Date.now(), { here: false });
-  await refused({ typed: { words: 'publish the stats now', at: new Date().toISOString() } }, /no message the person typed/);
-  t.typed('publish the stats', Date.now(), { here: true, from: 'ledung' });
-  await refused({ typed: { words: 'publish the stats', at: new Date().toISOString() } }, /no message the person typed/);
+  // No page mark: sent by Ledung for them, as the New project task or line comments (or typed through the public name before #765 kept that).
+  t.typed('publish the stats now', Date.now(), {});
+  await refused({ typed: { words: 'publish the stats now', at: new Date().toISOString() } }, /not on record as typed by the person on a page .*; ask the person with ask_user instead/);
+  t.typed('publish the stats', Date.now(), { here: true, page: true, from: 'ledung' });
+  await refused({ typed: { words: 'publish the stats', at: new Date().toISOString() } }, /delivered to you \(from ledung\), not typed by the person; only what they typed to you counts/);
   await refused({}, /exactly one of/);
+  await refused({ typed: { words: 'ok', at: '12:00' } }, /give the person's typed words, as they typed them/);
+  await refused({ typed: { words: 'publish the stats', at: 'tonight' } }, /"tonight" is not a time; give it as HH:MM, as the message shows it/);
   // Nothing of a refused order reaches the session or the page.
   assert.equal(t.store.undeliveredInbox('w0').length, 0);
   assert.deepEqual(t.orders.list(), []);
@@ -167,14 +178,14 @@ test("start_session and send_message take an order on the person's own word; any
   const hhmm = `${String(new Date(at).getHours()).padStart(2, '0')}:${String(new Date(at).getMinutes()).padStart(2, '0')}`;
   // Each check that ties typed words to the person's message, refused beside the accepted order below (test review F1):
   // words that aren't in the message; the right words at a minute they weren't typed; a message older than two days.
-  await refused({ typed: { words: 'deploy everything to production', at: hhmm } }, /no message the person typed/);
-  await refused({ typed: { words: 'deploy the stats tonight', at: new Date(at - 7 * 60_000).toISOString() } }, /no message the person typed/);
+  await refused({ typed: { words: 'deploy everything to production', at: hhmm } }, new RegExp(`the person's message at ${hhmm} does not have those words; quote them as they typed them`));
+  await refused({ typed: { words: 'deploy the stats tonight', at: new Date(at - 7 * 60_000).toISOString() } }, new RegExp(`typed those words at ${hhmm}, not at .*; give the time the message shows`));
   const old = Date.now() - 3 * 24 * HOUR;
   t.typed('Publish the old stats, please.', old);
-  await refused({ typed: { words: 'Publish the old stats', at: new Date(old).toISOString() } }, /no message the person typed/);
+  await refused({ typed: { words: 'Publish the old stats', at: new Date(old).toISOString() } }, /no message the person typed to you at .*, in the last two days, has those words/);
   assert.deepEqual(t.orders.list().map((o) => o.id), [1], 'none of them recorded');
   const sent = await t.management.sendMessage('mgr', 'w0', 'Deploy.', { command: DEPLOY, typed: { words: 'deploy the stats tonight', at: hhmm } });
-  assert.match(sent, /Order #2 proposed \(typed on this computer/);
+  assert.match(sent, /Order #2 proposed \(typed to the manager, \d\d:\d\d\)/);
   assert.ok(t.store.undeliveredInbox('w0')[0]!.text.startsWith('Please deploy the stats tonight, then go to bed.\n\n— Simon'), 'the message starts with the whole message verbatim');
   const page = t.orders.list();
   assert.deepEqual(page.map((o) => [o.id, o.sessionId, o.project, o.words, o.status]), [[2, 'w0', 'p', 'Please deploy the stats tonight, then go to bed.', 'waiting'], [1, 'w1', 'p', 'Yes, publish', 'waiting']]);
@@ -188,13 +199,13 @@ test("a typed order records and quotes the person's whole message, never the man
   await t.management.startSession('mgr', { task: 'Deploy.', order: { command: DEPLOY, typed: { words: 'deploy the stats to production', at: new Date().toISOString() } } });
   const o = t.store.getOrder(1)!;
   assert.equal(o.words, said, 'the record holds the whole message');
-  assert.ok(t.tasks[0]!.startsWith(`${said}\n\n— Simon's own words (typed on this computer`), 'the task starts with the whole message');
+  assert.ok(t.tasks[0]!.startsWith(`${said}\n\n— Simon's own words (typed to the manager`), 'the task starts with the whole message');
   assert.equal(t.orders.list()[0]!.words, said, 'the page shows the whole message');
   assert.match(t.confirmQ(1).question, /> Do not deploy the stats to production yet\.\n> Wait for my word\./, 'and so does the question that confirms it');
   t.confirm(1);
   const worker = await t.hooksOf('w1');
   assert.equal(await worker.decide(DEPLOY, 'a'), 'allow');
-  assert.match((await worker.ran('a'))!, /Simon's own words, "Do not deploy the stats to production yet\. Wait for my word\." \(typed on this computer/, 'the note quotes the whole message');
+  assert.match((await worker.ran('a'))!, /Simon's own words, "Do not deploy the stats to production yet\. Wait for my word\." \(typed to the manager/, 'the note quotes the whole message');
 });
 
 test('a pattern must name its program plainly and can only cover one plain command', () => {
@@ -472,7 +483,7 @@ test('words alone only propose an order: it allows nothing until the person conf
   // The question shows the exact command, the whole message, the session and the manager, first in Waiting for you.
   const cq = t.confirmQ(1);
   assert.deepEqual(cq.options, [CONFIRM, CANCEL]);
-  assert.match(cq.question, /Your manager "Manager" proposes an order for its session "Worker 0", resting on your own words \(typed on this computer/);
+  assert.match(cq.question, /Your manager "Manager" proposes an order for its session "Worker 0", resting on your own words \(typed to the manager/);
   assert.match(cq.question, /> thanks, looks good to me/);
   assert.match(cq.question, /```\ngit push --force origin main\n```/);
   t.store.createQuestion({ sessionId: 'mgr', question: 'Which colour?', options: null, addressedTo: 'user', details: { tier: 'Blocks a finished PR', rank: 0 } });
@@ -524,9 +535,9 @@ test("an ask_user answer confirms only when its question showed that exact comma
   t.store.createSession({ id: 'w0', project: 'p', runner: 'local', title: 'Worker 0', parentId: 'mgr', permissionMode: 'auto' });
   const send = (question: number, command = DEPLOY, match?: 'exact' | 'pattern') => t.management.sendMessage('mgr', 'w0', 'Deploy.', { command, question, ...(match ? { match } : {}) });
   // A pick of the manager's own option, even a "Yes", never confirms; nor does another command or another match.
-  await assert.rejects(send(t.agreed(DEPLOY, 'Yes, publish')), /did not pick Ledung's "Confirm order"/);
+  await assert.rejects(send(t.agreed(DEPLOY, 'Yes, publish')), /did not pick Ledung's "Confirm order" in question #\d+, so it does not confirm the order/);
   await assert.rejects(send(t.agreed(DEPLOY, 'Not yet')), /did not pick Ledung's "Confirm order"/);
-  await assert.rejects(send(t.agreed('scripts/other.sh')), /showed the person another command \(exact: scripts\/other\.sh\)/);
+  await assert.rejects(send(t.agreed('scripts/other.sh')), /showed the person another command \(exact: scripts\/other\.sh\); order exactly that, or ask again with the new one/);
   // An exact command with a literal * confirmed as exact can't come back as a pattern (test review round 2, F1).
   await assert.rejects(send(t.agreed('rm build/*'), 'rm build/*', 'pattern'), /showed the person another command \(exact: rm build\/\*\)/);
   // The review's case: a "No, do not push" option the manager named as the confirm, on a question stored that way.
@@ -762,4 +773,51 @@ test('#736: while the person is away, an MCP order is held and asked as before, 
   t.away.end();
   assert.equal(t.store.getOrder(1)!.status, 'refused', 'recorded before the away period: no keep-it question at its end');
   assert.equal(await worker.decideTool(PLAN, { ...SITE }, 'e2'), 'allow');
+});
+
+// Issue #765 (Martin 2026-12-20, Ledung question #2866 "a"): an answer or typed words given on a page signed in through
+// the public name back an order as words given here do; a Settings action on the person's word (#263) still takes words
+// given on this computer only.
+test('#765: an answer and typed words given through the public name back an order; they still move no Settings action', async () => {
+  const t = setup();
+  t.store.createSession({ id: 'w0', project: 'p', runner: 'local', title: 'Worker 0', parentId: 'mgr', permissionMode: 'auto' });
+  // The manager itself, started on a stream that never ends, so the person's words reach it through Session.send
+  // as the server's message route hands them on ('public' through the public name, true on this computer's page).
+  const mgr = new Session({
+    info: t.store.getSession('mgr')!, store: t.store, userName: 'Simon', management: t.management, away: t.away, orders: t.orders,
+    publish: () => {}, runner: new LocalRunner({ name: 'p', runner: 'local', path: os.tmpdir() } as never),
+    gate: { mayStart: () => true, started: () => {}, ended: () => {} },
+    query: (() => ({ accountInfo: async () => ({}), [Symbol.asyncIterator]: () => ({ next: () => new Promise(() => {}) }) })) as never,
+  });
+  await mgr.start();
+  const hooks = await t.hooksOf('mgr');
+  const linkCode = () => hooks.decideTool('mcp__ledung__link_code', {}, `lc${Math.random()}`);
+
+  // Typed through the public name: recorded on the page but not here, and it backs a typed order.
+  mgr.send('Please deploy the stats tonight.', 'public');
+  const msg = t.store.userMessagesSince('mgr', 0).at(-1)!;
+  assert.deepEqual([msg.data.page, msg.data.here], [true, undefined], 'on the page, not here');
+  const hhmm = (ms: number) => `${String(new Date(ms).getHours()).padStart(2, '0')}:${String(new Date(ms).getMinutes()).padStart(2, '0')}`;
+  const typedOrder = await t.management.sendMessage('mgr', 'w0', 'Deploy.', { command: DEPLOY, typed: { words: 'deploy the stats tonight', at: hhmm(msg.at) } });
+  assert.match(typedOrder, /Order #1 proposed \(typed to the manager, \d\d:\d\d\)/);
+
+  // An answer given through the public name (not here) to the manager's own question backs an order too, and so does
+  // one that confirms the exact command; the other checks still hold for it (the forwarded one, above, is refused).
+  const remote = t.answered('Yes, publish', { here: false });
+  assert.equal(t.store.answeredHere(remote), false, 'not answered here');
+  assert.match(await t.management.sendMessage('mgr', 'w0', 'Deploy.', { command: DEPLOY, question: remote }), /Order #2 proposed \(answer to question #\d+/);
+  const confirmQ = askedQuestion({ question: `Run ${PUSH_MAIN}?`, options: ['Yes'], order_command: { command: PUSH_MAIN, match: 'exact' } });
+  const cq = t.store.createQuestion({ sessionId: 'mgr', question: confirmQ.question, options: confirmQ.options, addressedTo: 'user', details: confirmQ.details });
+  t.store.answerQuestion(cq.id, CONFIRM, 'user', null, false);
+  assert.match(await t.management.sendMessage('mgr', 'w0', 'Push.', { command: PUSH_MAIN, question: cq.id }), /Order #3 recorded \(answer to question #\d+, \d\d:\d\d, where Simon confirmed this exact command\)/);
+  assert.deepEqual(t.orders.list().map((o) => o.id).sort(), [1, 2, 3]);
+
+  // The Settings rule is unchanged: the same kind of words typed through the public name don't allow a link code ...
+  mgr.send('Make a link code.', 'public');
+  assert.equal(await linkCode(), null, 'typed through the public name: asked');
+  // ... and the same words typed on this computer's page do (the positive branch of that probe).
+  mgr.send('Make a link code.', true);
+  const here = t.store.userMessagesSince('mgr', 0).at(-1)!;
+  assert.deepEqual([here.data.page, here.data.here], [true, true]);
+  assert.equal(await linkCode(), 'allow', 'typed on this computer: allowed');
 });
