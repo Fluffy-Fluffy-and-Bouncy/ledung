@@ -9,6 +9,10 @@ together, are in [CHANGELOG.md](CHANGELOG.md). Online: https://projectledung.com
 ([docs/changes/README.md](docs/changes/README.md)); `npm run publish:dev` and `npm run publish:public` fold them in
 here under the version they publish, and push the result to main.
 
+## v7.16 — 2026-12-20 16:11 CET
+- A manager's order can rest on an answer or words you gave on your phone or another computer, signed in through the public name, not only on this computer; Settings actions on your word still need this computer (#765)
+- When Ledung can't attest an order, the manager is told why and what to do instead (#765)
+
 ## v7.15 — 2026-12-19 23:18 CET
 - The Ledung Helper can say why a project's manager isn't running (its end reason, an account not signed in with how to sign it in, or a start error, and when it ended), and can start that manager again once you allow it on its card (#758)
 
