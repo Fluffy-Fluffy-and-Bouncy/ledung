@@ -436,7 +436,8 @@ test("a Codex session where the elevated Windows sandbox isn't set up is refused
   const { internal } = codexSession({ kind: 'local', airgap: false, project: s.project, home: process.env.CODEX_HOME });
   await assert.rejects(withFake(s.log, 'unelevated', () => internal.codexPreflight()), (e: Error) => {
     assert.match(e.message, /Codex needs its elevated Windows sandbox .* so Codex sessions can't run here yet/);
-    assert.ok(e.message.includes(`run \`codex\` with CODEX_HOME set to ${process.env.CODEX_HOME}`), e.message);
+    // Changed by issue #754: written for PowerShell, codex.cmd and its way of setting CODEX_HOME.
+    assert.ok(e.message.includes(`run \`$env:CODEX_HOME = "${process.env.CODEX_HOME}"\`, then \`codex.cmd\``), e.message);
     assert.doesNotMatch(e.message, /did not keep/);
     return true;
   });

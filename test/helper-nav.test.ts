@@ -38,6 +38,9 @@ test('the helper chat\'s approval card says what happens in plain words, not the
     { title: 'Create the project "Atlas"?', lines: ['A new folder with git in your projects folder, and a private GitHub repository', 'Permission mode: Auto'] });
   assert.deepEqual(helperApprovalText('mcp__ledung__set_project_basics', { project: 'shop', permissionMode: 'auto' }, 'a change to "shop" that lets more through without you: permission mode for new sessions Ask → Auto'),
     { title: 'Change "shop"?', lines: ['permission mode for new sessions Ask → Auto'] });
+  // The Helper's start_manager (#758): what starting it does, in words.
+  assert.deepEqual(helperApprovalText('mcp__ledung__start_manager', { project: 'Brother' }, "a manager's project tool, always yours to approve"),
+    { title: 'Start the manager of "Brother"?', lines: ['It resumes its conversation, or starts a fresh one if the last never got going.', "It runs on the project's Claude account and plan."] });
   assert.equal(helperApprovalText('Bash', { command: 'ls' }, null), null, 'anything else: the usual card');
 });
 
@@ -85,8 +88,9 @@ test('a declined request in the helper chat reads plainly, with no tool name (ac
     helperDeclinedText('mcp__ledung__change_ledung_setting', { setting: 'lanSignIn', value: false }),
     helperDeclinedText('mcp__ledung__set_project_basics', { project: 'shop', permissionMode: 'auto' }),
     helperDeclinedText('mcp__ledung__add_project', { name: 'shop', folder: '/x' }),
+    helperDeclinedText('mcp__ledung__start_manager', { project: 'Brother' }),
     helperDeclinedText('mcp__ledung__whatever', {}),
   ];
-  assert.deepEqual(lines.slice(0, 3), ['You declined changing sign-in on the home network.', 'You declined changing "shop": permission mode Auto.', 'You declined adding the project "shop".']);
+  assert.deepEqual(lines.slice(0, 4), ['You declined changing sign-in on the home network.', 'You declined changing "shop": permission mode Auto.', 'You declined adding the project "shop".', 'You declined starting the manager of "Brother".']);
   for (const l of lines) assert.ok(!/mcp__|_project|ledung__/.test(l), l);
 });

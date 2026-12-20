@@ -9,6 +9,18 @@ together, are in [CHANGELOG.md](CHANGELOG.md). Online: https://projectledung.com
 ([docs/changes/README.md](docs/changes/README.md)); `npm run publish:dev` and `npm run publish:public` fold them in
 here under the version they publish, and push the result to main.
 
+## v7.16 — 2026-12-20 16:11 CET
+- A manager's order can rest on an answer or words you gave on your phone or another computer, signed in through the public name, not only on this computer; Settings actions on your word still need this computer (#765)
+- When Ledung can't attest an order, the manager is told why and what to do instead (#765)
+
+## v7.15 — 2026-12-19 23:18 CET
+- The Ledung Helper can say why a project's manager isn't running (its end reason, an account not signed in with how to sign it in, or a start error, and when it ended), and can start that manager again once you allow it on its card (#758)
+
+## v7.14 — 2026-12-19 22:55 CET
+- Codex sessions start beside the config.toml Codex writes when you set up its Windows sandbox; a folder it trusts there is marked untrusted for Ledung's sessions, so no project's own Codex config, hooks or rules load (#754)
+- The Codex sandbox setup message is written for PowerShell: `codex.cmd`, and how to set `CODEX_HOME` there (#754)
+- A refused Codex start names every problem it can see at once, and says to start a new session instead of resuming one that can't be resumed (#754)
+
 ## v7.13 — 2026-12-19 18:47 CET
 - Each workflow block can name the agent its session runs on (`"agent": "codex"` or `"claude"`), so a run can mix them: Codex builds, Claude Code reviews; left out, the project's worker agent (#751)
 - The flow check refuses an agent unknown or switched off on this computer, a model of another agent, and a continued block on another agent than its session's, naming the block; a run checks again at the block and never starts it on another agent instead (#751)

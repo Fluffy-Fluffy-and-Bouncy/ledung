@@ -154,6 +154,8 @@ export interface ManagementContext {
   createProject(opts: { parent?: string; github: boolean; settings: ProjectConfig }): Promise<{ project: ProjectInfo; warning: string | null; githubUrl: string | null }>;
   /** The project's manager, started (with no message) if it has none that can be reached. */
   ensureManager(project: string): Promise<string>;
+  /** Why the Ledung Helper's start_manager can't start this project's manager, or null (#758); left out: none. */
+  helperStartProblem?(project: string): string | null;
   /**
    * Projects' workflow settings for project_settings and set_project_settings (issue #306): the stored settings,
    * the configured workflows and the page's own save. Left out: the tools say they are not available.
@@ -2065,9 +2067,15 @@ ${note}`);
    * folder outside the folders Ledung may use would be refused after their approval (Simon's demo, 2026-11-12).
    */
   helperProjectProblem(helperId: string, toolName: string, raw: unknown): string | null {
-    if (!this.isHelper(helperId) || !this.ctx.folderAllowed) return null;
-    const input = (raw ?? {}) as { folder?: unknown; parent?: unknown };
+    if (!this.isHelper(helperId)) return null;
     const tool = toolName.replace(/^mcp__ledung__/, '');
+    // start_manager (#758): one that can't start (no such project, a locked one, a manager that runs) asks nobody.
+    if (tool === 'start_manager') {
+      const project = (raw as { project?: unknown } | null)?.project;
+      return typeof project === 'string' ? this.ctx.helperStartProblem?.(project) ?? null : 'start_manager: name the project.';
+    }
+    if (!this.ctx.folderAllowed) return null;
+    const input = (raw ?? {}) as { folder?: unknown; parent?: unknown };
     const folder = tool === 'add_project' ? input.folder : tool === 'create_project' ? input.parent ?? this.ctx.projectsFolder?.() : undefined;
     if (typeof folder !== 'string' || this.ctx.folderAllowed(folder)) return null;
     return `${folder} is outside the folders Ledung may use, so this would be refused even after their approval; nothing was asked. Offer to allow it (or a narrower folder) with change_ledung_setting browseRoots, then call this again.`;

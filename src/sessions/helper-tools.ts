@@ -1,8 +1,9 @@
 // The Ledung Helper's tools (docs/steps/ledung-helper.md): Ledung's settings only. The project tools keep the
 // managers' names, so the approvals that already guard them apply unchanged: add_project and create_project are
 // always the person's to approve (USER_APPROVED_TOOLS), set_project_settings and set_project_basics go through the
-// settings hook, which asks the person for a change that loosens what reaches them. No session, manager or board tool.
+// settings hook, which asks the person for a change that loosens what reaches them. No session or board tool.
 // A project's runs are read and started (#600); start_run is asked of the person when the run's steps start sessions.
+// A project's manager: why it isn't running is read (project_status), and start_manager is always the person's (#758).
 import type { McpSdkServerConfigWithInstance } from '@anthropic-ai/claude-agent-sdk';
 import { claudeToolServer } from '../providers/claude.ts';
 import { tool, type LedungToolSet } from '../providers/tools.ts';
@@ -21,6 +22,10 @@ export interface HelperHandlers {
   setupStep(step: SetupStepId, mark: 'done' | 'skipped'): string;
   setUserName(name: string): string;
   listProjects(): string;
+  /** Why a project's manager isn't running, and its sessions' state and status lines, read only (#758). */
+  projectStatus(project: string): string;
+  /** A project's manager started or resumed, only on the person's Allow on its approval card (#758). */
+  startManager(project: string): Promise<string>;
   addProject(args: ProjectArgs): Promise<string>;
   createProject(args: NewProjectArgs): Promise<string>;
   projectSettings(project?: string): string;
@@ -107,7 +112,14 @@ export function helperTools(who: string, h: HelperHandlers, describe?: DescribeT
     tool('update_ledung', `Update Ledung, as Settings → About's Update does, only when ${who} asked for it: call check_ledung_update first and tell them the two versions. Ledung's approval card then asks ${who}, since the update restarts Ledung (sessions keep running); it runs only on their Allow, never unasked.`, {
       to: z.string().trim().min(1).max(60).describe('The version (or commit) check_ledung_update named as the newest.'),
     }, async (a) => safely(() => h.updateLedung(a.to))) as never,
-    tool('list_projects', "List Ledung's projects: folder, settings and whether each one's manager runs; a locked project shows its name only.", {}, async () => safely(() => h.listProjects())) as never,
+    tool('list_projects', "List Ledung's projects: folder, settings and whether each one's manager runs; a locked project shows its name only. Why one isn't running: project_status.", {}, async () => safely(() => h.listProjects())) as never,
+    // A manager that won't start (#758): read why, then start it once the cause is fixed, on the person's approval card.
+    tool('project_status', `Why a project's manager isn't running and how its sessions are, read only: each one's state, when it ended and why (its end reason, an account not signed in, by name, with the sign-in step, or a start error), and Ledung's newest status lines about their starts and ends. Never what was said in them, and nothing of a locked project.`, {
+      project,
+    }, async (a) => safely(() => h.projectStatus(a.project))) as never,
+    tool('start_manager', `Start a project's manager, when ${who} asks or agrees once the cause project_status named is fixed: resumed when it has a conversation, else started afresh, and it gets what waited for the one that ended. ${who} approves it on a card in this chat first. No message goes with it.`, {
+      project,
+    }, async (a) => safely(() => h.startManager(a.project))) as never,
     tool('add_project', `Add an existing folder on this computer as a project. ${who} approves it on a card in this chat first. Its sensitive list starts with Ledung's suggestions.`, {
       ...projectFields,
       folder: z.string().min(1).describe('The project folder, a full path, as the folder card gave it. It must exist and be inside the folders Ledung may use.'),

@@ -282,8 +282,11 @@ function ledung(projectToolsUnasked = false) {
     }
     return { decision, result, note };
   };
-  /** The user typed this into the session: on this computer (here), or through the public name. */
-  const typed = (id: string, text: string, here: boolean) => store.addMessage(id, 'user', here ? { text, here: true } : { text });
+  /**
+   * The user typed this into the session: on this computer (here), or through the public name, as Session.send records
+   * each since #765: both are on the page, and only the first is here.
+   */
+  const typed = (id: string, text: string, here: boolean) => store.addMessage(id, 'user', here ? { text, here: true, page: true } : { text, page: true });
   return { manager, store, start, call, typed, ran, options };
 }
 

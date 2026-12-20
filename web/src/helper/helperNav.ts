@@ -117,6 +117,7 @@ export function helperDeclinedText(toolName: string, input: Record<string, unkno
   switch (tool) {
     case 'add_project': return `You declined adding the project${name ? ` "${name}"` : ''}.`;
     case 'create_project': return `You declined creating the project${name ? ` "${name}"` : ''}.`;
+    case 'start_manager': return `You declined starting the manager of${name ? ` "${name}"` : ' the project'}.`;
     case 'set_project_basics': {
       const what = [str(input.model) && `model ${str(input.model)}`, str(input.effort) && `effort ${str(input.effort)}`,
         str(input.permissionMode) && `permission mode ${MODE[str(input.permissionMode)!] ?? str(input.permissionMode)}`, input.account !== undefined && 'its Claude account', input.agent !== undefined && 'the agent its workers run on'].filter(Boolean).join(', ');
@@ -193,6 +194,9 @@ export function helperApprovalText(toolName: string, input: Record<string, unkno
         title: `Create the project "${name}"?`,
         lines: [`A new folder with git in ${str(input.parent) ?? 'your projects folder'}${input.github === true ? ', and a private GitHub repository' : ''}`, ...settings],
       };
+    // The Helper's start_manager (#758): what starting it does, not the tool's name.
+    case 'start_manager':
+      return { title: `Start the manager of "${name}"?`, lines: ['It resumes its conversation, or starts a fresh one if the last never got going.', 'It runs on the project\'s Claude account and plan.'] };
     case 'set_project_settings':
     case 'set_project_basics': {
       // Only a rule Ledung wrote ("a change to "X" that …: a; b") is said plainly; anything else (Ledung could not

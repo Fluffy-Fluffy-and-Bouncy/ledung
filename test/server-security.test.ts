@@ -3351,7 +3351,9 @@ test('a relay set in the config file can\'t be joined over or left from the page
 // Issue #263: a manager's Settings action runs on the user's own words only when they were given on this computer
 // (Martin's b on question #447). The routes mark it; through the public name, unlocked, words still reach the
 // manager but are not marked, so the action's prompt comes, signed on the phone.
-test('typed words and answers to a manager are marked as given here only on this computer (#263)', async () => {
+// #765: through the public name typed words are marked 'public' (they back an order, never a Settings action); an
+// answer stays not-here, and the order check reads it from who answered (orders.ts attest).
+test('typed words and answers to a manager are marked as given here only on this computer (#263), typed through the public name as public (#765)', async () => {
   const seen: { text: string; here: unknown }[] = [];
   type Spied = (...a: unknown[]) => Promise<unknown>;
   const s = sessions as unknown as { send: Spied; answerQuestion: Spied; messageManager: Spied; start: Spied };
@@ -3366,7 +3368,8 @@ test('typed words and answers to a manager are marked as given here only on this
     ['/api/projects/p/manager', { text: 'invite Anna' }],
     ['/api/sessions', { project: 'p', role: 'manager', text: 'new link code' }],
   ].map(([p, body]) => [pathFor(p as string), body] as const);
-  const expected = (here: boolean) => ['make an admin key', 'Yes', 'invite Anna', 'new link code'].map((text) => ({ text, here }));
+  const expected = (here: boolean) => ['make an admin key', 'Yes', 'invite Anna', 'new link code']
+    .map((text) => ({ text, here: here || text === 'Yes' ? here : 'public' }));
   const d = await deviceWithPasskey('Words phone');
   const page = await livePage();
   try {
