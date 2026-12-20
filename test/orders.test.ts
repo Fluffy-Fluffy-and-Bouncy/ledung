@@ -133,7 +133,7 @@ test("start_session and send_message take an order on the person's own word; any
   const refused = async (source: object, why: RegExp) => {
     await assert.rejects(t.management.sendMessage('mgr', 'w0', 'Deploy.', { command: DEPLOY, ...source }), why);
   };
-  await refused({ question: t.answered('Yes, publish', { asker: 'mgr2' }) }, /not one of your own questions/);
+  await refused({ question: t.answered('Yes, publish', { asker: 'mgr2' }) }, /not one of your own questions; give the number of a question you asked the person with ask_user/);
   const original = t.answered('Yes, publish');
   await refused({ question: t.answered('Yes, publish', { forwarded: original }) }, new RegExp(`passing on the answer to question #${original}, not by the person themself`));
   // A manager's own answer to its question (answer_question): not the person's.
@@ -143,6 +143,9 @@ test("start_session and send_message take an order on the person's own word; any
   await refused({ question: t.answered('Yes, publish', { at: Date.now() - 3 * 24 * HOUR }) }, /more than two days old; ask the person again/);
   const open = t.store.createQuestion({ sessionId: 'mgr', question: 'Publish?', options: null, addressedTo: 'user' });
   await refused({ question: open.id }, /has no answer yet; wait for the person's answer/);
+  const gone = t.store.createQuestion({ sessionId: 'mgr', question: 'Publish?', options: null, addressedTo: 'user' });
+  t.store.database.prepare("UPDATE questions SET status = 'withdrawn' WHERE id = ?").run(gone.id);
+  await refused({ question: gone.id }, /has no answer \(it was withdrawn or closed\); ask the person again/);
   // Ledung's own questions about one call (test review F2): the person's "Allow once" to a refused call, a keep-it answer.
   for (const details of [
     { refusal: { toolName: 'Bash', input: { command: DEPLOY }, reason: 'r', toolUseId: 'r1' } },
@@ -152,7 +155,7 @@ test("start_session and send_message take an order on the person's own word; any
     t.store.answerQuestion(lq.id, 'Allow once', 'user', null, true);
     await refused({ question: lq.id }, /about a single request, not an order/);
   }
-  // No page mark: sent by a Ledung button for them (or typed through the public name before #765 kept that).
+  // No page mark: sent by Ledung for them, as the New project task or line comments (or typed through the public name before #765 kept that).
   t.typed('publish the stats now', Date.now(), {});
   await refused({ typed: { words: 'publish the stats now', at: new Date().toISOString() } }, /not on record as typed by the person on a page/);
   t.typed('publish the stats', Date.now(), { here: true, page: true, from: 'ledung' });
@@ -173,8 +176,8 @@ test("start_session and send_message take an order on the person's own word; any
   const hhmm = `${String(new Date(at).getHours()).padStart(2, '0')}:${String(new Date(at).getMinutes()).padStart(2, '0')}`;
   // Each check that ties typed words to the person's message, refused beside the accepted order below (test review F1):
   // words that aren't in the message; the right words at a minute they weren't typed; a message older than two days.
-  await refused({ typed: { words: 'deploy everything to production', at: hhmm } }, new RegExp(`the person's message at ${hhmm} does not have those words`));
-  await refused({ typed: { words: 'deploy the stats tonight', at: new Date(at - 7 * 60_000).toISOString() } }, new RegExp(`typed those words at ${hhmm}, not at`));
+  await refused({ typed: { words: 'deploy everything to production', at: hhmm } }, new RegExp(`the person's message at ${hhmm} does not have those words; quote them as they typed them`));
+  await refused({ typed: { words: 'deploy the stats tonight', at: new Date(at - 7 * 60_000).toISOString() } }, new RegExp(`typed those words at ${hhmm}, not at .*; give the time the message shows`));
   const old = Date.now() - 3 * 24 * HOUR;
   t.typed('Publish the old stats, please.', old);
   await refused({ typed: { words: 'Publish the old stats', at: new Date(old).toISOString() } }, /no message the person typed to you at .*, in the last two days, has those words/);
@@ -530,9 +533,9 @@ test("an ask_user answer confirms only when its question showed that exact comma
   t.store.createSession({ id: 'w0', project: 'p', runner: 'local', title: 'Worker 0', parentId: 'mgr', permissionMode: 'auto' });
   const send = (question: number, command = DEPLOY, match?: 'exact' | 'pattern') => t.management.sendMessage('mgr', 'w0', 'Deploy.', { command, question, ...(match ? { match } : {}) });
   // A pick of the manager's own option, even a "Yes", never confirms; nor does another command or another match.
-  await assert.rejects(send(t.agreed(DEPLOY, 'Yes, publish')), /did not pick Ledung's "Confirm order"/);
+  await assert.rejects(send(t.agreed(DEPLOY, 'Yes, publish')), /did not pick Ledung's "Confirm order" in question #\d+, so it does not confirm the order/);
   await assert.rejects(send(t.agreed(DEPLOY, 'Not yet')), /did not pick Ledung's "Confirm order"/);
-  await assert.rejects(send(t.agreed('scripts/other.sh')), /showed the person another command \(exact: scripts\/other\.sh\)/);
+  await assert.rejects(send(t.agreed('scripts/other.sh')), /showed the person another command \(exact: scripts\/other\.sh\); order exactly that, or ask again with the new one/);
   // An exact command with a literal * confirmed as exact can't come back as a pattern (test review round 2, F1).
   await assert.rejects(send(t.agreed('rm build/*'), 'rm build/*', 'pattern'), /showed the person another command \(exact: rm build\/\*\)/);
   // The review's case: a "No, do not push" option the manager named as the confirm, on a question stored that way.
