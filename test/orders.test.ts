@@ -135,7 +135,7 @@ test("start_session and send_message take an order on the person's own word; any
   };
   await refused({ question: t.answered('Yes, publish', { asker: 'mgr2' }) }, /not one of your own questions; give the number of a question you asked the person with ask_user/);
   const original = t.answered('Yes, publish');
-  await refused({ question: t.answered('Yes, publish', { forwarded: original }) }, new RegExp(`passing on the answer to question #${original}, not by the person themself`));
+  await refused({ question: t.answered('Yes, publish', { forwarded: original }) }, new RegExp(`passing on the answer to question #${original}, not by the person themself; give that question if it is yours, or ask the person`));
   // A manager's own answer to its question (answer_question): not the person's.
   const byManager = t.store.createQuestion({ sessionId: 'mgr', question: 'Publish?', options: null, addressedTo: 'user' });
   t.store.answerQuestion(byManager.id, 'Yes, publish', 'mgr2', null, true);
@@ -157,10 +157,12 @@ test("start_session and send_message take an order on the person's own word; any
   }
   // No page mark: sent by Ledung for them, as the New project task or line comments (or typed through the public name before #765 kept that).
   t.typed('publish the stats now', Date.now(), {});
-  await refused({ typed: { words: 'publish the stats now', at: new Date().toISOString() } }, /not on record as typed by the person on a page/);
+  await refused({ typed: { words: 'publish the stats now', at: new Date().toISOString() } }, /not on record as typed by the person on a page .*; ask the person with ask_user instead/);
   t.typed('publish the stats', Date.now(), { here: true, page: true, from: 'ledung' });
-  await refused({ typed: { words: 'publish the stats', at: new Date().toISOString() } }, /delivered to you \(from ledung\), not typed by the person/);
+  await refused({ typed: { words: 'publish the stats', at: new Date().toISOString() } }, /delivered to you \(from ledung\), not typed by the person; only what they typed to you counts/);
   await refused({}, /exactly one of/);
+  await refused({ typed: { words: 'ok', at: '12:00' } }, /give the person's typed words, as they typed them/);
+  await refused({ typed: { words: 'publish the stats', at: 'tonight' } }, /"tonight" is not a time; give it as HH:MM, as the message shows it/);
   // Nothing of a refused order reaches the session or the page.
   assert.equal(t.store.undeliveredInbox('w0').length, 0);
   assert.deepEqual(t.orders.list(), []);
