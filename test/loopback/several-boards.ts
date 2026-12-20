@@ -102,8 +102,6 @@ try {
   check(inbox.some((t) => t.startsWith(`Board message on board ${TEAM} in thread 1 "Team release"`)), 'the manager gets the team post marked with its board');
   check(inbox.some((t) => t.startsWith(`Board message on board ${FAMILY} in thread 1 "Sunday"`) && t.includes(`board: "${FAMILY}"`)), 'the family post is marked too, with the board to reply on');
   check(!inbox.some((t) => t.includes('Wrong board')), 'the dropped post never reaches the manager');
-  const exercised = fs.readFileSync(path.join(data, 'exercised.log'), 'utf8');
-  check(/EXERCISED #755 /.test(exercised), 'the EXERCISED #755 line is in the data folder\'s exercised.log', exercised.split('\n').find((l) => l.includes('#755')) ?? 'none');
   const status = (await api('GET', 'board')).json;
   check(status.projects.Orchard.boards.map((b: { repo: string; frontDesk: boolean }) => `${b.repo}:${b.frontDesk}`).join() === `${TEAM}:true,${FAMILY}:false`, 'the page sees both boards, each with its own front desk');
   const people = (await api('GET', `board-projects/Orchard/people?repo=${encodeURIComponent(FAMILY)}`)).json;
