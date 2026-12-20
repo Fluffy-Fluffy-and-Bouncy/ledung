@@ -1,8 +1,9 @@
 // Orders on record (issue #105; Martin 2026-11-03, Ledung questions #1273 "a" and #1278 "a — Orders in the goal"). A
 // manager attaches an order to start_session or send_message: a command, exactly or as a pattern, and where the person
-// said it. Ledung checks the source against its own record: only the person's own words count, the same as for a
-// Settings action on their word (settingsOnWord): an answer they gave on this computer to that manager's own question,
-// or a message they typed into it on this computer, in the last two days. Then Ledung's PreToolUse hook allows that
+// said it. Ledung checks the source against its own record: only the person's own words count: an answer they gave to
+// that manager's own question, or a message they typed into it, in the last two days, on this computer's page or on one
+// signed in through the public name (issue #765; Martin 2026-12-20, Ledung question #2866 "a"). A Settings action on
+// their word (settingsOnWord, #263) still takes words given on this computer only. Then Ledung's PreToolUse hook allows that
 // command in the manager and in the session the order went to, which the classifier can't see past: on 2026-11-03 it
 // refused an ordered deploy in a session the manager started, because only the manager's transcript held the words.
 //
@@ -13,8 +14,9 @@ import type { Store } from '../store/store.ts';
 import type { AwayInfo, ServerEvent } from '../shared/protocol.ts';
 import { CANCEL, CONFIRM, CONFIRM_ANSWERS, DROP, KEEP, callText, inForce, mcpWhat, picked, sourceText, statusText, type OrderInfo, type OrderSource } from '../shared/orders.ts';
 import type { QuestionDetails } from '../shared/questions.ts';
-import type { QuestionInfo } from '../shared/protocol.ts';
+import type { QuestionInfo, StoredMessage } from '../shared/protocol.ts';
 import { words as plainWords } from './away.ts';
+import { exercisedLine } from '../platform/exercised.ts';
 
 /** How far back the person's words count: two days, as for a merge or a Settings action on their word. */
 export const WORDS_WINDOW_MS = 2 * 24 * 3600 * 1000;
@@ -182,10 +184,13 @@ function typedAt(at: string): ((t: number) => boolean) | null {
 }
 
 /**
- * The person's words the order rests on, checked against Ledung's own record, or why they don't count. Only the
- * person's own words to this manager: an answer to one of its questions, given on this computer and not passed on by
- * a manager, or a message typed into it on this computer (no `from`: Ledung's deliveries and other sessions' words
- * carry one), in the last two days. Ledung's own questions (a refused call, a keep-it) are no source.
+ * The person's words the order rests on, checked against Ledung's own record, or why they don't count, in words the
+ * manager can act on (issue #765). Only the person's own words to this manager: an answer to one of its questions,
+ * given by them on a page and not passed on by a manager, or a message they typed into it on a page (marked `page`;
+ * before #765 only `here`), in the last two days. A page reached through the public name counts as this computer's
+ * own does (Martin 2026-12-20, Ledung question #2866 "a"): the guard lets only a signed-in device in there. Ledung's
+ * deliveries and other sessions' words carry `from` and never count, nor do Ledung's own questions (a refused call, a
+ * keep-it).
  *
  * Words alone never put an order in force (review of PR #107, finding 1; Martin 2026-11-03, Ledung question #1290 "a"):
  * they only propose it, and the person confirms the exact command on the page. The one exception is a question of the
@@ -199,24 +204,27 @@ export function attest(store: Store, managerId: string, spec: Pick<OrderSpec, 'm
   }
   if (spec.question !== undefined) {
     const q = store.getQuestion(spec.question);
-    const why = !q || q.sessionId !== managerId ? `question #${spec.question} is not one of your own questions`
-      : q.status !== 'answered' || q.answer === null ? `question #${q.id} has no answer`
-      : q.answeredBy !== 'user' || q.forwardedFrom !== null ? `question #${q.id} was not answered by the person themself`
-      : q.aboutRequest || q.details?.refusal || q.details?.order ? `question #${q.id} is about a single request, not an order`
-      : (q.answeredAt ?? 0) <= since ? `the answer to question #${q.id} is more than two days old`
-      : !store.answeredHere(q.id) ? `question #${q.id} was not answered on this computer`
+    // An answer the person gave on any page counts, here or through the public name (issue #765): `answeredBy` is
+    // 'user' only for an answer from the page, and a forwarded one names its source.
+    const why = !q || q.sessionId !== managerId ? `question #${spec.question} is not one of your own questions; give the number of a question you asked the person with ask_user`
+      : q.status !== 'answered' || q.answer === null ? `question #${q.id} has no answer${q.status === 'open' ? ' yet; wait for the person\'s answer' : ' (it was withdrawn or closed); ask the person again'}`
+      : q.forwardedFrom !== null ? `question #${q.id} was answered by passing on the answer to question #${q.forwardedFrom}, not by the person themself; give that question if it is yours, or ask the person`
+      : q.answeredBy !== 'user' ? `question #${q.id} was not answered by the person themself (a manager answered it); ask the person with ask_user`
+      : q.aboutRequest || q.details?.refusal || q.details?.order ? `question #${q.id} is about a single request, not an order; ask the person a question of your own`
+      : (q.answeredAt ?? 0) <= since ? `the answer to question #${q.id} is more than two days old; ask the person again`
       : null;
     if (why) return { error: `Ledung can't attest this order: ${why}.` };
     const c = q!.details?.orderCommand;
     const used = c ? store.orderFromQuestion(q!.id) : undefined;
     const bound = !c ? null
       : c.command !== (spec.command ?? '').trim() || (c.tool ?? null) !== (spec.tool ?? null) || c.match !== (spec.match ?? 'exact')
-        ? `question #${q!.id} showed the person another ${c.tool ? `call (${c.match}: ${c.tool} ${c.command})` : `command (${c.match}: ${c.command})`}`
+        ? `question #${q!.id} showed the person another ${c.tool ? `call (${c.match}: ${c.tool} ${c.command})` : `command (${c.match}: ${c.command})`}; order exactly that, or ask again with the new one`
       // Only Ledung's own Confirm order option, never a label the manager wrote (review round 2 of PR #107, finding 1).
-      : !CONFIRM_ANSWERS.includes(c.confirm) || !picked(q!.answer, c.confirm) ? `the person did not pick Ledung's "${CONFIRM}" in question #${q!.id}`
+      : !CONFIRM_ANSWERS.includes(c.confirm) || !picked(q!.answer, c.confirm) ? `the person did not pick Ledung's "${CONFIRM}" in question #${q!.id}, so it does not confirm the order`
       : used !== undefined ? `question #${q!.id} has already confirmed order #${used}; ask again for another`
       : null;
     if (bound) return { error: `Ledung can't attest this order: ${bound}.` };
+    if (!store.answeredHere(q!.id)) publicWordsAttested('answer');
     return { source: { kind: 'question', questionId: q!.id }, words: q!.answer!, wordsAt: q!.answeredAt!, confirmed: !!c };
   }
   const t = spec.typed!;
@@ -224,16 +232,46 @@ export function attest(store: Store, managerId: string, spec: Pick<OrderSpec, 'm
   if (want.length < 3) return { error: 'Ledung can\'t attest this order: give the person\'s typed words, as they typed them.' };
   const when = typedAt(t.at ?? '');
   if (!when) return { error: `Ledung can't attest this order: "${t.at}" is not a time; give it as HH:MM, as the message shows it.` };
-  // Only this manager's typed messages since then, by a query with those conditions (issue #232); newest first.
-  const hit = store.userMessagesSince(managerId, since).reverse()
-    .find((m) => !m.data.from && m.data.here === true && typeof m.data.text === 'string' && when(m.at)
-      && squash(m.data.text as string).includes(want));
-  if (!hit) {
-    return { error: `Ledung can't attest this order: no message the person typed into you on this computer at ${t.at}, in the last two days, has those words.` };
-  }
+  // Only this manager's messages since then, by a query with those conditions (issue #232); newest first.
+  const messages = store.userMessagesSince(managerId, since).reverse().filter((m) => typeof m.data.text === 'string');
+  const has = (m: (typeof messages)[number]) => squash(m.data.text as string).includes(want);
+  // Typed by the person on a page, here or through the public name (issue #765); `here` alone is from before #765.
+  const typedByThem = (m: (typeof messages)[number]) => !m.data.from && (m.data.page === true || m.data.here === true);
+  const hit = messages.find((m) => typedByThem(m) && when(m.at) && has(m));
+  if (!hit) return { error: `Ledung can't attest this order: ${typedRefusal(messages.filter(has), messages.filter((m) => when(m.at)), when, typedByThem, t.at)}.` };
+  if (hit.data.here !== true) publicWordsAttested('typed');
   // The whole message as Ledung has it, never the manager's piece of it: a piece can drop the "Do not" in front
   // (review of PR #107, finding 2). The manager's words only find the message.
   return { source: { kind: 'typed', messageId: hit.id }, words: (hit.data.text as string).trim(), wordsAt: hit.at, confirmed: false };
+}
+
+/** The EXERCISED line of issue #765, once per run: an order attested on words given through the public name. */
+let publicWordsExercised = false;
+function publicWordsAttested(source: 'answer' | 'typed'): void {
+  if (publicWordsExercised) return;
+  publicWordsExercised = true;
+  exercisedLine(`EXERCISED #765 an order attested on words given through the public name (${source})`);
+}
+
+/**
+ * Why no typed message backs the order, in words the manager can act on (issue #765): the words are there but at
+ * another time, or not typed by the person, or the message at that time says something else, or there is none.
+ */
+function typedRefusal(
+  withWords: StoredMessage[], atThatTime: StoredMessage[], when: (t: number) => boolean,
+  typedByThem: (m: StoredMessage) => boolean, at: string,
+): string {
+  const theirs = withWords.filter(typedByThem);
+  const other = theirs.find((m) => !when(m.at));
+  if (other) return `the person typed those words at ${hhmm(other.at)}, not at ${at}; give the time the message shows`;
+  const notTheirs = withWords.find((m) => when(m.at));
+  if (notTheirs) {
+    return notTheirs.data.from
+      ? `the message with those words at ${at} was delivered to you (from ${String(notTheirs.data.from)}), not typed by the person; only what they typed to you counts`
+      : `the message with those words at ${at} is not on record as typed by the person on a page (a Ledung button sent it for them, or it was typed through the public name before Ledung kept that); ask the person with ask_user instead`;
+  }
+  if (atThatTime.some(typedByThem)) return `the person's message at ${at} does not have those words; quote them as they typed them`;
+  return `no message the person typed to you at ${at}, in the last two days, has those words`;
 }
 
 /** What the order allows, in a sentence. */

@@ -193,6 +193,12 @@ export async function shellFolderInside(projectFolder: string, shellFolder: stri
 }
 
 /** The limit on working sessions (step 6), as a session sees it. */
+/**
+ * Where the person typed a message (issue #765): true on this computer's own page, 'public' on a page signed in
+ * through the public name, false not on a page (Ledung's own sends for them).
+ */
+export type TypedOn = boolean | 'public';
+
 export interface TurnGate {
   /** May this session start a turn now? If not, it waits in line (status 'queued'). */
   mayStart(id: string): boolean;
@@ -3652,9 +3658,13 @@ export class Session {
    * Simon's message. During a turn it goes straight in (the turn already has its place); otherwise it
    * waits for a free place like everything else (step 6), shown in the history right away.
    */
-  /** here: typed on this computer (issue #263), kept with the message for settingsOnWord. */
+  /**
+   * here: where the person typed it (issue #765). true: on this computer's own page, kept with the message as `here`
+   * for settingsOnWord (issue #263); 'public': on a page signed in through the public name. Both mark it `page`, so it
+   * can back an order (orders.ts attest); false: not typed on a page.
+   */
   /** images: names of the person's images uploaded for this message (issue #128), checked by the manager. */
-  send(text: string, here = false, images: string[] = []): void {
+  send(text: string, here: TypedOn = false, images: string[] = []): void {
     // A new session waiting for memory to start holds the person's messages for its start (acceptance test, finding 3).
     if (this.stopping || (!this.agent && !this.waitingToStart)) throw new Error('The session is not running.');
     const info = this.store.getSession(this.id)!;
@@ -3664,7 +3674,7 @@ export class Session {
     if (sent.once.length) void this.secrets?.sent(sent.once).catch((e) => console.error(`Secrets of ${this.id}: ${(e as Error).message}`));
     const title = this.secrets?.blank(text) ?? text;
     if (info.title === 'New session' || info.title === 'New chat') this.update({ title: title.replace(/\s+/g, ' ').trim().slice(0, 80) || info.title });
-    this.record('user', { text, ...(here ? { here: true } : {}), ...(images.length ? { images } : {}) });
+    this.record('user', { text, ...(here === true ? { here: true } : {}), ...(here ? { page: true } : {}), ...(images.length ? { images } : {}) });
     this.lastActivity = Date.now();
     if (info.clearDue != null) this.cancelClear(`${this.userName} (wrote to the session)`);
     if (info.status === 'running' || info.status === 'waiting') {

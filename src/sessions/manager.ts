@@ -87,7 +87,7 @@ import { toWebp } from './webp.ts';
 import { checkLineComments, formatLineComments, lineCommentsMessage, openReviewFor, reviewAnswerWithComments } from '../shared/line-comments.ts';
 import { FLOW_SOURCE, Management, type LinkedMessage, type LinkedPort, type SettingsPort } from './management.ts';
 import { findTickets } from '../usage/links.ts';
-import { claudeEnvironment, Session, type SessionOptions, type TurnGate } from './session.ts';
+import { claudeEnvironment, Session, type SessionOptions, type TurnGate, type TypedOn } from './session.ts';
 import { ManagerTools } from './manager-tools.ts';
 import {
   checkContainerSignIn, checkSignIn, commandClaude, containerSignInHelp, dockerExecArgs, installHelp, runCommand, sdkClaudeBinary, shellFolder, loginHelp, shownSignIn, signInCommand, signInHelp, signInTerminalCommand, tokenCommand, tokenHelp,
@@ -3570,7 +3570,7 @@ export class SessionManager {
   }
 
   /** `provider`: the agent a manager started here runs (#606); left out, Claude Code. A running one keeps its own. */
-  async messageManager(projectName: string, text: string, here = false, provider?: ProviderId): Promise<SessionInfo> {
+  async messageManager(projectName: string, text: string, here: TypedOn = false, provider?: ProviderId): Promise<SessionInfo> {
     if (!text.trim()) throw new UserError('The message is empty.');
     const manager = this.reachableManager(projectName);
     if (!manager) return this.start(projectName, text, { role: 'manager', here, ...(provider ? { provider } : {}) });
@@ -4775,7 +4775,7 @@ export class SessionManager {
     projectName: string,
     firstMessage?: string,
     opts: {
-      role?: SessionRole; parentId?: string; title?: string; permissionMode?: PermissionMode; model?: string; profile?: string; cwd?: string; here?: boolean; before?: string;
+      role?: SessionRole; parentId?: string; title?: string; permissionMode?: PermissionMode; model?: string; profile?: string; cwd?: string; here?: TypedOn; before?: string;
       /** One of Claude Code's effort levels (issue #202); an unknown one is refused before anything starts. */
       effort?: string;
       /** A block's session (workflow part 3b): the run and block it serves, and the heading of its task in place of the manager's. */
@@ -4864,7 +4864,7 @@ export class SessionManager {
       if (!firstHeld) this.deliverFirst(session, info.id, firstMessage, opts);
     };
     if (!(await this.admitted(info.id, begin, { text: firstMessage, parentId: opts.parentId })) && firstMessage?.trim() && !opts.parentId) {
-      session.send(firstMessage, opts.here === true);
+      session.send(firstMessage, opts.here ?? false);
       firstHeld = true;
     }
     return session.info;
@@ -4931,7 +4931,7 @@ export class SessionManager {
   }
 
   /** The first message of a new session (start), once it runs. */
-  private deliverFirst(session: Session, id: string, firstMessage: string | undefined, opts: { parentId?: string; title?: string; before?: string; intro?: string; here?: boolean }): void {
+  private deliverFirst(session: Session, id: string, firstMessage: string | undefined, opts: { parentId?: string; title?: string; before?: string; intro?: string; here?: TypedOn }): void {
     const info = { id };
     if (firstMessage?.trim() && this.store.getSession(info.id)?.status !== 'ended') {
       if (opts.parentId) {
@@ -4947,7 +4947,7 @@ export class SessionManager {
 ${firstMessage}`);
         session.deliver();
       } else {
-        session.send(firstMessage, opts.here === true);
+        session.send(firstMessage, opts.here ?? false);
       }
     }
   }
@@ -5576,10 +5576,11 @@ ${firstMessage}`);
 
   /**
    * Simon's message; an ended session is resumed first and gets it once it is up. `here`: typed on this computer,
-   * not through the public name, so it can name a manager's Settings action (issue #263).
+   * not through the public name, so it can name a manager's Settings action (issue #263); 'public': typed on a page
+   * signed in through the public name, which backs an order but no Settings action (issue #765).
    */
   /** images: names of images uploaded to this session (issue #128); only the person's own messages from the page carry them. */
-  async send(id: string, text: string, here = false, images?: unknown): Promise<void> {
+  async send(id: string, text: string, here: TypedOn = false, images?: unknown): Promise<void> {
     let names: string[] = [];
     if (images !== undefined && images !== null) {
       if (!this.store.getSession(id)) throw new UserError('No such session.');

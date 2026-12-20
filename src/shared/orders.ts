@@ -123,5 +123,6 @@ export function mcpWhat(o: { tool?: string | null; match: 'exact' | 'pattern' },
 export function sourceText(o: Pick<OrderInfo, 'source' | 'wordsAt'>): string {
   return o.source.kind === 'question'
     ? `answer to question #${o.source.questionId}, ${hhmm(o.wordsAt)}`
-    : `typed on this computer, ${hhmm(o.wordsAt)}`;
+    // Here or through the public name (issue #765): both count, so the source no longer says "on this computer".
+    : `typed to the manager, ${hhmm(o.wordsAt)}`;
 }

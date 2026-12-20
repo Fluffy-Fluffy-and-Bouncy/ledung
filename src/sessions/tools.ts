@@ -131,11 +131,11 @@ const orderSchema = z.object({
   arguments: z.record(z.string(), z.unknown()).optional().describe('With tool: the call\'s arguments as it will send them ({} for none). Exactly these, or (match "pattern") the same keys and values, where a text value may have * for any text after plain text it starts with.'),
   match: z.enum(['exact', 'pattern']).optional().describe('Default exact. A pattern matches one plain command only, never a chained one; for an MCP call, only its text values with * vary.'),
   until: z.enum(['once', 'done']).optional().describe('once (default): until it has run once without failing; done: until you mark it done with order_done.'),
-  question: z.number().int().positive().optional().describe('The source: the number of your own question the person answered, on this computer, in the last two days.'),
+  question: z.number().int().positive().optional().describe('The source: the number of your own question the person answered, in the last two days (on this computer or through its public name).'),
   typed: z.object({
     words: z.string().min(3).describe("Words of the person's message, verbatim, as they typed them to you: they find the message. The order records and quotes the whole message, never a piece of it."),
     at: z.string().min(1).describe('When they typed them, as HH:MM (or an ISO date and time).'),
-  }).optional().describe('Or the source: words the person typed to you on this computer in the last two days. Give exactly one of question or typed.'),
+  }).optional().describe('Or the source: words the person typed to you in the last two days (on this computer or through its public name). Give exactly one of question or typed.'),
 }).describe(
   "An order from the person, on record: Ledung checks the source against its own record (only the person's own words count), shows the order on the page where they can cancel it, " +
   "starts the session's message with their words verbatim, and lets exactly this command, or this MCP call, run without a prompt in you and in that session. Never for anything the person did not order.",
