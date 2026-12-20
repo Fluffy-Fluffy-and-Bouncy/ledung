@@ -9,6 +9,10 @@ together, are in [CHANGELOG.md](CHANGELOG.md). Online: https://projectledung.com
 ([docs/changes/README.md](docs/changes/README.md)); `npm run publish:dev` and `npm run publish:public` fold them in
 here under the version they publish, and push the result to main.
 
+## v7.17 — 2026-12-20 20:37 CET
+- A project can have several message boards, each with its own repo, allowlist, channels and front desk: Add another board in the project's Message board settings (#755)
+- Posts from a project with several boards reach its manager marked with their board; `board_post` and `board_read` take an optional `board` when Ledung can't tell which (#755)
+
 ## v7.16 — 2026-12-20 16:11 CET
 - A manager's order can rest on an answer or words you gave on your phone or another computer, signed in through the public name, not only on this computer; Settings actions on your word still need this computer (#765)
 - When Ledung can't attest an order, the manager is told why and what to do instead (#765)
