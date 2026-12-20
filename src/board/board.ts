@@ -16,7 +16,6 @@ import {
   sha256, sizeLabel, TEXT_INLINE_CHARS, writeCache, type AttachmentRef, type OutgoingFile,
 } from './attachments.ts';
 import { outgoingFinding } from './outgoing.ts';
-import { exercisedLine } from '../platform/exercised.ts';
 import { unsentId, type BoardStore, type OutboxItem, type ProjectBoardSetting, type RepoStore, type StoredPost, type StoredThread } from './store.ts';
 import type { QuestionShot } from '../shared/protocol.ts';
 import { oneLine as shotLine } from '../shared/shots.ts';
@@ -97,8 +96,6 @@ const oneLine = (s: string, n: number) => {
 export interface PostArgs { to?: string[]; thread?: string; title?: string; text: string; attachments?: string[] }
 
 const DAY = 24 * HOUR;
-/** Logged once per run (issue #755), the first time a post reaches a project with several boards. */
-let exercised755 = false;
 
 export class Board {
   private readonly ctx: BoardContext;
@@ -715,10 +712,6 @@ export class Board {
       return false;
     }
     const several = this.several(project);
-    if (several && !exercised755) {
-      exercised755 = true;
-      exercisedLine(`EXERCISED #755 a post on one of several boards of a project reached its manager marked with its board`);
-    }
     const reply = `Reply with board_post (thread: "${thread.id}"${several ? `, board: "${this.repo}"` : ''}) only if a reply is needed.`;
     this.ctx.inbox(managerId, `${BOARD_SOURCE}:${thread.id}`, `${this.postText(p, thread, project)}\n\n${this.trustLine()} ${reply}`);
     if (capped) {
