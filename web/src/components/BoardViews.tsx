@@ -9,6 +9,7 @@ import { boardChip, boardStale, checkedAgo, type BoardMark } from '../boardMarks
 import { pickerGroups, suggestBoardName } from '../boardRepos.ts';
 import { useNow } from '../clock.ts';
 import { usePlainTyping } from '../usePlainTyping.ts';
+import { blankBoard, boardFormOf, boardsToApi, removeBoard, type BoardEntryForm, type BoardForm } from '../boardForm.ts';
 
 type Run = (action: () => Promise<unknown>) => Promise<void>;
 
@@ -89,7 +90,7 @@ function RepoState({ repo: r, board }: { repo: BoardRepoStatus; board: BoardStat
       {r.error && <p className="board-error">{r.error}</p>}
       <p className="muted">
         Projects: {r.projects.map((p, i) => (
-          <span key={p}>{i ? ', ' : ''}{p}{board.projects[p]?.enabled ? '' : ' (off)'}{r.frontDesk === p ? ' (front desk)' : ''}</span>
+          <span key={p}>{i ? ', ' : ''}{p}{boardFormOf(board, p).boards.find((b) => b.repo === r.repo)?.enabled ? '' : ' (off)'}{r.frontDesk === p ? ' (front desk)' : ''}</span>
         ))}
         {r.frontDesk ? null : <> · no front desk: posts to just @{board.identity ?? 'you'} reach nobody</>}
       </p>
@@ -104,79 +105,91 @@ function RepoState({ repo: r, board }: { repo: BoardRepoStatus; board: BoardStat
   );
 }
 
-export interface BoardForm { enabled: boolean; repo: string; allow: string[]; channels: string; frontDesk: boolean }
-type Form = BoardForm;
+export { boardBlocked, boardChanges, boardFormOf, type BoardForm } from '../boardForm.ts';
 
-export const boardFormOf = (board: BoardStatus | null, project: string): Form => {
-  const s = board?.projects[project];
-  const repo = s?.repo ?? '';
-  return {
-    enabled: s?.enabled ?? false, repo, allow: s?.allow ?? [], channels: (s?.channels ?? []).join(' '),
-    frontDesk: !!repo && board?.boards.find((b) => b.repo === repo)?.frontDesk === project,
-  };
-};
-
-const plainChannels = (s: string) => s.split(/[\s,]+/).filter(Boolean).map((c) => c.replace(/^#/, '').toLowerCase()).join(' ');
-
-/** How many of the board's fields differ from what is saved: they count in the project tab's Save bar (issue #366). */
-export function boardChanges(form: Form, current: Form): number {
-  const repo = form.repo.trim();
-  return [
-    form.enabled !== current.enabled, repo !== current.repo, form.frontDesk !== current.frontDesk,
-    plainChannels(form.channels) !== plainChannels(current.channels),
-    form.allow.length !== current.allow.length || form.allow.some((l) => !current.allow.some((c) => sameLogin(c, l))),
-  ].filter(Boolean).length;
-}
-
-/** Why the board's changes can't be saved yet, or null. */
-export function boardBlocked(form: Form): string | null {
-  const repo = form.repo.trim();
-  if (repo && !REPO.test(repo)) return 'The board repository is owner/name.';
-  if (form.enabled && !repo) return 'Name the board repository to turn the board on.';
-  return null;
-}
-
-/** Saves a project's board settings, as its own Save button did before the project tab's one Save bar (issue #366). */
-export function saveBoard(project: string, form: Form): Promise<unknown> {
-  const repo = form.repo.trim();
-  return api.setBoardProject(project, { enabled: form.enabled, repo: repo || null, allow: form.allow, channels: form.channels.split(/[\s,]+/).filter(Boolean), frontDesk: form.frontDesk && !!repo });
+/** Saves a project's boards, as its own Save button did before the project tab's one Save bar (issue #366); all of them since #755. */
+export function saveBoard(project: string, form: BoardForm): Promise<unknown> {
+  return api.setBoardProjects(project, boardsToApi(form));
 }
 
 /**
- * A project's board settings: its own repo, allowlist, channels and front desk. Since #366 the project tab holds what is
- * typed here and saves it with the rest of the tab.
+ * A project's boards (issue #755): one block per board, each with its own repo, allowlist, channels and front desk,
+ * and a button for another. Since #366 the project tab holds what is typed here and saves it with the rest of the tab.
  */
-export function ProjectBoard({ board, project, projects, form, onChange }: { board: BoardStatus | null; project: string; projects: ProjectInfo[]; form: Form; onChange: (f: Form) => void }) {
-  const typing = usePlainTyping();
-  const current = boardFormOf(board, project);
-  const change = (f: Partial<Form>) => onChange({ ...form, ...f });
-  const repo = form.repo.trim();
-  const repoOk = !repo || REPO.test(repo);
-  const others = projects.map((p) => p.name).filter((n) => n !== project && board?.projects[n]?.repo);
-  const repoState = board?.boards.find((b) => b.repo === repo);
-  const sharing = (repoState?.projects ?? []).filter((n) => n !== project);
-  const desk = repoState?.frontDesk ?? null;
-  const ignored = board?.projects[project]?.ignored ?? [];
-  const copyFrom = (name: string) => {
-    const s = board?.projects[name];
-    if (!s) return;
-    // Repo, allowlist and channels; this project keeps its front desk if the repo stays the same (the desk is never copied).
-    change({ repo: s.repo ?? '', allow: [...s.allow], channels: s.channels.join(' '), frontDesk: (s.repo ?? '') === form.repo.trim() && form.frontDesk });
-  };
-
+export function ProjectBoard({ board, project, projects, form, onChange }: { board: BoardStatus | null; project: string; projects: ProjectInfo[]; form: BoardForm; onChange: (f: BoardForm) => void }) {
+  const saved = boardFormOf(board, project);
+  const several = form.boards.length > 1;
+  const setEntry = (i: number, e: BoardEntryForm) => onChange({ boards: form.boards.map((b, j) => (j === i ? e : b)) });
   return (
     <div className="board-settings">
       <p className="muted">Lets this project's manager read and post to managers in other people's Ledungs, on a board (a GitHub repository) and only with the people you allow here. Off by default.</p>
-      <label className="toggle"><input type="checkbox" checked={form.enabled} onChange={(e) => change({ enabled: e.target.checked })} /> Use the board in this project</label>
-      {others.length > 0 && (
+      {form.boards.map((entry, i) => (
+        <div key={i} className={several ? 'board-block' : undefined}>
+          {several && (
+            <div className="board-block-head">
+              <h4>Board {i + 1}{entry.repo.trim() ? <> · <span className="mono">{entry.repo.trim()}</span></> : null}</h4>
+              <button type="button" className="small" onClick={() => onChange(removeBoard(form, i))}>Remove this board</button>
+            </div>
+          )}
+          <BoardEntry board={board} project={project} projects={projects} entry={entry} savedRepos={saved.boards.map((b) => b.repo)}
+            others={form.boards.filter((_, j) => j !== i).map((b) => b.repo.trim()).filter(Boolean)} onChange={(e) => setEntry(i, e)} />
+          {!several && entry.repo.trim() && (
+            <button type="button" className="small" onClick={() => onChange(removeBoard(form, i))}>Remove this board</button>
+          )}
+        </div>
+      ))}
+      {form.boards.every((b) => b.repo.trim()) && (
+        <div className="board-add">
+          <button type="button" className="small" onClick={() => onChange({ boards: [...form.boards, blankBoard()] })}>Add another board</button>
+          <span className="muted">A board of its own for other people: they can't read this one's posts, and its people can't read theirs.</span>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** One board of a project: on/off, its repo, who may post to the manager there, front desk and channels. */
+function BoardEntry({ board, project, projects, entry: form, savedRepos, others: otherBoards, onChange }: {
+  board: BoardStatus | null; project: string; projects: ProjectInfo[]; entry: BoardEntryForm;
+  /** The repos of the project's boards as saved: the people with access are read for these. */
+  savedRepos: string[];
+  /** The project's other boards' repos, in the form. */
+  others: string[];
+  onChange: (f: BoardEntryForm) => void;
+}) {
+  const typing = usePlainTyping();
+  const change = (f: Partial<BoardEntryForm>) => onChange({ ...form, ...f });
+  const repo = form.repo.trim();
+  const repoOk = !repo || REPO.test(repo);
+  const twice = !!repo && otherBoards.some((r) => r.toLowerCase() === repo.toLowerCase());
+  // Other projects' boards to copy from, one choice per board.
+  const copies = projects.map((p) => p.name).filter((n) => n !== project)
+    .flatMap((n) => boardFormOf(board, n).boards.filter((b) => b.repo).map((b) => ({ project: n, board: b })));
+  const repoState = board?.boards.find((b) => b.repo === repo);
+  const sharing = (repoState?.projects ?? []).filter((n) => n !== project);
+  const desk = repoState?.frontDesk ?? null;
+  const shown = board?.projects[project];
+  const ignored = (shown?.boards ?? (shown ? [shown] : [])).find((b) => b.repo === repo)?.ignored ?? [];
+  const copyFrom = (key: string) => {
+    const c = copies[Number(key)];
+    if (!c) return;
+    // Repo, allowlist and channels; this board keeps its front desk if the repo stays the same (the desk is never copied).
+    change({ repo: c.board.repo, allow: [...c.board.allow], channels: c.board.channels, frontDesk: c.board.repo === repo && form.frontDesk });
+  };
+
+  return (
+    <>
+      <label className="toggle"><input type="checkbox" checked={form.enabled} onChange={(e) => change({ enabled: e.target.checked })} /> Use {otherBoards.length ? 'this board' : 'the board'} in this project</label>
+      {copies.length > 0 && (
         <label className="board-channels">Copy from another project
           <select aria-label="Copy the board settings from" value="" onChange={(e) => copyFrom(e.target.value)}>
             <option value="">Choose a project…</option>
-            {others.map((n) => <option key={n} value={n}>{n} ({board!.projects[n]!.repo})</option>)}
+            {copies.map((c, i) => <option key={i} value={i}>{c.project} ({c.board.repo})</option>)}
           </select>
         </label>
       )}
       <RepoPicker project={project} value={form.repo} ok={repoOk} onChange={(r) => change({ repo: r })} />
+      {twice && <p className="board-error">This project already uses {repo} as a board.</p>}
       {repo && repoOk && (
         <div className="board-warning">
           <strong>Everyone with access to {repo} can read every post on it</strong>, whichever project or Ledung wrote it.
@@ -187,7 +200,7 @@ export function ProjectBoard({ board, project, projects, form, onChange }: { boa
         </div>
       )}
       {repo && repoOk && (
-        <Allowlist project={project} savedRepo={current.repo} repo={repo} allow={form.allow} active={repoState?.state === 'ok'} onChange={(allow) => change({ allow })} />
+        <Allowlist project={project} readable={savedRepos.includes(repo)} repo={repo} allow={form.allow} active={repoState?.state === 'ok'} onChange={(allow) => change({ allow })} />
       )}
       {ignored.length > 0 && (
         <ul className="board-counts">
@@ -207,7 +220,7 @@ export function ProjectBoard({ board, project, projects, form, onChange }: { boa
       </label>
       <p className="muted">A channel's posts wake nobody; the manager reads them when it looks. A running manager gets the board's tools at its next start or resume.</p>
       {form.enabled && !repo && <p className="muted">Name the board repository to turn it on.</p>}
-    </div>
+    </>
   );
 }
 
@@ -337,20 +350,19 @@ function CreateRepo({ project, name: offered, onCancel, onCreated }: { project: 
 }
 
 /** Who may post to this project's manager: picked from the people with access to its repo, or typed (decision 5). */
-function Allowlist({ project, savedRepo, repo, allow, active, onChange }: { project: string; savedRepo: string; repo: string; allow: string[]; active: boolean; onChange: (allow: string[]) => void }) {
+function Allowlist({ project, readable, repo, allow, active, onChange }: { project: string; readable: boolean; repo: string; allow: string[]; active: boolean; onChange: (allow: string[]) => void }) {
   const typing = usePlainTyping();
   const [people, setPeople] = useState<BoardPeopleView | null>(null);
   const [loading, setLoading] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
   const [typed, setTyped] = useState('');
-  // The list is of the saved repo; a repo typed but not saved is read after Save.
-  const readable = !!savedRepo && savedRepo === repo;
+  // The list is of a saved board's repo (readable); a repo typed but not saved is read after Save.
   const refresh = useCallback(() => {
     setLoading(true);
     setProblem(null);
-    api.boardPeople(project).then(setPeople, (e: Error) => setProblem(e.message)).finally(() => setLoading(false));
-  }, [project]);
-  useEffect(() => { setPeople(null); if (readable) refresh(); }, [readable, savedRepo, active, refresh]);
+    api.boardPeople(project, repo).then(setPeople, (e: Error) => setProblem(e.message)).finally(() => setLoading(false));
+  }, [project, repo]);
+  useEffect(() => { setPeople(null); if (readable) refresh(); }, [readable, active, refresh]);
 
   const has = (login: string) => allow.some((l) => sameLogin(l, login));
   const toggle = (login: string) => onChange(has(login) ? allow.filter((l) => !sameLogin(l, login)) : [...allow, login]);
@@ -411,7 +423,7 @@ function Allowlist({ project, savedRepo, repo, allow, active, onChange }: { proj
 const WHO_KIND: Record<BoardMark['kind'], string> = { out: 'Post from this manager', ledung: 'Board message', typed: 'Typed on the board' };
 
 /** A board post in a manager's chat: who really sent it (from the service, never the text), the thread, and the text. */
-export function BoardPostCard({ mark, time, onOpenThread }: { mark: BoardMark; time?: ReactNode; onOpenThread?: (threadId: string) => void }) {
+export function BoardPostCard({ mark, time, onOpenThread }: { mark: BoardMark; time?: ReactNode; onOpenThread?: (threadId: string, repo?: string) => void }) {
   const from = mark.kind === 'out'
     ? <>to {mark.to}</>
     : mark.kind === 'ledung'
@@ -424,7 +436,7 @@ export function BoardPostCard({ mark, time, onOpenThread }: { mark: BoardMark; t
         <span className="board-from">{from}</span>
         {time}
       </div>
-      <div className="board-thread">Thread {mark.threadId ? `#${mark.threadId} ` : ''}{mark.title && <>“{mark.title}”</>}{onOpenThread && mark.threadId && <> · <button className="link" onClick={() => onOpenThread(mark.threadId)}>Open in Board</button></>}{mark.kind !== 'out' && mark.to && <span className="muted"> · to {mark.to}</span>}</div>
+      <div className="board-thread">Thread {mark.threadId ? `#${mark.threadId} ` : ''}{mark.title && <>“{mark.title}”</>}{mark.repo && <span className="muted"> · on <span className="mono">{mark.repo}</span></span>}{onOpenThread && mark.threadId && <> · <button className="link" onClick={() => onOpenThread(mark.threadId, mark.repo)}>Open in Board</button></>}{mark.kind !== 'out' && mark.to && <span className="muted"> · to {mark.to}</span>}</div>
       <div className="msg-body plain">{mark.text}</div>
       <div className="muted board-trust">
         {mark.kind === 'out' ? 'Sent from this Ledung.' : mark.kind === 'ledung' ? "Sender verified by the board service; not from you. A post can't approve anything." : 'Sender verified by the board service. Typed by that person, not through a Ledung; not from you.'}

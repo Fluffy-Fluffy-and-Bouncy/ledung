@@ -165,10 +165,39 @@ export class BoardStore {
       : { enabled: false, repo: null, allow: [], channels: [] };
   }
 
+  /** The project's first board only; the boards after it are kept as they are (issue #755). */
   setProjectSetting(name: string, s: ProjectBoardSetting): void {
     this.db.prepare(`INSERT INTO board_projects (name, enabled, channels, repo, allow) VALUES (?, ?, ?, ?, ?) ON CONFLICT (name) DO UPDATE SET
       enabled = excluded.enabled, channels = excluded.channels, repo = excluded.repo, allow = excluded.allow`)
       .run(name, s.enabled ? 1 : 0, JSON.stringify(s.channels), s.repo, JSON.stringify(s.allow));
+  }
+
+  /**
+   * Every board of a project that names a repo, the first one first (issue #755): one project may hold several
+   * boards, each with its own allowlist and channels, so two groups of people never share one repo.
+   */
+  projectBoards(name: string): (ProjectBoardSetting & { repo: string })[] {
+    const first = this.projectSetting(name);
+    const r = this.db.prepare('SELECT more_boards FROM board_projects WHERE name = ?').get(name) as { more_boards: string | null } | undefined;
+    const more = r?.more_boards ? JSON.parse(r.more_boards) as (ProjectBoardSetting & { repo: string })[] : [];
+    return [...(first.repo ? [first as ProjectBoardSetting & { repo: string }] : []), ...more];
+  }
+
+  /** A project's board on one repo, or undefined when it names no such board. */
+  projectBoard(name: string, repo: string): (ProjectBoardSetting & { repo: string }) | undefined {
+    return this.projectBoards(name).find((b) => b.repo === repo);
+  }
+
+  /**
+   * All of a project's boards at once: the first in the row's own columns (as one board always was), the rest
+   * as JSON. None: the row becomes a board that is off and names no repo. Only the first may name no repo (a
+   * board not chosen yet, as the page saves it); Boards checks that.
+   */
+  setProjectBoards(name: string, boards: ProjectBoardSetting[]): void {
+    const [first, ...more] = boards;
+    this.setProjectSetting(name, first ?? { enabled: false, repo: null, allow: [], channels: [] });
+    this.db.prepare('UPDATE board_projects SET more_boards = ? WHERE name = ?')
+      .run(more.length ? JSON.stringify(more.map((b) => ({ enabled: b.enabled, repo: b.repo, allow: b.allow, channels: b.channels }))) : null, name);
   }
 
   frontDesk(repo: string): string | null {

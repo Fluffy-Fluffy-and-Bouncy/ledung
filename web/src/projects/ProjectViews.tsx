@@ -892,7 +892,7 @@ export function ProjectSettingsView({ view, project, projects, run, onOpen, onRe
   const words: Record<string, string> = {
     safety: String(settings.commandPatterns.length + settings.pathPatterns.length),
     powers: settings.lockdownLevel === 'off' ? '' : `lockdown ${settings.lockdownLevel}`,
-    board: boardEdit.saved.enabled ? '' : 'off',
+    board: boardEdit.saved.boards.some((b) => b.enabled) ? '' : 'off',
     signature: edited.saved.signatureOff ? 'off' : '',
   };
   // The board first, under the name it is saved under now; then the project, which a new name goes with in one

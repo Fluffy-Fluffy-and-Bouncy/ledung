@@ -28,6 +28,7 @@ import type { CheckIn } from '../update/checkin.ts';
 import type { TraySwitch } from '../platform/tray.ts';
 import { capTurnCores, typicalCosts } from '../resources/typical.ts';
 import { BoardError } from '../board/types.ts';
+import type { ProjectBoardInput } from '../board/boards.ts';
 import type { ProjectConfig } from '../config.ts';
 import type { DesktopAppInfo, Overview, Priority, ProviderId, UsageFilter, UsagePeriod } from '../shared/protocol.ts';
 import { isRequest, type AnswerParts } from '../shared/requests.ts';
@@ -2450,7 +2451,8 @@ export class LedungServer {
         return boardCall(async () => manager.requireBoards().viewThread(repo, thread));
       }
       case 'GET board-projects/:id/people':
-        return boardCall(() => manager.requireBoards().people(decodeURIComponent(id)));
+        // repo: one of the project's boards (issue #755); none: its first.
+        return boardCall(() => manager.requireBoards().people(decodeURIComponent(id), url.searchParams.get('repo') ?? undefined));
       // The repo picker (decision 2026-10-14): what the login can reach, who a board repo can be created under,
       // and the create itself, a POST that needs the page's explicit confirm. Only here: no manager tool calls these.
       case 'GET board-projects/:id/repos':
@@ -2466,14 +2468,23 @@ export class LedungServer {
       }
       case 'POST board-projects/:id': {
         const body = await readJson(req);
-        const { enabled, repo, allow, channels, frontDesk } = body;
         const strings = (v: unknown) => Array.isArray(v) && v.every((x) => typeof x === 'string');
-        if (typeof enabled !== 'boolean' || (repo !== null && typeof repo !== 'string') || !strings(allow) || !strings(channels) || typeof frontDesk !== 'boolean') {
-          throw new HttpError(400, 'Send enabled (true or false), repo (owner/name or null), allow (a list of logins), channels (a list of #names) and frontDesk (true or false).');
+        const board = (b: Record<string, unknown>): ProjectBoardInput | null => {
+          const { enabled, repo, allow, channels, frontDesk } = b;
+          if (typeof enabled !== 'boolean' || (repo !== null && typeof repo !== 'string') || !strings(allow) || !strings(channels) || typeof frontDesk !== 'boolean') return null;
+          return { enabled, repo: repo as string | null, allow: allow as string[], channels: channels as string[], frontDesk };
+        };
+        const shape = 'enabled (true or false), repo (owner/name or null), allow (a list of logins), channels (a list of #names) and frontDesk (true or false)';
+        // Several boards (issue #755): boards, a list of up to ten, each as one board was sent before.
+        if (body.boards !== undefined) {
+          const list = Array.isArray(body.boards) && body.boards.length <= 10
+            ? body.boards.map((b) => (b && typeof b === 'object' ? board(b as Record<string, unknown>) : null)) : null;
+          if (!list || list.some((b) => !b)) throw new HttpError(400, `Send boards: a list of at most 10 boards, each with ${shape}.`);
+          return boardCall(async () => manager.requireBoards().setProjectBoards(decodeURIComponent(id), list as ProjectBoardInput[]));
         }
-        return boardCall(async () => manager.requireBoards().setProjectSetting(decodeURIComponent(id), {
-          enabled, repo: repo as string | null, allow: allow as string[], channels: channels as string[], frontDesk,
-        }));
+        const one = board(body);
+        if (!one) throw new HttpError(400, `Send ${shape}.`);
+        return boardCall(async () => manager.requireBoards().setProjectSetting(decodeURIComponent(id), one));
       }
       // Publishing usage to a shared repo (issue #363). Switching on, the key and removing a computer need the open page:
       // each sends something to GitHub or reveals the key.

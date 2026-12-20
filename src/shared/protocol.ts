@@ -1334,6 +1334,23 @@ export interface ProjectBoardView {
   channels: string[];
   /** Posts addressed to this project from senders its allowlist doesn't name, per login. */
   ignored: { login: string; count: number; lastAt: number }[];
+  /**
+   * Every board of the project, the first one first (issue #755): the fields above are the first's, as when a
+   * project had one board. Only when it has more than one; left out, the fields above are its one board.
+   */
+  boards?: ProjectBoardEntryView[];
+}
+
+/** One board of a project (issue #755): its repo, on/off, allowlist, channels and front desk, each its own. */
+export interface ProjectBoardEntryView {
+  enabled: boolean;
+  repo: string | null;
+  allow: string[];
+  channels: string[];
+  /** This project gets the posts to just "@login" on this repo. */
+  frontDesk: boolean;
+  /** Posts to this project on this board from senders its allowlist doesn't name, per login. */
+  ignored: { login: string; count: number; lastAt: number }[];
 }
 
 /** The message board as the page's chip and settings show it (docs/steps/message-board.md). */

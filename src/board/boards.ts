@@ -3,8 +3,8 @@
 // polled only while some project there has the board on, so a shared repo is polled once. The page's
 // settings and the managers' tools come here and go to the project's board.
 import { BOARD_REPO, type BoardConfig } from '../config.ts';
-import type { BoardOwnersView, BoardRepoChoicesView, BoardStatus, BoardThreadsView, BoardThreadView, ProjectBoardView, QuestionInfo } from '../shared/protocol.ts';
-import { formatAddress, parseAddress, sameLogin } from './address.ts';
+import type { BoardOwnersView, BoardRepoChoicesView, BoardStatus, BoardThreadsView, BoardThreadView, ProjectBoardEntryView, ProjectBoardView, QuestionInfo } from '../shared/protocol.ts';
+import { formatAddress, parseAddress, sameLogin, type Address } from './address.ts';
 import { BOARD_FILE_PREFIX, parseBoardFile, readCachedImage, readEvidence, repoCacheDir, type AttachmentKind } from './attachments.ts';
 import { FileError, type ProjectImage } from '../sessions/files.ts';
 import { Board, type BoardContext, type PostArgs } from './board.ts';
@@ -85,10 +85,7 @@ export class Boards {
   /** A Board for every repo a project names; polling only where some project has it on. Again after a project is removed. */
   refresh(): void {
     const repos = new Set<string>();
-    for (const name of this.ctx.projectNames()) {
-      const repo = this.settings.projectSetting(name).repo;
-      if (repo) repos.add(repo);
-    }
+    for (const name of this.ctx.projectNames()) for (const b of this.settings.projectBoards(name)) repos.add(b.repo);
     for (const repo of repos) if (!this.boards.has(repo)) this.boards.set(repo, this.create(repo));
     for (const [repo, board] of this.boards) {
       if (!repos.has(repo)) {
@@ -128,25 +125,28 @@ export class Boards {
     return this.boards.get(repo);
   }
 
-  /** The board of a project's repo, whether the project has it on or not. */
+  /** The board of a project's first repo, whether the project has it on or not. */
   private boardOf(project: string): Board | undefined {
     const repo = this.settings.projectSetting(project).repo;
     return repo ? this.boards.get(repo) : undefined;
   }
 
-  /** A manager gets the board tools when its project has the board on and names a repo (decision 9). */
+  /** Every board of a project, in its order, on or off (issue #755). */
+  private boardsOf(project: string): Board[] {
+    return this.settings.projectBoards(project).map((b) => this.boards.get(b.repo)).filter((b): b is Board => !!b);
+  }
+
+  /** A manager gets the board tools when its project has a board on that names a repo (decision 9); any of its boards. */
   availableFor(project: string): boolean {
-    return !!this.boardOf(project)?.availableFor(project);
+    return this.boardsOf(project).some((b) => b.availableFor(project));
   }
 
   status(): BoardStatus {
     const projects: Record<string, ProjectBoardView> = {};
     const unread: Record<string, number> = {};
+    for (const name of this.ctx.projectNames()) projects[name] = this.projectView(name);
     for (const name of this.ctx.projectNames()) {
-      const s = this.settings.projectSetting(name);
-      const board = this.boardOf(name);
-      projects[name] = { ...s, ignored: board?.ignoredFor(name) ?? [] };
-      const n = board?.unread(name) ?? 0;
+      const n = this.boardsOf(name).reduce((sum, b) => sum + b.unread(name), 0);
       if (n) unread[name] = n;
     }
     const boards = [...this.boards.values()].map((b) => b.status()).sort((a, b) => a.repo.localeCompare(b.repo));
@@ -172,9 +172,61 @@ export class Boards {
     this.ctx.publish(this.status());
   }
 
-  /** Saves a project's setting from the page; checks every part first, so a bad one changes nothing. */
+  /**
+   * A project's setting as the page shows it: its first board in the fields it always had, and, when it has
+   * several, every board in `boards` (issue #755), each with its front desk and the posts its allowlist refused.
+   */
+  private projectView(project: string): ProjectBoardView {
+    const first = this.settings.projectSetting(project);
+    const entry = (s: ProjectBoardSetting): ProjectBoardEntryView => ({
+      ...s, frontDesk: !!s.repo && this.settings.frontDesk(s.repo) === project, ignored: (s.repo ? this.boards.get(s.repo)?.ignoredFor(project) : undefined) ?? [],
+    });
+    const boards = this.settings.projectBoards(project);
+    // One board or none: the fields above say it all, as before several boards.
+    return { ...first, ignored: this.boardOf(project)?.ignoredFor(project) ?? [], ...(boards.length > 1 ? { boards: boards.map(entry) } : {}) };
+  }
+
+  /**
+   * Saves a project's first board from the page, as one board always was; its other boards stay as they are
+   * (issue #755). Checks every part first, so a bad one changes nothing.
+   */
   setProjectSetting(project: string, input: ProjectBoardInput): ProjectBoardView {
     if (!this.ctx.projectNames().includes(project)) throw new BoardError('access', `There is no project named "${project}".`);
+    const more = this.settings.projectBoards(project).filter((b) => b.repo !== this.settings.projectSetting(project).repo)
+      .map((b): ProjectBoardInput => ({ ...b, frontDesk: this.settings.frontDesk(b.repo) === project }));
+    // No repo for the first board while others remain: the first is taken off, and the next one is first.
+    return this.setProjectBoards(project, input.repo?.trim() || !more.length ? [input, ...more] : more);
+  }
+
+  /**
+   * Saves all of a project's boards from the page (issue #755): each repo once, each with its own on/off,
+   * allowlist, channels and front desk; only a lone board may name no repo yet. A board left out is removed, and
+   * its front desk given up. Checks every part first, so a bad one changes nothing.
+   */
+  setProjectBoards(project: string, inputs: ProjectBoardInput[]): ProjectBoardView {
+    if (!this.ctx.projectNames().includes(project)) throw new BoardError('access', `There is no project named "${project}".`);
+    const checked = inputs.map((input) => ({ input, setting: this.checkBoard(input) }));
+    const repos = checked.map((c) => c.setting.repo);
+    if (repos.length > 1 && repos.includes(null)) throw new BoardError('access', 'Name the repo (owner/name) of every board, or remove the one without.');
+    const dup = repos.find((r, i) => r && repos.findIndex((x) => x?.toLowerCase() === r.toLowerCase()) !== i);
+    if (dup) throw new BoardError('access', `"${dup}" is listed twice: a project uses each board repo once.`);
+    const before = this.settings.projectBoards(project).map((b) => b.repo);
+    this.settings.setProjectBoards(project, checked.map((c) => c.setting));
+    // The front desk follows the project: leaving a repo gives up its desk there; asking for it moves it here.
+    for (const repo of before) {
+      if (!repos.includes(repo) && this.settings.frontDesk(repo) === project) this.settings.setFrontDesk(repo, null);
+    }
+    for (const { input, setting: { repo } } of checked) {
+      if (repo && input.frontDesk) this.settings.setFrontDesk(repo, project);
+      else if (repo && this.settings.frontDesk(repo) === project) this.settings.setFrontDesk(repo, null);
+    }
+    this.refresh();
+    this.publish();
+    return this.projectView(project);
+  }
+
+  /** One board of a project's setting, checked: the repo, each login and each channel. */
+  private checkBoard(input: ProjectBoardInput): ProjectBoardSetting {
     const repo = input.repo?.trim() || null;
     if (repo && !BOARD_REPO.test(repo)) throw new BoardError('access', `"${repo}" is not a repo: write it as owner/name.`);
     if (input.enabled && !repo) throw new BoardError('access', 'Name the board repo (owner/name) to turn the board on.');
@@ -191,24 +243,18 @@ export class Boards {
       if (typeof a === 'string' || a.kind !== 'channel') throw new BoardError('access', typeof a === 'string' ? a : `"${c}" is not a channel.`);
       if (!channels.includes(formatAddress(a))) channels.push(formatAddress(a));
     }
-    const before = this.settings.projectSetting(project);
-    const setting: ProjectBoardSetting = { enabled: input.enabled, repo, allow, channels };
-    this.settings.setProjectSetting(project, setting);
-    // The front desk follows the project: leaving a repo gives up its desk there; asking for it moves it here.
-    if (before.repo && before.repo !== repo && this.settings.frontDesk(before.repo) === project) this.settings.setFrontDesk(before.repo, null);
-    if (repo && input.frontDesk) this.settings.setFrontDesk(repo, project);
-    else if (repo && this.settings.frontDesk(repo) === project) this.settings.setFrontDesk(repo, null);
-    this.refresh();
-    this.publish();
-    return { ...setting, ignored: this.boardOf(project)?.ignoredFor(project) ?? [] };
+    return { enabled: input.enabled, repo, allow, channels };
   }
 
-  /** Who has access to a project's board repo, for its allowlist picker and the warning that they can all read it. */
-  async people(project: string): Promise<BoardPeople & { lostAccess: string[] }> {
+  /**
+   * Who has access to one of a project's board repos (its first when none is named), for that board's allowlist
+   * picker and the warning that they can all read it.
+   */
+  async people(project: string, repo?: string): Promise<BoardPeople & { lostAccess: string[] }> {
     if (!this.ctx.projectNames().includes(project)) throw new BoardError('access', `There is no project named "${project}".`);
-    const s = this.settings.projectSetting(project);
-    const board = this.boardOf(project);
-    if (!board) throw new BoardError('access', `"${project}" names no board repo yet.`);
+    const s = repo ? this.settings.projectBoard(project, repo) : this.settings.projectSetting(project);
+    const board = s?.repo ? this.boards.get(s.repo) : undefined;
+    if (!s || !board) throw new BoardError('access', repo ? `"${project}" has no board ${repo}.` : `"${project}" names no board repo yet.`);
     return board.people(s.allow);
   }
 
@@ -241,9 +287,9 @@ export class Boards {
     const f = parseBoardFile(link);
     if (!f || !this.ctx.cacheDir) throw new BoardError('access', 'That is not a board attachment.');
     if (!this.boards.has(f.repo)) throw new BoardError('access', `No project here uses the board "${f.repo}".`);
-    if (project !== undefined && this.settings.projectSetting(project).repo !== f.repo) throw new BoardError('access', `That attachment is on the board ${f.repo}, not on the board of "${project}".`);
-    // A locked project, or one with its board off, is off the board for its attachments too (issue #109).
-    if (project !== undefined && !this.availableFor(project)) throw new BoardError('access', `The board is off for "${project}".`);
+    if (project !== undefined && !this.settings.projectBoard(project, f.repo)) throw new BoardError('access', `That attachment is on the board ${f.repo}, not on the board of "${project}".`);
+    // A locked project, or one with that board off, is off the board for its attachments too (issue #109).
+    if (project !== undefined && !this.boards.get(f.repo)!.availableFor(project)) throw new BoardError('access', `The board is off for "${project}".`);
     try {
       return read(this.ctx.cacheDir, f);
     } catch (e) {
@@ -262,8 +308,8 @@ export class Boards {
   async repoChoices(project: string, refresh: boolean): Promise<BoardRepoChoicesView> {
     const byRepo = new Map<string, string[]>();
     for (const name of this.ctx.projectNames()) {
-      const repo = this.settings.projectSetting(name).repo;
-      if (repo && name !== project) byRepo.set(repo, [...(byRepo.get(repo) ?? []), name]);
+      if (name === project) continue;
+      for (const { repo } of this.settings.projectBoards(name)) byRepo.set(repo, [...(byRepo.get(repo) ?? []), name]);
     }
     const used = [...byRepo].map(([repo, projects]) => ({ repo, projects })).sort((a, b) => a.repo.localeCompare(b.repo));
     try {
@@ -286,24 +332,90 @@ export class Boards {
     return this.directory().create(owner, name);
   }
 
-  // --- the managers' tools, sent to the project's board -------------------------------------------
+  // --- the managers' tools, sent to the project's board, or to the right one of its boards (issue #755) ---
 
-  private require(project: string): Board {
-    const board = this.boardOf(project);
-    if (!board || !board.availableFor(project)) throw new BoardError('access', `The board is off for "${project}"; ${this.ctx.userName} turns it on in the project's settings.`);
+  /** The project's boards that are on, in its order; none: the board is off for it. */
+  private require(project: string): Board[] {
+    const on = this.boardsOf(project).filter((b) => b.availableFor(project));
+    if (!on.length) throw new BoardError('access', `The board is off for "${project}"; ${this.ctx.userName} turns it on in the project's settings.`);
+    return on;
+  }
+
+  /** The board a manager named (board: "owner/name"), among the project's boards that are on. */
+  private named(project: string, on: Board[], name: string): Board {
+    const board = on.find((b) => b.repo.toLowerCase() === name.trim().toLowerCase());
+    if (!board) throw new BoardError('access', `"${name}" is not one of the boards of "${project}" that are on: ${on.map((b) => b.repo).join(', ')}.`);
     return board;
   }
 
-  async post(managerId: string, project: string, args: PostArgs): Promise<string> {
-    return this.require(project).post(managerId, project, args);
+  /** A refusal that names the boards, so the manager can say which with board. */
+  private ambiguous(project: string, boards: Board[], what: string): BoardError {
+    return new BoardError('access', `Not done: ${what}, on more than one board of "${project}" (${boards.map((b) => b.repo).join(', ')}). Name the board with board: "owner/name".`);
   }
 
-  async read(project: string, args: { thread?: string; last?: number }): Promise<string> {
-    return this.require(project).read(project, args);
+  /** The board of a thread a manager names: the one that knows it; refused when several or none do. */
+  private ofThread(project: string, on: Board[], thread: string): Board {
+    const known = on.filter((b) => b.knowsThread(thread));
+    if (known.length === 1) return known[0]!;
+    if (known.length) throw this.ambiguous(project, known, `thread "${thread}" is known`);
+    throw new BoardError('access', `There is no thread "${thread}" on the boards of "${project}" (${on.map((b) => b.repo).join(', ')}) that Ledung has seen. board_threads lists them; for a thread Ledung has not seen, name its board with board.`);
+  }
+
+  /**
+   * A new thread's board: the one whose allowlist names every person it is to (a channel-only post: the one
+   * following every channel it is to). Several or none: refused with the boards' names. Addresses that don't
+   * parse go to the first board, whose own checks refuse them as before.
+   */
+  private forRecipients(project: string, on: Board[], to: string[]): Board {
+    const parsed = to.map(parseAddress);
+    if (parsed.some((a) => typeof a === 'string')) return on[0]!;
+    const addresses = parsed as Address[];
+    const people = addresses.filter((a) => a.kind !== 'channel');
+    const fits = on.filter((b) => {
+      const s = this.settings.projectBoard(project, b.repo)!;
+      return people.length
+        ? people.every((a) => s.allow.some((l) => sameLogin(l, a.login)))
+        : addresses.every((a) => a.kind === 'channel' && s.channels.includes(formatAddress(a)));
+    });
+    if (fits.length === 1) return fits[0]!;
+    if (fits.length) throw this.ambiguous(project, fits, `the recipients are allowed`);
+    if (people.length) {
+      throw new BoardError('access', `Not posted: no board of "${project}" (${on.map((b) => b.repo).join(', ')}) has ${people.map(formatAddress).join(', ')} on its allowlist. ${this.ctx.userName} adds people in the project's board settings.`);
+    }
+    throw new BoardError('access', `Not posted: name the board for this channel post with board: "owner/name" (${on.map((b) => b.repo).join(', ')}).`);
+  }
+
+  async post(managerId: string, project: string, args: PostArgs & { board?: string }): Promise<string> {
+    const on = this.require(project);
+    const { board: name, ...rest } = args;
+    const board = name?.trim() ? this.named(project, on, name)
+      : on.length === 1 ? on[0]!
+        : rest.thread ? this.ofThread(project, on, rest.thread)
+          : rest.to?.length ? this.forRecipients(project, on, rest.to)
+            : on[0]!;
+    return board.post(managerId, project, rest);
+  }
+
+  async read(project: string, args: { thread?: string; last?: number; board?: string }): Promise<string> {
+    const on = this.require(project);
+    const { board: name, ...rest } = args;
+    if (name?.trim()) return this.named(project, on, name).read(project, rest);
+    if (on.length === 1) return on[0]!.read(project, rest);
+    if (rest.thread) return this.ofThread(project, on, rest.thread).read(project, rest);
+    // Everything unread, from every board, each post marked with its board.
+    const parts: string[] = [];
+    for (const b of on) parts.push(...await b.readParts(project, rest));
+    if (!parts.length) return 'Nothing unread on the board for you.';
+    return `${parts.join('\n\n')}\n\n${on[0]!.trustLine()}`;
   }
 
   threads(project: string, all: boolean): string {
-    return this.require(project).threads(project, all);
+    const on = this.require(project);
+    if (on.length === 1) return on[0]!.threads(project, all);
+    // Every board's threads, each marked with its board, newest first; as many as one board lists.
+    const lines = on.flatMap((b) => b.threadLines(project, all)).sort((a, b) => b.at - a.at).slice(0, all ? 30 : undefined);
+    if (!lines.length) return all ? 'No threads on the board yet.' : 'No unread threads. board_threads with all: true lists recent ones.';
+    return lines.map((l) => l.line).join('\n');
   }
 
   /** The user answered a question; one about a held post goes to the board it was held on. */

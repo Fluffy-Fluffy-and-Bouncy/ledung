@@ -1343,6 +1343,30 @@ test("the board's routes need the sign-in, and changes Ledung's own origin (mess
   assert.equal((await request({ path: '/api/board/people', headers: { cookie: COOKIE } })).status, 404);
 });
 
+test("several boards per project (issue #755): the page sends them as boards, behind the same checks; each board's people by repo", async () => {
+  const json = { 'content-type': 'application/json' };
+  const p = '/api/board-projects/p';
+  const send = (body: unknown, origin = ORIGIN) => request({ method: 'POST', path: p, headers: { ...json, cookie: COOKIE, origin }, body: JSON.stringify(body) });
+  const first = { enabled: true, repo: 'org/board', allow: ['alice'], channels: [], frontDesk: true };
+  const second = { enabled: true, repo: 'org/family', allow: ['bob'], channels: ['#home'], frontDesk: false };
+  assert.equal((await send({ boards: [first, second] }, 'https://evil.example')).status, 403);
+  assert.equal((await send({ boards: [first, second] })).status, 200);
+  const after = JSON.parse((await request({ path: '/api/board', headers: { cookie: COOKIE } })).body);
+  assert.deepEqual(after.projects.p.boards.map((b: { repo: string; allow: string[]; frontDesk: boolean }) => [b.repo, b.allow, b.frontDesk]), [['org/board', ['alice'], true], ['org/family', ['bob'], false]]);
+  assert.equal(after.projects.p.repo, 'org/board', 'the first board in the fields it always had');
+  assert.equal(JSON.parse((await request({ path: `${p}/people?repo=org%2Ffamily`, headers: { cookie: COOKIE } })).body).source, 'none');
+  assert.match(JSON.parse((await request({ path: `${p}/people?repo=org%2Fother`, headers: { cookie: COOKIE } })).body).error, /has no board org\/other/);
+  // Bad lists are refused with the reason; a refused save changes nothing.
+  assert.equal((await send({ boards: 'no' })).status, 400);
+  assert.equal((await send({ boards: [first, { enabled: true }] })).status, 400);
+  assert.equal((await send({ boards: Array.from({ length: 11 }, (_, i) => ({ ...second, repo: `org/b${i}` })) })).status, 400);
+  assert.match(JSON.parse((await send({ boards: [first, { ...second, repo: 'org/board' }] })).body).error, /listed twice/);
+  assert.equal(JSON.parse((await request({ path: '/api/board', headers: { cookie: COOKIE } })).body).projects.p.boards.length, 2);
+  // Back to the one board the test before left.
+  assert.equal((await send({ boards: [{ ...first, channels: ['#ops'] }] })).status, 200);
+  assert.equal(JSON.parse((await request({ path: '/api/board', headers: { cookie: COOKIE } })).body).projects.p.boards, undefined);
+});
+
 test('the repo picker routes need the sign-in; creating a repo is a POST from the page with an explicit confirm', async () => {
   const list = '/api/board-projects/p/repos';
   const create = '/api/board-repos';

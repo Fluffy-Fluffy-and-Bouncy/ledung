@@ -1483,7 +1483,8 @@ export function SessionView(props: {
   const openQuestion = useStableCallback(props.onOpenQuestion);
   const openWaitingFor = useStableCallback((id: string, inChat?: boolean) => props.onOpenWaitingFor?.(id, inChat));
   const boardRepo = ledung.board?.projects[session.project]?.repo;
-  const openBoardThread = useStableCallback((id: string) => props.onOpenBoardThread(boardRepo!, id));
+  // A post marked with its board (a project with several, issue #755) opens on that board; otherwise the project's first.
+  const openBoardThread = useStableCallback((id: string, repo?: string) => props.onOpenBoardThread(repo ?? boardRepo!, id));
 
   /** Shows tool calls, remembered like the switch: a search hit in one is jumped to (issue #446). */
   const showTools = useStableCallback(() => {

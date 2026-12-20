@@ -1038,6 +1038,14 @@ const MIGRATIONS: Migration[] = [
     const orders = db.prepare('PRAGMA table_info(orders)').all() as { name: string }[];
     if (!orders.some((c) => c.name === 'tool')) db.exec('ALTER TABLE orders ADD COLUMN tool TEXT');
   },
+  // A project's boards after its first (issue #755): as JSON, a list of { repo, enabled, allow, channels }, each repo
+  // once. The first board stays in the row's own columns, so a project with one board is stored exactly as before and
+  // its setting carries over unchanged; the column moves with a rename and goes with a removal, as the row does. Null:
+  // no more boards. Only what is missing, as the entries above.
+  (db) => {
+    const cols = db.prepare('PRAGMA table_info(board_projects)').all() as { name: string }[];
+    if (!cols.some((c) => c.name === 'more_boards')) db.exec('ALTER TABLE board_projects ADD COLUMN more_boards TEXT');
+  },
 ];
 
 const UNPRICED_DAILY = `

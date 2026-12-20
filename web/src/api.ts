@@ -538,7 +538,7 @@ export const api = {
   board: () => call<BoardStatus>('GET', '/api/board'),
   boardThreads: () => call<BoardThreadsView>('GET', '/api/board-threads'),
   boardThread: (repo: string, id: string) => call<BoardThreadView>('GET', `/api/board-thread?${new URLSearchParams({ repo, id }).toString()}`),
-  boardPeople: (project: string) => call<BoardPeopleView>('GET', `/api/board-projects/${encodeURIComponent(project)}/people`),
+  boardPeople: (project: string, repo?: string) => call<BoardPeopleView>('GET', `/api/board-projects/${encodeURIComponent(project)}/people${repo ? `?${new URLSearchParams({ repo }).toString()}` : ''}`),
   boardRepos: (project: string, refresh = false) => call<BoardRepoChoicesView>('GET', `/api/board-projects/${encodeURIComponent(project)}/repos${refresh ? '?refresh=1' : ''}`),
   boardOwners: () => call<BoardOwnersView>('GET', '/api/board-owners'),
   // Publishing usage to a shared repo (issue #363).
@@ -553,6 +553,9 @@ export const api = {
   createBoardRepo: (owner: string, name: string) => call<{ repo: string; private: boolean }>('POST', '/api/board-repos', { owner, name, confirm: true }),
   setBoardProject: (name: string, setting: { enabled: boolean; repo: string | null; allow: string[]; channels: string[]; frontDesk: boolean }) =>
     call<ProjectBoardView>('POST', `/api/board-projects/${encodeURIComponent(name)}`, setting),
+  /** All of a project's boards at once (issue #755). */
+  setBoardProjects: (name: string, boards: { enabled: boolean; repo: string | null; allow: string[]; channels: string[]; frontDesk: boolean }[]) =>
+    call<ProjectBoardView>('POST', `/api/board-projects/${encodeURIComponent(name)}`, { boards }),
   typicalCosts: (days = 30) => call<TypicalCost[]>('GET', `/api/typical-costs?days=${days}`),
   // Linked computers (issue #245): linked and unlinked on this computer only.
   links: () => call<{ publicName: string | null; problem: string | null; links: LinkedComputerInfo[] }>('GET', '/api/links'),
