@@ -16,7 +16,6 @@ import { CANCEL, CONFIRM, CONFIRM_ANSWERS, DROP, KEEP, callText, inForce, mcpWha
 import type { QuestionDetails } from '../shared/questions.ts';
 import type { QuestionInfo, StoredMessage } from '../shared/protocol.ts';
 import { words as plainWords } from './away.ts';
-import { exercisedLine } from '../platform/exercised.ts';
 
 /** How far back the person's words count: two days, as for a merge or a Settings action on their word. */
 export const WORDS_WINDOW_MS = 2 * 24 * 3600 * 1000;
@@ -224,7 +223,6 @@ export function attest(store: Store, managerId: string, spec: Pick<OrderSpec, 'm
       : used !== undefined ? `question #${q!.id} has already confirmed order #${used}; ask again for another`
       : null;
     if (bound) return { error: `Ledung can't attest this order: ${bound}.` };
-    if (!store.answeredHere(q!.id)) publicWordsAttested('answer');
     return { source: { kind: 'question', questionId: q!.id }, words: q!.answer!, wordsAt: q!.answeredAt!, confirmed: !!c };
   }
   const t = spec.typed!;
@@ -239,18 +237,9 @@ export function attest(store: Store, managerId: string, spec: Pick<OrderSpec, 'm
   const typedByThem = (m: (typeof messages)[number]) => !m.data.from && (m.data.page === true || m.data.here === true);
   const hit = messages.find((m) => typedByThem(m) && when(m.at) && has(m));
   if (!hit) return { error: `Ledung can't attest this order: ${typedRefusal(messages.filter(has), messages.filter((m) => when(m.at)), when, typedByThem, t.at)}.` };
-  if (hit.data.here !== true) publicWordsAttested('typed');
   // The whole message as Ledung has it, never the manager's piece of it: a piece can drop the "Do not" in front
   // (review of PR #107, finding 2). The manager's words only find the message.
   return { source: { kind: 'typed', messageId: hit.id }, words: (hit.data.text as string).trim(), wordsAt: hit.at, confirmed: false };
-}
-
-/** The EXERCISED line of issue #765, once per run: an order attested on words given through the public name. */
-let publicWordsExercised = false;
-function publicWordsAttested(source: 'answer' | 'typed'): void {
-  if (publicWordsExercised) return;
-  publicWordsExercised = true;
-  exercisedLine(`EXERCISED #765 an order attested on words given through the public name (${source})`);
 }
 
 /**
