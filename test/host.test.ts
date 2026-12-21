@@ -585,15 +585,12 @@ test('a new host listens at a place made for its launch, not named after the ses
   }
 });
 
-test('a new host that cannot listen stops with its own code, and Ledung says so instead of connecting elsewhere', async () => {
+test('a new host that cannot listen stops with its own code, and Ledung says so instead of trusting what answers there', async () => {
   const sessionId = `test-${process.pid}-nolisten`;
-  // A folder where its socket should be: no host can listen there.
-  const blocked = process.platform === 'win32' ? `\\\\.\\pipe\\ledung-blocked-${process.pid}` : fs.mkdtempSync(path.join(dir, 'blocked-'));
-  let holder: net.Server | undefined;
-  if (process.platform === 'win32') {
-    holder = net.createServer();
-    await new Promise<void>((resolve) => holder!.listen(blocked, resolve));
-  }
+  // Something already answers where Ledung will connect, and never proves itself.
+  const there = await standIn(() => null);
+  // Where the host must listen: on Windows the name the stand-in holds, elsewhere a folder, where no socket can be.
+  const blocked = process.platform === 'win32' ? there.pipe : fs.mkdtempSync(path.join(dir, 'blocked-'));
   const spec: HostSpec = {
     sessionId, pipe: blocked, graceMs: 60000, logFile: path.join(dir, `${sessionId}.log`),
     command: process.execPath, args: [fake], stop: { kind: 'local' }, secret: SECRET, proof: true,
@@ -603,8 +600,9 @@ test('a new host that cannot listen stops with its own code, and Ledung says so 
   const host = spawn(process.execPath, [path.join(root, 'src', 'host', 'host.ts'), file], { stdio: 'ignore' });
   const exited = new Promise<number | null>((resolve) => host.on('exit', resolve));
   const errors: string[] = [];
-  const conn = new HostConnection(blocked, 0, { onLine: () => {}, onStderr: () => {} }, SECRET, { proof: true, host });
+  const conn = new HostConnection(there.pipe, 0, { onLine: () => {}, onStderr: () => {} }, SECRET, { proof: true, host });
   conn.on('error', (e: Error) => errors.push(e.message));
+  conn.stdin.write(SAID + '\n');
   try {
     const ended = within(new Promise<number | null>((resolve) => conn.on('exit', resolve)), STOP_MS, 'the connection ending');
     assert.equal(await within(exited, STOP_MS, 'the host exiting'), CANNOT_LISTEN);
@@ -612,8 +610,10 @@ test('a new host that cannot listen stops with its own code, and Ledung says so 
     assert.match(conn.failure ?? '', /could not listen for Ledung, so the session did not start/);
     assert.deepEqual(errors, [conn.failure]);
     assert.match(fs.readFileSync(spec.logFile, 'utf8'), /cannot listen on/);
+    // What answered got Ledung's challenge and nothing else.
+    assert.ok(there.got.length >= 1 && there.got.every((l) => /^#challenge [0-9a-f]{64}$/.test(l)), there.got.join(' | '));
   } finally {
     conn.kill();
-    holder?.close();
+    await there.close();
   }
 });

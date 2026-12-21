@@ -145,6 +145,8 @@ export class HostConnection extends EventEmitter {
   private socket: net.Socket | null = null;
   /** True once the host is known to be this session's: it proved itself, or it is a host from before the proof. */
   private trusted = false;
+  /** Set while Ledung leaves something that did not prove itself, and finds out why. */
+  private refusing = false;
   private lastSeq: number;
   private readonly handlers: ConnectionHandlers;
   private readonly secret: string | undefined;
@@ -213,7 +215,9 @@ export class HostConnection extends EventEmitter {
     // The reader passes on the socket's errors (EPIPE once a host has closed it, e.g. one that refused the
     // secret, #104); unheard, they would end Ledung. The socket's close ends the connection.
     const reader = readline.createInterface({ input: socket }).on('error', () => {});
-    socket.on('close', () => this.closed(this.failure ? new Error(this.failure) : undefined));
+    socket.on('close', () => {
+      if (!this.refusing) this.closed(this.failure ? new Error(this.failure) : undefined);
+    });
     socket.on('error', () => {});
     if (!this.proof) {
       // A host from before the proof: it takes the secret itself (#104), and goes on doing so until it ends.
@@ -223,8 +227,13 @@ export class HostConnection extends EventEmitter {
     // Ledung sends nothing that counts until the host proves it holds the secret; the secret itself never goes over the
     // pipe (Fluffy-Fluffy-and-Bouncy/Project-Ledung#502).
     const mine = proofNonce();
-    const refused = 'Something other than this session\'s host answered where it listens, so Ledung disconnected without sending it anything.';
-    const timer = setTimeout(() => this.fail(refused), PROOF_MS);
+    const timer = setTimeout(() => void this.refuse(), PROOF_MS);
+    // A host Ledung just started that stops instead (it couldn't listen) settles it at once.
+    void this.hostExited?.then(() => {
+      if (this.trusted || this.refusing) return;
+      clearTimeout(timer);
+      void this.refuse();
+    });
     socket.write(`#challenge ${mine}\n`);
     const first = (text: string) => {
       reader.off('line', first);
@@ -234,7 +243,7 @@ export class HostConnection extends EventEmitter {
         if (text.startsWith('#proof ')) answer = JSON.parse(text.slice(7)) ?? {};
       } catch {}
       const theirs = typeof answer.nonce === 'string' && NONCE.test(answer.nonce) ? answer.nonce : null;
-      if (!this.secret || !theirs || !proofMatches(answer.mac, proofMac(this.secret, 'host', mine, theirs))) return this.fail(refused);
+      if (!this.secret || !theirs || !proofMatches(answer.mac, proofMac(this.secret, 'host', mine, theirs))) return void this.refuse();
       if (!exercised502) {
         exercised502 = true;
         exercisedLine('EXERCISED #502 session host proved itself before Ledung sent anything');
@@ -243,6 +252,21 @@ export class HostConnection extends EventEmitter {
       this.trust(reader, socket);
     };
     reader.on('line', first);
+  }
+
+  /**
+   * Whatever answered did not prove itself: Ledung leaves it. When it was the place of a host Ledung just started,
+   * and that host stops (one that couldn't listen, where something else already did), that is the reason given.
+   */
+  private async refuse(): Promise<void> {
+    // Its close must not end the connection before the reason is known.
+    this.refusing = true;
+    this.socket?.destroy();
+    if (this.hostExited && this.hostExit === undefined) {
+      await Promise.race([this.hostExited, new Promise((r) => setTimeout(r, HOST_STOP_MS).unref())]);
+    }
+    if (this.hostExit !== undefined) return this.hostStopped();
+    this.fail('Something other than this session\'s host answered where it listens, so Ledung disconnected without sending it anything.');
   }
 
   /** From here the host's lines are the agent's, and what the SDK writes goes to it. */
