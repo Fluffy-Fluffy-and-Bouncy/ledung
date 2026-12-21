@@ -839,6 +839,8 @@ test("a Codex worker gets Ledung's hook as a manager does; its held sensitive co
   const c = await connect(worker);
   const env = c.extra.hook!.env;
   assert.ok(env[HOOK_STATE_VAR], "the worker's hook is named its state file");
+  // The state is in the test run's data folder, which an earlier run of this file may share: nothing held is left over.
+  takeHeld(env[HOOK_STATE_VAR]!);
   // Premise (positive branch): an ordinary command passes the hook, so it runs as before, with nothing asked.
   assert.equal(runHook(env, 'git ls-remote origin HEAD', 'exec-w0'), null);
   // A command on the project's sensitive list is held before it runs: Codex's sandbox would otherwise run it unasked.
