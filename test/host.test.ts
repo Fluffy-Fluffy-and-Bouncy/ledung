@@ -6,6 +6,7 @@
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
@@ -13,7 +14,7 @@ import path from 'node:path';
 import readline from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { connectHost, HostConnection, hostSecret } from '../src/host/client.ts';
-import { CANNOT_LISTEN, pipePath, proofMac, type HostSpec } from '../src/host/protocol.ts';
+import { pipePath, type HostSpec } from '../src/host/protocol.ts';
 import { removeTemp } from './temp.ts';
 import { WAIT_MS } from './limits.ts';
 
@@ -400,6 +401,15 @@ test('a host started by Ledung gets its secret only through its record, and Ledu
 
 // Fluffy-Fluffy-and-Bouncy/Project-Ledung#502: Ledung and its session host prove to each other that they hold the
 // host's secret, over fresh nonces, before Ledung sends anything; the secret itself never goes over the pipe.
+
+/**
+ * The proof each side sends, worked out here rather than taken from the code under test: an HMAC-SHA256 under the
+ * secret over a fixed label, the side, Ledung's nonce and the host's, one per line.
+ */
+const proofMac = (secret: string, side: 'host' | 'ledung', ledungNonce: string, hostNonce: string) =>
+  crypto.createHmac('sha256', secret).update(`ledung-host-proof\n${side}\n${ledungNonce}\n${hostNonce}`).digest('hex');
+/** The exit code a host that cannot listen ends with. */
+const CANNOT_LISTEN = 3;
 
 /** A listener standing where a host would be: it records every line it gets, and answers a challenge with `answer`. */
 async function standIn(answer: (challenge: string) => string | null): Promise<{ pipe: string; got: string[]; close(): Promise<void> }> {
