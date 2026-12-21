@@ -31,7 +31,7 @@ import {
   BrowseError, createProjectFolder, defaultProjectsFolder, defaultRoots, isInside, listContainer, listContainers, listLocal,
   type ContainerInfo, type FolderListing,
 } from '../projects/browse.ts';
-import { hostPipeOf, hostReachable, listHostRecords, removeHostRecord } from '../host/client.ts';
+import { hostRecordOf, hostReachable, listHostRecords, removeHostRecord } from '../host/client.ts';
 import { pipePath } from '../host/protocol.ts';
 import { closeRefusalQuestions, recordAllowAlways, refusedCallInfo } from './refusals.ts';
 import { DockerRunner } from '../runners/docker-runner.ts';
@@ -4981,7 +4981,9 @@ ${firstMessage}`);
     // not start (nor Ledung connect to the old one) until it is gone. Found when a message came 1 s
     // after a stop (idle stop live test). A host listens where its record says (Fluffy-Fluffy-and-Bouncy/Project-Ledung#502),
     // one started before that at the name made from the session's id.
-    for (const pipe of new Set([hostPipeOf(id) ?? pipePath(id), pipePath(id)])) {
+    // The old name only for a host from before, or one whose record is already gone.
+    const own = hostRecordOf(id);
+    for (const pipe of new Set(own?.proof ? [own.pipe] : [own?.pipe ?? pipePath(id), pipePath(id)])) {
       for (let i = 0; i < 50 && (await hostReachable(pipe, 300)); i++) await new Promise((r) => setTimeout(r, 100));
     }
     const { update, events } = resumedState(info);

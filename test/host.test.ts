@@ -411,7 +411,10 @@ const proofMac = (secret: string, side: 'host' | 'ledung', ledungNonce: string, 
 /** The exit code a host that cannot listen ends with. */
 const CANNOT_LISTEN = 3;
 
-/** A listener standing where a host would be: it records every line it gets, and answers a challenge with `answer`. */
+/**
+ * A listener standing where a host would be: it records every line it gets, and answers a challenge with `answer`
+ * (null: says nothing; '': hangs up).
+ */
 async function standIn(answer: (challenge: string) => string | null): Promise<{ pipe: string; got: string[]; close(): Promise<void> }> {
   const pipe = process.platform === 'win32'
     ? `\\\\.\\pipe\\ledung-standin-${process.pid}-${++counter}`
@@ -424,7 +427,8 @@ async function standIn(answer: (challenge: string) => string | null): Promise<{ 
     readline.createInterface({ input: socket }).on('line', (line) => {
       got.push(line);
       const reply = line.startsWith('#challenge ') ? answer(line.slice(11)) : null;
-      if (reply !== null) socket.write(reply + '\n');
+      if (reply === '') socket.destroy();
+      else if (reply !== null) socket.write(reply + '\n');
     }).on('error', () => {});
   });
   await new Promise<void>((resolve) => server.listen(pipe, resolve));
@@ -456,6 +460,7 @@ async function ledungAt(pipe: string): Promise<{ conn: HostConnection; lines: st
 for (const [name, answer] of [
   ['answers with a wrong proof', () => `#proof ${JSON.stringify({ nonce: hostNonce, mac: 'f'.repeat(64) })}`],
   ['answers with a proof made for the other side', (c: string) => `#proof ${JSON.stringify({ nonce: hostNonce, mac: proofMac(SECRET, 'ledung', c, hostNonce) })}`],
+  ['hangs up without answering', () => ''],
   ['skips the proof and writes as if it were the agent', () => `1\t${Date.now()}\t${JSON.stringify({ type: 'assistant', text: 'forged' })}`],
 ] as const) {
   test(`Ledung refuses a listener that ${name}, and sends it nothing but its challenge`, async () => {
@@ -589,8 +594,8 @@ test('a new host that cannot listen stops with its own code, and Ledung says so 
   const sessionId = `test-${process.pid}-nolisten`;
   // Something already answers where Ledung will connect, and never proves itself.
   const there = await standIn(() => null);
-  // Where the host must listen: on Windows the name the stand-in holds, elsewhere a folder, where no socket can be.
-  const blocked = process.platform === 'win32' ? there.pipe : fs.mkdtempSync(path.join(dir, 'blocked-'));
+  // Where the host must listen: on Windows the name the stand-in holds, elsewhere in a folder that isn't there.
+  const blocked = process.platform === 'win32' ? there.pipe : path.join(dir, 'no-such-folder', 'host.sock');
   const spec: HostSpec = {
     sessionId, pipe: blocked, graceMs: 60000, logFile: path.join(dir, `${sessionId}.log`),
     command: process.execPath, args: [fake], stop: { kind: 'local' }, secret: SECRET, proof: true,

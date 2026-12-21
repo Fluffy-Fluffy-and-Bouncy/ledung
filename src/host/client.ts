@@ -46,9 +46,9 @@ export function hostSecret(sessionId: string): string | undefined {
   return readRecord(sessionId)?.secret;
 }
 
-/** Where the session's host listens, from its record; undefined when there is none. */
-export function hostPipeOf(sessionId: string): string | undefined {
-  return readRecord(sessionId)?.pipe;
+/** The session's host's record: where it listens and whether it proves itself; undefined when there is none. */
+export function hostRecordOf(sessionId: string): Pick<HostSpec, 'pipe' | 'proof'> | undefined {
+  return readRecord(sessionId);
 }
 
 export function removeHostRecord(sessionId: string): void {
@@ -147,6 +147,9 @@ export class HostConnection extends EventEmitter {
   private trusted = false;
   /** Set while Ledung leaves something that did not prove itself, and finds out why. */
   private refusing = false;
+  private proofTimer: NodeJS.Timeout | null = null;
+  /** A stop asked for before the host proved itself, sent once it has. */
+  private stopAsked = false;
   private lastSeq: number;
   private readonly handlers: ConnectionHandlers;
   private readonly secret: string | undefined;
@@ -176,8 +179,11 @@ export class HostConnection extends EventEmitter {
   }
 
   private async connect(pipe: string): Promise<void> {
-    // A host that was just started needs a moment before it listens.
-    for (let attempt = 0; attempt < 60 && !this.killed; attempt++) {
+    // A host that was just started needs a moment before it listens. One Ledung started is given longer while it runs:
+    // a slow start still gets through, and one that couldn't listen first stops what it started, which can take a
+    // while (a busy Windows lists every process), so the session says why rather than only that it wasn't reached.
+    const until = Date.now() + HOST_STOP_MS;
+    for (let attempt = 0; !this.killed && (attempt < 60 || (this.hostExited && Date.now() < until)); attempt++) {
       // One that has already stopped never will; whatever answers on its pipe now is not it.
       if (this.hostExit !== undefined) return this.hostStopped();
       const socket = await new Promise<net.Socket | null>((resolve) => {
@@ -188,12 +194,7 @@ export class HostConnection extends EventEmitter {
       if (socket) return this.attach(socket);
       await new Promise((r) => setTimeout(r, 100));
     }
-    // A host that couldn't listen first stops what it started, which can take a while (a busy Windows lists every
-    // process): wait for it, so the session says why rather than only that it wasn't reached.
-    if (this.hostExited && this.hostExit === undefined) {
-      await Promise.race([this.hostExited, new Promise((r) => setTimeout(r, HOST_STOP_MS).unref())]);
-      if (this.hostExit !== undefined) return this.hostStopped();
-    }
+    if (this.hostExit !== undefined) return this.hostStopped();
     if (!this.killed) this.fail('The session host could not be reached.');
   }
 
@@ -216,7 +217,10 @@ export class HostConnection extends EventEmitter {
     // secret, #104); unheard, they would end Ledung. The socket's close ends the connection.
     const reader = readline.createInterface({ input: socket }).on('error', () => {});
     socket.on('close', () => {
-      if (!this.refusing) this.closed(this.failure ? new Error(this.failure) : undefined);
+      if (this.refusing) return;
+      // Hung up before it proved itself: refused like any other answer that doesn't prove itself.
+      if (this.proof && !this.trusted && !this.failure) return void this.refuse();
+      this.closed(this.failure ? new Error(this.failure) : undefined);
     });
     socket.on('error', () => {});
     if (!this.proof) {
@@ -228,6 +232,7 @@ export class HostConnection extends EventEmitter {
     // pipe (Fluffy-Fluffy-and-Bouncy/Project-Ledung#502).
     const mine = proofNonce();
     const timer = setTimeout(() => void this.refuse(), PROOF_MS);
+    this.proofTimer = timer;
     // A host Ledung just started that stops instead (it couldn't listen) settles it at once.
     void this.hostExited?.then(() => {
       if (this.trusted || this.refusing) return;
@@ -259,6 +264,8 @@ export class HostConnection extends EventEmitter {
    * and that host stops (one that couldn't listen, where something else already did), that is the reason given.
    */
   private async refuse(): Promise<void> {
+    if (this.refusing) return;
+    if (this.proofTimer) clearTimeout(this.proofTimer);
     // Its close must not end the connection before the reason is known.
     this.refusing = true;
     this.socket?.destroy();
@@ -272,6 +279,7 @@ export class HostConnection extends EventEmitter {
   /** From here the host's lines are the agent's, and what the SDK writes goes to it. */
   private trust(reader: readline.Interface, socket: net.Socket): void {
     this.trusted = true;
+    if (this.stopAsked) socket.write('#stop\n');
     reader.on('line', (text) => this.onHostLine(text));
     // What the SDK writes goes to Claude Code. Its end-of-input does not: only stop() ends a session.
     this.stdin.on('data', (chunk) => socket.write(chunk));
@@ -310,6 +318,7 @@ export class HostConnection extends EventEmitter {
   /** Asks the host to stop Claude Code and everything it started. */
   stop(): void {
     if (this.trusted) this.socket?.write('#stop\n');
+    else this.stopAsked = true;
   }
 
   /** Disconnects; Claude Code keeps running in the host (used when Ledung restarts). */
