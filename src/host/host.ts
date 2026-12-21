@@ -12,9 +12,10 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import net from 'node:net';
+import path from 'node:path';
 import readline from 'node:readline';
 import { spawn } from 'node:child_process';
-import type { HostSpec } from './protocol.ts';
+import { CANNOT_LISTEN, NONCE, proofMac, proofMatches, proofNonce, type HostSpec } from './protocol.ts';
 import { stopSession } from './stop.ts';
 
 interface Line {
@@ -116,14 +117,24 @@ child.on('exit', (code) => {
   }
 });
 
-function finish(): void {
+function finish(code = 0): void {
   try {
-    fs.rmSync(specFile!, { force: true });
+    // Only while it is still this host's: a session resumed at once has a new host whose record has the same name, and
+    // it must not lose it to this one (Fluffy-Fluffy-and-Bouncy/Project-Ledung#502, where the old wait for this host's
+    // fixed name no longer holds the new one back).
+    if ((JSON.parse(fs.readFileSync(specFile!, 'utf8')) as HostSpec).pipe === spec.pipe) fs.rmSync(specFile!, { force: true });
   } catch {}
-  setTimeout(() => process.exit(0), 300);
+  // A socket in a folder of its own (Fluffy-Fluffy-and-Bouncy/Project-Ledung#502): the folder goes with it.
+  if (spec.proof && process.platform !== 'win32') {
+    try {
+      fs.rmSync(spec.pipe, { force: true });
+      fs.rmdirSync(path.dirname(spec.pipe));
+    } catch {}
+  }
+  setTimeout(() => process.exit(code), 300);
 }
 
-async function stop(reason: string): Promise<void> {
+async function stop(reason: string, code = 0): Promise<void> {
   if (stopping) return;
   stopping = true;
   log(`stopping: ${reason}`);
@@ -131,7 +142,7 @@ async function stop(reason: string): Promise<void> {
   if (ended.length) log(`ended what was still running: ${ended.join(', ')}`);
   if (exitLine) send(exitLine);
   client?.end();
-  finish();
+  finish(code);
 }
 
 function armGrace(): void {
@@ -157,18 +168,30 @@ function secretMatches(given: unknown): boolean {
 const server = net.createServer((socket) => {
   // A connection counts only once it says #hello; a reachability check never displaces Ledung.
   let greeted = false;
+  // Set once this connection asked for the proof: its #hello must then carry Ledung's proof, never the secret.
+  let nonces: { ledung: string; host: string } | null = null;
   readline.createInterface({ input: socket }).on('line', (text) => {
     if (!greeted) {
+      // Ledung asks the host to prove it holds the secret before it says anything that counts
+      // (Fluffy-Fluffy-and-Bouncy/Project-Ledung#502). Once per connection.
+      if (text.startsWith('#challenge ') && !nonces && spec.secret && NONCE.test(text.slice(11))) {
+        nonces = { ledung: text.slice(11), host: proofNonce() };
+        socket.write(`#proof ${JSON.stringify({ nonce: nonces.host, mac: proofMac(spec.secret, 'host', nonces.ledung, nonces.host) })}\n`);
+        return;
+      }
       if (!text.startsWith('#hello ')) return socket.destroy();
-      let hello: { from?: unknown; secret?: unknown };
+      let hello: { from?: unknown; secret?: unknown; proof?: unknown };
       try {
         hello = JSON.parse(text.slice(7)) ?? {};
       } catch {
         return socket.destroy();
       }
       // Only Ledung knows the secret; anything else that connects is refused before it can displace
-      // Ledung or see a line (#104).
-      if (!secretMatches(hello.secret)) {
+      // Ledung or see a line (#104). A Ledung from before the proof sends the secret itself.
+      const proven = nonces
+        ? proofMatches(hello.proof, proofMac(spec.secret!, 'ledung', nonces.ledung, nonces.host))
+        : secretMatches(hello.secret);
+      if (!proven) {
         log('refused a connection without the session\'s secret');
         return socket.destroy();
       }
@@ -218,11 +241,18 @@ const server = net.createServer((socket) => {
   socket.on('error', () => {});
 });
 
-server.on('error', (e) => {
+// A host that can't take its place stops with its own exit code, which Ledung reports on the session, rather than
+// leave Ledung to connect to whatever answers there (Fluffy-Fluffy-and-Bouncy/Project-Ledung#502).
+const cannotListen = (e: Error) => {
   log(`cannot listen on ${spec.pipe}: ${e.message}`);
-  void stop('cannot listen');
-});
-// A Unix socket left behind by a host that crashed would block listening.
-if (process.platform !== 'win32') fs.rmSync(spec.pipe, { force: true });
-server.listen(spec.pipe, () => log(`listening on ${spec.pipe}`));
+  void stop('cannot listen', CANNOT_LISTEN);
+};
+server.on('error', cannotListen);
+try {
+  // A Unix socket left behind by a host that crashed would block listening.
+  if (process.platform !== 'win32') fs.rmSync(spec.pipe, { force: true });
+  server.listen(spec.pipe, () => log(`listening on ${spec.pipe}`));
+} catch (e) {
+  cannotListen(e as Error);
+}
 armGrace();

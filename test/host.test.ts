@@ -6,6 +6,7 @@
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
@@ -395,5 +396,229 @@ test('a host started by Ledung gets its secret only through its record, and Ledu
     if (pipe) await stopQuietly(pipe, secret);
     if (own === undefined) delete process.env.LEDUNG_DATA_DIR;
     else process.env.LEDUNG_DATA_DIR = own;
+  }
+});
+
+// Fluffy-Fluffy-and-Bouncy/Project-Ledung#502: Ledung and its session host prove to each other that they hold the
+// host's secret, over fresh nonces, before Ledung sends anything; the secret itself never goes over the pipe.
+
+/**
+ * The proof each side sends, worked out here rather than taken from the code under test: an HMAC-SHA256 under the
+ * secret over a fixed label, the side, Ledung's nonce and the host's, one per line.
+ */
+const proofMac = (secret: string, side: 'host' | 'ledung', ledungNonce: string, hostNonce: string) =>
+  crypto.createHmac('sha256', secret).update(`ledung-host-proof\n${side}\n${ledungNonce}\n${hostNonce}`).digest('hex');
+/** The exit code a host that cannot listen ends with. */
+const CANNOT_LISTEN = 3;
+
+/**
+ * A listener standing where a host would be: it records every line it gets, and answers a challenge with `answer`
+ * (null: says nothing; '': hangs up).
+ */
+async function standIn(answer: (challenge: string) => string | null): Promise<{ pipe: string; got: string[]; close(): Promise<void> }> {
+  const pipe = process.platform === 'win32'
+    ? `\\\\.\\pipe\\ledung-standin-${process.pid}-${++counter}`
+    : path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'ledung-standin-')), 's.sock');
+  const got: string[] = [];
+  const sockets = new Set<net.Socket>();
+  const server = net.createServer((socket) => {
+    sockets.add(socket);
+    socket.on('error', () => {});
+    readline.createInterface({ input: socket }).on('line', (line) => {
+      got.push(line);
+      const reply = line.startsWith('#challenge ') ? answer(line.slice(11)) : null;
+      if (reply === '') socket.destroy();
+      else if (reply !== null) socket.write(reply + '\n');
+    }).on('error', () => {});
+  });
+  await new Promise<void>((resolve) => server.listen(pipe, resolve));
+  return {
+    pipe, got,
+    close: () => new Promise<void>((resolve) => {
+      sockets.forEach((s) => s.destroy());
+      server.close(() => resolve());
+    }),
+  };
+}
+
+const SECRET = 'a'.repeat(64);
+const hostNonce = 'b'.repeat(64);
+const SAID = JSON.stringify({ cmd: 'echo', text: 'what the person typed' });
+
+/** Connects to `pipe` the way Ledung connects to a host whose record says it proves itself, and writes SAID at once. */
+async function ledungAt(pipe: string): Promise<{ conn: HostConnection; lines: string[]; errors: string[]; ended: Promise<number | null> }> {
+  const lines: string[] = [];
+  const errors: string[] = [];
+  const conn = new HostConnection(pipe, 0, { onLine: (_seq, _at, json) => lines.push(json), onStderr: () => {} }, SECRET, { proof: true });
+  conn.on('error', (e: Error) => errors.push(e.message));
+  const ended = new Promise<number | null>((resolve) => conn.on('exit', resolve));
+  // What the Agent SDK does on attaching: it writes the first message at once.
+  conn.stdin.write(SAID + '\n');
+  return { conn, lines, errors, ended };
+}
+
+for (const [name, answer] of [
+  ['answers with a wrong proof', () => `#proof ${JSON.stringify({ nonce: hostNonce, mac: 'f'.repeat(64) })}`],
+  ['answers with a proof made for the other side', (c: string) => `#proof ${JSON.stringify({ nonce: hostNonce, mac: proofMac(SECRET, 'ledung', c, hostNonce) })}`],
+  ['hangs up without answering', () => ''],
+  ['skips the proof and writes as if it were the agent', () => `1\t${Date.now()}\t${JSON.stringify({ type: 'assistant', text: 'forged' })}`],
+] as const) {
+  test(`Ledung refuses a listener that ${name}, and sends it nothing but its challenge`, async () => {
+    const fake = await standIn(answer);
+    const ledung = await ledungAt(fake.pipe);
+    try {
+      assert.equal(typeof (await within(ledung.ended, WAIT_MS, 'the refused connection ending')), 'number');
+      await new Promise((r) => setTimeout(r, 200));
+      assert.equal(fake.got.length, 1, `only the challenge: ${fake.got.join(' | ')}`);
+      assert.match(fake.got[0]!, /^#challenge [0-9a-f]{64}$/);
+      assert.ok(!fake.got.join('\n').includes(SECRET), 'never the secret');
+      assert.deepEqual(ledung.lines, [], 'nothing it wrote is taken as the agent\'s');
+      assert.match(ledung.conn.failure ?? '', /Something other than this session's host answered/);
+      assert.deepEqual(ledung.errors, [ledung.conn.failure]);
+    } finally {
+      ledung.conn.kill();
+      await fake.close();
+    }
+  });
+}
+
+// The same probe where the listener does hold the secret: it gets Ledung's proof and what the SDK wrote, so the
+// refusals above are the proof's doing, not a probe that sees nothing.
+test('a listener that proves it holds the secret gets Ledung\'s proof and what the SDK wrote, never the secret', async () => {
+  const fake = await standIn((c) => `#proof ${JSON.stringify({ nonce: hostNonce, mac: proofMac(SECRET, 'host', c, hostNonce) })}`);
+  const ledung = await ledungAt(fake.pipe);
+  try {
+    await until(() => fake.got.includes(SAID), WAIT_MS, 'what the SDK wrote arriving');
+    const challenge = fake.got[0]!.slice(11);
+    assert.deepEqual(JSON.parse(fake.got[1]!.slice(7)), { from: 0, proof: proofMac(SECRET, 'ledung', challenge, hostNonce) });
+    assert.ok(fake.got[1]!.startsWith('#hello '));
+    assert.ok(!fake.got.join('\n').includes(SECRET), 'never the secret');
+    assert.equal(ledung.conn.failure, null);
+  } finally {
+    ledung.conn.kill();
+    await fake.close();
+  }
+});
+
+/** A raw connection that asks the host for its proof first, as Ledung does. */
+async function challenge(pipe: string): Promise<{ socket: net.Socket; lines: string[]; mine: string; closed: Promise<void> }> {
+  const socket = await new Promise<net.Socket>((resolve, reject) => {
+    const tryOnce = (left: number) => {
+      const s = net.connect(pipe);
+      s.once('connect', () => resolve(s));
+      s.once('error', (e) => (left ? setTimeout(() => tryOnce(left - 1), 100) : reject(e)));
+    };
+    tryOnce(200);
+  });
+  const lines: string[] = [];
+  readline.createInterface({ input: socket }).on('line', (l) => lines.push(l)).on('error', () => {});
+  socket.on('error', () => {});
+  const closed = new Promise<void>((r) => socket.on('close', () => r()));
+  const mine = 'c'.repeat(64);
+  socket.write(`#challenge ${mine}\n`);
+  await until(() => lines.length > 0, WAIT_MS, 'the host answering the challenge');
+  return { socket, lines, mine, closed };
+}
+
+test('a host answers a challenge with a proof of its secret, and then lets in only a hello that proves it back', async () => {
+  const { spec, exited } = startTestHost();
+  const secret = spec.secret!;
+  // Its proof checks out against the secret, for this challenge and the nonce it chose.
+  const a = await challenge(spec.pipe);
+  const answer = JSON.parse(a.lines[0]!.replace(/^#proof /, ''));
+  assert.ok(a.lines[0]!.startsWith('#proof '));
+  assert.match(answer.nonce, /^[0-9a-f]{64}$/);
+  assert.equal(answer.mac, proofMac(secret, 'host', a.mine, answer.nonce));
+  assert.ok(!a.lines[0]!.includes(secret), 'its answer is not the secret');
+
+  // After a challenge, neither a wrong proof nor the secret itself is let in.
+  for (const hello of [{ from: 1_000_000, proof: 'f'.repeat(64) }, { from: 1_000_000, secret }]) {
+    const b = await challenge(spec.pipe);
+    b.socket.write(`#hello ${JSON.stringify(hello)}\n`);
+    const closed = await Promise.race([b.closed.then(() => 'closed'), new Promise((r) => setTimeout(() => r('open'), WAIT_MS).unref())]);
+    b.socket.destroy();
+    assert.equal(closed, 'closed', `refused: ${JSON.stringify(hello)}`);
+    assert.equal(b.lines.length, 1, 'nothing after its proof');
+  }
+
+  // Ledung's proof is let in, and the session's lines come through.
+  a.socket.write(`#hello ${JSON.stringify({ from: 0, proof: proofMac(secret, 'ledung', a.mine, answer.nonce) })}\n`);
+  a.socket.write(JSON.stringify({ cmd: 'echo', text: 'proved' }) + '\n');
+  await until(() => a.lines.some((l) => l.includes('"proved"')), WAIT_MS, 'the echo after the proof');
+  a.socket.write('#stop\n');
+  await until(() => a.lines.some((l) => l.startsWith('#exited ')), STOP_MS, 'the host stopping');
+  assert.equal(await exited, 0);
+});
+
+test('a new host listens at a place made for its launch, not named after the session, and Ledung proves itself there', async () => {
+  const dataDir = fs.mkdtempSync(path.join(dir, 'data-'));
+  const own = process.env.LEDUNG_DATA_DIR;
+  process.env.LEDUNG_DATA_DIR = dataDir;
+  const sessionId = `test-${process.pid}-place`;
+  const recordFile = path.join(dataDir, 'hosts', `${sessionId}.json`);
+  const pipes: string[] = [];
+  let conn: HostConnection | undefined;
+  const lines: string[] = [];
+  try {
+    // Twice for the same session, as a stop and a resume do.
+    for (const round of [1, 2]) {
+      conn = connectHost(sessionId, { launch: { command: process.execPath, args: [fake], env: { ...process.env } as Record<string, string>, stop: { kind: 'local' } } }, { onLine: (_s, _a, json) => lines.push(json), onStderr: () => {} });
+      conn.on('error', () => {});
+      const record = JSON.parse(fs.readFileSync(recordFile, 'utf8'));
+      assert.equal(record.proof, true, 'the record says the host proves itself');
+      pipes.push(record.pipe);
+      assert.ok(!record.pipe.includes(sessionId), `not named after the session: ${record.pipe}`);
+      assert.notEqual(record.pipe, pipePath(sessionId));
+      if (process.platform !== 'win32') {
+        const folder = fs.statSync(path.dirname(record.pipe));
+        assert.equal(folder.mode & 0o777, 0o700, 'its folder is for this user only');
+        assert.equal(folder.uid, process.getuid!());
+        assert.match(path.basename(path.dirname(record.pipe)), /^ledung-host-/, "named so the sessions' deny rules cover it");
+      }
+      conn.stdin.write(JSON.stringify({ cmd: 'echo', text: `round ${round}` }) + '\n');
+      await until(() => lines.some((l) => l.includes(`round ${round}`)), WAIT_MS, `round ${round} coming back`);
+      assert.match(fs.readFileSync(record.logFile, 'utf8'), /Ledung connected/);
+      conn.stop();
+      await until(() => !fs.existsSync(recordFile), STOP_MS, 'the host ending');
+      if (process.platform !== 'win32') await until(() => !fs.existsSync(path.dirname(record.pipe)), WAIT_MS, 'its folder going with it');
+    }
+    assert.notEqual(pipes[0], pipes[1], 'a new place for each launch');
+  } finally {
+    conn?.kill();
+    if (own === undefined) delete process.env.LEDUNG_DATA_DIR;
+    else process.env.LEDUNG_DATA_DIR = own;
+  }
+});
+
+test('a new host that cannot listen stops with its own code, and Ledung says so instead of trusting what answers there', async () => {
+  const sessionId = `test-${process.pid}-nolisten`;
+  // Something already answers where Ledung will connect, and never proves itself.
+  const there = await standIn(() => null);
+  // Where the host must listen: on Windows the name the stand-in holds, elsewhere in a folder that isn't there.
+  const blocked = process.platform === 'win32' ? there.pipe : path.join(dir, 'no-such-folder', 'host.sock');
+  const spec: HostSpec = {
+    sessionId, pipe: blocked, graceMs: 60000, logFile: path.join(dir, `${sessionId}.log`),
+    command: process.execPath, args: [fake], stop: { kind: 'local' }, secret: SECRET, proof: true,
+  };
+  const file = path.join(dir, `${sessionId}.json`);
+  fs.writeFileSync(file, JSON.stringify(spec));
+  const host = spawn(process.execPath, [path.join(root, 'src', 'host', 'host.ts'), file], { stdio: 'ignore' });
+  const exited = new Promise<number | null>((resolve) => host.on('exit', resolve));
+  const errors: string[] = [];
+  const conn = new HostConnection(there.pipe, 0, { onLine: () => {}, onStderr: () => {} }, SECRET, { proof: true, host });
+  conn.on('error', (e: Error) => errors.push(e.message));
+  conn.stdin.write(SAID + '\n');
+  try {
+    const ended = within(new Promise<number | null>((resolve) => conn.on('exit', resolve)), STOP_MS, 'the connection ending');
+    assert.equal(await within(exited, STOP_MS, 'the host exiting'), CANNOT_LISTEN);
+    assert.equal(typeof (await ended), 'number');
+    assert.match(conn.failure ?? '', /could not listen for Ledung, so the session did not start/);
+    assert.deepEqual(errors, [conn.failure]);
+    assert.match(fs.readFileSync(spec.logFile, 'utf8'), /cannot listen on/);
+    // What answered got Ledung's challenge and nothing else.
+    assert.ok(there.got.length >= 1 && there.got.every((l) => /^#challenge [0-9a-f]{64}$/.test(l)), there.got.join(' | '));
+  } finally {
+    conn.kill();
+    await there.close();
   }
 });

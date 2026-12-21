@@ -2566,7 +2566,9 @@ export class Session {
     const agentName = this.provider === 'codex' ? 'Codex' : 'Claude Code';
     const reason = exit
       ? `${agentName} exited${exit.code ? ` with code ${exit.code}` : ''}.${exit.code && tail ? `\n${tail}` : ''}`
-      : `The session's host stopped unexpectedly${error ? `: ${error}` : '.'}`;
+      // A host that couldn't listen, or something else answering where it listens, says so in its own words
+      // (Fluffy-Fluffy-and-Bouncy/Project-Ledung#502).
+      : this.connection?.failure ?? `The session's host stopped unexpectedly${error ? `: ${error}` : '.'}`;
     this.record('event', { text: reason });
     this.backgroundTasks = 0;
     this.update({ status: 'ended', endedAt: Date.now(), endReason: reason });
