@@ -1,0 +1,1 @@
+- The relay answers a request whose path cannot be read as an address with 400, and an unexpected error in one connection is answered with an error and logged, while the relay goes on serving every other one (Fluffy-Fluffy-and-Bouncy/Project-Ledung#499)
