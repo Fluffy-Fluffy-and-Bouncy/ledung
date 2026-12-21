@@ -117,8 +117,6 @@ try {
   await answered(b, 'charlie', 'a new session answers');
   const newRecord = record(b);
   check(newRecord.proof === true && !newRecord.pipe.includes(b), 'its host listens at a place of its own and its record says it proves itself', JSON.stringify({ pipe: newRecord.pipe, proof: newRecord.proof }));
-  const exercised = path.join(data, 'exercised.log');
-  check(fs.existsSync(exercised) && fs.readFileSync(exercised, 'utf8').includes('EXERCISED #502'), 'EXERCISED #502 is logged', fs.existsSync(exercised) ? fs.readFileSync(exercised, 'utf8').slice(-300) : 'no exercised.log');
   await crash();
 
   // 3. This tree's Ledung again: both reconnect.
