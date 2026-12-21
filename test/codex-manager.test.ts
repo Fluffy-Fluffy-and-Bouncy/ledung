@@ -24,6 +24,7 @@ import { CONFIRM } from '../src/shared/orders.ts';
 import { codexProvider, type CodexConnection, type CodexExtra } from '../src/providers/codex.ts';
 import { approvedReadManagerRefusal, approvedReadRefusal } from '../src/providers/codex-profile.ts';
 import { judgePrompt, parseVerdict, type JudgeRequest, type JudgeVerdict } from '../src/sessions/judge.ts';
+import { refusalQuestion } from '../src/sessions/refusals.ts';
 import type { AgentStart } from '../src/providers/provider.ts';
 import { CODEX_ACCOUNT, type ServerEvent } from '../src/shared/protocol.ts';
 import { shownPercent } from '../src/shared/usage-stop-text.ts';
@@ -828,11 +829,61 @@ test("a Codex manager's start runs its hook once as Codex would, and refuses a h
   assert.ok(!fs.existsSync(`${state}.held.jsonl`), 'the check noted nothing in a session\'s state');
 });
 
-test("only a manager's Codex gets Ledung's hook; a worker's approvals are its manager's as before", async () => {
+// Changed by Fluffy-Fluffy-and-Bouncy/Project-Ledung#503 (Martin, 2026-12-21, Ledung question #2939): a worker's Codex
+// gets Ledung's hook too, where before only a manager's did, as its profile has the network and Codex asks about no
+// command its sandbox can run itself.
+test("a Codex worker gets Ledung's hook as a manager does; its held sensitive command is a question to the person, and Allow once lets the exact retry run", async () => {
   const t = setup();
   t.store.createSession({ id: 'mgr', project: 'p', runner: 'local', title: 'Manager: p', parentId: null, permissionMode: 'auto', role: 'manager' });
-  assert.equal((await codexStartOf(t.make('w', { role: 'session', parentId: 'mgr' }))).extra.hook, undefined);
-  assert.ok((await codexStartOf(t.make('cm'))).extra.hook, 'premise: a manager gets it');
+  const j = judgeOf(() => ({ verdict: 'allow', reason: 'x' }));
+  // Its own id each run: its hook's state is in the test run's data folder, which an earlier run may share, and a
+  // session's start routes what its hook held before (CodexExtra.hook.held).
+  const W = `w-hook-${process.pid}-${Date.now()}`;
+  const worker = t.make(W, { role: 'session', parentId: 'mgr', judge: j.judge });
+  const c = await connect(worker);
+  const env = c.extra.hook!.env;
+  assert.ok(env[HOOK_STATE_VAR], "the worker's hook is named its state file");
+  // Premise (positive branch): an ordinary command passes the hook, so it runs as before, with nothing asked.
+  assert.equal(runHook(env, 'git ls-remote origin HEAD', 'exec-w0'), null);
+  // A command on the project's sensitive list is held before it runs: Codex's sandbox would otherwise run it unasked.
+  const held = runHook(env, DEPLOY, 'exec-w1');
+  assert.equal(held?.permissionDecision, 'deny');
+  assert.match(held!.permissionDecisionReason, /sensitive list, so only Martin can allow it/);
+  // Codex reports the blocked run; Ledung asks the person as a question, never the judge, and opens no prompt: the
+  // hook already answered Codex, so the worker's turn goes on and its inbox is not held behind a prompt.
+  c.codexSays(hookBlocked);
+  await waitUntil(() => t.refusals(W).length === 1);
+  const q = t.refusals(W)[0]!;
+  assert.equal(q.details!.refusal!.codexHook, true);
+  assert.deepEqual(q.details!.refusal!.input, { command: DEPLOY });
+  // Named as the session it is, never as a manager.
+  assert.match(q.question, /The session "Worker w-hook-/);
+  assert.ok(!/manager/i.test(q.question), q.question);
+  assert.match(refusalQuestion(q.details!.refusal!, { title: 'Manager: p', project: 'p' }, undefined).question, /The manager "Manager: p"/, 'premise: a manager is named as one');
+  assert.deepEqual(j.seen, []);
+  assert.ok(t.store.undeliveredInbox(W).some((i) => i.text.includes(`question #${q.id}`)), 'the worker is told the question');
+  assert.equal(t.store.pendingPermissions().filter((p) => p.sessionId === W).length, 0, 'no prompt holding the worker');
+  assert.notEqual(t.store.getSession(W)!.status, 'waiting');
+  // Held again while that is open: still held, and no second question.
+  assert.equal(runHook(env, DEPLOY, 'exec-w2')?.permissionDecision, 'deny');
+  c.codexSays(hookBlocked);
+  await tick(150);
+  assert.equal(t.refusals(W).length, 1);
+  // The person's Allow once, delivered with the worker's next prompt: that exact command passes the hook…
+  t.store.answerQuestion(q.id, 'Allow once', 'user');
+  c.start.prompts.push('Martin allowed it once.');
+  await c.nextSent((m) => m.method === 'turn/start');
+  assert.equal(runHook(env, DEPLOY, 'exec-w3'), null, 'the retry passes the hook');
+  assert.equal(runHook(env, `${DEPLOY} --all`, 'exec-w4')?.permissionDecision, 'deny', 'only that exact command');
+  c.codexSays(hookBlocked);
+  await waitUntil(() => t.refusals(W).length === 2);
+  // …and its one approval to run outside the sandbox, without a prompt or the judge.
+  assert.equal(await c.approve(zsh(DEPLOY), 'exec-w3').answer(), 'accept');
+  assert.equal(t.store.pendingPermissions().filter((p) => p.sessionId === W).length, 0);
+  assert.deepEqual(j.seen, []);
+  // A manager gets it too, as before.
+  assert.ok((await codexStartOf(t.make('cm'))).extra.hook, 'a manager gets it');
+  for (const f of [env[HOOK_STATE_VAR]!, `${env[HOOK_STATE_VAR]}.held.jsonl`]) fs.rmSync(f, { force: true });
 });
 
 test("a Codex manager's thread opens only when Codex lists Ledung's hook as trusted", async () => {

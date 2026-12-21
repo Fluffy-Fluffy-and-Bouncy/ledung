@@ -313,9 +313,23 @@ function withReal(p: string): string[] {
   }
 }
 
+/**
+ * The common credential stores in the person's home folder (Fluffy-Fluffy-and-Bouncy/Project-Ledung#503): SSH keys,
+ * cloud and cluster sign-ins, GitHub's CLI and npm's. A Codex session's commands read the whole disk but the denied
+ * paths, so these are denied by name. A tool that needs one (git over SSH, gh, npm with a token) can't read it in the
+ * sandbox: it fails or goes on without it, and works only run outside the sandbox, which Codex asks for.
+ * On Windows GitHub's CLI keeps its sign-in in the roaming app data folder instead.
+ */
+export function credentialStores(home = os.homedir(), platform: NodeJS.Platform = process.platform): string[] {
+  return [
+    path.join(home, '.ssh'), path.join(home, '.aws'), path.join(home, '.kube'), path.join(home, '.config', 'gh'), path.join(home, '.npmrc'),
+    ...(platform === 'win32' ? [path.join(home, 'AppData', 'Roaming', 'GitHub CLI')] : []),
+  ];
+}
+
 /** Everything a Codex session's commands are refused, without repeats. */
-export function sessionDenied(o: { dataDir: string; lockedFolders: string[]; codexHome?: string; otherCodexHomes?: string[]; sensitive: string[] }): string[] {
-  const own = [...codexHomesDenied(o.codexHome, o.otherCodexHomes), ...o.sensitive].flatMap(withReal);
+export function sessionDenied(o: { dataDir: string; lockedFolders: string[]; codexHome?: string; otherCodexHomes?: string[]; sensitive: string[]; home?: string }): string[] {
+  const own = [...codexHomesDenied(o.codexHome, o.otherCodexHomes, o.home), ...credentialStores(o.home), ...o.sensitive].flatMap(withReal);
   return [...new Set([...codexDenied(o.dataDir, o.lockedFolders), ...own])];
 }
 
@@ -331,7 +345,8 @@ export function sessionFilesystem(denied: readonly string[], platform: NodeJS.Pl
  * (Martin, 2026-12-13 21:34, Ledung question #2526: "a — Every command, as for Claude sessions"; issue #641). A profile
  * that names no network keeps it restricted for every command, an allowed or escalated one too: a Codex manager's
  * `gh pr merge` that away mode allowed could not reach GitHub (#631's play check). What runs is still Ledung's to
- * decide: a manager's sensitive commands pass Ledung's hook first (#631), a worker's writes its approvals.
+ * decide: every session's sensitive commands pass Ledung's hook first (#631 for a manager's, a worker's since
+ * Fluffy-Fluffy-and-Bouncy/Project-Ledung#503), and its writes its approvals.
  */
 export const SESSION_NETWORK = { enabled: true } as const;
 
