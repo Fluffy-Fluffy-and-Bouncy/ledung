@@ -108,6 +108,8 @@ let kindDroppedExercised = false;
 let byHandExercised = false;
 /** The EXERCISED line of issue #150, once per run. */
 let subagentGrantExercised = false;
+/** The EXERCISED line of Fluffy-Fluffy-and-Bouncy/Project-Ledung#503, once per run. */
+let workerHookExercised = false;
 /** A merge by GitHub's CLI (sensitive-suggestions.ts): a Codex manager's is never judged (#606). */
 const MERGE_RE = new RegExp(MERGE_PATTERN);
 /** The stale-tools note for a Codex worker (#606): Codex takes tools only when a thread starts, so a resume can't help. */
@@ -3116,6 +3118,10 @@ export class Session {
         return;
       }
       this.hookAsking.add(h.command);
+      if (!workerHookExercised) {
+        workerHookExercised = true;
+        exercisedLine('EXERCISED Project-Ledung#503 a Codex worker\'s command held by Ledung\'s check was asked');
+      }
       let answer: PermissionAnswer;
       try {
         answer = await this.onPermission('Bash', input, opts);
