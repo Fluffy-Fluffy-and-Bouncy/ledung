@@ -316,7 +316,8 @@ function withReal(p: string): string[] {
 /**
  * The common credential stores in the person's home folder (Fluffy-Fluffy-and-Bouncy/Project-Ledung#503): SSH keys,
  * cloud and cluster sign-ins, GitHub's CLI and npm's. A Codex session's commands read the whole disk but the denied
- * paths, so these are denied by name; a command that needs one is Codex's approval to ask, run outside the sandbox.
+ * paths, so these are denied by name. A tool that needs one (git over SSH, gh, npm with a token) can't read it in the
+ * sandbox: it fails or goes on without it, and works only run outside the sandbox, which Codex asks for.
  * On Windows GitHub's CLI keeps its sign-in in the roaming app data folder instead.
  */
 export function credentialStores(home = os.homedir(), platform: NodeJS.Platform = process.platform): string[] {

@@ -831,7 +831,7 @@ test("a Codex manager's start runs its hook once as Codex would, and refuses a h
 // Changed by Fluffy-Fluffy-and-Bouncy/Project-Ledung#503 (Martin, 2026-12-21, Ledung question #2939): a worker's Codex
 // gets Ledung's hook too, where before only a manager's did, as its profile has the network and Codex asks about no
 // command its sandbox can run itself.
-test("a Codex worker gets Ledung's hook as a manager does; its held sensitive command is its sensitive prompt, and an allow lets the exact retry run", async () => {
+test("a Codex worker gets Ledung's hook as a manager does; its held sensitive command is a question to the person, and Allow once lets the exact retry run", async () => {
   const t = setup();
   t.store.createSession({ id: 'mgr', project: 'p', runner: 'local', title: 'Manager: p', parentId: null, permissionMode: 'auto', role: 'manager' });
   const j = judgeOf(() => ({ verdict: 'allow', reason: 'x' }));
@@ -848,35 +848,34 @@ test("a Codex worker gets Ledung's hook as a manager does; its held sensitive co
   const held = runHook(env, DEPLOY, 'exec-w1');
   assert.equal(held?.permissionDecision, 'deny');
   assert.match(held!.permissionDecisionReason, /sensitive list, so only Martin can allow it/);
-  // Codex reports the blocked run; Ledung asks it as the worker's sensitive approval: a prompt to its manager, which
-  // only the person can allow. Never the judge, which decides a manager's ordinary calls only.
+  // Codex reports the blocked run; Ledung asks the person as a question, never the judge, and opens no prompt: the
+  // hook already answered Codex, so the worker's turn goes on and its inbox is not held behind a prompt.
   c.codexSays(hookBlocked);
-  await waitUntil(() => t.store.pendingPermissions().some((p) => p.sessionId === W));
-  const prompt = t.store.pendingPermissions().find((p) => p.sessionId === W)!;
-  assert.equal(prompt.addressedTo, 'mgr');
-  assert.ok(prompt.sensitive, 'asked as a sensitive call');
-  assert.deepEqual(prompt.input, { command: DEPLOY });
+  await waitUntil(() => t.refusals(W).length === 1);
+  const q = t.refusals(W)[0]!;
+  assert.equal(q.details!.refusal!.codexHook, true);
+  assert.deepEqual(q.details!.refusal!.input, { command: DEPLOY });
   assert.deepEqual(j.seen, []);
-  // Held again while that is open: still held, and no second prompt.
+  assert.ok(t.store.undeliveredInbox(W).some((i) => i.text.includes(`question #${q.id}`)), 'the worker is told the question');
+  assert.equal(t.store.pendingPermissions().filter((p) => p.sessionId === W).length, 0, 'no prompt holding the worker');
+  assert.notEqual(t.store.getSession(W)!.status, 'waiting');
+  // Held again while that is open: still held, and no second question.
   assert.equal(runHook(env, DEPLOY, 'exec-w2')?.permissionDecision, 'deny');
   c.codexSays(hookBlocked);
   await tick(150);
-  assert.equal(t.store.pendingPermissions().filter((p) => p.sessionId === W).length, 1);
-  // The person allows it: that exact command passes the hook, the worker is told to run it again, and its one approval
-  // to run outside the sandbox is not asked again.
-  assert.equal(worker.decide(prompt.id, { behavior: 'allow', scope: 'once' }, 'user'), true);
-  await waitUntil(() => t.store.undeliveredInbox(W).some((i) => /Run it again, exactly as it is/.test(i.text)));
+  assert.equal(t.refusals(W).length, 1);
+  // The person's Allow once, delivered with the worker's next prompt: that exact command passes the hook…
+  t.store.answerQuestion(q.id, 'Allow once', 'user');
+  c.start.prompts.push('Martin allowed it once.');
+  await c.nextSent((m) => m.method === 'turn/start');
   assert.equal(runHook(env, DEPLOY, 'exec-w3'), null, 'the retry passes the hook');
   assert.equal(runHook(env, `${DEPLOY} --all`, 'exec-w4')?.permissionDecision, 'deny', 'only that exact command');
   c.codexSays(hookBlocked);
-  await waitUntil(() => t.store.pendingPermissions().some((p) => p.sessionId === W));
+  await waitUntil(() => t.refusals(W).length === 2);
+  // …and its one approval to run outside the sandbox, without a prompt or the judge.
   assert.equal(await c.approve(zsh(DEPLOY), 'exec-w3').answer(), 'accept');
-  // A Deny: the worker is told, and the command stays held.
-  const second = t.store.pendingPermissions().find((p) => p.sessionId === W)!;
-  assert.deepEqual(second.input, { command: `${DEPLOY} --all` });
-  worker.decide(second.id, { behavior: 'deny', message: 'Not now.' }, 'user');
-  await waitUntil(() => t.store.undeliveredInbox(W).some((i) => /was not allowed: Not now\./.test(i.text)));
-  assert.equal(runHook(env, `${DEPLOY} --all`, 'exec-w5')?.permissionDecision, 'deny');
+  assert.equal(t.store.pendingPermissions().filter((p) => p.sessionId === W).length, 0);
+  assert.deepEqual(j.seen, []);
   // A manager gets it too, as before.
   assert.ok((await codexStartOf(t.make('cm'))).extra.hook, 'a manager gets it');
   for (const f of [env[HOOK_STATE_VAR]!, `${env[HOOK_STATE_VAR]}.held.jsonl`]) fs.rmSync(f, { force: true });

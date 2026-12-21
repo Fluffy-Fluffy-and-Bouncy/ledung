@@ -649,8 +649,6 @@ export class Session {
   private readonly hookAllowed = new Map<string, number>();
   /** The one approval each of those may still use, until the same time. */
   private readonly hookApprovals = new Map<string, number>();
-  /** A worker's commands the hook held whose allow is being asked (Fluffy-Fluffy-and-Bouncy/Project-Ledung#503): held again, not asked twice. */
-  private readonly hookAsking = new Set<string>();
   /** What the start's approved-read check reads (#603, #606). */
   private readonly approvedRead: NonNullable<SessionOptions['approvedRead']>;
   private readonly codexPlatform: NodeJS.Platform;
@@ -3041,13 +3039,12 @@ export class Session {
   }
 
   /**
-   * The person's Allow once on a command the hook held (issue #631): used up here, as onceOnTap uses one, and the
+   * The person's Allow once on a command the hook held (issue #631; a worker's too since Fluffy-Fluffy-and-Bouncy/Project-Ledung#503): used up here, as onceOnTap uses one, and the
    * command let past the hook, so the manager's retry runs. `delivered`: only answers that already reached the manager
    * (issue #655): one still on its way is claimed when it goes in (promptContext), so its allow starts with the
    * manager's word to retry, and a retry made before it is held without a second question (codexHookRoute).
    */
   private claimHookAnswers(delivered = false): void {
-    if (this.store.getSession(this.id)?.role !== 'manager') return;
     const now = Date.now();
     for (const q of this.store.answeredSince(this.id, now - ONCE_GRANT_MS)) {
       if (delivered && q.deliveredAt === null) continue;
@@ -3108,40 +3105,17 @@ export class Session {
         return;
       }
       why = hook.permissionDecisionReason ?? 'allowed by Ledung';
-    } else if (!manager) {
-      // A worker's held command (Fluffy-Fluffy-and-Bouncy/Project-Ledung#503): asked as its sensitive approval always is
-      // (onPermission: its manager, who can only pass it to the person, or away mode's dev ship). The hook already
-      // answered Codex, so the worker's turn goes on meanwhile; the same command held again while that is open asks
-      // nothing more.
-      if (this.hookAsking.has(h.command)) {
-        this.record('event', { text: `Ledung's check held \`${h.command}\` again; it still waits for the allow already asked.` });
-        return;
-      }
-      this.hookAsking.add(h.command);
-      if (!workerHookExercised) {
+    } else {
+      const sensitive = matchSensitive('Bash', input, this.sensitiveRules, this.alwaysAsked) ?? { rule: "the project's sensitive list" };
+      // Away mode decides a manager's own sensitive commands only. A worker's held command (Fluffy-Fluffy-and-Bouncy/
+      // Project-Ledung#503) is asked of the person the same way, as a question, never a prompt: the hook already
+      // answered Codex and the worker's turn goes on and ends, which an open prompt would keep from its inbox. A
+      // question also outlives a Ledung restart, and its Allow once is claimed as a manager's is (claimHookAnswers).
+      const away = manager ? this.away?.current() : null;
+      if (!manager && !workerHookExercised) {
         workerHookExercised = true;
         exercisedLine('EXERCISED Project-Ledung#503 a Codex worker\'s command held by Ledung\'s check was asked');
       }
-      let answer: PermissionAnswer;
-      try {
-        answer = await this.onPermission('Bash', input, opts);
-      } finally {
-        this.hookAsking.delete(h.command);
-      }
-      if (answer.behavior === 'deny') {
-        this.store.addInbox(this.id, 'ledung', `Ledung's check held \`${h.command}\`, and it was not allowed: ${answer.message}`);
-        return;
-      }
-      // Codex runs only what it sent (#604): an allow that would run another command is none for this one.
-      const run = answer.updatedInput?.command;
-      if (typeof run === 'string' && run !== h.command) {
-        this.store.addInbox(this.id, 'ledung', `Ledung allows \`${h.command}\` only as exactly \`${run}\`. Ask for that command, as it is.`);
-        return;
-      }
-      why = 'allowed';
-    } else {
-      const sensitive = matchSensitive('Bash', input, this.sensitiveRules, this.alwaysAsked) ?? { rule: "the project's sensitive list" };
-      const away = this.away?.current();
       const answer = away
         ? await this.awayPermission(away, h.command, 'Bash', input, opts, sensitive, null)
         : this.holdForUser('Bash', input, opts, sensitive, sensitive.rule, 'prompt');
