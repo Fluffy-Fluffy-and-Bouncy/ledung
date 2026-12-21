@@ -3230,7 +3230,7 @@ export class Session {
       ...(byAgent ? { byAgent } : {}), ...(always ? { always } : {}), ...(always === 'sensitive' && sensitive ? { sensitiveRule: sensitive.rule } : {}),
       ...this.describedTool(toolName),
     };
-    const asked = refusalQuestion(refusal, { title: info.title, project: info.project }, this.management.questionTiers(this.id)[0]);
+    const asked = refusalQuestion(refusal, { title: info.title, project: info.project, worker: info.role !== 'manager' }, this.management.questionTiers(this.id)[0]);
     const q = this.store.createQuestion({ sessionId: this.id, question: asked.question, options: asked.options, addressedTo: 'user', details: asked.details });
     this.record('event', { text: held === 'prompt'
       ? `A ${toolName} call that needs ${this.userName}'s allow did not run; Ledung asked ${this.userName} (question #${q.id}) instead of a prompt.`

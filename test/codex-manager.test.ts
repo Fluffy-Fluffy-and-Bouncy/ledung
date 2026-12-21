@@ -24,6 +24,7 @@ import { CONFIRM } from '../src/shared/orders.ts';
 import { codexProvider, type CodexConnection, type CodexExtra } from '../src/providers/codex.ts';
 import { approvedReadManagerRefusal, approvedReadRefusal } from '../src/providers/codex-profile.ts';
 import { judgePrompt, parseVerdict, type JudgeRequest, type JudgeVerdict } from '../src/sessions/judge.ts';
+import { refusalQuestion } from '../src/sessions/refusals.ts';
 import type { AgentStart } from '../src/providers/provider.ts';
 import { CODEX_ACCOUNT, type ServerEvent } from '../src/shared/protocol.ts';
 import { shownPercent } from '../src/shared/usage-stop-text.ts';
@@ -855,6 +856,10 @@ test("a Codex worker gets Ledung's hook as a manager does; its held sensitive co
   const q = t.refusals(W)[0]!;
   assert.equal(q.details!.refusal!.codexHook, true);
   assert.deepEqual(q.details!.refusal!.input, { command: DEPLOY });
+  // Named as the session it is, never as a manager.
+  assert.match(q.question, /The session "Worker w-hook-/);
+  assert.ok(!/manager/i.test(q.question), q.question);
+  assert.match(refusalQuestion(q.details!.refusal!, { title: 'Manager: p', project: 'p' }, undefined).question, /The manager "Manager: p"/, 'premise: a manager is named as one');
   assert.deepEqual(j.seen, []);
   assert.ok(t.store.undeliveredInbox(W).some((i) => i.text.includes(`question #${q.id}`)), 'the worker is told the question');
   assert.equal(t.store.pendingPermissions().filter((p) => p.sessionId === W).length, 0, 'no prompt holding the worker');

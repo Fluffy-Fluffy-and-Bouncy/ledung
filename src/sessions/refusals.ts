@@ -283,8 +283,11 @@ function fenced(text: string, lang = ''): string {
  * how, with Done by hand and Deny.
  */
 export function refusalQuestion(
-  r: RefusalDetails, session: { title: string; project: string }, tier: string | undefined,
+  r: RefusalDetails, session: { title: string; project: string; worker?: boolean }, tier: string | undefined,
 ): { question: string; options: string[]; details: QuestionDetails } {
+  // A Codex worker's command Ledung's check held is asked here too (Fluffy-Fluffy-and-Bouncy/Project-Ledung#503): named as
+  // the session it is, not as a manager.
+  const who = session.worker ? 'session' : 'manager';
   const shell = isShell(r.toolName);
   const what = shell ? `${r.toolName} command` : 'call';
   const call = callBlock(r);
@@ -318,13 +321,13 @@ export function refusalQuestion(
     r.held === 'away'
       ? `Away mode held this ${what} of the manager "${session.title}" (project ${session.project}) while you are away. It did not run: the manager was told at once and goes on with other work.`
       : r.held === 'prompt'
-      ? `The manager "${session.title}" (project ${session.project}) made this ${what}, which only you allow. Ledung asks you here instead of a prompt that would stop the manager until you answer: the call did not run, and the manager was told at once and goes on with other work.`
+      ? `The ${who} "${session.title}" (project ${session.project}) made this ${what}, which only you allow. Ledung asks you here instead of a prompt that would stop the ${who} until you answer: the call did not run, and the ${who} was told at once and goes on with other work.`
       : `The auto mode classifier refused this ${what} in the session "${session.title}" (project ${session.project}).`,
     ...(came ? [came] : []),
     call,
     r.held === 'away' ? `**Away mode's reason:** ${r.reason}` : r.held === 'prompt' ? `**Why it comes to you:** ${r.reason}` : reason,
     (held
-      ? `**${ALLOW_ONCE}** lets exactly this call run one time: Ledung tells the manager to retry it if it is still needed, and lets that retry through. `
+      ? `**${ALLOW_ONCE}** lets exactly this call run one time: Ledung tells the ${who} to retry it if it is still needed, and lets that retry through. `
       : `**${ALLOW_ONCE}** lets exactly this call run one time: Ledung tells the session to retry it, and lets the retry through. `) +
       `Any other command, and a second run of this one, is refused or asked as usual.` +
       (always
