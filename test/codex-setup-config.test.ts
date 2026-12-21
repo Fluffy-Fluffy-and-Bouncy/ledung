@@ -163,7 +163,8 @@ test("#754: a Codex session starts beside the reported config.toml, its app-serv
   fs.writeFileSync(path.join(s.home, 'config.toml'), REPORTED);
   const { store, internal } = codexSession({ project: s.project, home: s.home });
   await withFake({ log: s.log }, () => internal.codexPreflight());
-  assert.deepEqual(calls(s.log), ['--version', 'login', 'sandbox'], 'every start check ran, and passed');
+  // The hook's trust read from the app-server last, as every session's start does since Fluffy-Fluffy-and-Bouncy/Project-Ledung#503.
+  assert.deepEqual(calls(s.log), ['--version', 'login', 'sandbox', 'app-server'], 'every start check ran, and passed');
   // The sandbox check runs under the session's own config: the same flag (self-check finding 1).
   const sandboxArgs = (log: string) => fs.readFileSync(log, 'utf8').trim().split('\n').map((l) => (JSON.parse(l) as { args: string[] }).args).find((a) => a[0] === 'sandbox')!;
   assert.ok(sandboxArgs(s.log).includes('projects={"c:\\\\users\\\\USERNAME"={trust_level="untrusted"}}'), JSON.stringify(sandboxArgs(s.log)));

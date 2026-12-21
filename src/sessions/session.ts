@@ -639,7 +639,7 @@ export class Session {
   private readonly codex: NonNullable<SessionOptions['codex']> | null;
   /** Who decides a Codex manager's ordinary approvals (issue #606). */
   private readonly judge: Judge;
-  /** The `-c` flags giving and trusting Ledung's hook (issue #631): a Codex manager's, from its start checks. */
+  /** The `-c` flags giving and trusting Ledung's hook (issue #631): every Codex session's, from its start checks. */
   private codexHookArgs: string[] | null = null;
   /** Whether this session's hook was given its state file (issue #631), so a new sensitive list is written there too. */
   private hookStateGiven = false;
@@ -647,6 +647,8 @@ export class Session {
   private readonly hookAllowed = new Map<string, number>();
   /** The one approval each of those may still use, until the same time. */
   private readonly hookApprovals = new Map<string, number>();
+  /** A worker's commands the hook held whose allow is being asked (Fluffy-Fluffy-and-Bouncy/Project-Ledung#503): held again, not asked twice. */
+  private readonly hookAsking = new Set<string>();
   /** What the start's approved-read check reads (#603, #606). */
   private readonly approvedRead: NonNullable<SessionOptions['approvedRead']>;
   private readonly codexPlatform: NodeJS.Platform;
@@ -1850,19 +1852,19 @@ export class Session {
     this.codexDenied = denied;
     // The page can't show what the sandbox stops (spike change 3): said once, where the session's calls are shown.
     if (!this.resume) this.record('event', { text: CODEX_UNSEEN_NOTE });
-    // A manager's sensitive commands meet Ledung's check before Codex runs them (issue #631): its hook, trusted with the
-    // hash Codex itself gives it. Without it the manager doesn't start, as its sensitive commands would run unchecked.
-    if (manager) {
-      try {
-        // A hook that can't start lets every command through (self-check of #631), so it is run once here as Codex runs
-        // it, on Windows through its launcher and cmd.exe (issue #639), and must hold a call it can't check.
-        const command = await this.codexHookCommand();
-        await codexHookRuns(command);
-        const trust = await codexHookTrust({ program, home: settings.home, cwd: this.runner.cwd, hookArgs: hookFlag(command), command });
-        this.codexHookArgs = [...hookFlag(command), ...hookTrustFlag(trust.key, trust.hash)];
-      } catch (e) {
-        throw new Error(`Ledung could not set up its check of this Codex manager's sensitive commands (${(e as Error).message}), so the manager did not start.`);
-      }
+    // Every Codex session's sensitive commands meet Ledung's check before Codex runs them: its hook, trusted with the
+    // hash Codex itself gives it (issue #631 for managers; a worker's too since Fluffy-Fluffy-and-Bouncy/Project-Ledung#503,
+    // as its profile has the network and Codex asks about no command its sandbox can run). Without it the session doesn't
+    // start, as its sensitive commands would run unchecked.
+    try {
+      // A hook that can't start lets every command through (self-check of #631), so it is run once here as Codex runs
+      // it, on Windows through its launcher and cmd.exe (issue #639), and must hold a call it can't check.
+      const command = await this.codexHookCommand();
+      await codexHookRuns(command);
+      const trust = await codexHookTrust({ program, home: settings.home, cwd: this.runner.cwd, hookArgs: hookFlag(command), command });
+      this.codexHookArgs = [...hookFlag(command), ...hookTrustFlag(trust.key, trust.hash)];
+    } catch (e) {
+      throw new Error(`Ledung could not set up its check of this Codex ${manager ? 'manager' : 'session'}'s sensitive commands (${(e as Error).message}), so the ${manager ? 'manager' : 'session'} did not start.`);
     }
     this.update({ claudeProgram: null, effort: null });
   }
@@ -1947,16 +1949,15 @@ export class Session {
     extra.mcpServers = fileProblem ? {} : mcp.servers;
     if (fileProblem) this.record('event', { text: `${fileProblem} This Codex session keeps running; a new thread (a clear) gets none of its profile's MCP servers until the file is fixed and the session restarted.` });
     if (!this.attachTo) this.noteCodexMcp(mcp);
-    // A manager's commands pass Ledung's hook (issue #631). A reattached app-server keeps the hook it started with; the
-    // state is written again here, so a Ledung restart keeps the list current.
-    if (this.store.getSession(this.id)?.role === 'manager') {
-      this.writeHookState();
-      this.hookStateGiven = true;
-      extra.hook = {
-        args: this.attachTo ? [] : this.codexHookArgs ?? [], env: { [HOOK_STATE_VAR]: this.hookStateFile() }, command: await this.codexHookCommand(),
-        held: () => void this.codexHookHeld(),
-      };
-    }
+    // Every Codex session's commands pass Ledung's hook (issue #631; a worker's since
+    // Fluffy-Fluffy-and-Bouncy/Project-Ledung#503). A reattached app-server keeps the hook it started with; the state is
+    // written again here, so a Ledung restart keeps the list current.
+    this.writeHookState();
+    this.hookStateGiven = true;
+    extra.hook = {
+      args: this.attachTo ? [] : this.codexHookArgs ?? [], env: { [HOOK_STATE_VAR]: this.hookStateFile() }, command: await this.codexHookCommand(),
+      held: () => void this.codexHookHeld(),
+    };
     // A new process gets the list codexPreflight checked (#581). A reattached thread keeps the profile it was opened
     // with, but a clear opens a new thread, so it gets the list too (self-check finding 1); its sandbox was checked at
     // the start, on this computer.
@@ -2971,7 +2972,7 @@ export class Session {
     try {
       writeHookLauncher(launcher, hookLauncher(process.execPath, codexHookEntry()));
     } catch (e) {
-      console.log(`Codex manager ${this.id}: its hook's launcher was not written again (${(e as Error).message})`);
+      console.log(`Codex session ${this.id}: its hook's launcher was not written again (${(e as Error).message})`);
     }
     if (WINDOWS_PLAIN_PATH.test(launcher)) return hookCommand(process.execPath, codexHookEntry(), { platform: 'win32', launcher });
     const short = await windowsShortPath(launcher);
@@ -2991,13 +2992,13 @@ export class Session {
       rules: this.sensitiveRules,
       allowed: [...this.hookAllowed].map(([command, until]) => ({ command, until })),
       heldMessage: `Ledung held this command before it ran: it is on the project's sensitive list, so only ${this.userName} can allow it. `
-        + `Ledung asks ${this.userName} and tells you the answer as a message; don't run it another way meanwhile.`,
+        + `Ledung asks for it and tells you the answer as a message; don't run it another way meanwhile.`,
     });
   }
 
   /**
    * The project's sensitive list changed (issue #650): every check of this session reads the new one from its next
-   * call, and a Codex manager's hook from its next command, as its state file is written again here. Before, the hook's
+   * call, and a Codex session's hook from its next command, as its state file is written again here. Before, the hook's
    * file was written only at the start and on an allow, so a pattern added while the manager ran was not held until it
    * was stopped and resumed. A file that can't be written is taken away instead, so the hook holds every command (it
    * fails closed) rather than miss a pattern just added; the next write (an allow) brings it back. One that can't be
@@ -3015,7 +3016,7 @@ export class Session {
       } catch {
         gone = false;
       }
-      console.error(`Codex manager ${this.id}: its hook's state file was not written with the new sensitive list (${(e as Error).message}), `
+      console.error(`Codex session ${this.id}: its hook's state file was not written with the new sensitive list (${(e as Error).message}), `
         + (gone ? 'so the hook holds every command' : 'nor taken away, so the hook keeps the old list'));
       // Neither: the hook still reads the old list, so a pattern just added is not held. Said where the person reads it
       // (self-check finding 2), with what applies it.
@@ -3062,12 +3063,12 @@ export class Session {
     try {
       held = takeHeld(this.hookStateFile());
     } catch (e) {
-      console.error(`Codex manager ${this.id}: could not read what Ledung's hook held: ${(e as Error).message}`);
+      console.error(`Codex session ${this.id}: could not read what Ledung's hook held: ${(e as Error).message}`);
       return;
     }
     if (!held.length) return;
     this.claimHookAnswers(true);
-    for (const h of held) await this.codexHookRoute(h).catch((e) => console.error(`Codex manager ${this.id}: a held command was not routed: ${(e as Error).message}`));
+    for (const h of held) await this.codexHookRoute(h).catch((e) => console.error(`Codex session ${this.id}: a held command was not routed: ${(e as Error).message}`));
   }
 
   /**
@@ -3083,8 +3084,9 @@ export class Session {
       signal: new AbortController().signal, toolUseID: h.toolUseId || undefined, requestId: `${HOOK_REQUEST}${h.toolUseId || randomUUID()}`,
       choices: { session: false, denyEndsTurn: false },
     };
+    const manager = this.store.getSession(this.id)?.role === 'manager';
     this.record('event', { text: `Ledung's check held \`${h.command}\` before Codex ran it: it is on the project's sensitive list.` });
-    console.log(`Ledung's hook held a command of Codex manager ${this.id}: ${judgedCall('Bash', input)}`);
+    console.log(`Ledung's hook held a command of Codex ${manager ? 'manager' : 'session'} ${this.id}: ${judgedCall('Bash', input)}`);
     // The person already allowed it once, and the answer waits for the manager's turn to end (issue #655): a retry made
     // before the answer reached it (Codex 0.175 and 0.177 both) is held, but asks no second question and keeps the
     // grant, which the answer's delivery claims (promptContext) as it tells the manager to retry, once.
@@ -3104,6 +3106,33 @@ export class Session {
         return;
       }
       why = hook.permissionDecisionReason ?? 'allowed by Ledung';
+    } else if (!manager) {
+      // A worker's held command (Fluffy-Fluffy-and-Bouncy/Project-Ledung#503): asked as its sensitive approval always is
+      // (onPermission: its manager, who can only pass it to the person, or away mode's dev ship). The hook already
+      // answered Codex, so the worker's turn goes on meanwhile; the same command held again while that is open asks
+      // nothing more.
+      if (this.hookAsking.has(h.command)) {
+        this.record('event', { text: `Ledung's check held \`${h.command}\` again; it still waits for the allow already asked.` });
+        return;
+      }
+      this.hookAsking.add(h.command);
+      let answer: PermissionAnswer;
+      try {
+        answer = await this.onPermission('Bash', input, opts);
+      } finally {
+        this.hookAsking.delete(h.command);
+      }
+      if (answer.behavior === 'deny') {
+        this.store.addInbox(this.id, 'ledung', `Ledung's check held \`${h.command}\`, and it was not allowed: ${answer.message}`);
+        return;
+      }
+      // Codex runs only what it sent (#604): an allow that would run another command is none for this one.
+      const run = answer.updatedInput?.command;
+      if (typeof run === 'string' && run !== h.command) {
+        this.store.addInbox(this.id, 'ledung', `Ledung allows \`${h.command}\` only as exactly \`${run}\`. Ask for that command, as it is.`);
+        return;
+      }
+      why = 'allowed';
     } else {
       const sensitive = matchSensitive('Bash', input, this.sensitiveRules, this.alwaysAsked) ?? { rule: "the project's sensitive list" };
       const away = this.away?.current();
