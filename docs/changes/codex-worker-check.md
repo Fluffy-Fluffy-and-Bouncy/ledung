@@ -1,2 +1,0 @@
-- Codex workers' commands go through Ledung's check, as a Codex manager's do: a command on the project's sensitive list is asked before it runs, also one that only reads and uses the network. (Fluffy-Fluffy-and-Bouncy/Project-Ledung#503)
-- Codex sessions' commands can't read the common credential stores in the home folder (`~/.ssh`, `~/.aws`, `~/.kube`, GitHub CLI's and npm's sign-ins): a tool that needs one works only when Codex runs it outside the sandbox, which is asked. (Fluffy-Fluffy-and-Bouncy/Project-Ledung#503)

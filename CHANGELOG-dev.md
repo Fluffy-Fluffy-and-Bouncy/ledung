@@ -9,6 +9,13 @@ together, are in [CHANGELOG.md](CHANGELOG.md). Online: https://projectledung.com
 ([docs/changes/README.md](docs/changes/README.md)); `npm run publish:dev` and `npm run publish:public` fold them in
 here under the version they publish, and push the result to main.
 
+## v7.18 — 2026-12-21 13:51 CET
+- Codex workers' commands go through Ledung's check, as a Codex manager's do: a command on the project's sensitive list is asked before it runs, also one that only reads and uses the network. (Fluffy-Fluffy-and-Bouncy/Project-Ledung#503)
+- Codex sessions' commands can't read the common credential stores in the home folder (`~/.ssh`, `~/.aws`, `~/.kube`, GitHub CLI's and npm's sign-ins): a tool that needs one works only when Codex runs it outside the sandbox, which is asked. (Fluffy-Fluffy-and-Bouncy/Project-Ledung#503)
+- A browser paired through a link sets up its passkey only after this computer allows it (Allow passkey) (Fluffy-Fluffy-and-Bouncy/Project-Ledung#498)
+- Unlinking a computer removes every device paired through that link (Fluffy-Fluffy-and-Bouncy/Project-Ledung#498)
+- The relay answers a request whose path cannot be read as an address with 400, and an unexpected error in one connection is answered with an error and logged, while the relay goes on serving every other one (Fluffy-Fluffy-and-Bouncy/Project-Ledung#499)
+
 ## v7.17 — 2026-12-20 20:37 CET
 - A project can have several message boards, each with its own repo, allowlist, channels and front desk: Add another board in the project's Message board settings (#755)
 - Posts from a project with several boards reach its manager marked with their board; `board_post` and `board_read` take an optional `board` when Ledung can't tell which (#755)
