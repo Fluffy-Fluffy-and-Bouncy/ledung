@@ -1046,6 +1046,12 @@ const MIGRATIONS: Migration[] = [
     const cols = db.prepare('PRAGMA table_info(board_projects)').all() as { name: string }[];
     if (!cols.some((c) => c.name === 'more_boards')) db.exec('ALTER TABLE board_projects ADD COLUMN more_boards TEXT');
   },
+  // When this computer's own screen, or a phone with its passkey, allowed a device paired through a link to set up its
+  // passkey (Fluffy-Fluffy-and-Bouncy/Project-Ledung#498). Null: not allowed yet. Only what is missing.
+  (db) => {
+    const cols = db.prepare('PRAGMA table_info(devices)').all() as { name: string }[];
+    if (!cols.some((c) => c.name === 'passkey_allowed_at')) db.exec('ALTER TABLE devices ADD COLUMN passkey_allowed_at INTEGER');
+  },
 ];
 
 const UNPRICED_DAILY = `

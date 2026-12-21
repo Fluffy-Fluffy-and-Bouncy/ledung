@@ -5,6 +5,7 @@
 // from the Mac's public name, a phone, a script with the token alone or anyone without the link key.
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -463,21 +464,23 @@ test('a tab paired before the link id was kept counts by the link\'s name, only 
 
 // Issue #462 (Martin, 2026-11-20 14:19: "I enabled and dissabled it for tubal cain but it still didnt work"): linking
 // again makes a new link id, and the tab paired through the old link kept the old one, so the new link's trust never
-// covered it and it was still asked for a passkey.
-test('after unlinking and linking again, the tab paired through the old link counts for the new link\'s trust', { timeout: HANG_MS }, async () => {
+// covered it and it was still asked for a passkey. Since Fluffy-Fluffy-and-Bouncy/Project-Ledung#498 an unlink removes
+// the tab, so a tab whose link is gone is one a lost link left behind (a crash that lost the links, #460): its row names
+// a link id no link has any more, as here.
+test('after its link is lost and the computers link again, the tab paired through the old link counts for the new link\'s trust', { timeout: HANG_MS }, async () => {
   const { mac, pc, frame, cookie, macLink } = await frameOfPc();
   const device = pc.server.devices.byCookie(cookie.split('=')[1]!)!;
   assert.equal(device.pairedViaLink, macLink.id);
   const pcPage = await nodes.page(pc);
-  assert.equal((await pcPage('POST', `links/${macLink.id}/remove`, {})).status, 200);
   const macPage = await nodes.page(mac);
-  await until(async () => ((await macPage('GET', 'links')).json.links as unknown[]).length === 0, 'the Mac to drop its link too');
-  await nodes.link(mac, pc, 'Mac');
+  // The link lost, not unlinked: the row now names a link that is gone; one link named Mac is there.
+  const goneId = crypto.randomUUID();
+  pc.db.prepare('UPDATE devices SET paired_via_link = ? WHERE id = ?').run(goneId, device.id);
   const relinked = ((await pcPage('GET', 'links')).json.links as { id: string; name: string }[]);
   assert.equal(relinked.length, 1);
-  assert.notEqual(relinked[0]!.id, macLink.id, 'a new link id');
-  // The tab's row still names the old link: nothing re-paired it.
-  assert.equal(pc.server.devices.get(device.id)!.pairedViaLink, macLink.id);
+  assert.notEqual(relinked[0]!.id, goneId, 'the link there is another');
+  // The tab's row still names the gone link: nothing re-paired it.
+  assert.equal(pc.server.devices.get(device.id)!.pairedViaLink, goneId);
 
   // Not trusted yet: it can only look, as before.
   const before = await frame('computers', rename(pc, 'Before'));
@@ -517,13 +520,14 @@ test('removing trust logs the frame off at once and its next change is refused; 
   assert.match((await offer(frame, 'device-unlock')).json.error, /no passkey/);
   await until(async () => !((await macPage('GET', 'state')).json.computers as { id: string; trustsUs?: boolean }[]).find((c) => c.id === pc.name)?.trustsUs, 'the key to go');
 
-  // Trusted again and logged on, then the PC unlinks the Mac: logged off too.
+  // Trusted again and logged on, then the PC unlinks the Mac: the frame's device is removed with the link
+  // (Fluffy-Fluffy-and-Bouncy/Project-Ledung#498), so its next change finds no device at all.
   assert.equal((await pcPage('POST', `links/${macLink.id}/trust`, { on: true })).status, 200);
   assert.equal((await frame('device-unlock', {}, await vouched(frame, macPage, pc, 'device-unlock'))).status, 200);
   assert.equal((await pcPage('POST', `links/${macLink.id}/remove`, {})).status, 200);
   const unlinked = await frame('computers', rename(pc, 'Unlinked'));
-  assert.equal(unlinked.status, 403);
-  assert.match(unlinked.json.error, NO_PASSKEY);
+  assert.equal(unlinked.status, 401);
+  assert.match(unlinked.json.error, /not paired/);
 });
 
 test('trust is set on the PC\'s own page or from a phone with its passkey; never from a frame, even a trusted one', { timeout: HANG_MS }, async () => {

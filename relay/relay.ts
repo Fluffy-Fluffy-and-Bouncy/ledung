@@ -497,6 +497,18 @@ function plainResponse(status: number, reason: string, body: string, type = 'tex
   return `HTTP/1.1 ${status} ${reason}\r\nContent-Type: ${type}\r\nContent-Length: ${Buffer.byteLength(body)}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n${body}`;
 }
 
+/** Logged once per run, on the first request whose path does not parse (Fluffy-Fluffy-and-Bouncy/Project-Ledung#499). */
+let exercisedBadPath = false;
+
+/**
+ * The request's URL, or null for a path that does not parse, which the relay answers with 400. Never `new URL`
+ * here: it throws, and a throw in a listener would end the relay (Fluffy-Fluffy-and-Bouncy/Project-Ledung#499,
+ * the shape of the server's Project-Ledung#467).
+ */
+function requestUrl(req: http.IncomingMessage): URL | null {
+  return URL.parse(req.url ?? '/', 'http://relay');
+}
+
 /** The head as it goes to the agent: unchanged for an upgrade, one request per connection otherwise. */
 export function forwardHead(head: string): string {
   const lines = head.split('\r\n');
@@ -638,18 +650,8 @@ export class Relay {
       this.added.push(a.name);
     }
     this.wss = new WebSocketServer({ noServer: true, maxPayload: config.limits.maxFrameBytes });
-    this.own = http.createServer((req, res) => {
-      const pathname = new URL(req.url ?? '/', 'http://relay').pathname;
-      // Invite a computer (#237): the admin API with the admin key, and the one-time enrolment with a join code.
-      if (pathname === '/enrol' || pathname === '/admin' || pathname.startsWith('/admin/')) {
-        void this.onApi(req, res, pathname);
-        return;
-      }
-      // Written whole and the connection closed: the same bytes as the offline page sent for a known host.
-      const health = req.method === 'GET' && req.url === '/health';
-      res.socket?.end(health ? plainResponse(200, 'OK', 'ok', 'text/plain') : plainResponse(503, 'Service Unavailable', OFFLINE_PAGE));
-    });
-    this.own.on('upgrade', (req, socket, head) => this.onAgent(req, socket as net.Socket, head));
+    this.own = http.createServer((req, res) => this.guarded('request', req.socket, () => this.onOwnRequest(req, res)));
+    this.own.on('upgrade', (req, socket, head) => this.guarded('upgrade', socket as net.Socket, () => this.onAgent(req, socket as net.Socket, head)));
     this.server = net.createServer({ allowHalfOpen: true }, (socket) => this.onConnection(socket));
     this.trustedSender = senderCheck(config.passthroughFrom);
     this.passthrough = config.passthroughPort === null ? null : net.createServer({ allowHalfOpen: true }, (socket) => this.onPassthrough(socket));
@@ -933,12 +935,56 @@ export class Relay {
   }
 
   /**
+   * Runs a listener's work so that nothing it throws, now or later, ends the relay: the connection gets a 500 and
+   * the relay logs it and goes on serving every other one (Fluffy-Fluffy-and-Bouncy/Project-Ledung#499).
+   */
+  private guarded(kind: 'request' | 'upgrade', socket: net.Socket | null, work: () => void | Promise<void>): void {
+    const failed = (e: unknown) => {
+      if (socket && !socket.destroyed && !socket.writableEnded) socket.end(plainResponse(500, 'Internal Server Error', '', 'text/plain'));
+      // The log itself may be what threw; nothing here may throw again.
+      try {
+        this.event(`${kind} error`, { error: (e as Error)?.message ?? String(e) });
+      } catch { /* nothing left to tell */ }
+    };
+    try {
+      const done = work();
+      if (done) done.catch(failed);
+    } catch (e) {
+      failed(e);
+    }
+  }
+
+  /** The relay's own requests: health, the admin API and enrolment, and the offline page for every other name. */
+  private onOwnRequest(req: http.IncomingMessage, res: http.ServerResponse): void | Promise<void> {
+    const url = requestUrl(req);
+    if (!url) return this.refuseBadPath('request', req.socket, req);
+    const pathname = url.pathname;
+    // Invite a computer (#237): the admin API with the admin key, and the one-time enrolment with a join code.
+    if (pathname === '/enrol' || pathname === '/admin' || pathname.startsWith('/admin/')) return this.onApi(req, res, url);
+    // Written whole and the connection closed: the same bytes as the offline page sent for a known host.
+    const health = req.method === 'GET' && req.url === '/health';
+    res.socket?.end(health ? plainResponse(200, 'OK', 'ok', 'text/plain') : plainResponse(503, 'Service Unavailable', OFFLINE_PAGE));
+  }
+
+  /** A path that does not parse: answered 400 and logged, the connection closed. */
+  private refuseBadPath(kind: 'request' | 'upgrade', socket: net.Socket | null, req: http.IncomingMessage): void {
+    socket?.end(plainResponse(400, 'Bad Request', 'The path is not valid.', 'text/plain'));
+    const forwarded = req.headers['x-forwarded-for'];
+    this.event(`${kind} refused`, { reason: 'path does not parse', from: socket ? this.addressOf(socket, Array.isArray(forwarded) ? forwarded.join(',') : forwarded) : undefined });
+    if (!exercisedBadPath) {
+      exercisedBadPath = true;
+      this.log(`${new Date().toISOString()} EXERCISED #499 relay answered a path that does not parse with 400`);
+    }
+  }
+
+  /**
    * The admin API and enrolment, on the relay's own HTTP port (#237; Martin, question #405, default 2: the admin's
    * Ledung is not on the server). The admin API needs the admin key (its hash in the config); none set: it is off.
    * A wrong key or a bad code counts as a failed attempt from that address, as a wrong agent secret does, so
    * guessing is turned away for the window. Answers are JSON, and every connection carries one request.
    */
-  private async onApi(req: http.IncomingMessage, res: http.ServerResponse, pathname: string): Promise<void> {
+  private async onApi(req: http.IncomingMessage, res: http.ServerResponse, url: URL): Promise<void> {
+    const pathname = url.pathname;
     const forwarded = req.headers['x-forwarded-for'];
     const from = this.addressOf(req.socket, Array.isArray(forwarded) ? forwarded.join(',') : forwarded);
     const answer = (status: number, body: unknown) => {
@@ -989,7 +1035,7 @@ export class Relay {
           return answer(200, { ok: true });
         // Bytes per owner and their caps (#161), for Settings → Relay on the admin's Ledung.
         case 'GET /admin/owners':
-          return answer(200, this.owners(new URL(req.url ?? '/', 'http://relay').searchParams.get('self') ?? undefined));
+          return answer(200, this.owners(url.searchParams.get('self') ?? undefined));
         case 'POST /admin/owners/:id/cap':
           return answer(200, this.setCap(id, (await readApiBody(req)).cap ?? null));
       }
@@ -1380,7 +1426,8 @@ export class Relay {
       this.event('agent refused', { name, reason, from });
       socket.end(plainResponse(status, status === 429 ? 'Too Many Requests' : status === 404 ? 'Not Found' : 'Unauthorized', '', 'text/plain'));
     };
-    const url = new URL(req.url ?? '/', 'http://relay');
+    const url = requestUrl(req);
+    if (!url) return this.refuseBadPath('upgrade', socket, req);
     if (url.pathname !== '/agent') return refuse(404, 'not /agent');
     const name = String(req.headers[AGENT_NAME_HEADER] ?? '');
     const secret = /^Bearer (.+)$/.exec(String(req.headers.authorization ?? ''))?.[1] ?? '';

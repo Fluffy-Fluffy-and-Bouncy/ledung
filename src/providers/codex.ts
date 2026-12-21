@@ -109,7 +109,8 @@ export interface CodexExtra {
   /** A thread was started with this connection's tools (thread/start: a start or a clear, never a resume; #606). */
   threadStarted?: () => void;
   /**
-   * Ledung's PreToolUse hook (issue #631, codex-hook.ts), a Codex manager's: `args` the app-server's `-c` flags giving
+   * Ledung's PreToolUse hook (issue #631, codex-hook.ts), every Codex session's (a worker's since
+   * Fluffy-Fluffy-and-Bouncy/Project-Ledung#503): `args` the app-server's `-c` flags giving
    * and trusting it (empty: not checked here), `env` what names its state file, `command` its command line as Codex
    * lists it, and `held` called when Codex reports that it held a command, and once at the start for any left over.
    */

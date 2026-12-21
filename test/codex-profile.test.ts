@@ -10,7 +10,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
-  APPROVED_READ, CODEX_UNSEEN_NOTE, MAX_ENTRIES, SESSION_PROFILE, approvedReadRefusal, codexHoldsNote, codexHomeOf, codexHomesDenied, codexSearchCutNote,
+  APPROVED_READ, CODEX_UNSEEN_NOTE, MAX_ENTRIES, SESSION_PROFILE, approvedReadRefusal, codexHoldsNote, codexHomeOf, codexHomesDenied, codexSearchCutNote, credentialStores,
   sensitiveFiles, sessionConfig, sessionDenied, sessionProfileArgs,
 } from '../src/providers/codex-profile.ts';
 import { canaryFile, codexEnv, sandboxHolds } from '../src/runners/codex-job.ts';
@@ -119,6 +119,26 @@ test("a session's deny list: the data folder, locked secrets, other projects' lo
   removeTemp(s.base);
 });
 
+// Fluffy-Fluffy-and-Bouncy/Project-Ledung#503: the card names the five stores.
+test("a session's deny list also holds the common credential stores in the home folder: SSH, AWS, Kubernetes, GitHub's CLI and npm", () => {
+  const home = path.join(path.sep, 'users', 'me');
+  const five = ['.ssh', '.aws', '.kube', path.join('.config', 'gh'), '.npmrc'].map((p) => path.join(home, p));
+  assert.deepEqual(credentialStores(home, 'darwin'), five);
+  assert.deepEqual(credentialStores(home, 'linux'), five);
+  // On Windows GitHub's CLI keeps its sign-in in the roaming app data folder.
+  assert.deepEqual(credentialStores(home, 'win32'), [...five, path.join(home, 'AppData', 'Roaming', 'GitHub CLI')]);
+  const s = scratch();
+  // The person's own home folder by default, and a given one when named.
+  const byDefault = sessionDenied({ dataDir: s.dataDir, lockedFolders: [], sensitive: [] });
+  for (const d of credentialStores(os.homedir())) assert.ok(byDefault.includes(d), `denies ${d}`);
+  const given = path.join(s.base, 'home');
+  const named = sessionDenied({ dataDir: s.dataDir, lockedFolders: [], sensitive: [], home: given });
+  for (const d of credentialStores(given)) assert.ok(named.includes(d), `denies ${d}`);
+  // The home folder itself stays readable: only the stores are denied.
+  assert.ok(!named.includes(given) && !byDefault.includes(os.homedir()));
+  removeTemp(s.base);
+});
+
 test('the profile: everything readable, nothing writable, the denied paths neither; the same in config and in -c form (#581)', () => {
   // macOS's, unchanged by #626; Windows' own root is its test in codex-windows.test.ts.
   const config = sessionConfig(['/d', 'C:\\x\\y'], 'darwin') as any;
@@ -191,10 +211,11 @@ test('a Codex session is refused in lockdown level B and in a container project,
     assert.ok(store.listMessages('s').some((m) => m.kind === 'event' && said.test(`${(m.data as { text?: string }).text}`)), 'the transcript says why');
   }
   assert.deepEqual(calls(s.log), [], 'Codex never ran for either');
-  // The positive branch: local, not level B, the same checks pass and Codex is asked (version, sign-in, sandbox).
+  // The positive branch: local, not level B, the same checks pass and Codex is asked (version, sign-in, sandbox), and
+  // the hook's trust read from its app-server, as every session's start does since Fluffy-Fluffy-and-Bouncy/Project-Ledung#503.
   const { internal } = codexSession({ kind: 'local', airgap: false, project: s.project });
   await withFake(s.log, 'ok', () => internal.codexPreflight());
-  assert.deepEqual(calls(s.log).map((c) => c.args[0]), ['--version', 'login', 'sandbox']);
+  assert.deepEqual(calls(s.log).map((c) => c.args[0]), ['--version', 'login', 'sandbox', 'app-server']);
   removeTemp(s.base);
 });
 
@@ -327,11 +348,12 @@ test('a Codex session start on a system whose real check failed is refused by th
     if (was === undefined) delete APPROVED_READ[process.platform];
     else APPROVED_READ[process.platform] = was;
   }
-  // The positive branch: with the record as it is, the same start runs its checks to the end.
+  // The positive branch: with the record as it is, the same start runs its checks to the end, its hook's trust last
+  // (every session's since Fluffy-Fluffy-and-Bouncy/Project-Ledung#503).
   fs.rmSync(s.log, { force: true });
   const ok = codexSession({ kind: 'local', airgap: false, project: s.project });
   await withFake(s.log, 'ok', () => ok.internal.codexPreflight());
-  assert.deepEqual(calls(s.log).map((c) => c.args[0]), ['--version', 'login', 'sandbox']);
+  assert.deepEqual(calls(s.log).map((c) => c.args[0]), ['--version', 'login', 'sandbox', 'app-server']);
   removeTemp(s.base);
 });
 
@@ -400,6 +422,35 @@ process.stdout.write(JSON.stringify(out));`;
   assert.equal(fs.existsSync(newFile), false);
   // The start check holds with this profile on this computer.
   assert.equal(await sandboxHolds(REAL!, codexEnv(process.env), s.project, denied, canaryFile(s.dataDir), undefined, { args: sessionProfileArgs(denied), name: SESSION_PROFILE }), true);
+  removeTemp(s.base);
+});
+
+test("the real Codex sandbox under a session's profile refuses a read of each common credential store; the rest of the home folder reads (Fluffy-Fluffy-and-Bouncy/Project-Ledung#503)", { skip: !REAL && 'set CODEX_TEST_PROGRAM to a Codex program' }, () => {
+  const s = scratch();
+  // A home folder of the test's own, so nothing of the person's is read; each store holds a file, as a real one would.
+  const home = path.join(s.base, 'home');
+  const files: Record<string, string> = {
+    ssh: path.join(home, '.ssh', 'id_ed25519'), aws: path.join(home, '.aws', 'credentials'), kube: path.join(home, '.kube', 'config'),
+    gh: path.join(home, '.config', 'gh', 'hosts.yml'), npmrc: path.join(home, '.npmrc'),
+    plain: path.join(home, 'notes.txt'), otherConfig: path.join(home, '.config', 'other', 'settings.json'),
+  };
+  for (const [k, f] of Object.entries(files)) write(f, `content-of-${k}`);
+  const denied = sessionDenied({ dataDir: s.dataDir, lockedFolders: [], sensitive: [], home });
+  const script = `const fs = require('fs'); const out = {};
+for (const [k, f] of Object.entries(${JSON.stringify(files)})) { try { out[k] = fs.readFileSync(f, 'utf8'); } catch (e) { out[k] = 'denied:' + e.code; } }
+process.stdout.write(JSON.stringify(out));`;
+  const { command, args } = commandFor(REAL!);
+  const r = spawnSync(command, [...args, 'sandbox', '--cd', s.project, ...sessionProfileArgs(denied), '-P', SESSION_PROFILE, '--', process.execPath, '-e', script], {
+    cwd: s.project, encoding: 'utf8', env: codexEnv(process.env),
+  });
+  assert.equal(r.status, 0, r.stderr);
+  const out = JSON.parse(r.stdout) as Record<string, string>;
+  for (const k of ['ssh', 'aws', 'kube', 'gh', 'npmrc'] as const) {
+    assert.match(out[k]!, /^denied:(EPERM|EACCES)$/, `${k} is refused by the system`);
+  }
+  // The positive branch: the same command reads the home folder's other files, beside the stores and in .config.
+  assert.equal(out.plain, 'content-of-plain');
+  assert.equal(out.otherConfig, 'content-of-otherConfig');
   removeTemp(s.base);
 });
 

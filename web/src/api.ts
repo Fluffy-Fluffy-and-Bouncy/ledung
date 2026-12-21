@@ -580,9 +580,14 @@ export const api = {
   /** A pairing code for a phone or, to show this Ledung in a frame on another computer's page, a computer (issue #241). */
   pairDevice: (kind: 'phone' | 'computer' = 'phone') => call<{ url: string; expiresAt: number; kind: 'phone' | 'computer' }>('POST', '/api/devices-pair', { kind }),
   revokeDevice: (id: string) => call('POST', `/api/devices/${encodeURIComponent(id)}/revoke`, {}),
+  /**
+   * Lets a device paired through a link set up its passkey in the next 10 minutes (Fluffy-Fluffy-and-Bouncy/
+   * Project-Ledung#498): on this computer's own page, or from a phone with its passkey.
+   */
+  allowDevicePasskey: (id: string) => call<{ until: number }>('POST', `/api/devices/${encodeURIComponent(id)}/allow-passkey`, {}),
   // Rename a browser or phone from this computer's list (Project-Ledung#482); renameDevice is a device's own name.
   renameListedDevice: (id: string, name: string) => call('POST', `/api/devices/${encodeURIComponent(id)}/rename`, { name }),
-  thisDevice: () => call<{ remote: false } | { remote: true; device: DeviceInfo; mayAddPasskey: boolean; unlockedUntil: number | null }>('GET', '/api/device'),
+  thisDevice: () => call<{ remote: false } | { remote: true; device: DeviceInfo; mayAddPasskey: boolean; passkeyNeedsAllow?: boolean; unlockedUntil: number | null }>('GET', '/api/device'),
   /** Unlocks this device for ordinary changes for 30 minutes, or logs a computer on until it logs out (one passkey prompt). */
   unlockDevice: () => call<{ unlockedUntil: number }>('POST', '/api/device-unlock', {}),
   /** A one-time link to set this device's passkey up on this Ledung's own page, in a window of its own (issue #241). */

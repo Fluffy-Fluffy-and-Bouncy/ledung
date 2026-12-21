@@ -27,7 +27,7 @@ Martin's first real use, 2026-10-20 20:00–20:12:
    - at most one such pairing per computer every 10 minutes.
 3. The Mac calls the PC over the link: `POST /link/device-pair`, with the Mac's link key. The PC answers it only on that route (tunnel, TLS, link key, as every `/link/*`). It makes a one-time **computer** pairing code with the normal 10 minutes, kind fixed. It records "asked for by Mac over the link" on the device it then pairs, shows a notice in the PC's Waiting for you ("Mac paired a browser through the link"), and returns the code to the Mac.
 4. The Mac's server returns the code to its own page, which points the frame at `https://<PC>/p/<code>`. The frame shows the PC's normal pairing form, and **Pair** there sets the frame's Partitioned cookie, as today.
-5. The device is read-only until its passkey is set up in the passkey window (Touch ID) and it logs on (Touch ID), both as today (#244).
+5. The device is read-only until its passkey is set up in the passkey window (Touch ID) and it logs on (Touch ID), both as today (#244). **Since Fluffy-Fluffy-and-Bouncy/Project-Ledung#498 the passkey window opens only when the PC says yes**: **Allow passkey** on the device's card in the PC's Waiting for you (or its row in Settings), on the PC's own screen or from a phone paired with the PC, signed by that phone's passkey. The device then has 10 minutes to set its passkey up; a frame of the PC, trusted or not, can't give that yes. Without it the device stays read-only.
 
 **Never startable from a phone or from the PC's public name alone:**
 - `/link/device-pair` needs a link key, which no browser ever holds.
@@ -38,11 +38,11 @@ Martin's first real use, 2026-10-20 20:00–20:12:
 | Who | Today | With part 2 |
 |---|---|---|
 | A phone, or anyone on the PC's or Mac's public name | can't make a pairing code | the same: the start is local only, and the link route needs a link key |
-| A copied Mac install-token cookie (local) | full control of the Mac; managers can message the PC's | also: can open a pairing for the PC. **The new device is read-only until its passkey and log-on, which need Touch ID.** It is visible on the PC: the notice, and the device row "through the link from Mac" |
-| A leaked link key, or a compromised Mac | messages to the PC's managers; per manager-link.md, forged answers | also: pairing codes for the PC. The same visibility; the rate limit; unlinking stops it |
+| A copied Mac install-token cookie (local) | full control of the Mac; managers can message the PC's | also: can open a pairing for the PC. **The new device is read-only until its passkey and log-on, which need Touch ID, and its passkey also needs the PC's yes** (Fluffy-Fluffy-and-Bouncy/Project-Ledung#498). It is visible on the PC: the notice, and the device row "through the link from Mac" |
+| A leaked link key, or a compromised Mac | messages to the PC's managers; per manager-link.md, forged answers | also: pairing codes for the PC, each a **read-only device that can set up no passkey until the PC says yes** on its own screen or from a phone with its passkey (Fluffy-Fluffy-and-Bouncy/Project-Ledung#498). The same visibility; the rate limit; unlinking removes every device paired through the link |
 | A stolen phone | as #244 | unchanged |
 
-The pairing itself gives only a read-only, passkey-less device. Its power still comes from Touch ID in the passkey window and at log on, checked by the PC.
+The pairing itself gives only a read-only, passkey-less device. It may set up a passkey only after the PC's own yes (its screen, or a phone's passkey), and its power then comes from Touch ID in the passkey window and at log on, checked by the PC (Fluffy-Fluffy-and-Bouncy/Project-Ledung#498). Unlinking, from either side, removes every device paired through the link.
 
 ## Decided: how "Pair through the link" is confirmed
 
