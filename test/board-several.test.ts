@@ -259,7 +259,7 @@ test('a project\'s one board from before carries over unchanged: repo, allowlist
     // project's one board, its front desk, a thread and an unread delivery written as that version wrote them.
     const before = openDatabase(file);
     const version = Number((before.prepare('PRAGMA user_version').get() as { user_version: number }).user_version);
-    before.exec(`ALTER TABLE board_projects DROP COLUMN more_boards; PRAGMA user_version = ${version - 1};
+    before.exec(`ALTER TABLE board_projects DROP COLUMN more_boards; PRAGMA user_version = ${version - 2};
       INSERT INTO board_projects (name, enabled, channels, repo, allow) VALUES ('Proj', 1, '["#ops"]', '${A}', '["alice"]');
       INSERT INTO board_boards (repo, front_desk, cursor) VALUES ('${A}', 'Proj', '0');
       INSERT INTO board_threads (board, id, title, participants, created_at, updated_at) VALUES ('${A}', '6', 'Old thread', '["@alice"]', 1, 1);

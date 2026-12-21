@@ -1692,6 +1692,13 @@ export interface LinkPairingInfo {
   expiresAt?: number;
   /** The device that paired with the code; null while nobody has (the code lives 10 minutes). */
   device: { id: string; name: string } | null;
+  /**
+   * Until when that device may set up its passkey, once this computer allowed it (Fluffy-Fluffy-and-Bouncy/
+   * Project-Ledung#498); left out while not allowed.
+   */
+  passkeyAllowedUntil?: number;
+  /** That device has set up its passkey (Fluffy-Fluffy-and-Bouncy/Project-Ledung#498): the card offers no yes any more. */
+  passkeySet?: boolean;
 }
 
 /** The tunnel to the relay (issue #160), shown in Settings. */

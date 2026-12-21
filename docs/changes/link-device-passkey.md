@@ -1,0 +1,2 @@
+- A browser paired through a link sets up its passkey only after this computer allows it (Allow passkey) (Fluffy-Fluffy-and-Bouncy/Project-Ledung#498)
+- Unlinking a computer removes every device paired through that link (Fluffy-Fluffy-and-Bouncy/Project-Ledung#498)

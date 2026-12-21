@@ -14,7 +14,7 @@ import {
   generateAuthenticationOptions, generateRegistrationOptions, verifyAuthenticationResponse, verifyRegistrationResponse,
   type AuthenticationResponseJSON, type PublicKeyCredentialCreationOptionsJSON, type PublicKeyCredentialRequestOptionsJSON, type RegistrationResponseJSON,
 } from '@simplewebauthn/server';
-import { COMPUTER_IDLE_MS, type Device, type Devices } from './devices.ts';
+import { COMPUTER_IDLE_MS, type Device, type Devices, throughLink } from './devices.ts';
 
 export const CHALLENGE_MS = 2 * 60 * 1000;
 /** How long an enrol code works (issue #241): long enough to open the window and use Touch ID, short for a copy. */
@@ -44,6 +44,11 @@ export const PASSKEY_ONLY = 'This needs a passkey, or this computer\'s own scree
 export const ENROL_LINK_GONE = 'This passkey link is not valid any more. Make a new one from the device that asked for it.';
 export const ALREADY_HAS_PASSKEY = 'This device already has its passkey.';
 export const PASSKEY_WINDOW_PASSED = 'A passkey can only be set up in the 10 minutes after pairing. Pair this device again from Settings on the computer.';
+/**
+ * A device paired through a link sets up its passkey only once this computer allowed it (Fluffy-Fluffy-and-Bouncy/
+ * Project-Ledung#498): on its own screen, or from a phone paired with it, with that phone's passkey.
+ */
+export const PASSKEY_NEEDS_ALLOW = 'A passkey for this device needs that computer\'s yes first: press Allow passkey there, on this device\'s row in Settings or its card in Waiting for you (a phone paired with it can use the card). Then set it up here within 10 minutes.';
 /** What a sign link (#463) for logging the device on says it signs; the sign page words a log-on by it (#481). */
 export const SIGN_LOG_ON = 'Log this device on';
 /**
@@ -118,9 +123,7 @@ export class Passkeys {
 
   /** A new enrol code for this device, while it may still set up its passkey; any earlier one of it stops working. */
   enrolCode(device: Device): { code: string; expiresAt: number } {
-    if (!this.devices.mayRegisterPasskey(device)) {
-      throw new PasskeyError(device.credentialId ? ALREADY_HAS_PASSKEY : PASSKEY_WINDOW_PASSED);
-    }
+    if (!this.devices.mayRegisterPasskey(device)) throw new PasskeyError(this.whyNoPasskey(device));
     const at = this.now();
     for (const [c, e] of this.enrolCodes) if (e.deviceId === device.id || e.expiresAt <= at) this.enrolCodes.delete(c);
     const code = crypto.randomBytes(24).toString('base64url');
@@ -141,10 +144,14 @@ export class Passkeys {
     return this.devices.get(e.deviceId);
   }
 
+  /** Why this device may not set up a passkey now: it has one, it waits for this computer's yes (or that ran out), or its time passed. */
+  private whyNoPasskey(device: Device): string {
+    if (device.credentialId) return ALREADY_HAS_PASSKEY;
+    return throughLink(device) ? PASSKEY_NEEDS_ALLOW : PASSKEY_WINDOW_PASSED;
+  }
+
   async registrationOptions(device: Device): Promise<PublicKeyCredentialCreationOptionsJSON> {
-    if (!this.devices.mayRegisterPasskey(device)) {
-      throw new PasskeyError(device.credentialId ? ALREADY_HAS_PASSKEY : PASSKEY_WINDOW_PASSED);
-    }
+    if (!this.devices.mayRegisterPasskey(device)) throw new PasskeyError(this.whyNoPasskey(device));
     const challenge = this.issue(device.id, 'register', '');
     return generateRegistrationOptions({
       rpName: 'Ledung', rpID: this.rpID, userName: device.name, userID: new TextEncoder().encode(device.id), challenge,
