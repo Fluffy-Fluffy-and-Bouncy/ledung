@@ -77,6 +77,11 @@ export interface Device {
   /** The id of the link it was paired through (issue #313); null: paired here, or before links kept it. */
   pairedViaLink: string | null;
   /**
+   * Paired through a link: when this computer's own screen, or a phone with its passkey, allowed it to set up its
+   * passkey (Fluffy-Fluffy-and-Bouncy/Project-Ledung#498); null while not allowed. Unused for a device paired here.
+   */
+  passkeyAllowedAt: number | null;
+  /**
    * The cookie value byCookie found it by, for that one request (never stored): a renewal seals the new value with it,
    * and an old value whose renewal's answer looks lost opens the sealed one again (issue #468). Null otherwise.
    */
@@ -124,7 +129,8 @@ function toDevice(r: Row): Device {
     passkeyAt: r.passkey_at == null ? null : Number(r.passkey_at),
     kind: r.kind === 'computer' || r.kind === 'browser' ? r.kind : 'phone', partitioned: !!r.partitioned,
     loggedOnAt: r.logged_on_at == null ? null : Number(r.logged_on_at), cookieAt: r.cookie_at == null ? null : Number(r.cookie_at),
-    pairedVia: r.paired_via ?? null, pairedViaLink: r.paired_via_link ?? null, presented: null, renewalWaiting: false,
+    pairedVia: r.paired_via ?? null, pairedViaLink: r.paired_via_link ?? null,
+    passkeyAllowedAt: r.passkey_allowed_at == null ? null : Number(r.passkey_allowed_at), presented: null, renewalWaiting: false,
   };
 }
 
@@ -222,6 +228,14 @@ export interface LinkRef {
  * link is gone: unlinking, or a crash that lost the links (#460), and linking again makes a new link id, and its tab
  * paired through the old link was never covered by the new link's trust (issue #462).
  */
+/**
+ * Paired through a link (issue #273): a computer device whose pairing code a linked computer asked for, not made here.
+ * Only a computer, as pairedLink: a link pairs nothing else.
+ */
+export function throughLink(d: Pick<Device, 'kind' | 'pairedVia' | 'pairedViaLink'>): boolean {
+  return d.kind === 'computer' && (d.pairedVia !== null || d.pairedViaLink !== null);
+}
+
 export function pairedLink<L extends LinkRef>(device: Pick<Device, 'kind' | 'pairedVia' | 'pairedViaLink'>, links: readonly L[]): L | null {
   if (device.kind !== 'computer') return null;
   if (device.pairedViaLink !== null) {
@@ -623,9 +637,30 @@ export class Devices {
     return until;
   }
 
-  /** May this device still register its passkey: none yet, and within the window after pairing. */
+  /**
+   * May this device still register its passkey: none yet, and within the window after pairing. A device paired through
+   * a link only within the window after this computer allowed it (Fluffy-Fluffy-and-Bouncy/Project-Ledung#498): its
+   * pairing was asked for by the other computer, so this one's own screen, or a phone with its passkey, says yes first.
+   */
   mayRegisterPasskey(d: Device): boolean {
-    return !d.credentialId && this.now() - d.createdAt < PASSKEY_WINDOW_MS;
+    if (d.credentialId) return false;
+    if (!throughLink(d)) return this.now() - d.createdAt < PASSKEY_WINDOW_MS;
+    return d.passkeyAllowedAt !== null && this.now() - d.passkeyAllowedAt < PASSKEY_WINDOW_MS;
+  }
+
+  /** A device paired through a link with no passkey yet, which waits for this computer to allow one. */
+  passkeyWaitsForAllow(d: Device): boolean {
+    return throughLink(d) && !d.credentialId && !this.mayRegisterPasskey(d);
+  }
+
+  /**
+   * This computer allows a live device paired through a link, with no passkey yet, to set one up in the next
+   * PASSKEY_WINDOW_MS (Fluffy-Fluffy-and-Bouncy/Project-Ledung#498). False for any other device.
+   */
+  allowPasskey(id: string): boolean {
+    const d = this.get(id);
+    if (!d || !throughLink(d) || d.credentialId) return false;
+    return Number(this.db.prepare('UPDATE devices SET passkey_allowed_at = ? WHERE id = ? AND revoked_at IS NULL AND credential_id IS NULL').run(this.now(), id).changes) > 0;
   }
 
   /** Stores the device's passkey, only if it has none (the check and the write are one statement). */

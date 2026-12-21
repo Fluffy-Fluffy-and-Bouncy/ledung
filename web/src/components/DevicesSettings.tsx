@@ -2,7 +2,7 @@
 // Project-Ledung#482). On this computer: the browsers signed in here, and pairing a phone with a one-time link and QR code
 // (10 minutes, used once); each one renamed and removed here. Through the public name: this device only, and setting
 // up its passkey in the minutes after pairing; devices are managed on the computer.
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { api, type DeviceInfo } from '../api.ts';
 import { pairQrText, qrModules } from './qr.ts';
 import { browserPushSupport, framedPushNote, pushIsOn, pushOff, pushOn } from '../push.ts';
@@ -41,14 +41,14 @@ export function DevicesSettings({ run, linked = false }: { run: (action: () => P
     <section>
       <h3>Browsers and phones</h3>
       {here.remote ? (
-        <ThisDevice device={here.device} mayAddPasskey={here.mayAddPasskey} unlockedUntil={here.unlockedUntil} linked={linked} run={run} onChange={() => api.thisDevice().then(setHere)} />
+        <ThisDevice device={here.device} mayAddPasskey={here.mayAddPasskey} passkeyNeedsAllow={here.passkeyNeedsAllow === true} unlockedUntil={here.unlockedUntil} linked={linked} run={run} onChange={() => api.thisDevice().then(setHere)} />
       ) : <PairedDevices run={run} />}
     </section>
   );
 }
 
 export function ThisDevice(props: {
-  device: DeviceInfo; mayAddPasskey: boolean; unlockedUntil: number | null; linked: boolean;
+  device: DeviceInfo; mayAddPasskey: boolean; passkeyNeedsAllow?: boolean; unlockedUntil: number | null; linked: boolean;
   run: (action: () => Promise<unknown>) => Promise<void>; onChange: () => void;
 }) {
   const { device, unlockedUntil } = props;
@@ -87,6 +87,8 @@ export function ThisDevice(props: {
           {!unlocked && <button onClick={() => void props.run(async () => { await api.unlockDevice(); props.onChange(); })}>Unlock</button>}
           {inFrame() ? <FramedPush linked={props.linked} /> : <PushSwitch run={props.run} onChange={props.onChange} />}
         </>
+      ) : props.passkeyNeedsAllow ? (
+        <AwaitAllow onChange={props.onChange} />
       ) : props.mayAddPasskey && inFrame() ? (
         <EnrolInWindow run={props.run} onChange={props.onChange} />
       ) : props.mayAddPasskey ? (
@@ -98,6 +100,28 @@ export function ThisDevice(props: {
         <p className="muted">No passkey: this device can only look; changes wait for the computer. To add one, pair this device again from Settings on the computer.</p>
       )}
     </>
+  );
+}
+
+/**
+ * A device paired through a link waits for that computer's yes before it sets up its passkey (Fluffy-Fluffy-and-Bouncy/
+ * Project-Ledung#498): on its own screen, or from a phone paired with it. This page checks every 5 seconds, and shows
+ * the set-up as soon as the yes is there.
+ */
+function AwaitAllow({ onChange }: { onChange: () => void }) {
+  // Kept in a ref: the parent hands a new function each render, which must not restart the 5 seconds (self-check).
+  const changed = useRef(onChange);
+  changed.current = onChange;
+  useEffect(() => {
+    const t = setInterval(() => {
+      api.thisDevice().then((d) => {
+        if (d.remote && d.mayAddPasskey) changed.current();
+      }, () => {});
+    }, 5000);
+    return () => clearInterval(t);
+  }, []);
+  return (
+    <p className="muted">No passkey yet: this device can only look. It was paired through the link, so the computer it shows says yes first: press <b>Allow passkey</b> there, on its own screen: on this device's row in Settings → Remote & devices, or on its card in Waiting for you, which a phone paired with it can use too. Then set up the passkey here within 10 minutes.</p>
   );
 }
 
@@ -208,6 +232,10 @@ function DeviceRow({ device, facts, here, run, onChange }: {
         </span>
       ) : (
         <span className="device-actions">
+          {device.pairedVia !== null && !device.passkey && (
+            // Paired through a link (Fluffy-Fluffy-and-Bouncy/Project-Ledung#498): its passkey waits for a yes here.
+            <button className="small" title="Lets it set up its passkey in the next 10 minutes" onClick={() => void run(async () => { await api.allowDevicePasskey(device.id); await onChange(); })}>Allow passkey</button>
+          )}
           <button className="small" onClick={() => setName(device.name)}>Rename</button>
           <button className="small" title={here ? 'Signs this browser out' : 'Signs it out at once and closes its open pages'} onClick={() => (here ? setAsking(true) : remove())}>Remove</button>
         </span>

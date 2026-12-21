@@ -29,7 +29,7 @@ B lets A's **own screen** stand in for the passkey. Where B would ask the frame 
 - **1a (recommended): on B, the computer being acted on, per linked computer: "Trust A's own screen".** B is the one loosening its rules, so B says so. Set in B's Settings → Linked computers, on B's own screen, **or from a phone with that phone's passkey signature** (one Face ID), so a headless Mac can be set from the phone once. Trust is one-way: B trusting A does not make A trust B; Martin ticks it on each computer he wants to act on.
   - Cost: one setting per computer pair; for a headless Mac, one phone signature or one screen-sharing visit.
 - **1b: on A, the trusted computer only; B takes A's word over the link.** One switch on A covers all its linked computers.
-  - Cost: whoever holds A's link key (a compromised A, a leaked `links.json`) can make itself trusted everywhere and then decide sensitive prompts on every linked computer. Today a leaked link key reaches managers and read-only pairings, not sensitive prompts.
+  - Cost: whoever holds A's link key (a compromised A, a leaked `links.json`) can make itself trusted everywhere and then decide sensitive prompts on every linked computer. Today a leaked link key reaches managers and read-only pairings, not sensitive prompts: a device paired through a link sets up a passkey only after the computer it is paired with says yes on its own screen or from a phone with its passkey (Fluffy-Fluffy-and-Bouncy/Project-Ledung#498).
 - **1c: both: A asks, B confirms.** Cost: the same confirm on B as 1a, plus a request step on A; more to build (~1 h more), little more safety than 1a.
 
 ## Choice 2: what trust covers
@@ -91,5 +91,6 @@ About 3–4 h of session time for 1a/2a/3a/4a, then review.
 - **"With a key on the tab"**, read as a key mark: a 🔑 after the computer's name on its tab, with the tooltip "<name> trusts this computer's screen: changes from here need no passkey there". The bar above the frame in mockup 2 was not built; the key says it. If "a key on the tab" meant something else, that is a change on top.
 - A phone sees each link's name and trust only (`GET /api/link-trust`), to set it with its passkey; the full list stays on the computer itself.
 - The notice in Waiting for you when trust is set from a phone (choice 5, last bullet) was not built: a follow-up if wanted.
-- Removing trust, and unlinking, log the frame off at once.
+- Removing trust logs the frame off at once. Unlinking, from either side, removes the frame's device and every other device paired through that link, trusted or not (Fluffy-Fluffy-and-Bouncy/Project-Ledung#498); a tab that should come back pairs again.
+- A frame paired through the link sets up a passkey of its own only after B says yes (**Allow passkey**, on B's own screen or from a phone with its passkey; Fluffy-Fluffy-and-Bouncy/Project-Ledung#498). A trusted frame needs no passkey for what trust covers; it needs that yes only for the passkey-only changes, which B's own screen or a phone can make anyway.
 - A tab paired before this change has no link id on its device row; it counts by the link's name, when only one link has that name.

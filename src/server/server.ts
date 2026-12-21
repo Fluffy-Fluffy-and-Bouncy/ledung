@@ -94,6 +94,8 @@ const WAITING_POLL_MS = 30_000;
 const WAITING_PUSH_MS = 1000;
 /** Logged once, the first time a late answer after close is let go (#463). */
 let exercised463 = false;
+/** Logged once per run (Fluffy-Fluffy-and-Bouncy/Project-Ledung#498): unlinking removed devices paired through the link. */
+let exercised498 = false;
 /** Logged once, the first time a video goes out by Range (#520). */
 let exercised520 = false;
 
@@ -142,6 +144,14 @@ const NOT_SIGNED_IN_PAGE = PAGE_BRAND() + '<h1>Not signed in</h1><p>This browser
 const PAIR_AFTER = '<div class="facts"><h3>After pairing</h3><ul><li>This device can look at Ledung right away.</li>'
   + `<li>To make changes, set up its passkey in Settings within ${minutes(PASSKEY_WINDOW_MS)} minutes, then log on.</li>`
   + '<li>You can remove it any time in Settings → Phones on the computer.</li></ul></div>';
+/**
+ * The same for a browser paired through a link (Fluffy-Fluffy-and-Bouncy/Project-Ledung#498): its passkey waits for
+ * this computer's yes, on its own screen or from a phone paired with it.
+ */
+const PAIR_AFTER_LINK = '<div class="facts"><h3>After pairing</h3><ul><li>This browser can look at Ledung right away.</li>'
+  + '<li>To make changes it needs a passkey. This computer says yes first: <b>Allow passkey</b> on its row in Settings → Remote & devices, or on the pairing\'s card in Waiting for you, which a phone paired with this computer can use too.</li>'
+  + `<li>Then set up the passkey in Settings within ${minutes(PASSKEY_WINDOW_MS)} minutes, and log on.</li>`
+  + '<li>Unlinking the computers removes it.</li></ul></div>';
 /** After pairing (issue #466): what comes next, on the page that says this browser is paired. */
 const PAIRED_NEXT = '<p>Next, set up its passkey in Settings, so it can make changes and not only look.</p><p><a href="/#/settings">Go on to Settings</a></p>';
 
@@ -1167,6 +1177,7 @@ export class LedungServer {
         case '/link/unlink': {
           const computer = from();
           this.untrust(computer.id);
+          this.removeLinkDevices(computer.id);
           linked.dropped(computer.id);
           answer = { ok: true };
           break;
@@ -1543,6 +1554,25 @@ export class LedungServer {
     this.setLinkPairings(pairings.slice(0, LINK_PAIRINGS_KEPT));
   }
 
+  /** A device paired through a link was allowed its passkey: its card says until when, and the pages are told. */
+  private markPairingAllowed(deviceId: string): void {
+    const pairings = this.linkPairings();
+    const card = pairings.find((p) => p.device?.id === deviceId);
+    if (!card) return;
+    card.passkeyAllowedUntil = (this.opts.now?.() ?? Date.now()) + PASSKEY_WINDOW_MS;
+    this.setLinkPairings(pairings);
+  }
+
+  /** A device paired through a link set up its passkey: its card says so, and offers no yes any more. */
+  private markPairingPasskey(deviceId: string): void {
+    const pairings = this.linkPairings();
+    const card = pairings.find((p) => p.device?.id === deviceId);
+    if (!card) return;
+    card.passkeySet = true;
+    delete card.passkeyAllowedUntil;
+    this.setLinkPairings(pairings);
+  }
+
   /** The pairing cards still worth showing: read so, a card that cleared itself is never counted or shown (issue #412). */
   private linkPairings(): LinkPairingInfo[] {
     return this.storedLinkPairings().filter((p) => this.pairingLive(p));
@@ -1616,7 +1646,27 @@ export class LedungServer {
    */
   private unlinkComputer(id: string): LinkedComputer | null {
     this.untrust(id);
+    this.removeLinkDevices(id);
     return this.requireLinked().remove(id);
+  }
+
+  /**
+   * A link ends, from either side: every device paired through it is removed, trusted link or not
+   * (Fluffy-Fluffy-and-Bouncy/Project-Ledung#498), so nothing that link made stays behind it. Read while the link is
+   * still listed, as pairedThrough matches devices against the links there are.
+   */
+  private removeLinkDevices(linkId: string): void {
+    const links = this.linked?.list() ?? [];
+    if (!links.some((l) => l.id === linkId)) return;
+    const devices = this.devices.pairedThrough(linkId, links);
+    for (const device of devices) this.revokeDevice(device.id);
+    if (devices.length) {
+      console.log(`Linked computers: unlinking removed ${devices.length} device${devices.length === 1 ? '' : 's'} paired through that link.`);
+      if (!exercised498) {
+        exercised498 = true;
+        exercisedLine('EXERCISED #498 (Project-Ledung) unlinking removed the devices paired through the link');
+      }
+    }
   }
 
   private requireLinked(): LinkedComputers {
@@ -1680,7 +1730,7 @@ export class LedungServer {
       const via = this.devices.codeVia(code);
       const name = via ? viaName(via) : 'Phone';
       return page(200, PAGE_BRAND('pairing') + '<h1>Pair this device with Ledung</h1><p>Give it a name you\'ll recognise in Settings → Phones.</p>'
-        + form(code!, name) + PAIR_AFTER);
+        + form(code!, name) + (via ? PAIR_AFTER_LINK : PAIR_AFTER));
     }
     if (req.method !== 'POST') throw new HttpError(405, 'Method not allowed.');
     if (!this.guard.originAllowed(req)) throw new HttpError(403, 'Requests must come from Ledung\'s own page.');
@@ -2055,6 +2105,20 @@ export class LedungServer {
         this.setLinkPairings(this.linkPairings().filter((p) => p.id !== card.id));
         return;
       }
+      // Allow a device paired through a link to set up its passkey in the next 10 minutes (Fluffy-Fluffy-and-Bouncy/
+      // Project-Ledung#498): the pairing was asked for by the other computer, so this computer says yes first. On its
+      // own page, or from a phone with its passkey for this very request; never from a computer's frame, trusted or
+      // not, and never with a vouch (as trust itself, links/:id/trust).
+      case 'POST devices/:id/allow-passkey': {
+        const device = this.guard.isPublic(req) ? this.guard.deviceOf(req) : null;
+        if (this.guard.isPublic(req) && device?.kind !== 'phone') throw new HttpError(403, 'A passkey for a device paired through a link is allowed on this computer\'s own screen, or from a phone with its passkey.');
+        await this.requirePasskeyPage(req, url);
+        const target = this.devices.get(decodeURIComponent(id));
+        if (!target || !this.devices.allowPasskey(target.id)) throw new HttpError(400, 'That is not a device paired through a link that still needs its passkey.');
+        console.log(`Devices: "${target.name}", paired through the link from ${target.pairedVia ?? 'a linked computer'}, may set up its passkey for ${minutes(PASSKEY_WINDOW_MS)} minutes (allowed ${device ? `from ${device.name}` : 'here'}).`);
+        this.markPairingAllowed(target.id);
+        return { until: (this.opts.now?.() ?? Date.now()) + PASSKEY_WINDOW_MS };
+      }
       case 'POST links/:id/remove':
         this.requireLocal(req, LINKED_HERE);
         if (!this.unlinkComputer(decodeURIComponent(id))) throw new HttpError(400, 'No such linked computer.');
@@ -2076,6 +2140,8 @@ export class LedungServer {
         if (!device) return { remote: false };
         return {
           remote: true, device: deviceView(device), mayAddPasskey: this.devices.mayRegisterPasskey(device),
+          // Paired through a link: its passkey waits for this computer's yes (Fluffy-Fluffy-and-Bouncy/Project-Ledung#498).
+          passkeyNeedsAllow: this.devices.passkeyWaitsForAllow(device),
           unlockedUntil: this.passkeys?.unlockedUntil(device.id) ?? null,
         };
       }
@@ -2142,6 +2208,8 @@ export class LedungServer {
         if (!this.pageKeyMatches(req, device.id)) throw new HttpError(403, 'Only Ledung\'s open page can do this.');
         const body = await readJson(req);
         await passkeyCall(() => passkeys.register(device, body.response));
+        // Its pairing card, if any, no longer offers Allow passkey (Fluffy-Fluffy-and-Bouncy/Project-Ledung#498).
+        this.markPairingPasskey(device.id);
         return deviceView(this.devices.get(device.id)!);
       }
       // A challenge for one request the page is about to send: its method, path and exact body (requirePage).

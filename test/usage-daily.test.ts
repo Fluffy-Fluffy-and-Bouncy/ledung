@@ -203,7 +203,7 @@ test('a database from before the unpriced count has it filled from its calls at 
     CREATE TRIGGER usage_daily_insert AFTER INSERT ON usage BEGIN SELECT 1; END;
     CREATE TRIGGER usage_daily_update AFTER UPDATE ON usage BEGIN SELECT 1; END;
     CREATE TRIGGER usage_daily_delete AFTER DELETE ON usage BEGIN SELECT 1; END;
-    PRAGMA user_version = ${version - 10};`);
+    PRAGMA user_version = ${version - 11};`);
   db.close();
   db = openDatabase(file);
   assert.deepEqual(dailyRows(db), kept);
