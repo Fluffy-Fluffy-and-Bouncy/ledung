@@ -69,9 +69,19 @@ npm removes publishing with a token in January 2027, so `ledung` is published fr
 - **A dry run** of either: `-f dry_run=true`. It checks, builds and packs on the runner and prints what it would publish. `npm run publish:dev -- --dry-run` on a computer does the same locally.
 - **When the changelog commit doesn't reach main** after a publish, the run keeps it as a patch in its `unpushed-changelog-commit` artifact; apply it on main with `git am` and push it.
 
-**Sessions do all of it but the owner's 2FA approvals** (Martin, 2026-12-18, Ledung question #2781: "a — Sessions do everything but one 2FA approval"; the setup below turned out to need two, issue #746). The manager starts every run with `gh workflow run`: dry runs and dev ships as before, and a public release on an owner's word (its `gh` signs in as an owner, so the owner check passes).
+**Each run waits in the `npm-publish` environment until an owner approves it** (Fluffy-Fluffy-and-Bouncy/Project-Ledung#484). The publish job names the GitHub environment `npm-publish`, and GitHub, not a step in the workflow file, decides whether it may run:
 
-The one-time setup, telling npm to trust this workflow, is the manager's too, with the approvals of the owner of the npm account. It was done on 2026-12-18 and is needed again only if the trust is removed or the workflow file is renamed. npm refuses it with a bypass-2FA token ("Granular Access Tokens (GAT) with the bypass 2FA option are not supported", `npm help trust`), so it needs that person's own sign-in. The manager runs it on a computer with npm 11.15 or newer.
+- **Only `main` may deploy to it.** The environment's deployment branches are limited to `main`, so a run started on any other branch is refused before the job starts; the workflow's own "main only" step stays as a second line.
+- **An owner approves each run**: the environment's required reviewers are the owners, Martin and FFBuddha, with "Prevent self-review" on, so the account that started a run can't approve it. The run page shows "Waiting for review"; the other owner opens it, Review deployments, ticks `npm-publish` and approves. Dry runs wait too: the whole job is in the environment.
+- **Administrators can't skip it**: "Allow administrators to bypass configured protection rules" is off, since both owners are administrators of the repository and sessions sign in as one.
+- **npm trusts only runs in that environment**: the trusted publisher entry names the repository, `publish.yml` and the environment `npm-publish`, so a run outside it gets no publish from npm.
+- **The owners review changes to `.github/`** (`.github/CODEOWNERS`), where the workflow and this file live.
+
+These are settings in the repository's Settings → Environments and on npmjs.com, not in any file; this section is their record.
+
+**Sessions do all of it but the owners' approvals** (Martin, 2026-12-18, Ledung question #2781: "a — Sessions do everything but one 2FA approval"; the setup below turned out to need two, issue #746). The manager starts every run with `gh workflow run`: dry runs and dev ships as before, and a public release on an owner's word (its `gh` signs in as an owner, so the owner check passes). Then the run waits for an owner's approval in the environment, as above.
+
+The one-time setup, telling npm to trust this workflow, is the manager's too, with the approvals of the owner of the npm account. It was done on 2026-12-18 and is needed again only if the trust is removed, or the workflow file or the environment is renamed. To add the environment to the existing entry, edit it on npmjs.com (the package's Settings → Trusted publishing, Environment `npm-publish`); a new entry made with the block below names it already. npm refuses it with a bypass-2FA token ("Granular Access Tokens (GAT) with the bypass 2FA option are not supported", `npm help trust`), so it needs that person's own sign-in. The manager runs it on a computer with npm 11.15 or newer.
 
 **Run it as one file, under a pseudo-terminal, in the background** (issue #746). A session's shell has no terminal, and with none npm doesn't wait for a two-factor approval in the browser: `npm trust` fails with `EOTP` ("This operation requires a one-time password"), as the first try on 2026-12-18 did. `script` gives the block a terminal. One file in one call also keeps the block's variables together: a session's shell keeps none from one call to the next, so steps split over calls would sign in to a temporary file and then run `npm trust` and `npm logout` without it, leaving the sign-in behind (code review of PR #741). The block keeps npm's settings in a temporary folder, and signs out and deletes that folder when it ends, failed or not. Save it to a file, `trust-setup.sh` here:
 
@@ -79,7 +89,7 @@ The one-time setup, telling npm to trust this workflow, is the manager's too, wi
 D=$(mktemp -d); export NPM_CONFIG_USERCONFIG="$D/npmrc"
 trap 'npm logout; rm -rf "$D"' EXIT
 npm login --auth-type=web --browser=false &&
-  npm trust github ledung --repo Fluffy-Fluffy-and-Bouncy/ledung --file publish.yml --allow-publish --yes --browser=false
+  npm trust github ledung --repo Fluffy-Fluffy-and-Bouncy/ledung --file publish.yml --env npm-publish --allow-publish --yes --browser=false
 ```
 
 and run it in the background, because npm waits for each approval:
@@ -93,9 +103,9 @@ and run it in the background, because npm waits for each approval:
 2. **The trust step's own link**, "Authenticate your account at:", from `npm trust`: the owner opens it and approves again. Ticking "skip for the next 5 minutes" at the first approval might spare this one; that has not been seen.
 
 - It worked when the output says "Trust configuration created successfully for ledung". The block's output ends with npm's "logged out" line.
-- Don't add `npm trust list ledung` to check: it asks for a third approval. If the owner wants to see the entry, it is a GitHub Actions entry for `Fluffy-Fluffy-and-Bouncy/ledung` and `publish.yml` (no environment), and listing it costs that third approval.
+- Don't add `npm trust list ledung` to check: it asks for a third approval. If the owner wants to see the entry, it is a GitHub Actions entry for `Fluffy-Fluffy-and-Bouncy/ledung` and `publish.yml`, environment `npm-publish`, and listing it costs that third approval.
 
-Then the manager starts a dry run, then a real dev ship, and checks `npm view ledung dist-tags` shows the new X.Y on `dev` with `latest` unchanged and the changelog commit is on main. The first dev ship from Actions went through on 2026-12-18 (ledung 7.11.0, run 50321897650; the #75 play check, https://github.com/Fluffy-Fluffy-and-Bouncy/ledung/issues/75#issuecomment-7844560074), so Actions is now the only way dev builds are published; the token route on a computer is no longer used. The "disallow tokens" switch in the package's publishing settings was kept off while that route stayed; whether to turn it on now is the npm account owner's call.
+Then the manager starts a dry run, then a real dev ship, and checks `npm view ledung dist-tags` shows the new X.Y on `dev` with `latest` unchanged and the changelog commit is on main. The first dev ship from Actions went through on 2026-12-18 (ledung 7.11.0, run 50321897650; the #75 play check, https://github.com/Fluffy-Fluffy-and-Bouncy/ledung/issues/75#issuecomment-7844560074), so Actions is now the only way dev builds are published; the token route on a computer is no longer used. The "disallow tokens" switch in the package's publishing settings was kept off while that route stayed; with the token route gone it is to be switched on, so only the trusted workflow can publish (Fluffy-Fluffy-and-Bouncy/Project-Ledung#484), which takes the npm account owner's two-factor approval.
 
 ## Layout
 

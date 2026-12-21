@@ -1,0 +1,3 @@
+# The owners review every change to the workflows and to this file: the Publish workflow is what npm trusts to
+# publish `ledung` (Fluffy-Fluffy-and-Bouncy/Project-Ledung#484; docs/development.md, "Publishing from GitHub Actions").
+/.github/ @Magto @FFBuddha

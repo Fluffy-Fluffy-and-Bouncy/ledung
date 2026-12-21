@@ -42,6 +42,11 @@ jobs:
     # macOS, where dev builds were published from until now (magto-mini) and where CI's weekly run checks.
     runs-on: macos-latest
     timeout-minutes: 30
+    # GitHub, not a step in this file, decides whether the job may run: the environment's own settings allow only
+    # main to deploy to it and hold each run for an owner's approval, and npm trusts only runs in this environment
+    # (Fluffy-Fluffy-and-Bouncy/Project-Ledung#484; docs/development.md, "Publishing from GitHub Actions"). The steps'
+    # own checks below stay as a second line. Once npm's trust names the environment, a run outside it can't publish.
+    environment: npm-publish
     permissions:
       # The changelog commit is pushed to main.
       contents: write

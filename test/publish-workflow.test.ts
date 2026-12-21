@@ -78,6 +78,45 @@ test('a public release is started only by an owner, Martin or FFBuddha, and anyo
 });
 
 /**
+ * The GitHub environment the publish job runs in, or null (Fluffy-Fluffy-and-Bouncy/Project-Ledung#484): read from the
+ * job's own keys only, between `  publish:` and its `    steps:`, so one on another job or inside a step doesn't count.
+ * Both a bare name and the `name:` form GitHub takes are read.
+ */
+function publishEnvironment(text: string): string | null {
+  const lines = text.split(/\r?\n/).map((l) => l.replace(/(^|\s)#.*$/, ''));
+  const start = lines.findIndex((l) => /^ {2}publish:$/.test(l));
+  if (start < 0) return null;
+  const end = lines.findIndex((l, i) => i > start && /^ {4}steps:$/.test(l));
+  const job = lines.slice(start + 1, end < 0 ? undefined : end);
+  const at = job.findIndex((l) => /^ {4}environment:/.test(l));
+  if (at < 0) return null;
+  const bare = /^ {4}environment:\s*['"]?([\w-]+)['"]?\s*$/.exec(job[at] ?? '');
+  if (bare) return bare[1] ?? null;
+  const named = /^ {6}name:\s*['"]?([\w-]+)['"]?\s*$/.exec(job[at + 1] ?? '');
+  return named?.[1] ?? null;
+}
+
+test('the publish job runs in the npm-publish environment, so GitHub decides which branch and whose approval let it run', () => {
+  // The probe reads an environment where there is one, both forms, and none where it sits on a step or is missing.
+  const job = (key: string) => `jobs:\n  publish:\n    runs-on: macos-latest\n${key}    steps:\n      - run: x\n`;
+  assert.equal(publishEnvironment(job('    environment: npm-publish\n')), 'npm-publish');
+  assert.equal(publishEnvironment(job('    environment:\n      name: npm-publish\n')), 'npm-publish');
+  assert.equal(publishEnvironment(job('')), null);
+  assert.equal(publishEnvironment(`jobs:\n  publish:\n    runs-on: x\n    steps:\n      - run: x\n        environment: npm-publish\n`), null);
+  // The name docs/development.md tells the owners to create and npm's trust entry names.
+  assert.equal(publishEnvironment(workflow), 'npm-publish');
+  const docs = fs.readFileSync(path.join(root, 'docs', 'development.md'), 'utf8');
+  assert.match(docs, /--env npm-publish/);
+});
+
+test('the owners review changes to the workflows', () => {
+  const owners = fs.readFileSync(path.join(root, '.github', 'CODEOWNERS'), 'utf8');
+  const rule = owners.split(/\r?\n/).find((l) => /^\/\.github\/\s/.test(l));
+  assert.ok(rule, 'a CODEOWNERS rule for /.github/');
+  assert.deepEqual(rule.split(/\s+/).slice(1).sort(), ['@FFBuddha', '@Magto']);
+});
+
+/**
  * Why a failed gate would not stop the publish (test review of PR #741): any key on the job or on a step up to and
  * including the publish that lets a failure pass or skips a step (`continue-on-error`, or an `if:`, such as
  * `inputs.channel == 'dev'` on the gate or `always()` on the publish). Empty when the gate holds.
