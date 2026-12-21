@@ -94,8 +94,6 @@ const WAITING_POLL_MS = 30_000;
 const WAITING_PUSH_MS = 1000;
 /** Logged once, the first time a late answer after close is let go (#463). */
 let exercised463 = false;
-/** Logged once per run (Fluffy-Fluffy-and-Bouncy/Project-Ledung#498): unlinking removed devices paired through the link. */
-let exercised498 = false;
 /** Logged once, the first time a video goes out by Range (#520). */
 let exercised520 = false;
 
@@ -1662,10 +1660,6 @@ export class LedungServer {
     for (const device of devices) this.revokeDevice(device.id);
     if (devices.length) {
       console.log(`Linked computers: unlinking removed ${devices.length} device${devices.length === 1 ? '' : 's'} paired through that link.`);
-      if (!exercised498) {
-        exercised498 = true;
-        exercisedLine('EXERCISED #498 (Project-Ledung) unlinking removed the devices paired through the link');
-      }
     }
   }
 

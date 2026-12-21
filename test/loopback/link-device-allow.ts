@@ -170,7 +170,6 @@ async function main(): Promise<void> {
     check((await pc.api('POST', `links/${linkHere.id}/remove`, {})).status === 200, 'the PC unlinks');
     const after = await look(cookie);
     check(after === 401, 'the tab\'s cookie no longer works', String(after));
-    check(pair.ledungs.pc.output().includes('EXERCISED #498'), 'the PC logged its EXERCISED line (once per run)');
 
     console.log('== 4. Linked again, trusted: a tab paired by itself, logged on by the Mac\'s screen; the Mac unlinks ==');
     await until(async () => (await mac.api('GET', 'links')).json.links.length === 0, 'the Mac to drop its side');
