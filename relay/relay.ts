@@ -935,12 +935,6 @@ export class Relay {
   }
 
   /**
-   * The admin API and enrolment, on the relay's own HTTP port (#237; Martin, question #405, default 2: the admin's
-   * Ledung is not on the server). The admin API needs the admin key (its hash in the config); none set: it is off.
-   * A wrong key or a bad code counts as a failed attempt from that address, as a wrong agent secret does, so
-   * guessing is turned away for the window. Answers are JSON, and every connection carries one request.
-   */
-  /**
    * Runs a listener's work so that nothing it throws, now or later, ends the relay: the connection gets a 500 and
    * the relay logs it and goes on serving every other one (Fluffy-Fluffy-and-Bouncy/Project-Ledung#499).
    */
@@ -983,6 +977,12 @@ export class Relay {
     }
   }
 
+  /**
+   * The admin API and enrolment, on the relay's own HTTP port (#237; Martin, question #405, default 2: the admin's
+   * Ledung is not on the server). The admin API needs the admin key (its hash in the config); none set: it is off.
+   * A wrong key or a bad code counts as a failed attempt from that address, as a wrong agent secret does, so
+   * guessing is turned away for the window. Answers are JSON, and every connection carries one request.
+   */
   private async onApi(req: http.IncomingMessage, res: http.ServerResponse, url: URL): Promise<void> {
     const pathname = url.pathname;
     const forwarded = req.headers['x-forwarded-for'];
