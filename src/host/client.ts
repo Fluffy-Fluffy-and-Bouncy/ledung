@@ -9,7 +9,6 @@ import path from 'node:path';
 import readline from 'node:readline';
 import { PassThrough } from 'node:stream';
 import { hostEntry, userDataDir } from '../platform/paths.ts';
-import { exercisedLine } from '../platform/exercised.ts';
 import { CANNOT_LISTEN, GRACE_MS, hostPipe, NONCE, proofMac, proofMatches, proofNonce, type HostRecord, type HostSpec, type LaunchSpec } from './protocol.ts';
 
 export function hostsDir(): string {
@@ -125,9 +124,6 @@ const HOST_STOP_MS = 120000;
 
 /** How long a host has to prove itself; a real one answers at once. */
 export const PROOF_MS = 15000;
-
-/** EXERCISED Fluffy-Fluffy-and-Bouncy/Project-Ledung#502, once per run. */
-let exercised502 = false;
 
 /**
  * A connection to a host, shaped like the process the Agent SDK expects. Closing it (the SDK's
@@ -249,10 +245,6 @@ export class HostConnection extends EventEmitter {
       } catch {}
       const theirs = typeof answer.nonce === 'string' && NONCE.test(answer.nonce) ? answer.nonce : null;
       if (!this.secret || !theirs || !proofMatches(answer.mac, proofMac(this.secret, 'host', mine, theirs))) return void this.refuse();
-      if (!exercised502) {
-        exercised502 = true;
-        exercisedLine('EXERCISED #502 session host proved itself before Ledung sent anything');
-      }
       socket.write(`#hello ${JSON.stringify({ from: this.lastSeq, proof: proofMac(this.secret, 'ledung', mine, theirs) })}\n`);
       this.trust(reader, socket);
     };
