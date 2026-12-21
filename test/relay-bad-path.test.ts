@@ -61,10 +61,9 @@ test('the relay answers a request path that does not parse with 400, for plain r
   assert.ok(health.endsWith('ok'));
   assert.match(await send(port, plain('/somewhere')), /^HTTP\/1\.1 503 /);
   assert.match(await send(port, upgrade('/somewhere')), /^HTTP\/1\.1 404 /);
-  // Logged as a refusal for each kind, with the one EXERCISED line for the run (once per process: this test runs first).
+  // Logged as a refusal for each kind.
   assert.ok(lines.some((l) => / request refused reason="path does not parse"/.test(l)), lines.join('\n'));
   assert.ok(lines.some((l) => / upgrade refused reason="path does not parse"/.test(l)), lines.join('\n'));
-  assert.equal(lines.filter((l) => l.includes('EXERCISED #499')).length, 1, lines.join('\n'));
 });
 
 test('a throw inside the relay\'s request or upgrade handler answers that connection with an error and the relay goes on serving', T, async () => {

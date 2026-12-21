@@ -497,9 +497,6 @@ function plainResponse(status: number, reason: string, body: string, type = 'tex
   return `HTTP/1.1 ${status} ${reason}\r\nContent-Type: ${type}\r\nContent-Length: ${Buffer.byteLength(body)}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n${body}`;
 }
 
-/** Logged once per run, on the first request whose path does not parse (Fluffy-Fluffy-and-Bouncy/Project-Ledung#499). */
-let exercisedBadPath = false;
-
 /**
  * The request's URL, or null for a path that does not parse, which the relay answers with 400. Never `new URL`
  * here: it throws, and a throw in a listener would end the relay (Fluffy-Fluffy-and-Bouncy/Project-Ledung#499,
@@ -971,10 +968,6 @@ export class Relay {
     socket?.end(plainResponse(400, 'Bad Request', 'The path is not valid.', 'text/plain'));
     const forwarded = req.headers['x-forwarded-for'];
     this.event(`${kind} refused`, { reason: 'path does not parse', from: socket ? this.addressOf(socket, Array.isArray(forwarded) ? forwarded.join(',') : forwarded) : undefined });
-    if (!exercisedBadPath) {
-      exercisedBadPath = true;
-      this.log(`${new Date().toISOString()} EXERCISED #499 relay answered a path that does not parse with 400`);
-    }
   }
 
   /**
