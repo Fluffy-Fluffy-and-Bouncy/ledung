@@ -11,6 +11,7 @@ import { failureReason, ghApiAnswer, PLUGIN_FILES, sessionEnv, type LaunchInput,
 import { GIT_STATE, type GhAnswer, type GitState } from '../sessions/pr-poll.ts';
 import { localShell, type ShellKind, type ShellSpawn } from './shell-run.ts';
 import { SKILL_HEAD_BYTES, type SkillFile } from '../sessions/skills.ts';
+import { copyConversationHere, removeConversationCopyHere } from '../sessions/conversation-copy.ts';
 
 /** The first bytes of a file as text; null when it can't be read. */
 async function readStart(file: string, bytes: number): Promise<string | null> {
@@ -98,6 +99,14 @@ export class LocalRunner implements Runner {
       return text === null ? null : { path: `${f}/SKILL.md`, text };
     }));
     return files.filter((f): f is SkillFile => f !== null);
+  }
+
+  copyConversation(configDir: string | null, from: string, upTo: string, to: string): Promise<boolean> {
+    return copyConversationHere(configDir, from, upTo, to);
+  }
+
+  removeConversationCopy(configDir: string | null, id: string): Promise<void> {
+    return removeConversationCopyHere(configDir, id);
   }
 
   async readProjectFile(relative: string): Promise<string | null> {

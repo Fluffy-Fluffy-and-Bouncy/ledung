@@ -22,6 +22,7 @@ import { FLOW_IN_FOLDER, FLOW_TEXT_FILE } from '../shared/flow.ts';
 import { FileError } from '../sessions/files.ts';
 import { containerFailure, REAL_FN, type ContainerExec } from '../sessions/container-files.ts';
 import { runCappedBytes } from '../sessions/git-read.ts';
+import { checkConversationId, CONTAINER_COPY_SCRIPT, CONTAINER_REMOVE_SCRIPT } from '../sessions/conversation-copy.ts';
 
 const run = promisify(execFile);
 
@@ -190,6 +191,24 @@ export class DockerRunner implements Runner {
     } catch {
       return [];
     }
+  }
+
+  /** In the container, as its user (issue #781): Claude Code's transcripts are there. */
+  async copyConversation(configDir: string | null, from: string, upTo: string, to: string): Promise<boolean> {
+    for (const id of [from, to]) checkConversationId(id);
+    // upTo goes into a grep pattern: a UUID too, as every transcript entry's is.
+    checkConversationId(upTo);
+    try {
+      return (await this.exec(`D=${configFolder(configDir)}; ${CONTAINER_COPY_SCRIPT}`, 60_000, [from, upTo, to])).stdout.includes('copied');
+    } catch (e) {
+      const stderr = String((e as { stderr?: unknown }).stderr ?? '').trim();
+      throw new Error(stderr || (e as Error).message);
+    }
+  }
+
+  async removeConversationCopy(configDir: string | null, id: string): Promise<void> {
+    checkConversationId(id);
+    await this.exec(`D=${configFolder(configDir)}; ${CONTAINER_REMOVE_SCRIPT}`, 30_000, [id]);
   }
 
   async readProjectFile(relative: string): Promise<string | null> {

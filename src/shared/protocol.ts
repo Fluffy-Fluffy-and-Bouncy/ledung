@@ -1802,7 +1802,8 @@ export function parseWatch(text: string): PageEvent | null {
 export interface SideChatMessage {
   id: number;
   at: number;
-  kind: 'simon' | 'claude' | 'tool' | 'note' | 'error';
+  /** 'note': sent to the asker (before #713); 'info': Ledung says something about the side chat (issue #781). */
+  kind: 'simon' | 'claude' | 'tool' | 'note' | 'info' | 'error';
   text: string;
 }
 

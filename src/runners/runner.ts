@@ -48,6 +48,14 @@ export interface Runner {
    * folder, when given), as Claude Code in this session sees them: each one's start. For the skill picker (#300).
    */
   skillFiles(configDir: string | null): Promise<SkillFile[]>;
+  /**
+   * A question's snapshot (issue #781): copies Claude Code conversation `from`, up to and including its entry `upTo`, into
+   * a new conversation `to` next to it, where the session runs (configDir: the account's login folder, as above). False
+   * when `upTo` isn't written yet; throws when there is no such conversation. Ids are UUIDs, checked.
+   */
+  copyConversation(configDir: string | null, from: string, upTo: string, to: string): Promise<boolean>;
+  /** Deletes conversation `id` that copyConversation made: only that id's files. */
+  removeConversationCopy(configDir: string | null, id: string): Promise<void>;
   /** A file inside the project folder (a relative path with "/"), as Claude Code there sees it; null when missing. */
   readProjectFile(relative: string): Promise<string | null>;
   /**
