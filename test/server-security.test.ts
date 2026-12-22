@@ -672,6 +672,12 @@ test('project 3D models (issue #545): the sign-in, this host and the own page, t
     assert.equal(refused.status, 400, bad);
     assert.match(JSON.parse(refused.body).error, why, bad);
   }
+  // The folder chosen in the Files pane: s2 works in wt/, which holds another part.obj than the project folder.
+  const other = `${obj}# in wt\n`;
+  fs.writeFileSync(path.join(projectRoot, 'wt', 'part.obj'), other);
+  for (const [chosen, body] of [['&in=session', other], ['&in=project', obj], ['', other]] as const) {
+    assert.equal((await request({ path: `/api/sessions/s2/model3d?path=part.obj${chosen}`, headers: { cookie: COOKIE } })).body, body, chosen || 'a chat link');
+  }
   // The 3D viewer needed nothing of the page's policy: no blob:, no worker, no WebAssembly, no other source.
   assert.equal(securityHeaders(4317)['Content-Security-Policy'], "default-src 'self'; connect-src 'self' ws://127.0.0.1:4317 ws://localhost:4317; img-src 'self' data:; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'");
 });

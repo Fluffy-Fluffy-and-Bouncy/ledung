@@ -4,7 +4,7 @@
 // WebAssembly: pictures inside a glTF are decoded with createImageBitmap from their bytes, and a file that needs a
 // WebAssembly decoder (Draco, meshopt, Basis) is refused with the reason.
 import {
-  Box3, BufferGeometry, ClampToEdgeWrapping, Color, DoubleSide, Group, LinearFilter, LinearMipmapLinearFilter, LinearMipmapNearestFilter, LoadingManager, Mesh, MeshStandardMaterial,
+  Box3, BufferGeometry, ClampToEdgeWrapping, Color, DoubleSide, Group, LinearFilter, LinearMipmapLinearFilter, LinearMipmapNearestFilter, Loader, LoadingManager, Mesh, MeshStandardMaterial,
   MirroredRepeatWrapping, NearestFilter, NearestMipmapLinearFilter, NearestMipmapNearestFilter, RepeatWrapping, Texture, Vector3, type InstancedMesh, type Material, type Object3D,
 } from 'three';
 import { ThreeMFLoader } from 'three/addons/loaders/3MFLoader.js';
@@ -41,11 +41,16 @@ const tooMuch = (): ModelProblem => new ModelProblem(`This model is too large to
 
 /** The colour of a part whose file gives it none. */
 const PLAIN = '#9db4cc';
+const PLAIN_SURFACE = { roughness: 0.65, metalness: 0.05 };
 
 function plainMaterial(geometry: BufferGeometry): Material {
   const coloured = geometry.hasAttribute('color');
   // Both sides: exported meshes often have some faces wound the wrong way, which would show as holes.
-  return new MeshStandardMaterial({ color: new Color(coloured ? '#ffffff' : PLAIN), vertexColors: coloured, roughness: 0.65, metalness: 0.05, side: DoubleSide });
+  return new MeshStandardMaterial({
+    color: new Color(coloured ? '#ffffff' : PLAIN), vertexColors: coloured, ...PLAIN_SURFACE, side: DoubleSide,
+    // Without directions of its own, each face is lit by its corners.
+    flatShading: !geometry.hasAttribute('normal'),
+  });
 }
 
 function stl(bytes: Bytes): Parsed {
@@ -98,8 +103,11 @@ function threeMf(bytes: Bytes): Parsed {
   manager.setURLModifier(() => WHITE_PIXEL);
   const object = new ThreeMFLoader(manager).parse(bytes.slice().buffer);
   object.traverse((o) => {
-    if (!(o instanceof Mesh) || !(o.material as { map?: Texture | null }).map) return;
-    (o.material as { map: Texture }).map.dispose();
+    if (!(o instanceof Mesh)) return;
+    const { map, name } = o.material as { map?: Texture | null; name: string };
+    // The loader's own material, for a part with no colour, is white and from the front only.
+    if (!map && name !== Loader.DEFAULT_MATERIAL_NAME) return;
+    map?.dispose();
     o.material = plainMaterial(o.geometry as BufferGeometry);
   });
   return { object, up: 'z', unit: UNITS_3MF[unit] ?? 'mm', notes: pictures ? ['The pictures on its surface are not shown.'] : [] };
@@ -113,7 +121,8 @@ interface GltfJson {
   images?: { uri?: string; bufferView?: number; mimeType?: string; name?: string }[];
   textures?: { source?: number; sampler?: number; name?: string; extensions?: Record<string, { source?: number }> }[];
   samplers?: { magFilter?: number; minFilter?: number; wrapS?: number; wrapT?: number }[];
-  meshes?: { primitives: { extensions?: Record<string, unknown> }[] }[];
+  meshes?: { primitives: { attributes?: Record<string, number>; material?: number; extensions?: Record<string, unknown> }[] }[];
+  materials?: object[];
   extensionsRequired?: string[];
   extensionsUsed?: string[];
   asset?: { version?: string };
@@ -222,8 +231,13 @@ export async function oneGlb(json: GltfJson, bin: Bytes | null, read: ReadPart):
   // Draco a file can do without (it is refused before this when it can't): the loader stops at its name alone.
   const DRACO = 'KHR_draco_mesh_compression';
   const extensionsUsed = json.extensionsUsed?.filter((e) => e !== DRACO);
-  const meshes = json.meshes?.map((m) => ({ ...m, primitives: m.primitives.map((p) => ({ ...p, extensions: p.extensions && Object.fromEntries(Object.entries(p.extensions).filter(([e]) => e !== DRACO)) })) }));
-  const text = new TextEncoder().encode(JSON.stringify({ ...json, extensionsUsed, meshes, buffers: length ? [{ byteLength: length }] : undefined, bufferViews: views.length ? views : undefined, images: images.length ? images : undefined, textures }));
+  // A part with no material looks as it does in the other formats; the loader's own is white metal from the front only.
+  const materials = [...(json.materials ?? []), ...[PLAIN, '#ffffff'].map((c) => ({
+    pbrMetallicRoughness: { baseColorFactor: [...new Color(c).toArray(), 1], metallicFactor: PLAIN_SURFACE.metalness, roughnessFactor: PLAIN_SURFACE.roughness }, doubleSided: true,
+  }))];
+  const plain = json.materials?.length ?? 0;
+  const meshes = json.meshes?.map((m) => ({ ...m, primitives: m.primitives.map((p) => ({ ...p, material: p.material ?? (p.attributes?.COLOR_0 === undefined ? plain : plain + 1), extensions: p.extensions && Object.fromEntries(Object.entries(p.extensions).filter(([e]) => e !== DRACO)) })) }));
+  const text = new TextEncoder().encode(JSON.stringify({ ...json, extensionsUsed, materials, meshes, buffers: length ? [{ byteLength: length }] : undefined, bufferViews: views.length ? views : undefined, images: images.length ? images : undefined, textures }));
   const textLength = Math.ceil(text.length / 4) * 4;
   const out = new Uint8Array(12 + 8 + textLength + (length ? 8 + length : 0));
   const view = new DataView(out.buffer);

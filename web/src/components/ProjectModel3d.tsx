@@ -2,9 +2,8 @@
 // #1143: "a — Model files"): STL, 3MF, OBJ, GLB and glTF, with orbit, zoom and pan. three.js comes with it only when a
 // model opens.
 import { useEffect, useRef, useState } from 'react';
-import { ModelProblem, model3dUrl } from '../model3d.ts';
+import { besideModel, ModelProblem, model3dUrl } from '../model3d.ts';
 import type { ModelScene } from '../model3dScene.ts';
-import { dirOf } from './FileViewer.tsx';
 import { imageUrl } from './ProjectImage.tsx';
 
 /** The bytes at `url`, or a ModelProblem with the server's own sentence. */
@@ -35,9 +34,8 @@ export function ProjectModel3d(props: { sessionId: string; path: string; folder?
         const bytes = await bytesOf(model3dUrl(sessionId, path, folder), stop.signal);
         const [{ loadModel, sizeWords }, { showModel }] = await Promise.all([import('../model3dFile.ts'), import('../model3dScene.ts')])
           .catch(() => { throw new ModelProblem("The 3D viewer could not be loaded. Reload the page and open the model again."); });
-        const dir = dirOf(path.replace(/[?#].*$/, ''));
         const model = await loadModel(path, bytes, (relative, kind) => {
-          const beside = `${dir ? `${dir}/` : path.startsWith('/') ? '/' : ''}${encodeURIComponent(relative)}`;
+          const beside = besideModel(path, relative);
           return bytesOf(kind === 'image' ? imageUrl(sessionId, beside, folder) : model3dUrl(sessionId, beside, folder), stop.signal);
         });
         if (stop.signal.aborted || !stage.current) return;

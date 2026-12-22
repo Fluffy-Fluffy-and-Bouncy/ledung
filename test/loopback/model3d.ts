@@ -54,10 +54,11 @@ fs.writeFileSync(path.join(project, 'models', 'picture.3mf'), zipSync({
   '3D/3dmodel.model': text('<model unit="inch" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02" xmlns:m="http://schemas.microsoft.com/3dmanufacturing/material/2015/02"><resources><m:texture2d id="5" path="/3D/Textures/a.png" contenttype="image/png"/><m:texture2dgroup id="6" texid="5"><m:tex2coord u="0" v="0"/><m:tex2coord u="1" v="0"/><m:tex2coord u="0" v="1"/></m:texture2dgroup><object id="1" type="model"><mesh><vertices><vertex x="0" y="0" z="0"/><vertex x="2" y="0" z="0"/><vertex x="0" y="3" z="0"/></vertices><triangles><triangle v1="0" v2="1" v3="2" pid="6" p1="0" p2="1" p3="2"/></triangles></mesh></object></resources><build><item objectid="1"/></build></model>'),
   '3D/Textures/a.png': new Uint8Array(fs.readFileSync(path.join(project, 'models', 'textures', 'checks.png'))),
 }));
+// Each line to its end: a picture that failed adds a note there.
 const MODELS: [string, RegExp][] = [
-  ['gear.stl', /^40 × 40 × 6 \(the file gives no unit\) · 512 triangles/], ['cube-ascii.stl', /^10 × 10 × 10 .* 12 triangles/], ['vase.obj', /^38 × 52 × 38 .* 960 triangles/],
-  ['gears.3mf', /^59\.9 × 40 × 9 mm · 768 triangles/], ['box-ring.glb', /^60 × 112 × 60 mm · 588 triangles/], ['box-ring.gltf', /^60 × 112 × 60 mm · 588 triangles/],
-  ['picture.3mf', /^2 × 3 × 0 in · 1 triangle · .* The pictures on its surface are not shown/],
+  ['gear.stl', /^40 × 40 × 6 \(the file gives no unit\) · 512 triangles · grid 5$/], ['cube-ascii.stl', /^10 × 10 × 10 .* 12 triangles · grid 1$/], ['vase.obj', /^38 × 52 × 38 .* 960 triangles · grid 5$/],
+  ['gears.3mf', /^59\.9 × 40 × 9 mm · 768 triangles · grid 5 mm$/], ['box-ring.glb', /^60 × 112 × 60 mm · 588 triangles · grid 5 mm$/], ['box-ring.gltf', /^60 × 112 × 60 mm · 588 triangles · grid 5 mm$/],
+  ['picture.3mf', /^2 × 3 × 0 in · 1 triangle · .* The pictures on its surface are not shown\.$/],
 ];
 const REFUSED: [string, RegExp][] = [
   ['models/broken.glb', /This GLB file can't be shown: it is damaged or cut short/], ['models/huge.stl', /too large to show \(60\.0 MB; the limit is 50 MB\)/], ['../outside.stl', /Only files inside the project folder can be shown/],
@@ -79,14 +80,25 @@ const problems: string[] = [];
 const asked: string[] = [];
 /** Answers other than the refusals asked for. */
 const other: string[] = [];
+/** Keeps what `page` says went wrong, or that its policy refused. */
+function listen(page: any): void {
+  page.on('console', (m: any) => { if (/content security|refused to|violates/i.test(m.text()) || (m.type() === 'error' && !/Failed to load resource/.test(m.text()))) problems.push(m.text()); });
+  page.on('pageerror', (e: Error) => problems.push(String(e)));
+}
+/** The same listener does see a refusal: the page asks for a blob: address, as three.js's own way with pictures would. */
+async function sees(page: any): Promise<boolean> {
+  const before = problems.length;
+  await page.evaluate(() => fetch(URL.createObjectURL(new Blob(['x']))).catch(() => {}));
+  for (let i = 0; i < 20 && problems.length === before; i++) await page.waitForTimeout(50);
+  return problems.slice(before).some((p) => /blob:.*(content security|violates)/is.test(p));
+}
 async function open(options: object) {
   const own: string[] = [];
   const context = await browser.newContext({ colorScheme: 'dark', ...options });
   await context.addCookies([{ name: 'ledung_auth', value: TOKEN, domain: '127.0.0.1', path: '/' }]);
   const page = await context.newPage();
   page.setDefaultTimeout(20000);
-  page.on('console', (m: any) => { if (/content security|refused to|violates/i.test(m.text()) || (m.type() === 'error' && !/Failed to load resource/.test(m.text()))) problems.push(m.text()); });
-  page.on('pageerror', (e: Error) => problems.push(String(e)));
+  listen(page);
   page.on('response', (r: any) => { if (r.status() >= 400 && !(r.status() === 400 && /\/model3d\?/.test(r.url()))) other.push(`${r.status()} ${new URL(r.url()).pathname}`); });
   page.on('request', (r: any) => { asked.push(r.url()); own.push(r.url()); });
   await page.goto(`http://127.0.0.1:${PORT}/#/s/s1`);
@@ -220,7 +232,7 @@ async function desktopApp(program: string): Promise<void> {
   try {
     const page = await app.firstWindow();
     page.setDefaultTimeout(20000);
-    page.on('console', (m: any) => { if (/content security|refused to|violates/i.test(m.text())) problems.push(`app: ${m.text()}`); });
+    listen(page);
     await page.waitForURL(`http://127.0.0.1:${PORT}/**`);
     await page.evaluate(() => (location.hash = '#/s/s1'));
     for (const [file, line] of MODELS) {
@@ -245,6 +257,7 @@ try {
   // At once: each has a page of its own.
   await Promise.all([formats(), refusals(), phoneWidth(), ...(process.env.ELECTRON ? [desktopApp(process.env.ELECTRON)] : [])]);
   check(problems.length === 0, "no error on the page and nothing refused by its policy", problems.slice(0, 5));
+  check(await sees(await open({})), 'and that check sees a refusal when there is one');
   check(!other.some((o) => /model3d|image|assets/.test(o)), 'every part of the viewer and every file of a model was served', [...new Set(other)]);
 } finally {
   await browser.close();

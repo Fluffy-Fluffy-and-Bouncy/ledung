@@ -10,7 +10,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { build, stop } from 'esbuild';
 import { Window } from 'happy-dom';
-import { MAX_MODEL_BYTES, readProjectModel } from '../src/sessions/files.ts';
+import { MAX_MODEL_BYTES, readProjectImage, readProjectModel } from '../src/sessions/files.ts';
 import { readContainerModel, type ContainerAccess } from '../src/sessions/container-files.ts';
 import { CHATS } from '../src/shared/protocol.ts';
 import { runCappedBytes } from '../src/sessions/git-read.ts';
@@ -31,6 +31,8 @@ const realFetch = globalThis.fetch;
 let fetched: string[] = [];
 /** What the stand-in server answers the model's own address with; null: the fixture of that name. */
 let refusal: string | null = null;
+/** The folder the stand-in server reads from, by the real readers. */
+let served = fixtures;
 /** The pictures decoded, by their first bytes. */
 let decoded: number[][] = [];
 
@@ -63,7 +65,8 @@ before(async () => {
   globalThis.fetch = (async (input: string) => {
     fetched.push(String(input));
     const url = new URL(String(input), 'http://127.0.0.1:4396/');
-    if (/\/model3d$/.test(url.pathname) && !refusal) return new Response(bytesOf(url.searchParams.get('path')!));
+    const reader = refusal ? null : { model3d: readProjectModel, image: readProjectImage }[url.pathname.split('/').at(-1)!];
+    if (reader) return new Response(new Uint8Array(reader(served, url.searchParams.get('path')!).bytes));
     return new Response(JSON.stringify(refusal ? { error: refusal } : { path: 'x', kind: 'text', content: 'some text' }), { status: refusal ? 400 : 200 });
   }) as typeof fetch;
   const out = path.join(dir, 'page.mjs');
@@ -74,7 +77,7 @@ before(async () => {
         "export { FileViewer } from './web/src/components/FileViewer.tsx';",
         "export { isModel3dPath, ModelProblem } from './web/src/model3d.ts';",
         "export * from './web/src/model3dFile.ts';",
-        "export { zipSync } from 'three/addons/libs/fflate.module.js';",
+        "export { unzipSync, zipSync } from 'three/addons/libs/fflate.module.js';",
         "export { createElement, act } from 'react';",
         "export { createRoot } from 'react-dom/client';",
       ].join('\n'),
@@ -157,8 +160,18 @@ test('a model at the 50 MB limit is read and one byte over is refused with the s
 });
 
 test("through a session: the viewer's rules on top, a chat's dot-folders shut, and a container project read in its container", async (t) => {
-  const top = path.join(dir, 'session');
-  const project = path.join(top, 'project');
+  // A home of the test's own, the project in it: on Windows the temp folder is in the real home's AppData, which a chat
+  // is never shown, as test/chats.test.ts.
+  const home = path.join(dir, 'home');
+  const homeBefore = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE };
+  process.env.HOME = process.env.USERPROFILE = home;
+  t.after(() => {
+    for (const [k, v] of Object.entries(homeBefore)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+  });
+  const project = path.join(home, 'project');
   const data = path.join(project, 'ledung-data');
   for (const d of [data, path.join(project, '.hidden'), path.join(project, 'secret')]) {
     fs.mkdirSync(d, { recursive: true });
@@ -280,6 +293,24 @@ test('a glTF that can do without Draco or WebP is shown from what it has besides
   assert.deepEqual([m.triangles, m.notes, asked], [588, [], ['box-ring.bin', 'textures/checks.png']]);
 });
 
+test('a part with no colour of its own is grey-blue from both sides in every format, and one with a colour keeps it', async () => {
+  const looks = async (name: string, bytes: Uint8Array, read: unknown = noParts) => {
+    const found: [string, boolean][] = [];
+    (await page.loadModel(name, bytes, read)).object.traverse((o: any) => { if (o.isMesh) found.push([o.material.color.getHexString(), o.material.side === 2]); });
+    return found;
+  };
+  const gears = new TextDecoder().decode(page.unzipSync(bytesOf('gears.3mf'))['3D/3dmodel.model']);
+  const again = (model: string) => page.zipSync({ ...page.unzipSync(bytesOf('gears.3mf')), '3D/3dmodel.model': new TextEncoder().encode(model) });
+  const colourless = gears.replace('id="2" type="model" pid="1" pindex="0"', 'id="2" type="model"');
+  assert.notEqual(colourless, gears);
+  assert.deepEqual((await looks('a.3mf', again(colourless))).sort(), [['2fa39a', false], ['9db4cc', true]]);
+  assert.deepEqual((await looks('a.3mf', again(gears))).map(([c]) => c).sort(), ['2fa39a', 'e8833a']);
+  const json = JSON.parse(new TextDecoder().decode(bytesOf('box-ring.gltf')));
+  delete json.meshes[1].primitives[0].material;
+  assert.deepEqual(await looks('a.gltf', new TextEncoder().encode(JSON.stringify(json)), beside), [['ffffff', false], ['9db4cc', true]]);
+  for (const name of ['gear.stl', 'vase.obj']) assert.deepEqual(await looks(name, bytesOf(name)), [['9db4cc', true]], name);
+});
+
 /** The sentence loadModel fails with. */
 async function problem(name: string, bytes: Uint8Array, read: unknown = noParts): Promise<string> {
   const warn = console.warn;
@@ -308,6 +339,11 @@ test('a damaged, empty or compressed file gives a sentence, and so does one that
   const bomb = page.zipSync({ '_rels/.rels': text('<x/>'), '3D/a.model': new Uint8Array(300 * 1024 * 1024) });
   assert.ok(bomb.length < 1024 * 1024);
   assert.match(await problem('a.3mf', bomb), /unpacks to more than 256 MB/);
+  // A glTF whose two data files are 130 MB each: one alone is under the total, both are over it.
+  const half = new Uint8Array(130 * 1024 * 1024);
+  const buffers = (n: number) => text(JSON.stringify({ asset: { version: '2.0' }, scenes: [{ nodes: [] }], buffers: Array(n).fill({ uri: 'half.bin', byteLength: half.length }) }));
+  assert.match(await problem('a.gltf', buffers(1), async () => half), /has nothing in it to show/, 'the premise: one is taken in');
+  assert.match(await problem('a.gltf', buffers(2), async () => half), /unpacks to more than 256 MB/);
 });
 
 test("a .gltf's other files: a missing buffer is the server's sentence, a missing picture a note, and none from outside its folder", async () => {
@@ -339,13 +375,13 @@ test('the line under the model: its size in the file\'s unit, small glTF models 
   for (const [across, step] of [[40, 5], [100, 10], [0.06, 0.005], [1300, 100], [90, 10], [7, 0.5]] as const) assert.ok(Math.abs(page.gridStep(across) - step) < step * 1e-9, `${across}: ${page.gridStep(across)}`);
 });
 
-/** Draws the file viewer on `link` and waits until it has asked and settled. */
-async function viewer(link: string) {
+/** Draws the file viewer on `link`, from the chat or (`folder`) from the Files pane, and waits until it has asked and settled. */
+async function viewer(link: string, folder?: 'session' | 'project') {
   fetched = [];
   const container = document.createElement('div');
   document.body.appendChild(container);
   const reactRoot = page.createRoot(container);
-  page.act(() => reactRoot.render(page.createElement(page.FileViewer, { sessionId: 's1', stack: [link], onOpen: () => {}, onBack: () => {}, onClose: () => {} })));
+  page.act(() => reactRoot.render(page.createElement(page.FileViewer, { sessionId: 's1', stack: [link], folder, onOpen: () => {}, onBack: () => {}, onClose: () => {} })));
   for (let i = 0; i < 40 && !container.querySelector('.error, .file-text'); i++) await page.act(async () => { await new Promise((r) => setTimeout(r, 5)); });
   return { container, done: () => { page.act(() => reactRoot.unmount()); container.remove(); } };
 }
@@ -369,6 +405,30 @@ test('in the viewer: a model is asked for on its own route, never as text; a ref
     refused.done();
   } finally {
     refusal = null;
+  }
+});
+
+test("a model from the Files pane is asked for in the folder chosen there, and so are the files beside it, in a folder named with a bare %", async () => {
+  served = path.join(dir, 'served');
+  const quiet = console.error;
+  console.error = () => {};
+  try {
+    for (const folder of ['50% infill', 'a b#1']) {
+      fs.cpSync(fixtures, path.join(served, folder), { recursive: true });
+      const link = folder.includes('#') ? encodeURIComponent(`${folder}/box-ring.gltf`) : `${folder}/box-ring.gltf`;
+      for (const [chosen, tail] of [['session', '&in=session'], ['project', '&in=project'], [undefined, '']] as const) {
+        const model = await viewer(link, chosen);
+        // Read by the server's own readers, so each address found its file; then only WebGL is missing here.
+        assert.match(model.container.querySelector('.file-body .error')?.textContent ?? '', /WebGL is switched off/, `${folder} ${chosen}`);
+        assert.equal(fetched.length, 3, 'the model, its data and its picture');
+        assert.deepEqual(fetched.map((u) => u.slice(u.lastIndexOf('/') + 1, u.indexOf('?'))), ['model3d', 'model3d', 'image']);
+        for (const u of fetched) assert.equal(/&in=.*$/.exec(u)?.[0] ?? '', tail, u);
+        model.done();
+      }
+    }
+  } finally {
+    served = fixtures;
+    console.error = quiet;
   }
 });
 
