@@ -9,6 +9,9 @@ together, are in [CHANGELOG.md](CHANGELOG.md). Online: https://projectledung.com
 ([docs/changes/README.md](docs/changes/README.md)); `npm run publish:dev` and `npm run publish:public` fold them in
 here under the version they publish, and push the result to main.
 
+## v7.19 — 2026-12-22 19:02 CET
+- Ledung and each new session host prove to each other that they share the session's secret before anything else is said, and the secret itself never crosses the connection; a new host listens at a place made for that launch, and a host that cannot listen ends its session with that reason instead of a generic one. Sessions already running keep working until they end (Fluffy-Fluffy-and-Bouncy/Project-Ledung#502)
+
 ## v7.18 — 2026-12-21 13:51 CET
 - Codex workers' commands go through Ledung's check, as a Codex manager's do: a command on the project's sensitive list is asked before it runs, also one that only reads and uses the network. (Fluffy-Fluffy-and-Bouncy/Project-Ledung#503)
 - Codex sessions' commands can't read the common credential stores in the home folder (`~/.ssh`, `~/.aws`, `~/.kube`, GitHub CLI's and npm's sign-ins): a tool that needs one works only when Codex runs it outside the sandbox, which is asked. (Fluffy-Fluffy-and-Bouncy/Project-Ledung#503)
