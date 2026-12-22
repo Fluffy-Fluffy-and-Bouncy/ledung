@@ -59,8 +59,6 @@ export interface LinkedPort {
 
 /** The EXERCISED line of issue #159, once per run. */
 let exercised159 = false;
-/** EXERCISED #788, once per run. */
-let exercised788 = false;
 /** The EXERCISED line of issue #177, once per run. */
 let exercised177 = false;
 
@@ -2010,10 +2008,6 @@ ${note}`);
       port.update(patch.project, after);
     } catch (e) {
       throw new ManagementError(`These settings can't be saved: ${(e as Error).message}`);
-    }
-    if (!exercised788 && changed.some((k) => k === 'model' || k === 'managerModel')) {
-      exercised788 = true;
-      exercisedLine("EXERCISED #788 set_project_settings saved a project's model");
     }
     return `Saved ${changed.join(', ')} for "${patch.project}". Its manager and sessions get them when they next start or resume; running ones keep theirs.`;
   }
