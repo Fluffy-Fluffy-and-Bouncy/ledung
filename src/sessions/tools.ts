@@ -17,7 +17,7 @@ import { DECISION_KEY, isRequest, MAX_DECISIONS, MAX_REQUEST_FILES, movingDecisi
 import { orderedCall, type OrderSpec } from './orders.ts';
 import { CONFIRM, CONFIRM_KEY, callText, mcpWhat } from '../shared/orders.ts';
 import { SETTINGS_ACTIONS } from './word.ts';
-import { colourInstructions } from '../shared/chat-colours.ts';
+import { colourInstructions, questionRefInstruction } from '../shared/chat-colours.ts';
 import { SETTINGS_PATCH, type SettingsPatch } from '../projects/settings-tools.ts';
 import { toolDescriptions, type DescribeTools } from './tool-descriptions.ts';
 
@@ -549,6 +549,8 @@ export function instructions(h: ToolHandlers): string {
   // The page opens a link without a scheme beside the chat, relative to the session's folder (Markdown.tsx).
   if (h.role === 'manager' || h.asksWhom === who) {
     lines.push(`To show ${who} a file from your folder (a PNG or JPEG screenshot, Markdown, code or a log), link its path in your reply, e.g. [after](review-evidence/after.png): it opens beside the chat when clicked; only files inside your folder open.`);
+    // Question links (issue #782): rendered whether or not colours are taught, so said either way.
+    lines.push(questionRefInstruction(who));
   }
   // Who can't reach another computer says so instead of guessing (issue #725; Martin, 2026-12-17, Ledung question #1237
   // on mack-benack: "if they cant reach it they should say why and not just guess").

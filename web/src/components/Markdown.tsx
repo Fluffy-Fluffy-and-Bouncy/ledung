@@ -4,6 +4,8 @@ import ReactMarkdown, { type Components } from 'react-markdown';
 import { MARKDOWN_PLUGINS } from './markdownPlugins.ts';
 import { isImagePath, ProjectImage } from './ProjectImage.tsx';
 import { useStableCallback } from '../useStableCallback.ts';
+import { QuestionRef, QuestionRefWriter } from '../questionRef.ts';
+import { QUESTION_REF_TAG } from '../colours.ts';
 
 /** Copies plain text. Browsers only allow the clipboard API on secure pages, which a page opened from
  *  another computer over plain HTTP is not, so there is a fallback for that case. */
@@ -68,17 +70,20 @@ function resolveLink(baseDir: string, href: string): string {
  * `onOpenFile`: when given, links to files open in the file viewer instead of navigating away.
  * `baseDir`: the project-relative folder links are relative to (empty for chat messages).
  * `noFileLinks`: a link to a file is shown as its text and not followed (a question's Markdown evidence, issue #576).
+ * `writer`: the session whose words these are, for question links (issue #782); left out: `sessionId`.
  */
-export const Markdown = memo(function Markdown({ text, baseDir = '', onOpenFile, sessionId, noFileLinks = false }: { text: string; baseDir?: string; onOpenFile?: (path: string) => void; sessionId?: string; noFileLinks?: boolean }) {
+export const Markdown = memo(function Markdown({ text, baseDir = '', onOpenFile, sessionId, noFileLinks = false, writer }: { text: string; baseDir?: string; onOpenFile?: (path: string) => void; sessionId?: string; noFileLinks?: boolean; writer?: string }) {
   // Callers often pass a new closure each render; the links only call it on a click.
   const open = useStableCallback((path: string) => onOpenFile?.(path));
   const where = useMemo(() => ({ baseDir, sessionId, onOpenFile: onOpenFile ? open : undefined, noFileLinks }), [baseDir, sessionId, !!onOpenFile, open, noFileLinks]);
   return (
     <div className="markdown">
       <Where.Provider value={where}>
-        <ReactMarkdown remarkPlugins={PLUGINS} components={COMPONENTS}>
-          {text}
-        </ReactMarkdown>
+        <QuestionRefWriter.Provider value={writer ?? sessionId}>
+          <ReactMarkdown remarkPlugins={PLUGINS} components={COMPONENTS}>
+            {text}
+          </ReactMarkdown>
+        </QuestionRefWriter.Provider>
       </Where.Provider>
     </div>
   );
@@ -143,7 +148,8 @@ function Table({ children }: { children?: ReactNode }) {
 // Made once, not in the render: React takes a component made anew as a new kind of element, and throws the old one
 // away for a new one on every redraw. Every live update then drew each code block and table anew, back at the left
 // of their sideways scroll, and loaded each image again (issue #200).
-const COMPONENTS: Components = { pre: CodeBlock, a: Link, img: Image, table: Table };
+// A question link (issue #782) is an element of Ledung's own, which Components' type doesn't list.
+const COMPONENTS = { pre: CodeBlock, a: Link, img: Image, table: Table, [QUESTION_REF_TAG]: QuestionRef } as Components;
 // Colour notation (issue #537) in every place that shows Markdown: chat, files, question and review pages alike. It is
 // rendered whether or not the project teaches it (Simon, 2026-12-01): switching it off only stops teaching it.
 const PLUGINS = MARKDOWN_PLUGINS;

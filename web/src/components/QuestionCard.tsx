@@ -85,7 +85,7 @@ export function QuestionCard(props: {
   );
   const text = review
     ? <div className="question-text"><strong>{plainColours(review.title || deskQuestion(q).title)}</strong></div>
-    : <div className="question-text"><Markdown text={q.question} onOpenFile={props.onOpenFile} /></div>;
+    : <div className="question-text"><Markdown text={q.question} onOpenFile={props.onOpenFile} writer={q.sessionId} /></div>;
   const answeredBy =
     q.answeredBy === 'user'
       ? q.forwardedFrom !== null ? `${props.userName} (passed on by the manager)` : props.userName
