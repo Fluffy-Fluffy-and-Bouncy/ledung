@@ -1,6 +1,6 @@
 # A browser in the side panel that sessions can drive — proposal
 
-Dec 22, 2026 · issue #749 · **Approved** by Simon on 2026-12-22 ("a — Approved, with the recommendations"), so each
+Dec 22, 2026 · issue #749 · **Approved** by Simon on 2026-12-22 at 22:24, Ledung question #3836: "a — Approved, with the recommendations", so each
 choice below is its recommendation. **Step 1 is built** (run-675); steps 2 and 3 are not.
 
 **As built in step 1**, where it differs from or adds to the text below:
