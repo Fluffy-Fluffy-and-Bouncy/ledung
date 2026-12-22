@@ -39,8 +39,11 @@ concurrency:
 
 jobs:
   publish:
-    # macOS, where dev builds were published from until now (magto-mini) and where CI's weekly run checks.
-    runs-on: macos-latest
+    # Linux, not macOS: GitHub ran short of macOS runners and repeatedly handed this job none, so the publish
+    # never started (issue #787). The package is plain JavaScript, the same whichever system packs it.
+    # 24.04 by name, not ubuntu-latest: that is 26.04, whose `timeout` (uutils, not GNU) fails the check's test of the
+    # container time limit, and the publish runs the check first.
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
       # The changelog commit is pushed to main.
