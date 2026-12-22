@@ -1,0 +1,212 @@
+// Loopback for issue #545: in real Chrome, each kind of 3D model file opens from a link in the chat and is drawn, turns,
+// zooms, moves and resets, with the mouse and with fingers at a phone's width, under the page's own content security
+// policy. Not in CI (it starts Chrome).
+//
+//   npm run build && PLAYWRIGHT=<path to playwright-core> node test/loopback/model3d.ts [port, default 4396] [chrome path]
+//
+// Ledung runs in this process on 127.0.0.1:<port> with its data in .test/model3d/ (never the real folder): one project
+// holding the fixtures of test/fixtures/models3d/ and one session whose chat links them. No Claude session runs.
+// With ELECTRON=<electron's own program> it is also opened in the desktop app
+// (desktop/main.ts), whose profile is in the test's data folder too. Screenshots, in dark mode, go to review-evidence/. Exit 0 when every check holds; each prints PASS or FAIL.
+import fs from 'node:fs';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+
+const repo = path.resolve(import.meta.dirname, '..', '..');
+const work = path.join(repo, '.test', 'model3d');
+const shots = path.join(repo, 'review-evidence');
+fs.rmSync(work, { recursive: true, force: true });
+fs.mkdirSync(path.join(work, 'data'), { recursive: true });
+fs.mkdirSync(shots, { recursive: true });
+// Before Ledung's modules read them: its data and config here, never the real ones.
+process.env.LEDUNG_DATA_DIR = path.join(work, 'data');
+process.env.LEDUNG_CONFIG = path.join(work, 'config.json');
+const PORT = Number(process.argv[2] ?? 4396);
+const CHROME = process.argv[3] ?? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
+const TOKEN = 'b'.repeat(64);
+const { chromium, _electron } = (await import(pathToFileURL(path.join(process.env.PLAYWRIGHT!, 'index.mjs')).href)) as any;
+
+const { openDatabase } = await import('../../src/store/database.ts');
+const { Store } = await import('../../src/store/store.ts');
+const { parseConfig } = await import('../../src/config.ts');
+const { SessionManager } = await import('../../src/sessions/manager.ts');
+const { LedungServer } = await import('../../src/server/server.ts');
+const { refuseRealSignInStores } = await import('../signin-stores.ts');
+
+let failures = 0;
+function check(ok: boolean, what: string, got?: unknown): void {
+  if (!ok) failures++;
+  console.log(`${ok ? 'PASS' : 'FAIL'} ${what}${got === undefined ? '' : ` — ${typeof got === 'string' ? got : JSON.stringify(got)}`}`);
+}
+
+const project = path.join(work, 'project');
+fs.cpSync(path.join(repo, 'test', 'fixtures', 'models3d'), path.join(project, 'models'), { recursive: true });
+fs.writeFileSync(path.join(project, 'models', 'broken.glb'), fs.readFileSync(path.join(project, 'models', 'box-ring.glb')).subarray(0, 9000));
+fs.copyFileSync(path.join(project, 'models', 'gear.stl'), path.join(project, 'models', 'huge.stl'));
+fs.truncateSync(path.join(project, 'models', 'huge.stl'), 60 * 1024 * 1024);
+fs.copyFileSync(path.join(project, 'models', 'gear.stl'), path.join(work, 'outside.stl'));
+const MODELS: [string, RegExp][] = [
+  ['gear.stl', /^40 × 40 × 6 \(the file gives no unit\) · 512 triangles/], ['cube-ascii.stl', /^10 × 10 × 10 .* 12 triangles/], ['vase.obj', /^38 × 52 × 38 .* 960 triangles/],
+  ['gears.3mf', /^59\.9 × 40 × 9 mm · 768 triangles/], ['box-ring.glb', /^60 × 112 × 60 mm · 588 triangles/], ['box-ring.gltf', /^60 × 112 × 60 mm · 588 triangles/],
+];
+const REFUSED: [string, RegExp][] = [
+  ['models/broken.glb', /This GLB file can't be shown: it is damaged or cut short/], ['models/huge.stl', /too large to show \(60\.0 MB; the limit is 50 MB\)/], ['../outside.stl', /Only files inside the project folder can be shown/],
+];
+
+// What the desktop app finds this Ledung by.
+fs.writeFileSync(path.join(work, 'config.json'), JSON.stringify({ port: PORT, projects: [{ name: 'p', runner: 'local', path: project }] }));
+fs.writeFileSync(path.join(work, 'data', 'auth-token'), TOKEN, { mode: 0o600 });
+const store = new Store(openDatabase(path.join(work, 'data', 'ledung.db')));
+const manager = refuseRealSignInStores(new SessionManager(parseConfig({ port: PORT, projects: [{ name: 'p', runner: 'local', path: project }] }), store, () => {}));
+store.createSession({ id: 's1', project: 'p', runner: 'local', title: 'Model session', parentId: null, permissionMode: 'default', role: 'session' });
+const links = [...MODELS.map(([f]) => `models/${f}`), ...REFUSED.map(([f]) => f)];
+store.addMessage('s1', 'sdk', { type: 'assistant', parent_tool_use_id: null, message: { content: [{ type: 'text', text: `The parts are ready:\n\n${links.map((l) => `- [${l}](${l})`).join('\n')}` }] } });
+const server = new LedungServer({ port: PORT, token: TOKEN, store, manager });
+await server.listen();
+
+const browser = await chromium.launch({ executablePath: CHROME, args: process.platform === 'darwin' ? ['--use-angle=metal'] : ['--enable-unsafe-swiftshader'] });
+const problems: string[] = [];
+const asked: string[] = [];
+/** Answers other than the refusals asked for. */
+const other: string[] = [];
+async function open(options: object) {
+  const own: string[] = [];
+  const context = await browser.newContext({ colorScheme: 'dark', ...options });
+  await context.addCookies([{ name: 'ledung_auth', value: TOKEN, domain: '127.0.0.1', path: '/' }]);
+  const page = await context.newPage();
+  page.setDefaultTimeout(20000);
+  page.on('console', (m: any) => { if (/content security|refused to|violates/i.test(m.text()) || (m.type() === 'error' && !/Failed to load resource/.test(m.text()))) problems.push(m.text()); });
+  page.on('pageerror', (e: Error) => problems.push(String(e)));
+  page.on('response', (r: any) => { if (r.status() >= 400 && !(r.status() === 400 && /\/model3d\?/.test(r.url()))) other.push(`${r.status()} ${new URL(r.url()).pathname}`); });
+  page.on('request', (r: any) => { asked.push(r.url()); own.push(r.url()); });
+  await page.goto(`http://127.0.0.1:${PORT}/#/s/s1`);
+  await page.locator('text=The parts are ready').first().waitFor();
+  check(own.length > 0 && !own.some((u) => u.includes('model3d')), 'nothing of the 3D viewer is loaded before a model opens');
+  return page;
+}
+const show = async (page: any, link: string) => {
+  await page.locator(`a:text-is("${link}"), button:text-is("${link}")`).first().click();
+  await page.locator('.model3d-bar button:enabled, .file-body .error').first().waitFor();
+  await page.waitForTimeout(150);
+};
+/** The picture drawn, as a string to compare. */
+const drawn = async (page: any): Promise<string> => {
+  await page.waitForTimeout(120);
+  return (await page.locator('.model3d-stage').screenshot()).toString('base64');
+};
+const close = (page: any) => page.locator('.file-head button[aria-label="Close"]').click();
+
+/** Each format in turn: what the line says, then the mouse. */
+async function formats(): Promise<void> {
+  const page = await open({ viewport: { width: 1360, height: 820 } });
+  for (const [file, line] of MODELS) {
+    await show(page, `models/${file}`);
+    const said = (await page.locator('.model3d-bar span').textContent().catch(() => null)) ?? (await page.locator('.file-body .error').textContent());
+    check(line.test(said), `${file} opens with its size and triangles`, said);
+    await page.screenshot({ path: path.join(shots, `545-${file.replace('.', '-')}.png`) });
+    const box = await page.locator('.model3d-stage').boundingBox();
+    const [x, y] = [box.x + box.width / 2, box.y + box.height / 2];
+    const first = await drawn(page);
+    const steps: [string, () => Promise<void>][] = [
+      ['a drag turns it', async () => { await page.mouse.move(x, y); await page.mouse.down(); await page.mouse.move(x + 90, y + 30, { steps: 4 }); await page.mouse.up(); }],
+      ['the wheel zooms', async () => { await page.mouse.wheel(0, -300); }],
+      ['a right-drag moves it', async () => { await page.mouse.down({ button: 'right' }); await page.mouse.move(x + 20, y - 40, { steps: 4 }); await page.mouse.up({ button: 'right' }); }],
+    ];
+    let last = first;
+    const held: string[] = [];
+    for (const [what, act] of steps) {
+      await act();
+      const now = await drawn(page);
+      if (now !== last) held.push(what);
+      last = now;
+    }
+    await page.mouse.move(5, 5);
+    await page.locator('.model3d-bar button').click();
+    await page.mouse.move(5, 5);
+    if ((await drawn(page)) === first) held.push('Reset view brings the first view back');
+    check(held.length === 4, `${file}: orbit, zoom, pan and reset`, held);
+    await close(page);
+  }
+  check(asked.some((u) => /assets\/model3d/.test(u)), 'the 3D viewer came as its own parts once one opened');
+}
+
+/** The refusals, then more models than a browser keeps WebGL contexts for (16): each closed one gives its own back. */
+async function refusals(): Promise<void> {
+  const page = await open({ viewport: { width: 1360, height: 820 } });
+  for (const [link, line] of REFUSED) {
+    await show(page, link);
+    const said = await page.locator('.file-body .error').textContent();
+    check(line.test(said), `${link} says why it is not shown`, said);
+    await close(page);
+  }
+  for (let i = 0; i < 18; i++) {
+    await show(page, 'models/cube-ascii.stl');
+    await close(page);
+  }
+  await show(page, 'models/gear.stl');
+  check((await page.locator('.model3d-stage canvas').count()) === 1, 'the nineteenth model opened still draws');
+}
+
+async function phoneWidth(): Promise<void> {
+  const phone = await open({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true });
+  await show(phone, 'models/gears.3mf');
+  await phone.screenshot({ path: path.join(shots, '545-phone-gears-3mf.png') });
+  const size = await phone.evaluate(() => ({ page: document.documentElement.scrollWidth, stage: document.querySelector('.model3d-stage')!.getBoundingClientRect().toJSON() }) as any);
+  check(size.page <= 390 && size.stage.right <= 390 && size.stage.height > 300, 'at 390 px the model fits the width', size);
+  const cdp = await phone.context().newCDPSession(phone);
+  const touch = async (from: number[][], to: number[][]) => {
+    const at = (k: number) => from.map((p, i) => ({ x: p[0]! + (to[i]![0]! - p[0]!) * k, y: p[1]! + (to[i]![1]! - p[1]!) * k, id: i }));
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: at(0) });
+    for (const k of [0.25, 0.5, 0.75, 1]) await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: at(k) });
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+  };
+  const [cx, cy] = [size.stage.x + size.stage.width / 2, size.stage.y + size.stage.height / 2];
+  const before = await drawn(phone);
+  await touch([[cx, cy]], [[cx + 70, cy + 20]]);
+  const turned = await drawn(phone);
+  check(turned !== before, 'one finger turns it');
+  await touch([[cx - 30, cy], [cx + 30, cy]], [[cx - 90, cy], [cx + 90, cy]]);
+  const pinched = await drawn(phone);
+  check(pinched !== turned, 'two fingers apart zoom in');
+  await touch([[cx - 30, cy], [cx + 30, cy]], [[cx - 30, cy + 80], [cx + 30, cy + 80]]);
+  check((await drawn(phone)) !== pinched, 'two fingers together move it');
+}
+
+async function desktopApp(program: string): Promise<void> {
+  const app = await _electron.launch({ executablePath: program, args: [path.join(repo, 'desktop', 'main.ts')], env: process.env, timeout: 30000 });
+  try {
+    const page = await app.firstWindow();
+    page.setDefaultTimeout(20000);
+    page.on('console', (m: any) => { if (/content security|refused to|violates/i.test(m.text())) problems.push(`app: ${m.text()}`); });
+    await page.waitForURL(`http://127.0.0.1:${PORT}/**`);
+    await page.evaluate(() => (location.hash = '#/s/s1'));
+    for (const [file, line] of MODELS) {
+      await show(page, `models/${file}`);
+      const said = await page.locator('.model3d-bar span').textContent();
+      const first = await drawn(page);
+      const box = await page.locator('.model3d-stage').boundingBox();
+      await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+      await page.mouse.down();
+      await page.mouse.move(box.x + box.width / 2 + 90, box.y + box.height / 2 + 30, { steps: 4 });
+      await page.mouse.up();
+      check(line.test(said) && (await drawn(page)) !== first, `in the desktop app ${file} opens and a drag turns it`, said);
+      if (file === 'gears.3mf') await page.screenshot({ path: path.join(shots, '545-desktop-app-gears-3mf.png') });
+      await close(page);
+    }
+  } finally {
+    await app.close();
+  }
+}
+
+try {
+  // At once: each has a page of its own.
+  await Promise.all([formats(), refusals(), phoneWidth(), ...(process.env.ELECTRON ? [desktopApp(process.env.ELECTRON)] : [])]);
+  check(problems.length === 0, "no error on the page and nothing refused by its policy", problems.slice(0, 5));
+  check(!other.some((o) => /model3d|image|assets/.test(o)), 'every part of the viewer and every file of a model was served', [...new Set(other)]);
+} finally {
+  await browser.close();
+  await server.close?.();
+  manager.detachAll();
+}
+console.log(failures ? `${failures} FAILED` : 'all held');
+process.exit(failures ? 1 : 0);
