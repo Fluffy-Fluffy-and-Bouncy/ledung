@@ -1,5 +1,5 @@
 // Managers' project_settings and set_project_settings (issue #306): a project's workflow settings as a manager
-// reads and changes them, whether its usage is published under its name (issue #376) and to which repo (#380). Only these fields, never lockdown, the toggles, mode, account, folders, profiles or
+// reads and changes them, whether its usage is published under its name (issue #376) and to which repo (#380), and its models (#788). Only these fields, never lockdown, the toggles, mode, account, folders, profiles or
 // skills. Martin's answer to question #687 (2026-10-23, option a): reads are free under the project's toggle; a
 // change that loosens what reaches the user (gate.ts, issue #107) is always the user's to approve in Ledung; any
 // other change runs unasked.
@@ -8,6 +8,7 @@ import { z } from 'zod';
 import type { ProjectConfig, WorkflowConfig } from '../config.ts';
 import { tiersOf } from '../shared/questions.ts';
 import { EFFORT_LEVELS, type EffortLevel } from '../shared/protocol.ts';
+import { MODEL_NAME } from '../sessions/helper.ts';
 import { chosenWorkflow } from '../sessions/workflow.ts';
 import { loosensGate } from './gate.ts';
 import { within } from './lockdown.ts';
@@ -34,6 +35,9 @@ export const SETTINGS_PATCH = {
   // Last, so the fields named before them keep their order in the refusal of any other (issue #202).
   effort: effort.describe(`The default effort of its sessions (${EFFORT_LEVELS.join(', ')}), used when a session names none; null clears it, back to Claude Code's own default.`),
   managerEffort: effort.describe("Its manager's effort, the same levels; null clears it, back to the same as its sessions."),
+  // A plain string here: a name that isn't one is refused by modelProblem, where a schema refusal would ask the user.
+  model: z.string().nullable().optional().describe("The default model of its sessions, used when a session names none: opus, sonnet, haiku or a full model ID (claude-opus-5-6); null clears it, back to Claude Code's own default."),
+  managerModel: z.string().nullable().optional().describe("Its manager's model, given the same way; null clears it, back to the same as its sessions."),
 };
 const Patch = z.object(SETTINGS_PATCH).strict();
 export type SettingsPatch = z.infer<typeof Patch>;
@@ -67,6 +71,8 @@ export function applyPatch(config: ProjectConfig, patch: SettingsPatch): Record<
   put('managerGrant', patch.managerGrant, patch.managerGrant === '');
   put('effort', patch.effort, false);
   put('managerEffort', patch.managerEffort, false);
+  put('model', patch.model, false);
+  put('managerModel', patch.managerModel, false);
   put('workflow', patch.workflow, false);
   put('questionTiers', patch.questionTiers, patch.questionTiers?.length === 0);
   put('devShipCommand', patch.devShipCommand, patch.devShipCommand === '');
@@ -130,9 +136,18 @@ export function projectConfigProblem(c: ProjectConfig): string | null {
   return within(c.path, path.resolve(c.path, file)) ? null : outside;
 }
 
+/** Why the patch's model or managerModel can't be used, or null: the names set_project_basics takes (issue #788). */
+export function modelProblem(patch: SettingsPatch): string | null {
+  for (const key of ['model', 'managerModel'] as const) {
+    const v = patch[key];
+    if (typeof v === 'string' && !MODEL_NAME.test(v)) return `${key} must be opus, sonnet, haiku or a full Claude model ID such as claude-opus-5-6, or null to clear it; ${JSON.stringify(v)} is not.`;
+  }
+  return null;
+}
+
 /** The fields a patch changes, by name, for the tool's answer. */
 export function changedFields(before: ProjectConfig, after: ProjectConfig): string[] {
-  const keys = ['managerGrant', 'workflow', 'questionTiers', 'sensitive', 'devShipCommand', 'tickets', 'publishUsageName', 'usageRepo', 'effort', 'managerEffort'] as const;
+  const keys = ['managerGrant', 'workflow', 'questionTiers', 'sensitive', 'devShipCommand', 'tickets', 'publishUsageName', 'usageRepo', 'effort', 'managerEffort', 'model', 'managerModel'] as const;
   // publishUsageName: a stored false is the same as none.
   const value = (c: ProjectConfig, k: typeof keys[number]) => JSON.stringify(k === 'publishUsageName' ? c[k] === true : c[k] ?? null);
   return keys.filter((k) => value(before, k) !== value(after, k));
@@ -149,6 +164,8 @@ export function settingsView(c: ProjectConfig, workflows: readonly WorkflowConfi
     managerGrant: c.managerGrant ?? null,
     effort: c.effort ?? null,
     managerEffort: c.managerEffort ?? null,
+    model: c.model ?? null,
+    managerModel: c.managerModel ?? null,
     workflow: c.workflow ?? null,
     questionTiers: tiersOf(c.questionTiers),
     sensitive: { commandPatterns: c.sensitive.commandPatterns, pathPatterns: c.sensitive.pathPatterns, mcpTools: c.sensitive.mcpTools },

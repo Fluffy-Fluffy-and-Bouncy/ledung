@@ -1179,10 +1179,10 @@ export function ledungTools(h: ToolHandlers, describe?: DescribeTools): LedungTo
       tool('stop_manager', `Stop another project's manager. ${who} approves it in Ledung first. The next message to it, message_manager too, resumes it.`, {
         project: z.string().min(1).describe('The project name, as list_projects shows it.'),
       }, async (a) => safely(() => m.stopManager(a.project))) as never,
-      tool('project_settings', `Read the workflow settings of a project that isn't locked, your own too, or of every project, as JSON: the fields set_project_settings changes, and the workflow it follows. Only if ${who} switched these tools on for your project.`, {
+      tool('project_settings', `Read the workflow settings and models of a project that isn't locked, your own too, or of every project, as JSON: the fields set_project_settings changes, and the workflow it follows. Only if ${who} switched these tools on for your project.`, {
         project: z.string().min(1).optional().describe('The project name, as list_projects shows it; leave out for every project.'),
       }, async (a) => safely(() => m.projectSettings(a.project))) as never,
-      tool('set_project_settings', `Change the workflow settings of a project that isn't locked, your own too, as its settings in the page would: give only the fields to change, as project_settings shows them. A change that loosens what reaches ${who} (a new grant, a new dev ship command, a sensitive pattern removed) waits for ${who}'s approval in Ledung; any other runs at once. Only if ${who} switched these tools on for your project.`,
+      tool('set_project_settings', `Change the workflow settings and models of a project that isn't locked, your own too, as its settings in the page would: give only the fields to change, as project_settings shows them. A change that loosens what reaches ${who} (a new grant, a new dev ship command, a sensitive pattern removed) waits for ${who}'s approval in Ledung; any other, a model too, runs at once. A session or manager that is running keeps its model until it is restarted, and one started with a model of its own keeps that one. Only if ${who} switched these tools on for your project.`,
         SETTINGS_PATCH, async (a) => safely(() => m.setProjectSettings(a as SettingsPatch))) as never,
     );
   }

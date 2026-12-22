@@ -48,7 +48,7 @@ export const HELPER_PROFILE: Profile = { mcpServers: 'none', plugins: 'none', di
 const MODE_ORDER: Record<PermissionMode, number> = { plan: 0, default: 1, acceptEdits: 2, auto: 3 };
 export const MODE_WORDS: Record<PermissionMode, string> = { plan: 'Plan', default: 'Ask', acceptEdits: 'Accept edits', auto: 'Auto' };
 
-/** set_project_basics' input: what a manager may not change, which the person's own helper may (with the person's OK where it loosens). */
+/** set_project_basics' input: models and effort, and what a manager may not change (mode, account, agent), which the person's own helper may (with the person's OK where it loosens). */
 export const BASICS_PATCH = {
   project: z.string().min(1).describe('The project name, as list_projects shows it.'),
   model: z.string().regex(MODEL_NAME, 'opus, sonnet, haiku or a full Claude model name').nullable().optional().describe("Default model for its sessions: opus, sonnet, haiku or a full name; null: Claude Code's own default."),
