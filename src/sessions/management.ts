@@ -2019,7 +2019,8 @@ ${note}`);
   }
 
   // --- The Ledung Helper's set_project_basics (docs/steps/ledung-helper.md) ------------------------------
-  // What a manager may not change: model, effort, permission mode, account. Through the same hook as
+  // Models and effort, which a manager changes with set_project_settings, and what a manager may not change: permission
+  // mode, account and the workers' agent. Through the same hook as
   // set_project_settings: a looser mode or another account is asked of the person, the rest runs; never a locked project.
 
   // --- The Ledung Helper's change_ledung_setting (docs/steps/ledung-helper.md, "Every setting") ----------
