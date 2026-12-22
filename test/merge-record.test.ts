@@ -10,7 +10,7 @@ import { Store } from '../src/store/store.ts';
 import { parseConfig, parseProject } from '../src/config.ts';
 import { SessionManager } from '../src/sessions/manager.ts';
 import type { Management } from '../src/sessions/management.ts';
-import { namedNumbers, type MergeRecordPorts, type MergeRecordSource } from '../src/sessions/merge-record.ts';
+import { aboutMerge, namedNumbers, type MergeRecordPorts, type MergeRecordSource } from '../src/sessions/merge-record.ts';
 import type { GhAnswer } from '../src/sessions/pr-poll.ts';
 import type { ProjectInfo, PullRequestInfo } from '../src/shared/protocol.ts';
 import { questionText, type QuestionDetails } from '../src/shared/questions.ts';
@@ -25,7 +25,8 @@ class FakeGitHub implements MergeRecordSource {
   items: Record<number, { pull: boolean; state: 'open' | 'closed' }> = { 12: { pull: true, state: 'open' }, 13: { pull: true, state: 'open' }, 20: { pull: true, state: 'closed' }, 7: { pull: false, state: 'open' } };
   comments: { pr: number; body: string; html_url: string }[] = [];
   calls: string[] = [];
-  remote = REMOTE;
+  hosts: string[] = [];
+  remote: string | null = REMOTE;
   /** What a POST does: goes through, is refused, or is taken while gh reports a timeout. */
   posting: 'ok' | 'refused' | 'taken-but-timed-out' = 'ok';
   /** Reading comments fails too. */
@@ -34,11 +35,12 @@ class FakeGitHub implements MergeRecordSource {
   gate: Promise<void> | null = null;
 
   async gitState() {
-    return { head: 'main', config: this.remote, refs: '' };
+    return this.remote === null ? null : { head: 'main', config: this.remote, refs: '' };
   }
 
   async ghApi(args: string[], input: string | null): Promise<GhAnswer> {
     const at = args[0]!;
+    if (args.includes('--hostname')) this.hosts.push(args[args.indexOf('--hostname') + 1]!);
     this.calls.push(`${args.includes('POST') ? 'POST' : 'GET'} ${at}`);
     const comments = /^repos\/acme\/shop\/issues\/(\d+)\/comments/.exec(at);
     if (comments && args.includes('POST')) {
@@ -105,7 +107,7 @@ test('an answer to a merge question is one comment on that PR, its first line in
     assert.equal(t.gh.comments[0]!.pr, 12);
     assert.equal(t.gh.comments[0]!.body, `Decision — Ada ${clock(answered.answeredAt!)}, Ledung question #${q.id} on desk-1: "a — Merge now" — for "Merge PR #12: the cart total?"`);
     assert.equal(notes.length, 2);
-    assert.match(notes[0]!, /Ledung is posting it on the pull request/);
+    assert.match(notes[0]!, /Ledung is posting it now/);
     assert.match(notes[1]!, /is posted on PR #12 .*https:\/\/github\.com\/acme\/shop\/pull\/12#issuecomment-1$/);
   } finally {
     t.done();
@@ -207,8 +209,10 @@ test('one answer, one comment: a post taken while gh timed out, a second answer,
     const set = (status: string) => t.store.database.prepare('UPDATE merge_records SET status = ?, url = NULL WHERE question_id = ?').run(status, q.id);
     set('posting');
     const again = ledung({ store: t.store, gh: t.gh });
+    const before = t.notes().length;
     await again.manager.mergeRecords.resume();
     assert.equal(t.gh.comments.length, 1);
+    assert.equal(t.notes().length, before + 1, 'told once more, with the link found');
     assert.match(t.notes().at(-1)!, /is posted on PR #12/);
 
     // Stopped just before it was sent: not there, so it is posted now.
@@ -269,12 +273,14 @@ test("only the person's own answer: a manager's decision, a passed-on answer and
 
 test('when it is not settled which PR, or it is not one of the project\'s repository, nothing is posted and the manager is told', async () => {
   const cases: [string, QuestionDetails, RegExp][] = [
-    ['two PRs', { title: 'Merge PR #12 and PR #13?' }, /more than one pull request \(#12, #13\)/],
-    ['a second one in refs', { title: 'Merge #12?', refs: ['PR #13'] }, /more than one pull request/],
-    ['none', { title: 'Merge the cart fix?' }, /names no pull request of acme\/shop/],
-    ['an issue only', { title: 'Merge the fix for #7?' }, /names no pull request/],
-    ['another PR in passing in the text', { title: 'Merge the cart fix?', issue: 'It builds on PR #12.' }, /names no pull request/],
-    ['another repository', { title: 'Merge other/thing#12?', refs: ['https://github.com/other/thing/pull/12'] }, /other\/thing#12, which is not in this project's repository/],
+    ['two PRs', { title: 'Merge PR #12 and PR #13?' }, /more than one open pull request fits it \(#12, #13\)/],
+    ['a second one in refs', { title: 'Merge #12?', refs: ['PR #13'] }, /more than one open pull request/],
+    ['none', { title: 'Merge the cart fix?' }, /names no open pull request of acme\/shop/],
+    ['an issue only', { title: 'Merge the fix for #7?' }, /names no open pull request/],
+    ['another PR in passing in the text', { title: 'Merge the cart fix?', issue: 'It builds on PR #12.' }, /names no open pull request/],
+    ['another PR\'s merge in the text', { title: 'Merge the cart fix?', issue: 'We merge #12 after this one.' }, /names no open pull request/],
+    ['another repository', { title: 'Merge other/thing#12?', refs: ['PR #13'] }, /about other\/thing#12, which is not in this project's repository/],
+    ['a PR already merged', { title: 'Merge PR #20?' }, /names no open pull request/],
     ['a review of a PR already merged', { ...REVIEW_12, refs: ['PR #20'] }, /names no open pull request/],
   ];
   for (const [name, details, why] of cases) {
@@ -298,6 +304,93 @@ test('when it is not settled which PR, or it is not one of the project\'s reposi
     await t.manager.answerQuestion(t.ask(MERGE_12).id, 'a — Merge now');
     assert.match((await t.settled())[1]!, /has no GitHub repository of its own/);
     assert.deepEqual(t.gh.calls, []);
+    t.gh.remote = null;
+    await t.manager.answerQuestion(t.ask(MERGE_12).id, 'a — Merge now');
+    assert.match((await t.settled(2)).at(-1)!, /git could not be read/);
+    assert.deepEqual(t.gh.calls, []);
+    t.gh.remote = REMOTE;
+    await t.manager.answerQuestion(t.ask(MERGE_12).id, 'a — Merge now');
+    await t.settled(3);
+    assert.equal(t.gh.comments.length, 1, 'the premise: with the remote, posted');
+  } finally {
+    t.done();
+  }
+});
+
+test('a merged PR beside the open one, a card moved to Ready with it, and "be merged" are settled and posted', async () => {
+  const t = ledung();
+  try {
+    const all: QuestionDetails[] = [{ title: 'Merge PR #13?', refs: ['PR #20', '#7'] }, { title: 'Merge PR #13 and move #7 to Ready?' }, { title: 'Should PR #13 be merged?' }];
+    for (const [i, d] of all.entries()) {
+      await t.manager.answerQuestion(t.ask(d).id, 'yes');
+      await t.settled(i + 1);
+      assert.deepEqual(t.gh.comments.map((c) => c.pr), Array(i + 1).fill(13), d.title);
+    }
+  } finally {
+    t.done();
+  }
+});
+
+test("a run's title is not what its step is about, and a run whose sessions have another PR open is not settled", async () => {
+  const run = { run: 'run-3', block: 'owner-merge', runTitle: 'Revert PR #12', blockTitle: 'Owner: merge?' };
+  const t = ledung();
+  try {
+    t.store.updateSession('w', { runBlock: { run: 'run-3', block: 'build' }, pr: { number: 13, title: 'x', state: 'open', url: 'https://github.com/acme/shop/pull/13', checks: 'passing' } } as never);
+    await t.manager.answerQuestion(t.ask({ title: 'Owner: merge?, Revert PR #12', run, review: { solving: 'x', done: 'y' } }).id, 'Accepted.');
+    await t.settled();
+    assert.deepEqual(t.gh.comments.map((c) => c.pr), [13]);
+    await t.manager.answerQuestion(t.ask({ title: 'Merge PR #12?', run: { ...run, writeUp: true }, review: { solving: 'x', done: 'y' } }).id, 'Accepted.');
+    assert.match((await t.settled(2)).at(-1)!, /more than one open pull request fits it \(#12, #13\)/);
+    assert.equal(t.gh.comments.length, 1);
+    // Another step of a run whose title says merge is not about one.
+    const other = t.ask({ title: 'Which colour?, Post the merge answers', refs: ['PR #13'], run: { ...run, runTitle: 'Post the merge answers', blockTitle: 'Person decides' } });
+    await t.manager.answerQuestion(other.id, 'blue');
+    assert.equal(t.records(), 2);
+  } finally {
+    t.done();
+  }
+});
+
+test("Ledung's own questions and permission decisions are not merge answers, whatever their text says; each guard alone turns one away", async () => {
+  const t = ledung();
+  try {
+    const held = t.ask({ tier: 'Process' }, { question: 'The manager wants to post on the board. The post: we are about to merge PR #13.', options: ['Allow', "Don't allow"] });
+    t.store.database.prepare(`INSERT INTO board_outbox (project, manager_id, title, recipients, text, question_id, status, created_at) VALUES ('shop', 'm', 't', '[]', 'x', ?, 'waiting', 1)`).run(held.id);
+    await t.manager.answerQuestion(held.id, 'Allow');
+    assert.equal(t.records(), 0);
+    const q = t.ask(MERGE_12);
+    t.store.answerQuestion(q.id, 'a — Merge now', 'user');
+    const passing = t.store.getQuestion(q.id)!;
+    assert.equal(aboutMerge(passing, true), 'merge', 'the premise');
+    assert.equal(aboutMerge(passing, false), null, 'not a manager\'s question');
+    for (const change of [{ answeredBy: 'm' }, { forwardedFrom: 1 }, { addressedTo: 'm' }, { aboutRequest: 'r1' }, { status: 'open' as const }, { answer: null }]) {
+      assert.equal(aboutMerge({ ...passing, ...change }, true), null, JSON.stringify(change));
+    }
+  } finally {
+    t.done();
+  }
+});
+
+test('a start while a post is on its way does not post it again; a GitHub Enterprise repository is asked at its own host', async () => {
+  const t = ledung();
+  try {
+    let open!: () => void;
+    t.gh.gate = new Promise((r) => { open = r; });
+    await t.manager.answerQuestion(t.ask(MERGE_12).id, 'a — Merge now');
+    while (!t.gh.calls.some((c) => c.startsWith('POST'))) await new Promise((r) => setTimeout(r, 2));
+    await t.manager.mergeRecords.resume();
+    open();
+    await t.settled();
+    assert.equal(t.gh.comments.length, 1);
+    assert.equal(t.gh.calls.filter((c) => c.startsWith('POST')).length, 1);
+    assert.deepEqual(t.gh.hosts, []);
+    t.gh.remote = 'remote.origin.url https://ghe.example.com/acme/shop.git';
+    (t.manager as unknown as { config: { githubHosts: string[] } }).config.githubHosts = ['ghe.example.com'];
+    await t.manager.answerQuestion(t.ask(MERGE_12).id, 'a — Merge now');
+    await t.settled(2);
+    assert.equal(t.gh.comments.length, 2);
+    assert.deepEqual([...new Set(t.gh.hosts)], ['ghe.example.com']);
+    assert.equal(t.gh.hosts.length, 2, 'the lookup and the post');
   } finally {
     t.done();
   }
