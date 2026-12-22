@@ -39,8 +39,9 @@ concurrency:
 
 jobs:
   publish:
-    # macOS, where dev builds were published from until now (magto-mini) and where CI's weekly run checks.
-    runs-on: macos-latest
+    # Linux, not macOS: GitHub ran short of macOS runners and repeatedly handed this job none, so the publish
+    # never started (issue #787). The package is plain JavaScript, the same whichever system packs it.
+    runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
       # The changelog commit is pushed to main.

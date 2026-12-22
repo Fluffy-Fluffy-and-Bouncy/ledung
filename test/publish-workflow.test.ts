@@ -122,3 +122,10 @@ test('nothing on the job or the steps up to the publish lets it run past a faile
     assert.notDeepEqual(gateBypasses(text), [], what);
   }
 });
+
+test('the publish runs on a Linux runner, which GitHub has capacity for, never on macOS (#787)', () => {
+  const runner = (text: string) => [...text.matchAll(/^ {4}runs-on: *(.*)$/gm)].map((m) => m[1]!.trim());
+  // The positive branch: the runner that was never handed out is found when it is there.
+  assert.deepEqual(runner('  publish:\n    runs-on: macos-latest\n'), ['macos-latest']);
+  assert.deepEqual(runner(code), ['ubuntu-latest']);
+});
