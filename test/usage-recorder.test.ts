@@ -101,6 +101,22 @@ test('Fable 5.2 and Mythos 5.2 at $8 / $40, cache reads $0.20; never the price o
   assert.ok(Math.abs(callCost('claude-fable-5', all)! - (10 + 50 + 12.5 + 1)) < 1e-9);
 });
 
+test('Opus 5.6 and Sonnet 5.6 at the pricing page\'s prices, with or without [1m] and a date (#785)', () => {
+  const all = { input: 1_000_000, output: 1_000_000, cacheWrite: 1_000_000, cacheRead: 1_000_000 };
+  // The page on 2026-12-22, per million tokens: input, output, 5-minute cache write, cache hit.
+  const expected: Record<string, number> = { 'claude-opus-5-6': 4 + 20 + 5 + 0.2, 'claude-sonnet-5-6': 2 + 10 + 2.5 + 0.1 };
+  for (const [id, dollars] of Object.entries(expected)) {
+    for (const model of [id, `${id}[1m]`, `${id}-20261215`, `${id}@20261215`, `${id.toUpperCase()}[1M]`]) {
+      const cost = callCost(model, all);
+      assert.ok(cost !== null && Math.abs(cost - dollars) < 1e-9, `${model}: ${cost}`);
+    }
+  }
+  // The next ones up are still unknown, not given these prices.
+  for (const model of ['claude-opus-5-7', 'claude-sonnet-5-7', 'claude-opus-5-6-fast', 'claude-sonnet-5-6x']) {
+    assert.equal(callCost(model, all), null, model);
+  }
+});
+
 test('a model is priced by its exact ID: an unknown one gets no price rather than a close one (#540)', () => {
   const out = (model: string) => callCost(model, { input: 0, output: 1_000_000, cacheWrite: 0, cacheRead: 0 });
   assert.equal(out('claude-opus-4-8'), 25);
