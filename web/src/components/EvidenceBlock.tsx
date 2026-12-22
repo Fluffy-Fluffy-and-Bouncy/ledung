@@ -225,7 +225,7 @@ function MarkdownEvidence({ q, n, ev }: { q: Asked; n: number; ev: ReviewEvidenc
         <>
           {source
             ? <pre className={`rev-text-body${open ? ' open' : ''}`} tabIndex={open ? 0 : undefined}>{open ? text : text.split('\n').slice(0, FOLDED_LINES * 2).join('\n')}</pre>
-            : <div className={`ev-md-body prose${open ? ' open' : ''}`} tabIndex={open ? 0 : undefined}><Markdown text={text} noFileLinks /></div>}
+            : <div className={`ev-md-body prose${open ? ' open' : ''}`} tabIndex={open ? 0 : undefined}><Markdown text={text} noFileLinks writer={q.sessionId} /></div>}
           {lines > FOLDED_LINES && (
             <button className="small rev-text-toggle" aria-expanded={open} onClick={() => setOpen(!open)}>{open ? 'Fold' : 'Show all'}</button>
           )}

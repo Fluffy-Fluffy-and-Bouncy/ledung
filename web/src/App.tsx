@@ -9,6 +9,8 @@ import type { HelperCard } from '../../src/shared/helper-cards.ts';
 import { helperHasSpoken } from './helper/cardOrder.ts';
 import { backToSetupMarked, clearBackToSetup, helperToolWords, markBackToSetup } from './helper/helperNav.ts';
 import { api } from './api.ts';
+import { useQuestionRefs } from './useQuestionRefs.ts';
+import { QuestionRefsContext } from './questionRef.ts';
 import { OpenTerminalButton } from './projects/AccountsView.tsx';
 import { dataUrl, imageFiles, MAX_CHAT_IMAGES, prepareImage, SECRETS_HINT } from './chatImages.ts';
 import { MessageList, formatTime } from './components/MessageList.tsx';
@@ -450,6 +452,8 @@ export function App() {
   // The list indexed once per change (issue #233): rows, headers and lookups by id read it instead of scanning the list.
   const index = useMemo(() => indexSessions(ledung.sessions), [ledung.sessions]);
   const session = (openId && index.byId.get(openId)) || null;
+  // Question links in every Markdown text (issue #782): a click opens the question as a waiting line's Open does.
+  const questionRefs = useQuestionRefs(ledung.questions, index.byId, ledung.projects, (id) => open(`q:${id}`));
 
   // Hello carries only recent archived sessions (issue #229): an Archived list, or an archived session opened by its
   // link, fetches the rest, again after each hello, which brings the short list back.
@@ -662,6 +666,7 @@ export function App() {
   }
 
   return (
+    <QuestionRefsContext.Provider value={questionRefs}>
     <div className={`page${frame.remote ? ' remote' : ''}`} style={computerStyle(frame.here)}>
       <ComputerTabs frame={frame} shown={shown} onShow={showComputer} waiting={waiting} />
       <ComputerFrames computers={ledung.computers} opened={openedComputers} shown={shown} throughPublicName={ledung.throughPublicName} framed={IN_FRAME} />
@@ -827,6 +832,7 @@ export function App() {
         </main>
       </div>
     </div>
+    </QuestionRefsContext.Provider>
   );
 }
 

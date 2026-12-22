@@ -2196,7 +2196,7 @@ export class SessionManager {
   question(id: number): QuestionInfo {
     const q = Number.isInteger(id) ? this.store.getQuestion(id) : undefined;
     if (!q) throw new UserError('No such question.');
-    return q;
+    return { ...q, project: this.store.getSession(q.sessionId)?.project ?? null };
   }
 
   /**

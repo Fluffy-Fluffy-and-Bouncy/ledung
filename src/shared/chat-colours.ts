@@ -63,9 +63,18 @@ export function boxTitle(kind: string): { colour: ChatColour; title: string } | 
   return k && colour ? { colour, title: k.title } : null;
 }
 
+/**
+ * A link to a question (issue #782): `:q[12]`, only where the colon starts a word, as for the colours. Group 1 is its
+ * number. `#12` stays a ticket's link, so a question has a mark of its own.
+ */
+export const questionRefPattern = () => /(?<![\w:\\]):q\[(\d{1,9})\]/g;
+
+/** A question link as plain text: what the page shows for one it can't link (unknown, or a locked project's). */
+export const questionRefPlain = (id: number | string) => `question #${id}`;
+
 /** For the plain form: a code span outside notation stays as written (group 1); notation's words may hold code spans
- *  and escaped characters, as the renderer allows (`:ok[**merged** into `main`]`, `:ok[a\]b]`). */
-const PLAIN = new RegExp(String.raw`(${'`'}+[^${'`'}]*${'`'}+)|(?<![\w:\\]):(hl-)?(${NAMES})\[((?:${'`'}[^${'`'}\n]*${'`'}|\\.|[^\[\]\n\\${'`'}])+)\]`, 'g');
+ *  and escaped characters, as the renderer allows (`:ok[**merged** into `main`]`, `:ok[a\]b]`). Group 5: a question link. */
+const PLAIN = new RegExp(String.raw`(${'`'}+[^${'`'}]*${'`'}+)|(?<![\w:\\]):(hl-)?(${NAMES})\[((?:${'`'}[^${'`'}\n]*${'`'}|\\.|[^\[\]\n\\${'`'}])+)\]|(?<![\w:\\]):q\[(\d{1,9})\]`, 'g');
 
 /**
  * The notation as plain text, for the places that show text without Markdown (notifications, excerpts; part 3):
@@ -84,9 +93,17 @@ export function plainColours(text: string): string {
     const box = /^(\s*(?:>\s*)+)\[!(\w+)\]\s*$/.exec(line);
     const t = box && boxTitle(box[2]!);
     if (box && t) return `${box[1]}${t.colour.mark} ${t.title}`;
-    return line.replace(PLAIN, (whole, code: string | undefined, _hl, name: string, words: string) => (code ? whole : `${colourOf(name)!.mark} ${words}`));
+    return line.replace(PLAIN, (whole, code: string | undefined, _hl, name: string | undefined, words: string, question: string | undefined) =>
+      code ? whole : question ? questionRefPlain(question) : `${colourOf(name!)!.mark} ${words}`);
   }).join('\n');
 }
+
+/**
+ * The line that teaches question links (issue #782), to managers and chats, which write to the person; colours on or
+ * off, since the page renders the link either way, as it does the colours (Simon, 2026-12-01). Short: a manager's
+ * instructions had about 80 characters left within what Ledung may raise Claude Code's limit to (#32).
+ */
+export const questionRefInstruction = (who: string) => `Write :q[N] to link ${who} to question N; #N stays a ticket.`;
 
 /** Ledung's lines to every session of a project with colours on (design, "Exact instruction lines"); built from the lists above. */
 export function colourInstructions(): string[] {

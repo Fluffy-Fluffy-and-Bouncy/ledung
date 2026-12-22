@@ -657,7 +657,7 @@ const MessageItem = memo(function MessageItem(props: ItemProps) {
             {time}
             {quote(item.sub ? 'Subagent' : props.assistantName ?? 'Claude', item.text)}
           </div>
-          <div className="msg-body"><Markdown text={item.text} onOpenFile={props.onOpenFile} /></div>
+          <div className="msg-body"><Markdown text={item.text} onOpenFile={props.onOpenFile} writer={sessionId} /></div>
         </div>
       );
     case 'event':
@@ -673,7 +673,7 @@ const MessageItem = memo(function MessageItem(props: ItemProps) {
         <>
           <div className={`msg assistant${props.tint ? ' tinted' : ''}`} style={props.tint}>
             <div className="msg-meta"><span className="who">{props.assistantName ?? 'Ledung Helper'}</span>{time}{quote(props.assistantName ?? 'Ledung Helper', item.text)}</div>
-            <div className="msg-body"><Markdown text={item.text} onOpenFile={props.onOpenFile} /></div>
+            <div className="msg-body"><Markdown text={item.text} onOpenFile={props.onOpenFile} writer={sessionId} /></div>
           </div>
           {item.card && props.renderCard && <div className="helper-card-row">{props.renderCard(item.card, item.answered, item.messageId)}</div>}
         </>

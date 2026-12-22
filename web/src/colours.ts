@@ -2,7 +2,7 @@
 // notation into spans and boxes. Only the names in src/shared/chat-colours.ts are known; anything else stays text as
 // written. Nothing a session writes becomes a class, a style, an attribute or a title: they all come from that table,
 // and react-markdown still runs without raw HTML.
-import { boxTitle, BOX_LINE, colourOf, openingPattern, type ChatColour } from '../../src/shared/chat-colours.ts';
+import { boxTitle, BOX_LINE, colourOf, openingPattern, questionRefPattern, questionRefPlain, type ChatColour } from '../../src/shared/chat-colours.ts';
 
 /** The little of mdast this needs (react-markdown's tree). */
 interface Node {
@@ -186,11 +186,43 @@ function box(node: Node, source: string): void {
   node.children!.unshift({ type: 'paragraph', data: { hProperties: { className: ['c-box-title'] } }, children: [marker(kind.colour), text(kind.title)] });
 }
 
+/** The element a question link becomes; questionRef.ts draws it, and anything that doesn't know it shows its text. */
+export const QUESTION_REF_TAG = 'ledung-q';
+
+/** `:q[12]` in a text node, split out as a question link (issue #782); null when there is none. */
+function splitQuestionRefs(node: Node, source: string): Node[] | null {
+  const value = node.value ?? '';
+  if (!value.includes(':q[')) return null;
+  const escaped = escapedAt(node, source);
+  const parts: Node[] = [];
+  let last = 0;
+  for (const m of value.matchAll(questionRefPattern())) {
+    const colon = m.index;
+    if (anyEscaped(escaped, [colon, colon + 2])) continue;
+    if (colon > last) parts.push(piece(value, escaped, last, colon));
+    const id = m[1]!.replace(/^0+(?=\d)/, '');
+    // The text is what shows wherever the element isn't drawn as a link: plain, never a title (Done looks like 4).
+    parts.push({ type: 'questionRef', data: { hName: QUESTION_REF_TAG, hProperties: { dataQ: id } }, children: [text(questionRefPlain(id))] });
+    last = colon + m[0].length;
+  }
+  if (!parts.length) return null;
+  if (last < value.length) parts.push(piece(value, escaped, last));
+  return parts;
+}
+
+/** Question links in a node's children, then in theirs; not inside a link (no link in a link) or code. */
+function questionRefs(node: Node, source: string): void {
+  if (!node.children || node.type === 'link' || node.type === 'linkReference' || node.type === 'questionRef') return;
+  node.children = node.children.flatMap((c) => (c.type === 'text' ? splitQuestionRefs(c, source) ?? [c] : [c]));
+  for (const c of node.children) questionRefs(c, source);
+}
+
 /** The plugin, for react-markdown's remarkPlugins. */
 export function remarkColours() {
   return (tree: Node, file: { value?: unknown }) => {
     const source = typeof file.value === 'string' ? file.value : '';
     box(tree, source);
     inline(tree, source);
+    questionRefs(tree, source);
   };
 }
