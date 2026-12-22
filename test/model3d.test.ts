@@ -54,7 +54,9 @@ before(async () => {
     port1: { onmessage: ((e: unknown) => void) | null } = { onmessage: null };
     port2 = { postMessage: () => setImmediate(() => this.port1.onmessage?.({})) };
   };
-  (globalThis as any).createImageBitmap = async (blob: Blob) => {
+  (globalThis as any).createImageBitmap = async (blob: Blob, options: unknown) => {
+    // As three.js decodes them itself: a see-through part keeps its colour.
+    assert.deepEqual(options, { colorSpaceConversion: 'none', premultiplyAlpha: 'none' });
     decoded.push([...new Uint8Array(await blob.arrayBuffer())].slice(0, 4));
     return { width: 16, height: 16, close() {} };
   };
@@ -236,6 +238,46 @@ test("each format's fixture loads with its size, unit, up axis and triangles, an
     assert.deepEqual(decoded, name.startsWith('box-ring') ? [[0x89, 0x50, 0x4e, 0x47]] : [], name);
   }
   assert.deepEqual(fetched, []);
+});
+
+test("a 3MF with a picture on its surface loads in the plain colour, in the file's own unit, and the line says the picture is not shown", async () => {
+  const text = (t: string) => new TextEncoder().encode(t);
+  const rels = (target: string, type: string) => text(`<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Target="${target}" Id="r" Type="${type}"/></Relationships>`);
+  // One triangle, 2 × 3 inches, with its corners on the picture. The material names carry their namespace themselves:
+  // the stand-in browser doesn't find them by name behind a prefix, as a browser does.
+  const model = `<model unit="inch" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02"><resources><texture2d xmlns="http://schemas.microsoft.com/3dmanufacturing/material/2015/02" id="5" path="/3D/Textures/a.png" contenttype="image/png"/><texture2dgroup xmlns="http://schemas.microsoft.com/3dmanufacturing/material/2015/02" id="6" texid="5"><tex2coord u="0" v="0"/><tex2coord u="1" v="0"/><tex2coord u="0" v="1"/></texture2dgroup><object id="1" type="model"><mesh><vertices><vertex x="0" y="0" z="0"/><vertex x="2" y="0" z="0"/><vertex x="0" y="3" z="0"/></vertices><triangles><triangle v1="0" v2="1" v3="2" pid="6" p1="0" p2="1" p3="2"/></triangles></mesh></object></resources><build><item objectid="1"/></build></model>`;
+  const zip = page.zipSync({
+    '_rels/.rels': rels('/3D/3dmodel.model', 'http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel'),
+    '3D/_rels/3dmodel.model.rels': rels('/3D/Textures/a.png', 'http://schemas.microsoft.com/3dmanufacturing/2013/01/3dtexture'),
+    '3D/3dmodel.model': text(model), '3D/Textures/a.png': bytesOf('textures/checks.png'),
+  });
+  // The loader makes the picture's element; the stand-in browser's Image does nothing with it.
+  const m = await page.loadModel('a.3mf', zip, noParts);
+  assert.deepEqual([m.size, m.unit, m.triangles, m.notes], [[2, 3, 0], 'in', 1, ['The pictures on its surface are not shown.']]);
+  const materials: { map?: unknown; color: { getHexString(): string } }[] = [];
+  m.object.traverse((o: any) => { if (o.isMesh) materials.push(o.material); });
+  assert.deepEqual(materials.map((x) => [x.map ?? null, x.color.getHexString()]), [[null, '9db4cc']]);
+});
+
+test('an STL whose faces give no direction gets one from its corners', async () => {
+  const flat = new TextEncoder().encode(new TextDecoder().decode(bytesOf('cube-ascii.stl')).replace(/facet normal .*/g, 'facet normal 0 0 0'));
+  const m = await page.loadModel('a.stl', flat, noParts);
+  const normals = m.object.geometry.getAttribute('normal');
+  assert.equal(normals.count, 36);
+  for (let i = 0; i < 36; i++) assert.ok(Math.abs(Math.hypot(normals.getX(i), normals.getY(i), normals.getZ(i)) - 1) < 1e-6);
+  // The cube's first face is its underside, so it looks down.
+  assert.deepEqual([normals.getX(0), normals.getY(0), normals.getZ(0)].map(Math.round).map((v) => v + 0), [0, 0, -1]);
+});
+
+test('a glTF that can do without Draco or WebP is shown from what it has besides', async () => {
+  const json = JSON.parse(new TextDecoder().decode(bytesOf('box-ring.gltf')));
+  json.extensionsUsed = ['KHR_draco_mesh_compression', 'EXT_texture_webp'];
+  json.meshes[0].primitives[0].extensions = { KHR_draco_mesh_compression: { bufferView: 0, attributes: { POSITION: 0 } } };
+  json.images.push({ uri: 'textures/checks.webp' });
+  json.textures[0].extensions = { EXT_texture_webp: { source: 1 } };
+  const asked: string[] = [];
+  const m = await page.loadModel('a.gltf', new TextEncoder().encode(JSON.stringify(json)), async (rel: string) => { asked.push(rel); return bytesOf(rel); });
+  assert.deepEqual([m.triangles, m.notes, asked], [588, [], ['box-ring.bin', 'textures/checks.png']]);
 });
 
 /** The sentence loadModel fails with. */

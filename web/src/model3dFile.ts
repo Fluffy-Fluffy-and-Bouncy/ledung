@@ -58,6 +58,8 @@ function stl(bytes: Bytes): Parsed {
     if (exact > 84 && exact < bytes.length) data = bytes.slice(0, exact);
   }
   const geometry = new STLLoader().parse(data.slice().buffer);
+  // Many programs write 0 0 0 for a face's direction, which would draw black; the corners say it better anyway.
+  geometry.computeVertexNormals();
   return { object: new Mesh(geometry, plainMaterial(geometry)), up: 'z', unit: null, notes: [] };
 }
 
@@ -72,7 +74,7 @@ function obj(bytes: Bytes): Parsed {
 
 /** 3MF Core Specification §3.4: the units a model may be in; millimeter when it says none. */
 const UNITS_3MF: Record<string, string> = { micron: 'µm', millimeter: 'mm', centimeter: 'cm', inch: 'in', foot: 'ft', meter: 'm' };
-const WHITE_PIXEL = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4DwQACfsD/fteaysAAAAASUVORK5CYII=';
+const WHITE_PIXEL = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAACklEQVR4nGP4DwABAQEAsTj2FAAAAABJRU5ErkJggg==';
 
 function threeMf(bytes: Bytes): Parsed {
   // The sizes its directory gives are looked at before anything is unpacked, so a small file can't fill the memory.
@@ -95,6 +97,11 @@ function threeMf(bytes: Bytes): Parsed {
   const manager = new LoadingManager();
   manager.setURLModifier(() => WHITE_PIXEL);
   const object = new ThreeMFLoader(manager).parse(bytes.slice().buffer);
+  object.traverse((o) => {
+    if (!(o instanceof Mesh) || !(o.material as { map?: Texture | null }).map) return;
+    (o.material as { map: Texture }).map.dispose();
+    o.material = plainMaterial(o.geometry as BufferGeometry);
+  });
   return { object, up: 'z', unit: UNITS_3MF[unit] ?? 'mm', notes: pictures ? ['The pictures on its surface are not shown.'] : [] };
 }
 
@@ -106,6 +113,7 @@ interface GltfJson {
   images?: { uri?: string; bufferView?: number; mimeType?: string; name?: string }[];
   textures?: { source?: number; sampler?: number; name?: string; extensions?: Record<string, { source?: number }> }[];
   samplers?: { magFilter?: number; minFilter?: number; wrapS?: number; wrapT?: number }[];
+  meshes?: { primitives: { extensions?: Record<string, unknown> }[] }[];
   extensionsRequired?: string[];
   extensionsUsed?: string[];
   asset?: { version?: string };
@@ -189,11 +197,15 @@ export async function oneGlb(json: GltfJson, bin: Bytes | null, read: ReadPart):
     if (start === undefined) throw new Error('a part names data that is not there');
     return { ...v, buffer: 0, byteOffset: start + (v.byteOffset ?? 0) };
   });
+  // A WebP or AVIF picture is named in an extension, which the browser decodes as it does the others; the plain one
+  // beside it, when there is one, is a kind the image route sends too.
+  const textures = json.textures?.map(({ extensions, ...t }) => ({ ...t, source: t.source ?? extensions?.EXT_texture_webp?.source ?? extensions?.EXT_texture_avif?.source }));
+  const used = new Set(textures?.map((t) => t.source));
   let missing = 0;
   const images: GltfJson['images'] = [];
-  for (const img of json.images ?? []) {
+  for (const [i, img] of (json.images ?? []).entries()) {
     const { uri, ...rest } = img;
-    if (uri === undefined) {
+    if (uri === undefined || !used.has(i)) {
       images.push(rest);
       continue;
     }
@@ -207,9 +219,11 @@ export async function oneGlb(json: GltfJson, bin: Bytes | null, read: ReadPart):
       images.push(rest);
     }
   }
-  // A WebP or AVIF picture is named in an extension; the browser decodes them as it does the others.
-  const textures = json.textures?.map(({ extensions, ...t }) => ({ ...t, source: extensions?.EXT_texture_webp?.source ?? extensions?.EXT_texture_avif?.source ?? t.source }));
-  const text = new TextEncoder().encode(JSON.stringify({ ...json, buffers: length ? [{ byteLength: length }] : undefined, bufferViews: views.length ? views : undefined, images: images.length ? images : undefined, textures }));
+  // Draco a file can do without (it is refused before this when it can't): the loader stops at its name alone.
+  const DRACO = 'KHR_draco_mesh_compression';
+  const extensionsUsed = json.extensionsUsed?.filter((e) => e !== DRACO);
+  const meshes = json.meshes?.map((m) => ({ ...m, primitives: m.primitives.map((p) => ({ ...p, extensions: p.extensions && Object.fromEntries(Object.entries(p.extensions).filter(([e]) => e !== DRACO)) })) }));
+  const text = new TextEncoder().encode(JSON.stringify({ ...json, extensionsUsed, meshes, buffers: length ? [{ byteLength: length }] : undefined, bufferViews: views.length ? views : undefined, images: images.length ? images : undefined, textures }));
   const textLength = Math.ceil(text.length / 4) * 4;
   const out = new Uint8Array(12 + 8 + textLength + (length ? 8 + length : 0));
   const view = new DataView(out.buffer);
@@ -247,7 +261,7 @@ function texturesFromBytes(parser: GLTFParser, failed: () => void) {
       return (async () => {
         try {
           const bytes = (await parser.getDependency('bufferView', image.bufferView!)) as ArrayBuffer;
-          const texture = new Texture(await createImageBitmap(new Blob([bytes], { type: image.mimeType ?? '' }), { colorSpaceConversion: 'none' }));
+          const texture = new Texture(await createImageBitmap(new Blob([bytes], { type: image.mimeType ?? '' }), { colorSpaceConversion: 'none', premultiplyAlpha: 'none' }));
           const sampler = json.samplers?.[def.sampler ?? -1] ?? {};
           texture.flipY = false;
           texture.name = def.name ?? image.name ?? '';

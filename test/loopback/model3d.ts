@@ -11,6 +11,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { zipSync } from 'three/addons/libs/fflate.module.js';
 
 const repo = path.resolve(import.meta.dirname, '..', '..');
 const work = path.join(repo, '.test', 'model3d');
@@ -45,9 +46,18 @@ fs.writeFileSync(path.join(project, 'models', 'broken.glb'), fs.readFileSync(pat
 fs.copyFileSync(path.join(project, 'models', 'gear.stl'), path.join(project, 'models', 'huge.stl'));
 fs.truncateSync(path.join(project, 'models', 'huge.stl'), 60 * 1024 * 1024);
 fs.copyFileSync(path.join(project, 'models', 'gear.stl'), path.join(work, 'outside.stl'));
+// A 3MF with a picture on its surface: a 2 × 3 inch triangle. The picture is not shown, and nothing may be refused for it.
+const text = (t: string) => new TextEncoder().encode(t);
+const rels = (target: string, type: string) => text(`<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Target="${target}" Id="r" Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/${type}"/></Relationships>`);
+fs.writeFileSync(path.join(project, 'models', 'picture.3mf'), zipSync({
+  '_rels/.rels': rels('/3D/3dmodel.model', '3dmodel'), '3D/_rels/3dmodel.model.rels': rels('/3D/Textures/a.png', '3dtexture'),
+  '3D/3dmodel.model': text('<model unit="inch" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02" xmlns:m="http://schemas.microsoft.com/3dmanufacturing/material/2015/02"><resources><m:texture2d id="5" path="/3D/Textures/a.png" contenttype="image/png"/><m:texture2dgroup id="6" texid="5"><m:tex2coord u="0" v="0"/><m:tex2coord u="1" v="0"/><m:tex2coord u="0" v="1"/></m:texture2dgroup><object id="1" type="model"><mesh><vertices><vertex x="0" y="0" z="0"/><vertex x="2" y="0" z="0"/><vertex x="0" y="3" z="0"/></vertices><triangles><triangle v1="0" v2="1" v3="2" pid="6" p1="0" p2="1" p3="2"/></triangles></mesh></object></resources><build><item objectid="1"/></build></model>'),
+  '3D/Textures/a.png': new Uint8Array(fs.readFileSync(path.join(project, 'models', 'textures', 'checks.png'))),
+}));
 const MODELS: [string, RegExp][] = [
   ['gear.stl', /^40 × 40 × 6 \(the file gives no unit\) · 512 triangles/], ['cube-ascii.stl', /^10 × 10 × 10 .* 12 triangles/], ['vase.obj', /^38 × 52 × 38 .* 960 triangles/],
   ['gears.3mf', /^59\.9 × 40 × 9 mm · 768 triangles/], ['box-ring.glb', /^60 × 112 × 60 mm · 588 triangles/], ['box-ring.gltf', /^60 × 112 × 60 mm · 588 triangles/],
+  ['picture.3mf', /^2 × 3 × 0 in · 1 triangle · .* The pictures on its surface are not shown/],
 ];
 const REFUSED: [string, RegExp][] = [
   ['models/broken.glb', /This GLB file can't be shown: it is damaged or cut short/], ['models/huge.stl', /too large to show \(60\.0 MB; the limit is 50 MB\)/], ['../outside.stl', /Only files inside the project folder can be shown/],
@@ -94,6 +104,11 @@ const drawn = async (page: any): Promise<string> => {
   await page.waitForTimeout(120);
   return (await page.locator('.model3d-stage').screenshot()).toString('base64');
 };
+/** Whether the picture comes back to `want`; a busy computer may take a few frames to draw it. */
+async function becomes(page: any, want: string): Promise<boolean> {
+  for (let i = 0; i < 25; i++) if ((await drawn(page)) === want) return true;
+  return false;
+}
 const close = (page: any) => page.locator('.file-head button[aria-label="Close"]').click();
 
 /** Each format in turn: what the line says, then the mouse. */
@@ -103,7 +118,7 @@ async function formats(): Promise<void> {
     await show(page, `models/${file}`);
     const said = (await page.locator('.model3d-bar span').textContent().catch(() => null)) ?? (await page.locator('.file-body .error').textContent());
     check(line.test(said), `${file} opens with its size and triangles`, said);
-    await page.screenshot({ path: path.join(shots, `545-${file.replace('.', '-')}.png`) });
+    if (file !== 'picture.3mf') await page.screenshot({ path: path.join(shots, `545-${file.replace('.', '-')}.png`) });
     const box = await page.locator('.model3d-stage').boundingBox();
     const [x, y] = [box.x + box.width / 2, box.y + box.height / 2];
     const first = await drawn(page);
@@ -123,8 +138,36 @@ async function formats(): Promise<void> {
     await page.mouse.move(5, 5);
     await page.locator('.model3d-bar button').click();
     await page.mouse.move(5, 5);
-    if ((await drawn(page)) === first) held.push('Reset view brings the first view back');
+    if (await becomes(page, first)) held.push('Reset view brings the first view back');
     check(held.length === 4, `${file}: orbit, zoom, pan and reset`, held);
+    if (file === 'box-ring.glb') {
+      // The browser takes the graphics card back and gives it again, as a phone's does in the background: the metal
+      // ring, all reflection, must look as it did.
+      await page.locator('.model3d-stage canvas').evaluate(async (c: any) => {
+        const lose = c.getContext('webgl2').getExtension('WEBGL_lose_context');
+        lose.loseContext();
+        await new Promise((r) => setTimeout(r, 200));
+        lose.restoreContext();
+      });
+      check(await becomes(page, first), 'a lost and restored graphics context draws the same picture');
+      // Narrower: no frame may be shown empty while it changes size.
+      const empty = await page.evaluate(async () => {
+        const g = globalThis as any;
+        const stage = g.document.querySelector('.model3d-stage'), canvas = stage.querySelector('canvas');
+        const probe = Object.assign(g.document.createElement('canvas'), { width: 40, height: 40 }).getContext('2d', { willReadFrequently: true });
+        const blank = () => { probe.clearRect(0, 0, 40, 40); probe.drawImage(canvas, 0, 0, 40, 40); return !probe.getImageData(0, 0, 40, 40).data.some((v: number) => v); };
+        const seen: boolean[] = [];
+        // After Ledung's own watcher, in the same frame: what that frame shows.
+        const watch = new g.ResizeObserver(() => seen.push(blank()));
+        watch.observe(stage);
+        await new Promise((r) => g.requestAnimationFrame(() => g.requestAnimationFrame(r)));
+        seen.length = 0;
+        for (const w of [400, 380, 360]) { stage.style.width = `${w}px`; await new Promise((r) => g.requestAnimationFrame(() => g.requestAnimationFrame(r))); }
+        watch.disconnect();
+        return seen;
+      });
+      check(empty.length === 3 && !empty.includes(true), 'no empty frame while the panel changes size', empty);
+    }
     await close(page);
   }
   check(asked.some((u) => /assets\/model3d/.test(u)), 'the 3D viewer came as its own parts once one opened');

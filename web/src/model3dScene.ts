@@ -51,13 +51,17 @@ export function showModel(stage: HTMLElement, label: string, model: LoadedModel)
 
   const scene = new Scene();
   // Something to reflect: without it a glTF's metal is black.
-  const room = new RoomEnvironment();
-  const pmrem = new PMREMGenerator(renderer);
-  const surroundings = pmrem.fromScene(room, 0.04);
-  scene.environment = surroundings.texture;
+  const surround = () => {
+    const room = new RoomEnvironment();
+    const pmrem = new PMREMGenerator(renderer);
+    const made = pmrem.fromScene(room, 0.04);
+    scene.environment = made.texture;
+    pmrem.dispose();
+    room.dispose();
+    return made;
+  };
+  let surroundings = surround();
   scene.environmentIntensity = 0.45;
-  pmrem.dispose();
-  room.dispose();
 
   // Turned so its own up is up, then set down on the grid, its middle over the grid's.
   const turned = new Group().add(model.object);
@@ -123,15 +127,21 @@ export function showModel(stage: HTMLElement, label: string, model: LoadedModel)
     camera.aspect = w / h;
     camera.updateProjectionMatrix();
     // Framed again as the panel changes, until the person has turned it themselves.
-    if (touched) draw();
-    else reset();
+    if (!touched) reset();
+    // At once: the new size emptied the canvas, and the next frame would come after an empty one was shown.
+    renderer.render(scene, camera);
   };
   stage.appendChild(canvas);
   const watch = new ResizeObserver(fit);
   watch.observe(stage);
   fit();
-  // The browser may take the graphics card back (a phone does, in the background); three.js sets it up again.
-  canvas.addEventListener('webglcontextrestored', draw);
+  // The browser may take the graphics card back (a phone does, in the background); three.js
+  // sets it up again, all but the surroundings, which were drawn on it.
+  canvas.addEventListener('webglcontextrestored', () => {
+    surroundings.dispose();
+    surroundings = surround();
+    draw();
+  });
 
   return {
     grid: step,
