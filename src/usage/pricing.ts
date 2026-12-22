@@ -2,7 +2,7 @@
 // token; tokens and the plan's limits are what count (step 5, decision 1).
 //
 // Per million tokens, from https://platform.claude.com/docs/en/about-claude/pricing (checked
-// 2026-12-02; Haiku 3.5 from the check of 2026-10-13, since retired from the page). Cache writes cost 1.25 times
+// 2026-12-22; Haiku 3.5 from the check of 2026-10-13, since retired from the page). Cache writes cost 1.25 times
 // input (5-minute cache); cache reads 0.1 times input unless the page names a price. The cost is worked out once,
 // when a call is recorded: a price change here leaves the costs already stored as they were. Update when
 // models or prices change.
@@ -22,6 +22,8 @@ interface Price {
 const FABLE_5_2: Price = { input: 8, output: 40, cacheRead: 0.2 };
 const FABLE_5_1: Price = { input: 10, output: 50, cacheRead: 0.25 };
 const FABLE_5: Price = { input: 10, output: 50 };
+const OPUS_5_5: Price = { input: 4, output: 20, cacheRead: 0.2 };
+const SONNET_5_5: Price = { input: 2, output: 10, cacheRead: 0.1 };
 const OPUS_4_5: Price = { input: 5, output: 25 };
 const OPUS_4: Price = { input: 15, output: 75 };
 const SONNET_4: Price = { input: 3, output: 15 };
@@ -33,7 +35,8 @@ const PRICES: Record<string, Price> = {
   'claude-mythos-5-1': FABLE_5_1,
   'claude-fable-5': FABLE_5,
   'claude-mythos-5': FABLE_5,
-  'claude-opus-5-5': { input: 4, output: 20, cacheRead: 0.2 },
+  'claude-opus-5-6': OPUS_5_5,
+  'claude-opus-5-5': OPUS_5_5,
   'claude-opus-5': { input: 5, output: 25 },
   'claude-opus-4-8': OPUS_4_5,
   'claude-opus-4-7': OPUS_4_5,
@@ -42,7 +45,8 @@ const PRICES: Record<string, Price> = {
   // Opus 4.1 and Opus 4 cost more than Opus 4.5 and later.
   'claude-opus-4-1': OPUS_4,
   'claude-opus-4': OPUS_4,
-  'claude-sonnet-5-5': { input: 2, output: 10, cacheRead: 0.1 },
+  'claude-sonnet-5-6': SONNET_5_5,
+  'claude-sonnet-5-5': SONNET_5_5,
   'claude-sonnet-5': { input: 2, output: 10 },
   'claude-sonnet-4-6': SONNET_4,
   'claude-sonnet-4-5': SONNET_4,

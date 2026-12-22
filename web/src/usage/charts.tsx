@@ -36,25 +36,10 @@ export function prLabel(pr: NonNullable<SessionInfo['pr']>): string {
 }
 
 
-/** Models Ledung knows, in palette order; others follow alphabetically. */
-const MODEL_ORDER = ['opus-5-5', 'sonnet-5-5', 'haiku-5-5', 'fable-5-2', 'fable-5-1', 'opus-5', 'sonnet-5', 'haiku-4-5'];
-export const TRIGGERS = ['user', 'answer', 'manager', 'ledung', 'side-chat', 'unknown'];
+export { colorMap, TRIGGERS } from './seriesColors.ts';
 export const TRIGGER_LABEL: Record<string, string> = {
   user: 'You typed', answer: 'Your answer', manager: 'A manager', ledung: 'Ledung update', 'side-chat': 'Side chat', unknown: 'Unknown',
 };
-
-/** A stable colour per key: the key's place in the full list, never its rank in the filtered data. */
-export function colorMap(kind: 'model' | 'project' | 'trigger', keys: string[]): (key: string) => string {
-  let ordered: string[];
-  if (kind === 'model') ordered = [...MODEL_ORDER, ...keys.filter((k) => !MODEL_ORDER.includes(k)).sort()];
-  else if (kind === 'trigger') ordered = TRIGGERS;
-  else ordered = [...keys].sort();
-  return (key) => {
-    if (kind === 'trigger' && key === 'unknown') return 'var(--s-other)';
-    const i = ordered.indexOf(key);
-    return i >= 0 && i < 7 ? `var(--s${i + 1})` : 'var(--s-other)';
-  };
-}
 
 export function Legend({ items }: { items: { label: string; color: string; textured?: boolean }[] }) {
   return (
