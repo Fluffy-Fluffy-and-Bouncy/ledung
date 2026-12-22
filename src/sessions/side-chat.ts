@@ -36,6 +36,10 @@ const SNAPSHOT_WAIT_MS = 60_000;
 const SNAPSHOT_EVERY_MS = 500;
 /** Said in the side chat when it forks the asker's current state instead of the moment it asked (issue #781). */
 export const FROM_SUMMARY_NOTE = 'The session has compacted since it asked, so this side chat starts from its summary, not the exact moment.';
+/** Snapshots run unawaited: a failure is logged, never left to end Ledung (code review of #781, finding 1). */
+export function logSnapshotFailure(e: unknown): void {
+  console.error(`Question snapshots: ${(e as Error)?.message ?? String(e)}`);
+}
 /** Claude Code's refusal of a fork point that isn't in the conversation it loaded (Simon's case in issue #781). */
 const NO_MESSAGE = /no message found with message\.uuid/i;
 
@@ -759,7 +763,7 @@ export class SideChats {
     if (this.deps.store.endSideChat(questionId)) this.changed(questionId);
     if (!this.deps.connect) dropHostLogs(questionId);
     // Its question is answered or withdrawn: the snapshots no open question needs go (issue #781).
-    void this.sweepSnapshots();
+    void this.sweepSnapshots().catch(logSnapshotFailure);
   }
 
   /** Ends the side chats on a session's questions (it was archived). */
@@ -834,7 +838,7 @@ export class SideChats {
       if (needed.has(row.questionId) && !(atStart && row.status === 'pending')) continue;
       await this.dropSnapshot(row.questionId);
       const q = atStart && needed.has(row.questionId) ? store.getQuestion(row.questionId) : undefined;
-      if (q) void this.snapshot(q);
+      if (q) void this.snapshot(q).catch(logSnapshotFailure);
     }
   }
 

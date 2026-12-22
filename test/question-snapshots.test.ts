@@ -54,6 +54,27 @@ test("a result Claude Code hasn't written yet makes no copy; a conversation that
   fs.rmSync(root, { recursive: true, force: true });
 });
 
+test("a copy that can't be written is a rejected promise, not a crash, and leaves nothing behind (code review finding 1)", async () => {
+  const id = randomUUID();
+  const [a, result] = [randomUUID(), randomUUID()];
+  const { root, dir, lines } = claudeFolder(id, [a, result]);
+  const snap = randomUUID();
+  // A folder where the half-written file goes: the open fails as on a full disk or a locked file. With no error listener
+  // this was an uncaught exception that ended Ledung (and failed this test run).
+  fs.mkdirSync(path.join(dir, `${snap}.jsonl.tmp`));
+  await assert.rejects(copyConversationHere(root, id, result, snap), /EISDIR|EPERM|EACCES/);
+  assert.ok(!fs.existsSync(path.join(dir, `${snap}.jsonl`)), 'no copy');
+  assert.equal(fs.readFileSync(path.join(dir, `${id}.jsonl`), 'utf8'), `${lines.join('\n')}\n`, 'the live conversation is untouched');
+  // Large enough to fill the write buffer, so the wait for it to drain meets the failure too.
+  const big = randomUUID();
+  const many = Array.from({ length: 3000 }, () => randomUUID());
+  const second = claudeFolder(big, many);
+  fs.mkdirSync(path.join(second.dir, `${snap}.jsonl.tmp`));
+  await assert.rejects(copyConversationHere(second.root, big, many.at(-1)!, snap), /EISDIR|EPERM|EACCES/);
+  fs.rmSync(root, { recursive: true, force: true });
+  fs.rmSync(second.root, { recursive: true, force: true });
+});
+
 test("removing a copy deletes only that copy's files, in any project folder", async () => {
   const id = randomUUID();
   const result = randomUUID();
@@ -245,6 +266,29 @@ test("a snapshot that won't resume falls back to the live conversation at the mo
   const info = side.info(q.id);
   assert.deepEqual(info.messages.map((m) => m.kind), ['simon', 'claude']);
   assert.equal(store.sideChat(q.id)?.forkId, 'fork-2', "the fork that worked, not the failed start's");
+});
+
+test("a snapshot whose write fails is logged and dropped, and the side chat forks the live conversation (finding 1)", async (t) => {
+  const { store, q } = setup();
+  storeResult(store);
+  const removed: string[] = [];
+  const failing: ConversationCopies = {
+    copy: async () => { throw new Error("EISDIR: illegal operation on a directory, open 'x.jsonl.tmp'"); },
+    remove: async (_asker, id) => void removed.push(id),
+  };
+  const logged = t.mock.method(console, 'error', () => {});
+  const calls: Options[] = [];
+  const side = chats(store, standIn(calls, () => null), failing);
+  await side.snapshot(q);
+  assert.ok(logged.mock.calls.some((c) => /couldn't be made: EISDIR/.test(String(c.arguments[0]))), 'logged');
+  assert.equal(store.questionSnapshot(q.id), undefined, 'no snapshot kept');
+  assert.equal(removed.length, 1, 'a half-made copy is removed');
+  side.send(q.id, 'What file?');
+  await settle();
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0]!.resume, 'conv-asked');
+  assert.equal(calls[0]!.resumeSessionAt, 'result-1');
+  assert.deepEqual(side.info(q.id).messages.map((m) => m.kind), ['simon', 'claude']);
 });
 
 test("with no snapshot and the moment not found, it forks the current state with a note, never Claude Code's error (Done 4)", async () => {

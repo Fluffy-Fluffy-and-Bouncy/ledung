@@ -145,7 +145,7 @@ import { CODEX_NEWEST } from '../providers/codex-versions.ts';
 import { stepsText } from '../shared/setup-steps.ts';
 import { usageAccount } from '../usage/recorder.ts';
 import { localSecretsDir, oldLocalSecretsDir } from '../secrets/runtime.ts';
-import { SideChats, SideChatError, type SideChatLaunch } from './side-chat.ts';
+import { logSnapshotFailure, SideChats, SideChatError, type SideChatLaunch } from './side-chat.ts';
 import { Explainer } from './explain.ts';
 import { boundarySettings, withBoundary } from './boundary.ts';
 import { airgapEnvironment, airgapSettings, withAirgapSettings, withOthersSettings } from '../projects/lockdown.ts';
@@ -363,7 +363,7 @@ export class SessionManager {
       // Answering or withdrawing a question ends its side chat, and archiving the asker ends the ones on its questions (#575 check 8).
       if (event.type === 'question' && event.question.status !== 'open') this.sideChats?.end(event.question.id);
       // A question a session asked keeps a copy of its conversation at that moment for its side chat (issue #781).
-      if (event.type === 'question' && event.question.status === 'open') void this.sideChats?.snapshot(event.question);
+      if (event.type === 'question' && event.question.status === 'open') void this.sideChats?.snapshot(event.question).catch(logSnapshotFailure);
       if (event.type === 'session' && event.session.archivedAt !== null) this.sideChats?.endFor(event.session.id);
       // A sensitive prompt for the person gets its "What this does" (issue #730); never waited for.
       if (event.type === 'permission') this.explainPermission(event.permission);

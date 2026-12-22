@@ -60,19 +60,28 @@ export async function copyConversationHere(configDir: string | null, from: strin
   const input = fs.createReadStream(file, { encoding: 'utf8' });
   const lines = readline.createInterface({ input, crlfDelay: Infinity });
   const write = fs.createWriteStream(part);
+  // A write stream reports a failed open or write only as an 'error' event, which with no listener ends Ledung (code
+  // review of #781, finding 1: a full disk, an unwritable folder, a file held by antivirus). Every wait races it.
+  const failed = new Promise<never>((_, reject) => write.once('error', reject));
+  failed.catch(() => {});
   let found = false;
   try {
     for await (const line of lines) {
-      if (!write.write(`${line}\n`)) await new Promise<void>((r) => write.once('drain', () => r()));
+      if (!write.write(`${line}\n`)) await Promise.race([new Promise<void>((r) => write.once('drain', () => r())), failed]);
       if (line.includes(upTo) && uuidOf(line) === upTo) {
         found = true;
         break;
       }
     }
+    // end's callback can carry the error before the 'error' event is emitted.
+    await Promise.race([new Promise<void>((r, j) => write.end((e?: Error | null) => (e ? j(e) : r()))), failed]);
+  } catch (e) {
+    write.destroy();
+    await fs.promises.rm(part, { force: true }).catch(() => {});
+    throw e;
   } finally {
     lines.close();
     input.destroy();
-    await new Promise<void>((resolve, reject) => write.end((e?: Error | null) => (e ? reject(e) : resolve())));
   }
   if (!found) {
     await fs.promises.rm(part, { force: true });
