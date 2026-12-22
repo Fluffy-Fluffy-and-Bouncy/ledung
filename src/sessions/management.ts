@@ -22,7 +22,7 @@ import { checkTier, isReview, reviewAnswerProblem, tiersOf, type EvidenceFileKin
 import { CONTEXT_SENTENCE } from '../shared/delivery.ts';
 import { contextSize } from '../shared/context-size.ts';
 import { lockdownOf, type LockdownLevel } from '../projects/lockdown.ts';
-import { applyPatch, changedFields, looseningChanges, looseningRule, parsePatch, patchKey, projectConfigProblem, SETTINGS_FIELDS, settingsView, type SettingsPatch } from '../projects/settings-tools.ts';
+import { applyPatch, changedFields, looseningChanges, looseningRule, modelProblem, parsePatch, patchKey, projectConfigProblem, SETTINGS_FIELDS, settingsView, type SettingsPatch } from '../projects/settings-tools.ts';
 import { formatServers } from './mcp.ts';
 import type { IncomingMessage } from 'node:http';
 import { LinkError, type LinkedComputer } from '../remote/linked.ts';
@@ -59,6 +59,8 @@ export interface LinkedPort {
 
 /** The EXERCISED line of issue #159, once per run. */
 let exercised159 = false;
+/** EXERCISED #788, once per run. */
+let exercised788 = false;
 /** The EXERCISED line of issue #177, once per run. */
 let exercised177 = false;
 
@@ -1907,6 +1909,8 @@ ${note}`);
       // Only a workflow the call gives: one set in the page stays the user's (review of #306, M1).
       const outside = patch.workflow ? projectConfigProblem(after) : null;
       if (outside) throw new Error(outside);
+      const model = modelProblem(patch);
+      if (model) throw new Error(model);
       port.check(patch.project, after);
     } catch (e) {
       throw new ManagementError(`These settings can't be saved: ${(e as Error).message}`);
@@ -2006,6 +2010,10 @@ ${note}`);
       port.update(patch.project, after);
     } catch (e) {
       throw new ManagementError(`These settings can't be saved: ${(e as Error).message}`);
+    }
+    if (!exercised788 && changed.some((k) => k === 'model' || k === 'managerModel')) {
+      exercised788 = true;
+      exercisedLine("EXERCISED #788 set_project_settings saved a project's model");
     }
     return `Saved ${changed.join(', ')} for "${patch.project}". Its manager and sessions get them when they next start or resume; running ones keep theirs.`;
   }

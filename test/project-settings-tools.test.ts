@@ -312,6 +312,72 @@ test('locked projects, its own included, are refused outright, and nothing outsi
   assert.equal((await change(id, { project: 'other', questionTiers: ['Now'] })).decision, 'allow');
 });
 
+// --- A project's models (issue #788) ---------------------------------------------------------------------
+
+test("a manager sets, reads and clears a project's model and its manager's model, unasked", async () => {
+  const { manager, start, run, change, project, live } = ledung();
+  const id = await start('home');
+  const read = async (name: string) => {
+    const s = JSON.parse((await run(id, 'project_settings', { project: name })).text)[name];
+    return { model: s.model, managerModel: s.managerModel };
+  };
+  const launched = async (sessionId: string) => (await live(sessionId).claudeOptions({ onLine: () => {}, onStderr: () => {} }) as { model?: string }).model;
+  assert.deepEqual(await read('other'), { model: null, managerModel: null });
+  const early = await manager.start('other', undefined, {});
+  assert.equal(await launched(early.id), undefined, 'no model before');
+
+  const set = await change(id, { project: 'other', model: 'claude-opus-5-6', managerModel: 'sonnet' });
+  assert.equal(set.decision, 'allow', set.reason);
+  assert.equal(set.result!.error, false, set.result!.text);
+  assert.match(set.result!.text, /^Saved model, managerModel for "other"/);
+  assert.match(set.result!.text, /running ones keep theirs/);
+  assert.deepEqual(await read('other'), { model: 'claude-opus-5-6', managerModel: 'sonnet' });
+  assert.equal(project('other').model, 'claude-opus-5-6', 'what the page shows');
+  assert.equal(project('other').managerModel, 'sonnet');
+  assert.match((await run(id, 'list_projects')).text, /"other".*model claude-opus-5-6, manager's model sonnet/);
+  assert.equal(await launched((await manager.start('other', undefined, {})).id), 'claude-opus-5-6', 'the next session runs it');
+  assert.equal(await launched(await start('other')), 'sonnet', 'its manager runs its own');
+
+  // Null clears the one given; the other stays.
+  const cleared = await change(id, { project: 'other', managerModel: null });
+  assert.equal(cleared.decision, 'allow', cleared.reason);
+  assert.match(cleared.result!.text, /^Saved managerModel for "other"/);
+  assert.deepEqual(await read('other'), { model: 'claude-opus-5-6', managerModel: null });
+  assert.equal((await change(id, { project: 'other', model: null })).decision, 'allow');
+  assert.deepEqual(await read('other'), { model: null, managerModel: null });
+
+  // Its own project too.
+  assert.equal((await change(id, { project: 'home', managerModel: 'opus' })).decision, 'allow');
+  assert.equal(project('home').managerModel, 'opus');
+});
+
+test('a model that is no model name is refused with the names it takes, not asked of the user', async () => {
+  const { start, change, project } = ledung();
+  const id = await start('home');
+  for (const [input, field] of [[{ model: 'Opus 5.6' }, 'model'], [{ managerModel: 'gpt-5' }, 'managerModel'], [{ model: '' }, 'model']] as const) {
+    const c = await change(id, { project: 'other', ...input });
+    assert.equal(c.decision, 'deny', JSON.stringify(input));
+    assert.match(c.reason, new RegExp(`${field} must be opus, sonnet, haiku or a full Claude model ID`));
+  }
+  assert.equal(project('other').model, null);
+  assert.equal(project('other').managerModel, null);
+});
+
+test("a locked project's models are neither shown nor changed", async () => {
+  const { start, run, change, project } = ledung();
+  const id = await start('home');
+  for (const input of [{ model: 'haiku' }, { managerModel: 'haiku' }, { model: null }]) {
+    const c = await change(id, { project: 'island', ...input });
+    assert.equal(c.decision, 'deny', JSON.stringify(input));
+    assert.match(c.reason, /"island" is locked/);
+    assert.equal((await run(id, 'set_project_settings', { project: 'island', ...input })).error, true, 'nor past the hook');
+  }
+  assert.equal(project('island').model, null);
+  assert.equal(project('island').managerModel, null);
+  // The same change on a project that isn't locked goes through.
+  assert.equal((await change(id, { project: 'other', model: 'haiku' })).result?.error, false);
+});
+
 // #497: an outcome check's command is run by Ledung itself, past every prompt, as the worktree setup command is.
 test("#497: a new or changed outcome check command loosens the gate; a changed time limit or a removed check doesn't", () => {
   const checks = (c: unknown) => ({ ...base(), flowChecks: c });

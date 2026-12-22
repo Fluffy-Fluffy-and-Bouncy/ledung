@@ -129,10 +129,10 @@ export function helperTools(who: string, h: HelperHandlers, describe?: DescribeT
       parent: z.string().min(1).optional().describe('The folder to create it in, a full path; default: the projects folder.'),
       github: z.boolean().optional().describe('Also create a private GitHub repository (default: no; needs the GitHub CLI signed in).'),
     }, async (a) => safely(() => h.createProject({ ...projectArgs(a), parent: a.parent, github: a.github }))) as never,
-    tool('project_settings', 'Read the settings of a project that isn\'t locked (grant, workflow, question tiers, sensitive list, dev ship command, tickets, effort), or of every project, as JSON.', {
+    tool('project_settings', 'Read the settings of a project that isn\'t locked (grant, workflow, question tiers, sensitive list, dev ship command, tickets, effort, model), or of every project, as JSON.', {
       project: project.optional(),
     }, async (a) => safely(() => h.projectSettings(a.project))) as never,
-    tool('set_project_settings', `Change those settings of a project that isn't locked: give only the fields to change, as project_settings shows them. A change that loosens what reaches ${who} (a new grant, a new dev ship command, a sensitive pattern removed) waits for ${who}'s approval card; any other runs at once.`,
+    tool('set_project_settings', `Change those settings of a project that isn't locked: give only the fields to change, as project_settings shows them. A change that loosens what reaches ${who} (a new grant, a new dev ship command, a sensitive pattern removed) waits for ${who}'s approval card; any other runs at once. A running session or manager keeps its model until it is restarted.`,
       SETTINGS_PATCH, async (a) => safely(() => h.setProjectSettings(a as SettingsPatch))) as never,
     tool('set_project_basics', `Change a project's model, its manager's model, effort, permission mode for new sessions, Claude account, or the agent its workers run on (one switched on). A looser mode (Plan < Ask < Accept edits < Auto), another account or another agent waits for ${who}'s approval card; the rest runs at once. Running sessions keep theirs until they next start.`,
       BASICS_PATCH, async (a) => safely(() => h.setProjectBasics(a as BasicsPatch))) as never,
