@@ -8,11 +8,14 @@ import type { QuestionRefs } from './questionRef.ts';
 /**
  * Whether a text written in `writer`'s session may show question `q` (Done looks like 4): a locked project's question
  * only in its own project's texts, like lockdown's "nothing reaches in". A text whose writer isn't known (a workflow's
- * file) shows no locked project's question; one whose project isn't known (a long-gone session) isn't held back.
+ * file) shows no locked project's question. The project comes from the page's sessions, or for an old question whose
+ * session the page doesn't have, from the server (`q.project`); when neither knows it, it fails closed: plain
+ * "question #N", never the title (code review of PR #783, finding 1).
  */
 export function canShow(q: QuestionInfo, writer: string | undefined, projectOf: (sessionId: string) => string | undefined, lockedProject: (name: string) => boolean): boolean {
-  const project = projectOf(q.sessionId);
-  if (project === undefined || !lockedProject(project)) return true;
+  const project = projectOf(q.sessionId) ?? q.project ?? undefined;
+  if (project === undefined) return false;
+  if (!lockedProject(project)) return true;
   return writer !== undefined && projectOf(writer) === project;
 }
 

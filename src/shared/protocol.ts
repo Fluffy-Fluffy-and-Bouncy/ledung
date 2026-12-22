@@ -1002,6 +1002,12 @@ export interface QuestionInfo {
    * whole question (GET /api/questions/:id) when it is opened.
    */
   light?: boolean;
+  /**
+   * The asking session's project, sent with one whole question (GET /api/questions/:id) only: a question link
+   * (issue #782) reads an old question whose session the page no longer has, and must still hold back a locked
+   * project's title (code review of PR #783, finding 1). Null: the session is gone.
+   */
+  project?: string | null;
 }
 
 /**

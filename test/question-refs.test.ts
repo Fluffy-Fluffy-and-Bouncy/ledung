@@ -12,6 +12,12 @@ import { canShow } from '../web/src/useQuestionRefs.ts';
 import { plainColours, questionRefInstruction } from '../src/shared/chat-colours.ts';
 import { instructions, type ToolHandlers } from '../src/sessions/tools.ts';
 import type { QuestionInfo } from '../src/shared/protocol.ts';
+import os from 'node:os';
+import { openDatabase } from '../src/store/database.ts';
+import { Store } from '../src/store/store.ts';
+import { parseConfig } from '../src/config.ts';
+import { SessionManager } from '../src/sessions/manager.ts';
+import { refuseRealSignInStores } from './signin-stores.ts';
 
 const COMPONENTS = { [QUESTION_REF_TAG]: QuestionRef } as Components;
 const md = (text: string) => createElement(ReactMarkdown, { remarkPlugins: [remarkGfm, remarkColours], components: COMPONENTS }, text);
@@ -89,14 +95,47 @@ test('unknown, or a locked project seen from elsewhere: plain "question #N", no 
   assert.equal(bare(':q[12]'), '<p><span class="q-ref-plain">question #12</span></p>');
 });
 
-test('canShow: only a known locked project is held back, and only from other projects', () => {
+test('canShow: a locked project is held back from other projects; an unknown project fails closed', () => {
   const projectOf = (id: string) => ({ a: 'one', b: 'island', c: 'island' } as Record<string, string>)[id];
   const locked = (p: string) => p === 'island';
   assert.equal(canShow(question(1, { sessionId: 'a' }), undefined, projectOf, locked), true);
   assert.equal(canShow(question(1, { sessionId: 'b' }), 'a', projectOf, locked), false);
   assert.equal(canShow(question(1, { sessionId: 'b' }), undefined, projectOf, locked), false);
   assert.equal(canShow(question(1, { sessionId: 'b' }), 'c', projectOf, locked), true);
-  assert.equal(canShow(question(1, { sessionId: 'gone' }), 'a', projectOf, locked), true);
+  // A session the page doesn't have: the project the server sent with the question decides (code review of PR #783, finding 1).
+  assert.equal(canShow(question(1, { sessionId: 'old', project: 'island' }), 'a', projectOf, locked), false);
+  assert.equal(canShow(question(1, { sessionId: 'old', project: 'island' }), 'c', projectOf, locked), true);
+  assert.equal(canShow(question(1, { sessionId: 'old', project: 'one' }), 'a', projectOf, locked), true);
+  // Neither the page nor the server knows it: plain, never the title.
+  assert.equal(canShow(question(1, { sessionId: 'gone' }), 'a', projectOf, locked), false);
+  assert.equal(canShow(question(1, { sessionId: 'gone', project: null }), 'a', projectOf, locked), false);
+});
+
+test('an old question of a locked project, its session archived and not on the page, shows no title in another project (review finding 1)', () => {
+  const store = new Store(openDatabase(':memory:'));
+  const manager = refuseRealSignInStores(new SessionManager(parseConfig({ userName: 'Simon', projects: [
+    { name: 'one', runner: 'local', path: os.tmpdir() }, { name: 'island', runner: 'local', path: os.tmpdir() },
+  ] }), store, () => {}));
+  store.createSession({ id: 'old-island', project: 'island', runner: 'local', title: 'old', parentId: null, permissionMode: 'default' });
+  store.updateSession('old-island', { archivedAt: 1 });
+  const asked = store.createQuestion({ sessionId: 'old-island', question: 'Secret island plan?', options: null, addressedTo: 'user' });
+  store.answerQuestion(asked.id, 'yes', 'user');
+  // What the page's link reads (GET /api/questions/:id) carries the asking session's project.
+  const read = manager.question(asked.id);
+  assert.equal(read.project, 'island');
+  // The page knows only sessions in project one (and a live island one); the old session is not among them.
+  const project: Record<string, string> = { 's-one': 'one', 's-island': 'island' };
+  const lookups: QuestionRefs = {
+    get: (id) => (id === asked.id ? read : null), load: () => {}, open: () => {},
+    visible: (q, writer) => canShow(q, writer, (id) => project[id], (name) => name === 'island'),
+  };
+  const elsewhere = page(`:q[${asked.id}]`, lookups, 's-one');
+  assert.equal(elsewhere, `<p><span class="q-ref-plain">question #${asked.id}</span></p>`);
+  assert.ok(!elsewhere.includes('Secret'));
+  // Read without the project (an older server, or the session row gone): still plain.
+  assert.ok(!page(`:q[${asked.id}]`, { ...lookups, get: () => ({ ...read, project: null }) }, 's-one').includes('Secret'));
+  // In island's own texts it links as any other.
+  assert.match(page(`:q[${asked.id}]`, lookups, 's-island'), /class="c-chip q-ref c-skip q-ref-closed".*Secret island plan/);
 });
 
 test('Ledung tells managers and chats about :q[N], with colours on or off (Done looks like 6)', () => {
