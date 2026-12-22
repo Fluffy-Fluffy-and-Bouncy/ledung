@@ -127,5 +127,5 @@ test('the publish runs on a Linux runner, which GitHub has capacity for, never o
   const runner = (text: string) => [...text.matchAll(/^ {4}runs-on: *(.*)$/gm)].map((m) => m[1]!.trim());
   // The positive branch: the runner that was never handed out is found when it is there.
   assert.deepEqual(runner('  publish:\n    runs-on: macos-latest\n'), ['macos-latest']);
-  assert.deepEqual(runner(code), ['ubuntu-latest']);
+  assert.deepEqual(runner(code), ['ubuntu-24.04']);
 });
