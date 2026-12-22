@@ -4,6 +4,7 @@
 // only read: Read, Grep and Glob inside the asker's folder, no MCP servers, plugins, hooks or settings of the person's.
 // It is not a session: no sessions row, no inbox, no manager, no prompts or questions. Its host runs one turn at a time
 // and ends with it; the next message resumes the fork.
+import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { query as sdkQuery, type Options, type SDKUserMessage } from '@anthropic-ai/claude-agent-sdk';
@@ -29,6 +30,14 @@ const ANSWER_TEXT_MAX = 4000;
 export const SIDE_CHAT_TEXT_MAX = 8000;
 /** How often a streaming reply is sent to the page. */
 const STREAM_EVERY_MS = 150;
+
+/** How long a new question's snapshot waits for the ask_user result to be stored and written (issue #781). */
+const SNAPSHOT_WAIT_MS = 60_000;
+const SNAPSHOT_EVERY_MS = 500;
+/** Said in the side chat when it forks the asker's current state instead of the moment it asked (issue #781). */
+export const FROM_SUMMARY_NOTE = 'The session has compacted since it asked, so this side chat starts from its summary, not the exact moment.';
+/** Claude Code's refusal of a fork point that isn't in the conversation it loaded (Simon's case in issue #781). */
+const NO_MESSAGE = /no message found with message\.uuid/i;
 
 export class SideChatError extends Error {}
 
@@ -170,6 +179,8 @@ export function followUpPrompt(who: string, text: string): string {
 
 /** A failure in plain words for the side chat's box (`lead`: what couldn't be done). */
 export function plainError(message: string, lead = "The side chat couldn't reply"): string {
+  // Never Claude Code's own words for it (issue #781, Done 4); the fallbacks normally get past it.
+  if (NO_MESSAGE.test(message)) return `${lead}: the moment the session asked can't be found in its conversation.`;
   if (/no conversation found|session.*not found|could not find.*session/i.test(message)) return "The asking session's conversation can't be found, so there is nothing to fork.";
   if (/not logged in|login|authenticat|401/i.test(message)) return `The fork couldn't sign in to Claude: ${message}`;
   return `${lead}: ${message}`;
@@ -305,6 +316,24 @@ function dropHostLogs(questionId: number, keep?: string): void {
   }
 }
 
+/**
+ * Where a question's snapshot is made and removed (issue #781): the asker's runner and Claude Code folder, so a container
+ * project's copy is made in the container. Ids are Claude Code conversation ids.
+ */
+export interface ConversationCopies {
+  /** Copies `from` up to and including entry `upTo` as conversation `to`; false when `upTo` isn't written yet. */
+  copy(askerId: string, from: string, upTo: string, to: string): Promise<boolean>;
+  /** Deletes copy `id`, only that. */
+  remove(askerId: string, id: string): Promise<void>;
+}
+
+/** Where a first message forks from (issue #781): the snapshot, the live conversation at the moment, or its current state. */
+interface ForkStart {
+  kind: 'snapshot' | 'asked' | 'now';
+  resume: string;
+  at: string | null;
+}
+
 /** What a fork of one session runs with: the asker's runner, folder, account, model, effort, lockdown and Claude program. */
 export interface SideChatLaunch {
   runner: Runner;
@@ -343,6 +372,10 @@ export interface SideChatDeps {
   query?: typeof sdkQuery;
   /** Starts its host; a test passes a stand-in. */
   connect?: typeof connectHost;
+  /** Makes and removes questions' snapshots (issue #781); left out: none are made. */
+  copies?: ConversationCopies;
+  /** How long a snapshot waits for the ask_user result, and how often it looks; a test passes short ones. */
+  snapshotWait?: { totalMs: number; everyMs: number };
 }
 
 interface Running {
@@ -355,6 +388,8 @@ interface Running {
   streamTimer: NodeJS.Timeout | null;
   /** Use as answer's turn (issue #713): its schema; nothing of it is shown or kept as a message. */
   answer?: { schema: Record<string, unknown>; output: unknown };
+  /** The fork has shown something this turn: a failure after that is not a failed start, so nothing else is tried. */
+  produced?: boolean;
 }
 
 /** Every question's side chat: started, sent to, ended. */
@@ -364,6 +399,8 @@ export class SideChats {
   /** The person's last words as typed, kept only while trying them again may be needed. */
   private readonly typed = new Map<number, string>();
   private readonly line: (() => void)[] = [];
+  /** Questions whose snapshot is being made. */
+  private readonly snapshotting = new Set<number>();
 
   constructor(deps: SideChatDeps) {
     this.deps = deps;
@@ -446,7 +483,7 @@ export class SideChats {
     const first = !row.forkId;
     const asked = askingQuestion(q, (id) => store.getQuestion(id));
     const prompt = first ? firstPrompt(this.deps.userName(), asked, words) : followUpPrompt(this.deps.userName(), words);
-    void this.inLine(run).then(() => (run.stopped ? null : this.turn(questionId, row!, run, prompt)))
+    void this.inLine(run).then(() => (run.stopped ? null : this.reply(questionId, row!, asked.id, run, prompt)))
       .then((failed) => { if (failed && !run.stopped) store.addSideChatMessage(questionId, 'error', plainError(failed)); })
       .catch((e) => { if (!run.stopped) store.addSideChatMessage(questionId, 'error', plainError((e as Error).message)); })
       .finally(() => {
@@ -488,7 +525,7 @@ export class SideChats {
       if (run.stopped) throw new SideChatError('This side chat has ended.');
       let failed: string | null;
       try {
-        failed = await this.turn(questionId, row, run, answerPrompt(this.deps.userName(), q, m));
+        failed = await this.turn(questionId, row, run, answerPrompt(this.deps.userName(), q, m), null);
       } catch (e) {
         failed = (e as Error).message;
       }
@@ -515,8 +552,60 @@ export class SideChats {
     }));
   }
 
-  /** One turn of the fork: started in a host from the asker's launch, ended with its result; what failed, or null. */
-  private async turn(questionId: number, row: SideChatRow, run: Running, prompt: string): Promise<string | null> {
+  /**
+   * Where a first message may fork from, in order (issue #781): the question's snapshot, made when it was asked; the live
+   * conversation at that moment (as before the snapshots); and, when that moment can't be found there, its current state.
+   */
+  private forkStarts(row: SideChatRow, askedId: number): ForkStart[] {
+    const { store } = this.deps;
+    const starts: ForkStart[] = [];
+    const snap = store.questionSnapshot(askedId);
+    if (snap?.status === 'ready' && snap.askerId === row.askerId) starts.push({ kind: 'snapshot', resume: snap.snapshotId, at: snap.forkAt });
+    if (row.conversation) starts.push({ kind: 'asked', resume: row.conversation, at: row.forkAt });
+    const info = store.getSession(row.askerId);
+    const now = info ? conversationId(info) : null;
+    if (row.forkAt && now) starts.push({ kind: 'now', resume: now, at: null });
+    return starts;
+  }
+
+  /**
+   * A message's turn. A later one resumes the fork; the first forks, trying forkStarts in order (issue #781): after the
+   * snapshot fails to start, the live conversation; after that can't find the moment, its current state, said in a note.
+   * Only a start that failed before the fork showed anything is tried again.
+   */
+  private async reply(questionId: number, row: SideChatRow, askedId: number, run: Running, prompt: string): Promise<string | null> {
+    if (row.forkId) return this.turn(questionId, row, run, prompt, null);
+    const { store } = this.deps;
+    const starts = this.forkStarts(row, askedId);
+    if (!starts.length) return "The asking session's conversation can't be found, so there is nothing to fork.";
+    let failed: string | null = null;
+    for (const start of starts) {
+      if (run.stopped) return null;
+      if (failed !== null) {
+        if (start.kind === 'now' && !NO_MESSAGE.test(failed)) break;
+        console.log(`Side chat ${questionId}: its fork failed to start (${failed.slice(0, 200)}); trying ${start.kind === 'asked' ? 'the live conversation' : 'its current state'}.`);
+      }
+      if (start.kind === 'now') {
+        store.setSideChatStart(questionId, start.resume, null);
+        store.addSideChatMessage(questionId, 'info', FROM_SUMMARY_NOTE);
+        this.changed(questionId);
+      }
+      // A failed start may have named its fork already.
+      store.setSideChatFork(questionId, null);
+      run.produced = false;
+      failed = await this.turn(questionId, row, run, prompt, start);
+      // Which start worked, for a look into a case like Simon's (issue #781).
+      if (failed === null && !run.stopped) console.log(`Side chat ${questionId}: forked from ${start.kind === 'snapshot' ? "the question's snapshot" : start.kind === 'asked' ? 'the live conversation at the moment it asked' : 'its current state'}.`);
+      if (failed === null || run.produced || run.stopped) return failed;
+    }
+    return failed;
+  }
+
+  /**
+   * One turn of the fork: started in a host from the asker's launch, ended with its result; what failed, or null.
+   * `start`: where a first message forks from; null resumes the fork.
+   */
+  private async turn(questionId: number, row: SideChatRow, run: Running, prompt: string, start: ForkStart | null): Promise<string | null> {
     const { store } = this.deps;
     this.changed(questionId);
     // A host of its own per turn (the last one may still be closing); the earlier turns' logs go (code review note 1).
@@ -527,7 +616,7 @@ export class SideChats {
     const local = launch.runner.kind === 'local';
     const real = local ? realPathOrNull : null;
     const problem = (name: string, input: unknown) => run.answer && name === STRUCTURED_OUTPUT_TOOL ? null : sideChatToolProblem(name, input && typeof input === 'object' ? input as Record<string, unknown> : {}, folder, real);
-    const first = !row.forkId;
+    const first = start !== null;
     const recorder = new UsageRecorder();
     recorder.startTurn('side-chat');
     let resultSeen: () => void = () => {};
@@ -546,9 +635,9 @@ export class SideChats {
       ...(launch.model ? { model: launch.model } : {}),
       ...(launch.effort ? { effort: launch.effort as Options['effort'] } : {}),
       env: launch.env,
-      resume: first ? row.conversation ?? undefined : row.forkId!,
+      resume: start ? start.resume : row.forkId!,
       // The first message forks, at the moment it asked when that was found (choice 5); later ones resume the fork.
-      ...(first ? { forkSession: true, ...(row.forkAt ? { resumeSessionAt: row.forkAt } : {}) } : {}),
+      ...(start ? { forkSession: true, ...(start.at ? { resumeSessionAt: start.at } : {}) } : {}),
       // Ask, set explicitly, so nothing passes on a mode of its own: canUseTool allows or denies, never prompts.
       permissionMode: 'default',
       tools: [...SIDE_CHAT_TOOLS],
@@ -630,6 +719,7 @@ export class SideChats {
     if (event?.type === 'message_start') run.stream = '';
     if (event?.type === 'content_block_delta' && event.delta?.type === 'text_delta' && typeof event.delta.text === 'string') run.stream += event.delta.text;
     else return;
+    run.produced = true;
     const send = () => {
       run.streamTimer = null;
       run.lastStream = Date.now();
@@ -644,6 +734,7 @@ export class SideChats {
     const { store } = this.deps;
     const blocks: any[] = Array.isArray(m.message?.content) ? m.message.content : [];
     const text = blocks.filter((b) => b?.type === 'text' && typeof b.text === 'string').map((b) => b.text).join('\n').trim();
+    if (text || blocks.some((b) => b?.type === 'tool_use')) run.produced = true;
     if (text) store.addSideChatMessage(questionId, 'claude', text);
     for (const b of blocks) if (b?.type === 'tool_use') store.addSideChatMessage(questionId, 'tool', toolLine(String(b.name), b.input ?? {}, folder));
     if (run.streamTimer) clearTimeout(run.streamTimer);
@@ -667,11 +758,84 @@ export class SideChats {
     }
     if (this.deps.store.endSideChat(questionId)) this.changed(questionId);
     if (!this.deps.connect) dropHostLogs(questionId);
+    // Its question is answered or withdrawn: the snapshots no open question needs go (issue #781).
+    void this.sweepSnapshots();
   }
 
   /** Ends the side chats on a session's questions (it was archived). */
   endFor(askerId: string): void {
     for (const id of this.deps.store.openSideChatsOf(askerId)) this.end(id);
+  }
+
+  /**
+   * A question was asked (issue #781): when a session wrote it with ask_user, its conversation is copied up to the ask_user
+   * result, once Ledung has stored that result and Claude Code has written it (a moment after). The copy is noted first,
+   * so a copy left by a stop is found and removed at the next start. A passed-on question uses the one it is about.
+   */
+  async snapshot(q: QuestionInfo): Promise<void> {
+    const { store, copies } = this.deps;
+    if (!copies || q.status !== 'open' || q.aboutQuestion !== null || this.snapshotting.has(q.id)) return;
+    const had = store.questionSnapshot(q.id);
+    if (had?.status === 'ready' || this.deps.unavailable(q, q)) return;
+    this.snapshotting.add(q.id);
+    const snapshotId = had?.snapshotId ?? randomUUID();
+    const { totalMs, everyMs } = this.deps.snapshotWait ?? { totalMs: SNAPSHOT_WAIT_MS, everyMs: SNAPSHOT_EVERY_MS };
+    let made = false;
+    try {
+      for (const until = Date.now() + totalMs; Date.now() < until; await new Promise((r) => setTimeout(r, everyMs))) {
+        if (store.getQuestion(q.id)?.status !== 'open') break;
+        const around = store.messagesAroundQuestion(q.sessionId, q.id);
+        // No marker: not a question the session asked in its conversation.
+        if (!around.length) break;
+        const point = forkPoint(around, q.id);
+        if (!point) continue;
+        store.addQuestionSnapshot({ questionId: q.id, askerId: q.sessionId, snapshotId, forkAt: point.uuid });
+        if (await copies.copy(q.sessionId, point.conversation, point.uuid, snapshotId)) {
+          store.setQuestionSnapshotReady(q.id);
+          made = true;
+          break;
+        }
+      }
+    } catch (e) {
+      console.error(`The snapshot of question #${q.id} couldn't be made: ${(e as Error).message}`);
+    } finally {
+      this.snapshotting.delete(q.id);
+    }
+    if (!made && !(store.questionSnapshot(q.id)?.status === 'ready')) await this.dropSnapshot(q.id);
+    else if (store.getQuestion(q.id)?.status !== 'open') await this.sweepSnapshots();
+  }
+
+  /** Removes a question's snapshot and its note; the note stays when the copy couldn't be reached, for the next try. */
+  private async dropSnapshot(questionId: number): Promise<void> {
+    const { store, copies } = this.deps;
+    const row = store.questionSnapshot(questionId);
+    if (!row) return;
+    try {
+      await copies?.remove(row.askerId, row.snapshotId);
+      store.dropQuestionSnapshot(questionId);
+    } catch (e) {
+      console.error(`The snapshot of question #${questionId} couldn't be removed: ${(e as Error).message}`);
+    }
+  }
+
+  /**
+   * Removes the snapshots no open question needs (issue #781): its own question and every one passed on about it are
+   * answered or withdrawn, and with them their side chats have ended. `atStart`: also one a stop left half made, whose
+   * question is still open, which is made again.
+   */
+  async sweepSnapshots(atStart = false): Promise<void> {
+    const { store } = this.deps;
+    const rows = store.questionSnapshots();
+    if (!rows.length) return;
+    const open = store.listQuestions(0, false).filter((q) => q.status === 'open');
+    const needed = new Set(open.map((q) => askingQuestion(q, (id) => store.getQuestion(id)).id));
+    for (const row of rows) {
+      if (this.snapshotting.has(row.questionId)) continue;
+      if (needed.has(row.questionId) && !(atStart && row.status === 'pending')) continue;
+      await this.dropSnapshot(row.questionId);
+      const q = atStart && needed.has(row.questionId) ? store.getQuestion(row.questionId) : undefined;
+      if (q) void this.snapshot(q);
+    }
   }
 
   /** Stops every running reply (Ledung stops); the side chats stay open and the next message resumes. */

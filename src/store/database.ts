@@ -1052,6 +1052,17 @@ const MIGRATIONS: Migration[] = [
     const cols = db.prepare('PRAGMA table_info(devices)').all() as { name: string }[];
     if (!cols.some((c) => c.name === 'passkey_allowed_at')) db.exec('ALTER TABLE devices ADD COLUMN passkey_allowed_at INTEGER');
   },
+  // A snapshot of the asking conversation per question (issue #781): a copy of its Claude Code transcript up to the
+  // ask_user result (`fork_at`), under the new conversation id `snapshot_id`, which the side chat forks instead of the
+  // live conversation. 'pending' until the copy is made, then 'ready'. Only Ledung's own copies: removed by that id.
+  `CREATE TABLE IF NOT EXISTS question_snapshots (
+    question_id INTEGER PRIMARY KEY,
+    asker_id TEXT NOT NULL,
+    snapshot_id TEXT NOT NULL,
+    fork_at TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'pending',
+    created_at INTEGER NOT NULL
+  )`,
 ];
 
 const UNPRICED_DAILY = `

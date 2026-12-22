@@ -207,6 +207,16 @@ export interface SideChatRow {
   endedAt: number | null;
 }
 
+/** A question's snapshot of the asking conversation (issue #781): a copy of it up to `forkAt`, as conversation `snapshotId`. */
+export interface QuestionSnapshotRow {
+  questionId: number;
+  askerId: string;
+  snapshotId: string;
+  forkAt: string;
+  status: 'pending' | 'ready';
+  createdAt: number;
+}
+
 export class Store {
   private readonly db: DatabaseSync;
 
@@ -1038,9 +1048,41 @@ export class Store {
     return Number(r.changes) === 1;
   }
 
-  /** The fork's own conversation, once Claude Code has started it. */
-  setSideChatFork(questionId: number, forkId: string): void {
+  /** The fork's own conversation, once Claude Code has started it; null again when that start failed and another is tried. */
+  setSideChatFork(questionId: number, forkId: string | null): void {
     this.db.prepare('UPDATE side_chats SET fork_id = ? WHERE question_id = ?').run(forkId, questionId);
+  }
+
+  /** Where the side chat forked from after all (issue #781): the asker's current state when the moment can't be found. */
+  setSideChatStart(questionId: number, conversation: string, forkAt: string | null): void {
+    this.db.prepare('UPDATE side_chats SET conversation = ?, fork_at = ? WHERE question_id = ?').run(conversation, forkAt, questionId);
+  }
+
+  // --- Question snapshots (issue #781) ---------------------------------------------------------------------------
+
+  /** Notes a snapshot about to be made; false when the question has one already. */
+  addQuestionSnapshot(s: { questionId: number; askerId: string; snapshotId: string; forkAt: string }): boolean {
+    const r = this.db.prepare('INSERT OR IGNORE INTO question_snapshots (question_id, asker_id, snapshot_id, fork_at, created_at) VALUES (?, ?, ?, ?, ?)')
+      .run(s.questionId, s.askerId, s.snapshotId, s.forkAt, Date.now());
+    return Number(r.changes) === 1;
+  }
+
+  /** The copy is made. */
+  setQuestionSnapshotReady(questionId: number): void {
+    this.db.prepare(`UPDATE question_snapshots SET status = 'ready' WHERE question_id = ?`).run(questionId);
+  }
+
+  questionSnapshot(questionId: number): QuestionSnapshotRow | undefined {
+    const r = this.db.prepare('SELECT * FROM question_snapshots WHERE question_id = ?').get(questionId) as Record<string, any> | undefined;
+    return r ? snapshotRow(r) : undefined;
+  }
+
+  questionSnapshots(): QuestionSnapshotRow[] {
+    return (this.db.prepare('SELECT * FROM question_snapshots ORDER BY question_id').all() as Record<string, any>[]).map(snapshotRow);
+  }
+
+  dropQuestionSnapshot(questionId: number): void {
+    this.db.prepare('DELETE FROM question_snapshots WHERE question_id = ?').run(questionId);
   }
 
   /** Ends a side chat; true when it was open. */
@@ -1447,5 +1489,12 @@ function toOrder(r: Record<string, any>): OrderInfo {
     words: r.words, wordsAt: Number(r.words_at), createdAt: Number(r.created_at), awaySince: r.away_since === null ? null : Number(r.away_since),
     status: r.status as OrderStatus, statusAt: Number(r.status_at), note: r.note ?? null, runs: Number(r.runs),
     lastRunAt: r.last_run_at === null ? null : Number(r.last_run_at), keepQuestion: r.keep_question === null ? null : Number(r.keep_question),
+  };
+}
+
+function snapshotRow(r: Record<string, any>): QuestionSnapshotRow {
+  return {
+    questionId: Number(r.question_id), askerId: String(r.asker_id), snapshotId: String(r.snapshot_id), forkAt: String(r.fork_at),
+    status: r.status === 'ready' ? 'ready' : 'pending', createdAt: Number(r.created_at),
   };
 }
