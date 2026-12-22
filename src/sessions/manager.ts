@@ -145,7 +145,7 @@ import { CODEX_NEWEST } from '../providers/codex-versions.ts';
 import { stepsText } from '../shared/setup-steps.ts';
 import { usageAccount } from '../usage/recorder.ts';
 import { localSecretsDir, oldLocalSecretsDir } from '../secrets/runtime.ts';
-import { SideChats, SideChatError, type SideChatLaunch } from './side-chat.ts';
+import { logSnapshotFailure, SideChats, SideChatError, type SideChatLaunch } from './side-chat.ts';
 import { Explainer } from './explain.ts';
 import { boundarySettings, withBoundary } from './boundary.ts';
 import { airgapEnvironment, airgapSettings, withAirgapSettings, withOthersSettings } from '../projects/lockdown.ts';
@@ -362,6 +362,8 @@ export class SessionManager {
       if (event.type === 'session' && event.session.project === HELPER) this.onHelperStatus(event.session);
       // Answering or withdrawing a question ends its side chat, and archiving the asker ends the ones on its questions (#575 check 8).
       if (event.type === 'question' && event.question.status !== 'open') this.sideChats?.end(event.question.id);
+      // A question a session asked keeps a copy of its conversation at that moment for its side chat (issue #781).
+      if (event.type === 'question' && event.question.status === 'open') void this.sideChats?.snapshot(event.question).catch(logSnapshotFailure);
       if (event.type === 'session' && event.session.archivedAt !== null) this.sideChats?.endFor(event.session.id);
       // A sensitive prompt for the person gets its "What this does" (issue #730); never waited for.
       if (event.type === 'permission') this.explainPermission(event.permission);
@@ -373,6 +375,18 @@ export class SessionManager {
       contextOf: (id) => this.store.getSession(id)?.contextTokens ?? null,
       // A locked secret's value never reaches the page (issue #468), not even part of one mid-stream.
       blank: (text) => this.secrets?.blankUnfinished(text) ?? text,
+      copies: {
+        copy: async (askerId, from, upTo, to) => {
+          const place = this.conversationPlace(askerId);
+          if (!place) throw new Error('The session that asked is gone.');
+          return place.runner.copyConversation(place.configDir, from, upTo, to);
+        },
+        // A session that is gone leaves nowhere to look: its snapshot's note goes with nothing removed.
+        remove: async (askerId, id) => {
+          const place = this.conversationPlace(askerId);
+          if (place) await place.runner.removeConversationCopy(place.configDir, id);
+        },
+      },
     });
     this.explainer = new Explainer({
       store, publish: this.publish,
@@ -5961,6 +5975,23 @@ ${firstMessage}`);
     if (info.provider === 'codex') return 'Ask about this needs Claude Code; this question came from a Codex session.';
     if (info.project === HELPER) return 'Ask about this is for questions a session wrote; the Ledung Helper asks in its own chat.';
     return null;
+  }
+
+  /**
+   * Where a session's Claude Code conversations are (issue #781, a question's snapshot): its runner, on this computer or in
+   * its container, and its account's Claude Code folder when it has one of its own (as its skills are read). Null: the
+   * session, its project or its account is gone.
+   */
+  private conversationPlace(askerId: string): { runner: Runner; configDir: string | null } | null {
+    const info = this.store.getSession(askerId);
+    if (!info) return null;
+    try {
+      const project = this.configOf(info);
+      const account = project.account ? this.accounts.envFor(project.account, placeOf(project)) : null;
+      return { runner: sideChatRunner(project, info, `snapshot-${askerId}`, this.config.claudeExecutable), configDir: account?.CLAUDE_CONFIG_DIR ?? null };
+    } catch {
+      return null;
+    }
   }
 
   /**

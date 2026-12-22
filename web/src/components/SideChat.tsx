@@ -139,6 +139,8 @@ export function SideChat(props: {
         );
       case 'tool':
         return <div key={m.id} className="sc-tool">{m.text}</div>;
+      case 'info':
+        return <div key={m.id} className="sc-info">{m.text}</div>;
       case 'note':
         return <div key={m.id} className="sc-note-sent"><span className="muted">Sent to {asker}:</span> {m.text}</div>;
       case 'error':

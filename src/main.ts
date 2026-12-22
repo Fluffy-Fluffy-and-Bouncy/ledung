@@ -305,6 +305,8 @@ async function main(): Promise<void> {
   // one that runs (not a second start on a port in use), and in the background like a Resume from the page.
   void manager.resumeManagersAtStart(managersAtStop).catch((e) => console.log(`Managers at start: ${(e as Error).message}`));
 
+  // Questions' snapshots no open question needs any more, and ones a stop left half made (issue #781).
+  void manager.sideChats.sweepSnapshots(true).catch((e) => console.log(`Question snapshots at start: ${(e as Error).message}`));
   manager.startMeasuring();
   checkIn.start();
   // Old sessions' tool results, shrunk in the background in small steps (issue #349).
