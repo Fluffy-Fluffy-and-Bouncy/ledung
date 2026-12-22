@@ -10,9 +10,9 @@
 // Each view is locked down: sandboxed, no preload, the project's own partition (never the app's), every permission
 // refused, no window of its own, and never Ledung's own page.
 import { app, BrowserWindow, session as sessions, WebContentsView, type NativeImage, type Session, type WebContents } from 'electron';
-import crypto from 'node:crypto';
-import { ledungAddress, MAX_SHOT_WIDTH, normalizeAddress, partitionName, refusedAddress, type BrowserPage, type OwnAddresses } from '../src/shared/browser.ts';
+import { BROWSER_ID_PATTERN, ledungAddress, MAX_SHOT_WIDTH, normalizeAddress, refusedAddress, type BrowserPage, type OwnAddresses } from '../src/shared/browser.ts';
 import { READ_SCRIPT, READ_WORLD } from './browser-read.ts';
+import { projectPartition } from './partition.ts';
 
 /** What the page's Browser tab shows above the view: the address bar's state. */
 export interface TabState {
@@ -57,11 +57,6 @@ export function plainUserAgent(agent: string): string {
   return agent.replace(/\s(Electron|ledung-desktop|Ledung)\/\S+/gi, '');
 }
 
-/** The partition of a project's browser: a hash of its name, so any name makes a valid folder. */
-export function projectPartition(project: string): string {
-  return partitionName(crypto.createHash('sha256').update(project).digest('hex').slice(0, 16));
-}
-
 export class Browsers {
   private readonly tabs = new Map<string, Tab>();
   private readonly configured = new WeakSet<Session>();
@@ -70,6 +65,8 @@ export class Browsers {
   /** The app is quitting: nothing makes a window any more, or the quit would wait on it for good. */
   private quitting = false;
   private own: OwnAddresses;
+  /** The attached Ledung's browser id, from its link; null until it has said (no tab is made before). */
+  private ledung: string | null = null;
   private readonly onState: (state: TabState) => void;
 
   constructor(own: OwnAddresses, onState: (state: TabState) => void) {
@@ -79,6 +76,24 @@ export class Browsers {
 
   setOwn(own: OwnAddresses): void {
     this.own = own;
+  }
+
+  /**
+   * The attached Ledung's browser id. Another Ledung's (the app now shows a different one): its tabs close, since they
+   * are that Ledung's sessions' and keep its sign-ins.
+   */
+  setLedung(id: string): void {
+    if (!BROWSER_ID_PATTERN.test(id) || id === this.ledung) return;
+    if (this.ledung !== null) this.closeAll();
+    this.ledung = id;
+  }
+
+  private closeAll(): void {
+    for (const tab of this.tabs.values()) {
+      if (!tab.view.webContents.isDestroyed()) tab.view.webContents.close();
+      this.onState({ session: tab.session, url: '', title: '', loading: false, canGoBack: false, canGoForward: false });
+    }
+    this.tabs.clear();
   }
 
   /** The parking window: never shown, never in the app's list of windows. */
@@ -91,8 +106,8 @@ export class Browsers {
   }
 
   /** A project's partition, locked down the first time it is used. */
-  private partition(project: string): Session {
-    const ses = sessions.fromPartition(projectPartition(project));
+  private partition(name: string): Session {
+    const ses = sessions.fromPartition(name);
     if (this.configured.has(ses)) return ses;
     this.configured.add(ses);
     // Every permission refused: camera, microphone, location, notifications, clipboard reading, USB, HID, serial,
@@ -123,12 +138,14 @@ export class Browsers {
     if (this.quitting) throw new Error('The desktop app is quitting.');
     const existing = this.tabs.get(session);
     if (existing && !existing.view.webContents.isDestroyed()) return existing;
+    if (this.ledung === null) throw new Error('The desktop app is not connected to Ledung yet; try again in a moment.');
+    const partition = projectPartition(this.ledung, project);
     const view = new WebContentsView({
-      webPreferences: { partition: projectPartition(project), sandbox: true, contextIsolation: true, nodeIntegration: false, backgroundThrottling: false, webviewTag: false, spellcheck: false },
+      webPreferences: { partition, sandbox: true, contextIsolation: true, nodeIntegration: false, backgroundThrottling: false, webviewTag: false, spellcheck: false },
     });
     view.setBackgroundColor('#ffffff');
     // The partition is set up before the view's first request.
-    this.partition(project);
+    this.partition(partition);
     const park = this.parking();
     view.setBounds({ x: 0, y: 0, ...DEFAULT_SIZE });
     park.window.contentView.addChildView(view);
@@ -296,6 +313,8 @@ export class Browsers {
       }
       return;
     }
+    // Not connected yet, or quitting: nothing to show (the page places it again while the tab is open).
+    if (this.ledung === null || this.quitting) return;
     const tab = this.ensure(session, project);
     // One window at a time shows a session's view: the last that asked (several windows are step 3's).
     tab.shownIn = { window, rect };
@@ -319,8 +338,7 @@ export class Browsers {
   /** The app quits: the tabs close, and nothing parks or makes a window from now on. */
   quit(): void {
     this.quitting = true;
-    for (const tab of this.tabs.values()) if (!tab.view.webContents.isDestroyed()) tab.view.webContents.close();
-    this.tabs.clear();
+    this.closeAll();
   }
 
   private toPark(tab: Tab): void {
@@ -353,7 +371,12 @@ export class Browsers {
       if (!url) return `"${input ?? ''}" is not a web address.`;
       const refused = refusedAddress(url, this.own);
       if (refused) return refused;
-      const tab = this.ensure(session, project);
+      let tab: Tab;
+      try {
+        tab = this.ensure(session, project);
+      } catch (e) {
+        return (e as Error).message;
+      }
       void tab.ready.then(() => tab.view.webContents.loadURL(url)).catch(() => {});
       return null;
     }

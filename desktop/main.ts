@@ -15,7 +15,7 @@ import { spawn } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import fs from 'node:fs';
-import { dataDir, DEFAULT_PORT, findRunning } from './attach.ts';
+import { dataDir, DEFAULT_PORT, findRunning, profileDir } from './attach.ts';
 import { Browsers, type Rect } from './browser.ts';
 import { BrowserLink } from './browser-link.ts';
 import { CONTEXT_LABELS, contextItems, type ContextItem } from './context-menu.ts';
@@ -40,13 +40,13 @@ const made = readMadeConfig(here);
 const shortcutFile = process.argv.find((a) => a.startsWith(`${WRITE_SHORTCUT_ARG}=`))?.slice(WRITE_SHORTCUT_ARG.length + 1);
 if (made) {
   for (const [name, value] of Object.entries(made.env)) process.env[name] = value;
-  // Electron would keep its profile (cookies, caches) in a folder named after the app, "Ledung": on the Mac and
-  // Windows that is Ledung's own data folder. Its own folder beside the made app instead; the shortcut writer gets a
-  // throwaway one, so a running app's profile is never shared.
-  app.setPath('userData', path.join(dataDir(), 'desktop', shortcutFile ? '.shortcut-profile' : 'profile'));
   // Windows: the taskbar and notifications group the app under this id instead of Electron's.
   if (process.platform === 'win32') app.setAppUserModelId(APP_ID);
 }
+// The profile (cookies, caches, the browser's sign-ins) in the data folder of the Ledung the app shows, made app or
+// clone run, never Electron's default folder named after the app (attach.ts profileDir; #749 fix F1). Set before the
+// app is ready, as Electron requires, and after a made app's settings have picked the data folder.
+app.setPath('userData', profileDir(dataDir(), made ? (shortcutFile ? 'shortcut' : 'made') : 'clone'));
 const NOT_RUNNING_PAGE = path.join(here, 'not-running.html');
 /** The page's bridge to the app: showing its window when a notification is clicked (#360), opening another (#414). */
 const PRELOAD = path.join(here, 'preload.cjs');

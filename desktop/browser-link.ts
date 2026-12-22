@@ -70,7 +70,10 @@ export class BrowserLink {
       return;
     }
     if ('type' in message) {
-      if (message.type === 'own') this.browsers.setOwn(message.own);
+      if (message.type === 'own') {
+        this.browsers.setOwn(message.own);
+        if (typeof message.ledung === 'string') this.browsers.setLedung(message.ledung);
+      }
       return;
     }
     let answer: DesktopAnswer;

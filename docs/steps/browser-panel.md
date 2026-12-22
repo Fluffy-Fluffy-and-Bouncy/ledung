@@ -13,6 +13,10 @@ choice below is its recommendation. **Step 1 is built** (run-675); steps 2 and 3
   `Origin` (any web page) is refused. Answers are JSON; a screenshot is base64 PNG in it, at most 1280 px wide.
 - **Downloads** a session's open starts are cancelled with a line saying so (asking for them is step 2); one started
   by hand gets Electron's save dialog.
+- **The partition** is `persist:browser-<hash>`, the hash of the Ledung's browser id and the project's name (a
+  project's id is its name). The browser id is random, made once per data folder and sent to the app over the link,
+  so a test Ledung's "alpha" never shares sign-ins with the real "alpha" (acceptance test F1). The app's whole
+  Electron profile is in the data folder too, a clone run's included (`desktop/clone-profile`).
 - **Pop-ups** open in the session's one tab.
 - **The web page in a browser and on a phone** has no Browser tab yet (its read-only picture is step 3).
 - **Requests** to Ledung's own addresses are refused for every request of a browser page, not only top-level ones.

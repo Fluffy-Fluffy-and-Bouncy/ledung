@@ -1,8 +1,9 @@
 // The browser that lives in Ledung's desktop app (issue #749, docs/steps/browser-panel.md, "How it works"). The session
 // tools talk to a BrowserBackend only; DesktopBrowser is the one there is, forwarding each call to the app's main process
 // over its own connection (DESKTOP_PATH). A streamed backend could later sit behind the same interface.
+import crypto from 'node:crypto';
 import type { WebSocket } from 'ws';
-import type { BrowserPage, DesktopAnswer, DesktopCommand, OwnAddresses } from '../shared/browser.ts';
+import { BROWSER_ID_PATTERN, type BrowserPage, type DesktopAnswer, type DesktopCommand, type OwnAddresses } from '../shared/browser.ts';
 
 /** Which session asks, and its project, whose partition keeps the sign-ins. */
 export interface BrowserCaller {
@@ -25,6 +26,21 @@ export interface BrowserBackend {
 export const APP_NOT_RUNNING =
   "The browser lives in Ledung's desktop app, which isn't open on this computer. Ask the person to open it (ask_user), or carry on without it.";
 
+const BROWSER_ID = 'browser-id';
+
+/**
+ * This Ledung's browser id: random, made once and kept in its database, so each data folder (the real one, each test's)
+ * has its own, and the app keeps each one's sign-ins apart even for projects of the same name (#749 fix F1).
+ */
+export function browserId(meta: { get(key: string): string | null | undefined; set(key: string, value: string): void }): string {
+  let id = meta.get(BROWSER_ID);
+  if (!id || !BROWSER_ID_PATTERN.test(id)) {
+    id = crypto.randomBytes(16).toString('hex');
+    meta.set(BROWSER_ID, id);
+  }
+  return id;
+}
+
 /** How long a command may take: an open waits for the page to load. */
 const TIMEOUTS: Record<DesktopCommand['op'], number> = { open: 45_000, read: 20_000, screenshot: 20_000 };
 
@@ -38,10 +54,14 @@ export class DesktopBrowser implements BrowserBackend {
   private readonly pending = new Map<number, Pending>();
   private own: OwnAddresses;
   private readonly timeouts: Partial<typeof TIMEOUTS>;
+  /** This Ledung's browser id (BROWSER_ID_PATTERN): the app names each project's partition with it. */
+  private readonly ledung: string;
 
-  constructor(own: OwnAddresses, timeouts: Partial<typeof TIMEOUTS> = {}) {
+  constructor(own: OwnAddresses, opts: { ledung: string; timeouts?: Partial<typeof TIMEOUTS> }) {
+    if (!BROWSER_ID_PATTERN.test(opts.ledung)) throw new Error('Not a browser id.');
     this.own = own;
-    this.timeouts = timeouts;
+    this.ledung = opts.ledung;
+    this.timeouts = opts.timeouts ?? {};
   }
 
   available(): boolean {
@@ -51,7 +71,7 @@ export class DesktopBrowser implements BrowserBackend {
   /** Ledung's own addresses changed (a relay joined or left): the app refuses the new ones too. */
   setOwn(own: OwnAddresses): void {
     this.own = own;
-    this.sendRaw({ type: 'own', own });
+    this.sendRaw({ type: 'own', own, ledung: this.ledung });
   }
 
   ownAddresses(): OwnAddresses {
@@ -72,7 +92,7 @@ export class DesktopBrowser implements BrowserBackend {
       this.socket = null;
       this.failAll(APP_NOT_RUNNING);
     });
-    this.sendRaw({ type: 'own', own: this.own });
+    this.sendRaw({ type: 'own', own: this.own, ledung: this.ledung });
   }
 
   open(caller: BrowserCaller, url: string): Promise<BrowserPage> {

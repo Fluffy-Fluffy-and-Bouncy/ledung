@@ -4673,7 +4673,7 @@ test('the messages route loads back from a message and counts what a jump loads 
 test('the desktop app connection takes only this computer, no page, and the token (issue #749)', async (t) => {
   const ip = networkAddress();
   const port = await freePort();
-  const browser = new DesktopBrowser({ port, lanNames: [], publicName: null });
+  const browser = new DesktopBrowser({ port, lanNames: [], publicName: null }, { ledung: 'c3'.repeat(16) });
   const s = new LedungServer({ port, token: TOKEN, store: paneStore, manager: sessions, webRoot, publicName: PUBLIC, desktopBrowser: browser, ...(ip ? { lanBind: ip, lanNames: [ip] } : {}) });
   await s.listen();
   t.after(() => s.close());
@@ -4700,7 +4700,7 @@ test('the desktop app connection takes only this computer, no page, and the toke
     assert.equal((await connect({ headers: { host: `${ip}:${port}` }, first: hello })).refused, 403, 'the home-network name is refused');
   }
   const ok = await connect({ first: hello });
-  assert.deepEqual(ok.got, { type: 'own', own: { port, lanNames: ip ? [ip] : [], publicName: PUBLIC } }, 'the app is told Ledung\'s own addresses');
+  assert.deepEqual(ok.got, { type: 'own', own: { port, lanNames: ip ? [ip] : [], publicName: PUBLIC }, ledung: 'c3'.repeat(16) }, 'the app is told Ledung\'s own addresses and browser id');
   assert.equal(browser.available(), true);
   // A second app replaces the first, and the first is closed.
   const firstClosed = new Promise<number>((r) => ok.ws!.once('close', (code) => r(code)));

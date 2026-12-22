@@ -120,11 +120,18 @@ export type DesktopAnswer =
   | { id: number; ok: true; page: BrowserPage; text?: string; png?: string }
   | { id: number; ok: false; error: string };
 
-/** What the core says to the app outside answers: Ledung's own addresses, sent at once and when they change. */
+/**
+ * What the core says to the app outside answers: Ledung's own addresses, sent at once and when they change, and this
+ * Ledung's browser id (BROWSER_ID_PATTERN), which keeps one Ledung's sign-ins apart from another's (#749 fix F1).
+ */
 export interface DesktopOwn {
   type: 'own';
   own: OwnAddresses;
+  ledung: string;
 }
+
+/** A Ledung's browser id: random, made once per data folder (src/main.ts), so a test Ledung's is never the real one's. */
+export const BROWSER_ID_PATTERN = /^[0-9a-f]{32}$/;
 
 /** The app's first message: the data folder's sign-in token, which only this computer's own programs can read. */
 export interface DesktopHello {
@@ -132,7 +139,11 @@ export interface DesktopHello {
   token: string;
 }
 
-/** The partition a project's browser keeps its sign-ins in: one per project, never the app's own (design). */
-export function partitionName(projectHash: string): string {
-  return `persist:browser-${projectHash}`;
+/**
+ * The partition a project's browser keeps its sign-ins in: one per project of one Ledung, never the app's own
+ * (design). `hash` is of the Ledung's browser id and the project together (desktop/browser.ts projectPartition), never
+ * of the project's name alone: a test Ledung's "alpha" and the real "alpha" would share sign-ins (#749 fix F1).
+ */
+export function partitionName(hash: string): string {
+  return `persist:browser-${hash}`;
 }

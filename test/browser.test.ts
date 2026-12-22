@@ -6,7 +6,9 @@ import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import type { WebSocket } from 'ws';
 import { ledungAddress, MAX_READ, normalizeAddress, refusedAddress, untrustedLine, wrapRead, type OwnAddresses } from '../src/shared/browser.ts';
-import { APP_NOT_RUNNING, DesktopBrowser, type BrowserBackend } from '../src/browser/desktop.ts';
+import { APP_NOT_RUNNING, browserId, DesktopBrowser, type BrowserBackend } from '../src/browser/desktop.ts';
+import { projectPartition } from '../desktop/partition.ts';
+import { profileDir } from '../desktop/attach.ts';
 import { BROWSER_TOOLS, browserTools, type BrowserHandlers } from '../src/sessions/browser-tools.ts';
 import { LEDUNG_TOOLS, ledungTools, type ToolHandlers } from '../src/sessions/tools.ts';
 import { boxCovered, browserBridge } from '../web/src/desktopBrowser.ts';
@@ -22,6 +24,7 @@ import { refuseRealSignInStores } from './signin-stores.ts';
 import { removeTemp } from './temp.ts';
 
 const OWN: OwnAddresses = { port: 4317, lanNames: ['192.168.1.20', 'my-pc.local'], publicName: 'pc.example.test' };
+const ID = 'a1'.repeat(16);
 
 test('addresses typed bare get a scheme, as an address bar gives one', () => {
   assert.equal(normalizeAddress('example.com/pricing'), 'https://example.com/pricing');
@@ -90,12 +93,12 @@ function fakeApp() {
 }
 
 test('the core forwards each call to the app and matches its answer; a gone app fails what waits', async () => {
-  const browser = new DesktopBrowser(OWN, { open: 200 });
+  const browser = new DesktopBrowser(OWN, { ledung: ID, timeouts: { open: 200 } });
   const caller = { session: 's1', project: 'p' };
   await assert.rejects(browser.open(caller, 'https://example.com/'), { message: APP_NOT_RUNNING });
   const app = fakeApp();
   browser.attach(app.ws);
-  assert.deepEqual(app.socket.sent[0], { type: 'own', own: OWN }, 'the app hears Ledung\'s addresses at once');
+  assert.deepEqual(app.socket.sent[0], { type: 'own', own: OWN, ledung: ID }, 'the app hears Ledung\'s addresses and browser id at once');
   const opening = browser.open(caller, 'https://example.com/');
   const command = app.socket.sent[1]!;
   assert.deepEqual({ ...command, id: 0 }, { id: 0, op: 'open', session: 's1', project: 'p', url: 'https://example.com/' });
@@ -114,7 +117,7 @@ test('the core forwards each call to the app and matches its answer; a gone app 
 });
 
 test('a second app connection replaces the first', () => {
-  const browser = new DesktopBrowser(OWN);
+  const browser = new DesktopBrowser(OWN, { ledung: ID });
   const first = fakeApp();
   const second = fakeApp();
   browser.attach(first.ws);
@@ -122,7 +125,43 @@ test('a second app connection replaces the first', () => {
   assert.equal(first.socket.closedWith, 4000);
   assert.equal(browser.available(), true, 'the first one closing leaves the second');
   browser.setOwn({ ...OWN, publicName: null });
-  assert.deepEqual(second.socket.sent.at(-1), { type: 'own', own: { ...OWN, publicName: null } }, 'a new public name reaches the app');
+  assert.deepEqual(second.socket.sent.at(-1), { type: 'own', own: { ...OWN, publicName: null }, ledung: ID }, 'a new public name reaches the app');
+});
+
+// Acceptance test F1: a test Ledung's project "alpha" and the real "alpha" must never share sign-ins, so the partition
+// is named from a per-Ledung id as well as the project, never the name alone.
+test("each Ledung has its own browser id, kept in its database, and a project's partition depends on it (F1)", () => {
+  const meta = () => {
+    const kept = new Map<string, string>();
+    return { kept, get: (k: string) => kept.get(k) ?? null, set: (k: string, v: string) => void kept.set(k, v) };
+  };
+  const real = meta();
+  const testOne = meta();
+  const id = browserId(real);
+  assert.match(id, /^[0-9a-f]{32}$/);
+  assert.equal(browserId(real), id, 'made once, then kept');
+  assert.notEqual(browserId(testOne), id, 'another data folder has another id');
+  real.kept.set('browser-id', 'bad');
+  assert.match(browserId(real), /^[0-9a-f]{32}$/, 'a broken one is made again');
+  assert.throws(() => new DesktopBrowser(OWN, { ledung: 'alpha' }), /Not a browser id/);
+
+  const a = projectPartition(ID, 'alpha');
+  assert.match(a, /^persist:browser-[0-9a-f]{32}$/);
+  assert.equal(projectPartition(ID, 'alpha'), a, 'the same Ledung and project keep their partition');
+  assert.notEqual(projectPartition('b2'.repeat(16), 'alpha'), a, 'another Ledung\'s "alpha" has its own');
+  assert.notEqual(projectPartition(ID, 'beta'), a, 'another project has its own');
+});
+
+test("the app's Electron profile is always inside the data folder, a clone run's too (F1)", () => {
+  const data = path.join(os.tmpdir(), 'some-test', 'data');
+  assert.equal(profileDir(data, 'clone'), path.join(data, 'desktop', 'clone-profile'));
+  assert.equal(profileDir(data, 'made'), path.join(data, 'desktop', 'profile'));
+  assert.equal(profileDir(data, 'shortcut'), path.join(data, 'desktop', '.shortcut-profile'));
+  // And main.ts sets it for every start, not only a made app's.
+  const main = fs.readFileSync(path.join(import.meta.dirname, '..', 'desktop', 'main.ts'), 'utf8');
+  const set = main.match(/^app\.setPath\('userData', profileDir\(dataDir\(\), made \? \(shortcutFile \? 'shortcut' : 'made'\) : 'clone'\)\);$/m);
+  assert.ok(set, 'main.ts sets the profile at the top level for every start');
+  assert.equal(main.match(/setPath\('userData'/g)?.length, 1, 'and nowhere else');
 });
 
 /** A backend that records calls, for the tools. */
@@ -218,7 +257,7 @@ test('a session gets the browser when its project is not locked, and loses it at
   t.after(() => removeTemp(root));
   const store = new Store(openDatabase(':memory:'));
   const manager = refuseRealSignInStores(new SessionManager(parseConfig({ browseRoots: [root], projectsFolder: root, idleStopMinutes: 0 }), store, () => {}));
-  const backend = new DesktopBrowser(OWN);
+  const backend = new DesktopBrowser(OWN, { ledung: ID });
   manager.attachBrowser(backend);
   const inner = manager as unknown as { projectStore: { get(n: string): { config: ProjectConfig } }; sessionOptions(p: ProjectConfig, i: SessionInfo): { browser: Omit<BrowserHandlers, 'session'> | null } };
   const add = (name: string, extra: Record<string, unknown> = {}) => {

@@ -26,6 +26,18 @@ export function dataDir(env: NodeJS.ProcessEnv = process.env, platform: NodeJS.P
 }
 
 /**
+ * Where the app keeps its Electron profile (cookies, caches, the browser's sign-ins of #749): always inside the data
+ * folder of the Ledung it shows, never Electron's default folder named after the app. A made app's is `profile` (#407;
+ * "Ledung", which is the data folder itself on the Mac and Windows); the shortcut writer's a throwaway one, so a running
+ * app's is never shared. A clone run's is `clone-profile` (#749 fix F1): with Electron's default, `ledung-desktop` in
+ * the system's app data, every clone run shared one profile, a test's with LEDUNG_DATA_DIR included, so a test's
+ * sign-ins went where the person's own runs keep theirs. Its own name also keeps it apart from a made app's.
+ */
+export function profileDir(dir: string, kind: 'made' | 'shortcut' | 'clone'): string {
+  return path.join(dir, 'desktop', kind === 'made' ? 'profile' : kind === 'shortcut' ? '.shortcut-profile' : 'clone-profile');
+}
+
+/**
  * The config files a running Ledung may have read, in the order they are tried. LEDUNG_CONFIG when set, alone, as the
  * core does. Otherwise the npm package's config in the data folder (src/config.ts configPath), then the one the
  * release launcher points at (current.json, scripts/release.ts), since this app runs from a clone and can't tell
