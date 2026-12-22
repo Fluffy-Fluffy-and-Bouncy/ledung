@@ -9,6 +9,13 @@ together, are in [CHANGELOG.md](CHANGELOG.md). Online: https://projectledung.com
 ([docs/changes/README.md](docs/changes/README.md)); `npm run publish:dev` and `npm run publish:public` fold them in
 here under the version they publish, and push the result to main.
 
+## v7.20 — 2026-12-22 23:42 CET
+- A manager whose project may change workflow settings can also read and set a project's model and its manager's model, by short name or full model ID (#788)
+- The usage page prices Claude Opus 5.6 and Sonnet 5.6 calls, and its charts colour them first among the Opus and Sonnet models (#785)
+- A session can link to a question: :q[12] shows as a chip with its number, title and whether it is open, answered or withdrawn, and a click opens it; managers and chats are told about it (#782)
+- Ask about this keeps a copy of the asking session's conversation from the moment it asked, so its side chat still starts there after the session has compacted or cleared (#781)
+- A side chat that can't find that moment starts from the session's current state with a note saying so, instead of failing with "No message found"; Try again on such a side chat now works too (#781)
+
 ## v7.19 — 2026-12-22 19:02 CET
 - Ledung and each new session host prove to each other that they share the session's secret before anything else is said, and the secret itself never crosses the connection; a new host listens at a place made for that launch, and a host that cannot listen ends its session with that reason instead of a generic one. Sessions already running keep working until they end (Fluffy-Fluffy-and-Bouncy/Project-Ledung#502)
 
