@@ -4712,3 +4712,32 @@ test('the desktop app connection takes only this computer, no page, and the toke
   await new Promise((r) => setTimeout(r, 100));
   assert.equal(browser.available(), false, 'the app gone, no browser');
 });
+
+test('Stop and Restart Ledung finish with the desktop app connected: close() ends its connection (#749 review, finding 1)', async () => {
+  const port = await freePort();
+  const browser = new DesktopBrowser({ port, lanNames: [], publicName: null }, { ledung: 'c3'.repeat(16) });
+  const s = new LedungServer({ port, token: TOKEN, store: paneStore, manager: sessions, webRoot, desktopBrowser: browser });
+  await s.listen();
+  // An attached app, and one that connected but hasn't said hello yet: neither may hold the close up.
+  const app = new WebSocket(`ws://127.0.0.1:${port}/desktop`);
+  const quiet = new WebSocket(`ws://127.0.0.1:${port}/desktop`);
+  app.on('error', () => {});
+  quiet.on('error', () => {});
+  const appClosed = new Promise<void>((r) => app.once('close', () => r()));
+  const attached = new Promise<void>((r) => app.once('message', () => r()));
+  app.once('open', () => app.send(JSON.stringify({ type: 'hello', token: TOKEN })));
+  const quietOpen = new Promise<void>((r) => quiet.once('open', () => r()));
+  await Promise.all([attached, quietOpen]);
+  assert.equal(browser.available(), true);
+  const closing = s.close().then(() => 'closed' as const);
+  const result = await Promise.race([closing, new Promise<'hung'>((r) => setTimeout(() => r('hung'), WAIT_MS).unref())]);
+  if (result === 'hung') {
+    // So a failure here doesn't hold the whole file up as well.
+    app.terminate();
+    quiet.terminate();
+  }
+  assert.equal(result, 'closed', 'close() finishes while the app is connected');
+  await appClosed;
+  await new Promise((r) => setTimeout(r, 100));
+  assert.equal(browser.available(), false, 'the app gone, no browser');
+});

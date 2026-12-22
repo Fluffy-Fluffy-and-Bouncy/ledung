@@ -26,6 +26,9 @@ export interface BrowserBackend {
 export const APP_NOT_RUNNING =
   "The browser lives in Ledung's desktop app, which isn't open on this computer. Ask the person to open it (ask_user), or carry on without it.";
 
+/** What a call waiting on a replaced app connection is told: its answer can't come any more. */
+export const REPLACED = 'The desktop app reconnected before it answered; try again.';
+
 const BROWSER_ID = 'browser-id';
 
 /**
@@ -84,6 +87,8 @@ export class DesktopBrowser implements BrowserBackend {
    */
   attach(socket: WebSocket): void {
     const old = this.socket;
+    // Calls sent on the old connection can't be answered any more: fail them now, not at their timeout (#749 review, 4).
+    if (old) this.failAll(REPLACED);
     this.socket = socket;
     if (old) old.close(4000, 'Replaced by a newer connection.');
     socket.on('message', (data) => this.answer(String(data)));

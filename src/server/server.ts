@@ -812,6 +812,9 @@ export class LedungServer {
     if (this.waitingPush) clearTimeout(this.waitingPush);
     if (this.pairingExpiry) clearTimeout(this.pairingExpiry);
     for (const ws of this.clients) ws.close(1001, 'Ledung is shutting down.');
+    // The desktop app keeps its connection and never closes it itself, and an open upgraded socket keeps server.close()
+    // from finishing, so Stop and Restart Ledung would hang (#749 review, finding 1). terminate(): no wait on the app.
+    for (const ws of this.desktopWss.clients) ws.terminate();
     return Promise.all(this.servers.map((s) => new Promise<void>((resolve) => s.close(() => resolve())))).then(() => {});
   }
 

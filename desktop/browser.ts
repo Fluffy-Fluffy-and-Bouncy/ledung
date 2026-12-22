@@ -41,7 +41,8 @@ interface Tab {
   /** The window whose page shows this tab, and where; null: none shows it. */
   shownIn: { window: BrowserWindow; rect: Rect } | null;
   /** A session's open is under way: a download it starts is cancelled (downloads ask in step 2). */
-  driving: boolean;
+  /** Opens in progress (each counted until 1.5 s after it ends): one open's end must not clear a later one's (#749 review, 5). */
+  driving: number;
   /** Why the last driven navigation was stopped, for the open's answer. */
   stopped: string | null;
 }
@@ -149,7 +150,7 @@ export class Browsers {
     const park = this.parking();
     view.setBounds({ x: 0, y: 0, ...DEFAULT_SIZE });
     park.window.contentView.addChildView(view);
-    const tab: Tab = { session, project, view, ready: Promise.resolve(), shownIn: null, driving: false, stopped: null };
+    const tab: Tab = { session, project, view, ready: Promise.resolve(), shownIn: null, driving: 0, stopped: null };
     tab.ready = park.ready.then(() => view.webContents.loadURL('about:blank')).catch(() => {});
     this.tabs.set(session, tab);
     this.lock(tab);
@@ -221,7 +222,7 @@ export class Browsers {
     if (refused) throw new Error(refused);
     const tab = this.ensure(session, project);
     await tab.ready;
-    tab.driving = true;
+    tab.driving++;
     tab.stopped = null;
     try {
       const loaded = tab.view.webContents.loadURL(url).then(() => 'loaded' as const, (e: Error) => e);
@@ -235,7 +236,7 @@ export class Browsers {
     } finally {
       // A download started by the page's own redirect comes just after the load ends.
       setTimeout(() => {
-        tab.driving = false;
+        tab.driving--;
       }, 1500);
     }
   }
