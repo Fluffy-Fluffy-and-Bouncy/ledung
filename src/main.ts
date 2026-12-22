@@ -22,6 +22,7 @@ import {
 import { madeConfigFor } from '../desktop/made.ts';
 import { ChatImages } from './sessions/chat-images.ts';
 import { loadOrCreateToken } from './server/security.ts';
+import { DesktopBrowser } from './browser/desktop.ts';
 import { LedungServer } from './server/server.ts';
 import { ANTHROPIC_NOTICE } from './server/source.ts';
 import { SessionManager } from './sessions/manager.ts';
@@ -125,6 +126,10 @@ async function main(): Promise<void> {
   const secrets = await Secrets.open(new Vault(path.join(userDataDir(), 'secrets.enc'), osGuard(userDataDir())), (line) => console.log(line));
   manager.attachSecrets(secrets, localSecretsDir(userDataDir()), oldLocalSecretsDir(userDataDir()));
 
+  // The browser in the desktop app's side panel (issue #749): the app connects to the server, sessions' tools use it.
+  // Before any session is reattached, so a reattached one has its browser tools too. The server sets its own addresses.
+  const desktopBrowser = new DesktopBrowser({ port: config.port, lanNames: [], publicName: null });
+  manager.attachBrowser(desktopBrowser);
   // Reconnect to sessions whose hosts survived the restart, then mark the rest as ended.
   const attached = await manager.attachRunningHosts();
   // Before the rest are marked ended: which managers were running when Ledung stopped, to resume below (#391).
@@ -259,7 +264,7 @@ async function main(): Promise<void> {
     version: runningVersion(), channel: () => updater.channel(), packaged: PACKAGED,
   });
   server = new LedungServer({
-    port: config.port, token: loadOrCreateToken(), store, manager,
+    port: config.port, token: loadOrCreateToken(), store, manager, desktopBrowser,
     onRestart,
     // Stop Ledung in Settings and `ledung stop` (issue #456): the same stop as Ctrl+C in its window.
     onStop: () => void shutdown(false, 'Stop Ledung in the page, or ledung stop'),

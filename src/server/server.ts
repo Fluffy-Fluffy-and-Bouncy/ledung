@@ -9,6 +9,8 @@ import path from 'node:path';
 import { type Duplex, duplexPair } from 'node:stream';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { WebSocketServer, type WebSocket } from 'ws';
+import type { DesktopBrowser } from '../browser/desktop.ts';
+import { DESKTOP_PATH, type DesktopHello, type OwnAddresses } from '../shared/browser.ts';
 import { appDir, PACKAGED, runningBuild, runningVersion } from '../platform/paths.ts';
 import { listenAddresses } from '../platform/port-claim.ts';
 import { readRepository, sourceOffer } from './source.ts';
@@ -258,6 +260,8 @@ export interface ServerOptions {
   lanBind?: string;
   /** Requests through the network names need no sign-in. */
   lanOpen?: boolean;
+  /** The desktop app's browser (issue #749): the app connects to it on DESKTOP_PATH. None: that path is refused. */
+  desktopBrowser?: DesktopBrowser;
   /** Usage figures (step 5). */
   usage?: UsageQueries;
   /** Settings' Update Ledung (#100). */
@@ -336,6 +340,8 @@ const ACME_TLS = 'acme-tls/1';
 export class LedungServer {
   private readonly servers: http.Server[] = [];
   private readonly wss = new WebSocketServer({ noServer: true, maxPayload: 64 * 1024 });
+  /** The desktop app's connection (issue #749): its answers carry screenshots, so they may be larger than the page's. */
+  private readonly desktopWss = new WebSocketServer({ noServer: true, maxPayload: 32 * 1024 * 1024 });
   private readonly clients = new Set<WebSocket>();
   /**
    * Each live connection's page key (#104): only Ledung's open page has one; see requirePage. With the
@@ -416,6 +422,7 @@ export class LedungServer {
     }) : null;
     this.push?.seed(opts.manager.questions(), opts.store.pendingPermissions());
     this.guard = new Guard<Device>(opts.token, opts.port, opts.lanNames ?? [], opts.lanOpen ?? false, null);
+    opts.desktopBrowser?.setOwn(this.ownAddresses());
     // A browser's sign-in is a devices row of kind 'browser' (Project-Ledung#482); #476's hashes were moved there.
     this.guard.useBrowsers({ browser: (cookie) => this.devices.byCookie(cookie, 'local') });
     this.headers = {};
@@ -493,6 +500,8 @@ export class LedungServer {
       if (this.servers.length) this.linked?.helloAll();
     }
     this.frames = computerFrames(this.knownComputers(), publicName ?? undefined);
+    // The browser refuses the new public name too (issue #749).
+    if (changed) this.opts.desktopBrowser?.setOwn(this.ownAddresses());
     if (changed) {
       this.passkeys = publicName ? new Passkeys(this.devices, publicName, this.opts.now, this.frames.ancestors) : null;
       this.guard.setRemote(publicName ? { publicName, device: (cookie) => this.devices.byCookie(cookie) } : null);
@@ -559,6 +568,11 @@ export class LedungServer {
       };
       const url = requestUrl(req);
       if (!url) return refuse('400 Bad Request');
+      if (url.pathname === DESKTOP_PATH) {
+        if (!this.desktopAllowed(req)) return refuse('403 Forbidden');
+        this.desktopWss.handleUpgrade(req, socket, head, (ws) => this.onDesktop(ws));
+        return;
+      }
       if (url.pathname !== '/ws' || !this.guard.hostAllowed(req) || !this.guard.originAllowed(req) || !this.guard.mayUse(req)) return refuse('403 Forbidden');
       const device = this.guard.deviceOf(req)?.id ?? null;
       const browser = this.guard.browserOf(req)?.id ?? null;
@@ -567,6 +581,49 @@ export class LedungServer {
       this.wss.handleUpgrade(req, socket, head, (ws) => this.onClient(ws, device, browser, viaPublic, here));
     });
     return server;
+  }
+
+  /**
+   * The desktop app's own connection (issue #749): from this computer's loopback only, to 127.0.0.1 or localhost on
+   * Ledung's port, never through a home-network name or the public name, and never from a web page (a page always
+   * sends an Origin; the app's main process sends none). The sign-in token comes as the first message (onDesktop).
+   */
+  private desktopAllowed(req: IncomingMessage): boolean {
+    if (!this.opts.desktopBrowser || this.guard.isPublic(req) || !fromThisComputer(req)) return false;
+    if (req.headers.origin !== undefined) return false;
+    const host = (req.headers.host ?? '').toLowerCase();
+    return host === `127.0.0.1:${this.opts.port}` || host === `localhost:${this.opts.port}`;
+  }
+
+  /**
+   * The app proves it holds the token in its first message, within a few seconds, or is closed; then the browser takes
+   * the connection over. The token never goes into an address.
+   */
+  private onDesktop(ws: WebSocket): void {
+    const browser = this.opts.desktopBrowser;
+    if (!browser) return void ws.close();
+    const timer = setTimeout(() => ws.close(4401, 'No sign-in.'), 5000);
+    ws.once('message', (data) => {
+      clearTimeout(timer);
+      let hello: Partial<DesktopHello> = {};
+      try {
+        hello = JSON.parse(String(data)) as Partial<DesktopHello>;
+      } catch {
+        // Not JSON: refused below.
+      }
+      if (hello.type !== 'hello' || typeof hello.token !== 'string' || !this.guard.tokenMatches(hello.token)) {
+        ws.close(4401, 'Wrong sign-in.');
+        return;
+      }
+      browser.setOwn(this.ownAddresses());
+      browser.attach(ws);
+    });
+    ws.on('error', () => {});
+  }
+
+  /** Ledung's own addresses, which the browser never opens (issue #749). */
+  private ownAddresses(): OwnAddresses {
+    return { port: this.opts.port, lanNames: this.opts.lanNames ?? [], publicName: this.publicName ?? null };
   }
 
   /** Listens on 127.0.0.1, and on the local network address if Ledung is opened to it. */

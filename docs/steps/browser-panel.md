@@ -1,6 +1,24 @@
 # A browser in the side panel that sessions can drive — proposal
 
-Dec 22, 2026 · issue #749 · **Proposal, waiting for Simon's go-ahead.** Nothing is built.
+Dec 22, 2026 · issue #749 · **Approved** by Simon on 2026-12-22 ("a — Approved, with the recommendations"), so each
+choice below is its recommendation. **Step 1 is built** (run-675); steps 2 and 3 are not.
+
+**As built in step 1**, where it differs from or adds to the text below:
+- **A parking window.** A view needs a window to be drawn: one in no window, or in a hidden Ledung window, gives no
+  screenshot on Windows (`UnknownVizError`, or `capturePage` never answering, in a spike on 2026-12-22). So a view
+  whose Browser tab isn't shown, or whose window is hidden, waits in a hidden window of the app's own that is never
+  shown, after a first `about:blank`; there its screenshots come within about 150 ms. Back never leads to that
+  `about:blank`.
+- **The token** goes as the app's first message on `/desktop`, never in the address, and a connection with an
+  `Origin` (any web page) is refused. Answers are JSON; a screenshot is base64 PNG in it, at most 1280 px wide.
+- **Downloads** a session's open starts are cancelled with a line saying so (asking for them is step 2); one started
+  by hand gets Electron's save dialog.
+- **Pop-ups** open in the session's one tab.
+- **The web page in a browser and on a phone** has no Browser tab yet (its read-only picture is step 3).
+- **Requests** to Ledung's own addresses are refused for every request of a browser page, not only top-level ones.
+- **No debugger yet.** Reading runs the reader in an isolated world (`executeJavaScriptInIsolatedWorld`) and
+  screenshots use `capturePage`; the debugger (CDP) comes with step 2's input. The CDP screenshot never answered for a
+  parked view in the spike.
 
 **Done when (whole feature):** in Ledung's desktop app, a session's side panel has a **Browser** tab showing a real
 web page. Simon can browse in it by hand, and the session can open pages, read them, click, type, scroll and take

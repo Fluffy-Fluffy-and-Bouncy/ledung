@@ -13,6 +13,7 @@ import path from 'node:path';
 import WebSocket from 'ws';
 import { parseConfig } from '../src/config.ts';
 import { LedungServer } from '../src/server/server.ts';
+import { DesktopBrowser } from '../src/browser/desktop.ts';
 import { securityHeaders } from '../src/server/security.ts';
 import { SessionManager } from '../src/sessions/manager.ts';
 import type { ClaudeProgramInfo } from '../src/shared/protocol.ts';
@@ -4664,4 +4665,50 @@ test('the messages route loads back from a message and counts what a jump loads 
   // Counted in the session in the path only.
   assert.deepEqual(await get('srch446c', `kind=count&from=${ids[0]}&before=${ids[11]! + 1}`), { count: 12 });
   assert.deepEqual(await get('srch446a', `kind=count&from=${ids[0]}&before=${ids[11]! + 1}`), { count: 0 });
+});
+
+// The desktop app's own connection for the browser in the side panel (issue #749): loopback only, to 127.0.0.1 or
+// localhost on Ledung's port, no web page (no Origin), never a home-network name or the public name, and only with the
+// token as the first message.
+test('the desktop app connection takes only this computer, no page, and the token (issue #749)', async (t) => {
+  const ip = networkAddress();
+  const port = await freePort();
+  const browser = new DesktopBrowser({ port, lanNames: [], publicName: null });
+  const s = new LedungServer({ port, token: TOKEN, store: paneStore, manager: sessions, webRoot, publicName: PUBLIC, desktopBrowser: browser, ...(ip ? { lanBind: ip, lanNames: [ip] } : {}) });
+  await s.listen();
+  t.after(() => s.close());
+  /** Connects, sends the first message, and says how it ended: the close code, refused, or the first message back. */
+  const connect = (opts: { address?: string; headers?: Record<string, string>; first?: string }) => new Promise<{ refused?: number; closed?: number; got?: Record<string, unknown>; ws?: WebSocket }>((resolve) => {
+    const ws = new WebSocket(`ws://${opts.address ?? '127.0.0.1'}:${port}/desktop`, { headers: opts.headers });
+    ws.on('unexpected-response', (_req, res) => resolve({ refused: res.statusCode }));
+    ws.on('open', () => {
+      if (opts.first !== undefined) ws.send(opts.first);
+    });
+    ws.on('message', (data) => resolve({ got: JSON.parse(String(data)), ws }));
+    ws.on('close', (code) => resolve({ closed: code }));
+    ws.on('error', () => {});
+  });
+  const hello = JSON.stringify({ type: 'hello', token: TOKEN });
+  assert.equal((await connect({ first: JSON.stringify({ type: 'hello', token: 'b'.repeat(64) }) })).closed, 4401, 'a wrong token is closed');
+  assert.equal((await connect({ first: 'not json' })).closed, 4401, 'no hello is closed');
+  assert.equal(browser.available(), false);
+  assert.equal((await connect({ headers: { origin: `http://127.0.0.1:${port}` }, first: hello })).refused, 403, 'a web page is refused, even Ledung\'s own');
+  assert.equal((await connect({ headers: { host: PUBLIC }, first: hello })).refused, 403, 'the public name is refused');
+  assert.equal((await connect({ headers: { host: `evil.example:${port}` }, first: hello })).refused, 403, 'another name is refused');
+  if (ip) {
+    assert.equal((await connect({ address: ip, first: hello })).refused, 403, 'the home-network address is refused');
+    assert.equal((await connect({ headers: { host: `${ip}:${port}` }, first: hello })).refused, 403, 'the home-network name is refused');
+  }
+  const ok = await connect({ first: hello });
+  assert.deepEqual(ok.got, { type: 'own', own: { port, lanNames: ip ? [ip] : [], publicName: PUBLIC } }, 'the app is told Ledung\'s own addresses');
+  assert.equal(browser.available(), true);
+  // A second app replaces the first, and the first is closed.
+  const firstClosed = new Promise<number>((r) => ok.ws!.once('close', (code) => r(code)));
+  const second = await connect({ headers: { host: `localhost:${port}` }, first: hello });
+  assert.equal(second.got?.type, 'own', 'localhost on the port is this computer too');
+  assert.equal(await firstClosed, 4000);
+  assert.equal(browser.available(), true);
+  second.ws!.close();
+  await new Promise((r) => setTimeout(r, 100));
+  assert.equal(browser.available(), false, 'the app gone, no browser');
 });

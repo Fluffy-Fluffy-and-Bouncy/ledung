@@ -1,0 +1,369 @@
+// The browser in the side panel (issue #749, docs/steps/browser-panel.md): one native view per session, drawn over the
+// box the page's Browser tab keeps for it, and driven by the session's tools through the core (browser-link.ts).
+//
+// Where a view lives: in the Ledung window whose page shows that session's Browser tab, while that window is shown, and
+// otherwise in a hidden "parking" window of its own. A view needs a window to be drawn at all: one in none, or in a
+// hidden Ledung window, gives no screenshot ("UnknownVizError", or capturePage never answering, Windows spike of
+// 2026-12-22). In the never-shown parking window it does, once it has loaded a first page (about:blank, so its surface
+// exists before the real one). So the tools work with the Browser tab closed and the app's window hidden.
+//
+// Each view is locked down: sandboxed, no preload, the project's own partition (never the app's), every permission
+// refused, no window of its own, and never Ledung's own page.
+import { app, BrowserWindow, session as sessions, WebContentsView, type NativeImage, type Session, type WebContents } from 'electron';
+import crypto from 'node:crypto';
+import { ledungAddress, MAX_SHOT_WIDTH, normalizeAddress, partitionName, refusedAddress, type BrowserPage, type OwnAddresses } from '../src/shared/browser.ts';
+import { READ_SCRIPT, READ_WORLD } from './browser-read.ts';
+
+/** What the page's Browser tab shows above the view: the address bar's state. */
+export interface TabState {
+  session: string;
+  url: string;
+  title: string;
+  loading: boolean;
+  canGoBack: boolean;
+  canGoForward: boolean;
+}
+
+/** The box the page keeps for the view, in the page's CSS pixels. */
+export interface Rect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+interface Tab {
+  session: string;
+  project: string;
+  view: WebContentsView;
+  /** The first about:blank has loaded: only then can the view be captured (see the top). */
+  ready: Promise<void>;
+  /** The window whose page shows this tab, and where; null: none shows it. */
+  shownIn: { window: BrowserWindow; rect: Rect } | null;
+  /** A session's open is under way: a download it starts is cancelled (downloads ask in step 2). */
+  driving: boolean;
+  /** Why the last driven navigation was stopped, for the open's answer. */
+  stopped: string | null;
+}
+
+/** A view's size before any page placed it: a common laptop browser's. */
+const DEFAULT_SIZE = { width: 1280, height: 800 };
+/** How long an open waits for the page before answering that it is still loading. */
+const OPEN_WAIT_MS = 30_000;
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** Electron's user agent without Electron's and the app's own tokens, so sites treat the view as the Chrome it is. */
+export function plainUserAgent(agent: string): string {
+  return agent.replace(/\s(Electron|ledung-desktop|Ledung)\/\S+/gi, '');
+}
+
+/** The partition of a project's browser: a hash of its name, so any name makes a valid folder. */
+export function projectPartition(project: string): string {
+  return partitionName(crypto.createHash('sha256').update(project).digest('hex').slice(0, 16));
+}
+
+export class Browsers {
+  private readonly tabs = new Map<string, Tab>();
+  private readonly configured = new WeakSet<Session>();
+  private park: BrowserWindow | null = null;
+  private parkReady: Promise<void> | null = null;
+  /** The app is quitting: nothing makes a window any more, or the quit would wait on it for good. */
+  private quitting = false;
+  private own: OwnAddresses;
+  private readonly onState: (state: TabState) => void;
+
+  constructor(own: OwnAddresses, onState: (state: TabState) => void) {
+    this.own = own;
+    this.onState = onState;
+  }
+
+  setOwn(own: OwnAddresses): void {
+    this.own = own;
+  }
+
+  /** The parking window: never shown, never in the app's list of windows. */
+  private parking(): { window: BrowserWindow; ready: Promise<void> } {
+    if (!this.park || this.park.isDestroyed()) {
+      this.park = new BrowserWindow({ ...DEFAULT_SIZE, show: false, skipTaskbar: true, title: 'Ledung browser', webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false, backgroundThrottling: false } });
+      this.parkReady = this.park.loadURL('about:blank').catch(() => {});
+    }
+    return { window: this.park, ready: this.parkReady! };
+  }
+
+  /** A project's partition, locked down the first time it is used. */
+  private partition(project: string): Session {
+    const ses = sessions.fromPartition(projectPartition(project));
+    if (this.configured.has(ses)) return ses;
+    this.configured.add(ses);
+    // Every permission refused: camera, microphone, location, notifications, clipboard reading, USB, HID, serial,
+    // payment. Electron would grant them without asking.
+    ses.setPermissionRequestHandler((_wc, _permission, callback) => callback(false));
+    ses.setPermissionCheckHandler(() => false);
+    ses.setDevicePermissionHandler(() => false);
+    ses.setUserAgent(plainUserAgent(ses.getUserAgent() || app.userAgentFallback));
+    // Nothing from a browser page reaches Ledung's own page or API, not even a picture or a fetch.
+    ses.webRequest.onBeforeRequest((details, callback) => callback({ cancel: ledungAddress(details.url, this.own) }));
+    // A download the session's open started is cancelled; one the person starts gets the usual save dialog.
+    ses.on('will-download', (_event, item, contents) => {
+      const tab = contents ? this.tabOf(contents) : null;
+      if (!tab?.driving) return;
+      item.cancel();
+      tab.stopped = `The address started a download (${item.getFilename()}), which was cancelled: the browser tools don't download yet.`;
+    });
+    return ses;
+  }
+
+  private tabOf(contents: WebContents): Tab | null {
+    for (const tab of this.tabs.values()) if (tab.view.webContents === contents) return tab;
+    return null;
+  }
+
+  /** The session's tab, made in the parking window at the first call. */
+  private ensure(session: string, project: string): Tab {
+    if (this.quitting) throw new Error('The desktop app is quitting.');
+    const existing = this.tabs.get(session);
+    if (existing && !existing.view.webContents.isDestroyed()) return existing;
+    const view = new WebContentsView({
+      webPreferences: { partition: projectPartition(project), sandbox: true, contextIsolation: true, nodeIntegration: false, backgroundThrottling: false, webviewTag: false, spellcheck: false },
+    });
+    view.setBackgroundColor('#ffffff');
+    // The partition is set up before the view's first request.
+    this.partition(project);
+    const park = this.parking();
+    view.setBounds({ x: 0, y: 0, ...DEFAULT_SIZE });
+    park.window.contentView.addChildView(view);
+    const tab: Tab = { session, project, view, ready: Promise.resolve(), shownIn: null, driving: false, stopped: null };
+    tab.ready = park.ready.then(() => view.webContents.loadURL('about:blank')).catch(() => {});
+    this.tabs.set(session, tab);
+    this.lock(tab);
+    return tab;
+  }
+
+  /** The view's navigations: never off the web, never Ledung's page, never a window of its own. */
+  private lock(tab: Tab): void {
+    const wc = tab.view.webContents;
+    const refuse = (event: { preventDefault(): void }, url: string) => {
+      const why = refusedAddress(url, this.own);
+      if (!why) return;
+      event.preventDefault();
+      if (tab.driving) tab.stopped = why;
+    };
+    wc.on('will-navigate', (event) => refuse(event, event.url));
+    wc.on('will-redirect', (event) => {
+      if (event.isMainFrame) refuse(event, event.url);
+    });
+    // A pop-up or target="_blank" opens in the same tab (one tab per session in step 1), never a window.
+    wc.setWindowOpenHandler(({ url }) => {
+      if (!refusedAddress(url, this.own)) void wc.loadURL(url).catch(() => {});
+      return { action: 'deny' };
+    });
+    // No <webview> inside a page.
+    wc.on('will-attach-webview', (event) => event.preventDefault());
+    const changed = () => this.notify(tab);
+    // The first real page forgets the about:blank the tab began with (see the top), so Back never leads to it.
+    wc.on('did-navigate', (_event, url) => {
+      if (url !== 'about:blank' && wc.navigationHistory.length() === 2 && wc.navigationHistory.getEntryAtIndex(0)?.url === 'about:blank') {
+        wc.navigationHistory.removeEntryAtIndex(0);
+      }
+    });
+    wc.on('did-navigate', changed);
+    wc.on('did-navigate-in-page', changed);
+    wc.on('page-title-updated', changed);
+    wc.on('did-start-loading', changed);
+    wc.on('did-stop-loading', changed);
+  }
+
+  private notify(tab: Tab): void {
+    const state = this.state(tab.session);
+    if (state) this.onState(state);
+  }
+
+  /** The address bar's state of a session's tab, or null when it has none. */
+  state(session: string): TabState | null {
+    const tab = this.tabs.get(session);
+    const wc = tab?.view.webContents;
+    if (!tab || !wc || wc.isDestroyed()) return null;
+    const url = wc.getURL();
+    return {
+      session, url: url === 'about:blank' ? '' : url, title: wc.getTitle() === url ? '' : wc.getTitle(), loading: wc.isLoading(),
+      canGoBack: wc.navigationHistory.canGoBack(), canGoForward: wc.navigationHistory.canGoForward(),
+    };
+  }
+
+  private page(tab: Tab): BrowserPage {
+    const wc = tab.view.webContents;
+    const url = wc.getURL();
+    return { url, title: wc.getTitle() === url ? '' : wc.getTitle() };
+  }
+
+  /** browser_open: loads the address in the session's tab and answers once it has loaded (or after OPEN_WAIT_MS). */
+  async open(session: string, project: string, input: string): Promise<BrowserPage> {
+    const url = normalizeAddress(input);
+    if (!url) throw new Error(`"${input}" is not a web address.`);
+    const refused = refusedAddress(url, this.own);
+    if (refused) throw new Error(refused);
+    const tab = this.ensure(session, project);
+    await tab.ready;
+    tab.driving = true;
+    tab.stopped = null;
+    try {
+      const loaded = tab.view.webContents.loadURL(url).then(() => 'loaded' as const, (e: Error) => e);
+      const result = await Promise.race([loaded, sleep(OPEN_WAIT_MS).then(() => 'waiting' as const)]);
+      // A download ends the load before will-download says so: a moment for it, so the answer names it.
+      if (result instanceof Error && !tab.stopped) await sleep(500);
+      if (tab.stopped) throw new Error(tab.stopped);
+      if (result instanceof Error) throw new Error(`Could not open ${url}: ${result.message.replace(/ loading '.*$/, '')}`);
+      const page = this.page(tab);
+      return result === 'waiting' ? { ...page, title: `${page.title}${page.title ? ' ' : ''}(still loading)` } : page;
+    } finally {
+      // A download started by the page's own redirect comes just after the load ends.
+      setTimeout(() => {
+        tab.driving = false;
+      }, 1500);
+    }
+  }
+
+  private opened(session: string): Tab {
+    const tab = this.tabs.get(session);
+    if (!tab || tab.view.webContents.isDestroyed() || !this.page(tab).url || this.page(tab).url === 'about:blank') {
+      throw new Error('No page is open in your browser tab; open one with browser_open first.');
+    }
+    return tab;
+  }
+
+  /** browser_read: the page's visible text with numbered references, from the reader in its isolated world. */
+  async read(session: string): Promise<BrowserPage & { text: string }> {
+    const tab = this.opened(session);
+    const result = (await tab.view.webContents.executeJavaScriptInIsolatedWorld(READ_WORLD, [{ code: READ_SCRIPT }])) as { text?: unknown } | null;
+    return { ...this.page(tab), text: typeof result?.text === 'string' ? result.text : '' };
+  }
+
+  /**
+   * The view as a picture. A view placed a moment ago, or just loaded, may not have a frame yet ("Current display
+   * surface not available"): tried again for up to three seconds.
+   */
+  private async capture(tab: Tab): Promise<NativeImage> {
+    await tab.ready;
+    let last = 'no picture';
+    for (let i = 0; i < 30; i++) {
+      try {
+        const image = await Promise.race([
+          tab.view.webContents.capturePage(undefined, { stayHidden: true, stayAwake: true }),
+          sleep(1500).then(() => {
+            throw new Error('no answer');
+          }),
+        ]);
+        if (!image.isEmpty()) return image;
+        last = 'an empty picture';
+      } catch (e) {
+        last = (e as Error).message;
+      }
+      await sleep(100);
+    }
+    throw new Error(`The browser could not take a picture of the page (${last}).`);
+  }
+
+  /** browser_screenshot: the visible part, at most MAX_SHOT_WIDTH wide, as base64 PNG. */
+  async screenshot(session: string): Promise<BrowserPage & { png: string }> {
+    const tab = this.opened(session);
+    let image = await this.capture(tab);
+    if (image.getSize().width > MAX_SHOT_WIDTH) image = image.resize({ width: MAX_SHOT_WIDTH, quality: 'good' });
+    return { ...this.page(tab), png: image.toPNG().toString('base64') };
+  }
+
+  /** A still picture of the view, for the page to show while one of its menus covers the box. */
+  async still(session: string): Promise<string | null> {
+    const tab = this.tabs.get(session);
+    if (!tab || tab.view.webContents.isDestroyed()) return null;
+    try {
+      return (await this.capture(tab)).toDataURL();
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * The page in `window` shows the session's Browser tab with its box at `rect` (CSS pixels), or no longer does
+   * (null). The view moves into that window over the box, or back to the parking window. `project` makes the tab
+   * when the session has none yet.
+   */
+  place(window: BrowserWindow, session: string, project: string, rect: Rect | null): void {
+    if (rect === null) {
+      const tab = this.tabs.get(session);
+      if (tab?.shownIn?.window === window) {
+        tab.shownIn = null;
+        this.toPark(tab);
+      }
+      return;
+    }
+    const tab = this.ensure(session, project);
+    // One window at a time shows a session's view: the last that asked (several windows are step 3's).
+    tab.shownIn = { window, rect };
+    this.show(tab);
+  }
+
+  /** Puts a tab where it belongs now: over its box in a shown window, or parked. */
+  private show(tab: Tab): void {
+    const at = tab.shownIn;
+    if (!at || at.window.isDestroyed() || !at.window.isVisible()) {
+      this.toPark(tab);
+      return;
+    }
+    const zoom = at.window.webContents.getZoomFactor();
+    const r = at.rect;
+    // Re-adding brings it to the top, over the page and its find bar.
+    at.window.contentView.addChildView(tab.view);
+    tab.view.setBounds({ x: Math.round(r.x * zoom), y: Math.round(r.y * zoom), width: Math.max(1, Math.round(r.width * zoom)), height: Math.max(1, Math.round(r.height * zoom)) });
+  }
+
+  /** The app quits: the tabs close, and nothing parks or makes a window from now on. */
+  quit(): void {
+    this.quitting = true;
+    for (const tab of this.tabs.values()) if (!tab.view.webContents.isDestroyed()) tab.view.webContents.close();
+    this.tabs.clear();
+  }
+
+  private toPark(tab: Tab): void {
+    // A window closing while the app quits parks its views: a new parking window then would keep the app from ending.
+    if (this.quitting || tab.view.webContents.isDestroyed()) return;
+    const park = this.parking().window;
+    const { width, height } = tab.view.getBounds();
+    park.contentView.addChildView(tab.view);
+    tab.view.setBounds({ x: 0, y: 0, width: Math.max(width, 320), height: Math.max(height, 240) });
+  }
+
+  /** A Ledung window was hidden or shown: its views go to the parking window and back (see the top). */
+  windowShown(window: BrowserWindow): void {
+    for (const tab of this.tabs.values()) if (tab.shownIn?.window === window) this.show(tab);
+  }
+
+  /** A Ledung window closed: its views are parked and no longer placed. */
+  windowGone(window: BrowserWindow): void {
+    for (const tab of this.tabs.values()) {
+      if (tab.shownIn?.window !== window) continue;
+      tab.shownIn = null;
+      this.toPark(tab);
+    }
+  }
+
+  /** The address bar: back, forward, reload, stop, or open what the person typed. Returns why not, or null. */
+  go(session: string, project: string, action: string, input?: string): string | null {
+    if (action === 'open') {
+      const url = normalizeAddress(input ?? '');
+      if (!url) return `"${input ?? ''}" is not a web address.`;
+      const refused = refusedAddress(url, this.own);
+      if (refused) return refused;
+      const tab = this.ensure(session, project);
+      void tab.ready.then(() => tab.view.webContents.loadURL(url)).catch(() => {});
+      return null;
+    }
+    const tab = this.tabs.get(session);
+    const wc = tab?.view.webContents;
+    if (!tab || !wc || wc.isDestroyed()) return null;
+    if (action === 'back' && wc.navigationHistory.canGoBack()) wc.navigationHistory.goBack();
+    else if (action === 'forward' && wc.navigationHistory.canGoForward()) wc.navigationHistory.goForward();
+    else if (action === 'reload') wc.reload();
+    else if (action === 'stop') wc.stop();
+    return null;
+  }
+}

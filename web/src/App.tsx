@@ -1759,6 +1759,7 @@ export function SessionView(props: {
         {pane && (
           <FilesPane
             session={session}
+            browser={!isHelper && (ledung.projects.find((p) => p.name === session.project)?.lockdown.level ?? 'off') === 'off'}
             sessions={ledung.sessions}
             questions={paneQuestions}
             userName={ledung.userName}
