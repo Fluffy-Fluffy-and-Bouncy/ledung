@@ -1,0 +1,319 @@
+// The person's answer to a merge question, posted by Ledung on the pull request as its `Decision —` comment (issue
+// #794; Martin, 2026-12-22, Ledung questions #3031 and #3038). Ledung holds the answer itself, so it writes the record;
+// a manager's own comment was sometimes refused by Claude Code's auto mode and held an accepted merge up. A project
+// setting, off by default: it publishes the person's words on GitHub. It allows nothing: what lets a merge through
+// stays mergeOnAnswer's (session.ts).
+import type { DatabaseSync } from 'node:sqlite';
+import type { PullRequestInfo, QuestionInfo } from '../shared/protocol.ts';
+import { exercisedLine } from '../platform/exercised.ts';
+import { deskOption, signsOff, titleFrom } from '../shared/questions.ts';
+import { projectRepo, type GhAnswer, type GitState } from './pr-poll.ts';
+import type { OwnRepo } from './sensitive.ts';
+
+const GH_TIMEOUT_MS = 20_000;
+/** More numbers than this in what names the question, and it is not one merge's: nothing is looked up. */
+const MOST_NUMBERS = 6;
+/** GitHub's own limit on a comment's length. */
+const COMMENT_MAX = 65_536;
+/** How much earlier than the answer a comment is looked for: this computer's clock may be ahead of GitHub's. */
+const CLOCK_SLACK_MS = 10 * 60_000;
+
+/** "merge" as something to do, not a merge conflict or commit. */
+const MERGE = /\bmerg(?:e|ing)\b(?![\s-]+(?:conflict|commit)s?\b)/i;
+/** A card's move to Ready, whose title may name a merge as its subject ("Ready #794: … your merge answer …"). */
+const READY_MOVE = /^\W*ready\s+\S*#\d|\bto ready\b/i;
+const SOME_NUMBER = /#\d|\bPRs?\s+\d|\/pull\/\d/i;
+
+/** What names a question: its title (a plain one's first sentence), its decisions' titles and its refs. */
+function headTexts(q: QuestionInfo): string[] {
+  const d = q.details;
+  return [d?.title ?? titleFrom(q.question), ...(d?.decisions ?? []).map((x) => x.title), ...(d?.refs ?? [])].filter(Boolean);
+}
+
+/** Asked as text only: its text is all there is to say what it is about. */
+const isPlain = (q: QuestionInfo) => !q.details?.title || q.details.plain === true;
+
+/**
+ * Whether the person's answer to this question is about merging a pull request: `merge`, its title, options, decisions
+ * or run step say so; `review`, a sign-off on a finished change that names a number (then only an open pull request
+ * counts, looked up at GitHub). Null: not about a merge, or not the person's own answer to a question put to them: a
+ * manager's decision, an answer passed on, a question a session put to its manager, or one Ledung asked by itself
+ * about a refused call, an order or a workflow change.
+ */
+export function aboutMerge(q: QuestionInfo, askerIsManager: boolean): 'merge' | 'review' | null {
+  if (q.status !== 'answered' || q.answer === null || q.answeredBy !== 'user' || q.forwardedFrom !== null || q.addressedTo !== 'user') return null;
+  const d = q.details;
+  if (d?.refusal || d?.order || d?.flowProposal !== undefined) return null;
+  if (!askerIsManager && !d?.run) return null;
+  const heads = headTexts(q);
+  if (!d?.run && READY_MOVE.test(heads[0] ?? '')) return null;
+  const labels = [...(d?.options ?? []), ...(d?.decisions ?? []).flatMap((x) => x.options)].map((o) => deskOption(o).label);
+  const says = [...heads, ...labels, ...(q.options ?? []), d?.run?.blockTitle ?? '', ...(isPlain(q) ? [q.question] : [])];
+  if (says.some((t) => MERGE.test(t))) return 'merge';
+  return signsOff(d) && heads.some((t) => SOME_NUMBER.test(t)) ? 'review' : null;
+}
+
+export interface NamedNumbers {
+  /** Named as pull requests of the project's repository: "PR #12", its /pull/12 link. */
+  pulls: number[];
+  /** Named by number alone ("#12", "owner/name#12" of the project's): an issue or a pull request. */
+  bare: number[];
+  /** Named in another repository, as "owner/name#12". */
+  elsewhere: string[];
+}
+
+/** The issues and pull requests a text names, seen from the project's own repository. */
+export function namedNumbers(text: string, own: OwnRepo): NamedNumbers {
+  const pulls = new Set<number>();
+  const bare = new Set<number>();
+  const elsewhere = new Set<string>();
+  const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
+  const rest = text
+    .replace(/https?:\/\/([^\s/]+)\/([\w.-]+)\/([\w.-]+)\/(pull|issues)\/(\d+)[^\s)\]>]*/gi, (_all, host: string, owner: string, name: string, kind: string, n: string) => {
+      if (kind.toLowerCase() === 'pull') {
+        if (same(host, own.host) && same(owner, own.owner) && same(name, own.name)) pulls.add(Number(n));
+        else elsewhere.add(`${owner}/${name}#${n}`);
+      }
+      return ' ';
+    })
+    .replace(/(?:([\w.-]+)\/)?([\w.-]*[A-Za-z][\w.-]*)#(\d+)\b/g, (_all, owner: string | undefined, name: string, n: string) => {
+      if (!owner && /^PRs?$/i.test(name)) pulls.add(Number(n));
+      else if (same(name, own.name) && (!owner || same(owner, own.owner))) bare.add(Number(n));
+      else elsewhere.add(`${owner ? `${owner}/` : ''}${name}#${n}`);
+      return ' ';
+    })
+    // A question's or an issue's number is no pull request's.
+    .replace(/\b(?:question|issue)s?\s+#\d+/gi, ' ')
+    .replace(/\b(?:PRs?|pull requests?)\s+#?(\d+)\b(?!\s+of\b)/gi, (_all, n: string) => {
+      pulls.add(Number(n));
+      return ' ';
+    });
+  for (const m of rest.matchAll(/(?<![\w/&])#(\d+)\b/g)) bare.add(Number(m[1]));
+  return { pulls: [...pulls], bare: [...bare].filter((n) => !pulls.has(n)), elsewhere: [...elsewhere] };
+}
+
+const oneLine = (text: string) => text.replace(/\s*\r?\n\s*/g, ' ').trim();
+
+/**
+ * The comment. Its first line has a fixed shape a tool reads (agent-workflow's pr-state): the whole answer in it, line
+ * breaks as spaces. An answer of several lines follows once more as it was written, so a list stays a list.
+ */
+export function decisionComment(q: QuestionInfo, userName: string, computer: string): string {
+  const at = new Date(q.answeredAt ?? Date.now());
+  const time = `${String(at.getHours()).padStart(2, '0')}:${String(at.getMinutes()).padStart(2, '0')}`;
+  const answer = q.answer!.trim();
+  const title = oneLine(q.details?.title ?? titleFrom(q.question));
+  const first = `Decision — ${oneLine(userName)} ${time}, Ledung question #${q.id} on ${oneLine(computer)}: "${oneLine(answer)}" — for "${title}"`;
+  if (!/\n/.test(answer)) return first;
+  const whole = `${first}\n\n${answer.split(/\r?\n/).map((l) => `> ${l}`.trimEnd()).join('\n')}`;
+  return whole.length <= COMMENT_MAX ? whole : first;
+}
+
+/** Where a project's `gh` runs and what its git says: a Runner's part. */
+export interface MergeRecordSource {
+  gitState(): Promise<GitState | null>;
+  ghApi(args: string[], input: string | null, timeoutMs: number): Promise<GhAnswer>;
+}
+
+export interface MergeRecordPorts {
+  question(id: number): QuestionInfo | undefined;
+  /** The asker: whether it is a manager, and its project when that has the setting on; null: it is gone. */
+  asker(sessionId: string): { manager: boolean; project: string | null } | null;
+  source(project: string): MergeRecordSource;
+  /** The pull requests of the sessions a run's blocks started, as the page shows them. */
+  runPulls(project: string, run: string): PullRequestInfo[];
+  /** Something for the asker's inbox; `now`: delivered at once, else with what is delivered next. */
+  tell(sessionId: string, text: string, now: boolean): void;
+  enterpriseHosts(): readonly string[];
+  userName(): string;
+  computer(): string;
+}
+
+interface Row { question_id: number; status: string; pr: number | null; body: string | null }
+
+/** Why nothing was posted, in words for the manager. */
+class NotPosted extends Error {}
+
+export class MergeRecords {
+  private readonly db: DatabaseSync;
+  private readonly p: MergeRecordPorts;
+  /** Being posted now, so a start's resume never posts one a second time. */
+  private readonly busy = new Set<number>();
+  private exercised = false;
+
+  constructor(db: DatabaseSync, ports: MergeRecordPorts) {
+    this.db = db;
+    this.p = ports;
+  }
+
+  /**
+   * The person answered a question. One about a merge, in a project with the setting on, gets its record claimed at
+   * once, so a restart in between still posts it and nothing posts it twice; the asker gets a note with the answer that
+   * the comment is on its way. The posting goes on by itself: the answer never waits for GitHub. Returns that posting
+   * (never rejects), or null when there is nothing to post.
+   */
+  answered(q: QuestionInfo): Promise<void> | null {
+    try {
+      return this.claim(q);
+    } catch (e) {
+      // The answer is saved by now and must reach its asker whatever goes wrong here.
+      console.error(`Merge record of question #${q.id}: ${(e as Error).message}`);
+      return null;
+    }
+  }
+
+  private claim(q: QuestionInfo): Promise<void> | null {
+    const asker = this.p.asker(q.sessionId);
+    if (!asker?.project || !aboutMerge(q, asker.manager)) return null;
+    const claimed = this.db.prepare(`INSERT OR IGNORE INTO merge_records (question_id, status, at) VALUES (?, 'pending', ?)`).run(q.id, Date.now());
+    if (Number(claimed.changes) !== 1) return null;
+    this.p.tell(q.sessionId, `Ledung: ${this.p.userName()}'s answer to question #${q.id} is about a merge, so Ledung is posting it on the pull request as the "Decision —" comment. ` +
+      'You are told next with its link, or why it was not posted. Don\'t post it yourself before that.', false);
+    return this.settle(q.id);
+  }
+
+  /** At a start: the records a stop left half done. One that may already be on GitHub is looked for there first. */
+  async resume(): Promise<void> {
+    const rows = this.db.prepare(`SELECT question_id FROM merge_records WHERE status IN ('pending', 'posting') ORDER BY question_id`).all() as unknown as Row[];
+    for (const r of rows) await this.settle(Number(r.question_id));
+  }
+
+  private row(id: number): Row | undefined {
+    return this.db.prepare('SELECT * FROM merge_records WHERE question_id = ?').get(id) as unknown as Row | undefined;
+  }
+
+  private async settle(id: number): Promise<void> {
+    if (this.busy.has(id)) return;
+    this.busy.add(id);
+    try {
+      await this.postAndTell(id);
+    } catch (e) {
+      // The database is closed under it when Ledung stops: the next start takes it up.
+      console.error(`Merge record of question #${id}: ${(e as Error).message}`);
+    } finally {
+      this.busy.delete(id);
+    }
+  }
+
+  private async postAndTell(id: number): Promise<void> {
+    const q = this.p.question(id);
+    if (!q) {
+      this.done(id, 'failed', null, 'the question is gone');
+      return;
+    }
+    const who = `${this.p.userName()}'s answer to question #${id}`;
+    let posted: { pr: number; url: string };
+    try {
+      posted = await this.post(q);
+    } catch (e) {
+      const reason = e instanceof NotPosted ? e.message : `${(e as Error).message}.`;
+      this.done(id, 'failed', null, reason);
+      this.p.tell(q.sessionId, `Ledung: ${who} was not posted on a pull request: ${reason} The answer itself stands.`, true);
+      return;
+    }
+    this.done(id, 'posted', posted.url, null);
+    if (!this.exercised) {
+      this.exercised = true;
+      exercisedLine('EXERCISED #794 merge answer posted on its pull request');
+    }
+    this.p.tell(q.sessionId, `Ledung: ${who} is posted on PR #${posted.pr} as the "Decision —" comment: ${posted.url}`, true);
+  }
+
+  private done(id: number, status: 'posted' | 'failed', url: string | null, problem: string | null): void {
+    this.db.prepare('UPDATE merge_records SET status = ?, url = ?, problem = ? WHERE question_id = ?').run(status, url, problem, id);
+  }
+
+  private async post(q: QuestionInfo): Promise<{ pr: number; url: string }> {
+    const project = this.p.asker(q.sessionId)?.project;
+    if (!project) throw new NotPosted('the project\'s setting for it is off now.');
+    const source = this.p.source(project);
+    const state = await source.gitState().catch(() => null);
+    const own = state ? projectRepo(state, this.p.enterpriseHosts()) : null;
+    if (!own) throw new NotPosted('the project folder has no GitHub repository of its own to post in (its git remote "origin").');
+    const row = this.row(q.id);
+    let pr = row?.pr ?? null;
+    let body = row?.body ?? null;
+    if (pr !== null && body !== null) {
+      // A stop came while it was being posted: it may be there already.
+      const there = await this.find(source, own, q, pr, body);
+      if (there === undefined) throw new NotPosted(`Ledung stopped while posting it on PR #${pr}, and could not look whether it got there: check the PR.`);
+      if (there) return { pr, url: there };
+    } else {
+      pr = await this.pullOf(source, own, q, project);
+      body = decisionComment(q, this.p.userName(), this.p.computer());
+      this.db.prepare(`UPDATE merge_records SET status = 'posting', pr = ?, body = ? WHERE question_id = ?`).run(pr, body, q.id);
+    }
+    const answer = await source.ghApi([`${repoPath(own)}/issues/${pr}/comments`, ...hostArgs(own), '--method', 'POST', '--input', '-'], JSON.stringify({ body }), GH_TIMEOUT_MS);
+    const url = answer.ok ? linkOf(parsed(answer.stdout)) : null;
+    if (url) return { pr, url };
+    // No clear yes (a timeout, a lost connection): GitHub may have taken it all the same.
+    const there = await this.find(source, own, q, pr, body);
+    if (there) return { pr, url: there };
+    const why = answer.ok ? 'GitHub\'s reply could not be read' : answer.error;
+    throw new NotPosted(`posting it on PR #${pr} failed (${why}).${there === undefined ? ' It may have got there all the same: check the PR before posting it yourself.' : ''}`);
+  }
+
+  /** This record's comment on the pull request: its link; null: not there; undefined: could not look. */
+  private async find(source: MergeRecordSource, own: OwnRepo, q: QuestionInfo, pr: number, body: string): Promise<string | null | undefined> {
+    const since = new Date((q.answeredAt ?? 0) - CLOCK_SLACK_MS).toISOString();
+    const answer = await source.ghApi([`${repoPath(own)}/issues/${pr}/comments?per_page=100&since=${since}`, ...hostArgs(own)], null, GH_TIMEOUT_MS);
+    const list = answer.ok ? parsed(answer.stdout) : null;
+    if (!Array.isArray(list)) return undefined;
+    const first = body.split('\n')[0]!;
+    const hit = list.find((c) => typeof c?.body === 'string' && c.body.split(/\r?\n/)[0].trimEnd() === first.trimEnd());
+    return hit ? linkOf(hit) ?? undefined : null;
+  }
+
+  /**
+   * The one pull request the question is about, checked at GitHub to be one; throws with why there is none. What names
+   * the question decides; then, for a run's step, its sessions' open pull request; then the question's text, where only
+   * "merge #12" counts, or in a plain question and a run's own card any "PR #12". Several: not settled, never a guess.
+   */
+  private async pullOf(source: MergeRecordSource, own: OwnRepo, q: QuestionInfo, project: string): Promise<number> {
+    const onlyOpen = aboutMerge(q, true) === 'review';
+    const heads = namedNumbers(headTexts(q).join('\n'), own);
+    const run = q.details?.run;
+    const text = namedNumbers(q.question, own);
+    const beside = [...q.question.matchAll(/\bmerg(?:e|ing)\s+(?:(?:PR|pull request)\s+)?#(\d+)\b/gi)].map((m) => Number(m[1]));
+    const steps: (() => number[])[] = [
+      () => [...heads.pulls, ...heads.bare],
+      () => (run ? this.p.runPulls(project, run.run) : [])
+        .filter((p) => (p.state === 'open' || p.state === 'draft') && namedNumbers(p.url, own).pulls.includes(p.number)).map((p) => p.number),
+      () => (beside.length ? beside : run || isPlain(q) ? text.pulls : []),
+    ];
+    for (const step of steps) {
+      const numbers = [...new Set(step())];
+      if (numbers.length > MOST_NUMBERS) throw new NotPosted(`the question names ${numbers.length} issues and pull requests, so which one it is about is not settled.`);
+      const pulls: number[] = [];
+      for (const n of numbers) if (await this.isPull(source, own, n, onlyOpen)) pulls.push(n);
+      if (pulls.length === 1) return pulls[0]!;
+      if (pulls.length) throw new NotPosted(`the question names more than one pull request (${pulls.map((n) => `#${n}`).join(', ')}), so which one it is about is not settled.`);
+    }
+    const others = heads.elsewhere.length ? ` It names ${heads.elsewhere.join(', ')}, which is not in this project's repository.` : '';
+    throw new NotPosted(`the question names no ${onlyOpen ? 'open ' : ''}pull request of ${own.owner}/${own.name}.${others} Name it in the title or refs ("PR #12").`);
+  }
+
+  private async isPull(source: MergeRecordSource, own: OwnRepo, n: number, onlyOpen: boolean): Promise<boolean> {
+    // The issues address answers for both, and says which it is: a number alone may be an issue's.
+    const answer = await source.ghApi([`${repoPath(own)}/issues/${n}`, ...hostArgs(own)], null, GH_TIMEOUT_MS);
+    if (!answer.ok) {
+      if (/HTTP (?:404|410)\b/.test(answer.error)) return false;
+      throw new NotPosted(`GitHub could not be asked about #${n} (${answer.error}).`);
+    }
+    const found = parsed(answer.stdout);
+    if (!found) throw new NotPosted(`GitHub's reply about #${n} could not be read.`);
+    return !!found.pull_request && (!onlyOpen || found.state === 'open');
+  }
+}
+
+const repoPath = (own: OwnRepo) => `repos/${own.owner}/${own.name}`;
+const hostArgs = (own: OwnRepo) => (own.host === 'github.com' ? [] : ['--hostname', own.host]);
+const linkOf = (c: any): string | null => (typeof c?.html_url === 'string' && c.html_url ? c.html_url : null);
+
+function parsed(text: string): any {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return null;
+  }
+}

@@ -131,6 +131,7 @@ import { cleanStaleRuntime, metaPlaceBook, SessionSecrets, type PlaceBook } from
 import { DockerSecretRuntime, LocalSecretRuntime } from '../secrets/runtime.ts';
 import type { SecretInfo, SecretLifetime } from '../shared/secrets.ts';
 import { FlowRunError, FlowRuns, lastReplyOf } from './flow-runs.ts';
+import { MergeRecords } from './merge-record.ts';
 import { uncheckedHints, type FlowAgents } from '../shared/flow-check.ts';
 import { dockerWorktreeHost, localWorktreeHost } from './run-worktrees.ts';
 import { RunStore } from './run-store.ts';
@@ -321,6 +322,10 @@ export class SessionManager {
   readonly away: Away;
   /** Orders on record (issue #105): the person's word, allowing one command in a manager and the session it sent it to. */
   readonly orders: Orders;
+  /** The person's answers to merge questions, posted on their pull requests (issue #794). */
+  readonly mergeRecords: MergeRecords;
+  /** This computer's name in those comments; main.ts gives its tab's name. */
+  computerName: () => string = () => os.hostname().split('.')[0]!;
   /** Ask about this (issue #575): side chats on questions, forks of the sessions that asked. */
   readonly sideChats: SideChats;
   /** "What this does" on sensitive prompts (issue #730). */
@@ -420,6 +425,27 @@ export class SessionManager {
         this.store.addInbox(id, 'ledung', text);
         this.wakeUp(id);
       },
+    });
+    this.mergeRecords = new MergeRecords(store.database, {
+      question: (id) => this.store.getQuestion(id),
+      asker: (id) => {
+        const s = this.store.getSession(id);
+        const on = s && this.projectStore.get(s.project)?.config.postMergeAnswers === true;
+        return s ? { manager: s.role === 'manager', project: on ? s.project : null } : null;
+      },
+      // The project's own folder and `gh` sign-in, whichever session asked.
+      source: (name) => {
+        const project = this.project(name);
+        return project.runner === 'local' ? new LocalRunner(project, null, this.config.claudeExecutable) : new DockerRunner(project, 'merge-record');
+      },
+      runPulls: (project, run) => this.store.listSessions().filter((s) => s.project === project && s.runBlock?.run === run && s.pr).map((s) => s.pr!),
+      tell: (id, text, now) => {
+        this.store.addInbox(id, 'ledung', text);
+        if (now) this.wakeUp(id);
+      },
+      enterpriseHosts: () => this.config.githubHosts,
+      userName: () => this.config.userName,
+      computer: () => this.computerName(),
     });
     this.pullRequests = new PullRequestPoller({
       show: (id, pr) => this.live.get(id)?.showPullRequest(pr),
@@ -2221,6 +2247,8 @@ export class SessionManager {
     const q = this.store.getQuestion(id)!;
     this.publish({ type: 'question', question: q });
     this.recordAllowAlways(q);
+    // An answer about a merge goes on its pull request (issue #794), by itself: the answer never waits for GitHub.
+    void this.mergeRecords.answered(q);
     // A question that went to a manager: tell the manager Simon answered it directly.
     this.management.onUserAnswered(q);
     // A proposed workflow change is saved on Accepted (part 3e), before the answer reaches the manager.
@@ -6135,6 +6163,7 @@ function projectInfo(p: StoredProject): ProjectInfo {
     tickets: c.tickets ?? null,
     questionTiers: tiersOf(c.questionTiers),
     chatColours: c.chatColours !== false,
+    postMergeAnswers: c.postMergeAnswers === true,
     extraFolders: c.runner === 'local' ? c.extraFolders ?? [] : [],
     workflow: c.workflow ?? null,
     followFlow: c.followFlow !== false,

@@ -504,6 +504,8 @@ export interface ProjectInfo {
   questionTiers: string[];
   /** Its sessions are taught the colour notation (issue #537); on unless switched off. */
   chatColours?: boolean;
+  /** Ledung posts the person's answer to a merge question on the pull request (issue #794); off by default. */
+  postMergeAnswers?: boolean;
   /** Folders outside the project folder its sessions may also work in, such as its git worktrees (2026-10-14). */
   extraFolders: string[];
   /** Whether it follows a configured workflow (issue #21) and which by name (issue #132; none: the first); null: the default for its kind. */

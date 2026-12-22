@@ -307,6 +307,10 @@ async function main(): Promise<void> {
 
   // Questions' snapshots no open question needs any more, and ones a stop left half made (issue #781).
   void manager.sideChats.sweepSnapshots(true).catch((e) => console.log(`Question snapshots at start: ${(e as Error).message}`));
+  // Merge answers a stop left unposted (issue #794); the computer's name is its tab's, once the server knows it.
+  const hostName = manager.computerName;
+  manager.computerName = () => server?.computerName(hostName()) ?? hostName();
+  void manager.mergeRecords.resume().catch((e) => console.log(`Merge answers at start: ${(e as Error).message}`));
   manager.startMeasuring();
   checkIn.start();
   // Old sessions' tool results, shrunk in the background in small steps (issue #349).

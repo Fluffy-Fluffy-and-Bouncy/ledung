@@ -329,6 +329,8 @@ const LocalProject = z.object({
   questionTiers: z.array(z.string().min(1).max(80)).optional(),
   /** Its sessions are taught the colour notation (issue #537); none: on. The page renders it either way. */
   chatColours: z.boolean().optional(),
+  /** The person's answer to a merge question is posted by Ledung on the pull request, as its `Decision —` comment (issue #794); none: off. */
+  postMergeAnswers: z.boolean().optional(),
   workflow: ProjectWorkflowSetting,
   /** Ledung follows the project's flow with its manager (workflow part 3): runs, counts, block sessions; none: on (Simon, 2026-11-03). */
   followFlow: z.boolean().optional(),
@@ -387,6 +389,8 @@ const DockerProject = z.object({
   questionTiers: z.array(z.string().min(1).max(80)).optional(),
   /** Its sessions are taught the colour notation (issue #537); none: on. The page renders it either way. */
   chatColours: z.boolean().optional(),
+  /** The person's answer to a merge question is posted by Ledung on the pull request, as its `Decision —` comment (issue #794); none: off. */
+  postMergeAnswers: z.boolean().optional(),
   workflow: ProjectWorkflowSetting,
   /** Ledung follows the project's flow with its manager (workflow part 3): runs, counts, block sessions; none: on (Simon, 2026-11-03). */
   followFlow: z.boolean().optional(),
