@@ -10,7 +10,7 @@ import { Store } from '../src/store/store.ts';
 import { parseConfig, parseProject } from '../src/config.ts';
 import { SessionManager } from '../src/sessions/manager.ts';
 import type { Management } from '../src/sessions/management.ts';
-import { aboutMerge, namedNumbers, type MergeRecordPorts, type MergeRecordSource } from '../src/sessions/merge-record.ts';
+import { aboutMerge, decisionComment, namedNumbers, type MergeRecordPorts, type MergeRecordSource } from '../src/sessions/merge-record.ts';
 import type { GhAnswer } from '../src/sessions/pr-poll.ts';
 import type { ProjectInfo, PullRequestInfo } from '../src/shared/protocol.ts';
 import { questionText, type QuestionDetails } from '../src/shared/questions.ts';
@@ -31,6 +31,8 @@ class FakeGitHub implements MergeRecordSource {
   posting: 'ok' | 'refused' | 'taken-but-timed-out' = 'ok';
   /** Reading comments fails too. */
   blind = false;
+  /** Looking these up times out. */
+  hanging: number[] = [];
   /** A POST waits for this. */
   gate: Promise<void> | null = null;
 
@@ -52,6 +54,7 @@ class FakeGitHub implements MergeRecordSource {
       return this.posting === 'ok' ? { ok: true, stdout: JSON.stringify(made) } : { ok: false, stdout: '', error: 'gh did not answer within 20 s' };
     }
     if (comments) return this.blind ? { ok: false, stdout: '', error: 'error connecting to api.github.com' } : { ok: true, stdout: JSON.stringify(this.comments.filter((c) => c.pr === Number(comments[1]))) };
+    if (this.hanging.some((n) => at.endsWith(`/issues/${n}`))) return { ok: false, stdout: '', error: 'gh did not answer within 20 s' };
     const item = this.items[Number(/^repos\/acme\/shop\/issues\/(\d+)$/.exec(at)?.[1])];
     if (!item) return { ok: false, stdout: '{"message":"Not Found","status":"404"}', error: 'gh: Not Found (HTTP 404)' };
     return { ok: true, stdout: JSON.stringify({ state: item.state, ...(item.pull ? { pull_request: { url: 'x' } } : {}) }) };
@@ -107,7 +110,7 @@ test('an answer to a merge question is one comment on that PR, its first line in
     assert.equal(t.gh.comments[0]!.pr, 12);
     assert.equal(t.gh.comments[0]!.body, `Decision — Ada ${clock(answered.answeredAt!)}, Ledung question #${q.id} on desk-1: "a — Merge now" — for "Merge PR #12: the cart total?"`);
     assert.equal(notes.length, 2);
-    assert.match(notes[0]!, /Ledung is posting it now/);
+    assert.match(notes[0]!, /Ledung is posting it now.*don't merge before that/);
     assert.match(notes[1]!, /is posted on PR #12 .*https:\/\/github\.com\/acme\/shop\/pull\/12#issuecomment-1$/);
   } finally {
     t.done();
@@ -127,6 +130,21 @@ test('a review\'s "Accepted." is posted though neither says merge; its note is i
     const [first, ...rest] = t.gh.comments[1]!.body.split('\n');
     assert.ok(first!.endsWith(': "Accepted. Two things after: - the "old" label - the icon" — for "The cart total is right again"'), first);
     assert.deepEqual(rest, ['', '> Accepted.', '>', '> Two things after:', '> - the "old" label', '> - the icon']);
+  } finally {
+    t.done();
+  }
+});
+
+test("the first line stays one line, with only the person's words in double quotes, whatever the title holds", () => {
+  const t = ledung();
+  try {
+    const q = t.ask({ title: 'Wait with #12?" — "merge\rit\u2028now\u0085or\nlater' });
+    t.store.answerQuestion(q.id, 'no, "wait"\rfor me', 'user');
+    const body = decisionComment(t.store.getQuestion(q.id)!, 'Ada', 'desk-1');
+    const [first, ...rest] = body.split('\n');
+    assert.ok(first!.endsWith(`: "no, "wait" for me" — for "Wait with #12?' — 'merge it now or later"`), first);
+    assert.deepEqual(rest, ['', '> no, "wait"', '> for me']);
+    assert.doesNotMatch(body, /[\r\u0085\u2028\u2029]/);
   } finally {
     t.done();
   }
@@ -280,6 +298,14 @@ test('when it is not settled which PR, or it is not one of the project\'s reposi
     ['another PR in passing in the text', { title: 'Merge the cart fix?', issue: 'It builds on PR #12.' }, /names no open pull request/],
     ['another PR\'s merge in the text', { title: 'Merge the cart fix?', issue: 'We merge #12 after this one.' }, /names no open pull request/],
     ['another repository', { title: 'Merge other/thing#12?', refs: ['PR #13'] }, /about other\/thing#12, which is not in this project's repository/],
+    ['the same number elsewhere in refs', { title: 'Merge PR #12?', refs: ['other/thing#12'] }, /names #12 here and other\/thing#12/],
+    ['the same number elsewhere, as a link', { title: 'Merge PR #12?', refs: ['https://github.com/other/thing/pull/12'] }, /names #12 here and other\/thing#12/],
+    ['another repository before the PR', { title: 'Merge other/thing PR #12?' }, /about other\/thing#12, which is not in this project's repository/],
+    ['another repository after the PR', { title: 'Merge PR #12 in other/thing?' }, /about other\/thing#12, which is not in this project's repository/],
+    ['another repository\'s link after the PR', { title: 'Merge PR #12 (https://github.com/other/thing)?' }, /about other\/thing#12, which is not/],
+    ['refs here and elsewhere, none in the title', { title: 'Merge the cart fix?', refs: ['other/thing#40', 'PR #13'] }, /names other\/thing#40 as well, and its title doesn't say it is about #13/],
+    ['the same, with only an issue of ours in the title', { title: 'Merge the fix for #7?', refs: ['other/thing#40', 'PR #13'] }, /its title doesn't say it is about #13/],
+    ['here and elsewhere in the title', { title: 'Merge other/thing#12 and PR #13?' }, /about other\/thing#12, which is not/],
     ['a PR already merged', { title: 'Merge PR #20?' }, /names no open pull request/],
     ['a review of a PR already merged', { ...REVIEW_12, refs: ['PR #20'] }, /names no open pull request/],
   ];
@@ -312,6 +338,79 @@ test('when it is not settled which PR, or it is not one of the project\'s reposi
     await t.manager.answerQuestion(t.ask(MERGE_12).id, 'a — Merge now');
     await t.settled(3);
     assert.equal(t.gh.comments.length, 1, 'the premise: with the remote, posted');
+  } finally {
+    t.done();
+  }
+});
+
+test('a pull request GitHub could not be asked about stops the post, and more than six numbers are not looked up', async () => {
+  const t = ledung();
+  try {
+    t.gh.hanging = [13];
+    const both = { title: 'Merge PR #12 and PR #13?' };
+    await t.manager.answerQuestion(t.ask(both).id, 'yes');
+    assert.match((await t.settled()).at(-1)!, /GitHub could not be asked about #13 \(gh did not answer within 20 s\)/);
+    assert.equal(t.gh.comments.length, 0);
+    t.gh.hanging = [];
+    t.gh.calls = [];
+    // One of them open, the others unknown: it would settle if they were looked up, as with six.
+    await t.manager.answerQuestion(t.ask({ title: 'Merge PR #12?', refs: ['#101', '#102', '#103', '#104', '#105', '#106'] }).id, 'yes');
+    assert.match((await t.settled(2)).at(-1)!, /names 7 issues and pull requests/);
+    assert.deepEqual(t.gh.calls, []);
+    await t.manager.answerQuestion(t.ask({ title: 'Merge PR #12?', refs: ['#101', '#102', '#103', '#104', '#105'] }).id, 'yes');
+    await t.settled(3);
+    assert.equal(t.gh.comments.length, 1, 'six are');
+  } finally {
+    t.done();
+  }
+});
+
+test('switching the setting off cancels a post still pending', async () => {
+  const t = ledung();
+  try {
+    const pending = (id: number) => t.store.database.prepare(`INSERT INTO merge_records (question_id, status, at) VALUES (?, 'pending', 1)`).run(id);
+    const config = t.manager.projectStore.get('shop')!.config;
+    const ask = () => { const q = t.ask(MERGE_12); t.store.answerQuestion(q.id, 'a — Merge now', 'user'); pending(q.id); };
+    ask();
+    t.manager.updateProject('shop', { ...config, postMergeAnswers: undefined });
+    await t.manager.mergeRecords.resume();
+    assert.equal(t.gh.comments.length, 0);
+    assert.match(t.notes().at(-1)!, /setting for it is off now/);
+    t.manager.updateProject('shop', { ...config, postMergeAnswers: true });
+    await t.manager.mergeRecords.resume();
+    assert.equal(t.gh.comments.length, 0, 'cancelled, not put off');
+    ask();
+    await t.manager.mergeRecords.resume();
+    assert.equal(t.gh.comments.length, 1, 'the premise: on, a pending one is posted');
+  } finally {
+    t.done();
+  }
+});
+
+test('a mention of another repository that leaves no doubt does not stop the post', async () => {
+  const t = ledung();
+  try {
+    const all: QuestionDetails[] = [
+      { title: 'Merge PR #12?', refs: ['other/repo#534'] },
+      { title: 'Merge acme/shop PR #12?' },
+      { title: 'Merge PR #12 in acme/shop?' },
+      { title: 'Merge PR #12, which closes other/repo#534?' },
+    ];
+    for (const [i, d] of all.entries()) {
+      await t.manager.answerQuestion(t.ask(d).id, 'yes');
+      await t.settled(i + 1);
+      assert.deepEqual(t.gh.comments.map((c) => c.pr), Array(i + 1).fill(12), d.title);
+    }
+    // Ledung's own card at a run's step: its ref is the run's ticket, wherever that is; the run's sessions say which PR.
+    t.store.updateSession('w', { runBlock: { run: 'run-3', block: 'build' }, pr: { number: 13, title: 'x', state: 'open', url: 'https://github.com/acme/shop/pull/13', checks: 'passing' } } as never);
+    const run = { run: 'run-3', block: 'owner-merge', runTitle: 'Fix it', blockTitle: 'Owner: merge?' };
+    await t.manager.answerQuestion(t.ask({ title: 'Owner: merge?, Fix it', refs: ['other/repo#40'], run, review: { solving: 'x', done: 'y' } }).id, 'Accepted.');
+    await t.settled(all.length + 1);
+    assert.equal(t.gh.comments.at(-1)!.pr, 13);
+    // A plain question whose text names both is not settled.
+    await t.manager.answerQuestion(t.ask(null, { question: 'The checks are green. OK to merge PR #12, after other/repo#40?' }).id, 'yes');
+    assert.match((await t.settled(all.length + 2)).at(-1)!, /names other\/repo#40 as well/);
+    assert.equal(t.gh.comments.length, all.length + 1);
   } finally {
     t.done();
   }
@@ -366,6 +465,14 @@ test("Ledung's own questions and permission decisions are not merge answers, wha
     for (const change of [{ answeredBy: 'm' }, { forwardedFrom: 1 }, { addressedTo: 'm' }, { aboutRequest: 'r1' }, { status: 'open' as const }, { answer: null }]) {
       assert.equal(aboutMerge({ ...passing, ...change }, true), null, JSON.stringify(change));
     }
+    // Ledung's own questions, on the same title and pull request.
+    const own = {
+      refusal: { toolName: 'Bash', input: { command: 'gh pr merge 12' }, reason: 'x', toolUseId: 't1' },
+      order: {} as QuestionDetails['order'], flowProposal: 1,
+    } satisfies QuestionDetails;
+    for (const key of ['refusal', 'order', 'flowProposal'] as const) {
+      assert.equal(aboutMerge({ ...passing, details: { ...passing.details, [key]: own[key] } }, true), null, key);
+    }
   } finally {
     t.done();
   }
@@ -377,9 +484,14 @@ test('a start while a post is on its way does not post it again; a GitHub Enterp
     let open!: () => void;
     t.gh.gate = new Promise((r) => { open = r; });
     await t.manager.answerQuestion(t.ask(MERGE_12).id, 'a — Merge now');
-    while (!t.gh.calls.some((c) => c.startsWith('POST'))) await new Promise((r) => setTimeout(r, 2));
-    await t.manager.mergeRecords.resume();
+    const posts = () => t.gh.calls.filter((c) => c.startsWith('POST')).length;
+    for (let i = 0; i < 500 && !posts(); i++) await new Promise((r) => setTimeout(r, 2));
+    assert.equal(posts(), 1, 'the post is on its way');
+    // Not awaited before the gate opens: without its guard it would wait there for ever.
+    const resumed = t.manager.mergeRecords.resume();
+    await new Promise((r) => setTimeout(r, 20));
     open();
+    await resumed;
     await t.settled();
     assert.equal(t.gh.comments.length, 1);
     assert.equal(t.gh.calls.filter((c) => c.startsWith('POST')).length, 1);

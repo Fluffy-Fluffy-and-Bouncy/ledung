@@ -42,9 +42,10 @@ const isPlain = (q: QuestionInfo) => !q.details?.title || q.details.plain === tr
 
 /**
  * Whether the person's answer to this question is about merging a pull request: `merge`, its title, options, decisions
- * or run step say so; `review`, a sign-off on a finished change that names a number. Null: not about a merge, or not the person's own answer to a question put to them: a
- * manager's decision, an answer passed on, a question a session put to its manager, or one Ledung asked by itself
- * about a refused call, an order or a workflow change, or a decision on one permission request.
+ * or run step say so; `review`, a sign-off on a finished change that names a number. Null: not about a merge, or not
+ * the person's own answer to a question put to them: a manager's decision, an answer passed on, a question a session
+ * put to its manager, one Ledung asked by itself about a refused call, an order or a workflow change, or a decision on
+ * one permission request.
  */
 export function aboutMerge(q: QuestionInfo, askerIsManager: boolean): 'merge' | 'review' | null {
   if (q.status !== 'answered' || q.answer === null || q.answeredBy !== 'user' || q.forwardedFrom !== null || q.addressedTo !== 'user') return null;
@@ -74,6 +75,11 @@ export function namedNumbers(text: string, own: OwnRepo): NamedNumbers {
   const bare = new Set<number>();
   const elsewhere = new Set<string>();
   const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
+  const beside = (owner: string, name: string, n: string, host = own.host) => {
+    if (same(host, own.host) && same(owner, own.owner) && same(name.replace(/\.git$/i, ''), own.name)) pulls.add(Number(n));
+    else elsewhere.add(`${owner}/${name}#${n}`);
+    return ' ';
+  };
   const rest = text
     .replace(/https?:\/\/([^\s/]+)\/([\w.-]+)\/([\w.-]+)\/(pull|issues)\/(\d+)[^\s)\]>]*/gi, (_all, host: string, owner: string, name: string, kind: string, n: string) => {
       if (kind.toLowerCase() === 'pull') {
@@ -82,6 +88,8 @@ export function namedNumbers(text: string, own: OwnRepo): NamedNumbers {
       }
       return ' ';
     })
+    // An issue the text says is one, or is closed by the work, is no pull request, wherever it is.
+    .replace(/\b(?:issues?|closes|fixes|resolves)\s+[\w.-]*\/?[\w.-]*[A-Za-z][\w.-]*#\d+\b/gi, ' ')
     .replace(/(?:([\w.-]+)\/)?([\w.-]*[A-Za-z][\w.-]*)#(\d+)\b/g, (_all, owner: string | undefined, name: string, n: string) => {
       if (!owner && /^PRs?$/i.test(name)) pulls.add(Number(n));
       else if (same(name, own.name) && (!owner || same(owner, own.owner))) bare.add(Number(n));
@@ -90,6 +98,10 @@ export function namedNumbers(text: string, own: OwnRepo): NamedNumbers {
     })
     // A question's or an issue's number is no pull request's.
     .replace(/\b(?:question|issue)s?\s+#\d+/gi, ' ')
+    // The repository in words beside the number: "other/thing PR #12", "PR #12 in other/thing", also as its link.
+    .replace(/([\w.-]+)\/([\w.-]+)(?:['’]s)?[^\S\n]*[:,(]?[^\S\n]*(?:(?:PRs?|pull requests?)[^\S\n]+#?|#)(\d+)\b/gi, (_all, owner: string, name: string, n: string) => beside(owner, name, n))
+    .replace(/(?:\b(?:PRs?|pull requests?)[^\S\n]+#?|#)(\d+)[^\S\n]*(?:\b(?:in|of|on|from|at)[^\S\n]+(?:the[^\S\n]+)?(?:repo(?:sitory)?[^\S\n]+)?|[(@][^\S\n]*)(?:https?:\/\/([^\s/]+)\/)?([\w.-]+)\/([\w-]+(?:\.[\w-]+)*)/gi,
+      (_all, n: string, host: string | undefined, owner: string, name: string) => beside(owner, name, n, host))
     .replace(/\b(?:PRs?|pull requests?)\s+#?(\d+)\b(?!\s+of\b)/gi, (_all, n: string) => {
       pulls.add(Number(n));
       return ' ';
@@ -98,20 +110,25 @@ export function namedNumbers(text: string, own: OwnRepo): NamedNumbers {
   return { pulls: [...pulls], bare: [...bare].filter((n) => !pulls.has(n)), elsewhere: [...elsewhere] };
 }
 
-const oneLine = (text: string) => text.replace(/\s*\r?\n\s*/g, ' ').trim();
+/** Everything Markdown or a reader may take for a line's end: a lone \r and Unicode's own too. */
+const LINE_END = /\r\n|[\n\r\v\f\u0085\u2028\u2029]/;
+const oneLine = (text: string) => text.split(LINE_END).map((l) => l.trim()).filter(Boolean).join(' ');
+/** A name or title in the first line: its double quotes as single ones, so only the person's words read as quoted. */
+const named = (text: string) => oneLine(text).replace(/["“”]/g, "'");
 
 /**
  * The comment. Its first line has a fixed shape a tool reads (agent-workflow's pr-state): the whole answer in it, line
- * breaks as spaces. An answer of several lines follows once more as it was written, so a list stays a list.
+ * breaks as spaces, otherwise word for word. An answer of several lines follows once more as it was written, so a list
+ * stays a list.
  */
 export function decisionComment(q: QuestionInfo, userName: string, computer: string): string {
   const at = new Date(q.answeredAt ?? Date.now());
   const time = `${String(at.getHours()).padStart(2, '0')}:${String(at.getMinutes()).padStart(2, '0')}`;
   const answer = q.answer!.trim();
-  const title = oneLine(q.details?.title ?? titleFrom(q.question));
-  const first = `Decision — ${oneLine(userName)} ${time}, Ledung question #${q.id} on ${oneLine(computer)}: "${oneLine(answer)}" — for "${title}"`;
-  if (!/\n/.test(answer)) return first;
-  const whole = `${first}\n\n${answer.split(/\r?\n/).map((l) => `> ${l}`.trimEnd()).join('\n')}`;
+  const title = named(q.details?.title ?? titleFrom(q.question));
+  const first = `Decision — ${named(userName)} ${time}, Ledung question #${q.id} on ${named(computer)}: "${oneLine(answer)}" — for "${title}"`;
+  if (!LINE_END.test(answer)) return first;
+  const whole = `${first}\n\n${answer.split(LINE_END).map((l) => `> ${l}`.trimEnd()).join('\n')}`;
   return whole.length <= COMMENT_MAX ? whole : first;
 }
 
@@ -176,7 +193,7 @@ export class MergeRecords {
     const claimed = this.db.prepare(`INSERT OR IGNORE INTO merge_records (question_id, status, at) VALUES (?, 'pending', ?)`).run(q.id, Date.now());
     if (Number(claimed.changes) !== 1) return null;
     this.p.tell(q.sessionId, `Ledung: ${this.p.userName()}'s answer to question #${q.id} goes on the pull request it is about, as the "Decision —" comment: Ledung is posting it now. ` +
-      'You are told next with its link, or why it was not posted. Don\'t post it yourself before that.', false);
+      'You are told next with its link, or why it was not posted. Don\'t post it yourself and don\'t merge before that: only an open pull request gets the comment.', false);
     return this.settle(q.id);
   }
 
@@ -279,27 +296,43 @@ export class MergeRecords {
    * The one open pull request the question is about, checked at GitHub to be one; throws with why there is none. What
    * names the question decides, together with the open pull request of a run's sessions at a run's step; if neither
    * names one, a plain question's text or what was handed on in Ledung's own card. A pull request only mentioned in a
-   * written question's text never counts, and several are not settled: never a guess.
+   * written question's text never counts, and several are not settled: never a guess. Nor is one of ours when the
+   * question names another repository's: in a title at all, with the same number, or in the refs while no title names ours.
    */
   private async pullOf(source: MergeRecordSource, own: OwnRepo, q: QuestionInfo, project: string): Promise<number> {
     const run = q.details?.run;
     const titles = namedNumbers(titlesOf(q).join('\n'), own);
     const heads = namedNumbers(headTexts(q).join('\n'), own);
-    if (titles.elsewhere.length && !titles.pulls.length && !titles.bare.length) {
+    if (titles.elsewhere.length) {
       throw new NotPosted(`the question is about ${titles.elsewhere.join(', ')}, which is not in this project's repository (${own.owner}/${own.name}).`);
     }
     const ofRun = (run ? this.p.runPulls(project, run.run) : [])
       .filter((p) => (p.state === 'open' || p.state === 'draft') && namedNumbers(p.url, own).pulls.includes(p.number)).map((p) => p.number);
-    const inText = (run && !run.writeUp) || isPlain(q) ? namedNumbers(q.question, own).pulls : [];
-    for (const step of [[...heads.pulls, ...heads.bare, ...ofRun], inText]) {
+    // Ledung's own card at a run's step: its ref is the run's ticket, which may be kept in another repository.
+    const card = !!run && !run.writeUp;
+    const text = card || isPlain(q) ? namedNumbers(q.question, own) : null;
+    const titled = [...titles.pulls, ...titles.bare];
+    /** Why `pr`, the only one of ours, is still not surely what the question is about. */
+    const doubt = (pr: number, elsewhere: string[], sure: boolean): string | null => {
+      const twin = elsewhere.find((e) => e.endsWith(`#${pr}`));
+      if (twin) return `the question names #${pr} here and ${twin}, so which one it is about is not settled.`;
+      return elsewhere.length && !sure ? `the question names ${elsewhere.join(', ')} as well, and its title doesn't say it is about #${pr}, so which one it is about is not settled.` : null;
+    };
+    for (const [step, elsewhere] of [[[...heads.pulls, ...heads.bare, ...ofRun], heads.elsewhere], [text?.pulls ?? [], text?.elsewhere ?? []]] as [number[], string[]][]) {
       const numbers = [...new Set(step)];
       if (numbers.length > MOST_NUMBERS) throw new NotPosted(`the question names ${numbers.length} issues and pull requests, so which one it is about is not settled.`);
       const pulls: number[] = [];
       for (const n of numbers) if (await this.isOpenPull(source, own, n)) pulls.push(n);
-      if (pulls.length === 1) return pulls[0]!;
+      if (pulls.length === 1) {
+        const pr = pulls[0]!;
+        const why = doubt(pr, elsewhere, titled.includes(pr) || (card && (step === text?.pulls || ofRun.includes(pr))));
+        if (why) throw new NotPosted(why);
+        return pr;
+      }
       if (pulls.length) throw new NotPosted(`more than one open pull request fits it (${pulls.map((n) => `#${n}`).join(', ')}), so which one it is about is not settled.`);
     }
-    throw new NotPosted(`the question names no open pull request of ${own.owner}/${own.name}. Name it in the title or refs ("PR #12").`);
+    const others = heads.elsewhere.length ? ` It names ${heads.elsewhere.join(', ')}, which is not there.` : '';
+    throw new NotPosted(`the question names no open pull request of ${own.owner}/${own.name}.${others} Name it in the title or refs ("PR #12").`);
   }
 
   private async isOpenPull(source: MergeRecordSource, own: OwnRepo, n: number): Promise<boolean> {
