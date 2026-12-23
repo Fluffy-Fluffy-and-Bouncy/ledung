@@ -183,9 +183,9 @@ export function showModel(stage: HTMLElement, label: string, model: LoadedModel)
   let isCut = false;
   const materials = new Set<Material>();
   placed.root.traverse((o) => {
-    if (!(o instanceof Mesh)) return;
-    o.layers.enable(SOLID);
-    for (const m of ([] as Material[]).concat(o.material)) materials.add(m);
+    // Loose lines and points are cut away too, but are nothing solid.
+    if (o instanceof Mesh) o.layers.enable(SOLID);
+    for (const m of ([] as Material[]).concat((o as Mesh).material ?? [])) materials.add(m);
   });
   const counts = ([[BackSide, IncrementWrapStencilOp], [FrontSide, DecrementWrapStencilOp]] as const).map(([side, stencilZPass]) =>
     new MeshBasicMaterial({ side, stencilZPass, stencilWrite: true, colorWrite: false, depthWrite: false, depthTest: false, clippingPlanes: [plane] }));

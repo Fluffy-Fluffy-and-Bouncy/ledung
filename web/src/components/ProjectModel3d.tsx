@@ -134,11 +134,13 @@ export function ProjectModel3d(props: {
             {([0, 1, 2] as const).map((axis) => (
               <button key={axis} className={`small${cut.axis === axis ? ' primary' : ''}`} aria-pressed={cut.axis === axis} title={`Cut across the file's ${'xyz'[axis]} axis`} onClick={() => cutTo(axis, cut.depth)}>{'XYZ'[axis]}</button>
             ))}
-            <input
-              type="range" min={0} max={1} step={0.005} value={cut.depth} aria-label="How deep" aria-valuetext={`${'xyz'[cut.axis]} ${words(cut.at)}`}
-              onChange={(e) => cutTo(cut.axis, Number(e.target.value))}
-            />
-            <span>{'xyz'[cut.axis]} {words(cut.at)}</span>
+            <div>
+              <input
+                type="range" min={0} max={1} step={0.005} value={cut.depth} aria-label="How deep" aria-valuetext={`${'xyz'[cut.axis]} ${words(cut.at)}`}
+                onChange={(e) => cutTo(cut.axis, Number(e.target.value))}
+              />
+              <span>{'xyz'[cut.axis]} {words(cut.at)}</span>
+            </div>
           </div>
         )}
         {(marks.length > 0 || measuring || across) && (

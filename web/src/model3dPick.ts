@@ -136,7 +136,8 @@ export function pickCorner(model: PlacedModel, camera: Camera, x: number, y: num
     const corner = found.get(key) ?? { point: p.clone(), off, faces: [] };
     found.set(key, corner);
     // Each way its faces look, once.
-    for (const f of faces()) if (corner.faces.every((g) => turn.crossVectors(f, g).length() > SHARP)) corner.faces.push(f.clone());
+    // A triangle with no area, which exported files do hold, looks no way at all.
+    for (const f of faces()) if (f.lengthSq() && corner.faces.every((g) => turn.crossVectors(f, g).length() > SHARP)) corner.faces.push(f.clone());
   };
   eachTriangle(model.root, (t) => {
     const facing = () => t.getNormal(normal);

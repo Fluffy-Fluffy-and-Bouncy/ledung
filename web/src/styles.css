@@ -552,7 +552,8 @@ button.conv svg, .conv-row svg { width: 16px; height: 16px; }
 /* The measurement stands with the spots (issue #801); a cut's direction and depth lie over the top, for the same reason. */
 .model3d-measured { padding-right: 0.45rem; }
 .model3d-cut { position: absolute; left: 0.5rem; right: 0.5rem; top: 0.5rem; display: flex; flex-wrap: wrap; align-items: center; gap: 0.35rem; max-width: 30rem; padding: 0.3rem 0.45rem; background: var(--panel); border: 1px solid var(--border); border-radius: 6px; font-size: 0.85em; }
-.model3d-cut input { flex: 1 1 7rem; min-width: 0; }
+.model3d-cut > div { flex: 1 1 12rem; min-width: 0; display: flex; align-items: center; gap: 0.35rem; }
+.model3d-cut input { flex: 1; min-width: 0; }
 .model3d-cut span { min-width: 6.5em; text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .model3d-off { margin: 0; font-size: 0.85em; }
 /* A session's HTML page (issue #683), live in its sandboxed frame. White behind it, as a browser tab has, so a page with

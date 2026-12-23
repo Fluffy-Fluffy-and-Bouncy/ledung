@@ -111,6 +111,14 @@ test('only a corner that is near and in sight is taken; elsewhere the point itse
   near(click(cube, [-10, -20, -30], [0, 10, 0]).at, [0, 10, 0]);
 });
 
+test('a triangle with no area at a corner does not keep it from being taken', async () => {
+  const text = new TextDecoder().decode(bytesOf('cube-ascii.stl'));
+  const flat = 'facet normal 0 0 0\nouter loop\nvertex 10 0 10\nvertex 10 0 10\nvertex 10 0 0\nendloop\nendfacet\n';
+  const model = await page.loadModel('a.stl', new TextEncoder().encode(text.replace('facet', `${flat}facet`)), async () => new Uint8Array());
+  assert.equal(model.triangles, 13, 'the premise: it is in the model');
+  near(click(page.placeModel(model), [10, 20, 30], [10, 0, 10], [6, 6]).at, [10, 0, 10]);
+});
+
 test('the cut stands across each of the file\'s axes, from the side seen first to the other', async () => {
   const gear = await load('gear.stl');
   const tip = 20 * Math.cos(half(16));
