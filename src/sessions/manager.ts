@@ -186,6 +186,8 @@ const ORIGIN_DISMISSED = 'flow-origin-dismissed:';
 
 /** Ledung's own plugin with the "workflow building" skill (part 3e, #1577), shipped beside src/ and web/. */
 export const WORKFLOW_PLUGIN = () => path.join(appDir(), 'plugins', 'ledung-workflow');
+/** Ledung's own plugin with the "3d-model" skill (issue #799): a part as code with exact sizes, exported for the 3D viewer. */
+export const MODEL_PLUGIN = () => path.join(appDir(), 'plugins', 'ledung-3d');
 /** The skill's text without its front matter: the guide flow_propose gives a manager that can't load the plugin. */
 export function workflowGuide(dir = WORKFLOW_PLUGIN()): string {
   const text = fs.readFileSync(path.join(dir, 'skills', 'workflow-building', 'SKILL.md'), 'utf8');
@@ -1663,8 +1665,12 @@ export class SessionManager {
       // A manager whose project follows its workflow builds and changes it by proposing (part 3e); with the "workflow
       // building" skill as Ledung's own plugin where Claude Code runs on this computer, else the guide from the tool (#1577).
       propose: info.role === 'manager' && info.project !== CHATS && project.followFlow !== false ? this.proposeHandlers(project, info.id) : null,
-      ledungPlugins: helper ? [HELP_PLUGIN(), WORKFLOW_PLUGIN()]
-        : info.role === 'manager' && info.project !== CHATS && project.followFlow !== false && project.runner === 'local' ? [WORKFLOW_PLUGIN()] : [],
+      // The "3d-model" skill (#799) for every session on this computer, chats too: anyone may be asked for a part, and an
+      // unused skill costs only its name and description. Not in a container, which can't read Ledung's folder.
+      ledungPlugins: helper ? [HELP_PLUGIN(), WORKFLOW_PLUGIN()] : project.runner !== 'local' ? [] : [
+        ...(info.role === 'manager' && info.project !== CHATS && project.followFlow !== false ? [WORKFLOW_PLUGIN()] : []),
+        MODEL_PLUGIN(),
+      ],
       helper: helper ? {
         handlers: this.helperHandlers(info.id), builtInTools: HELPER_BUILT_IN_TOOLS, promptLine: () => this.helperPrompted(),
         runStart: {

@@ -1,0 +1,120 @@
+---
+name: 3d-model
+description: Make or change a 3D model or 3D-printable part to exact sizes (box, bracket, holder, adapter), as a file that opens beside the chat. Use when asked for a part in words, or to change one made this way.
+---
+
+# A 3D model by asking
+
+You write the part as **OpenSCAD** code with its sizes as named values, export **one 3MF file with all its pieces put together**, measure that file, and link it: a click opens it in Ledung's 3D viewer beside the chat. A change is a changed value and a new export.
+
+## 1. Find OpenSCAD, or ask before installing it
+
+Look, in this order, and use the first that prints a version (the text counts, not the exit code: a working one may exit with 7; Git Bash or any Unix shell; `~` is the home folder on Windows too):
+
+1. `node ~/.openscad-cli/openscad.cjs --version` (what this skill installs)
+2. `openscad --version` (the person's own)
+
+Neither works: **stop and ask before you install anything**, even if you could do it unasked. Ask with `ask_user` if you have it, else in your reply, and end your turn. You may write the code file meanwhile. Say:
+
+- what is missing: OpenSCAD, the free program that turns the code into a 3D file;
+- what you would download: OpenSCAD's own command-line build, version 2026.12.21, from files.openscad.org, **about 5 MB, 15 MB unpacked**;
+- where it goes: one file in the folder `.openscad-cli` in their home folder, nothing else on the computer changed; deleting the folder removes it. It runs on Node, which this Ledung already uses.
+
+Only after a yes (another folder if they say so, then use that path below):
+
+```bash
+mkdir -p ~/.openscad-cli && cd ~/.openscad-cli
+curl -fLO https://files.openscad.org/snapshots/OpenSCAD-2026.12.21-WebAssembly-node.zip
+# must print 1d192e446d8c4fadb7a3cb2f215c9016e5440ceb0c179ea3206462b8ab01680a (Windows: sha256sum)
+shasum -a 256 OpenSCAD-2026.12.21-WebAssembly-node.zip
+unzip -o OpenSCAD-2026.12.21-WebAssembly-node.zip   # Windows without unzip: tar -xf in PowerShell
+mv openscad.js openscad.cjs && rm OpenSCAD-2026.12.21-WebAssembly-node.zip
+node openscad.cjs --version
+```
+
+- The name must end in `.cjs`: as `.js` it fails in a folder whose `package.json` says `"type": "module"`.
+- Another checksum: delete the file and tell the person; don't run it.
+- Not found (404): old builds are taken down after about a year. Take the newest `OpenSCAD-<date>-WebAssembly-node.zip` at https://files.openscad.org/snapshots/, check it against the `.sha256` beside it, and say which version it is.
+- No `node`, or the file won't run here: say so, and offer the ordinary OpenSCAD program from https://openscad.org/downloads.html instead (larger, with its own installer). Ask again first.
+- A no: write the code file, say it is not exported, and stop there.
+
+## 2. Write the part as code
+
+One `.scad` file in the session's folder (`models/<part>.scad` unless the project has a place for them). Every size the person gave, and every one you chose, is a named value at the top, in millimetres, with a comment. Nothing below the values repeats a number.
+
+```openscad
+// Box with a lid. All sizes in mm.
+length = 60;   // outside, x
+width  = 40;   // outside, y
+height = 20;   // outside with the lid on, z
+wall   = 2;    // sides and bottom
+lid    = 2;    // thickness of the lid's plate
+lip    = 3;    // how far the lid reaches into the box
+gap    = 0.2;  // play between lip and wall, each side
+print  = false; // true: the parts side by side, flat on the bed
+
+e = 0.01;      // overlap, so cuts and joins never share a face
+
+module box() difference() {
+  cube([length, width, height - lid]);
+  translate([wall, wall, wall]) cube([length - 2 * wall, width - 2 * wall, height]);
+}
+
+module cover() {  // upside down, as it prints: the plate, and a rim that reaches into the box
+  inset = wall + gap;
+  cube([length, width, lid]);
+  difference() {
+    translate([inset, inset, lid - e]) cube([length - 2 * inset, width - 2 * inset, lip + e]);
+    translate([inset + wall, inset + wall, lid]) cube([length - 2 * (inset + wall), width - 2 * (inset + wall), lip + 1]);
+  }
+}
+
+color("steelblue") box();
+color("orange")
+  if (print) translate([0, width + 10, 0]) cover();
+  else translate([0, width, height]) rotate([180, 0, 0]) cover();
+```
+
+- **Sizes are outside sizes** unless the person says inside. Say which you took, and what you chose yourself (the lid's thickness, the play).
+- A part of several pieces is shown **put together**, so the viewer's size line is the size asked for; the `print` value lays the pieces out for printing.
+- Each piece is one top-level statement with its own `color()`: it is then a part of its own in the file.
+- A cut goes past the face it opens; two joined shapes overlap by `e`. A shared face leaves a skin or an unclosed solid.
+- Round: `$fn = 96;` for smooth circles. Rounded upright corners: `linear_extrude(h) offset(r = r) offset(delta = -r) square([x, y]);`. A round hole prints a little tight: add 0.2 to 0.4 mm and say so.
+- Text needs a font file: copy one the person may use beside the code, `use <Font.ttf>`, then `text("…", font = "Font Name")`.
+- For printing, walls under 1.2 mm are weak and overhangs past 45° need support: say so when it applies, but build what was asked.
+
+## 3. Export
+
+From the session's folder (the one you started in), with relative paths and `/`:
+
+```bash
+node ~/.openscad-cli/openscad.cjs --enable=lazy-union -o models/box-v1.3mf models/box.scad
+```
+
+- **3MF, one file, always**, also when the part is for printing: it carries the unit, the colours and each piece as its own part, slicers read it, and the viewer shows the whole at the size asked for. **STL** only when the person says STL, and then beside the 3MF: it has no unit or colours, so export each piece to its own file.
+- `--enable=lazy-union` keeps the pieces apart. An older OpenSCAD of the person's own may not know it: leave it out.
+- **A new file name for every export** (`box-v1`, `box-v2`, …): a viewer already open on a file does not load it again, and the last version stays to compare with. The `.scad` keeps its name.
+- A non-zero exit, `ERROR` or `WARNING` is a fault in the code: fix it before going on. The line about localization is harmless.
+- For printing, add `-D print=true` and a name of its own (`models/box-v1-print.3mf`).
+
+## 4. Measure the file before you link it
+
+```bash
+node "${CLAUDE_SKILL_DIR}/check-model.mjs" models/box-v1.3mf --along x y=20 z=10
+```
+
+It reads the exported file, not the code: the whole size, each part's size, whether each part is closed (printable), and with `--along` the material on a line through it, which is how you measure a wall, here from side to side at y = 20, z = 10. Give `--along` once per line; pick places that miss holes and the lid's lip.
+
+Link the file only when the size is what was asked, every part says `closed`, and each wall or hole the person named measures right. Otherwise fix the code and export again.
+
+## 5. Link it
+
+A Markdown link with the path **from the session's folder**, the one you ran the export from: `[box-v1.3mf](models/box-v1.3mf)`. Not from the top of a git repository around it, and not a full path: such a link doesn't open. In a few lines: the link, the measured outer size and the named sizes, what you chose yourself, and the code file. Offer the printing file; don't list every value.
+
+## When they ask for a change
+
+1. Read the `.scad`: the person or another session may have changed it.
+2. Change the **named value**, not the geometry: "make the wall 3 mm" is `wall = 3;`. A size with no name yet gets one.
+3. What was not mentioned stays: outer sizes stay as they were, and the inside gives way. If something can't stay (a lip that no longer fits), say so.
+4. Export under the next name, measure again (the changed size and the outer sizes), and link the new file.
+5. Say which value changed, from what to what, and what it did to the rest: "`wall` 2 → 3 mm; outside still 60 × 40 × 20 mm, inside now 54 × 34 mm."
