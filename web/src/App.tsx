@@ -1,6 +1,7 @@
 import { conversationId } from '../../src/shared/protocol.ts';
 import { Component, Fragment, lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type RefObject } from 'react';
 import { trackerToolsWaiting } from '../../src/shared/signature.ts';
+import { managerConversationGone, MANAGER_GONE_WORDS } from '../../src/shared/conversation-gone.ts';
 import { CHATS, CODEX_ACCOUNT, HELPER, PERMISSION_MODES, PRIORITIES, projectLabel, type CodexStatus, type ProviderId, type AccountInfoView, type AwayInfo, type BoardStatus, type ChatsInfo, type GitHubBudget, type CompactingInfo, type MachineInfo, type McpServerInfo, type PermissionMode, type Priority, type ProjectInfo, type QuestionInfo, type RemoteControlInfo, type SessionInfo } from '../../src/shared/protocol.ts';
 import { AddProjectView, ProjectSettingsView, ProjectStartView } from './projects/ProjectViews.tsx';
 import { ChatsSettingsView, NewChatView } from './chats/ChatViews.tsx';
@@ -1737,6 +1738,9 @@ export function SessionView(props: {
                 { id: 'secret', label: '🔑 Lock a secret…', title: `Type or paste it into a masked field; ${assistantName(session)} gets only its name`, disabled: composerClosed(session), onPick: () => composerActions.current?.secret() },
                 { id: 'images', label: '📎 Add images…', title: 'PNG, JPEG, GIF or WebP go as images; any other file is saved in the session\'s folder and its path put in the message (or drop them on the box)', disabled: composerClosed(session), onPick: () => composerActions.current?.images() },
               ]} />} />
+          {managerConversationGone(session, ledung.projects.find((p) => p.name === session.project)?.managerId) && (
+            <ManagerGoneNotice key={session.id} session={session} run={run} onOpen={(id) => openView?.(id)} />
+          )}
           <Composer session={session} tint={tint} run={run} quoteInto={quoteInto} actionsInto={composerActions} bangShell={ledung.bangShell} />
         </div>
         {search && (
@@ -2386,6 +2390,29 @@ function AccountSwitchNotice({ session, run }: { session: SessionInfo; run: (f: 
           {live && <button className="small" title="Switch at once, stopping what it is doing" onClick={() => setAsking(true)}>Switch now</button>}
         </>
       )}
+    </div>
+  );
+}
+
+/**
+ * A manager whose conversation Claude Code no longer has (#810; Simon, 2026-12-23, question #3856 "a — Say so, with a
+ * button"): why, and Start a new manager, which takes its name and what waits for it and opens it. Never by itself (#718).
+ */
+function ManagerGoneNotice({ session, run, onOpen }: { session: SessionInfo; run: (f: () => Promise<unknown>) => void; onOpen: (id: string) => void }) {
+  const [starting, setStarting] = useState(false);
+  return (
+    <div className="manager-gone" role="status">
+      <span><strong>{MANAGER_GONE_WORDS}</strong> A new manager keeps its name and gets the messages waiting for it; it starts without this one's context, so it reads the project's notes and its memory first. This chat stays under the project's Archived.</span>
+      <button className="primary small" disabled={starting} onClick={() => {
+        setStarting(true);
+        run(async () => {
+          try {
+            onOpen((await api.newManager(session.id)).id);
+          } finally {
+            setStarting(false);
+          }
+        });
+      }}>{starting ? 'Starting…' : 'Start a new manager'}</button>
     </div>
   );
 }

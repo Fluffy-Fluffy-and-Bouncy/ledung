@@ -353,6 +353,8 @@ export const api = {
   reconnectMcp: (sessionId: string, name: string) => call<McpServerInfo[]>('POST', `/api/sessions/${sessionId}/mcp-reconnect`, { name }),
   stop: (sessionId: string) => call('POST', `/api/sessions/${sessionId}/stop`, {}),
   resume: (sessionId: string) => call<SessionInfo>('POST', `/api/sessions/${sessionId}/resume`, {}),
+  /** A new manager in place of this one, whose conversation Claude Code no longer has (#810). */
+  newManager: (sessionId: string) => call<SessionInfo>('POST', `/api/sessions/${sessionId}/new-manager`, {}),
   archive: (sessionId: string) => call<SessionInfo>('POST', `/api/sessions/${sessionId}/archive`, {}),
   unarchive: (sessionId: string) => call<SessionInfo>('POST', `/api/sessions/${sessionId}/unarchive`, {}),
   /** A name of the user's own for a session, chat or manager (issue #223). */

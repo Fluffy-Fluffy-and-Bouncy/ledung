@@ -163,6 +163,7 @@ import { applyCardProblem, cardLooksLikeApproval, CardSchema, type HelperCard } 
 import { isSetupStep, markProblem, setupView, stepLine, STEPS_PHASES, type HelperInfo, type SetupFacts, type SetupPhase, type SetupState, type SetupStepId, type SetupView } from '../shared/setup.ts';
 import { ASKED_KEY as SHORTCUTS_ASKED_KEY } from '../platform/shortcuts.ts';
 import { NOTICE_KEY as CHECKIN_NOTICE_KEY } from '../update/checkin.ts';
+import { managerConversationGone, MANAGER_GONE_WORDS, newManagerNote } from '../shared/conversation-gone.ts';
 
 /** Ledung's own plugin with the Ledung Helper's "ledung-help" skill (docs/steps/ledung-helper.md). */
 export const HELP_PLUGIN = () => path.join(appDir(), 'plugins', 'ledung-help');
@@ -4832,6 +4833,8 @@ export class SessionManager {
       runWorktree?: boolean;
       /** The agent it runs (issue #579); left out: Claude Code. Codex is refused where it can't run before anything starts. */
       provider?: ProviderId;
+      /** A manager in place of this one, whose conversation Claude Code no longer has (#810; checked by newManager). */
+      replacing?: string;
     } = {},
   ): Promise<SessionInfo> {
     const project = this.project(projectName);
@@ -4876,7 +4879,7 @@ export class SessionManager {
     if (role === 'manager') {
       const current = this.projectStore.get(project.name)?.managerId;
       existing = current ? this.store.getSession(current) : undefined;
-      if (existing && conversationId(existing)) {
+      if (existing && conversationId(existing) && opts.replacing !== existing.id) {
         throw new UserError(`The project "${project.name}" already has a manager. Open it, or write to it to start it again.`);
       }
       managerName = existing?.title;
@@ -4895,6 +4898,14 @@ export class SessionManager {
       this.publishProjects();
       // The one it replaced never got going (issue #514): out of the sidebar by itself once ended (issue #515).
       if (existing && this.store.getSession(existing.id)?.status === 'ended') {
+        if (opts.replacing === existing.id) {
+          // Its conversation is gone (#810): Ledung's note that the context is lost goes first, then what waited for it,
+          // in its order (taken over one by one, since the inbox goes in by id).
+          const waiting = this.store.undeliveredInbox(existing.id);
+          this.store.addInbox(info.id, 'ledung', newManagerNote(waiting.length));
+          for (const m of waiting) this.store.addInbox(info.id, m.source, m.text);
+          this.store.dropInbox(waiting.map((m) => m.id));
+        }
         // What waited for it goes to the new one (issue #514): start_manager's message to a manager that ended at once.
         this.store.moveInbox(existing.id, info.id);
         if (!existing.archivedAt) this.archive(existing.id, 'Ledung (a new manager replaced it)');
@@ -5686,8 +5697,39 @@ ${firstMessage}`);
       await this.helperFresh(id);
       after = this.store.getSession(id) ?? after;
     }
+    // A manager's is not started afresh by itself (#718, #810): the person starts a new one from its chat.
+    if (after.status === 'ended' && managerConversationGone(after, this.projectStore.get(after.project)?.managerId)) {
+      throw new UserError(`${MANAGER_GONE_WORDS} Press Start a new manager in its chat.`);
+    }
     if (after.status === 'ended') throw new UserError(`The session could not be resumed: ${after.endReason ?? 'unknown reason'}`);
     this.wakeFailures.delete(id);
+  }
+
+  /** New managers being started in place of one whose conversation is gone (#810): a second press waits for the first. */
+  private replacingManagers = new Map<string, Promise<SessionInfo>>();
+
+  /**
+   * The chat's Start a new manager (#810; Simon, 2026-12-23, question #3856 "a — Say so, with a button"): a project's
+   * manager whose conversation Claude Code no longer has is replaced by a fresh one with its name, which gets Ledung's note
+   * that the context is lost and then what waited for the old one; the old one is archived. Refused while the old one runs
+   * or is being resumed, and when its last resume didn't end for want of its conversation (it may still be there).
+   */
+  newManager(id: string): Promise<SessionInfo> {
+    const under = this.replacingManagers.get(id);
+    if (under) return under;
+    const p = this.startNewManager(id).finally(() => this.replacingManagers.delete(id));
+    this.replacingManagers.set(id, p);
+    return p;
+  }
+
+  private async startNewManager(id: string): Promise<SessionInfo> {
+    const info = this.store.getSession(id);
+    if (!info) throw new UserError('No such session.');
+    if (info.role !== 'manager' || info.project === CHATS || info.project === HELPER) throw new UserError("Only a project's manager is replaced this way.");
+    if (this.projectStore.get(info.project)?.managerId !== info.id) throw new UserError(`"${info.title}" is no longer the manager of "${info.project}".`);
+    if (info.status !== 'ended' || this.resuming.has(id)) throw new UserError('The manager is running: it is replaced only once it has ended because its conversation is gone.');
+    if (!managerConversationGone(info, info.id)) throw new UserError("The manager's conversation is still there as far as Ledung knows (its last start didn't end for want of it): write to it to start it again.");
+    return this.start(info.project, undefined, { role: 'manager', replacing: id, provider: info.provider });
   }
 
   /**

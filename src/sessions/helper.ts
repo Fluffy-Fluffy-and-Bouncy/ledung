@@ -12,11 +12,8 @@ import { AGENTS, agentName, DEFAULT_AGENT, type AgentDef } from '../shared/agent
 /** Its own folder, in Ledung's data folder: never a project's. */
 export const helperFolder = (dataDir: string) => path.join(dataDir, 'helper');
 
-/**
- * Claude Code refused to resume because it has no conversation by that id (#716): its transcript is gone, or is in
- * another account's Claude folder. Claude Code says it on stderr, which ends up in the session's end reason.
- */
-export const conversationGone = (reason: string | null | undefined): boolean => /no conversation found with session id/i.test(reason ?? '');
+// Claude Code refused to resume for want of the conversation (#716); shared with the page for managers (#810).
+export { conversationGone } from '../shared/conversation-gone.ts';
 
 /** Said once in the Helper's chat when it starts a fresh conversation in place of one it couldn't continue (#716). */
 export const HELPER_FRESH_NOTE = "The Helper's earlier conversation could not be continued (Claude Code no longer has it), so it starts a fresh one; what you sent goes to it.";
