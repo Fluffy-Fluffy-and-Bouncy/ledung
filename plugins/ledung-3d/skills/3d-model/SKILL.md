@@ -35,7 +35,8 @@ node openscad.cjs --version
 - The name must end in `.cjs`: as `.js` it fails in a folder whose `package.json` says `"type": "module"`.
 - Another checksum: delete the file and tell the person; don't run it.
 - Not found (404): old builds are taken down after about a year. Take the newest `OpenSCAD-<date>-WebAssembly-node.zip` at https://files.openscad.org/snapshots/, check it against the `.sha256` beside it, and say which version it is.
-- No `node`, or the file won't run here: say so, and offer the ordinary OpenSCAD program from https://openscad.org/downloads.html instead (larger, with its own installer). Ask again first.
+- No `node`: the part can't be exported and measured here. Write the code file, say so, and stop there.
+- `node` works but this file won't run: say so, and offer OpenSCAD's desktop build for their system from https://files.openscad.org/snapshots/ instead (about 70 MB; not the 2021.01 release, which is too old for this). Ask again first.
 - A no: write the code file, say it is not exported, and stop there.
 
 ## 2. Write the part as code
