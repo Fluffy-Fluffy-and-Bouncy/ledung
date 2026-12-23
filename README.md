@@ -50,6 +50,8 @@ The first start creates the user data folder (`%APPDATA%\Ledung` on Windows, `~/
 
 **Sessions survive a restart.** Each session runs in a small **session host**, a separate process that owns Claude Code and keeps it running while Ledung restarts. If Ledung crashes and doesn't come back within 3 minutes, the hosts stop their sessions themselves. Host logs are in `<user data>/hosts/`.
 
+**3D parts by asking.** Ask a Claude session or a chat on this computer for a part, "a box 60 × 40 × 20 mm with 2 mm walls and a lid", and it writes it as [OpenSCAD](https://openscad.org) code with exact sizes, measures the exported file and links it, to open in 3D beside the chat. "Make the wall 3 mm" changes that one size and links a new version. OpenSCAD is a 5 MB download that the session asks about before installing it. Not in container projects or Codex sessions.
+
 **Heavy work shares the PC.** With limits set in the Machine panel, sessions on this computer reserve before heavy work (a long build, a big test suite, training) and wait in line when the PC is full. Ledung never refuses a command by its name: it measures what each session actually runs. Work above its booking, or above a small allowance with none, for about a minute is slowed (lower priority, nothing killed). Its session is held until the work is back within its share, and told what it used and to reserve before it next time. The usage page lists what reserved jobs and heavy commands usually use.
 
 ## Claude Code and Anthropic's software

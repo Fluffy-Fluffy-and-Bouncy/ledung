@@ -410,6 +410,16 @@ function TiersField(f: FieldProps) {
   );
 }
 
+/** Whether Ledung posts the person's answer to a merge question on the pull request (issue #794). */
+function MergeAnswersField(f: FieldProps) {
+  return (
+    <label className="toggle">
+      <input type="checkbox" checked={f.value.postMergeAnswers} onChange={(e) => f.onChange({ ...f.value, postMergeAnswers: e.target.checked })} />
+      {' '}<span><span className="field-name">Post my merge answers on the pull request</span> <span className="muted">(when you answer this project's manager about merging a pull request, Ledung posts your words there as a "Decision —" comment, a no as well as a yes and your note with it, with the project's own gh sign-in. Everyone who can read the repository can read them. It changes nothing about what may be merged)</span></span>
+    </label>
+  );
+}
+
 /** Whether the project's sessions are taught the colour notation (issue #537). Messages already written keep their colours. */
 function ChatColoursField(f: FieldProps) {
   return (
@@ -564,6 +574,7 @@ function SettingsForm({ value, onChange, accounts, profiles, container, workflow
         <DevShipField {...f} />
         <TicketFields {...f} />
         <TiersField {...f} />
+        <MergeAnswersField {...f} />
         <ChatColoursField {...f} />
         {!container && <ExtraFoldersField {...f} />}
       </details>
@@ -1001,6 +1012,7 @@ export function ProjectSettingsView({ view, project, projects, run, onOpen, onRe
           <div className="form">
             <TicketFields {...f} />
             <TiersField {...f} />
+            <MergeAnswersField {...f} />
             <ChatColoursField {...f} />
           </div>
         </section>

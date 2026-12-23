@@ -104,6 +104,7 @@ const PROJECT_SETTINGS: SettingDef[] = [
   { id: 'project.flowChecks', label: "Commands for its workflow's outcome checks", kind: 'project', where: 'project → Workflow', value: '{ "<check name>": { command, timeoutSeconds? } }, the whole map, or null' },
   { id: 'project.followFlow', label: 'Ledung follows its drawn workflow', kind: 'project', where: 'project → Workflow', value: 'true or false' },
   { id: 'project.chatColours', label: "Colours in its sessions' messages (they are taught the notation)", kind: 'project', where: 'project → Tickets & questions', value: 'true or false' },
+  { id: 'project.postMergeAnswers', label: 'Your merge answers posted on the pull request', kind: 'project', where: 'project → Tickets & questions', value: 'true or false' },
   { id: 'project.name', label: 'Its name', kind: 'project', where: 'project → General', value: 'the new name' },
 ];
 
@@ -593,6 +594,9 @@ function projectPlan(ctx: SettingsCtx, id: string, value: unknown, projectName: 
   } else if (field === 'followFlow' && value === false && before.followFlow !== false) {
     opens.push(`${projectName}: Ledung stops following its drawn workflow`);
     risk = 'Its reviews and your own review blocks are then only what its manager chooses to do.';
+  } else if (field === 'postMergeAnswers' && value === true && before.postMergeAnswers !== true) {
+    opens.push(`${projectName}: your answers to merge questions are posted on GitHub`);
+    risk = 'Everyone who can read the repository can then read them.';
   } else if (loosensGate(before, next)) {
     opens.push(`${projectName}'s ${def.label.toLowerCase()} ${show((before as Record<string, unknown>)[field])} → ${show(value)}`);
     risk = field === 'worktreeSetup' ? 'Ledung runs that command itself at each run\'s start, past every prompt.'

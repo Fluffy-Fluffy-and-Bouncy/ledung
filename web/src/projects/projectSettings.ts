@@ -49,6 +49,8 @@ export interface Settings {
   questionTiers: string;
   /** Its sessions are taught the colour notation (issue #537); on by default. */
   chatColours: boolean;
+  /** Ledung posts the person's answer to a merge question on the pull request (issue #794); off by default. */
+  postMergeAnswers: boolean;
   /** Folders outside the project its sessions may also work in (start_session's cwd), one per line. */
   extraFolders: string;
   /** Whether it follows a configured workflow; null: the default (yes on this computer, no in a container). */
@@ -80,7 +82,7 @@ export interface Settings {
 }
 
 export const emptySettings = (name = ''): Settings => ({
-  name, account: '', agent: '', model: '', managerModel: '', effort: '', managerEffort: '', managerIdleStopMinutes: '', permissionMode: '', managerGrant: '', projectToolsUnasked: false, projectSettingsTools: false, publishUsageName: false, usageRepo: '', managerProfile: '', sessionProfile: '', skills: {}, skillSource: '', ...withSuggestions({ commandPatterns: [], pathPatterns: [] }), devShipCommand: '', ticketPattern: '', ticketUrl: '', questionTiers: DEFAULT_TIERS.join('\n'), chatColours: true, extraFolders: '', workflowUse: null, workflowName: '', workflowConfig: '', followFlow: true, worktreeSetup: '', flowChecks: [],
+  name, account: '', agent: '', model: '', managerModel: '', effort: '', managerEffort: '', managerIdleStopMinutes: '', permissionMode: '', managerGrant: '', projectToolsUnasked: false, projectSettingsTools: false, publishUsageName: false, usageRepo: '', managerProfile: '', sessionProfile: '', skills: {}, skillSource: '', ...withSuggestions({ commandPatterns: [], pathPatterns: [] }), devShipCommand: '', ticketPattern: '', ticketUrl: '', questionTiers: DEFAULT_TIERS.join('\n'), chatColours: true, postMergeAnswers: false, extraFolders: '', workflowUse: null, workflowName: '', workflowConfig: '', followFlow: true, worktreeSetup: '', flowChecks: [],
   lockdownLevel: 'off', lockdownBoard: false, lockdownRemoteControl: false, lockdownNetwork: '', lockdownDockerNetwork: '',
   signatureOff: false, signature: { ...LEDUNG_DEFAULT_SIGNATURE }, recordPosts: true,
 });
@@ -101,6 +103,7 @@ export function settingsOf(p: ProjectInfo): Settings {
     ticketPattern: p.tickets?.pattern ?? '', ticketUrl: p.tickets?.url ?? '',
     questionTiers: p.questionTiers.join('\n'),
     chatColours: p.chatColours !== false,
+    postMergeAnswers: p.postMergeAnswers === true,
     extraFolders: p.extraFolders.join('\n'),
     workflowUse: p.workflow?.use ?? null, workflowName: p.workflow?.name ?? '', workflowConfig: p.workflow?.projectConfig ?? '',
     followFlow: p.followFlow !== false,
@@ -141,6 +144,8 @@ export function toApi(s: Settings, keep: ProjectInfo | null): Record<string, unk
     ...(sameTiers(tierLines(s.questionTiers), DEFAULT_TIERS) || !tierLines(s.questionTiers).length ? {} : { questionTiers: tierLines(s.questionTiers) }),
     // Stored only when switched off: on is the default (issue #537).
     ...(s.chatColours ? {} : { chatColours: false }),
+    // Stored only when switched on: off is the default (issue #794).
+    ...(s.postMergeAnswers ? { postMergeAnswers: true } : {}),
     ...(tierLines(s.extraFolders).length ? { extraFolders: tierLines(s.extraFolders) } : {}),
     ...(s.account ? { account: s.account } : {}),
     // The agent its sessions run on (issue #612, in the form since; #598's Ledung Helper sets it too); empty: Claude Code.
@@ -228,7 +233,7 @@ export const FIELD_GROUP: Record<keyof Settings, string> = {
   lockdownLevel: 'powers', lockdownBoard: 'powers', lockdownRemoteControl: 'powers', lockdownNetwork: 'powers', lockdownDockerNetwork: 'powers',
   skills: 'skills', skillSource: 'skills', managerProfile: 'skills', sessionProfile: 'skills',
   workflowUse: 'workflow', workflowName: 'workflow', workflowConfig: 'workflow', followFlow: 'workflow', worktreeSetup: 'workflow', flowChecks: 'workflow',
-  ticketPattern: 'tickets', ticketUrl: 'tickets', questionTiers: 'tickets', chatColours: 'tickets',
+  ticketPattern: 'tickets', ticketUrl: 'tickets', questionTiers: 'tickets', chatColours: 'tickets', postMergeAnswers: 'tickets',
   signatureOff: 'signature', signature: 'signature', recordPosts: 'signature',
 };
 

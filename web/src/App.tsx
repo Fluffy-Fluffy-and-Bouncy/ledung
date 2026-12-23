@@ -70,6 +70,7 @@ import { deskStepsInto, isDeskView, leaveShots } from './deskNav.ts';
 import { backToList, deskFallback, phoneClass, type ListSteps } from './phonePane.ts';
 import { NARROW_QUERY } from './sidebarSize.ts';
 import { useDraft } from './useDraft.ts';
+import { putLine, takeLine, type SpotBox } from './spots.ts';
 import { readDraft, writeDraft } from './drafts.ts';
 import { dropProblem, dropToken, insertAt, splitDropped } from './drops.ts';
 import { useStableCallback } from './useStableCallback.ts';
@@ -1441,6 +1442,12 @@ export function SessionView(props: {
   const quoteInto = useRef<((quoted: string) => void) | null>(null);
   // The composer's 🔑 and 📎, offered at the top of the macros' ＋ menu (issue #186); set by the composer.
   const composerActions = useRef<ComposerActions | null>(null);
+  /** The message box, for spots marked on a 3D model (issue #800). */
+  const spots: SpotBox = {
+    put: (line) => composerActions.current?.put(line),
+    take: (line) => composerActions.current?.take(line),
+    closed: composerClosed(session) ? `Marking a spot is off: this session ${session.status === 'stopping' ? 'is stopping' : 'has ended'}, so its message box takes no text.` : null,
+  };
   const quote = useCallback((who: string, at: number, text: string) => {
     const body = text.length > 2000 ? `${text.slice(0, 2000)}…` : text;
     quoteInto.current?.(`> ${who}, ${formatTime(at)}:\n${body.split('\n').map((l) => `> ${l}`).join('\n')}\n\n`);
@@ -1781,6 +1788,7 @@ export function SessionView(props: {
             onOpen={openFile}
             onBack={() => setFiles((stack) => stack.slice(0, -1))}
             onClose={() => setFiles([])}
+            spots={spots}
           />
         )}
         {pane && (
@@ -1815,6 +1823,7 @@ export function SessionView(props: {
             onSwap={(path) => setPaneFile((f) => f && { ...f, stack: [...f.stack.slice(0, -1), path] })}
             onBack={() => setPaneFile((f) => (f && f.stack.length > 1 ? { ...f, stack: f.stack.slice(0, -1) } : null))}
             onClose={() => { setPaneFile(null); setPane(false); }}
+            spots={spots}
           />
         )}
       </div>
@@ -2017,7 +2026,7 @@ function SecretsInMenu({ session, run }: { session: SessionInfo; run: (action: (
 }
 
 /** What the macros' ＋ menu can ask of the composer (issue #186). */
-type ComposerActions = { secret: () => void; images: () => void };
+type ComposerActions = { secret: () => void; images: () => void } & Pick<SpotBox, 'put' | 'take'>;
 
 function Composer({ session, tint, run, quoteInto, actionsInto, bangShell }: {
   session: SessionInfo;
@@ -2119,6 +2128,18 @@ function Composer({ session, tint, run, quoteInto, actionsInto, bangShell }: {
   const imageKey = useRef(0);
   // They belong to the message being written to this session, not to the next session opened.
   useEffect(() => setImages([]), [session.id]);
+  /**
+   * Where a marked spot's line goes (issue #800), kept here since a changed box forgets its cursor and focusing it would
+   * bring up a phone's keyboard. Null: at the box's own cursor. A draft never touched has its cursor at the start: its end.
+   */
+  const lineAt = useRef<number | null>(Infinity);
+  const editLine = (edit: typeof putLine, line: string) => {
+    const a = area.current;
+    if (!a || ended) return;
+    const next = edit(a.value, lineAt.current ?? a.selectionEnd, line);
+    lineAt.current = next.caret;
+    saveNow(next.text);
+  };
   // The ＋ menu's 🔑 and 📎 do what the buttons beside Send did (issue #186), except that 🔑 opens the masked field
   // rather than toggling it: picked from a menu, it is never meant as "close".
   actionsInto.current = {
@@ -2128,6 +2149,8 @@ function Composer({ session, tint, run, quoteInto, actionsInto, bangShell }: {
       setMasked((m) => m ?? area.current?.selectionStart ?? text.length);
     },
     images: () => { if (!ended) picker.current?.click(); },
+    put: (line) => editLine(putLine, line),
+    take: (line) => editLine(takeLine, line),
   };
   const addImages = (files: File[]) => void run(async () => {
     const room = MAX_CHAT_IMAGES - images.length;
@@ -2304,7 +2327,9 @@ function Composer({ session, tint, run, quoteInto, actionsInto, bangShell }: {
         value={text}
         disabled={ended}
         placeholder={ended ? 'This session has ended.' : resumable ? 'This session has ended; sending a message resumes it.' : coarsePointer() ? `Message ${to}` : `Message ${to} (Enter to send, Shift+Enter for a new line)`}
+        onFocus={() => (lineAt.current = null)}
         onChange={(e) => {
+          lineAt.current = null;
           setText(e.target.value);
           setAsk(null);
         }}

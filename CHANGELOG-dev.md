@@ -9,6 +9,22 @@ together, are in [CHANGELOG.md](CHANGELOG.md). Online: https://projectledung.com
 ([docs/changes/README.md](docs/changes/README.md)); `npm run publish:dev` and `npm run publish:public` fold them in
 here under the version they publish, and push the result to main.
 
+## v8 — 2026-12-23 08:12 CET
+The public release. Everything since v7: v7.1, v7.2, v7.3, v7.4, v7.5, v7.6, v7.7, v7.8, v7.9, v7.10, v7.11, v7.12, v7.13, v7.14, v7.15, v7.16, v7.17, v7.18, v7.19, v7.20, v7.21, v7.22, v7.23, v7.24.
+
+## v7.24 — 2026-12-23 07:29 CET
+- 3D viewer: **Measure** under a model, then click or tap two points: the straight distance between them is shown, with a line on the model. A click near a corner takes the corner exactly. (#801)
+- 3D viewer: **Cut through** cuts the model open across the file's x, y or z, with a slider for how deep, and fills the cut face. Only the view changes, never the file; Reset view takes the cut and the measurement away. (#801)
+- A project can have Ledung post your answers to merge questions on the pull request, as a "Decision —" comment in your words; off by default, under the project's Tickets & questions. (#794)
+
+## v7.23 — 2026-12-23 07:14 CET
+- Ask any Claude session or chat on this computer for a 3D part in words ("a box 60 × 40 × 20 mm with 2 mm walls and a lid"): it writes the part as code with exact sizes, measures the exported file and links it to open in 3D beside the chat (#799)
+- Ask for a change ("make the wall 3 mm") and it changes that one size and links a new version (#799)
+- It needs OpenSCAD (a 5 MB download), and asks before installing it (#799)
+
+## v7.22 — 2026-12-23 01:57 CET
+- 3D viewer: **Mark a spot** under a model, then click or tap it: that point's position in the file goes into your message as a line of its own, for you to send. ✕ takes a spot and its line away. (#800)
+
 ## v7.21 — 2026-12-23 01:12 CET
 - A 3D model file (STL, 3MF, OBJ, GLB or glTF) linked in a chat or picked in the Files pane opens in 3D in the side panel, on a phone too: drag to turn it, scroll or pinch to zoom, right-drag or two fingers to move it, Reset view to start again. Its size and triangle count are under it; files up to 50 MB (#545)
 

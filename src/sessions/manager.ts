@@ -132,6 +132,7 @@ import { cleanStaleRuntime, metaPlaceBook, SessionSecrets, type PlaceBook } from
 import { DockerSecretRuntime, LocalSecretRuntime } from '../secrets/runtime.ts';
 import type { SecretInfo, SecretLifetime } from '../shared/secrets.ts';
 import { FlowRunError, FlowRuns, lastReplyOf } from './flow-runs.ts';
+import { MergeRecords } from './merge-record.ts';
 import { uncheckedHints, type FlowAgents } from '../shared/flow-check.ts';
 import { dockerWorktreeHost, localWorktreeHost } from './run-worktrees.ts';
 import { RunStore } from './run-store.ts';
@@ -187,6 +188,8 @@ const ORIGIN_DISMISSED = 'flow-origin-dismissed:';
 
 /** Ledung's own plugin with the "workflow building" skill (part 3e, #1577), shipped beside src/ and web/. */
 export const WORKFLOW_PLUGIN = () => path.join(appDir(), 'plugins', 'ledung-workflow');
+/** Ledung's own plugin with the "3d-model" skill (issue #799): a part as code with exact sizes, exported for the 3D viewer. */
+export const MODEL_PLUGIN = () => path.join(appDir(), 'plugins', 'ledung-3d');
 /** The skill's text without its front matter: the guide flow_propose gives a manager that can't load the plugin. */
 export function workflowGuide(dir = WORKFLOW_PLUGIN()): string {
   const text = fs.readFileSync(path.join(dir, 'skills', 'workflow-building', 'SKILL.md'), 'utf8');
@@ -243,7 +246,6 @@ export function resumedState(info: SessionInfo): {
 let exercised425 = false;
 let exercised96 = false;
 let exercised160 = false;
-let exercised545 = false;
 
 /** How long the sidebar's read of which projects have a flow waits for one project (a container's docker exec). */
 const WORKFLOWS_READ_MS = 5000;
@@ -323,6 +325,10 @@ export class SessionManager {
   readonly away: Away;
   /** Orders on record (issue #105): the person's word, allowing one command in a manager and the session it sent it to. */
   readonly orders: Orders;
+  /** The person's answers to merge questions, posted on their pull requests (issue #794). */
+  readonly mergeRecords: MergeRecords;
+  /** This computer's name in those comments; main.ts gives its tab's name. */
+  computerName: () => string = () => os.hostname().split('.')[0]!;
   /** Ask about this (issue #575): side chats on questions, forks of the sessions that asked. */
   readonly sideChats: SideChats;
   /** "What this does" on sensitive prompts (issue #730). */
@@ -424,6 +430,27 @@ export class SessionManager {
         this.store.addInbox(id, 'ledung', text);
         this.wakeUp(id);
       },
+    });
+    this.mergeRecords = new MergeRecords(store.database, {
+      question: (id) => this.store.getQuestion(id),
+      asker: (id) => {
+        const s = this.store.getSession(id);
+        const on = s && this.projectStore.get(s.project)?.config.postMergeAnswers === true;
+        return s ? { manager: s.role === 'manager', project: on ? s.project : null } : null;
+      },
+      // The project's own folder and `gh` sign-in, whichever session asked.
+      source: (name) => {
+        const project = this.project(name);
+        return project.runner === 'local' ? new LocalRunner(project, null, this.config.claudeExecutable) : new DockerRunner(project, 'merge-record');
+      },
+      runPulls: (project, run) => this.store.listSessions().filter((s) => s.project === project && s.runBlock?.run === run && s.pr).map((s) => s.pr!),
+      tell: (id, text, now) => {
+        this.store.addInbox(id, 'ledung', text);
+        if (now) this.wakeUp(id);
+      },
+      enterpriseHosts: () => this.config.githubHosts,
+      userName: () => this.config.userName,
+      computer: () => this.computerName(),
     });
     this.pullRequests = new PullRequestPoller({
       show: (id, pr) => this.live.get(id)?.showPullRequest(pr),
@@ -1671,8 +1698,12 @@ export class SessionManager {
       // A manager whose project follows its workflow builds and changes it by proposing (part 3e); with the "workflow
       // building" skill as Ledung's own plugin where Claude Code runs on this computer, else the guide from the tool (#1577).
       propose: info.role === 'manager' && info.project !== CHATS && project.followFlow !== false ? this.proposeHandlers(project, info.id) : null,
-      ledungPlugins: helper ? [HELP_PLUGIN(), WORKFLOW_PLUGIN()]
-        : info.role === 'manager' && info.project !== CHATS && project.followFlow !== false && project.runner === 'local' ? [WORKFLOW_PLUGIN()] : [],
+      // The "3d-model" skill (#799) for every session on this computer, chats too: anyone may be asked for a part, and an
+      // unused skill costs only its name and description. Not in a container, which can't read Ledung's folder.
+      ledungPlugins: helper ? [HELP_PLUGIN(), WORKFLOW_PLUGIN()] : project.runner !== 'local' ? [] : [
+        ...(info.role === 'manager' && info.project !== CHATS && project.followFlow !== false ? [WORKFLOW_PLUGIN()] : []),
+        MODEL_PLUGIN(),
+      ],
       helper: helper ? {
         handlers: this.helperHandlers(info.id), builtInTools: HELPER_BUILT_IN_TOOLS, promptLine: () => this.helperPrompted(),
         runStart: {
@@ -2245,6 +2276,8 @@ export class SessionManager {
     const q = this.store.getQuestion(id)!;
     this.publish({ type: 'question', question: q });
     this.recordAllowAlways(q);
+    // An answer about a merge goes on its pull request (issue #794), by itself: the answer never waits for GitHub.
+    void this.mergeRecords.answered(q);
     // A question that went to a manager: tell the manager Simon answered it directly.
     this.management.onUserAnswered(q);
     // A proposed workflow change is saved on Accepted (part 3e), before the answer reaches the manager.
@@ -5179,10 +5212,6 @@ ${firstMessage}`);
     const model = project.runner === 'docker'
       ? await this.fromContainer(() => readContainerModel(this.containerAccess(project), root, link))
       : this.readFrom(sessionId, link, readProjectModel, folder, true);
-    if (!exercised545) {
-      exercised545 = true;
-      exercisedLine('EXERCISED #545 a 3D model file read for the file viewer');
-    }
     return model;
   }
 
@@ -6175,6 +6204,7 @@ function projectInfo(p: StoredProject): ProjectInfo {
     tickets: c.tickets ?? null,
     questionTiers: tiersOf(c.questionTiers),
     chatColours: c.chatColours !== false,
+    postMergeAnswers: c.postMergeAnswers === true,
     extraFolders: c.runner === 'local' ? c.extraFolders ?? [] : [],
     workflow: c.workflow ?? null,
     followFlow: c.followFlow !== false,
