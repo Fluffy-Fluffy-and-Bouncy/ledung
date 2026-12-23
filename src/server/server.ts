@@ -447,9 +447,9 @@ export class LedungServer {
     };
   }
 
-  /** This computer's display name: its computer tab's, else the first part of its public name. */
-  computerName(): string {
-    return this.computers().find((c) => c.here)?.name ?? this.publicName?.split('.')[0] ?? 'Ledung';
+  /** This computer's display name: its computer tab's, else the first part of its public name, else `none`. */
+  computerName(none = 'Ledung'): string {
+    return this.computers().find((c) => c.here)?.name ?? this.publicName?.split('.')[0] ?? none;
   }
 
   /** The usage key of the first linked computer that has one (issue #363); null: none has, or none answered. */

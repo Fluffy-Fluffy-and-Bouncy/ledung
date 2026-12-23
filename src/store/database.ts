@@ -1063,6 +1063,18 @@ const MIGRATIONS: Migration[] = [
     status TEXT NOT NULL DEFAULT 'pending',
     created_at INTEGER NOT NULL
   )`,
+  // The person's answers to merge questions that Ledung posts on the pull request (issue #794), one row per question so
+  // one answer gives one comment. 'pending' until the pull request is known, 'posting' with what is sent and where, then
+  // 'posted' (its link) or 'failed' (why). A stop leaves the first two, which the next start takes up.
+  `CREATE TABLE IF NOT EXISTS merge_records (
+    question_id INTEGER PRIMARY KEY,
+    status TEXT NOT NULL,
+    pr INTEGER,
+    body TEXT,
+    url TEXT,
+    problem TEXT,
+    at INTEGER NOT NULL
+  )`,
 ];
 
 const UNPRICED_DAILY = `

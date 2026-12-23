@@ -66,14 +66,14 @@ export function parseRemoteUrl(url: string, enterpriseHosts: readonly string[] =
  * Null when that is not a GitHub remote, or when several remotes and none is origin leave it unclear
  * (Project-Ledung#475: a merge the person said yes to runs only there).
  */
-export function projectRepo(state: GitState): { host: string; owner: string; name: string } | null {
+export function projectRepo(state: GitState, enterpriseHosts: readonly string[] = []): { host: string; owner: string; name: string } | null {
   const urls = new Map<string, string>();
   for (const line of state.config.split(/\r?\n/)) {
     const m = /^remote\.(.+)\.url (.+)$/.exec(line.trim());
     if (m) urls.set(m[1]!, m[2]!);
   }
   const url = urls.get('origin') ?? (urls.size === 1 ? [...urls.values()][0]! : '');
-  return parseRemoteUrl(url);
+  return parseRemoteUrl(url, enterpriseHosts);
 }
 
 /** Where to look for the branch's pull request, or why not to: decided from git alone, at no cost (issue #252). */

@@ -119,7 +119,7 @@ test('every setting that opens or loosens something is asked; the rest runs at o
     ['usageStop', { account: 'default', kind: 'seven_day', percent: null }], ['macros', [{ name: 'hi', text: 'hello', chip: true }]],
     ['updateChannel', 'dev'], ['checkIn', true],
     ['project.extraFolders', [base], 'shop'], ['project.projectToolsUnasked', true, 'shop'], ['project.projectSettingsTools', true, 'shop'],
-    ['project.worktreeSetup', 'npm ci', 'shop'],
+    ['project.worktreeSetup', 'npm ci', 'shop'], ['project.postMergeAnswers', true, 'shop'],
   ];
   // A usage stop to remove, first (setting one is not asked).
   assert.equal((await hook({ setting: 'usageStop', value: { account: 'default', kind: 'seven_day', percent: 80 } })).decision, 'allow');
