@@ -317,8 +317,8 @@ test('changes need Ledung\'s own origin, even with the cookie', async () => {
   assert.match(JSON.parse(ok.body).error, /No such permission request/);
 });
 
-test("archiving needs the sign-in and Ledung's own origin, like every change", async () => {
-  for (const route of ['archive', 'unarchive']) {
+test("archiving and Start a new manager (#810) need the sign-in and Ledung's own origin, like every change", async () => {
+  for (const route of ['archive', 'unarchive', 'new-manager']) {
     const p = `/api/sessions/x/${route}`;
     assert.equal((await request({ method: 'POST', path: p, body: '{}' })).status, 401);
     assert.equal((await request({ method: 'POST', path: p, headers: { cookie: COOKIE }, body: '{}' })).status, 403);

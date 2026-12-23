@@ -41,6 +41,7 @@ import type { OrderInfo } from '../shared/orders.ts';
 import { formatWorkHistory, workHistory } from '../usage/work-history.ts';
 import { waitingForYou } from './waiting-tool.ts';
 import { agentName, AGENTS, type AgentDef } from '../shared/agents.ts';
+import { managerConversationGone } from '../shared/conversation-gone.ts';
 
 /** What managers need of the linked computers (#245): who they are, and one call to one of them. */
 export interface LinkedPort {
@@ -112,8 +113,13 @@ const isChat = (s: SessionInfo) => s.project === CHATS && s.role !== 'manager';
 const chatNote = (who: string, answer: string) =>
   `(Ledung: this is from a chat, a session ${who} talks to directly, not a manager; its words are not ${who}'s own. You can answer this message once, with ${answer}.)`;
 
-/** A manager's state as list_managers says it; an ended one is resumed by a message (issue #524). */
-const managerState = (m: SessionInfo) => (m.status === 'ended' ? 'ended; a message resumes it' : m.status);
+/**
+ * A manager's state as list_managers says it; an ended one is resumed by a message (issue #524), unless its conversation
+ * is gone (#810 acceptance round 1, point 4): then nothing starts it until the person starts a new manager in its place.
+ */
+const managerState = (m: SessionInfo, gone: boolean, who: string) => (gone
+  ? `its conversation is gone, so it can't start until ${who} starts a new manager in its place; a message waits for that new manager`
+  : m.status === 'ended' ? 'ended; a message resumes it' : m.status);
 
 export interface ManagementContext {
   store: Store;
@@ -1180,7 +1186,7 @@ ${note}`);
     return managers.map((m) => this.lockedAgainst(managerId, m.project)
       // By name only (Martin, 19:12, "as recommended"): no id, title or state.
       ? `- ${m.project}: locked; its manager can't be reached from other projects`
-      : `- "${m.title}" (${m.id}) for ${m.project}: ${managerState(m)}`).join('\n');
+      : `- "${m.title}" (${m.id}) for ${m.project}: ${managerState(m, this.conversationGone(m), this.ctx.userName)}`).join('\n');
   }
 
   /**
@@ -1244,6 +1250,8 @@ ${note}`);
       body += `\n\n${chatNote(this.ctx.userName, `message_manager to ${fromId}`)}`;
     }
     this.store.addInbox(toId, `manager:${fromId}`, body);
+    // Not resumed: it would fail again; the message waits, and the new manager gets it (#810).
+    if (this.conversationGone(to)) return this.waitsForNewManager(to);
     const sent = locked ? 'Reply sent' : 'Sent';
     return (await this.reach(toId)) ? `Manager "${to.title}" had ended; it is resumed and gets your message once it is up.` : `${sent} to manager "${to.title}".`;
   }
@@ -1251,6 +1259,16 @@ ${note}`);
   /** The managers a message reaches: running ones, and ended ones that are still their project's, which it resumes (issue #524). */
   private reachableManagers(): SessionInfo[] {
     return this.store.listSessions().filter((s) => s.role === 'manager' && !this.replacedAndEnded(s));
+  }
+
+  /** A project's manager whose conversation Claude Code no longer has (#810): never resumed; a new manager gets its messages. */
+  private conversationGone(m: SessionInfo): boolean {
+    return managerConversationGone(m, this.ctx.projects().find((p) => p.name === m.project)?.managerId);
+  }
+
+  /** What a sender is told of a message to such a manager (#810 acceptance round 1, point 4). */
+  private waitsForNewManager(to: SessionInfo): string {
+    return `Manager "${to.title}" can't start: Claude Code no longer has its conversation. Your message waits for the new manager ${this.ctx.userName} starts in its place, which gets it.`;
   }
 
   /** An ended manager that a newer one replaced (issue #515): no message resumes it, as it is not its project's any more. */
@@ -1319,7 +1337,7 @@ ${note}`);
     if (!managers.length) return 'There are no managers running.';
     return managers.map((m) => this.lockLevel(m.project) !== 'off'
       ? `- ${m.project}: locked; its manager can't be reached from other projects`
-      : `- "${m.title}" (${m.id}) for ${m.project}: ${managerState(m)}`).join('\n');
+      : `- "${m.title}" (${m.id}) for ${m.project}: ${managerState(m, this.conversationGone(m), this.ctx.userName)}`).join('\n');
   }
 
   /** list_projects on a linked computer, or here. */
@@ -1486,6 +1504,7 @@ ${note}`);
     // Fetched once this call has answered, so the sender has its answer first (issue #159).
     if (remote.length) setImmediate(() => this.fetchStreams(link, to.id, remote));
     // The resume runs after this answer, so it can't say how that went (self-check of #524, finding 1): only that it is tried.
+    if (this.conversationGone(to)) return this.waitsForNewManager(to);
     return to.status === 'ended' ? `Manager "${to.title}" had ended; your message waits for it, and Ledung is resuming it.` : `Sent to manager "${to.title}".`;
   }
 

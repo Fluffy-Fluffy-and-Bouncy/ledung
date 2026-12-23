@@ -1,4 +1,4 @@
-import { test } from 'node:test';
+import { mock, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { openDatabase } from '../src/store/database.ts';
 import { Store } from '../src/store/store.ts';
@@ -170,4 +170,21 @@ test("#232: the word hooks' queries read one session's user messages since a tim
   assert.deepEqual(got.map((q) => q.id), [open1.id, open2.id, closed.id]);
   assert.ok(!got.some((q) => q.id === plain.id));
   assert.equal(got[2]!.details!.refusal!.toolUseId, 't1');
+});
+
+test('#810: messages and inbox items saved in the same millisecond keep the order they were saved in', () => {
+  const store = freshStore();
+  store.createSession({ id: 's1', project: 'p', runner: 'local', title: 'New session', parentId: null, permissionMode: 'default' });
+  const frozen = Date.now();
+  const clock = mock.method(Date, 'now', () => frozen);
+  try {
+    const a = store.addMessage('s1', 'user', { text: 'first' });
+    const b = store.addInbox('s1', 'manager:boss', 'second');
+    const c = store.addMessage('s1', 'user', { text: 'third' });
+    const d = store.addInbox('s1', 'ledung', 'fourth');
+    assert.ok(a.at < b.createdAt && b.createdAt < c.at && c.at < d.createdAt, 'each after the one before, across both tables');
+    assert.ok(a.at >= frozen, 'never earlier than now');
+  } finally {
+    clock.mock.restore();
+  }
 });

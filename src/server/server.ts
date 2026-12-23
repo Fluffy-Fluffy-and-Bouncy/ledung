@@ -2974,6 +2974,10 @@ export class LedungServer {
         return manager.stop(id);
       case 'POST sessions/:id/resume':
         return manager.resume(id);
+      // Start a new manager in place of one whose conversation is gone (#810): a manager's, so the page key too.
+      case 'POST sessions/:id/new-manager':
+        this.requirePageForManager(req, id);
+        return manager.newManager(id);
       case 'POST sessions/:id/archive':
         return manager.archive(id);
       case 'POST sessions/:id/unarchive':

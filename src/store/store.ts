@@ -102,6 +102,7 @@ function toSession(r: Row): SessionInfo {
     accountSwitch: r.account_switch ? JSON.parse(r.account_switch) : null,
     accountChosen: !!r.account_chosen,
     refusedCalls: Number(r.refused_calls ?? 0),
+    replacedBy: r.replaced_by ?? null,
   };
 }
 
@@ -224,6 +225,18 @@ export class Store {
     this.db = db;
   }
 
+  private lastSaved = 0;
+
+  /**
+   * The time a message or an inbox item is saved at: now, but always after the last one this store saved, so two saved in
+   * the same millisecond keep the order they were saved in. The new manager in place of one whose conversation is gone
+   * gets inbox items and the person's messages, from two tables, merged by this time (#810, acceptance round 2).
+   */
+  private saveTime(): number {
+    this.lastSaved = Math.max(Date.now(), this.lastSaved + 1);
+    return this.lastSaved;
+  }
+
   /** A locked secret's exact value becomes 🔑name in everything stored (issue #468); none set: unchanged. */
   private blank: { text: (s: string) => string; deep: <T>(data: T) => T } = { text: (s) => s, deep: (d) => d };
 
@@ -277,7 +290,7 @@ export class Store {
     id: string,
     fields: Partial<Pick<SessionInfo,
       'status' | 'title' | 'permissionMode' | 'claudeSessionId' | 'threadId' | 'model' | 'claudeVersion' | 'claudeProgram' | 'cwd' | 'endedAt' | 'endReason' | 'branch' | 'contextTokens' | 'contextWindow' | 'pr'
-      | 'priority' | 'priorityNote' | 'paused' | 'queuedAt' | 'account' | 'archivedAt' | 'clearDue' | 'clearKind' | 'clearedAt' | 'compacting' | 'runBlock' | 'requestedModel' | 'requestedEffort' | 'effort' | 'accountSwitch' | 'accountChosen' | 'refusedCalls'>>,
+      | 'priority' | 'priorityNote' | 'paused' | 'queuedAt' | 'account' | 'archivedAt' | 'clearDue' | 'clearKind' | 'clearedAt' | 'compacting' | 'runBlock' | 'requestedModel' | 'requestedEffort' | 'effort' | 'accountSwitch' | 'accountChosen' | 'refusedCalls' | 'replacedBy'>>,
   ): void {
     const columns: Record<string, string> = {
       pr: 'pr',
@@ -292,6 +305,7 @@ export class Store {
       accountSwitch: 'account_switch',
       accountChosen: 'account_chosen',
       refusedCalls: 'refused_calls',
+      replacedBy: 'replaced_by',
       priorityNote: 'priority_note',
       paused: 'paused',
       queuedAt: 'queued_at',
@@ -440,7 +454,7 @@ export class Store {
     }
   }
 
-  addMessage(sessionId: string, kind: StoredMessage['kind'], data: unknown, at = Date.now()): StoredMessage {
+  addMessage(sessionId: string, kind: StoredMessage['kind'], data: unknown, at = this.saveTime()): StoredMessage {
     const r = this.db
       .prepare('INSERT INTO messages (session_id, at, kind, data) VALUES (?, ?, ?, ?) RETURNING *')
       .get(sessionId, at, kind, this.json(data));
@@ -897,7 +911,7 @@ export class Store {
   addInbox(sessionId: string, source: string, text: string): InboxItem {
     const r = this.db
       .prepare('INSERT INTO inbox (session_id, created_at, source, text) VALUES (?, ?, ?, ?) RETURNING *')
-      .get(sessionId, Date.now(), source, this.blank.text(text)) as Record<string, any>;
+      .get(sessionId, this.saveTime(), source, this.blank.text(text)) as Record<string, any>;
     return { id: Number(r.id), sessionId: r.session_id, createdAt: Number(r.created_at), source: r.source, text: r.text };
   }
 
@@ -919,6 +933,27 @@ export class Store {
   /** Hands a session's waiting inbox items to another, in their order (issue #514: a fresh manager gets a dead one's). */
   moveInbox(fromId: string, toId: string): number {
     return Number(this.db.prepare('UPDATE inbox SET session_id = ? WHERE session_id = ? AND delivered_at IS NULL').run(toId, fromId).changes);
+  }
+
+  /** Inbox items handed to a session after `since` (ms), in their order: what failed resumes took (#810). */
+  inboxDeliveredAfter(sessionId: string, since: number): InboxItem[] {
+    return (this.db.prepare('SELECT * FROM inbox WHERE session_id = ? AND delivered_at IS NOT NULL AND delivered_at > ? ORDER BY id').all(sessionId, since) as Record<string, any>[])
+      .map((r) => ({ id: Number(r.id), sessionId: r.session_id, createdAt: Number(r.created_at), source: r.source, text: r.text }));
+  }
+
+  /**
+   * The session's last message from Claude (its words or a turn's result), the last point its conversation was read
+   * (#810). Not an error result: a resume Claude Code refused for want of the conversation gives one, with nothing read.
+   */
+  lastReadPoint(sessionId: string): { id: number; at: number } | null {
+    const r = this.db.prepare(`SELECT id, at FROM messages WHERE session_id = ? AND kind = 'sdk' AND (data LIKE '{"type":"assistant"%' OR (data LIKE '{"type":"result"%' AND json_extract(data, '$.is_error') IS NOT 1)) ORDER BY id DESC LIMIT 1`).get(sessionId) as Row | undefined;
+    return r ? { id: Number(r.id), at: Number(r.at) } : null;
+  }
+
+  /** The person's own messages in a session's history after message `afterId` (not Ledung's deliveries), oldest first (#810). */
+  personMessagesAfter(sessionId: string, afterId: number): StoredMessage[] {
+    return this.db.prepare(`SELECT * FROM messages WHERE session_id = ? AND id > ? AND kind = 'user' ORDER BY id`).all(sessionId, afterId).map(toMessage)
+      .filter((m) => !m.data?.from);
   }
 
   markInboxDelivered(ids: number[]): void {
@@ -1125,10 +1160,11 @@ export class Store {
    * verbatim by a manager. `here`: the user answered on this computer, not through the public name (issue #263).
    * Returns false if the question was no longer open.
    */
+  /** answered_at is a save time (saveTime), so a new manager gets answers and messages in the order they came (#810). */
   answerQuestion(id: number, answer: string, by: string, forwardedFrom: number | null = null, here = false, parts: AnswerParts | null = null): boolean {
     const r = this.db
       .prepare(`UPDATE questions SET status = 'answered', answer = ?, answered_at = ?, answered_by = ?, forwarded_from = ?, answered_here = ?, answer_parts = ? WHERE id = ? AND status = 'open'`)
-      .run(this.blank.text(answer), Date.now(), by, forwardedFrom, here ? 1 : 0, parts ? this.json(parts) : null, id);
+      .run(this.blank.text(answer), this.saveTime(), by, forwardedFrom, here ? 1 : 0, parts ? this.json(parts) : null, id);
     if (Number(r.changes) === 1) this.dropRequestDraft(id);
     return Number(r.changes) === 1;
   }
@@ -1286,6 +1322,28 @@ export class Store {
       .prepare(`SELECT * FROM questions WHERE session_id = ? AND status = 'answered' AND delivered_at IS NULL ORDER BY answered_at`)
       .all(sessionId)
       .map(toQuestion);
+  }
+
+  /**
+   * A session's answered questions whose answers it may never have read (#810, code review): answered after `since`
+   * (its last reply), delivered or not, and any still waiting. Oldest first.
+   */
+  answersAfter(sessionId: string, since: number): QuestionInfo[] {
+    return this.db
+      .prepare(`SELECT * FROM questions WHERE session_id = ? AND status = 'answered' AND (answered_at > ? OR delivered_at IS NULL) ORDER BY answered_at, id`)
+      .all(sessionId, since)
+      .map(toQuestion);
+  }
+
+  /**
+   * A replaced manager's open questions go to the one in its place (#810, code review): those it asked, and those
+   * addressed to it. Returns the ids moved.
+   */
+  moveOpenQuestions(fromId: string, toId: string): number[] {
+    const ids = (this.db.prepare(`SELECT id FROM questions WHERE status = 'open' AND (session_id = ? OR addressed_to = ?) ORDER BY id`).all(fromId, fromId) as { id: number }[]).map((r) => Number(r.id));
+    this.db.prepare(`UPDATE questions SET session_id = ? WHERE status = 'open' AND session_id = ?`).run(toId, fromId);
+    this.db.prepare(`UPDATE questions SET addressed_to = ? WHERE status = 'open' AND addressed_to = ?`).run(toId, fromId);
+    return ids;
   }
 
   markDelivered(ids: number[]): void {

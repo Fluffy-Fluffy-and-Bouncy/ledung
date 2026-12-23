@@ -1075,6 +1075,13 @@ const MIGRATIONS: Migration[] = [
     problem TEXT,
     at INTEGER NOT NULL
   )`,
+  // A manager replaced by a new one because Claude Code no longer had its conversation (#810, code review): the new
+  // one's id. Nothing resumes it again, and what is sent to it is pointed at the new one. Null: not replaced that way.
+  // Only when missing: tests wind a database back and start it again.
+  (db) => {
+    const sessions = db.prepare('PRAGMA table_info(sessions)').all() as { name: string }[];
+    if (!sessions.some((c) => c.name === 'replaced_by')) db.exec('ALTER TABLE sessions ADD COLUMN replaced_by TEXT');
+  },
 ];
 
 const UNPRICED_DAILY = `

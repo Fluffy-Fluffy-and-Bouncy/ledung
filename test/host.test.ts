@@ -45,11 +45,11 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
 `);
 
 let counter = 0;
-function startTestHost(graceMs = 60000): { spec: HostSpec; file: string; exited: Promise<number | null> } {
+function startTestHost(graceMs = 60000, program = fake): { spec: HostSpec; file: string; exited: Promise<number | null> } {
   const sessionId = `test-${process.pid}-${++counter}`;
   const spec: HostSpec = {
     sessionId, pipe: pipePath(sessionId), graceMs, logFile: path.join(dir, `${sessionId}.log`),
-    command: process.execPath, args: [fake], stop: { kind: 'local' }, secret: `secret-${sessionId}`,
+    command: process.execPath, args: [program], stop: { kind: 'local' }, secret: `secret-${sessionId}`,
   };
   const file = path.join(dir, `${sessionId}.json`);
   fs.writeFileSync(file, JSON.stringify(spec));
@@ -216,6 +216,30 @@ test('stop ends Claude Code and the host, and removes the host record', async ()
   assert.equal(JSON.parse(exit.slice(8)).code, 0);
   assert.equal(await exited, 0);
   assert.equal(fs.existsSync(file), false);
+});
+
+// Claude Code refusing a resume (#810): it says why on stderr and exits, while Ledung is still writing to it.
+const refusing = path.join(dir, 'refusing-claude.mjs');
+fs.writeFileSync(refusing, `
+// It goes once Ledung's first words reach it, so Ledung is connected and still writing.
+process.stdin.once('data', () => process.stderr.write('No conversation found with session ID: 0b6f5a7e-1111-4222-8333-944455556666\\n', () => process.exit(1)));
+`);
+
+test("Claude Code that exits at once while Ledung writes to it: the host reports its exit and stderr, not a crash (#810)", async () => {
+  const { spec, exited } = startTestHost(60000, refusing);
+  const a = await connect(spec.pipe, 0);
+  // What Ledung writes after a resume (the SDK's initialize, the person's message), into a Claude Code that is gone.
+  // Large and until it has gone, so a write is still under way as it exits: Node reports that as an error on Claude Code's
+  // input ("write EOF" in the try-out, EPIPE elsewhere), which had no handler and ended the host before it said why.
+  const big = 'x'.repeat(200_000);
+  for (let i = 0; i < 2000 && !a.lines.some((l) => l.startsWith('#exited ')); i++) {
+    a.send(JSON.stringify({ cmd: 'echo', text: big }));
+    await new Promise((r) => setTimeout(r, 1));
+  }
+  const exit = await a.waitFor((l) => l.startsWith('#exited '), STOP_MS);
+  assert.equal(JSON.parse(exit.slice(8)).code, 1);
+  assert.match(JSON.parse(exit.slice(8)).stderr, /No conversation found with session ID/);
+  assert.equal(await exited, 0, 'the host ends by itself, not on an uncaught error');
 });
 
 test('stops the session by itself when no Ledung comes back within the grace time', async () => {
