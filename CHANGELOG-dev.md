@@ -9,6 +9,9 @@ together, are in [CHANGELOG.md](CHANGELOG.md). Online: https://projectledung.com
 ([docs/changes/README.md](docs/changes/README.md)); `npm run publish:dev` and `npm run publish:public` fold them in
 here under the version they publish, and push the result to main.
 
+## v7.21 — 2026-12-23 01:12 CET
+- A 3D model file (STL, 3MF, OBJ, GLB or glTF) linked in a chat or picked in the Files pane opens in 3D in the side panel, on a phone too: drag to turn it, scroll or pinch to zoom, right-drag or two fingers to move it, Reset view to start again. Its size and triangle count are under it; files up to 50 MB (#545)
+
 ## v7.20 — 2026-12-22 23:42 CET
 - A manager whose project may change workflow settings can also read and set a project's model and its manager's model, by short name or full model ID (#788)
 - The usage page prices Claude Opus 5.6 and Sonnet 5.6 calls, and its charts colour them first among the Opus and Sonnet models (#785)
