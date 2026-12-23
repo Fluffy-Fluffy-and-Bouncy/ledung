@@ -244,7 +244,6 @@ export function resumedState(info: SessionInfo): {
 let exercised425 = false;
 let exercised96 = false;
 let exercised160 = false;
-let exercised545 = false;
 
 /** How long the sidebar's read of which projects have a flow waits for one project (a container's docker exec). */
 const WORKFLOWS_READ_MS = 5000;
@@ -5162,10 +5161,6 @@ ${firstMessage}`);
     const model = project.runner === 'docker'
       ? await this.fromContainer(() => readContainerModel(this.containerAccess(project), root, link))
       : this.readFrom(sessionId, link, readProjectModel, folder, true);
-    if (!exercised545) {
-      exercised545 = true;
-      exercisedLine('EXERCISED #545 a 3D model file read for the file viewer');
-    }
     return model;
   }
 
