@@ -12,7 +12,7 @@ You write the part as **OpenSCAD** code with its sizes as named values, export *
 Look, in this order, and use the first that prints a version (the text counts, not the exit code: a working one may exit with 7; Git Bash or any Unix shell; `~` is the home folder on Windows too):
 
 1. `node ~/.openscad-cli/openscad.cjs --version` (what this skill installs)
-2. `openscad --version` (the person's own)
+2. `openscad --version` (the person's own), or their app, which is often not on the PATH: `/Applications/OpenSCAD*.app/Contents/MacOS/OpenSCAD` on macOS, `"/c/Program Files/OpenSCAD/openscad.com"` on Windows
 
 Neither works: **stop and ask before you install anything**, even if you could do it unasked. Ask with `ask_user` if you have it, else in your reply, and end your turn. You may write the code file meanwhile. Say:
 
@@ -79,7 +79,7 @@ color("orange")
 - A part of several pieces is shown **put together**, so the viewer's size line is the size asked for; the `print` value lays the pieces out for printing.
 - Each piece is one top-level statement with its own `color()`: it is then a part of its own in the file.
 - A cut goes past the face it opens; two joined shapes overlap by `e`. A shared face leaves a skin or an unclosed solid.
-- Round: `$fn = 96;` for smooth circles. Rounded upright corners: `linear_extrude(h) offset(r = r) offset(delta = -r) square([x, y]);`. A round hole prints a little tight: add 0.2 to 0.4 mm and say so.
+- Round: `$fn = 96;` for smooth circles. Rounded upright corners: `linear_extrude(h) offset(r = r) offset(delta = -r) square([x, y]);`. Every edge rounded: `hull()` of a `sphere(r)` in each corner, not `minkowski()`, which is slow; it comes out about 0.01 mm short, which is fine. A round hole prints a little tight: add 0.2 to 0.4 mm and say so.
 - Text needs a font file: copy one the person may use beside the code, `use <Font.ttf>`, then `text("…", font = "Font Name")`.
 - For printing, walls under 1.2 mm are weak and overhangs past 45° need support: say so when it applies, but build what was asked.
 
@@ -92,9 +92,9 @@ node ~/.openscad-cli/openscad.cjs --enable=lazy-union -o models/box-v1.3mf model
 ```
 
 - **3MF, one file, always**, also when the part is for printing: it carries the unit, the colours and each piece as its own part, slicers read it, and the viewer shows the whole at the size asked for. **STL** only when the person says STL, and then beside the 3MF: it has no unit or colours, so export each piece to its own file.
-- `--enable=lazy-union` keeps the pieces apart. An older OpenSCAD of the person's own may not know it: leave it out.
+- `--enable=lazy-union` keeps the pieces apart. **Never leave it out**: the box and its lid would become one sealed solid. An OpenSCAD of the person's own that doesn't know it is too old for this: ask to install the build in step 1 beside it.
 - **A new file name for every export** (`box-v1`, `box-v2`, …): a viewer already open on a file does not load it again, and the last version stays to compare with. The `.scad` keeps its name.
-- A non-zero exit, `ERROR` or `WARNING` is a fault in the code: fix it before going on. The line about localization is harmless.
+- A non-zero exit is a fault in the code: fix it. So, nearly always, is an `ERROR` or `WARNING`: read it, and go on only when it says OpenSCAD fell back to another way and the measuring below comes out right. The line about localization is harmless.
 - For printing, add `-D print=true` and a name of its own (`models/box-v1-print.3mf`).
 
 ## 4. Measure the file before you link it
@@ -105,11 +105,11 @@ node "${CLAUDE_SKILL_DIR}/check-model.mjs" models/box-v1.3mf --along x y=20 z=10
 
 It reads the exported file, not the code: the whole size, each part's size, whether each part is closed (printable), and with `--along` the material on a line through it, which is how you measure a wall, here from side to side at y = 20, z = 10. Give `--along` once per line; pick places that miss holes and the lid's lip.
 
-Link the file only when the size is what was asked, every part says `closed`, and each wall or hole the person named measures right. Otherwise fix the code and export again.
+Link the file only when the size is what was asked, the number of parts is the number of pieces, every part says `closed`, and each wall or hole the person named measures right. Otherwise fix the code and export again.
 
 ## 5. Link it
 
-A Markdown link with the path **from the session's folder**, the one you ran the export from: `[box-v1.3mf](models/box-v1.3mf)`. Not from the top of a git repository around it, and not a full path: such a link doesn't open. In a few lines: the link, the measured outer size and the named sizes, what you chose yourself, and the code file. Offer the printing file; don't list every value.
+A Markdown link with the path **from the folder you started in**: `[box-v1.3mf](models/box-v1.3mf)`. Not from the top of a git repository around it, and not a full path (on Windows it doesn't open). If you moved into a worktree inside that folder, the path begins with the worktree's: `.claude/worktrees/<name>/models/box-v1.3mf`. In a few lines: the link, the measured outer size and the named sizes, what you chose yourself, and the code file. Offer the printing file; don't list every value.
 
 ## When they ask for a change
 
