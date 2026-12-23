@@ -108,6 +108,8 @@ let kindDroppedExercised = false;
 let byHandExercised = false;
 /** The EXERCISED line of issue #150, once per run. */
 let subagentGrantExercised = false;
+/** The EXERCISED line of issue #799, once per run. */
+let exercised799 = false;
 /** A merge by GitHub's CLI (sensitive-suggestions.ts): a Codex manager's is never judged (#606). */
 const MERGE_RE = new RegExp(MERGE_PATTERN);
 /** The stale-tools note for a Codex worker (#606): Codex takes tools only when a thread starts, so a resume can't help. */
@@ -2175,6 +2177,10 @@ export class Session {
           }
           const i = input as { tool_name?: string; tool_input?: unknown };
           const toolName = i.tool_name ?? '';
+          if (toolName === 'Skill' && !exercised799 && /(^|:)3d-model$/.test(String((i.tool_input as { skill?: unknown } | undefined)?.skill ?? ''))) {
+            exercised799 = true;
+            exercisedLine("EXERCISED #799 a session loaded Ledung's 3d-model skill");
+          }
           // Its locked secrets' files, written again if something removed them, before the command sources them (#337).
           if (SHELL_TOOLS.includes(toolName)) await this.secretsBeforeCommand(toolUseId);
           // Resource limits: no shell call is refused or held by its command's name (issue #500, Simon 2026-11-23, "Go with
