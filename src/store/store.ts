@@ -102,6 +102,7 @@ function toSession(r: Row): SessionInfo {
     accountSwitch: r.account_switch ? JSON.parse(r.account_switch) : null,
     accountChosen: !!r.account_chosen,
     refusedCalls: Number(r.refused_calls ?? 0),
+    replacedBy: r.replaced_by ?? null,
   };
 }
 
@@ -289,7 +290,7 @@ export class Store {
     id: string,
     fields: Partial<Pick<SessionInfo,
       'status' | 'title' | 'permissionMode' | 'claudeSessionId' | 'threadId' | 'model' | 'claudeVersion' | 'claudeProgram' | 'cwd' | 'endedAt' | 'endReason' | 'branch' | 'contextTokens' | 'contextWindow' | 'pr'
-      | 'priority' | 'priorityNote' | 'paused' | 'queuedAt' | 'account' | 'archivedAt' | 'clearDue' | 'clearKind' | 'clearedAt' | 'compacting' | 'runBlock' | 'requestedModel' | 'requestedEffort' | 'effort' | 'accountSwitch' | 'accountChosen' | 'refusedCalls'>>,
+      | 'priority' | 'priorityNote' | 'paused' | 'queuedAt' | 'account' | 'archivedAt' | 'clearDue' | 'clearKind' | 'clearedAt' | 'compacting' | 'runBlock' | 'requestedModel' | 'requestedEffort' | 'effort' | 'accountSwitch' | 'accountChosen' | 'refusedCalls' | 'replacedBy'>>,
   ): void {
     const columns: Record<string, string> = {
       pr: 'pr',
@@ -304,6 +305,7 @@ export class Store {
       accountSwitch: 'account_switch',
       accountChosen: 'account_chosen',
       refusedCalls: 'refused_calls',
+      replacedBy: 'replaced_by',
       priorityNote: 'priority_note',
       paused: 'paused',
       queuedAt: 'queued_at',
@@ -1158,10 +1160,11 @@ export class Store {
    * verbatim by a manager. `here`: the user answered on this computer, not through the public name (issue #263).
    * Returns false if the question was no longer open.
    */
+  /** answered_at is a save time (saveTime), so a new manager gets answers and messages in the order they came (#810). */
   answerQuestion(id: number, answer: string, by: string, forwardedFrom: number | null = null, here = false, parts: AnswerParts | null = null): boolean {
     const r = this.db
       .prepare(`UPDATE questions SET status = 'answered', answer = ?, answered_at = ?, answered_by = ?, forwarded_from = ?, answered_here = ?, answer_parts = ? WHERE id = ? AND status = 'open'`)
-      .run(this.blank.text(answer), Date.now(), by, forwardedFrom, here ? 1 : 0, parts ? this.json(parts) : null, id);
+      .run(this.blank.text(answer), this.saveTime(), by, forwardedFrom, here ? 1 : 0, parts ? this.json(parts) : null, id);
     if (Number(r.changes) === 1) this.dropRequestDraft(id);
     return Number(r.changes) === 1;
   }
@@ -1319,6 +1322,28 @@ export class Store {
       .prepare(`SELECT * FROM questions WHERE session_id = ? AND status = 'answered' AND delivered_at IS NULL ORDER BY answered_at`)
       .all(sessionId)
       .map(toQuestion);
+  }
+
+  /**
+   * A session's answered questions whose answers it may never have read (#810, code review): answered after `since`
+   * (its last reply), delivered or not, and any still waiting. Oldest first.
+   */
+  answersAfter(sessionId: string, since: number): QuestionInfo[] {
+    return this.db
+      .prepare(`SELECT * FROM questions WHERE session_id = ? AND status = 'answered' AND (answered_at > ? OR delivered_at IS NULL) ORDER BY answered_at, id`)
+      .all(sessionId, since)
+      .map(toQuestion);
+  }
+
+  /**
+   * A replaced manager's open questions go to the one in its place (#810, code review): those it asked, and those
+   * addressed to it. Returns the ids moved.
+   */
+  moveOpenQuestions(fromId: string, toId: string): number[] {
+    const ids = (this.db.prepare(`SELECT id FROM questions WHERE status = 'open' AND (session_id = ? OR addressed_to = ?) ORDER BY id`).all(fromId, fromId) as { id: number }[]).map((r) => Number(r.id));
+    this.db.prepare(`UPDATE questions SET session_id = ? WHERE status = 'open' AND session_id = ?`).run(toId, fromId);
+    this.db.prepare(`UPDATE questions SET addressed_to = ? WHERE status = 'open' AND addressed_to = ?`).run(toId, fromId);
+    return ids;
   }
 
   markDelivered(ids: number[]): void {

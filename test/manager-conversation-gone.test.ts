@@ -19,6 +19,7 @@ import { Store } from '../src/store/store.ts';
 import { managerConversationGone } from '../src/shared/conversation-gone.ts';
 import { CHATS, HELPER } from '../src/shared/protocol.ts';
 import { isLocked } from '../src/projects/lockdown.ts';
+import { composerClosed } from '../web/src/accountSwitch.ts';
 import { removeTemp } from './temp.ts';
 import { refuseRealSignInStores } from './signin-stores.ts';
 
@@ -45,6 +46,7 @@ Session.prototype.start = async function (this: Session) {
     const conv = s.resume;
     setTimeout(() => {
       s.store.markInboxDelivered(s.store.undeliveredInbox(s.id).map((m) => m.id));
+      s.store.markDelivered(s.store.undeliveredAnswers(s.id).map((q) => q.id));
       s.store.setHeldMessages(s.id, []);
       // Claude Code's error result for the refusal (seen in the try-out): no reply, nothing read.
       s.store.addMessage(s.id, 'sdk', { type: 'result', subtype: 'error_during_execution', is_error: true, num_turns: 0 });
@@ -236,6 +238,68 @@ test('#810: a Ledung restart in between loses nothing: the new manager gets what
   const expected = [/^Run run-9 waits at Review\.$/, /never read it:\n\nWhat was the code word\?$/, /never read it:\n\nAfter the restart\.$/, /PEARS-42 from other\./];
   assert.equal(waiting.length, 1 + expected.length);
   expected.forEach((re, i) => assert.match(waiting[i + 1]!.text, re));
+});
+
+test('#810: an answer to the old manager\'s question, taken by a refused resume, reaches the new manager with the question', async () => {
+  gone.add('conv-q');
+  const { store, manager } = await ledung('conv-q');
+  // Answered and read before its last reply: not for the new one.
+  const read = store.createQuestion({ sessionId: 'old', question: 'Which shop?', options: null, addressedTo: 'user' });
+  store.answerQuestion(read.id, 'The corner one.', 'user');
+  store.markDelivered([read.id]);
+  store.addMessage('old', 'sdk', { type: 'assistant', message: { content: [{ type: 'text', text: 'Noted.' }] } });
+  const colour = store.createQuestion({ sessionId: 'old', question: 'Which colour for the sign?', options: null, addressedTo: 'user' });
+  const size = store.createQuestion({ sessionId: 'old', question: 'Which size?', options: null, addressedTo: 'user' });
+  // A late answer: it resumes the old one, whose resume is refused and takes the answer with it.
+  await manager.answerQuestion(colour.id, 'Blue, PLUM-3.');
+  await tick();
+  assert.deepEqual(starts, ['conv-q']);
+  assert.ok(store.getQuestion(colour.id)!.deliveredAt, 'the refused resume took it');
+  await manager.send('old', 'And make it big.', true);
+  const fresh = await manager.newManager('old');
+  const waiting = store.undeliveredInbox(fresh.id);
+  assert.match(waiting[0]!.text, /2 messages sent to it/);
+  assert.equal(waiting.length, 3);
+  assert.equal(waiting[1]!.source, 'ledung', 'Ledung\'s, quoted: not an answer to a question of the new one\'s');
+  assert.match(waiting[1]!.text, new RegExp(`^Simon answered the previous manager's question #${colour.id} \\(.+\\), which it never read\\. The question was:\n\nWhich colour for the sign\\?\n\nThe answer:\n\nBlue, PLUM-3\\.$`));
+  assert.match(waiting[2]!.text, /never read it:\n\nAnd make it big\.$/, 'in the order given');
+  assert.doesNotMatch(waiting.map((m) => m.text).join('\n'), /corner one/, 'not an answer it read');
+  // Its open question is the new one's now: the answer goes to a manager that runs, as its own question.
+  assert.equal(store.getQuestion(size.id)!.sessionId, fresh.id);
+  await manager.answerQuestion(size.id, 'Large.');
+  assert.deepEqual(store.undeliveredAnswers(fresh.id).map((q) => q.id), [size.id]);
+  assert.deepEqual(starts.filter((c) => c === 'conv-q'), ['conv-q'], 'the old one never tried again');
+});
+
+test('#810: the replaced manager takes nothing more: no resume, writing to it points at the new one, its box is closed', async () => {
+  gone.add('conv-x');
+  const { store, manager } = await ledung('conv-x');
+  await failedResume(manager, 'Are you there?');
+  const fresh = await manager.newManager('old');
+  const old = store.getSession('old')!;
+  assert.equal(old.replacedBy, fresh.id, 'marked as replaced because its conversation was gone');
+  assert.equal(composerClosed(old), true, 'the page closes its message box');
+  const before = starts.length;
+  for (const error of [
+    await refused(manager.send('old', 'Hello again?', true)),
+    await refused(manager.resume('old')),
+    await refused(manager.resumeIfEnded('old')),
+    // An account switch's resume too: there is a new manager in its place now.
+    await refused(manager.resume('old', { account: null })),
+  ]) {
+    assert.match(error!, /This manager was replaced by "Shop boss" because Claude Code no longer has its conversation/);
+    assert.match(error!, /Write to the new manager instead/);
+  }
+  assert.equal(starts.length, before, 'nothing started');
+  assert.doesNotMatch(store.listMessages('old').map((m) => m.data?.text ?? '').join('\n'), /Hello again/, 'not kept where nobody reads it');
+  // What still comes for it (a session's report to its manager) goes on to the new one.
+  store.addInbox('old', 'manager:worker', 'Report: done.');
+  (manager as unknown as { wakeUp(id: string): void }).wakeUp('old');
+  assert.deepEqual(store.undeliveredInbox('old'), []);
+  assert.equal(store.undeliveredInbox(fresh.id).at(-1)!.text, 'Report: done.');
+  // Kept over a restart: the mark is in the store.
+  const again = open(store);
+  assert.match((await refused(again.manager.resume('old')))!, /was replaced/);
 });
 
 test('#810: two presses at once start one new manager', async () => {

@@ -1700,7 +1700,7 @@ export function SessionView(props: {
             )}
             {controls.header.includes('clear') && <ClearCountdown due={session.clearDue!} restart={session.clearKind === 'restart'} onCancel={() => run(() => api.cancelClear(session.id))} />}
             {/* A manager whose conversation is gone isn't resumed: the notice above its box starts a new one (#810). */}
-            {controls.header.includes('resume') && !managerGone && <button className="primary" onClick={() => run(() => api.resume(session.id))}>Resume</button>}
+            {controls.header.includes('resume') && !managerGone && !session.replacedBy && <button className="primary" onClick={() => run(() => api.resume(session.id))}>Resume</button>}
             {controls.header.includes('archive') && (session.archivedAt
               ? <button title="Back into the sidebar, still ended" onClick={() => run(() => api.unarchive(session.id))}>Unarchive</button>
               : <button title="Out of the sidebar, listed under the project's Archived; nothing is deleted" onClick={() => run(() => api.archive(session.id))}>Archive</button>)}
@@ -1778,6 +1778,9 @@ export function SessionView(props: {
               ]} />} />
           {managerGone && (
             <ManagerGoneNotice key={`gone-${session.id}`} session={session} run={run} onOpen={(id) => openView?.(id)} />
+          )}
+          {session.replacedBy && (
+            <ManagerReplacedNotice to={index.byId.get(session.replacedBy) ?? null} onOpen={() => openView?.(session.replacedBy!)} />
           )}
           <Composer session={session} tint={tint} run={run} quoteInto={quoteInto} actionsInto={composerActions} bangShell={ledung.bangShell} managerGone={managerGone} />
         </div>
@@ -2459,6 +2462,19 @@ function ManagerGoneNotice({ session, run, onOpen }: { session: SessionInfo; run
           }
         });
       }}>{starting ? 'Starting…' : 'Start a new manager'}</button>
+    </div>
+  );
+}
+
+/**
+ * A manager replaced because its conversation was gone (#810, code review): its box is closed, and this says where its
+ * messages, answers and open questions went.
+ */
+function ManagerReplacedNotice({ to, onOpen }: { to: SessionInfo | null; onOpen: () => void }) {
+  return (
+    <div className="manager-gone" role="status">
+      <span><strong>This manager was replaced{to ? ` by "${to.title}"` : ''}</strong> because Claude Code no longer has its conversation. The new manager got every message and answer sent to this one since its last reply, and its open questions; write to it instead.</span>
+      <button className="small" onClick={onOpen}>Open the new manager</button>
     </div>
   );
 }

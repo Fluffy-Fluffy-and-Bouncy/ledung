@@ -279,6 +279,11 @@ export interface SessionInfo {
    * person unless the session needs the call. Absent or 0: none.
    */
   refusedCalls?: number;
+  /**
+   * A manager replaced by a new one because Claude Code no longer had its conversation (#810, code review): the new
+   * one's id. It is never resumed, and its message box is closed. Null or absent: not replaced that way.
+   */
+  replacedBy?: string | null;
 }
 
 /**

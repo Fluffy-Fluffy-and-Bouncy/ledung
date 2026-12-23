@@ -32,11 +32,12 @@ export function switchState(s: Pick<SessionInfo, 'accountSwitch' | 'status' | 'a
 }
 
 /**
- * The message box takes nothing: an ended session that can't be resumed, or one stopping, unless it stops for an
+ * The message box takes nothing: an ended session that can't be resumed (or a replaced manager), or one stopping, unless it stops for an
  * account switch: what is sent then waits for it and goes to it on the new account (acceptance round 3 of #395).
  */
-export function composerClosed(session: Pick<SessionInfo, 'status' | 'claudeSessionId' | 'provider' | 'threadId' | 'accountSwitch'>): boolean {
-  return (session.status === 'ended' && !conversationId(session)) || (session.status === 'stopping' && !session.accountSwitch?.underWay);
+export function composerClosed(session: Pick<SessionInfo, 'status' | 'claudeSessionId' | 'provider' | 'threadId' | 'accountSwitch' | 'replacedBy'>): boolean {
+  // A manager a new one replaced because its conversation was gone (#810, code review): never resumed, so it takes nothing.
+  return !!session.replacedBy || (session.status === 'ended' && !conversationId(session)) || (session.status === 'stopping' && !session.accountSwitch?.underWay);
 }
 
 /** The sidebar row's tooltip line for it; empty when there is none. */
