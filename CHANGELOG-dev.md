@@ -9,6 +9,9 @@ together, are in [CHANGELOG.md](CHANGELOG.md). Online: https://projectledung.com
 ([docs/changes/README.md](docs/changes/README.md)); `npm run publish:dev` and `npm run publish:public` fold them in
 here under the version they publish, and push the result to main.
 
+## v7.22 — 2026-12-23 01:57 CET
+- 3D viewer: **Mark a spot** under a model, then click or tap it: that point's position in the file goes into your message as a line of its own, for you to send. ✕ takes a spot and its line away. (#800)
+
 ## v7.21 — 2026-12-23 01:12 CET
 - A 3D model file (STL, 3MF, OBJ, GLB or glTF) linked in a chat or picked in the Files pane opens in 3D in the side panel, on a phone too: drag to turn it, scroll or pinch to zoom, right-drag or two fingers to move it, Reset view to start again. Its size and triangle count are under it; files up to 50 MB (#545)
 
