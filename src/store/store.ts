@@ -921,6 +921,27 @@ export class Store {
     return Number(this.db.prepare('UPDATE inbox SET session_id = ? WHERE session_id = ? AND delivered_at IS NULL').run(toId, fromId).changes);
   }
 
+  /** Inbox items handed to a session after `since` (ms), in their order: what failed resumes took (#810). */
+  inboxDeliveredAfter(sessionId: string, since: number): InboxItem[] {
+    return (this.db.prepare('SELECT * FROM inbox WHERE session_id = ? AND delivered_at IS NOT NULL AND delivered_at > ? ORDER BY id').all(sessionId, since) as Record<string, any>[])
+      .map((r) => ({ id: Number(r.id), sessionId: r.session_id, createdAt: Number(r.created_at), source: r.source, text: r.text }));
+  }
+
+  /**
+   * The session's last message from Claude (its words or a turn's result), the last point its conversation was read
+   * (#810). Not an error result: a resume Claude Code refused for want of the conversation gives one, with nothing read.
+   */
+  lastReadPoint(sessionId: string): { id: number; at: number } | null {
+    const r = this.db.prepare(`SELECT id, at FROM messages WHERE session_id = ? AND kind = 'sdk' AND (data LIKE '{"type":"assistant"%' OR (data LIKE '{"type":"result"%' AND json_extract(data, '$.is_error') IS NOT 1)) ORDER BY id DESC LIMIT 1`).get(sessionId) as Row | undefined;
+    return r ? { id: Number(r.id), at: Number(r.at) } : null;
+  }
+
+  /** The person's own messages in a session's history after message `afterId` (not Ledung's deliveries), oldest first (#810). */
+  personMessagesAfter(sessionId: string, afterId: number): StoredMessage[] {
+    return this.db.prepare(`SELECT * FROM messages WHERE session_id = ? AND id > ? AND kind = 'user' ORDER BY id`).all(sessionId, afterId).map(toMessage)
+      .filter((m) => !m.data?.from);
+  }
+
   markInboxDelivered(ids: number[]): void {
     const now = Date.now();
     for (const id of ids) this.db.prepare('UPDATE inbox SET delivered_at = ? WHERE id = ?').run(now, id);

@@ -454,6 +454,14 @@ export function App() {
   // The list indexed once per change (issue #233): rows, headers and lookups by id read it instead of scanning the list.
   const index = useMemo(() => indexSessions(ledung.sessions), [ledung.sessions]);
   const session = (openId && index.byId.get(openId)) || null;
+  // A project's address (#/p/<name>) is its start page only while it has no manager: once it has one (a new manager in
+  // place of one whose conversation was gone, #810 acceptance round 1, point 6), the address opens that manager's chat.
+  const projectManager = openId?.startsWith('p:') ? ledung.projects.find((p) => p.name === openId.slice(2))?.managerId ?? null : null;
+  const projectManagerShown = !!projectManager && !!index.byId.get(projectManager) && !index.byId.get(projectManager)!.archivedAt;
+  useEffect(() => {
+    if (projectManager && projectManagerShown) reopen(projectManager);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [projectManager, projectManagerShown]);
   // Question links in every Markdown text (issue #782): a click opens the question as a waiting line's Open does.
   const questionRefs = useQuestionRefs(ledung.questions, index.byId, ledung.projects, (id) => open(`q:${id}`));
 
@@ -1484,6 +1492,8 @@ export function SessionView(props: {
   };
   const ended = session.status === 'ended';
   const controls = sessionControls({ ...session, replaced: isReplacedManager(session, ledung.projects) });
+  // A project's manager whose conversation Claude Code no longer has (#810): the notice offers a new one in its place.
+  const managerGone = managerConversationGone(session, ledung.projects.find((p) => p.name === session.project)?.managerId);
   const lock = frameLevel(ledung.projects.find((p) => p.name === session.project));
   // The effort it runs with, beside its model (issue #202).
   const effort = effortShown(session, projectEffort(ledung.projects.find((p) => p.name === session.project), session.role));
@@ -1663,7 +1673,8 @@ export function SessionView(props: {
               <button className="primary" title="Start this turn now, above the limit on working sessions" onClick={() => run(() => api.startNow(session.id))}>Start now</button>
             )}
             {controls.header.includes('clear') && <ClearCountdown due={session.clearDue!} restart={session.clearKind === 'restart'} onCancel={() => run(() => api.cancelClear(session.id))} />}
-            {controls.header.includes('resume') && <button className="primary" onClick={() => run(() => api.resume(session.id))}>Resume</button>}
+            {/* A manager whose conversation is gone isn't resumed: the notice above its box starts a new one (#810). */}
+            {controls.header.includes('resume') && !managerGone && <button className="primary" onClick={() => run(() => api.resume(session.id))}>Resume</button>}
             {controls.header.includes('archive') && (session.archivedAt
               ? <button title="Back into the sidebar, still ended" onClick={() => run(() => api.unarchive(session.id))}>Unarchive</button>
               : <button title="Out of the sidebar, listed under the project's Archived; nothing is deleted" onClick={() => run(() => api.archive(session.id))}>Archive</button>)}
@@ -1738,10 +1749,10 @@ export function SessionView(props: {
                 { id: 'secret', label: '🔑 Lock a secret…', title: `Type or paste it into a masked field; ${assistantName(session)} gets only its name`, disabled: composerClosed(session), onPick: () => composerActions.current?.secret() },
                 { id: 'images', label: '📎 Add images…', title: 'PNG, JPEG, GIF or WebP go as images; any other file is saved in the session\'s folder and its path put in the message (or drop them on the box)', disabled: composerClosed(session), onPick: () => composerActions.current?.images() },
               ]} />} />
-          {managerConversationGone(session, ledung.projects.find((p) => p.name === session.project)?.managerId) && (
-            <ManagerGoneNotice key={session.id} session={session} run={run} onOpen={(id) => openView?.(id)} />
+          {managerGone && (
+            <ManagerGoneNotice key={`gone-${session.id}`} session={session} run={run} onOpen={(id) => openView?.(id)} />
           )}
-          <Composer session={session} tint={tint} run={run} quoteInto={quoteInto} actionsInto={composerActions} bangShell={ledung.bangShell} />
+          <Composer session={session} tint={tint} run={run} quoteInto={quoteInto} actionsInto={composerActions} bangShell={ledung.bangShell} managerGone={managerGone} />
         </div>
         {search && (
           <ChatSearch
@@ -2002,8 +2013,10 @@ function SecretsInMenu({ session, run }: { session: SessionInfo; run: (action: (
 /** What the macros' ＋ menu can ask of the composer (issue #186). */
 type ComposerActions = { secret: () => void; images: () => void } & Pick<SpotBox, 'put' | 'take'>;
 
-function Composer({ session, tint, run, quoteInto, actionsInto, bangShell }: {
+function Composer({ session, tint, run, quoteInto, actionsInto, bangShell, managerGone = false }: {
   session: SessionInfo;
+  /** A manager whose conversation is gone (#810): what is sent waits for the new manager instead of resuming it. */
+  managerGone?: boolean;
   /** The shell a "!" command runs in on this computer (issue #212). */
   bangShell: string;
   /** The name colour of whom you are writing to (issue #133); undefined: the accent, no tint. */
@@ -2300,7 +2313,7 @@ function Composer({ session, tint, run, quoteInto, actionsInto, bangShell }: {
         style={style}
         value={text}
         disabled={ended}
-        placeholder={ended ? 'This session has ended.' : resumable ? 'This session has ended; sending a message resumes it.' : coarsePointer() ? `Message ${to}` : `Message ${to} (Enter to send, Shift+Enter for a new line)`}
+        placeholder={ended ? 'This session has ended.' : managerGone ? 'This manager can\'t be resumed; what you send here waits for the new manager.' : resumable ? 'This session has ended; sending a message resumes it.' : coarsePointer() ? `Message ${to}` : `Message ${to} (Enter to send, Shift+Enter for a new line)`}
         onFocus={() => (lineAt.current = null)}
         onChange={(e) => {
           lineAt.current = null;
@@ -2400,9 +2413,12 @@ function AccountSwitchNotice({ session, run }: { session: SessionInfo; run: (f: 
  */
 function ManagerGoneNotice({ session, run, onOpen }: { session: SessionInfo; run: (f: () => Promise<unknown>) => void; onOpen: (id: string) => void }) {
   const [starting, setStarting] = useState(false);
+  // Where the old chat goes, said for this browser: the sidebar's Archived (N) is off unless switched on (#810 acceptance
+  // round 1, point 5).
+  const [archivedShown] = useArchivedLink();
   return (
     <div className="manager-gone" role="status">
-      <span><strong>{MANAGER_GONE_WORDS}</strong> A new manager keeps its name and gets the messages waiting for it; it starts without this one's context, so it reads the project's notes and its memory first. This chat stays under the project's Archived.</span>
+      <span><strong>{MANAGER_GONE_WORDS}</strong> A new manager keeps its name and gets every message sent to this one since its last reply, including what you write here now; it starts without this one's context, so it reads the project's notes and its memory first. This chat is then archived, nothing deleted{archivedShown ? ": it is under the project's Archived in the sidebar." : '. To open it again later, switch on Show "Archived" in the sidebar in Settings.'}</span>
       <button className="primary small" disabled={starting} onClick={() => {
         setStarting(true);
         run(async () => {

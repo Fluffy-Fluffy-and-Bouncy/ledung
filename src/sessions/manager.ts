@@ -38,7 +38,7 @@ import { DockerRunner } from '../runners/docker-runner.ts';
 import { LocalRunner } from '../runners/local-runner.ts';
 import { atLeast, chooseClaude, forgetVersions, runClaudeUpdate, type ClaudeChoice, type UpdateOutcome } from '../runners/claude-program.ts';
 import { sessionEnv, type Runner } from '../runners/runner.ts';
-import { heldText, type Store } from '../store/store.ts';
+import type { Store } from '../store/store.ts';
 import { lineOrder, type LineEntry } from '../resources/line.ts';
 import { ResourceMonitor, type MonitorTarget } from '../resources/monitor.ts';
 import { ResourceBook, RESOURCE_SOURCE } from '../resources/book.ts';
@@ -85,7 +85,7 @@ import {
 } from './container-files.ts';
 import { toWebp } from './webp.ts';
 import { checkLineComments, formatLineComments, lineCommentsMessage, openReviewFor, reviewAnswerWithComments } from '../shared/line-comments.ts';
-import { FLOW_SOURCE, Management, type LinkedMessage, type LinkedPort, type SettingsPort } from './management.ts';
+import { FLOW_SOURCE, isClear, isCompact, isRestart, Management, type LinkedMessage, type LinkedPort, type SettingsPort } from './management.ts';
 import { findTickets } from '../usage/links.ts';
 import { claudeEnvironment, Session, type SessionOptions, type TurnGate, type TypedOn } from './session.ts';
 import { ManagerTools } from './manager-tools.ts';
@@ -163,7 +163,7 @@ import { applyCardProblem, cardLooksLikeApproval, CardSchema, type HelperCard } 
 import { isSetupStep, markProblem, setupView, stepLine, STEPS_PHASES, type HelperInfo, type SetupFacts, type SetupPhase, type SetupState, type SetupStepId, type SetupView } from '../shared/setup.ts';
 import { ASKED_KEY as SHORTCUTS_ASKED_KEY } from '../platform/shortcuts.ts';
 import { NOTICE_KEY as CHECKIN_NOTICE_KEY } from '../update/checkin.ts';
-import { managerConversationGone, MANAGER_GONE_WORDS, newManagerNote } from '../shared/conversation-gone.ts';
+import { managerConversationGone, MANAGER_GONE_WAITS, newManagerNote } from '../shared/conversation-gone.ts';
 
 /** Ledung's own plugin with the Ledung Helper's "ledung-help" skill (docs/steps/ledung-helper.md). */
 export const HELP_PLUGIN = () => path.join(appDir(), 'plugins', 'ledung-help');
@@ -1200,7 +1200,12 @@ export class SessionManager {
    * issue #515), and never while Ledung shuts down, when every session's end would otherwise wake its manager again.
    */
   private wakesEnded(info: SessionInfo): boolean {
-    return !this.closing && info.role === 'manager' && this.projectStore.get(info.project)?.managerId === info.id;
+    return !this.closing && info.role === 'manager' && this.projectStore.get(info.project)?.managerId === info.id && !this.managerGone(info);
+  }
+
+  /** A project's manager whose conversation Claude Code no longer has (#810): never resumed; its chat offers a new one. */
+  private managerGone(info: SessionInfo): boolean {
+    return managerConversationGone(info, this.projectStore.get(info.project)?.managerId);
   }
 
   /**
@@ -4898,25 +4903,7 @@ export class SessionManager {
       this.publishProjects();
       // The one it replaced never got going (issue #514): out of the sidebar by itself once ended (issue #515).
       if (existing && this.store.getSession(existing.id)?.status === 'ended') {
-        if (opts.replacing === existing.id) {
-          // Its conversation is gone (#810): Ledung's note that the context is lost goes first; then what the refused
-          // resume took (the person's message that resumed it, Ledung's messages delivered with it), which reached no
-          // conversation (as for the Helper, #716); then what still waited for it, in its order (taken over one by one,
-          // since the inbox goes in by id). What it took goes as Ledung's, never as the person's words: it may hold
-          // another manager's message (requirePageForManager).
-          const took = (this.live.get(existing.id)?.inputTaken() ?? []).map(heldText).filter((t) => t.trim());
-          const waiting = this.store.undeliveredInbox(existing.id);
-          this.store.addInbox(info.id, 'ledung', newManagerNote(took.length + waiting.length));
-          for (const t of took) this.store.addInbox(info.id, 'ledung', `Sent to the previous manager as it failed to start, so it never read it:\n\n${t}`);
-          for (const m of waiting) this.store.addInbox(info.id, m.source, m.text);
-          this.store.dropInbox(waiting.map((m) => m.id));
-          // The person's messages still held for it (typed during a usage stop, say) are theirs: held for the new one.
-          const held = this.store.heldMessages(existing.id);
-          if (held.length) {
-            this.store.setHeldMessages(info.id, [...this.store.heldMessages(info.id), ...held.map(heldText)]);
-            this.store.setHeldMessages(existing.id, []);
-          }
-        }
+        if (opts.replacing === existing.id) this.carryOver(existing.id, info.id);
         // What waited for it goes to the new one (issue #514): start_manager's message to a manager that ended at once.
         this.store.moveInbox(existing.id, info.id);
         if (!existing.archivedAt) this.archive(existing.id, 'Ledung (a new manager replaced it)');
@@ -5040,6 +5027,9 @@ ${firstMessage}`);
     if (this.live.has(id) && info.status !== 'ended') throw new UserError('The session is still running.');
     // fresh: a new conversation in the same session, for the Helper whose conversation is gone (#716).
     if (!opts.fresh && !conversationId(info)) throw new UserError(this.endedEarly(info));
+    // A manager whose conversation is gone is not tried again (#810 acceptance round 1, point 2): each try would fail the
+    // same way. An account switch's own resume still is: the conversation may be in the other account's folder.
+    if (opts.account === undefined && this.managerGone(info)) throw new UserError(MANAGER_GONE_WAITS);
     // An account switch's own (issue #395); a chat keeps the account it started with, unless it waits to switch:
     // then it takes the new one now. A project's sessions get the project's account in any case.
     const pending = info.accountSwitch && !info.accountSwitch.failed ? info.accountSwitch.to : undefined;
@@ -5688,6 +5678,15 @@ ${firstMessage}`);
       const spokeSince = at >= 0 && recent.slice(at + 1).some((m) => m.kind === 'reply' || (m.kind === 'sdk' && m.data?.type === 'assistant'));
       if (last && !spokeSince && last.data?.text === text && Date.now() - last.at < 5000) return;
     }
+    // A manager whose conversation is gone (#810 acceptance round 1, point 2): the message is kept in its chat, for the
+    // new manager the person starts from there, which gets it with everything else sent since the last reply (carryOver).
+    const to = this.store.getSession(id);
+    if (to && !this.resuming.has(id) && this.managerGone(to)) {
+      if (text.trimStart().startsWith('/')) throw new UserError(`A command needs the manager's conversation, which Claude Code no longer has: start a new manager from the notice in this chat.`);
+      this.publish({ type: 'message', message: this.store.addMessage(id, 'user', { text, ...(here === true ? { here: true } : {}), ...(here ? { page: true } : {}), ...(names.length ? { images: names } : {}) }) });
+      this.publish({ type: 'message', message: this.store.addMessage(id, 'event', { text: 'Kept for the new manager: this one can\'t be resumed, and the new one gets this message once you press Start a new manager.' }) });
+      return;
+    }
     await this.resumeIfEnded(id);
     this.liveSession(id).send(text, here, names);
   }
@@ -5710,10 +5709,37 @@ ${firstMessage}`);
     }
     // A manager's is not started afresh by itself (#718, #810): the person starts a new one from its chat.
     if (after.status === 'ended' && managerConversationGone(after, this.projectStore.get(after.project)?.managerId)) {
-      throw new UserError(`${MANAGER_GONE_WORDS} Press Start a new manager in its chat.`);
+      throw new UserError(MANAGER_GONE_WAITS);
     }
     if (after.status === 'ended') throw new UserError(`The session could not be resumed: ${after.endReason ?? 'unknown reason'}`);
     this.wakeFailures.delete(id);
+  }
+
+  /**
+   * What the new manager in place of one whose conversation is gone gets (#810): Ledung's note that the context is lost
+   * first, then every message sent to the old one after its last reply, in the order sent. That is what failed resumes
+   * took (inbox items they marked delivered, the person's messages they took), what was kept while it was stuck, and what
+   * still waits, all read from the store, so it survives several failed resumes and a Ledung restart (acceptance round 1,
+   * point 2). The person's messages go as Ledung's, quoted, never as the person's words: a month-old message must not
+   * count as an order now (orders.ts attest). A clear, compact or restart was for the old conversation and is dropped.
+   */
+  private carryOver(fromId: string, toId: string): void {
+    const last = this.store.lastReadPoint(fromId);
+    const command = (source: string) => isClear(source) || isCompact(source) || isRestart(source);
+    const inbox = [...this.store.inboxDeliveredAfter(fromId, last?.at ?? 0), ...this.store.undeliveredInbox(fromId)];
+    const items = [
+      ...inbox.filter((m) => !command(m.source)).map((m) => ({ at: m.createdAt, source: m.source, text: m.text })),
+      ...this.store.personMessagesAfter(fromId, last?.id ?? 0).map((m) => {
+        const images = Array.isArray(m.data?.images) ? m.data.images.length : 0;
+        const said = `${String(m.data?.text ?? '')}${images ? `\n\n[${images === 1 ? 'An image' : `${images} images`} came with it; ${images === 1 ? 'it stays' : 'they stay'} in the previous manager's chat.]` : ''}`;
+        return { at: m.at, source: 'ledung', text: `${this.config.userName} wrote this to the previous manager (${new Date(m.at).toISOString()}), which never read it:\n\n${said}` };
+      }),
+    ].filter((i) => i.text.trim()).sort((a, b) => a.at - b.at);
+    this.store.addInbox(toId, 'ledung', newManagerNote(items.length));
+    for (const i of items) this.store.addInbox(toId, i.source, i.text);
+    this.store.dropInbox(this.store.undeliveredInbox(fromId).map((m) => m.id));
+    // The person's held messages are in its history already (send() stores them first), so they came with the rest.
+    this.store.setHeldMessages(fromId, []);
   }
 
   /** New managers being started in place of one whose conversation is gone (#810): a second press waits for the first. */

@@ -20,5 +20,11 @@ export function managerConversationGone(s: Pick<SessionInfo, 'id' | 'role' | 'pr
 /** Why, in plain words, for the manager's chat and the refusal to write to it (Simon, 2026-12-23, question #3856). */
 export const MANAGER_GONE_WORDS = "This manager can't be started again: Claude Code no longer has its conversation. Claude Code deletes conversations that haven't been used for a while (30 days, unless cleanupPeriodDays in its settings says otherwise), and a conversation also can't be found when the project's Claude account was changed.";
 
+/**
+ * Why a stuck manager isn't resumed (#810 acceptance round 1, point 2): a resume would only fail again, so what is sent to
+ * it waits for the new manager instead, which gets it all.
+ */
+export const MANAGER_GONE_WAITS = `${MANAGER_GONE_WORDS} What is sent to it waits for the new manager, which gets it all: press Start a new manager in its chat.`;
+
 /** The new manager's first message from Ledung (#810): it starts with none of the old one's context. */
-export const newManagerNote = (waiting: number): string => `Ledung: you replace this project's previous manager, whose conversation Claude Code no longer has (it deletes conversations unused for a while, or the project's Claude account was changed), so its context is lost. Before anything else, read the project's notes and your memory (CLAUDE.md, the handoff and status files it points to, your memory index) to pick up where it left off.${waiting ? ` ${waiting === 1 ? 'A message that was' : `${waiting} messages that were`} waiting for it follow${waiting === 1 ? 's' : ''}.` : ''}`;
+export const newManagerNote = (carried: number): string => `Ledung: you replace this project's previous manager, whose conversation Claude Code no longer has (it deletes conversations unused for a while, or the project's Claude account was changed), so its context is lost. Before anything else, read the project's notes and your memory (CLAUDE.md, the handoff and status files it points to, your memory index) to pick up where it left off.${carried ? ` ${carried === 1 ? 'A message' : `${carried} messages`} sent to it after its last reply, which it never read, follow${carried === 1 ? 's' : ''}.` : ''}`;
