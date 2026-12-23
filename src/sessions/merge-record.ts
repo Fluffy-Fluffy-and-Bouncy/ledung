@@ -67,47 +67,93 @@ export interface NamedNumbers {
   bare: number[];
   /** Named in another repository, as "owner/name#12". */
   elsewhere: string[];
+  /**
+   * What may be another repository, "owner/name", with each number it may be about: "owner/name#12", or alone. Any two
+   * words joined by a slash read as one, a file path too: a wrong stop costs a note, a wrong post is public.
+   */
+  perhaps: string[];
 }
 
-/** The issues and pull requests a text names, seen from the project's own repository. */
+/** Longer than GitHub allows a repository's name (100), and it is none. */
+const NAME_MAX = 100;
+/** One word, or several joined by slashes, with the number that may follow. One pass: no part can match another's. */
+const WORDS = /(?<![\w.-])([\w.-]+(?:\/[\w.-]+)*)(?:#(\d+)\b)?/g;
+/** Said just before an issue's name: it is no pull request, wherever it is. */
+const ISSUE_BEFORE = /\b(?:issues?|closes|fixes|resolves)\s+$/i;
+
+/**
+ * The issues and pull requests a text names (a title, a ref), seen from the project's own repository. With another
+ * repository anywhere in the text, whatever stands between, its numbers may be that one's: they are ours only when they
+ * are written with our repository ("owner/name#12", a link).
+ */
 export function namedNumbers(text: string, own: OwnRepo): NamedNumbers {
   const pulls = new Set<number>();
   const bare = new Set<number>();
+  /** Numbers with no repository of their own. */
+  const loosePulls = new Set<number>();
+  const looseBare = new Set<number>();
   const elsewhere = new Set<string>();
-  const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
-  const beside = (owner: string, name: string, n: string, host = own.host) => {
-    if (same(host, own.host) && same(owner, own.owner) && same(name.replace(/\.git$/i, ''), own.name)) pulls.add(Number(n));
-    else elsewhere.add(`${owner}/${name}#${n}`);
-    return ' ';
-  };
-  const rest = text
-    .replace(/https?:\/\/([^\s/]+)\/([\w.-]+)\/([\w.-]+)\/(pull|issues)\/(\d+)[^\s)\]>]*/gi, (_all, host: string, owner: string, name: string, kind: string, n: string) => {
-      if (kind.toLowerCase() === 'pull') {
-        if (same(host, own.host) && same(owner, own.owner) && same(name, own.name)) pulls.add(Number(n));
-        else elsewhere.add(`${owner}/${name}#${n}`);
+  const others = new Set<string>();
+  const same = (a: string | undefined, b: string) => a?.toLowerCase() === b.toLowerCase();
+  const isOwn = (owner: string | undefined, name: string | undefined) => same(owner, own.owner) && same(name?.replace(/\.git$/i, ''), own.name);
+  // Markdown's marks say nothing about what is named.
+  const plain = text.replace(/[`*~\\]/g, '').replace(/[[\]<>]/g, ' ');
+  const rest = plain
+    .replace(WORDS, (all: string, words: string, n: string | undefined, at: number) => {
+      const before = plain.slice(Math.max(0, at - 20), at);
+      if (!words.includes('/')) {
+        if (n === undefined || !/[A-Za-z]/.test(words)) return all;
+        if (/^PRs?$/i.test(words)) loosePulls.add(Number(n));
+        else if (same(words, own.name)) bare.add(Number(n));
+        else if (!ISSUE_BEFORE.test(before)) elsewhere.add(`${words}#${n}`);
+        return ' ';
       }
-      return ' ';
-    })
-    // An issue the text says is one, or is closed by the work, is no pull request, wherever it is.
-    .replace(/\b(?:issues?|closes|fixes|resolves)\s+[\w.-]*\/?[\w.-]*[A-Za-z][\w.-]*#\d+\b/gi, ' ')
-    .replace(/(?:([\w.-]+)\/)?([\w.-]*[A-Za-z][\w.-]*)#(\d+)\b/g, (_all, owner: string | undefined, name: string, n: string) => {
-      if (!owner && /^PRs?$/i.test(name)) pulls.add(Number(n));
-      else if (same(name, own.name) && (!owner || same(owner, own.owner))) bare.add(Number(n));
-      else elsewhere.add(`${owner ? `${owner}/` : ''}${name}#${n}`);
+      const parts = words.split('/');
+      if (parts.some((p) => p.length > NAME_MAX)) return ' ';
+      // Emphasis and a sentence's end are no part of a name.
+      const [first, ...after] = parts.map((p) => p.replace(/^_+|[_.]+$/g, ''));
+      const linked = before.endsWith('://') || same(first, own.host) || /^(?:www\.)?github\.com$/i.test(first!);
+      const path = linked ? after : [first!, ...after];
+      const here = !linked || same(first!.replace(/^www\./i, ''), own.host);
+      const [owner, name, kind, number] = path;
+      const id = `${owner}/${name}`;
+      if (number && /^\d+$/.test(number) && /^(?:pulls?|issues)$/i.test(kind!)) {
+        if (/^issues$/i.test(kind!)) return ' ';
+        if (here && isOwn(owner, name)) pulls.add(Number(number));
+        else elsewhere.add(`${id}#${number}`);
+      } else if (here && isOwn(owner, name)) {
+        if (n !== undefined) bare.add(Number(n));
+      } else if (n !== undefined && path.length === 2) {
+        if (!ISSUE_BEFORE.test(before)) elsewhere.add(`${id}#${n}`);
+      } else if (linked || path.some((p) => /\D/.test(p))) { // 23/12 is a date
+        others.add(path.length === 2 ? id : [first, ...after].join('/'));
+        if (n !== undefined) looseBare.add(Number(n));
+      }
       return ' ';
     })
     // A question's or an issue's number is no pull request's.
     .replace(/\b(?:question|issue)s?\s+#\d+/gi, ' ')
-    // The repository in words beside the number: "other/thing PR #12", "PR #12 in other/thing", also as its link.
-    .replace(/([\w.-]+)\/([\w.-]+)(?:['’]s)?[^\S\n]*[:,(]?[^\S\n]*(?:(?:PRs?|pull requests?)[^\S\n]+#?|#)(\d+)\b/gi, (_all, owner: string, name: string, n: string) => beside(owner, name, n))
-    .replace(/(?:\b(?:PRs?|pull requests?)[^\S\n]+#?|#)(\d+)[^\S\n]*(?:\b(?:in|of|on|from|at)[^\S\n]+(?:the[^\S\n]+)?(?:repo(?:sitory)?[^\S\n]+)?|[(@][^\S\n]*)(?:https?:\/\/([^\s/]+)\/)?([\w.-]+)\/([\w-]+(?:\.[\w-]+)*)/gi,
-      (_all, n: string, host: string | undefined, owner: string, name: string) => beside(owner, name, n, host))
     .replace(/\b(?:PRs?|pull requests?)\s+#?(\d+)\b(?!\s+of\b)/gi, (_all, n: string) => {
-      pulls.add(Number(n));
+      loosePulls.add(Number(n));
       return ' ';
     });
-  for (const m of rest.matchAll(/(?<![\w/&])#(\d+)\b/g)) bare.add(Number(m[1]));
-  return { pulls: [...pulls], bare: [...bare].filter((n) => !pulls.has(n)), elsewhere: [...elsewhere] };
+  for (const m of rest.matchAll(/(?<![\w/&])#(\d+)\b/g)) looseBare.add(Number(m[1]));
+  const perhaps: string[] = [];
+  if (others.size) {
+    const loose = new Set([...loosePulls, ...looseBare]);
+    for (const other of others) perhaps.push(...(loose.size ? [...loose].map((n) => `${other}#${n}`) : [other]));
+  } else {
+    for (const n of loosePulls) pulls.add(n);
+    for (const n of looseBare) bare.add(n);
+  }
+  return { pulls: [...pulls], bare: [...bare].filter((n) => !pulls.has(n)), elsewhere: [...elsewhere], perhaps };
+}
+
+/** Several texts, each read by itself: another repository in one says nothing about the next one's numbers. */
+function namedIn(texts: string[], own: OwnRepo): NamedNumbers {
+  const each = texts.map((t) => namedNumbers(t, own));
+  const all = <K extends keyof NamedNumbers>(key: K) => [...new Set(each.flatMap((x) => x[key] as (number | string)[]))] as NamedNumbers[K];
+  return { pulls: all('pulls'), bare: all('bare'), elsewhere: all('elsewhere'), perhaps: all('perhaps') };
 }
 
 /** Everything Markdown or a reader may take for a line's end: a lone \r and Unicode's own too. */
@@ -297,41 +343,58 @@ export class MergeRecords {
    * names the question decides, together with the open pull request of a run's sessions at a run's step; if neither
    * names one, a plain question's text or what was handed on in Ledung's own card. A pull request only mentioned in a
    * written question's text never counts, and several are not settled: never a guess. Nor is one of ours when the
-   * question names another repository's: in a title at all, with the same number, or in the refs while no title names ours.
+   * question names another repository's, or may: in a title at all, with the same number (a written question's text
+   * included), or in the refs while no title names ours. Ledung's own card may hold such words by itself.
    */
   private async pullOf(source: MergeRecordSource, own: OwnRepo, q: QuestionInfo, project: string): Promise<number> {
     const run = q.details?.run;
-    const titles = namedNumbers(titlesOf(q).join('\n'), own);
-    const heads = namedNumbers(headTexts(q).join('\n'), own);
+    // Ledung's own card at a run's step: its ref is the run's ticket, which may be kept in another repository.
+    const card = !!run && !run.writeUp;
+    const titles = namedIn(titlesOf(q), own);
+    const heads = namedIn(headTexts(q), own);
     if (titles.elsewhere.length) {
       throw new NotPosted(`the question is about ${titles.elsewhere.join(', ')}, which is not in this project's repository (${own.owner}/${own.name}).`);
     }
+    if (titles.perhaps.length && !card) {
+      throw new NotPosted(`the question may be about another repository's pull request: its title names ${reposOf(titles.perhaps)}.`);
+    }
     const ofRun = (run ? this.p.runPulls(project, run.run) : [])
       .filter((p) => (p.state === 'open' || p.state === 'draft') && namedNumbers(p.url, own).pulls.includes(p.number)).map((p) => p.number);
-    // Ledung's own card at a run's step: its ref is the run's ticket, which may be kept in another repository.
-    const card = !!run && !run.writeUp;
-    const text = card || isPlain(q) ? namedNumbers(q.question, own) : null;
+    // What was handed on in a card is notes, each line about its own thing.
+    const text = namedIn(card ? q.question.split(LINE_END) : [q.question], own);
     const titled = [...titles.pulls, ...titles.bare];
     /** Why `pr`, the only one of ours, is still not surely what the question is about. */
-    const doubt = (pr: number, elsewhere: string[], sure: boolean): string | null => {
-      const twin = elsewhere.find((e) => e.endsWith(`#${pr}`));
+    const doubt = (pr: number, near: NamedNumbers, sure: boolean): string | null => {
+      const twinIn = (names: string[]) => names.filter((e) => e.endsWith(`#${pr}`));
+      const twin = twinIn([...near.elsewhere, ...(card ? [] : text.elsewhere)])[0];
       if (twin) return `the question names #${pr} here and ${twin}, so which one it is about is not settled.`;
-      return elsewhere.length && !sure ? `the question names ${elsewhere.join(', ')} as well, and its title doesn't say it is about #${pr}, so which one it is about is not settled.` : null;
+      const maybe = twinIn(near.perhaps);
+      if (maybe.length) return `the question may name #${pr} of another repository too (${reposOf(maybe)}), so which one it is about is not settled.`;
+      const alone = near.perhaps.filter((e) => !e.includes('#'));
+      if (alone.length && !card) return `the question names ${reposOf(alone)} beside #${pr}, which may be another repository, so which one it is about is not settled.`;
+      const others = [...near.elsewhere, ...near.perhaps];
+      return others.length && !sure ? `the question names ${others.join(', ')} as well, and its title doesn't say it is about #${pr}, so which one it is about is not settled.` : null;
     };
-    for (const [step, elsewhere] of [[[...heads.pulls, ...heads.bare, ...ofRun], heads.elsewhere], [text?.pulls ?? [], text?.elsewhere ?? []]] as [number[], string[]][]) {
+    const inHeads = [...heads.pulls, ...heads.bare, ...ofRun];
+    // Asked as text only, all of it says what it is about, also when its first sentence names the number.
+    const steps: [number[], NamedNumbers][] = isPlain(q)
+      ? [[inHeads, namedIn([...headTexts(q), q.question], own)], [text.pulls, text]]
+      : [[inHeads, heads], [card ? text.pulls : [], text]];
+    for (const [step, near] of steps) {
       const numbers = [...new Set(step)];
       if (numbers.length > MOST_NUMBERS) throw new NotPosted(`the question names ${numbers.length} issues and pull requests, so which one it is about is not settled.`);
       const pulls: number[] = [];
       for (const n of numbers) if (await this.isOpenPull(source, own, n)) pulls.push(n);
       if (pulls.length === 1) {
         const pr = pulls[0]!;
-        const why = doubt(pr, elsewhere, titled.includes(pr) || (card && (step === text?.pulls || ofRun.includes(pr))));
+        const why = doubt(pr, near, titled.includes(pr) || (card && (step === text.pulls || ofRun.includes(pr))));
         if (why) throw new NotPosted(why);
         return pr;
       }
       if (pulls.length) throw new NotPosted(`more than one open pull request fits it (${pulls.map((n) => `#${n}`).join(', ')}), so which one it is about is not settled.`);
     }
-    const others = heads.elsewhere.length ? ` It names ${heads.elsewhere.join(', ')}, which is not there.` : '';
+    const others = heads.elsewhere.length ? ` It names ${heads.elsewhere.join(', ')}, which is not there.`
+      : heads.perhaps.length ? ` It may name another repository's (${reposOf(heads.perhaps)}).` : '';
     throw new NotPosted(`the question names no open pull request of ${own.owner}/${own.name}.${others} Name it in the title or refs ("PR #12").`);
   }
 
@@ -348,6 +411,8 @@ export class MergeRecords {
   }
 }
 
+/** The repositories in what `perhaps` holds, without their numbers. */
+const reposOf = (names: string[]) => [...new Set(names.map((n) => n.replace(/#\d+$/, '')))].join(', ');
 const repoPath = (own: OwnRepo) => `repos/${own.owner}/${own.name}`;
 const hostArgs = (own: OwnRepo) => (own.host === 'github.com' ? [] : ['--hostname', own.host]);
 const linkOf = (c: any): string | null => (typeof c?.html_url === 'string' && c.html_url ? c.html_url : null);

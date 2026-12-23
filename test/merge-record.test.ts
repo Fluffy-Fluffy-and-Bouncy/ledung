@@ -300,12 +300,29 @@ test('when it is not settled which PR, or it is not one of the project\'s reposi
     ['another repository', { title: 'Merge other/thing#12?', refs: ['PR #13'] }, /about other\/thing#12, which is not in this project's repository/],
     ['the same number elsewhere in refs', { title: 'Merge PR #12?', refs: ['other/thing#12'] }, /names #12 here and other\/thing#12/],
     ['the same number elsewhere, as a link', { title: 'Merge PR #12?', refs: ['https://github.com/other/thing/pull/12'] }, /names #12 here and other\/thing#12/],
-    ['another repository before the PR', { title: 'Merge other/thing PR #12?' }, /about other\/thing#12, which is not in this project's repository/],
-    ['another repository after the PR', { title: 'Merge PR #12 in other/thing?' }, /about other\/thing#12, which is not in this project's repository/],
-    ['another repository\'s link after the PR', { title: 'Merge PR #12 (https://github.com/other/thing)?' }, /about other\/thing#12, which is not/],
+    ['another repository before the PR', { title: 'Merge other/thing PR #12?' }, /may be about another repository's pull request: its title names other\/thing/],
+    ['another repository after the PR', { title: 'Merge PR #12 in other/thing?' }, /may be about another repository's pull request: its title names other\/thing/],
+    ['another repository\'s link after the PR', { title: 'Merge PR #12 (https://github.com/other/thing)?' }, /may be about another repository's pull request: its title names other\/thing/],
     ['refs here and elsewhere, none in the title', { title: 'Merge the cart fix?', refs: ['other/thing#40', 'PR #13'] }, /names other\/thing#40 as well, and its title doesn't say it is about #13/],
     ['the same, with only an issue of ours in the title', { title: 'Merge the fix for #7?', refs: ['other/thing#40', 'PR #13'] }, /its title doesn't say it is about #13/],
     ['here and elsewhere in the title', { title: 'Merge other/thing#12 and PR #13?' }, /about other\/thing#12, which is not/],
+    ['spelled: Merge PR #12 in `other/thing`?', { title: 'Merge PR #12 in `other/thing`?' }, /may be about another repository's pull request: its title names other\/thing/],
+    ['spelled: Merge `other/thing` PR #12?', { title: 'Merge `other/thing` PR #12?' }, /may be about another repository's pull request: its title names other\/thing/],
+    ['spelled: [other/thing] Merge PR #12?', { title: '[other/thing] Merge PR #12?' }, /may be about another repository's pull request: its title names other\/thing/],
+    ['spelled: other/thing: merge PR #12?', { title: 'other/thing: merge PR #12?' }, /may be about another repository's pull request: its title names other\/thing/],
+    ['spelled: Merge PR #12 for other/thing?', { title: 'Merge PR #12 for other/thing?' }, /may be about another repository's pull request: its title names other\/thing/],
+    ['spelled: Merge PR #12 (repo other/thing)?', { title: 'Merge PR #12 (repo other/thing)?' }, /may be about another repository's pull request: its title names other\/thing/],
+    ['spelled: Merge the cart fix (PR #12) in other/thing?', { title: 'Merge the cart fix (PR #12) in other/thing?' }, /may be about another repository's pull request: its title names other\/thing/],
+    ['spelled: Merge PR #12 in [other/thing](https://github.com/other/thing)?', { title: 'Merge PR #12 in [other/thing](https://github.com/other/thing)?' }, /may be about another repository's pull request: its title names other\/thing/],
+    ['spelled: Merge PR #12 of **other/thing**?', { title: 'Merge PR #12 of **other/thing**?' }, /may be about another repository's pull request: its title names other\/thing/],
+    ['spelled: Merge PR #12 from git@github.com:other/thing.git?', { title: 'Merge PR #12 from git@github.com:other/thing.git?' }, /may be about another repository's pull request: its title names other\/thing/],
+    ['spelled: Merge PR #12, the one that Bo opened yesterday over in other/thing?', { title: 'Merge PR #12, the one that Bo opened yesterday over in other/thing?' }, /may be about another repository's pull request: its title names other\/thing/],
+    ['spelled in a ref', { title: 'Merge PR #12?', refs: ['PR #12 in `other/thing`'] }, /may name #12 of another repository too \(other\/thing\)/],
+    ['another repository alone in a ref', { title: 'Merge PR #12?', refs: ['`other/thing`'] }, /names other\/thing beside #12, which may be another repository/],
+    ['a link without https://', { title: 'Merge github.com/other/thing/pull/12?', refs: ['PR #13'] }, /about other\/thing#12, which is not in this project's repository/],
+    ['a link in marks', { title: 'Merge `other/thing`#12?', refs: ['PR #13'] }, /about other\/thing#12, which is not/],
+    ['the same number elsewhere in the text', { title: 'Merge PR #12?', issue: 'It is https://github.com/other/thing/pull/12.' }, /names #12 here and other\/thing#12/],
+    ['a file path, which may be a repository for all Ledung knows', { title: 'Merge PR #12 (src/main.ts)?' }, /may be about another repository's pull request: its title names src\/main\.ts/],
     ['a PR already merged', { title: 'Merge PR #20?' }, /names no open pull request/],
     ['a review of a PR already merged', { ...REVIEW_12, refs: ['PR #20'] }, /names no open pull request/],
   ];
@@ -340,6 +357,32 @@ test('when it is not settled which PR, or it is not one of the project\'s reposi
     assert.equal(t.gh.comments.length, 1, 'the premise: with the remote, posted');
   } finally {
     t.done();
+  }
+});
+
+test('a question asked as text only is not posted here when any of its text names another repository', async () => {
+  const t = ledung();
+  try {
+    await t.manager.answerQuestion(t.ask(null, { question: 'Merge PR #12? It is the one in `other/thing`.' }).id, 'yes');
+    assert.match((await t.settled()).at(-1)!, /may/);
+    assert.equal(t.gh.comments.length, 0);
+    await t.manager.answerQuestion(t.ask(null, { question: 'Merge PR #12? It is the one in `acme/shop`.' }).id, 'yes');
+    await t.settled(2);
+    assert.equal(t.gh.comments.length, 1, 'the premise: its own repository is posted on');
+  } finally {
+    t.done();
+  }
+});
+
+test('a very long word does not stall the reading', () => {
+  const own = { host: 'github.com', owner: 'acme', name: 'shop' };
+  for (const long of ['a', 'a/', '-', '.', '#', '1', '[', ' ', 'PR ', 'a#', 'issue ', '\u00e5'].map((x) => x.repeat(50_000))) {
+    for (const text of [long, `issue ${long}!`, `other/${long} PR #12`, `PR #12 ${long}`]) {
+      const t0 = performance.now();
+      namedNumbers(text, own);
+      const ms = performance.now() - t0;
+      assert.ok(ms < 1000, `${Math.round(ms)} ms for ${JSON.stringify(text.slice(0, 20))}`);
+    }
   }
 });
 
@@ -392,6 +435,12 @@ test('a mention of another repository that leaves no doubt does not stop the pos
   try {
     const all: QuestionDetails[] = [
       { title: 'Merge PR #12?', refs: ['other/repo#534'] },
+      { title: 'Merge PR #12?', refs: ['PR #40 in `other/repo`'] },
+      { title: 'Merge PR #12 in `acme/shop`?' },
+      { title: '[Acme/Shop] Merge the cart fix (PR #12)?' },
+      { title: 'Merge PR #12 in [acme/shop](https://github.com/acme/shop)?' },
+      { title: 'Merge github.com/acme/shop/pull/12?' },
+      { title: 'Merge PR #12, done 23/12?' },
       { title: 'Merge acme/shop PR #12?' },
       { title: 'Merge PR #12 in acme/shop?' },
       { title: 'Merge PR #12, which closes other/repo#534?' },
@@ -407,10 +456,22 @@ test('a mention of another repository that leaves no doubt does not stop the pos
     await t.manager.answerQuestion(t.ask({ title: 'Owner: merge?, Fix it', refs: ['other/repo#40'], run, review: { solving: 'x', done: 'y' } }).id, 'Accepted.');
     await t.settled(all.length + 1);
     assert.equal(t.gh.comments.at(-1)!.pr, 13);
+    // Nor do slashed words in its title or refs, which are the workflow's own.
+    await t.manager.answerQuestion(t.ask({ title: 'Owner: merge yes/no?', refs: ['`other/repo`'], run: { ...run, blockTitle: 'Owner: merge yes/no?' }, review: { solving: 'x', done: 'y' } }).id, 'Accepted.');
+    await t.settled(all.length + 2);
+    assert.deepEqual(t.gh.comments.slice(all.length).map((c) => c.pr), [13, 13]);
+    // Without one, what was handed on says it, each line about its own thing.
+    t.store.updateSession('w', { pr: null } as never);
+    const handed = (question: string) => t.ask({ title: 'Owner: merge?, Fix it', refs: ['other/repo#40'], run, review: { solving: 'x', done: 'y' } }, { question });
+    await t.manager.answerQuestion(handed('PR #12 is ready.\nThe fix is in src/main.ts.').id, 'Accepted.');
+    await t.settled(all.length + 3);
+    assert.equal(t.gh.comments.at(-1)!.pr, 12);
+    await t.manager.answerQuestion(handed('PR #12 in `other/thing` is ready.').id, 'Accepted.');
+    assert.match((await t.settled(all.length + 4)).at(-1)!, /names no open pull request/);
     // A plain question whose text names both is not settled.
     await t.manager.answerQuestion(t.ask(null, { question: 'The checks are green. OK to merge PR #12, after other/repo#40?' }).id, 'yes');
-    assert.match((await t.settled(all.length + 2)).at(-1)!, /names other\/repo#40 as well/);
-    assert.equal(t.gh.comments.length, all.length + 1);
+    assert.match((await t.settled(all.length + 5)).at(-1)!, /names other\/repo#40 as well/);
+    assert.equal(t.gh.comments.length, all.length + 3);
   } finally {
     t.done();
   }
@@ -561,7 +622,10 @@ test('the setting is per project and off by default: off, nothing is posted, rec
 
 test('the numbers a text names, seen from the project\'s repository', () => {
   const own = { host: 'github.com', owner: 'acme', name: 'shop' };
-  assert.deepEqual(namedNumbers('PR #12, pull request 13, PR#14 and https://github.com/Acme/shop/pull/15/files', own), { pulls: [15, 14, 12, 13], bare: [], elsewhere: [] });
-  assert.deepEqual(namedNumbers('#7 and acme/shop#8, question #9, issue #10', own), { pulls: [], bare: [8, 7], elsewhere: [] });
-  assert.deepEqual(namedNumbers('Old-Shop#5, https://github.com/acme/other/pull/6, https://github.com/acme/shop/issues/3, PR 2 of 3', own), { pulls: [], bare: [], elsewhere: ['acme/other#6', 'Old-Shop#5'] });
+  assert.deepEqual(namedNumbers('PR #12, pull request 13, PR#14 and https://github.com/Acme/shop/pull/15/files', own), { pulls: [15, 14, 12, 13], bare: [], elsewhere: [], perhaps: [] });
+  assert.deepEqual(namedNumbers('#7 and acme/shop#8, question #9, issue #10', own), { pulls: [], bare: [8, 7], elsewhere: [], perhaps: [] });
+  assert.deepEqual(namedNumbers('Old-Shop#5, https://github.com/acme/other/pull/6, https://github.com/acme/shop/issues/3, PR 2 of 3', own), { pulls: [], bare: [], elsewhere: ['Old-Shop#5', 'acme/other#6'], perhaps: [] });
+  // An Enterprise project's own names are not github.com's, linked with or without https://.
+  const ghe = { ...own, host: 'ghe.example.org' };
+  assert.deepEqual(namedNumbers('github.com/acme/shop/pull/12, ghe.example.org/acme/shop/pull/13', ghe), { pulls: [13], bare: [], elsewhere: ['acme/shop#12'], perhaps: [] });
 });
