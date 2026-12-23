@@ -41,6 +41,10 @@ const log = (message: string) => {
 // The environment was given to the host when Ledung started it; Claude Code gets the same.
 const child = spawn(spec.command, spec.args, { cwd: spec.cwd, env: process.env, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
 log(`started Claude Code, pid ${child.pid}`);
+// A write still under way when Claude Code exits fails ("write EOF" on Windows, EPIPE elsewhere): with no handler that
+// ended the host before it reported the exit, so a refused resume's "No conversation found" was lost (#810). The exit
+// that follows is reported as usual.
+child.stdin.on('error', (e) => log(`Claude Code's input: ${e.message}`));
 
 const lines: Line[] = [];
 /**

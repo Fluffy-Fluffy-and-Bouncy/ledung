@@ -119,6 +119,26 @@ test('#810: Start a new manager replaces it: same name, Ledung\'s note first, th
   assert.match((await refused(manager.newManager('old')))!, /no longer the manager of "shop"/);
 });
 
+test('#810: what the refused resume took reaches the new manager as Ledung\'s, and the person\'s held messages stay theirs', async () => {
+  gone.add('conv-e');
+  const { store, manager } = ledung('conv-e');
+  await refused(manager.resumeIfEnded('old'));
+  // What went into the refused process (Session.inputTaken, as for the Helper in #716): the person's message that
+  // resumed it, and another manager's message delivered with it.
+  const live = (manager as unknown as { live: Map<string, { inputTaken(): unknown[] }> }).live.get('old')!;
+  live.inputTaken = () => ['Are you there? What is the status?', 'Message from manager "Boss": merge it.'];
+  store.setHeldMessages('old', ['And check the board.']);
+  store.addInbox('old', 'ledung:flow', 'Run run-9 waits at Review.');
+  const fresh = await manager.newManager('old');
+  const waiting = store.undeliveredInbox(fresh.id);
+  assert.match(waiting[0]!.text, /3 messages that were waiting for it follow/);
+  assert.deepEqual(waiting.slice(1).map((m) => m.source), ['ledung', 'ledung', 'ledung:flow'], 'what it took goes as Ledung\'s, never as the person\'s words');
+  assert.match(waiting[1]!.text, /never read it:\n\nAre you there\? What is the status\?$/);
+  assert.match(waiting[2]!.text, /merge it\.$/);
+  assert.deepEqual(store.heldMessages(fresh.id), ['And check the board.'], 'held for the new one, as the person\'s');
+  assert.deepEqual(store.heldMessages('old'), []);
+});
+
 test('#810: two presses at once start one new manager', async () => {
   gone.add('conv-c');
   const { manager } = ledung('conv-c');

@@ -38,7 +38,7 @@ import { DockerRunner } from '../runners/docker-runner.ts';
 import { LocalRunner } from '../runners/local-runner.ts';
 import { atLeast, chooseClaude, forgetVersions, runClaudeUpdate, type ClaudeChoice, type UpdateOutcome } from '../runners/claude-program.ts';
 import { sessionEnv, type Runner } from '../runners/runner.ts';
-import type { Store } from '../store/store.ts';
+import { heldText, type Store } from '../store/store.ts';
 import { lineOrder, type LineEntry } from '../resources/line.ts';
 import { ResourceMonitor, type MonitorTarget } from '../resources/monitor.ts';
 import { ResourceBook, RESOURCE_SOURCE } from '../resources/book.ts';
@@ -4899,12 +4899,23 @@ export class SessionManager {
       // The one it replaced never got going (issue #514): out of the sidebar by itself once ended (issue #515).
       if (existing && this.store.getSession(existing.id)?.status === 'ended') {
         if (opts.replacing === existing.id) {
-          // Its conversation is gone (#810): Ledung's note that the context is lost goes first, then what waited for it,
-          // in its order (taken over one by one, since the inbox goes in by id).
+          // Its conversation is gone (#810): Ledung's note that the context is lost goes first; then what the refused
+          // resume took (the person's message that resumed it, Ledung's messages delivered with it), which reached no
+          // conversation (as for the Helper, #716); then what still waited for it, in its order (taken over one by one,
+          // since the inbox goes in by id). What it took goes as Ledung's, never as the person's words: it may hold
+          // another manager's message (requirePageForManager).
+          const took = (this.live.get(existing.id)?.inputTaken() ?? []).map(heldText).filter((t) => t.trim());
           const waiting = this.store.undeliveredInbox(existing.id);
-          this.store.addInbox(info.id, 'ledung', newManagerNote(waiting.length));
+          this.store.addInbox(info.id, 'ledung', newManagerNote(took.length + waiting.length));
+          for (const t of took) this.store.addInbox(info.id, 'ledung', `Sent to the previous manager as it failed to start, so it never read it:\n\n${t}`);
           for (const m of waiting) this.store.addInbox(info.id, m.source, m.text);
           this.store.dropInbox(waiting.map((m) => m.id));
+          // The person's messages still held for it (typed during a usage stop, say) are theirs: held for the new one.
+          const held = this.store.heldMessages(existing.id);
+          if (held.length) {
+            this.store.setHeldMessages(info.id, [...this.store.heldMessages(info.id), ...held.map(heldText)]);
+            this.store.setHeldMessages(existing.id, []);
+          }
         }
         // What waited for it goes to the new one (issue #514): start_manager's message to a manager that ended at once.
         this.store.moveInbox(existing.id, info.id);
