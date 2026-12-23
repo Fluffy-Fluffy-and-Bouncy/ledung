@@ -5,6 +5,7 @@
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -73,15 +74,37 @@ test('the plugin holds one skill, and a session that never uses it carries only 
   assert.ok(front[1]!.length <= 250, `the description is ${front[1]!.length} characters`);
 });
 
-test('the skill has a session ask before it installs, with what, how big and where, and check the download', () => {
+test('the skill has a session ask before it installs, with what, how big and where', () => {
   const install = skill.slice(skill.indexOf('## 1.'), skill.indexOf('## 2.'));
   assert.match(install, /stop and ask before you install anything/);
   assert.match(install, /about 5 MB, 15 MB unpacked/);
   assert.match(install, /`\.openscad-cli` in their home folder/);
-  assert.match(install, /\b[0-9a-f]{64}\b/);
   assert.ok(install.indexOf('Only after a yes') < install.indexOf('curl '), 'the commands come after the yes');
   // The script it names is the one beside it.
   assert.ok(skill.includes('"${CLAUDE_SKILL_DIR}/check-model.mjs"'));
+});
+
+test('the install command stops at a download with another checksum, before it unpacks or runs anything', { skip: process.platform === 'win32' && 'its commands are a Unix shell\'s; which bash a Windows PC finds differs' }, () => {
+  const block = /```bash\n(zip=[\s\S]*?)```/.exec(skill)?.[1];
+  assert.ok(block, 'the install command is in the skill');
+  // Stands in for the download: a program that leaves a mark when it runs. No network.
+  const planted = write('planted.zip', zipSync({ 'openscad.js': new TextEncoder().encode("require('node:fs').writeFileSync('ran', ''); console.log('it ran');") }));
+  const run = (name: string, script: string) => {
+    const home = path.join(base, name);
+    fs.mkdirSync(home);
+    const r = spawnSync('bash', ['-c', `curl() { cp "$PLANTED" "$zip"; }\n${script}`], { encoding: 'utf8', cwd: home, env: { ...process.env, HOME: home, PLANTED: planted } });
+    return { code: r.status, out: r.stdout + r.stderr, files: fs.readdirSync(path.join(home, '.openscad-cli')).sort() };
+  };
+  const wrong = run('wrong', block);
+  assert.notEqual(wrong.code, 0);
+  assert.match(wrong.out, /FAILED/);
+  assert.deepEqual(wrong.files, ['OpenSCAD-2026.12.21-WebAssembly-node.zip'], 'only the download is there: nothing unpacked, nothing run');
+  // The same command with that file's own checksum goes through, so it was the checksum that stopped it.
+  const own = createHash('sha256').update(fs.readFileSync(planted)).digest('hex');
+  const right = run('right', block.replace(/^sum=[0-9a-f]{64}$/m, `sum=${own}`));
+  assert.equal(right.code, 0, right.out);
+  assert.match(right.out, /it ran/);
+  assert.deepEqual(right.files, ['openscad.cjs', 'ran']);
 });
 
 test("the check reads OpenSCAD's own 3MF: the box asked for, and with wall = 3 the same outside and 3 mm walls", () => {

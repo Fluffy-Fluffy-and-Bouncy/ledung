@@ -20,21 +20,23 @@ Neither works: **stop and ask before you install anything**, even if you could d
 - what you would download: OpenSCAD's own command-line build, version 2026.12.21, from files.openscad.org, **about 5 MB, 15 MB unpacked**;
 - where it goes: one file in the folder `.openscad-cli` in their home folder, nothing else on the computer changed; deleting the folder removes it. It runs on Node, which this Ledung already uses.
 
-Only after a yes (another folder if they say so, then use that path below):
+Only after a yes, run this as one command, as it stands: it stops by itself when the download is not the file named here, before anything is unpacked or run.
 
 ```bash
-mkdir -p ~/.openscad-cli && cd ~/.openscad-cli
-curl -fLO https://files.openscad.org/snapshots/OpenSCAD-2026.12.21-WebAssembly-node.zip
-# must print 1d192e446d8c4fadb7a3cb2f215c9016e5440ceb0c179ea3206462b8ab01680a (Windows: sha256sum)
-shasum -a 256 OpenSCAD-2026.12.21-WebAssembly-node.zip
-unzip -o OpenSCAD-2026.12.21-WebAssembly-node.zip   # Windows without unzip: tar -xf in PowerShell
-mv openscad.js openscad.cjs && rm OpenSCAD-2026.12.21-WebAssembly-node.zip
-node openscad.cjs --version
+zip=OpenSCAD-2026.12.21-WebAssembly-node.zip
+sum=1d192e446d8c4fadb7a3cb2f215c9016e5440ceb0c179ea3206462b8ab01680a
+mkdir -p ~/.openscad-cli && cd ~/.openscad-cli &&
+  curl -fLO "https://files.openscad.org/snapshots/$zip" &&
+  echo "$sum  $zip" | shasum -a 256 -c - &&
+  unzip -o "$zip" && mv openscad.js openscad.cjs && rm "$zip" &&
+  node openscad.cjs --version
 ```
 
+- Another folder if they say so: use its path here and below, and tell them that later sessions look only in `~/.openscad-cli`, so they will have to name it again.
+- No `shasum`: `sha256sum -c -` in its place. Never leave the check out.
 - The name must end in `.cjs`: as `.js` it fails in a folder whose `package.json` says `"type": "module"`.
-- Another checksum: delete the file and tell the person; don't run it.
-- Not found (404): old builds are taken down after about a year. Take the newest `OpenSCAD-<date>-WebAssembly-node.zip` at https://files.openscad.org/snapshots/, check it against the `.sha256` beside it, and say which version it is.
+- `FAILED` at the checksum: delete the zip and tell the person; don't unpack or run it, and don't change `sum` to fit.
+- Not found (404): old builds are taken down after about a year. Take the newest `OpenSCAD-<date>-WebAssembly-node.zip` at https://files.openscad.org/snapshots/, run the same command with `zip` its name and `sum` the value in the `.sha256` file beside it, and say which version it is.
 - No `node`: the part can't be exported and measured here. Write the code file, say so, and stop there.
 - `node` works but this file won't run: say so, and offer OpenSCAD's desktop build for their system from https://files.openscad.org/snapshots/ instead (about 70 MB; not the 2021.01 release, which is too old for this). Ask again first.
 - A no: write the code file, say it is not exported, and stop there.
