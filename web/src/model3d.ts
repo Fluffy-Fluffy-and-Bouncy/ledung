@@ -26,5 +26,17 @@ export function besideModel(path: string, relative: string): string {
   return encodeURIComponent(at.slice(0, at.lastIndexOf('/') + 1) + relative);
 }
 
+/**
+ * A length on a model `longest` long, "3.00 mm" (issue #801): to about a thousandth of that, in the unit the size under
+ * the model is in, so a small glTF's metres are millimetres here too.
+ */
+export function lengthWords(length: number, unit: string | null, longest: number): string {
+  const small = unit === 'm' && longest < 1;
+  const times = small ? 1000 : 1;
+  const digits = Math.min(Math.max(Math.ceil(3 - Math.log10(longest * times || 1)), 0), 12);
+  // Rounded first, so nothing reads "-0.00".
+  return `${(Number((length * times).toFixed(digits)) || 0).toFixed(digits)}${unit ? ` ${small ? 'mm' : unit}` : ''}`;
+}
+
 /** A problem with the sentence the person reads; anything else thrown while a model is read is a damaged file. */
 export class ModelProblem extends Error {}
