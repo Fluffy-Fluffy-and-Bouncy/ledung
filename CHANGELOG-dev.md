@@ -9,6 +9,11 @@ together, are in [CHANGELOG.md](CHANGELOG.md). Online: https://projectledung.com
 ([docs/changes/README.md](docs/changes/README.md)); `npm run publish:dev` and `npm run publish:public` fold them in
 here under the version they publish, and push the result to main.
 
+## v7.24 — 2026-12-23 07:29 CET
+- 3D viewer: **Measure** under a model, then click or tap two points: the straight distance between them is shown, with a line on the model. A click near a corner takes the corner exactly. (#801)
+- 3D viewer: **Cut through** cuts the model open across the file's x, y or z, with a slider for how deep, and fills the cut face. Only the view changes, never the file; Reset view takes the cut and the measurement away. (#801)
+- A project can have Ledung post your answers to merge questions on the pull request, as a "Decision —" comment in your words; off by default, under the project's Tickets & questions. (#794)
+
 ## v7.23 — 2026-12-23 07:14 CET
 - Ask any Claude session or chat on this computer for a 3D part in words ("a box 60 × 40 × 20 mm with 2 mm walls and a lid"): it writes the part as code with exact sizes, measures the exported file and links it to open in 3D beside the chat (#799)
 - Ask for a change ("make the wall 3 mm") and it changes that one size and links a new version (#799)
