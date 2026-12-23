@@ -304,6 +304,7 @@ test('when it is not settled which PR, or it is not one of the project\'s reposi
     ['another repository after the PR', { title: 'Merge PR #12 in other/thing?' }, /may be about another repository's pull request: its title names other\/thing/],
     ['another repository\'s link after the PR', { title: 'Merge PR #12 (https://github.com/other/thing)?' }, /may be about another repository's pull request: its title names other\/thing/],
     ['refs here and elsewhere, none in the title', { title: 'Merge the cart fix?', refs: ['other/thing#40', 'PR #13'] }, /names other\/thing#40 as well, and its title doesn't say it is about #13/],
+    ['the same, spelled as words in a ref', { title: 'Merge the cart fix?', refs: ['PR #40 in `other/thing`', 'PR #13'] }, /names other\/thing#40 as well, and its title doesn't say it is about #13/],
     ['the same, with only an issue of ours in the title', { title: 'Merge the fix for #7?', refs: ['other/thing#40', 'PR #13'] }, /its title doesn't say it is about #13/],
     ['here and elsewhere in the title', { title: 'Merge other/thing#12 and PR #13?' }, /about other\/thing#12, which is not/],
     ['spelled: Merge PR #12 in `other/thing`?', { title: 'Merge PR #12 in `other/thing`?' }, /may be about another repository's pull request: its title names other\/thing/],
@@ -376,12 +377,15 @@ test('a question asked as text only is not posted here when any of its text name
 
 test('a very long word does not stall the reading', () => {
   const own = { host: 'github.com', owner: 'acme', name: 'shop' };
-  for (const long of ['a', 'a/', '-', '.', '#', '1', '[', ' ', 'PR ', 'a#', 'issue ', '\u00e5'].map((x) => x.repeat(50_000))) {
-    for (const text of [long, `issue ${long}!`, `other/${long} PR #12`, `PR #12 ${long}`]) {
-      const t0 = performance.now();
-      namedNumbers(text, own);
-      const ms = performance.now() - t0;
-      assert.ok(ms < 1000, `${Math.round(ms)} ms for ${JSON.stringify(text.slice(0, 20))}`);
+  // The short words first: a reading that stalls fails on them in seconds, where 50,000 letters would hang the run.
+  for (const letters of [2_000, 50_000]) {
+    for (const long of ['a', 'a/', '-', '.', '#', '1', '[', ' ', 'PR ', 'a#', 'issue ', '\u00e5'].map((x) => x.repeat(letters))) {
+      for (const text of [long, `issue ${long}!`, `other/${long} PR #12`, `PR #12 ${long}`]) {
+        const t0 = performance.now();
+        namedNumbers(text, own);
+        const ms = performance.now() - t0;
+        assert.ok(ms < 1000, `${Math.round(ms)} ms for ${letters} of ${JSON.stringify(text.slice(0, 20))}`);
+      }
     }
   }
 });
