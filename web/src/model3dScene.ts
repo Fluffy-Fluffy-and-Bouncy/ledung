@@ -1,18 +1,24 @@
 // Draws a loaded 3D model (issue #545): lights, a ground grid, the camera framed on it, and orbit, zoom and pan. In the
 // page's lazy 3D part. It draws only when something moved, so an open model costs nothing while it is looked at.
 import {
-  Box3, Color, DirectionalLight, GridHelper, Group, HemisphereLight, Material, Mesh, PerspectiveCamera, PMREMGenerator, Scene, Texture, Vector3, WebGLRenderer, type Object3D,
+  CanvasTexture, Color, CylinderGeometry, DirectionalLight, GridHelper, Group, HemisphereLight, Material, Mesh, MeshBasicMaterial, PerspectiveCamera, PMREMGenerator, Scene, SphereGeometry, Sprite,
+  SpriteMaterial, SRGBColorSpace, Texture, Vector3, WebGLRenderer, type Object3D,
 } from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { ModelProblem } from './model3d.ts';
 import { gridStep, type LoadedModel } from './model3dFile.ts';
+import { pickPoint, placeModel, type Picked } from './model3dPick.ts';
 
 export interface ModelScene {
   /** Back to how it opened. */
   reset(): void;
   /** The grid's square, in the file's unit. */
   grid: number;
+  /** From now on a click or a tap on the model calls `picked` with the point there; a drag still turns it. Null: no more. */
+  onPick(picked: ((at: Picked) => void) | null): void;
+  /** Shows a numbered marker at a picked point (issue #800); the function takes it away. */
+  mark(at: Picked, n: number): () => void;
   dispose(): void;
 }
 
@@ -30,6 +36,45 @@ function free(root: Object3D): void {
       m.dispose();
     }
   });
+}
+
+/** A click or a tap may slip this far, in pixels, before it is a drag. */
+const SLIP = { mouse: 4, touch: 10 };
+const MARK = '#d6246e';
+
+/**
+ * A marker, in pixels (each is scaled as it is drawn, so it looks as big from near as from far): a dot on the spot, and
+ * its number on a disc that stands off the surface, so the surface never cuts it. Seen through the model when behind it.
+ */
+function marker(at: Picked, n: number): Group {
+  const canvas = document.createElement('canvas');
+  canvas.width = canvas.height = 64;
+  const ink = canvas.getContext('2d')!;
+  ink.arc(32, 32, 28, 0, 2 * Math.PI);
+  ink.fillStyle = MARK;
+  ink.fill();
+  ink.lineWidth = 5;
+  ink.strokeStyle = ink.fillStyle = '#ffffff';
+  ink.stroke();
+  ink.font = `bold ${n > 9 ? 28 : 36}px system-ui, sans-serif`;
+  ink.textAlign = 'center';
+  ink.textBaseline = 'middle';
+  ink.fillText(String(n), 32, 34);
+  const map = new CanvasTexture(canvas);
+  map.colorSpace = SRGBColorSpace;
+  const solid = new MeshBasicMaterial({ color: MARK });
+  const stem = new Mesh(new CylinderGeometry(1, 1, 9), solid);
+  stem.position.y = 4.5;
+  const disc = new Sprite(new SpriteMaterial({ map }));
+  const through = new Sprite(new SpriteMaterial({ map, depthTest: false, opacity: 0.35 }));
+  for (const s of [disc, through]) {
+    s.position.y = 18;
+    s.scale.setScalar(22);
+  }
+  const group = new Group().add(new Mesh(new SphereGeometry(4, 16, 12), solid), stem, through, disc);
+  group.position.copy(at.point);
+  group.quaternion.setFromUnitVectors(new Vector3(0, 1, 0), at.normal);
+  return group;
 }
 
 /** Where the camera looks from at first: in front, to the right and a little above, as CAD programs open a part. */
@@ -63,16 +108,9 @@ export function showModel(stage: HTMLElement, label: string, model: LoadedModel)
   let surroundings = surround();
   scene.environmentIntensity = 0.45;
 
-  // Turned so its own up is up, then set down on the grid, its middle over the grid's.
-  const turned = new Group().add(model.object);
-  if (model.up === 'z') turned.rotation.x = -Math.PI / 2;
-  const placed = new Group().add(turned);
-  placed.updateMatrixWorld(true);
-  const box = new Box3().setFromObject(placed, true);
-  const size = box.getSize(new Vector3());
-  const middle = box.getCenter(new Vector3());
-  placed.position.set(-middle.x, -box.min.y, -middle.z);
-  scene.add(placed);
+  const placed = placeModel(model);
+  const { size } = placed;
+  scene.add(placed.root);
   // A single point has no size; anything above 0 frames it.
   const radius = Math.max(size.length() / 2, 1e-6);
 
@@ -100,11 +138,19 @@ export function showModel(stage: HTMLElement, label: string, model: LoadedModel)
   controls.minDistance = radius / 20;
   controls.maxDistance = radius * 30;
 
+  const marks = new Set<Group>();
+  const render = () => {
+    camera.updateMatrixWorld();
+    const pixel = (2 * Math.tan((camera.fov * Math.PI) / 360)) / (stage.clientHeight || 1);
+    // How far in front of the camera each is, so one of its units is a pixel there.
+    for (const m of marks) m.scale.setScalar(Math.max(-m.position.clone().applyMatrix4(camera.matrixWorldInverse).z, 1e-9) * pixel);
+    renderer.render(scene, camera);
+  };
   let frame = 0;
   const draw = () => {
     frame ||= requestAnimationFrame(() => {
       frame = 0;
-      renderer.render(scene, camera);
+      render();
     });
   };
   const reset = () => {
@@ -129,12 +175,36 @@ export function showModel(stage: HTMLElement, label: string, model: LoadedModel)
     // Framed again as the panel changes, until the person has turned it themselves.
     if (!touched) reset();
     // At once: the new size emptied the canvas, and the next frame would come after an empty one was shown.
-    renderer.render(scene, camera);
+    render();
   };
   stage.appendChild(canvas);
   const watch = new ResizeObserver(fit);
   watch.observe(stage);
   fit();
+  let picked: ((at: Picked) => void) | null = null;
+  /** The press that may become a click; null once it can't: it slipped, or a second finger came. */
+  let press: { id: number; x: number; y: number } | null = null;
+  const down = new Set<number>();
+  canvas.addEventListener('pointerdown', (e) => {
+    down.add(e.pointerId);
+    press = down.size === 1 && e.button === 0 ? { id: e.pointerId, x: e.clientX, y: e.clientY } : null;
+  });
+  canvas.addEventListener('pointermove', (e) => {
+    if (press?.id === e.pointerId && Math.hypot(e.clientX - press.x, e.clientY - press.y) > (e.pointerType === 'mouse' ? SLIP.mouse : SLIP.touch)) press = null;
+  });
+  canvas.addEventListener('pointercancel', (e) => {
+    down.delete(e.pointerId);
+    press = null;
+  });
+  canvas.addEventListener('pointerup', (e) => {
+    down.delete(e.pointerId);
+    const clicked = press?.id === e.pointerId;
+    press = null;
+    if (!clicked || !picked) return;
+    const r = canvas.getBoundingClientRect();
+    const at = pickPoint(placed, camera, ((e.clientX - r.left) / r.width) * 2 - 1, 1 - ((e.clientY - r.top) / r.height) * 2);
+    if (at) picked(at);
+  });
   // The browser may take the graphics card back (a phone does, in the background); three.js
   // sets it up again, all but the surroundings, which were drawn on it.
   canvas.addEventListener('webglcontextrestored', () => {
@@ -145,6 +215,19 @@ export function showModel(stage: HTMLElement, label: string, model: LoadedModel)
 
   return {
     grid: step,
+    onPick: (then) => (picked = then),
+    mark(at, n) {
+      const m = marker(at, n);
+      marks.add(m);
+      scene.add(m);
+      draw();
+      return () => {
+        if (!marks.delete(m)) return;
+        m.removeFromParent();
+        free(m);
+        draw();
+      };
+    },
     reset: () => {
       touched = false;
       reset();
