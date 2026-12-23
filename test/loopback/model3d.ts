@@ -288,6 +288,11 @@ async function spots(): Promise<void> {
   await page.mouse.up();
   await page.mouse.wheel(0, -200);
   check((await drawn(page)) !== before && (await typed(page)).split('\n').length === 3, 'with marking on a drag turns it, the wheel zooms, and neither marks');
+  const zoomed = await drawn(page);
+  await page.mouse.down({ button: 'right' });
+  await page.mouse.move(x + 90, y + 40, { steps: 4 });
+  await page.mouse.up({ button: 'right' });
+  check((await drawn(page)) !== zoomed && (await typed(page)).split('\n').length === 3, 'with marking on a right-drag moves it and marks nothing');
   const turned = await dot(page);
   await page.mouse.click(turned?.x ?? 0, turned?.y ?? 0);
   const second = placeIn((await typed(page)).split('\n')[2]);
