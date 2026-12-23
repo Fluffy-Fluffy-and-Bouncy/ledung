@@ -542,7 +542,7 @@ button.conv svg, .conv-row svg { width: 16px; height: 16px; }
 .model3d-stage.marking canvas { cursor: crosshair; }
 .model3d-stage > p { padding: 0 1rem; }
 .model3d-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.5rem; font-size: 0.85em; }
-.model3d-bar button { flex: none; }
+.model3d-bar > div { flex: none; display: flex; gap: 0.5rem; margin-left: auto; }
 .model3d-bar > span { flex: 1 1 14rem; min-width: 0; }
 /* The spots marked on it (issue #800), over its foot: beside it they would change its size, and it would jump under the
    cursor at the first one. Between them the model still takes the pointer. */

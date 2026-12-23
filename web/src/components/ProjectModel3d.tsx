@@ -106,13 +106,15 @@ export function ProjectModel3d(props: {
       {spots?.closed && <p className="muted model3d-off">{spots.closed}</p>}
       <div className="model3d-bar">
         <span className="muted">{facts && [facts.line, ...facts.notes].join(' · ')}</span>
-        {spots && (
-          <button
-            className={`small${on ? ' primary' : ''}`} aria-pressed={on} disabled={!facts || !!spots.closed} onClick={() => setMarking(!on)}
-            title={spots.closed ?? (on ? 'Click the model to mark a spot; press to stop' : 'Then click the model: the position of that spot goes into your message')}
-          >Mark a spot</button>
-        )}
-        <button className="small" disabled={!facts} onClick={() => scene.current?.reset()}>Reset view</button>
+        <div>
+          {spots && (
+            <button
+              className={`small${on ? ' primary' : ''}`} aria-pressed={on} disabled={!facts || !!spots.closed} onClick={() => setMarking(!on)}
+              title={spots.closed ?? (on ? 'Click the model to mark a spot; press to stop' : 'Then click the model: the position of that spot goes into your message')}
+            >Mark a spot</button>
+          )}
+          <button className="small" disabled={!facts} onClick={() => scene.current?.reset()}>Reset view</button>
+        </div>
       </div>
     </div>
   );
