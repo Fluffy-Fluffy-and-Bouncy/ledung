@@ -9,6 +9,11 @@ together, are in [CHANGELOG.md](CHANGELOG.md). Online: https://projectledung.com
 ([docs/changes/README.md](docs/changes/README.md)); `npm run publish:dev` and `npm run publish:public` fold them in
 here under the version they publish, and push the result to main.
 
+## v7.23 — 2026-12-23 07:14 CET
+- Ask any Claude session or chat on this computer for a 3D part in words ("a box 60 × 40 × 20 mm with 2 mm walls and a lid"): it writes the part as code with exact sizes, measures the exported file and links it to open in 3D beside the chat (#799)
+- Ask for a change ("make the wall 3 mm") and it changes that one size and links a new version (#799)
+- It needs OpenSCAD (a 5 MB download), and asks before installing it (#799)
+
 ## v7.22 — 2026-12-23 01:57 CET
 - 3D viewer: **Mark a spot** under a model, then click or tap it: that point's position in the file goes into your message as a line of its own, for you to send. ✕ takes a spot and its line away. (#800)
 
