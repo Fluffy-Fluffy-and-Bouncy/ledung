@@ -18,6 +18,8 @@ export interface Spot {
   facing: string | null;
   /** The part's name in the file, when it gives one. */
   part: string | null;
+  /** On the face of a cut (issue #801): in the middle of the part, where the file has no surface. */
+  inside?: boolean;
 }
 
 /** "x 12.40, y -3.00, z 6.00": to about a thousandth of the model's longest side, `longest`. */
@@ -31,7 +33,7 @@ export function spotWords(at: Spot['at'], longest: number): string {
 export function spotLine(path: string, folder: 'session' | 'project' | undefined, spot: Spot, unit: string | null, longest: number): string {
   // A name is the file's own text: kept to one short line.
   const part = spot.part?.replace(/[\s\p{Cc}]+/gu, ' ').trim().slice(0, 80);
-  const more = [part && `part "${part}"`, spot.facing && `on a face pointing ${spot.facing}`, !unit && 'the file gives no unit'].filter(Boolean).join('; ');
+  const more = [part && `part "${part}"`, spot.facing && `on a face pointing ${spot.facing}`, spot.inside && 'inside the solid', !unit && 'the file gives no unit'].filter(Boolean).join('; ');
   // A session in a folder of its own would look for the path there.
   return `${path}${folder === 'project' ? ' in the project folder' : ''} at ${spotWords(spot.at, longest)}${unit ? ` ${unit}` : ''}${more ? ` (${more})` : ''}`;
 }
