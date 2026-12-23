@@ -9,6 +9,9 @@ together, are in [CHANGELOG.md](CHANGELOG.md). Online: https://projectledung.com
 ([docs/changes/README.md](docs/changes/README.md)); `npm run publish:dev` and `npm run publish:public` fold them in
 here under the version they publish, and push the result to main.
 
+## v8 — 2026-12-23 08:12 CET
+The public release. Everything since v7: v7.1, v7.2, v7.3, v7.4, v7.5, v7.6, v7.7, v7.8, v7.9, v7.10, v7.11, v7.12, v7.13, v7.14, v7.15, v7.16, v7.17, v7.18, v7.19, v7.20, v7.21, v7.22, v7.23, v7.24.
+
 ## v7.24 — 2026-12-23 07:29 CET
 - 3D viewer: **Measure** under a model, then click or tap two points: the straight distance between them is shown, with a line on the model. A click near a corner takes the corner exactly. (#801)
 - 3D viewer: **Cut through** cuts the model open across the file's x, y or z, with a slider for how deep, and fills the cut face. Only the view changes, never the file; Reset view takes the cut and the measurement away. (#801)
