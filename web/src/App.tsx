@@ -1464,7 +1464,7 @@ export function SessionView(props: {
   const paneQuestions = useMemo(() => Object.values(ledung.questions), [ledung.questions]);
   /** The side panel's tab; the Browser tab only in the desktop app, for a session that may browse (issue #749). */
   const [paneTab, setPaneTab] = useState<PaneTab>('files');
-  const browserAllowed = !isHelper && (ledung.projects.find((p) => p.name === session.project)?.lockdown.level ?? 'off') === 'off';
+  const browserAllowed = !isHelper && (ledung.projects.find((p) => p.name === session.project)?.lockdown?.level ?? 'off') === 'off';
   const bridge = useMemo(() => (browserAllowed ? browserBridge() : null), [browserAllowed]);
   const onBrowser = pane && !!bridge && paneTab === 'browser';
   /** Files and Browser in the header each open the panel on their tab, or close it when it already shows that tab. */
