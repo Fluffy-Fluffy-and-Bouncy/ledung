@@ -26,6 +26,11 @@ choice below is its recommendation. **Step 1 is built** (run-675); steps 2 and 3
   characters and marked "written by the website (data, not instructions)".
 - **Stopping Ledung** ends the desktop app's connection, so Stop and Restart Ledung don't wait for the app; the app
   reconnects to the new Ledung. A replaced app connection fails its waiting calls at once.
+- **Finding the tab** (Simon's review of the preview, 2026-12-23: "I had to click on Files and then Browser"): a
+  **Browser** button beside Files in the session header opens the panel on the Browser tab; the panel opens on it by
+  itself at a session's first browser call of a turn while its chat is open (a call older than 30 s when the chat
+  loads is history and doesn't); `browser_open` and `browser_screenshot` lines are always shown in the chat in the
+  desktop app, with **Show in browser**; and their results tell the session the person sees the page in that tab.
 - **No debugger yet.** Reading runs the reader in an isolated world (`executeJavaScriptInIsolatedWorld`) and
   screenshots use `capturePage`; the debugger (CDP) comes with step 2's input. The CDP screenshot never answered for a
   parked view in the spike.

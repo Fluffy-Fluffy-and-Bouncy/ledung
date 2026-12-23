@@ -15,7 +15,7 @@ import { usePaneWidth } from './PaneResizer.tsx';
 import { colourDiff, languageOf } from '../highlight.ts';
 import { useHighlighter } from '../useHighlighter.ts';
 import { putLineDraft, readLineDrafts, sameLine, writeLineDrafts, type DraftComment } from '../lineCommentDrafts.ts';
-import { browserBridge } from '../desktopBrowser.ts';
+import type { BrowserBridge } from '../desktopBrowser.ts';
 import { BrowserTab } from './BrowserTab.tsx';
 
 const PHONE = '(max-width: 760px)';
@@ -32,10 +32,18 @@ function usePhone(): boolean {
   return phone;
 }
 
+export type PaneTab = 'files' | 'changes' | 'browser';
+
 export function FilesPane(props: {
   session: SessionInfo;
-  /** The session may have the Browser tab (issue #749): not the Ledung Helper, not a project in lockdown. */
-  browser: boolean;
+  /**
+   * The desktop app's browser when the session may have the Browser tab (issue #749): not the Ledung Helper, not a
+   * project in lockdown, and only in the desktop app. The tab is chosen outside, so the session header's Browser button
+   * and the panel opening by itself when a session browses (Simon's review, 2026-12-23) can pick it.
+   */
+  bridge: BrowserBridge | 'old' | null;
+  tab: PaneTab;
+  onTab: (tab: PaneTab) => void;
   sessions: SessionInfo[];
   questions: QuestionInfo[];
   userName: string;
@@ -45,23 +53,20 @@ export function FilesPane(props: {
   onOpenQuestion: (id: number) => void;
   onClose: () => void;
 }) {
-  const [tab, setTab] = useState<'files' | 'changes' | 'browser'>('files');
-  // Only in the desktop app (issue #749): a page in a browser or on a phone has no Browser tab in this step.
-  const bridge = useMemo(() => (props.browser ? browserBridge() : null), [props.browser]);
-  useEffect(() => {
-    if (!bridge && tab === 'browser') setTab('files');
-  }, [bridge, tab]);
+  const bridge = props.bridge;
+  const tab: PaneTab = props.tab === 'browser' && !bridge ? 'files' : props.tab;
+  const setTab = props.onTab;
   const [drafts, setDrafts] = useState(() => readLineDrafts(localStorage, props.session.id));
   useEffect(() => writeLineDrafts(localStorage, props.session.id, drafts), [props.session.id, drafts]);
   const pane = usePaneWidth<HTMLElement>('chat-pane');
   return (
-    <aside className="file-panel files-pane" aria-label="Files" hidden={props.hidden} ref={pane.ref}>
+    <aside className="file-panel files-pane" aria-label={tab === 'browser' ? 'Browser' : 'Files'} hidden={props.hidden} ref={pane.ref}>
       {pane.handle}
       <header className="file-head">
-        <strong>Files</strong>
-        <span className="chip test-feature" title="A test feature: Martin is trying it out (issue #225). It may change or go.">Test feature</span>
+        <strong>{tab === 'browser' ? 'Browser' : 'Files'}</strong>
+        {tab !== 'browser' && <span className="chip test-feature" title="A test feature: Martin is trying it out (issue #225). It may change or go.">Test feature</span>}
         <span className="spacer" />
-        <button className="small" onClick={props.onClose} aria-label="Close the Files pane">Close</button>
+        <button className="small" onClick={props.onClose} aria-label={tab === 'browser' ? 'Close the side panel' : 'Close the Files pane'}>Close</button>
       </header>
       <div className="pane-tabs" role="tablist">
         <button role="tab" aria-selected={tab === 'files'} className={tab === 'files' ? 'on' : ''} onClick={() => setTab('files')}>Files</button>

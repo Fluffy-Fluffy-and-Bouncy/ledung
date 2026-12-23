@@ -606,6 +606,8 @@ a.file-link { text-decoration-style: dotted; }
 .tool.failed summary { color: var(--danger); }
 .tool-name { font-weight: 600; color: var(--text); }
 .tool-summary { font-family: ui-monospace, Consolas, monospace; }
+/* "Show in browser" on a browser_open or browser_screenshot line (issue #749). */
+.tool .show-browser { margin-left: 8px; font-size: inherit; color: var(--accent); }
 .tool-input, .tool-result { background: var(--code-bg); border-radius: 6px; padding: 0.5rem; overflow-x: auto; max-height: 360px; margin: 0.3rem 0; white-space: pre-wrap; }
 
 /* Markdown */
