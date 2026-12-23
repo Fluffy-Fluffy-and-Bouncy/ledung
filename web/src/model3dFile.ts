@@ -121,7 +121,8 @@ interface GltfJson {
   images?: { uri?: string; bufferView?: number; mimeType?: string; name?: string }[];
   textures?: { source?: number; sampler?: number; name?: string; extensions?: Record<string, { source?: number }> }[];
   samplers?: { magFilter?: number; minFilter?: number; wrapS?: number; wrapT?: number }[];
-  meshes?: { primitives: { attributes?: Record<string, number>; material?: number; extensions?: Record<string, unknown> }[] }[];
+  nodes?: { name?: string }[];
+  meshes?: { name?: string; primitives: { attributes?: Record<string, number>; material?: number; extensions?: Record<string, unknown> }[] }[];
   materials?: object[];
   extensionsRequired?: string[];
   extensionsUsed?: string[];
@@ -313,6 +314,11 @@ async function gltf(bytes: Bytes, binary: boolean, read: ReadPart): Promise<Pars
     if ((o as { isLight?: boolean }).isLight) lamps.push(o);
   });
   for (const lamp of lamps) lamp.removeFromParent();
+  // The names the file gives its parts (issue #800), not the loader's own, which are made up where it gives none.
+  object.traverse((o) => {
+    const from = loaded.parser.associations.get(o);
+    o.name = json.nodes?.[from?.nodes ?? -1]?.name || json.meshes?.[from?.meshes ?? -1]?.name || '';
+  });
   return { object, up: 'y', unit: 'm', notes: lost ? [lost === 1 ? 'One of its pictures could not be loaded.' : `${lost} of its pictures could not be loaded.`] : [] };
 }
 

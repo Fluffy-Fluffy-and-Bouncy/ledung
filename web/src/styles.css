@@ -535,12 +535,21 @@ button.conv svg, .conv-row svg { width: 16px; height: 16px; }
 .project-video { display: block; width: 100%; max-height: 80vh; background: #000; }
 /* A 3D model (issue #545): it fills the panel, its size and Reset view under it. */
 .model3d { display: flex; flex-direction: column; gap: 0.5rem; height: 100%; }
-.model3d-stage { flex: 1; min-height: 12rem; overflow: hidden; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); }
+.model3d-view { flex: 1; min-height: 12rem; position: relative; }
+.model3d-stage { position: absolute; inset: 0; overflow: hidden; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); }
 .model3d-stage canvas { display: block; cursor: grab; }
 .model3d-stage canvas:active { cursor: grabbing; }
+.model3d-stage.marking canvas { cursor: crosshair; }
 .model3d-stage > p { padding: 0 1rem; }
 .model3d-bar { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; font-size: 0.85em; }
 .model3d-bar button { flex: none; }
+.model3d-bar > span { flex: 1; min-width: 0; }
+/* The spots marked on it (issue #800), over its foot: beside it they would change its size, and it would jump under the
+   cursor at the first one. Between them the model still takes the pointer. */
+.model3d-marks { position: absolute; left: 0.5rem; right: 0.5rem; bottom: 0.5rem; display: flex; flex-wrap: wrap; gap: 0.35rem; max-height: 30%; overflow: auto; pointer-events: none; margin: 0; padding: 0; list-style: none; font-size: 0.85em; }
+.model3d-marks li { pointer-events: auto; background: var(--panel); display: inline-flex; align-items: center; gap: 0.35rem; border: 1px solid var(--border); border-radius: 6px; padding: 0.1rem 0.15rem 0.1rem 0.45rem; }
+.model3d-marks button { border: none; background: none; }
+.model3d-off { margin: 0; font-size: 0.85em; }
 /* A session's HTML page (issue #683), live in its sandboxed frame. White behind it, as a browser tab has, so a page with
    no background of its own reads as its author saw it, not dark text on Ledung's dark. In the file viewer it fills the
    panel; on a question it is 70 % of the window high. Phone width centres it at a phone's width, so it can be tried so. */
