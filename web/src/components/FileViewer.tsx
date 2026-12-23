@@ -13,6 +13,7 @@ import { ProjectModel3d } from './ProjectModel3d.tsx';
 import { isModel3dPath } from '../model3d.ts';
 import { PageFrame } from './ProjectPage.tsx';
 import { isPagePath, pageUrl } from '../pages.ts';
+import type { SpotBox } from '../spots.ts';
 import { SENT_IMAGE_PREFIX } from '../chatImages.ts';
 import { usePaneWidth } from './PaneResizer.tsx';
 
@@ -66,6 +67,8 @@ export function FileViewer(props: {
    * picture or video in the same folder, wrapping round as the question pages' do.
    */
   onSwap?: (path: string) => void;
+  /** The session's message box, for the spots marked on a 3D model (issue #800). */
+  spots?: SpotBox;
 }) {
   const link = props.stack[props.stack.length - 1]!;
   const [file, setFile] = useState<ProjectFileView | null>(null);
@@ -159,7 +162,7 @@ export function FileViewer(props: {
         {video && <ProjectVideo key={link} sessionId={props.sessionId} path={link} folder={props.folder} />}
         {audio && <ProjectAudio key={link} sessionId={props.sessionId} path={link} folder={props.folder} />}
         {page && <PageFrame key={link} src={pageUrl(props.sessionId, link, props.folder)} title={link} fill />}
-        {model && <ProjectModel3d key={link} sessionId={props.sessionId} path={link} folder={props.folder} />}
+        {model && <ProjectModel3d key={link} sessionId={props.sessionId} path={link} folder={props.folder} spots={props.spots} />}
         {!media && !file && !error && <p className="muted">Loading…</p>}
         {!media && file?.kind === 'markdown' && <Markdown text={file.content} baseDir={dirOf(file.path)} onOpenFile={props.onOpen} sessionId={props.sessionId} />}
         {!media && file?.kind === 'text' && <NumberedText text={file.content} path={file.path} />}

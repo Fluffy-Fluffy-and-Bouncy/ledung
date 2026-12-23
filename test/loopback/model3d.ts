@@ -1,6 +1,6 @@
 // Loopback for issue #545: in real Chrome, each kind of 3D model file opens from a link in the chat and is drawn, turns,
 // zooms, moves and resets, with the mouse and with fingers at a phone's width, under the page's own content security
-// policy. Not in CI (it starts Chrome).
+// policy; and a spot marked on one puts its line in the message box (issue #800). Not in CI (it starts Chrome).
 //
 //   npm run build && PLAYWRIGHT=<path to playwright-core> node test/loopback/model3d.ts [port, default 4396] [chrome path]
 //
@@ -70,8 +70,11 @@ fs.writeFileSync(path.join(work, 'data', 'auth-token'), TOKEN, { mode: 0o600 });
 const store = new Store(openDatabase(path.join(work, 'data', 'ledung.db')));
 const manager = refuseRealSignInStores(new SessionManager(parseConfig({ port: PORT, projects: [{ name: 'p', runner: 'local', path: project }] }), store, () => {}));
 store.createSession({ id: 's1', project: 'p', runner: 'local', title: 'Model session', parentId: null, permissionMode: 'default', role: 'session' });
+// Ended before it had a conversation: its message box takes no text.
+store.createSession({ id: 's2', project: 'p', runner: 'local', title: 'Ended session', parentId: null, permissionMode: 'default', role: 'session' });
+store.updateSession('s2', { status: 'ended' });
 const links = [...MODELS.map(([f]) => `models/${f}`), ...REFUSED.map(([f]) => f)];
-store.addMessage('s1', 'sdk', { type: 'assistant', parent_tool_use_id: null, message: { content: [{ type: 'text', text: `The parts are ready:\n\n${links.map((l) => `- [${l}](${l})`).join('\n')}` }] } });
+for (const id of ['s1', 's2']) store.addMessage(id, 'sdk', { type: 'assistant', parent_tool_use_id: null, message: { content: [{ type: 'text', text: `The parts are ready:\n\n${links.map((l) => `- [${l}](${l})`).join('\n')}` }] } });
 const server = new LedungServer({ port: PORT, token: TOKEN, store, manager });
 await server.listen();
 
@@ -92,7 +95,7 @@ async function sees(page: any): Promise<boolean> {
   for (let i = 0; i < 20 && problems.length === before; i++) await page.waitForTimeout(50);
   return problems.slice(before).some((p) => /blob:.*(content security|violates)/is.test(p));
 }
-async function open(options: object) {
+async function open(options: object, session = 's1') {
   const own: string[] = [];
   const context = await browser.newContext({ colorScheme: 'dark', ...options });
   await context.addCookies([{ name: 'ledung_auth', value: TOKEN, domain: '127.0.0.1', path: '/' }]);
@@ -101,7 +104,7 @@ async function open(options: object) {
   listen(page);
   page.on('response', (r: any) => { if (r.status() >= 400 && !(r.status() === 400 && /\/model3d\?/.test(r.url()))) other.push(`${r.status()} ${new URL(r.url()).pathname}`); });
   page.on('request', (r: any) => { asked.push(r.url()); own.push(r.url()); });
-  await page.goto(`http://127.0.0.1:${PORT}/#/s/s1`);
+  await page.goto(`http://127.0.0.1:${PORT}/#/s/${session}`);
   await page.locator('text=The parts are ready').first().waitFor();
   check(own.length > 0 && !own.some((u) => u.includes('model3d')), 'nothing of the 3D viewer is loaded before a model opens');
   return page;
@@ -148,7 +151,7 @@ async function formats(): Promise<void> {
       last = now;
     }
     await page.mouse.move(5, 5);
-    await page.locator('.model3d-bar button').click();
+    await page.locator('.model3d-bar button:text-is("Reset view")').click();
     await page.mouse.move(5, 5);
     if (await becomes(page, first)) held.push('Reset view brings the first view back');
     check(held.length === 4, `${file}: orbit, zoom, pan and reset`, held);
@@ -227,6 +230,150 @@ async function phoneWidth(): Promise<void> {
   check((await drawn(phone)) !== pinched, 'two fingers together move it');
 }
 
+/** Where the marker's dot is on the page: on a top face, just above the lowest of its colour (the surface hides its lower half). Null: none shown. */
+async function dot(page: any): Promise<{ x: number; y: number } | null> {
+  await page.waitForTimeout(150);
+  const stage = page.locator('.model3d-stage');
+  const box = await stage.boundingBox();
+  const png = (await stage.screenshot({ scale: 'css' })).toString('base64');
+  const found = await page.evaluate(async (data: string) => {
+    const g = globalThis as any;
+    const picture = await g.createImageBitmap(new Blob([Uint8Array.from(atob(data), (c) => c.charCodeAt(0))]));
+    const ink = Object.assign(g.document.createElement('canvas'), { width: picture.width, height: picture.height }).getContext('2d');
+    ink.drawImage(picture, 0, 0);
+    const { data: px, width } = ink.getImageData(0, 0, picture.width, picture.height);
+    const of: number[][] = [];
+    for (let i = 0; i < px.length; i += 4) if (Math.abs(px[i] - 0xd6) + Math.abs(px[i + 1] - 0x24) + Math.abs(px[i + 2] - 0x6e) < 24) of.push([(i / 4) % width, Math.floor(i / 4 / width)]);
+    if (!of.length) return null;
+    const y = Math.max(...of.map((p) => p[1]!));
+    const low = of.filter((p) => p[1]! > y - 3).map((p) => p[0]!);
+    return { x: low.reduce((a, b) => a + b, 0) / low.length, y: y - 1.5 };
+  }, png);
+  return found && { x: box.x + found.x, y: box.y + found.y };
+}
+const typed = (page: any): Promise<string> => page.locator('.composer textarea').inputValue();
+const LINE = /^models\/(\S+) at x (-?[\d.]+), y (-?[\d.]+), z (-?[\d.]+)( mm| m)?(?: \((.*)\))?$/;
+const placeIn = (line: string | undefined): number[] => (LINE.exec(line ?? '') ?? []).slice(2, 5).map(Number);
+const apart = (a: number[], b: number[]): number => (a.length === 3 && b.length === 3 ? Math.hypot(...a.map((v, i) => v - b[i]!)) : Infinity);
+const spotButton = (page: any) => page.locator('.model3d-bar button:text-is("Mark a spot")');
+
+/** Marking a spot with the mouse (issue #800). */
+async function spots(): Promise<void> {
+  const page = await open({ viewport: { width: 1360, height: 820 } });
+  const posts: string[] = [];
+  page.on('request', (q: any) => { if (q.method() !== 'GET') posts.push(`${q.method()} ${new URL(q.url()).pathname}`); });
+  const area = page.locator('.composer textarea');
+  await area.fill('Make this bigger:');
+  await show(page, 'models/gear.stl');
+  const box = await page.locator('.model3d-stage').boundingBox();
+  const [x, y] = [box.x + box.width / 2, box.y + box.height / 2];
+  // On the top face, to the right of the hole.
+  const on = { x: x + box.width * 0.2, y };
+  await page.mouse.click(on.x, on.y);
+  check((await typed(page)) === 'Make this bigger:' && (await dot(page)) === null, 'with marking off a click marks nothing');
+  await spotButton(page).click();
+  await page.mouse.click(box.x + 12, box.y + 12);
+  check((await typed(page)) === 'Make this bigger:' && (await dot(page)) === null, 'with marking on a click beside the model marks nothing');
+  await page.mouse.click(on.x, on.y);
+  const lines = (await typed(page)).split('\n');
+  const first = placeIn(lines[1]);
+  check(lines.length === 3 && lines[0] === 'Make this bigger:' && lines[2] === '' && first[2] === 6 && /on a face pointing up, \+z; the file gives no unit/.test(lines[1]!), "a click on the gear's top puts its line under what was typed", lines);
+  const at = await dot(page);
+  check(!!at && Math.hypot(at.x - on.x, at.y - on.y) < 4, 'the marker is where it was clicked', { at, on });
+
+  const before = await drawn(page);
+  await page.mouse.move(x, y + 40);
+  await page.mouse.down();
+  await page.mouse.move(x + 110, y + 60, { steps: 5 });
+  await page.mouse.up();
+  await page.mouse.wheel(0, -200);
+  check((await drawn(page)) !== before && (await typed(page)).split('\n').length === 3, 'with marking on a drag turns it, the wheel zooms, and neither marks');
+  const zoomed = await drawn(page);
+  await page.mouse.down({ button: 'right' });
+  await page.mouse.move(x + 90, y + 40, { steps: 4 });
+  await page.mouse.up({ button: 'right' });
+  check((await drawn(page)) !== zoomed && (await typed(page)).split('\n').length === 3, 'with marking on a right-drag moves it and marks nothing');
+  const turned = await dot(page);
+  await page.mouse.click(turned?.x ?? 0, turned?.y ?? 0);
+  const second = placeIn((await typed(page)).split('\n')[2]);
+  check(!!turned && Math.hypot(turned.x - on.x, turned.y - on.y) > 10 && apart(first, second) < 0.5, 'after turning, the marker is still on its spot: a click on it gives the same position', { first, second });
+  await page.locator('button[aria-label="Remove spot 2"]').click();
+  // A second one elsewhere, for the picture.
+  await page.locator('.model3d-bar button:text-is("Reset view")').click();
+  await page.waitForTimeout(150);
+  await page.mouse.click(x - box.width * 0.2, y);
+  check((await typed(page)).split('\n').length === 4 && (await page.locator('.model3d-marks li').count()) === 2, 'removing one takes its line out, and the next goes under the first', await typed(page));
+  await page.mouse.move(5, 5);
+  await page.screenshot({ path: path.join(shots, '800-marked-desktop.png') });
+  // The same at every common screen shape, the two spots still on it.
+  const wide: string[] = [];
+  for (const [name, width, height] of [['tablet', 820, 1180], ['half-1080p', 960, 950], ['half-1440p', 1280, 1300], ['half-16x10', 1280, 1500], ['monitor-5x4', 1280, 1024], ['laptop', 1440, 900], ['desktop', 1920, 1080], ['wide', 2560, 1440]] as const) {
+    await page.setViewportSize({ width, height });
+    await page.waitForTimeout(150);
+    await page.screenshot({ path: path.join(shots, `800-size-${name}.png`) });
+    const fits = await page.evaluate(() => {
+      const g = globalThis as any;
+      const bar = g.document.querySelector('.model3d-bar');
+      return g.document.documentElement.scrollWidth <= g.innerWidth && bar.scrollWidth <= bar.clientWidth && bar.getBoundingClientRect().bottom <= g.innerHeight;
+    });
+    if (!fits) wide.push(name);
+  }
+  check(wide.length === 0, 'the model, its marks and its buttons fit at every common screen shape', wide);
+  await page.setViewportSize({ width: 1360, height: 820 });
+  await page.waitForTimeout(150);
+
+  await area.click();
+  await page.keyboard.press('ControlOrMeta+a');
+  await page.keyboard.type('one two');
+  for (let i = 0; i < 4; i++) await page.keyboard.press('ArrowLeft');
+  await page.mouse.click(on.x, on.y);
+  const split = (await typed(page)).split('\n');
+  check(split.length === 3 && split[0] === 'one' && LINE.test(split[1]!) && split[2] === ' two', 'the line goes in at the cursor', split);
+  while (await page.locator('.model3d-marks button').count()) await page.locator('.model3d-marks button').first().click();
+  check((await dot(page)) === null && (await typed(page)) === 'one\n two', 'with every spot removed no marker and no line is left', await typed(page));
+  await page.reload();
+  await page.locator('text=The parts are ready').first().waitFor();
+  await show(page, 'models/gears.3mf');
+  await spotButton(page).click();
+  await page.mouse.click(x - box.width * 0.15, y);
+  const restored = (await typed(page)).split('\n');
+  check(restored[0] === 'one' && restored[1] === ' two' && / mm/.test(LINE.exec(restored[2]!)?.[5] ?? ''), 'after a reload it goes to the end of the kept draft, in the unit the file gives', restored);
+  await spotButton(page).click();
+  await page.mouse.click(x, y);
+  check((await typed(page)).split('\n').length === restored.length, 'switched off again, a click marks nothing');
+  check(posts.length === 0, 'nothing was sent', posts);
+  await close(page);
+
+  const over = await open({ viewport: { width: 1360, height: 820 } }, 's2');
+  await show(over, 'models/gear.stl');
+  check(await spotButton(over).isDisabled() && /this session has ended, so its message box takes no text/.test(await over.locator('.model3d-off').textContent()), 'an ended session: the button is off and says why');
+}
+
+/** The same with fingers, at a phone's width. */
+async function phoneSpots(): Promise<void> {
+  const phone = await open({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true });
+  await show(phone, 'models/gear.stl');
+  await spotButton(phone).tap();
+  const box = await phone.locator('.model3d-stage').boundingBox();
+  const [x, y] = [box.x + box.width / 2, box.y + box.height / 2];
+  const cdp = await phone.context().newCDPSession(phone);
+  const point = (px: number, py: number) => ({ touchPoints: [{ x: px, y: py, id: 0 }] });
+  const before = await drawn(phone);
+  await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', ...point(x, y + 20) });
+  for (const k of [20, 40, 60]) await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', ...point(x + k, y + 20) });
+  await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+  check((await drawn(phone)) !== before && (await typed(phone)) === '', 'on a phone, with marking on, one finger turns it and marks nothing');
+  await phone.touchscreen.tap(x + box.width * 0.22, y);
+  const at = await dot(phone);
+  const line = (await typed(phone)).split('\n')[0]!;
+  check(LINE.test(line) && !!at && Math.hypot(at.x - x - box.width * 0.22, at.y - y) < 5, 'a tap marks the spot under it', { line, at });
+  check((await phone.evaluate(() => document.documentElement.scrollWidth)) <= 390, 'the bar and the marks fit the width');
+  await phone.screenshot({ path: path.join(shots, '800-marked-phone.png') });
+  await close(phone);
+  await phone.waitForTimeout(200);
+  await phone.screenshot({ path: path.join(shots, '800-message-phone.png') });
+}
+
 async function desktopApp(program: string): Promise<void> {
   const app = await _electron.launch({ executablePath: program, args: [path.join(repo, 'desktop', 'main.ts')], env: process.env, timeout: 30000 });
   try {
@@ -255,7 +402,7 @@ async function desktopApp(program: string): Promise<void> {
 
 try {
   // At once: each has a page of its own.
-  await Promise.all([formats(), refusals(), phoneWidth(), ...(process.env.ELECTRON ? [desktopApp(process.env.ELECTRON)] : [])]);
+  await Promise.all([formats(), refusals(), phoneWidth(), spots(), phoneSpots(), ...(process.env.ELECTRON ? [desktopApp(process.env.ELECTRON)] : [])]);
   check(problems.length === 0, "no error on the page and nothing refused by its policy", problems.slice(0, 5));
   check(await sees(await open({})), 'and that check sees a refusal when there is one');
   check(!other.some((o) => /model3d|image|assets/.test(o)), 'every part of the viewer and every file of a model was served', [...new Set(other)]);
