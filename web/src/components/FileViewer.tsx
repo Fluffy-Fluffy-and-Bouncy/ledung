@@ -9,6 +9,8 @@ import { CopyButton, Markdown } from './Markdown.tsx';
 import { isImagePath, ProjectImage } from './ProjectImage.tsx';
 import { isVideoPath, ProjectVideo } from './ProjectVideo.tsx';
 import { isAudioPath, ProjectAudio } from './ProjectAudio.tsx';
+import { ProjectModel3d } from './ProjectModel3d.tsx';
+import { isModel3dPath } from '../model3d.ts';
 import { PageFrame } from './ProjectPage.tsx';
 import { isPagePath, pageUrl } from '../pages.ts';
 import { SENT_IMAGE_PREFIX } from '../chatImages.ts';
@@ -77,14 +79,16 @@ export function FileViewer(props: {
   const audio = !image && !video && isAudioPath(link);
   // An HTML page (issue #683) is loaded by its sandboxed frame, live; never read here as text.
   const page = !image && !video && !audio && isPagePath(link);
-  const media = image || video || audio || page;
+  // A 3D model (issue #545) is fetched and drawn by its own viewer.
+  const model = !image && isModel3dPath(link);
+  const media = image || video || audio || page || model;
   const [siblings, setSiblings] = useState<string[] | null>(null);
   const folderPath = dirOf(link);
   const browse = (image || video) && !!props.folder && !!props.onSwap;
 
   useEffect(() => {
     setFull(false);
-    if (media) return; // An image is loaded by the <img> itself, a video by the <video>, a sound by the <audio>, a page by its frame.
+    if (media) return; // An image is loaded by the <img> itself, a video by the <video>, a sound by the <audio>, a page by its frame, a model by its viewer.
     let current = true;
     setFile(null);
     setError(null);
@@ -155,6 +159,7 @@ export function FileViewer(props: {
         {video && <ProjectVideo key={link} sessionId={props.sessionId} path={link} folder={props.folder} />}
         {audio && <ProjectAudio key={link} sessionId={props.sessionId} path={link} folder={props.folder} />}
         {page && <PageFrame key={link} src={pageUrl(props.sessionId, link, props.folder)} title={link} fill />}
+        {model && <ProjectModel3d key={link} sessionId={props.sessionId} path={link} folder={props.folder} />}
         {!media && !file && !error && <p className="muted">Loading…</p>}
         {!media && file?.kind === 'markdown' && <Markdown text={file.content} baseDir={dirOf(file.path)} onOpenFile={props.onOpen} sessionId={props.sessionId} />}
         {!media && file?.kind === 'text' && <NumberedText text={file.content} path={file.path} />}

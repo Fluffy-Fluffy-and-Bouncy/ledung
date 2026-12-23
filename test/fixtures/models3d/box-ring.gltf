@@ -1,0 +1,228 @@
+{
+ "asset": {
+  "version": "2.0",
+  "generator": "Ledung's tests"
+ },
+ "scene": 0,
+ "scenes": [
+  {
+   "nodes": [
+    0,
+    1
+   ]
+  }
+ ],
+ "nodes": [
+  {
+   "name": "box",
+   "mesh": 0,
+   "translation": [
+    0,
+    0.03,
+    0
+   ]
+  },
+  {
+   "name": "ring",
+   "mesh": 1,
+   "translation": [
+    0,
+    0.08600000000000001,
+    0
+   ]
+  }
+ ],
+ "meshes": [
+  {
+   "primitives": [
+    {
+     "attributes": {
+      "POSITION": 0,
+      "NORMAL": 1,
+      "TEXCOORD_0": 2
+     },
+     "indices": 3,
+     "material": 0
+    }
+   ]
+  },
+  {
+   "primitives": [
+    {
+     "attributes": {
+      "POSITION": 4,
+      "NORMAL": 5
+     },
+     "indices": 6,
+     "material": 1
+    }
+   ]
+  }
+ ],
+ "materials": [
+  {
+   "pbrMetallicRoughness": {
+    "baseColorTexture": {
+     "index": 0
+    },
+    "metallicFactor": 0,
+    "roughnessFactor": 0.8
+   }
+  },
+  {
+   "pbrMetallicRoughness": {
+    "baseColorFactor": [
+     0.95,
+     0.75,
+     0.35,
+     1
+    ],
+    "metallicFactor": 1,
+    "roughnessFactor": 0.25
+   }
+  }
+ ],
+ "samplers": [
+  {
+   "magFilter": 9728
+  }
+ ],
+ "textures": [
+  {
+   "source": 0,
+   "sampler": 0
+  }
+ ],
+ "accessors": [
+  {
+   "bufferView": 0,
+   "componentType": 5126,
+   "count": 24,
+   "type": "VEC3",
+   "min": [
+    -0.029999999329447746,
+    -0.029999999329447746,
+    -0.029999999329447746
+   ],
+   "max": [
+    0.029999999329447746,
+    0.029999999329447746,
+    0.029999999329447746
+   ]
+  },
+  {
+   "bufferView": 1,
+   "componentType": 5126,
+   "count": 24,
+   "type": "VEC3",
+   "min": [
+    -1,
+    -1,
+    -1
+   ],
+   "max": [
+    1,
+    1,
+    1
+   ]
+  },
+  {
+   "bufferView": 2,
+   "componentType": 5126,
+   "count": 24,
+   "type": "VEC2"
+  },
+  {
+   "bufferView": 3,
+   "componentType": 5123,
+   "count": 36,
+   "type": "SCALAR"
+  },
+  {
+   "bufferView": 4,
+   "componentType": 5126,
+   "count": 288,
+   "type": "VEC3",
+   "min": [
+    -0.026000000536441803,
+    -0.026000000536441803,
+    -0.006000000052154064
+   ],
+   "max": [
+    0.026000000536441803,
+    0.026000000536441803,
+    0.006000000052154064
+   ]
+  },
+  {
+   "bufferView": 5,
+   "componentType": 5126,
+   "count": 288,
+   "type": "VEC3",
+   "min": [
+    -1,
+    -1,
+    -1
+   ],
+   "max": [
+    1,
+    1,
+    1
+   ]
+  },
+  {
+   "bufferView": 6,
+   "componentType": 5123,
+   "count": 1728,
+   "type": "SCALAR"
+  }
+ ],
+ "bufferViews": [
+  {
+   "buffer": 0,
+   "byteOffset": 0,
+   "byteLength": 288
+  },
+  {
+   "buffer": 0,
+   "byteOffset": 288,
+   "byteLength": 288
+  },
+  {
+   "buffer": 0,
+   "byteOffset": 576,
+   "byteLength": 192
+  },
+  {
+   "buffer": 0,
+   "byteOffset": 768,
+   "byteLength": 72
+  },
+  {
+   "buffer": 0,
+   "byteOffset": 840,
+   "byteLength": 3456
+  },
+  {
+   "buffer": 0,
+   "byteOffset": 4296,
+   "byteLength": 3456
+  },
+  {
+   "buffer": 0,
+   "byteOffset": 7752,
+   "byteLength": 3456
+  }
+ ],
+ "buffers": [
+  {
+   "uri": "box-ring.bin",
+   "byteLength": 11208
+  }
+ ],
+ "images": [
+  {
+   "uri": "textures/checks.png"
+  }
+ ]
+}

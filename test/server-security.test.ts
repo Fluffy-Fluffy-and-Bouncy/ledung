@@ -654,6 +654,35 @@ test('project audio (issue #569): the sign-in, this host and the own page, then 
   assert.equal((await request({ path: '/api/sessions/s2/audio?path=../beep.wav', headers: { cookie: COOKIE } })).status, 400, "outside s2's folder");
 });
 
+test('project 3D models (issue #545): the sign-in, this host and the own page, then plain bytes under the unchanged policy', async () => {
+  const url = '/api/sessions/s1/model3d?path=part.obj';
+  const obj = 'v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n';
+  fs.writeFileSync(path.join(projectRoot, 'part.obj'), obj);
+  fs.writeFileSync(path.join(path.dirname(projectRoot), 'ledung-secret.obj'), obj);
+  assert.equal((await request({ path: url })).status, 401, 'no cookie');
+  assert.equal((await request({ path: url, headers: { host: 'evil.example:80', cookie: COOKIE } })).status, 403, 'another host');
+  assert.equal((await request({ path: url, headers: { cookie: COOKIE, 'sec-fetch-site': 'cross-site' } })).status, 403, 'from another site');
+  const res = await request({ path: url, headers: { cookie: COOKIE, 'sec-fetch-site': 'same-origin' } });
+  assert.equal(res.status, 200);
+  assert.equal(res.headers['content-type'], 'application/octet-stream', 'never a type a browser shows or runs');
+  assert.equal(res.headers['x-content-type-options'], 'nosniff');
+  assert.equal(res.headers['content-length'], String(obj.length));
+  assert.equal(res.body, obj);
+  for (const [bad, why] of [['../ledung-secret.obj', /inside the project/], ['a.png', /not a 3D model/], ['missing.obj', /no file/]] as const) {
+    const refused = await request({ path: `/api/sessions/s1/model3d?path=${encodeURIComponent(bad)}`, headers: { cookie: COOKIE } });
+    assert.equal(refused.status, 400, bad);
+    assert.match(JSON.parse(refused.body).error, why, bad);
+  }
+  // The folder chosen in the Files pane: s2 works in wt/, which holds another part.obj than the project folder.
+  const other = `${obj}# in wt\n`;
+  fs.writeFileSync(path.join(projectRoot, 'wt', 'part.obj'), other);
+  for (const [chosen, body] of [['&in=session', other], ['&in=project', obj], ['', other]] as const) {
+    assert.equal((await request({ path: `/api/sessions/s2/model3d?path=part.obj${chosen}`, headers: { cookie: COOKIE } })).body, body, chosen || 'a chat link');
+  }
+  // The 3D viewer needed nothing of the page's policy: no blob:, no worker, no WebAssembly, no other source.
+  assert.equal(securityHeaders(4317)['Content-Security-Policy'], "default-src 'self'; connect-src 'self' ws://127.0.0.1:4317 ws://localhost:4317; img-src 'self' data:; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'");
+});
+
 /** A response's Content-Security-Policy as its directives: name → sources, in order. */
 function cspOf(header: string | string[] | undefined): Map<string, string[]> {
   const found = new Map<string, string[]>();
@@ -1292,7 +1321,7 @@ test('API reads that do work need Ledung\'s own page; plain reads are unchanged 
   // Every work route above is outside the plain reads, and the kinds named in the issue stay so.
   for (const route of ['GET board-owners', 'GET board-projects/:id/people', 'GET board-projects/:id/repos', 'GET usage-publish-repos', 'GET usage-shared',
     'GET containers', 'GET browse-container', 'GET skills', 'GET workflows', 'GET claude-code', 'GET sessions/:id/mcp', 'GET sessions/:id/changes',
-    'GET sessions/:id/tree', 'GET sessions/:id/file', 'GET sessions/:id/image', 'GET sessions/:id/video', 'GET sessions/:id/audio', 'GET relay-computers', 'GET relay-owners', 'GET shortcuts', 'GET tray', 'GET projects/:id/flow']) {
+    'GET sessions/:id/tree', 'GET sessions/:id/file', 'GET sessions/:id/image', 'GET sessions/:id/video', 'GET sessions/:id/audio', 'GET sessions/:id/model3d', 'GET relay-computers', 'GET relay-owners', 'GET shortcuts', 'GET tray', 'GET projects/:id/flow']) {
     assert.equal(PLAIN_READS.has(route), false, `${route} does work`);
   }
 });
