@@ -21,7 +21,9 @@ import { indexSessions, REMOVED_PROJECTS, sidebarTree, type Row, type SessionInd
 import { useNow } from './clock.ts';
 import { accountName, composerClosed, reasonParts, switchState, switchTooltip } from './accountSwitch.ts';
 import { FileViewer } from './components/FileViewer.tsx';
-import { FilesPane } from './components/FilesPane.tsx';
+import { FilesPane, type PaneTab } from './components/FilesPane.tsx';
+import { browserBridge } from './desktopBrowser.ts';
+import { BrowserFollow } from './browserFollow.ts';
 import type { PaneFolderKey } from '../../src/shared/files-pane.ts';
 import { BannerFold } from './components/BannerFold.tsx';
 import { WaitingView, waitingCount } from './components/WaitingView.tsx';
@@ -1467,13 +1469,36 @@ export function SessionView(props: {
     setFiles((stack) => [...stack, path]);
   }, []);
   const paneQuestions = useMemo(() => Object.values(ledung.questions), [ledung.questions]);
-  const togglePane = () => {
+  /** The side panel's tab; the Browser tab only in the desktop app, for a session that may browse (issue #749). */
+  const [paneTab, setPaneTab] = useState<PaneTab>('files');
+  const browserAllowed = !isHelper && (ledung.projects.find((p) => p.name === session.project)?.lockdown?.level ?? 'off') === 'off';
+  const bridge = useMemo(() => (browserAllowed ? browserBridge() : null), [browserAllowed]);
+  const onBrowser = pane && !!bridge && paneTab === 'browser';
+  /** Files and Browser in the header each open the panel on their tab, or close it when it already shows that tab. */
+  const togglePane = (tab: 'files' | 'browser') => {
     setShowUsage(false);
     setFiles([]);
     setPaneFile(null);
     setFlowPane(false);
-    setPane((v) => !v);
+    const showing = pane && (tab === 'browser' ? onBrowser : !onBrowser);
+    if (!showing) setPaneTab(tab);
+    setPane(!showing);
   };
+  /** Opens the panel on the Browser tab, whatever was beside the chat (Simon's review of #749, 2026-12-23). */
+  const showBrowser = useCallback(() => {
+    setShowUsage(false);
+    setFiles([]);
+    setPaneFile(null);
+    setFlowPane(false);
+    setPaneTab('browser');
+    setPane(true);
+  }, []);
+  // A session starting to browse opens its tab by itself, once a turn (browserFollow.ts).
+  const follow = useRef<BrowserFollow | null>(null);
+  follow.current ??= new BrowserFollow();
+  useEffect(() => {
+    if (bridge && follow.current!.next(session.id, ledung.messages)) showBrowser();
+  }, [bridge, session.id, ledung.messages, showBrowser]);
   const toggleFlowPane = () => {
     setShowUsage(false);
     setFiles([]);
@@ -1643,7 +1668,8 @@ export function SessionView(props: {
           before={<>
             {hasWorkflow && <button className={`small files-toggle${flowPane && hasWorkflow ? ' on' : ''}`} aria-pressed={flowPane && hasWorkflow} title={`${session.project}'s workflow and its runs${session.runBlock ? `, this session's marked` : ''}`} onClick={toggleFlowPane}>Workflow</button>}
             <button className={`small files-toggle${search === 'open' ? ' on' : ''}`} aria-pressed={search === 'open'} title={`Search this whole conversation, also what is not loaded (${SEARCH_KEY})`} onClick={() => setSearch((v) => (v === 'open' ? null : 'open'))}>Search</button>
-            <button className={`small files-toggle${pane ? ' on' : ''}`} aria-pressed={pane} title="This session's files and what it changed (a test feature)" onClick={togglePane}>Files</button>
+            <button className={`small files-toggle${pane && !onBrowser ? ' on' : ''}`} aria-pressed={pane && !onBrowser} title="This session's files and what it changed (a test feature)" onClick={() => togglePane('files')}>Files</button>
+            {bridge && <button className={`small files-toggle${onBrowser ? ' on' : ''}`} aria-pressed={onBrowser} title="This session's browser: the pages it opens, where you can browse too" onClick={() => togglePane('browser')}>Browser</button>}
           </>}
           session={session}
           project={ledung.projects.find((p) => p.name === session.project) ?? null}
@@ -1721,6 +1747,7 @@ export function SessionView(props: {
             onOpenQuestion={openQuestion}
             onOpenWaitingFor={openWaitingFor}
             onOpenBoardThread={boardRepo ? openBoardThread : undefined}
+            onShowBrowser={bridge ? showBrowser : undefined}
             tint={tint}
             renderCard={isHelper ? renderCard : undefined}
             assistantName={assistantName(session)}
@@ -1767,6 +1794,9 @@ export function SessionView(props: {
         {pane && (
           <FilesPane
             session={session}
+            bridge={bridge}
+            tab={paneTab}
+            onTab={setPaneTab}
             sessions={ledung.sessions}
             questions={paneQuestions}
             userName={ledung.userName}

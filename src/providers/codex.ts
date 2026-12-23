@@ -890,7 +890,7 @@ export class CodexConnection implements AgentConnection {
     return null;
   }
 
-  private async callTool(p: any, signal: AbortSignal): Promise<{ contentItems: { type: 'inputText'; text: string }[]; success: boolean }> {
+  private async callTool(p: any, signal: AbortSignal): Promise<{ contentItems: ({ type: 'inputText'; text: string } | { type: 'inputImage'; imageUrl: string })[]; success: boolean }> {
     const fail = (t: string) => ({ contentItems: [{ type: 'inputText' as const, text: t }], success: false });
     const t = this.start.tools.tools.find((x) => x.name === p.tool);
     if (!t || (p.namespace ?? null) !== null) return fail(`There is no Ledung tool ${p.tool}.`);
@@ -906,7 +906,9 @@ export class CodexConnection implements AgentConnection {
     }
     const r = await t.handler(parsed.data as never, { signal });
     const note = this.extra.toolNote?.(ledungToolName(this.start.tools.name, p.tool));
-    return { contentItems: [...r.content.map((c) => ({ type: 'inputText' as const, text: c.text })), ...(note ? [{ type: 'inputText' as const, text: note }] : [])], success: !r.isError };
+    // A picture (browser_screenshot, issue #749) as the app server's image item, a data URL.
+    const items = r.content.map((c) => (c.type === 'image' ? { type: 'inputImage' as const, imageUrl: `data:${c.mimeType};base64,${c.data}` } : { type: 'inputText' as const, text: c.text }));
+    return { contentItems: [...items, ...(note ? [{ type: 'inputText' as const, text: note }] : [])], success: !r.isError };
   }
 
   /** The session's prompts: each starts a turn, or joins the one running (turn/start steers an active turn). */
