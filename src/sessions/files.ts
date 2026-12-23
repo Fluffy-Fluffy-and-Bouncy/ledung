@@ -313,6 +313,62 @@ export function readProjectPage(root: string, link: string): { path: string; byt
   return { path: inside, bytes };
 }
 
+/**
+ * A 3D model file for the page's own viewer (issue #545; Martin, 2026-12-03, Ledung question #1143: "a — Model files").
+ * The page reads the bytes and draws them itself, so nothing here is ever a kind a browser could run.
+ */
+export interface ProjectModel {
+  path: string;
+  bytes: Buffer;
+}
+
+/** Read whole, here and in the page, so it has a limit, unlike the players' files. */
+export const MAX_MODEL_BYTES = 50 * 1024 * 1024;
+
+/** No NUL in its first 8 KB, as for any text file the viewer shows; a compiler's .obj (COFF, ELF) has them. */
+const looksText = (b: Buffer): boolean => !b.subarray(0, 8192).includes(0);
+/** A binary STL: an 80-byte header, the triangle count, then 50 bytes for each; some programs add bytes after them. */
+const binaryStl = (b: Buffer): boolean => {
+  if (b.length < 84) return false;
+  const triangles = b.readUInt32LE(80);
+  return triangles === 0 ? b.length === 84 : b.length >= 84 + triangles * 50;
+};
+
+/** One kind of model file by its extension: its name in a refusal, and whether the bytes are that kind's. */
+const MODEL_KINDS: { ext: RegExp; name: string; is: (b: Buffer) => boolean }[] = [
+  { ext: /\.stl$/i, name: 'an STL model', is: (b) => binaryStl(b) || (looksText(b) && /^\s*solid\b/i.test(b.toString('latin1', 0, 1024))) },
+  // A 3MF is a ZIP package (3MF Core Specification §1.1).
+  { ext: /\.3mf$/i, name: 'a 3MF model', is: (b) => b.toString('latin1', 0, 4) === 'PK\x03\x04' },
+  // Text with at least one vertex line; "v" lines come first or after a few comments, so all of it is looked through.
+  { ext: /\.obj$/i, name: 'an OBJ model', is: (b) => looksText(b) && /^[ \t]*v[ \t]/m.test(b.toString('latin1')) },
+  { ext: /\.glb$/i, name: 'a GLB model', is: (b) => b.toString('latin1', 0, 4) === 'glTF' },
+  { ext: /\.gltf$/i, name: 'a glTF model', is: (b) => looksText(b) && /^(\xef\xbb\xbf)?\s*\{/.test(b.toString('latin1', 0, 1024)) },
+  // The buffer a .gltf names beside it: raw numbers, with nothing to tell them by.
+  { ext: /\.bin$/i, name: 'a glTF buffer', is: () => true },
+];
+
+/** Why the file named `inside` is not one the 3D viewer reads, by its name alone, or null. */
+export const modelNameProblem = (inside: string): string | null =>
+  MODEL_KINDS.some((k) => k.ext.test(inside)) ? null : `${inside} is not a 3D model Ledung shows (STL, 3MF, OBJ, GLB or glTF).`;
+
+/** The file as a model when its bytes are its extension's kind; a renamed file of another kind is refused. */
+export function asModel(inside: string, bytes: Buffer): ProjectModel {
+  const kind = MODEL_KINDS.find((k) => k.ext.test(inside));
+  if (!kind) throw new FileError(modelNameProblem(inside)!);
+  if (!kind.is(bytes)) throw new FileError(`${inside} is not really ${kind.name}, or it is damaged.`);
+  return { path: inside, bytes };
+}
+
+/** A 3D model file, or a .gltf's buffer, from the project folder with readProjectFile's path rules. */
+export function readProjectModel(root: string, link: string): ProjectModel {
+  const { real, inside } = resolveInside(root, link);
+  const problem = modelNameProblem(inside);
+  if (problem) throw new FileError(problem);
+  const size = fs.statSync(real).size;
+  if (size > MAX_MODEL_BYTES) throw new FileError(`${inside} is too large to show (${(size / 1048576).toFixed(1)} MB; the limit is ${MAX_MODEL_BYTES / 1048576} MB).`);
+  return asModel(inside, fs.readFileSync(real));
+}
+
 /** A handoff must be fresh, so an old file can't stand in for one (clear_self, docs/steps/clear-and-compact.md). */
 export const HANDOFF_MAX_AGE_MS = 60 * 60 * 1000;
 

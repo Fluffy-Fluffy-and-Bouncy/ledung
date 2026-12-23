@@ -9,7 +9,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { SECRET_RUNTIME_PATTERN } from '../shared/secrets.ts';
 import { bytesKind, type AttachmentKind } from '../board/attachments.ts';
-import { FileError, imageKindsWords, motionKind, MOTION_NAME, PAGE_NAME, pageBytesOk, sensitivePathProblem, type MotionKind, type ProjectFile, type ProjectImage } from './files.ts';
+import { asModel, FileError, imageKindsWords, MAX_MODEL_BYTES, modelNameProblem, motionKind, MOTION_NAME, PAGE_NAME, pageBytesOk, sensitivePathProblem, type MotionKind, type ProjectFile, type ProjectImage, type ProjectModel } from './files.ts';
 import type { TreeEntry, TreeListing } from '../shared/files-pane.ts';
 import { GIT_READ_MAX_BYTES, type GitRead } from './git-read.ts';
 import { isWebp } from './webp.ts';
@@ -262,6 +262,16 @@ export async function readContainerImage(access: ContainerAccess, root: string, 
   const kind = bytesKind(f.bytes, f.path);
   if (kind !== 'png' && kind !== 'jpeg') throw new FileError(`${f.path} is not really a ${/\.png$/i.test(f.path) ? 'PNG' : 'JPEG'} image.`);
   return { path: f.path, type: kind === 'png' ? 'image/png' : 'image/jpeg', bytes: f.bytes };
+}
+
+/**
+ * The 3D viewer's file, from a container (issue #545): the local reader's kinds and limit. Not from a hidden folder, as
+ * for text: a .obj, .gltf or .bin says little about what it holds.
+ */
+export async function readContainerModel(access: ContainerAccess, root: string, link: string): Promise<ProjectModel> {
+  const f = await readContainerBytes(access, root, link, MAX_MODEL_BYTES, (inside) =>
+    modelNameProblem(inside) ?? (inside.split('/').some(hiddenName) ? `${inside} can't be shown from a container: it is in a hidden folder (a name starting with . or $).` : null));
+  return asModel(f.path, f.bytes);
 }
 
 /** One folder of a container project's tree, with the local tree's rules (src/sessions/tree.ts). */
