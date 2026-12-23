@@ -136,12 +136,12 @@ test('the cut is filled where the part is solid, and not in its hole or beside i
   const solid = (model: any, p: P3) => page.insideSolid(model.root, model.own.localToWorld(new page.Vector3(...p)));
   assert.deepEqual(([[10, 0, 3], [-10, 1, 0.1], [0, 5.1, 5.9]] as P3[]).map((p) => solid(gear, p)), [true, true, true]);
   assert.deepEqual(([[0, 0, 3], [4.9, 0, 3], [10, 0, 6.1], [10, 0, -0.1], [21, 0, 3]] as P3[]).map((p) => solid(gear, p)), [false, false, false, false, false]);
-  // A mirrored copy is as solid as the first.
+  // Where a mirrored copy goes through the first, it is as solid: its surfaces count the same way.
   const mesh = gear.root.getObjectByProperty('isMesh', true);
   const copies = new page.InstancedMesh(mesh.geometry, mesh.material, 2);
   copies.setMatrixAt(0, new page.Matrix4());
-  copies.setMatrixAt(1, new page.Matrix4().makeScale(-1, 1, 1).setPosition(50, 0, 0));
-  assert.deepEqual([[10, 0, 3], [40, 0, 3], [50, 0, 3]].map((p) => page.insideSolid(copies, new page.Vector3(...p))), [true, true, false]);
+  copies.setMatrixAt(1, new page.Matrix4().makeScale(-1, 1, 1).setPosition(20, 0, 0));
+  assert.deepEqual([[10, 0, 3], [30, 0, 3], [0, 0, 3]].map((p) => page.insideSolid(copies, new page.Vector3(...p))), [true, true, false]);
 });
 
 test('on a cut part a click meets the cut face, not what was taken away, and takes its corners', async () => {
