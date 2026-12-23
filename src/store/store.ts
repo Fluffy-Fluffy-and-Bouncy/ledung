@@ -224,6 +224,18 @@ export class Store {
     this.db = db;
   }
 
+  private lastSaved = 0;
+
+  /**
+   * The time a message or an inbox item is saved at: now, but always after the last one this store saved, so two saved in
+   * the same millisecond keep the order they were saved in. The new manager in place of one whose conversation is gone
+   * gets inbox items and the person's messages, from two tables, merged by this time (#810, acceptance round 2).
+   */
+  private saveTime(): number {
+    this.lastSaved = Math.max(Date.now(), this.lastSaved + 1);
+    return this.lastSaved;
+  }
+
   /** A locked secret's exact value becomes 🔑name in everything stored (issue #468); none set: unchanged. */
   private blank: { text: (s: string) => string; deep: <T>(data: T) => T } = { text: (s) => s, deep: (d) => d };
 
@@ -440,7 +452,7 @@ export class Store {
     }
   }
 
-  addMessage(sessionId: string, kind: StoredMessage['kind'], data: unknown, at = Date.now()): StoredMessage {
+  addMessage(sessionId: string, kind: StoredMessage['kind'], data: unknown, at = this.saveTime()): StoredMessage {
     const r = this.db
       .prepare('INSERT INTO messages (session_id, at, kind, data) VALUES (?, ?, ?, ?) RETURNING *')
       .get(sessionId, at, kind, this.json(data));
@@ -897,7 +909,7 @@ export class Store {
   addInbox(sessionId: string, source: string, text: string): InboxItem {
     const r = this.db
       .prepare('INSERT INTO inbox (session_id, created_at, source, text) VALUES (?, ?, ?, ?) RETURNING *')
-      .get(sessionId, Date.now(), source, this.blank.text(text)) as Record<string, any>;
+      .get(sessionId, this.saveTime(), source, this.blank.text(text)) as Record<string, any>;
     return { id: Number(r.id), sessionId: r.session_id, createdAt: Number(r.created_at), source: r.source, text: r.text };
   }
 

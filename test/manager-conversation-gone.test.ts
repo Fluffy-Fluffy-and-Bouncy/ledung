@@ -6,7 +6,7 @@
 // there. Claude Code is never started: the Session's start stands in for it, refusing a resume of a conversation the
 // test calls gone the way Claude Code does (exit code 1, its stderr line in the end reason). The page's rule is the
 // shared managerConversationGone, tested here too.
-import { after, test } from 'node:test';
+import { after, mock, test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -219,8 +219,16 @@ test('#810: a Ledung restart in between loses nothing: the new manager gets what
   first.manager.detachAll();
   // Restarted (as after a release): no live session for the old manager any more.
   const { store, manager, talk } = open(first.store);
-  await manager.send('old', 'After the restart.', true);
-  await talk.messageManager('boss', 'old', 'PEARS-42 from other.');
+  // Both written in the same millisecond (acceptance round 2: they tied, and other managers' messages went first): the
+  // store's save time keeps the order they were saved in.
+  const frozen = Date.now();
+  const clock = mock.method(Date, 'now', () => frozen);
+  try {
+    await manager.send('old', 'After the restart.', true);
+    await talk.messageManager('boss', 'old', 'PEARS-42 from other.');
+  } finally {
+    clock.mock.restore();
+  }
   assert.deepEqual(starts, ['conv-r'], 'not resumed after the restart either');
   const fresh = await manager.newManager('old');
   const waiting = store.undeliveredInbox(fresh.id);
