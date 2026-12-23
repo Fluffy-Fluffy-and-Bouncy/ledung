@@ -1,0 +1,6 @@
+{
+  "name": "ledung-3d",
+  "version": "1.0.0",
+  "description": "How a Ledung session makes and changes a 3D model by asking: the part as OpenSCAD code with named sizes, exported, measured, and linked so it opens beside the chat.",
+  "author": { "name": "Ledung" }
+}

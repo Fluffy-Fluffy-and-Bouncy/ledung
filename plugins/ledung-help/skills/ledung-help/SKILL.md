@@ -26,6 +26,7 @@ Ledung runs several Claude Code sessions on the person's own computer and shows 
 - **Add a project**: Settings → **Add project**: an existing folder (picked with Ledung's folder browser, inside the folders Ledung may use, by default the home folder) or a **new project**: a new folder with git in the projects folder (default `Projects` in the home folder), optionally with a **private GitHub repository** (needs the GitHub CLI `gh` signed in). The Ledung Helper can do the same; either way the person approves it in Ledung first.
 - Each project has: a **Claude account**, a default **model** (and one for its manager), an **effort**, a **permission mode** for new sessions, a **sensitive list**, its manager's **grant**, and optionally a **workflow**.
 - **Chats**: sessions of the person's own with no project, manager or workflow (sidebar → Chats → New chat).
+- **3D models**: any Claude session or chat on this computer (not in a container project) makes a 3D part asked for in words, to exact sizes, and changes it when asked ("make the wall 3 mm"); its file opens in 3D beside the chat. It uses OpenSCAD, a 5 MB download it asks about first.
 
 ## Models, effort and permission modes, in plain words
 

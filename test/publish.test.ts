@@ -125,6 +125,9 @@ test("the package is stamped with the build's version, not the clone's, and the 
   assert.equal(JSON.parse(fs.readFileSync(path.join(stage, 'package.json'), 'utf8')).version, '1.4.0');
   // Ledung's own plugin, the "workflow building" skill, goes with it (workflow part 3e).
   assert.ok(fs.existsSync(path.join(stage, 'plugins', 'ledung-workflow', 'skills', 'workflow-building', 'SKILL.md')));
+  // And the "3d-model" skill with the script it measures with (issue #799).
+  for (const file of ['SKILL.md', 'check-model.mjs']) assert.ok(fs.existsSync(path.join(stage, 'plugins', 'ledung-3d', 'skills', '3d-model', file)), file);
+  assert.ok(fs.existsSync(path.join(stage, 'plugins', 'ledung-3d', '.claude-plugin', 'plugin.json')));
   const shrinkwrap = JSON.parse(fs.readFileSync(path.join(stage, 'npm-shrinkwrap.json'), 'utf8'));
   assert.equal(shrinkwrap.version, '1.4.0');
   assert.equal(shrinkwrap.packages[''].version, '1.4.0');
