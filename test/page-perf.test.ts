@@ -195,6 +195,7 @@ test('the drawn part is counted in messages that show, not in hidden items (issu
 // list of them ran as many. Ticking goes through the shared clock, polling through pollWhileShown; the timers left
 // are each in a page shown once, listed here with why.
 const OWN_TIMERS = new Set([
+  'web/src/components/BrowserTab.tsx', // the Browser tab's box and what covers it (#749), one at a time, only while shown
   'web/src/clock.ts', // the shared clock itself
   'web/src/pollShown.ts', // the poll that rests while the page is hidden
   'web/src/components/DevicesSettings.tsx', // Settings → Devices, one at a time

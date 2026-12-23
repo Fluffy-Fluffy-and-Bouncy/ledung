@@ -12,7 +12,8 @@ export type ToolArgs<S extends ToolShape> = { [K in keyof S]: S[K] extends { _ou
 
 /** A tool's answer, in MCP's form: text for the model, isError when the call failed. */
 export interface ToolResult {
-  content: { type: 'text'; text: string }[];
+  // An image only from browser_screenshot (issue #749): a PNG, base64, as MCP carries it.
+  content: ({ type: 'text'; text: string } | { type: 'image'; data: string; mimeType: string })[];
   isError?: boolean;
 }
 

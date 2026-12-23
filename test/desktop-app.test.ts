@@ -827,12 +827,12 @@ test("the preload gives a made app's page restartForUpdate, which sends its mess
     return { exposed, sent };
   };
   const made = load(['electron', '--ledung-made-app']);
-  assert.deepEqual(Object.keys(made.exposed).sort(), ['newWindow', 'restartForUpdate', 'showWindow']);
+  assert.deepEqual(Object.keys(made.exposed).sort(), ['browser', 'newWindow', 'restartForUpdate', 'showWindow']);
   made.exposed.restartForUpdate!(true);
   made.exposed.restartForUpdate!();
   made.exposed.restartForUpdate!('yes');
   assert.deepEqual(made.sent, [['ledung-desktop:restart-for-update', true], ['ledung-desktop:restart-for-update', false], ['ledung-desktop:restart-for-update', false]]);
-  assert.deepEqual(Object.keys(load(['electron']).exposed).sort(), ['newWindow', 'showWindow']);
+  assert.deepEqual(Object.keys(load(['electron']).exposed).sort(), ['browser', 'newWindow', 'showWindow']);
 });
 
 // #455: an app opened from a shortcut, a taskbar or Dock pin, Launchpad or Finder never went through `ledung`, so after

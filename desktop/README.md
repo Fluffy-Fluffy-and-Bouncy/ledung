@@ -73,6 +73,21 @@ One window opens with your running Ledung's page, signed in. Nothing opens in th
   "n of m" (or "No matches"); Enter and Shift+Enter go to the next and previous match, around the ends; Esc or ✕
   closes it and clears the highlights. Opened again, it searches its last text anew. It finds only what the page has
   loaded, as a browser's Ctrl+F does. In a browser, the browser's own Ctrl+F is unchanged.
+- **The browser in the side panel** (#749, [design](../docs/steps/browser-panel.md), step 1). A session's Files pane
+  has a **Browser** tab in the app (not in a browser or on a phone; an app from before it says to update). Its box
+  holds a native view the app draws over the page (`browser.ts`): an address bar with back, forward and reload above
+  it, and the site below, never inside Ledung's page. One tab per session, made at the first open (by hand or by the
+  session's `browser_open`). Sign-ins are kept per project, in a partition of its own (`persist:browser-<hash>`), never
+  the app's; the hash is of the project and the Ledung's browser id (random, made once per data folder and sent over
+  the link), so another Ledung's project of the same name never shares them. Each view is sandboxed with no preload; every permission is refused; pop-ups open in the same tab;
+  only `http:`, `https:` and `about:blank` load, and nothing from a page reaches Ledung's own addresses (its port on
+  this computer and its home-network names, its public name). A download the session's open starts is cancelled;
+  one started by hand gets the usual save dialog. While one of the page's menus or cards covers the box, the view
+  steps aside and a still picture of it stands in. A view whose window is hidden, or whose tab isn't shown, waits in
+  a hidden window of its own that is never shown, so the session's screenshots still come (a hidden Ledung window
+  draws nothing). The app's main process connects to Ledung's `/desktop` (`browser-link.ts`): from this computer only,
+  with the data folder's token as its first message, and again after Ledung restarts. Quitting the app closes the
+  tabs; sign-ins stay.
 - **⌘O on the Mac** does what Ctrl+O does in the page: Show tool calls. (In a browser the page keeps to Ctrl+O on
   every system, so that ⌘O stays the browser's; in the app ⌘O is the app's own.)
 - **Clicking a notification shows the window.** When a session asks for permission or a question comes, Ledung's
@@ -117,8 +132,10 @@ What `npm install -g ledung` and `ledung` give (`src/platform/desktop-app.ts`, #
   `LEDUNG_CONFIG` and `LEDUNG_DATA_DIR` when that command had them. So **Start Ledung** runs them and needs no `ledung`
   on `PATH` (an app opened from Finder or the Start menu has no terminal's `PATH`), and the app shows the same Ledung
   however it is opened. When that Node is gone, Start falls back to `ledung` on `PATH`.
-- **Its profile** (cookies, caches) is `<data folder>/desktop/profile`: Electron would otherwise use a folder named after
-  the app, "Ledung", which is Ledung's own data folder on the Mac and Windows.
+- **Its profile** (cookies, caches, the browser's sign-ins) is `<data folder>/desktop/profile`: Electron would otherwise
+  use a folder named after the app, "Ledung", which is Ledung's own data folder on the Mac and Windows. An app run from
+  a clone keeps its own, `<data folder>/desktop/clone-profile`, in the data folder of the Ledung it shows (so a test's
+  `LEDUNG_DATA_DIR` keeps a test's profile apart), never Electron's default `ledung-desktop` folder.
 - **Opening it.** `ledung` opens it with `open` on the Mac and starts the program on Windows and Linux, without
   Electron's or npm's variables. A failure gives one line and the browser; `ledung --browser`, `"desktopApp": false` in
   the config and `--no-open` keep to the browser or to nothing; `ledung app` insists.

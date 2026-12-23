@@ -20,11 +20,13 @@ import { SETTINGS_ACTIONS } from './word.ts';
 import { colourInstructions, questionRefInstruction } from '../shared/chat-colours.ts';
 import { SETTINGS_PATCH, type SettingsPatch } from '../projects/settings-tools.ts';
 import { toolDescriptions, type DescribeTools } from './tool-descriptions.ts';
+import { BROWSER_TOOLS, browserTools, type BrowserHandlers } from './browser-tools.ts';
 
 export const LEDUNG_SERVER = 'ledung';
 // The run tools (workflow part 3) only record and report; any session of a project that follows its flow has them.
 // codex_job (issue #573) only reads and has no network (src/runners/codex-job.ts), and only where the person turned it on.
-const SESSION_TOOLS = ['ask_user', 'withdraw_question', 'need_refused_call', 'compact_self', 'clear_self', 'flow_start', 'flow_step', 'flow_status', 'reserve', 'release', 'codex_job'];
+// The browser tools (issue #749) only open, read and look in step 1: nothing they do needs asking.
+const SESSION_TOOLS = ['ask_user', 'withdraw_question', 'need_refused_call', 'compact_self', 'clear_self', 'flow_start', 'flow_step', 'flow_status', 'reserve', 'release', 'codex_job', ...BROWSER_TOOLS];
 const MANAGER_TOOLS = [
   'start_session', 'list_sessions', 'read_session', 'send_message', 'stop_session', 'archive_session', 'clear_session', 'compact_session',
   // Restarts the manager itself only, with the person's countdown (issue #597).
@@ -302,6 +304,8 @@ export interface ToolHandlers {
    * are switched off in Ledung's config, and the session has no such tool. Returns Codex's answer; throws why not.
    */
   codex?: { run(args: { prompt: string; outputSchema?: Record<string, unknown> }, signal?: AbortSignal): Promise<string> };
+  /** The browser in the side panel (issue #749); left out: no browser tools (lockdown, the Ledung Helper). */
+  browser?: BrowserHandlers;
 }
 
 const text = (t: string) => ({ content: [{ type: 'text' as const, text: t }] });
@@ -1242,6 +1246,8 @@ export function ledungTools(h: ToolHandlers, describe?: DescribeTools): LedungTo
       }, async (a) => safely(() => b.threads(a.all === true))) as never,
     );
   }
+
+  if (h.browser) tools.push(...(browserTools(h.browser) as typeof tools));
 
   // A refused call to one of these is described to the person by them (issue #399).
   describe?.(toolDescriptions(tools as unknown as { name: string; description?: string }[]));

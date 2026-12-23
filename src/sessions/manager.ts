@@ -22,6 +22,7 @@ import { remoteControlName } from './remote-control.ts';
 import { loosensGate } from '../projects/gate.ts';
 import { bangRefusal } from './bang.ts';
 import { matchSensitive } from './sensitive.ts';
+import type { DesktopBrowser } from '../browser/desktop.ts';
 import { AIRGAP_PROFILE, isLocked, levelProblem, lockdownOf, opensUp, othersSettings, overlapProblem, projectFolders, within } from '../projects/lockdown.ts';
 import { LATER_SUGGESTIONS, withLaterBatch, withSuggestions } from '../shared/sensitive-suggestions.ts';
 import { isNameColour, parseNameColour } from '../shared/name-colours.ts';
@@ -342,6 +343,8 @@ export class SessionManager {
   private oldSecretsDir: string | undefined;
   /** Images sent with the person's messages (issue #128); null: none in this Ledung (tests that don't attach them). */
   private chatImages: ChatImages | null = null;
+  /** The desktop app's browser (issue #749), once main.ts gives it. */
+  private desktopBrowser: DesktopBrowser | null = null;
   /** The one pull request poll for every live session (issue #252). */
   private readonly pullRequests: PullRequestPoller;
 
@@ -737,6 +740,11 @@ export class SessionManager {
   }
 
   // --- Images in the message box (issue #128) --------------------------------------------------------
+
+  /** The browser in the desktop app (issue #749), given by src/main.ts; none: sessions get no browser tools. */
+  attachBrowser(browser: DesktopBrowser): void {
+    this.desktopBrowser = browser;
+  }
 
   /** Where pasted, dropped and picked images are kept: the data folder's "chat-images" (src/main.ts), a temp folder in tests. */
   attachChatImages(images: ChatImages): void {
@@ -1729,6 +1737,21 @@ export class SessionManager {
       ended: () => this.outbox.sessionEnded(info.id),
       // Codex jobs (issue #573), read at each call so a config change counts at once; never for the Ledung Helper.
       codex: helper ? null : { settings: () => this.codexSettings(), lockedFolders: () => this.lockedFoldersBesides(project.name) },
+      // The browser in the side panel (issue #749): none for the Helper or a locked project (lockdown A or B, design
+      // choice 6); a lockdown set since the start is refused at each call.
+      browser: helper || !this.desktopBrowser || isLocked(project) ? null : this.browserFor(info.id, project.name, this.desktopBrowser),
+    };
+  }
+
+  /** The browser tools' handlers for a session, its lockdown read at each call (issue #749). */
+  private browserFor(id: string, projectName: string, backend: DesktopBrowser): NonNullable<SessionOptions['browser']> {
+    return {
+      backend, project: projectName, own: () => backend.ownAddresses(),
+      refused: () => {
+        const info = this.store.getSession(id);
+        const now = info ? this.configOrNull(info) : null;
+        return now && !isLocked(now) ? null : 'This project is in lockdown, which has no browser.';
+      },
     };
   }
 

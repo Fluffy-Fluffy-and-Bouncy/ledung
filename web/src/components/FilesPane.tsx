@@ -15,6 +15,8 @@ import { usePaneWidth } from './PaneResizer.tsx';
 import { colourDiff, languageOf } from '../highlight.ts';
 import { useHighlighter } from '../useHighlighter.ts';
 import { putLineDraft, readLineDrafts, sameLine, writeLineDrafts, type DraftComment } from '../lineCommentDrafts.ts';
+import type { BrowserBridge } from '../desktopBrowser.ts';
+import { BrowserTab } from './BrowserTab.tsx';
 
 const PHONE = '(max-width: 760px)';
 
@@ -30,8 +32,18 @@ function usePhone(): boolean {
   return phone;
 }
 
+export type PaneTab = 'files' | 'changes' | 'browser';
+
 export function FilesPane(props: {
   session: SessionInfo;
+  /**
+   * The desktop app's browser when the session may have the Browser tab (issue #749): not the Ledung Helper, not a
+   * project in lockdown, and only in the desktop app. The tab is chosen outside, so the session header's Browser button
+   * and the panel opening by itself when a session browses (Simon's review, 2026-12-23) can pick it.
+   */
+  bridge: BrowserBridge | 'old' | null;
+  tab: PaneTab;
+  onTab: (tab: PaneTab) => void;
   sessions: SessionInfo[];
   questions: QuestionInfo[];
   userName: string;
@@ -41,24 +53,27 @@ export function FilesPane(props: {
   onOpenQuestion: (id: number) => void;
   onClose: () => void;
 }) {
-  const [tab, setTab] = useState<'files' | 'changes'>('files');
+  const bridge = props.bridge;
+  const tab: PaneTab = props.tab === 'browser' && !bridge ? 'files' : props.tab;
+  const setTab = props.onTab;
   const [drafts, setDrafts] = useState(() => readLineDrafts(localStorage, props.session.id));
   useEffect(() => writeLineDrafts(localStorage, props.session.id, drafts), [props.session.id, drafts]);
   const pane = usePaneWidth<HTMLElement>('chat-pane');
   return (
-    <aside className="file-panel files-pane" aria-label="Files" hidden={props.hidden} ref={pane.ref}>
+    <aside className="file-panel files-pane" aria-label={tab === 'browser' ? 'Browser' : 'Files'} hidden={props.hidden} ref={pane.ref}>
       {pane.handle}
       <header className="file-head">
-        <strong>Files</strong>
-        <span className="chip test-feature" title="A test feature: Martin is trying it out (issue #225). It may change or go.">Test feature</span>
+        <strong>{tab === 'browser' ? 'Browser' : 'Files'}</strong>
+        {tab !== 'browser' && <span className="chip test-feature" title="A test feature: Martin is trying it out (issue #225). It may change or go.">Test feature</span>}
         <span className="spacer" />
-        <button className="small" onClick={props.onClose} aria-label="Close the Files pane">Close</button>
+        <button className="small" onClick={props.onClose} aria-label={tab === 'browser' ? 'Close the side panel' : 'Close the Files pane'}>Close</button>
       </header>
       <div className="pane-tabs" role="tablist">
         <button role="tab" aria-selected={tab === 'files'} className={tab === 'files' ? 'on' : ''} onClick={() => setTab('files')}>Files</button>
         <button role="tab" aria-selected={tab === 'changes'} className={tab === 'changes' ? 'on' : ''} onClick={() => setTab('changes')}>
           Changes{drafts.length ? <span className="chip draft">{drafts.length} draft</span> : null}
         </button>
+        {bridge && <button role="tab" aria-selected={tab === 'browser'} className={tab === 'browser' ? 'on' : ''} onClick={() => setTab('browser')}>Browser</button>}
       </div>
       {/* Both stay mounted, so switching tabs keeps the tree open and the diff where it was. */}
       <div className="pane-body" hidden={tab !== 'files'}>
@@ -67,6 +82,11 @@ export function FilesPane(props: {
       <div className="pane-body" hidden={tab !== 'changes'}>
         <ChangesTab {...props} drafts={drafts} setDrafts={setDrafts} active={tab === 'changes'} />
       </div>
+      {bridge && (
+        <div className="pane-body" hidden={tab !== 'browser'}>
+          <BrowserTab session={props.session} bridge={bridge} active={tab === 'browser' && !props.hidden} />
+        </div>
+      )}
     </aside>
   );
 }

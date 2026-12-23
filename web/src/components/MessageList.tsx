@@ -11,6 +11,7 @@ import { compactedLabel } from '../../../src/shared/compact-label.ts';
 import { cutChars, cutNote } from '../../../src/shared/cut-note.ts';
 import { withoutContextSentence } from '../../../src/shared/delivery.ts';
 import { boardPostMark, isBoardPostTool, deliveryParts, postedBoard } from '../boardMarks.ts';
+import { showsInBrowser } from '../browserFollow.ts';
 import { BoardPostCard } from './BoardViews.tsx';
 import { Markdown } from './Markdown.tsx';
 import { SetupText } from './SetupText.tsx';
@@ -163,6 +164,8 @@ interface Shown {
   live?: PermissionInfo;
   decision?: Decision;
   renderCard?: unknown;
+  /** Set in the desktop app: a session's browser_open and browser_screenshot always show, with "Show in browser". */
+  onShowBrowser?: unknown;
 }
 
 /**
@@ -180,7 +183,7 @@ function draws(item: Item, s: Shown): boolean {
     case 'card': return !!s.renderCard;
     case 'question': return !!s.question;
     case 'note': return s.showTechnical || !item.technical;
-    case 'tool': return s.showTechnical || (isBoardPostTool(item.name) && !item.sub);
+    case 'tool': return s.showTechnical || (isBoardPostTool(item.name) && !item.sub) || (!!s.onShowBrowser && showsInBrowser(item.name) && !item.sub);
     case 'permission': return s.live?.status === 'pending' || s.showTechnical || s.decision?.behavior === 'denied';
     default: return true;
   }
@@ -219,6 +222,8 @@ export const MessageList = memo(function MessageList(props: {
   onOpenWaitingFor?: (sessionId: string, inChat?: boolean) => void;
   /** Opens a board thread of this conversation's project in the Board view; none: the project has no board. */
   onOpenBoardThread?: (threadId: string, repo?: string) => void;
+  /** Opens the side panel on the Browser tab (issue #749); none: no browser here (not the desktop app). */
+  onShowBrowser?: () => void;
   /** The session's name colour (issue #269): its own messages get the message box's tint; undefined: no tint. */
   tint?: CSSProperties;
   /** Draws a Ledung Helper card (docs/steps/ledung-helper.md); none: cards are not shown. */
@@ -304,6 +309,7 @@ export const MessageList = memo(function MessageList(props: {
       live: it.type === 'permission' ? permissions[it.permissionId] : undefined,
       decision: it.type === 'permission' ? decisions.get(it.permissionId) : undefined,
       renderCard: props.renderCard,
+      onShowBrowser: props.onShowBrowser,
     });
   };
   const shows = (i: number) => showsWith(i, showTechnical);
@@ -474,6 +480,7 @@ export const MessageList = memo(function MessageList(props: {
             onQuote={props.onQuote}
             onOpenFile={props.onOpenFile}
             onOpenBoardThread={props.onOpenBoardThread}
+            onShowBrowser={item.type === 'tool' && showsInBrowser(item.name) ? props.onShowBrowser : undefined}
             onOpenQuestion={item.type === 'waiting' ? leaving(item.key, props.onOpenQuestion) : props.onOpenQuestion}
             onOpenWaitingFor={item.type === 'waiting' ? leaving(item.key, props.onOpenWaitingFor) : undefined}
             titleOf={item.type === 'question' || item.type === 'permission' || item.type === 'waiting' ? props.titleOf : undefined}
@@ -553,6 +560,8 @@ interface ItemProps {
   onQuote?: (who: string, at: number, text: string) => void;
   onOpenFile?: (path: string) => void;
   onOpenBoardThread?: (threadId: string, repo?: string) => void;
+  /** Set only on a browser_open or browser_screenshot line, in the desktop app. */
+  onShowBrowser?: () => void;
   onOpenQuestion?: (id: number) => void;
   onOpenWaitingFor?: (sessionId: string, inChat?: boolean) => void;
   titleOf?: (id: string) => string;
@@ -726,7 +735,13 @@ ${b.stderr.replace(/\s+$/, '')}`}</span> : null}</pre>
       return (
         <details className={`tool${item.result?.isError ? ' failed' : ''}`}>
           <summary>
-            <span className="tool-name">{item.name}</span> <span className="tool-summary">{toolSummary(item.name, item.input)}</span> {time}
+            <span className="tool-name">{item.name}</span>
+            {props.onShowBrowser && (
+              // On the line, before the address so a long one can't cut it off; the click doesn't fold the call open
+              // (Simon's review of #749).
+              <button className="link show-browser" onClick={(e) => { e.preventDefault(); e.stopPropagation(); props.onShowBrowser!(); }}>Show in browser</button>
+            )}
+            {' '}<span className="tool-summary">{toolSummary(item.name, item.input)}</span> {time}
           </summary>
           <pre className="tool-input">{JSON.stringify(item.input, null, 2)}</pre>
           {item.result && <pre className="tool-result">{item.result.text.slice(0, 20000)}</pre>}

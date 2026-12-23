@@ -61,6 +61,7 @@ import { boundarySettings, withBoundary } from './boundary.ts';
 import { attributionSetting, modelDisplayName, standInTexts, trackerText, type SignatureLaunch } from '../shared/signature.ts';
 import { installStandIn, updateStandIn, withStandIn } from '../gh/install.ts';
 import type { StandInSession } from '../gh/stand-in.ts';
+import type { BrowserHandlers } from './browser-tools.ts';
 import { airgapEnvironment, airgapSettings, airgapTempFolder, makeAirgapTempFolder, othersSettings, versionProblem, withAirgapSettings, withOthersSettings } from '../projects/lockdown.ts';
 import { codexHookEntry, userDataDir } from '../platform/paths.ts';
 import { CODEX_INTERNAL_TYPES, CodexConnection, codexMessage } from '../providers/codex.ts';
@@ -390,6 +391,8 @@ export interface SessionOptions {
    * kept from; both read at each call. None: no codex_job tool (the Ledung Helper).
    */
   codex?: { settings: () => CodexSettings; lockedFolders: () => string[] } | null;
+  /** The browser in the side panel (issue #749); null or left out: no browser tools (lockdown at launch, the Helper). */
+  browser?: Omit<BrowserHandlers, 'session'> | null;
   /**
    * The judge of a Codex manager's ordinary approvals (issue #606, judge.ts); left out: Codex itself, one `codex exec`
    * per approval (runCodexJudge). Given by tests.
@@ -637,6 +640,7 @@ export class Session {
   private ghStandIn = false;
   private readonly airgap: NonNullable<SessionOptions['airgap']> | null;
   private readonly codex: NonNullable<SessionOptions['codex']> | null;
+  private readonly browser: NonNullable<SessionOptions['browser']> | null;
   /** Who decides a Codex manager's ordinary approvals (issue #606). */
   private readonly judge: Judge;
   /** The `-c` flags giving and trusting Ledung's hook (issue #631): every Codex session's, from its start checks. */
@@ -739,6 +743,7 @@ export class Session {
     this.onEnded = opts.ended ?? null;
     this.airgap = opts.airgap ?? null;
     this.codex = opts.codex ?? null;
+    this.browser = opts.browser ?? null;
     this.judge = opts.judge ?? ((req, signal) => this.codexJudge(req, signal));
     this.approvedRead = opts.approvedRead ?? { platform: process.platform, proofs: APPROVED_READ };
     this.codexPlatform = opts.codexPlatform ?? process.platform;
@@ -1793,6 +1798,7 @@ export class Session {
       } : undefined,
       // Only while the config has Codex jobs on (issue #573): off, the session has no such tool, nor has a Codex session.
       codex: this.provider === 'claude' && this.codex?.settings().enabled ? { run: (args, signal) => this.codexJob(args, signal) } : undefined,
+      browser: this.browser ? { ...this.browser, session: this.id } : undefined,
     };
   }
 

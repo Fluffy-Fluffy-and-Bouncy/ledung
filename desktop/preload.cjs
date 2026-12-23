@@ -9,6 +9,20 @@ const { contextBridge, ipcRenderer } = require('electron');
 contextBridge.exposeInMainWorld('ledungDesktop', {
   showWindow: () => ipcRenderer.send('ledung-desktop:show-window'),
   newWindow: () => ipcRenderer.send('ledung-desktop:new-window'),
+  // The browser in the side panel (#749): the page says where its Browser tab's box is (null: not shown, or covered by
+  // one of its menus), drives the address bar, and hears when a session's tab changes. Plain values only cross.
+  browser: {
+    place: (session, project, rect) => ipcRenderer.send('ledung-browser:place', String(session), String(project), rect
+      ? { x: Number(rect.x), y: Number(rect.y), width: Number(rect.width), height: Number(rect.height) } : null),
+    go: (session, project, action, url) => ipcRenderer.invoke('ledung-browser:go', String(session), String(project), String(action), url === undefined ? undefined : String(url)),
+    state: (session) => ipcRenderer.invoke('ledung-browser:state', String(session)),
+    still: (session) => ipcRenderer.invoke('ledung-browser:still', String(session)),
+    onState: (callback) => {
+      const listener = (_event, state) => callback(state);
+      ipcRenderer.on('ledung-browser:state', listener);
+      return () => ipcRenderer.removeListener('ledung-browser:state', listener);
+    },
+  },
   // Updating Ledung (#408): the window restarts into the new version, `now` from the page's Restart button, else once
   // no window is in sight. Only in the made app, which main.ts marks with an argument: a clone run can't restart into
   // an update.
