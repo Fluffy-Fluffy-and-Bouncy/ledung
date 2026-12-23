@@ -75,12 +75,12 @@ import {
 import { resolveWorkFolder, WorkFolderError } from './work-folder.ts';
 import { saveIntoWorktree, type Saved } from './save-file.ts';
 import { saveDrop, type Dropped } from './drops.ts';
-import { FileError, handoffProblem, hiddenProblem, sensitivePathProblem, openProjectAudio, openProjectVideo, PAGE_NAME, readProjectFile, readProjectImage, readProjectPage, type ProjectAudio, type ProjectFile, type ProjectImage, type ProjectMedia, type ProjectVideo } from './files.ts';
+import { FileError, handoffProblem, hiddenProblem, sensitivePathProblem, openProjectAudio, openProjectVideo, PAGE_NAME, readProjectFile, readProjectImage, readProjectModel, readProjectPage, type ProjectAudio, type ProjectFile, type ProjectImage, type ProjectModel, type ProjectMedia, type ProjectVideo } from './files.ts';
 import { listTree, type TreeListing } from './tree.ts';
 import type { PaneFolderKey, PaneFolders } from '../shared/files-pane.ts';
 import { sessionChanges, type SessionChanges } from './changes.ts';
 import {
-  CONTAINER_IMAGE_MAX_BYTES, containerGit, diffHidden, isCopyRef, keepCopy, KEPT_FILE_PREFIX, listContainerFolder, moveCopies, pruneCopies, readContainerBytes, readContainerImage, readContainerText, readCopy,
+  CONTAINER_IMAGE_MAX_BYTES, containerGit, diffHidden, isCopyRef, keepCopy, KEPT_FILE_PREFIX, listContainerFolder, moveCopies, pruneCopies, readContainerBytes, readContainerImage, readContainerModel, readContainerText, readCopy,
   type ContainerAccess, type ContainerExec, type CopyKind,
 } from './container-files.ts';
 import { toWebp } from './webp.ts';
@@ -243,6 +243,7 @@ export function resumedState(info: SessionInfo): {
 let exercised425 = false;
 let exercised96 = false;
 let exercised160 = false;
+let exercised545 = false;
 
 /** How long the sidebar's read of which projects have a flow waits for one project (a container's docker exec). */
 const WORKFLOWS_READ_MS = 5000;
@@ -5172,6 +5173,22 @@ ${firstMessage}`);
     const { project } = this.paneRoot(sessionId, folder);
     if (project.runner === 'docker') throw new UserError("Playing audio from a container project's files is not available yet.");
     return this.readFrom(sessionId, link, openProjectAudio, folder, true);
+  }
+
+  /**
+   * A 3D model file (STL, 3MF, OBJ, GLB or glTF, or a .gltf's buffer) from the session's folder for the page's 3D viewer
+   * (issue #545), by the image viewer's rules, from its container for a container project.
+   */
+  async readModel(sessionId: string, link: string, folder?: PaneFolderKey): Promise<ProjectModel> {
+    const { project, root } = this.paneRoot(sessionId, folder);
+    const model = project.runner === 'docker'
+      ? await this.fromContainer(() => readContainerModel(this.containerAccess(project), root, link))
+      : this.readFrom(sessionId, link, readProjectModel, folder, true);
+    if (!exercised545) {
+      exercised545 = true;
+      exercisedLine('EXERCISED #545 a 3D model file read for the file viewer');
+    }
+    return model;
   }
 
   // --- A container project's files (issue #122) --------------------------------------------------------

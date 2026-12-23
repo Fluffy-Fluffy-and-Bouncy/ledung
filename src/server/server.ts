@@ -1079,6 +1079,14 @@ export class LedungServer {
         res.end(found.bytes);
         return;
       }
+      // A 3D model's bytes for the page's own viewer (issue #545): never a type a browser would show or run.
+      const model = req.method === 'GET' ? /^\/api\/sessions\/([^/]+)\/model3d$/.exec(url.pathname) : null;
+      if (model) {
+        const { bytes } = await this.opts.manager.readModel(decodeURIComponent(model[1]!), url.searchParams.get('path') ?? '', paneFolder(url));
+        res.writeHead(200, { ...this.headersFor(res), 'Content-Type': 'application/octet-stream', 'Content-Length': bytes.length });
+        res.end(bytes);
+        return;
+      }
       // A video for the page's player (issue #520): the file viewer's rules, then streamed in parts from disk, never held;
       // ?download=1 sends it as a file, as a question's evidence does, for a player that failed (issue #734).
       const video = req.method === 'GET' ? /^\/api\/sessions\/([^/]+)\/video$/.exec(url.pathname) : null;

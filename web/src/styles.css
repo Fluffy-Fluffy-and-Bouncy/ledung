@@ -533,6 +533,14 @@ button.conv svg, .conv-row svg { width: 16px; height: 16px; }
 .project-image.full { max-width: none; cursor: zoom-out; }
 /* The browser's own player (issue #520), fitted to the panel; full screen is its own button. */
 .project-video { display: block; width: 100%; max-height: 80vh; background: #000; }
+/* A 3D model (issue #545): it fills the panel, its size and Reset view under it. */
+.model3d { display: flex; flex-direction: column; gap: 0.5rem; height: 100%; }
+.model3d-stage { flex: 1; min-height: 12rem; overflow: hidden; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); }
+.model3d-stage canvas { display: block; cursor: grab; }
+.model3d-stage canvas:active { cursor: grabbing; }
+.model3d-stage > p { padding: 0 1rem; }
+.model3d-bar { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; font-size: 0.85em; }
+.model3d-bar button { flex: none; }
 /* A session's HTML page (issue #683), live in its sandboxed frame. White behind it, as a browser tab has, so a page with
    no background of its own reads as its author saw it, not dark text on Ledung's dark. In the file viewer it fills the
    panel; on a question it is 70 % of the window high. Phone width centres it at a phone's width, so it can be tried so. */
