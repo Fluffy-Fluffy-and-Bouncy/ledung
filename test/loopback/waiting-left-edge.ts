@@ -54,6 +54,9 @@ async function seed(): Promise<Record<string, number | null>> {
   store.answerQuestion(pages.answered, 'a — Tonight', 'user');
   pages.withdrawn = ask({ title: 'Is the old shop still needed?', issue: 'Nobody uses it.', tier: 'Process', options });
   store.withdrawQuestion(pages.withdrawn, 'Settled without you.');
+  // Ledung's own questions (permissions, orders, refused calls) have a page of their own; answered, so a start keeps it.
+  pages.permission = store.createQuestion({ sessionId: 'mgr', question: 'May I run "ls"?', options: ['Allow once', 'Deny'], addressedTo: 'user', aboutRequest: 'r1' }).id;
+  store.answerQuestion(pages.permission, 'Allow once', 'user');
   pages.missing = 9999;
   // Confirmed by the answered question, and nothing left to do about it: the folded line at the end of the list.
   store.addOrder({ managerId: 'mgr', sessionId: 'mgr', command: 'bash deploy.sh', match: 'exact', until: 'done', source: { kind: 'question', questionId: pages.answered }, words: 'Confirm order', wordsAt: 1766574000000, createdAt: 1766574000000, awaySince: null }, 'open');
@@ -100,6 +103,7 @@ async function measure(b: any, page: Page, pages: Record<string, number | null>)
           await tab.waitForSelector('.empty-box');
           await tab.click('.orders-fold > summary');
         }
+        if (name === 'permission') await tab.waitForSelector('.desk-body > .qhead');
         await tab.waitForTimeout(300);
         const e = await edges(tab);
         const drawn = await tab.evaluate(() => ({ req: !!document.querySelector('.desk > .req'), bar: !!document.querySelector('.req-bar-card') }));
