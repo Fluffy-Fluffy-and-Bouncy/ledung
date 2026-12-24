@@ -1577,6 +1577,8 @@ export class SessionManager {
     });
     // A compact with no outcome for 10 minutes: its requester is alerted once.
     for (const session of this.live.values()) session.checkCompact();
+    // A new session that never began its first message (issue #826).
+    for (const session of this.live.values()) session.checkFirstTask();
   }
 
   /** clear_self: why the handoff file can't be used, or null. A container's files can't be read yet, so only the path is checked there. */

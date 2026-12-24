@@ -405,6 +405,20 @@ export class Management {
     else this.tell(manager.id, 'ledung', text);
   }
 
+  /**
+   * A new session has not said a word since its first message (issue #826). `why`: it ended the turn without a reply,
+   * twice; `minutes`: it is still in its first turn, perhaps only slow, so nothing was sent again.
+   */
+  onNotBegun(sessionId: string, what: { why: string } | { minutes: number }): void {
+    const manager = this.managerOf(sessionId);
+    if (!manager) return;
+    const who = `Ledung: session "${this.title(sessionId)}" (${sessionId})`;
+    this.tell(manager.id, 'ledung', 'why' in what
+      ? `${who} never began its work: Ledung gave it its first message twice, and ${what.why}. Nothing runs in it now. Send it its task again with send_message, or stop it and start another.`
+      : `${who} has not said a word in the ${what.minutes} minutes since its first message. It is still in that turn and may only be slow, so Ledung did not send the message again. ` +
+        'Look again with read_session in a while; if it still says nothing, stop it and start another.');
+  }
+
   /** A session has waited for a free place for a while (step 6). */
   onWaitingLong(sessionId: string, minutes: number, place: number): void {
     const manager = this.managerOf(sessionId);

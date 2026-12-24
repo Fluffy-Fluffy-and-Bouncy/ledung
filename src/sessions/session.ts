@@ -45,6 +45,7 @@ import type { Boards } from '../board/boards.ts';
 import { commandKinds, detaches, heavyKinds } from '../resources/commands.ts';
 import { RESOURCE_SOURCE, type ReserveArgs } from '../resources/book.ts';
 import { FRESH_FACTS, pauseReason, waitingDeliveries, type IdleState } from './idle.ts';
+import { atWork, emptyTurnError, firstTaskStep, hasBegun, newFirstTask, promptStopped, type FirstTask } from './first-task.ts';
 import { skillsFromFiles, skillsOff, withSkillsOff, type SkillChoices } from './skills.ts';
 import { copySkills, deliveryNote, projectSkills, skillCopyDir, skillsToDeliver, type ProjectSkillSource, type SkillAgent, type SkillCopy } from './project-skills.ts';
 import { withLearned, type LearnedTools } from './manager-tools.ts';
@@ -109,6 +110,8 @@ let kindDroppedExercised = false;
 let byHandExercised = false;
 /** The EXERCISED line of issue #150, once per run. */
 let subagentGrantExercised = false;
+/** Issue #826: likewise. */
+let firstTaskExercised = false;
 /** Issue #820: likewise. */
 let sensitiveShellAskedExercised = false;
 /** A merge by GitHub's CLI (sensitive-suggestions.ts): a Codex manager's is never judged (#606). */
@@ -463,6 +466,8 @@ export class Session {
    * Helper's fresh start hands them to the next process when Claude Code refused this one's conversation (#716).
    */
   private readonly tookInput: HeldMessage[] = [];
+  /** The watch on a new session until its agent's first word (issue #826); null: it began, or was not new. */
+  private firstTask: FirstTask | null = null;
   /** The chat was told a restart waits for a "!" command (restart_self, #597). */
   private restartWaitSaid = false;
   private readonly userName: string;
@@ -736,6 +741,8 @@ export class Session {
     this.skills = opts.skills ?? null;
     this.projectSkillSource = opts.projectSkills ?? null;
     this.awaitingResumeResult = !!opts.resume && !opts.attachTo;
+    // A resumed session began before; one reattached after a Ledung restart goes on being watched where it was.
+    this.watchFirst(opts.attachTo ? this.store.firstTask(this.id) : opts.resume ? null : newFirstTask());
     this.openQuery = opts.query;
     this.board = opts.board ?? null;
     this.pullRequests = opts.pullRequests ?? null;
@@ -850,6 +857,7 @@ export class Session {
   private update(fields: Parameters<Store['updateSession']>[1]): void {
     this.store.updateSession(this.id, fields);
     this.publish({ type: 'session', session: this.info });
+    if (fields.status === 'ended') this.watchFirst(null);
     if (fields.status === 'ended' && this.ghStandIn) {
       try {
         this.onEnded?.();
@@ -857,6 +865,13 @@ export class Session {
         console.error(`Outbox for session ${this.id}: ${(e as Error).message}`);
       }
     }
+  }
+
+  /** Changes the watch on a new session (issue #826), stored with it; null ends it. */
+  private watchFirst(change: Partial<FirstTask> | null): void {
+    if (change === null && this.firstTask === null && !this.store.firstTask(this.id)) return;
+    this.firstTask = change && { ...(this.firstTask ?? newFirstTask()), ...change };
+    this.store.setFirstTask(this.id, this.firstTask);
   }
 
   private record(kind: StoredMessage['kind'], data: unknown): void {
@@ -2312,6 +2327,7 @@ export class Session {
     if (this.provider === 'codex') this.claimHookAnswers();
     const attached = this.contextFor.get(prompt);
     if (attached !== undefined) this.contextFor.delete(prompt);
+    if (this.firstTask) this.watchFirst({ taken: true });
     // How full its context is, every turn (a manager otherwise sees it only in list_sessions).
     const info = this.store.getSession(this.id);
     // The workflow's nudges that apply at this size, right under it (issue #405).
@@ -2605,6 +2621,7 @@ export class Session {
   }
 
   private onMessage(m: SDKMessage): void {
+    if (this.firstTask) this.followFirst(m);
     try {
       this.watchRefusals(m);
     } catch (e) {
@@ -2709,6 +2726,50 @@ export class Session {
       }
       this.update({ status: 'running' });
     }
+  }
+
+  /** A new session's first word ends the watch on it; an empty result says its turn is over with none (issue #826). */
+  private followFirst(m: SDKMessage): void {
+    if (hasBegun(m as Parameters<typeof hasBegun>[0])) return this.watchFirst(null);
+    const working = atWork(m as Parameters<typeof atWork>[0]);
+    const error = m.type === 'result' ? emptyTurnError(m) : promptStopped(m as Parameters<typeof promptStopped>[0]);
+    if (working !== null || error) this.watchFirst({ ...(working === null ? {} : { working }), ...(error ? { error } : {}) });
+  }
+
+  /**
+   * A new session that was given its first message and has not said a word (issue #826), looked at every minute: the
+   * message goes in once more when Claude Code ended the turn itself, through deliver(), so a pause, a usage stop and
+   * the line hold it as any other; then its manager is told. One still in its turn is only told about, never sent twice.
+   */
+  checkFirstTask(now = Date.now()): void {
+    const t = this.firstTask;
+    const info = this.store.getSession(this.id);
+    if (!t || !info || !this.agent || this.stopping || this.detaching) return;
+    const busy = info.paused || !!info.compacting || this.pending.size > 0 || this.shellRun !== null || waitingDeliveries(this.store, this.id) > 0;
+    const step = firstTaskStep(t, { status: info.status, turnOpen: this.turnOpen, busy, lastActivity: this.lastActivity }, now);
+    if (!step) return;
+    if (!firstTaskExercised) {
+      firstTaskExercised = true;
+      exercisedLine(`EXERCISED #826 a new session had not said a word (${step})`);
+    }
+    const agent = this.provider === 'codex' ? 'Codex' : 'Claude Code';
+    const why = `${t.taken ? '' : ', before it read the message'}${t.error ? ` (${t.error})` : ''}`;
+    if (step === 'again') {
+      this.record('event', { text: `${agent} ended the first turn without a reply${why}. Ledung gives it the message once more.` });
+      // The list the first try took with it is owed again (#469).
+      if (t.taken) this.startReadingPending = true;
+      this.watchFirst({ at: null, held: [], inbox: [], taken: false, again: true });
+      this.store.setHeldMessages(this.id, t.held);
+      for (const i of t.inbox) this.store.addInbox(this.id, i.source, i.text);
+      this.deliver();
+      return;
+    }
+    const minutes = Math.round((now - t.at!) / 60000);
+    this.record('event', { text: step === 'never'
+      ? `${agent} ended the turn without a reply again${why}. Ledung does not try a third time: write to the session to start it.`
+      : `No word from ${agent} in the ${minutes} minutes since the first message. It may only be slow, so Ledung does not send it again.` });
+    this.watchFirst(step === 'never' ? null : { slowTold: true });
+    this.management.onNotBegun(this.id, step === 'never' ? { why: `${agent} ended the turn without a reply both times${why}` } : { minutes });
   }
 
   /**
@@ -3606,6 +3667,7 @@ export class Session {
     if (clearing && !heldByJob) {
       this.store.markInboxDelivered([waiting[0]!.id]);
       this.record('event', { text: 'Conversation cleared.' });
+      this.watchFirst(null);
       this.management.onCleared(this.id, parseClear(waiting[0]!.source).requester, waiting[0]!.text);
       this.usage.startTurn('manager');
       this.pushInput('/clear');
@@ -3631,6 +3693,14 @@ export class Session {
           : 'ledung';
     this.usage.startTurn(trigger);
     if (context) this.contextFor.set(userText, context);
+    // A slash command may rightly end with nothing said, so it is not a task to watch (issue #826).
+    if (this.firstTask) {
+      const t = this.firstTask;
+      this.watchFirst(userText.startsWith('/') ? null : {
+        at: Date.now(), working: false, taken: false, error: null, slowTold: false,
+        held: [...t.held, ...heldEntries], inbox: [...t.inbox, ...inbox.map(({ source, text }) => ({ source, text }))],
+      });
+    }
     const input = this.withImages(userText, heldImages);
     this.pushInput(input.text, input.images);
     this.tookInput.push(heldImages.length ? { text: userText, images: heldImages } : userText);
@@ -3777,6 +3847,7 @@ export class Session {
       const input = this.withImages(sent.text, images);
       this.input.push(input.text, {}, input.images);
       this.tookInput.push(images.length ? { text: sent.text, images } : sent.text);
+      if (this.firstTask) this.watchFirst({ held: [...this.firstTask.held, images.length ? { text: sent.text, images } : sent.text] });
       return;
     }
     const before = this.store.heldMessages(this.id);
@@ -4209,6 +4280,8 @@ export class Session {
   /** false: the agent found no running turn (issue #609). */
   async interrupt(): Promise<boolean> {
     if (!this.agent) return false;
+    // Someone stopped the first turn: its message is not given again (issue #826).
+    this.watchFirst(null);
     for (const id of [...this.pending.keys()]) this.finishPermission(id, 'cancelled', 'ledung', 'Interrupted.');
     const sent = await this.agent.interrupt();
     this.record('event', { text: sent === false ? 'Interrupted: no running turn was found.' : 'Interrupted.' });
