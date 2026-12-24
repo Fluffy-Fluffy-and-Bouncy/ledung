@@ -101,6 +101,14 @@ function ownDataFolder(): RegExp {
   return ownDataFolderPattern;
 }
 
+export interface MatchOptions {
+  /**
+   * The tool's name doesn't say which shell runs the command: Codex calls every command Bash, and on Windows runs
+   * PowerShell, whose quotes and heredocs differ. No text in it then counts as only written to a file (issue #813).
+   */
+  unknownShell?: boolean;
+}
+
 /**
  * The first sensitive rule a request matches in the given rules (global patterns plus the project's).
  * alwaysAsked: full tool names that are sensitive whatever the editable lists say (the managers'
@@ -111,12 +119,14 @@ export function matchSensitive(
   input: Record<string, unknown>,
   rules: Partial<SensitiveRules> = {},
   alwaysAsked: readonly string[] = [],
+  options: MatchOptions = {},
 ): SensitiveMatch | null {
   if (alwaysAsked.includes(toolName)) return { rule: settingsAction(toolName) ? SETTINGS_RULE : ALWAYS_ASKED_RULE };
   // A session reading a running session's file of locked secrets directly asks the person, whatever the lists say
   // (issue #468, the manager's addition 2 on question #1565): the values reach commands through the environment.
   // In a command, a text that is only written to a file may mention one, as code does (issue #813).
-  const inCommand = (toolName === 'Bash' || toolName === 'PowerShell') && typeof input.command === 'string' && namesSecretFile(input.command, toolName === 'PowerShell');
+  const inCommand = (toolName === 'Bash' || toolName === 'PowerShell') && typeof input.command === 'string'
+    && (options.unknownShell ? SECRET_FILE_PATTERN.test(input.command) : namesSecretFile(input.command, toolName === 'PowerShell'));
   if (inCommand || filePaths(input).some((t) => SECRET_FILE_PATTERN.test(t))) return { rule: SECRET_FILE_RULE };
   // PowerShell quotes and escapes differently from a POSIX shell, so its commands are matched whole, line
   // by line: more asked than needed rather than a gap (#213: `Start-Process … -Verb RunAs` comes this way).
@@ -165,8 +175,9 @@ export function routePermission<G>(
   rules: Partial<SensitiveRules>,
   alwaysAsked: readonly string[],
   grantFor: () => G | null | undefined,
+  options: MatchOptions = {},
 ): { sensitive: SensitiveMatch } | { grant: G } | { ask: true } {
-  const sensitive = matchSensitive(toolName, input, rules, alwaysAsked);
+  const sensitive = matchSensitive(toolName, input, rules, alwaysAsked, options);
   if (sensitive) return { sensitive };
   const grant = grantFor();
   return grant ? { grant } : { ask: true };
@@ -182,10 +193,11 @@ export function sensitiveHookOutput(
   input: Record<string, unknown>,
   rules: Partial<SensitiveRules>,
   alwaysAsked: readonly string[] = [],
+  options: MatchOptions = {},
 ): Record<string, unknown> {
   let reason: string;
   try {
-    const match = matchSensitive(toolName, input, rules, alwaysAsked);
+    const match = matchSensitive(toolName, input, rules, alwaysAsked, options);
     if (!match) return {};
     reason = `Sensitive: ${match.rule}`;
   } catch (e) {

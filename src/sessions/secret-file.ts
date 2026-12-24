@@ -53,8 +53,12 @@ function changesWriting(rest: string): boolean {
   return BASH_REDEFINES.test(plain) || NAMES_DEVICE.test(plain);
 }
 
-/** Not a file on disk: what is written there can reach a program. */
+/** Longer than any path in use (Linux's limit): normalize takes seconds on a path of 100,000 `../`. */
+const LONGEST_PATH = 4096;
+
+/** Not a file on disk, or a path too long to tell: what is written there can reach a program. */
 function isDevice(target: string): boolean {
+  if (target.length > LONGEST_PATH) return true;
   const file = path.posix.normalize(target.replace(/['"]/g, '').replace(/\\/g, '/'));
   return /^(?:\/|(?:\.\.\/)+)(?:dev|proc)(?:\/|$)|stdout|stderr|fd\//i.test(file);
 }

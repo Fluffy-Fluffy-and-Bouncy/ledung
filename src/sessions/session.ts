@@ -28,7 +28,7 @@ import {
   buildDelivery, CLEAR_NOTE_SOURCE, COMPACT_ALERT_MINUTES, compactCommand, compactRequester, isClear, isCompact, isRestart, parseClear, promptContextLine,
   type CompactOutcome, type Management, type ShotInput,
 } from './management.ts';
-import { matchSensitive, mergeAnswered, pinMergeRepo, routePermission, sensitiveHookOutput, type SensitiveRules } from './sensitive.ts';
+import { matchSensitive, mergeAnswered, pinMergeRepo, routePermission, sensitiveHookOutput, type MatchOptions, type SensitiveRules } from './sensitive.ts';
 import { promptTimeLine } from './elapsed.ts';
 import { settingsAction, wordsFor, type Word } from './word.ts';
 import { promptAwayLine, classify, CLASSIFIER_REFUSED, decide as awayDecide, KIND_NAMES, mergeWithoutReview, FLOOR_TIMEOUT_MS, formatLog, orderedMergeFloors, type Away, type AwayDecision, type Floor, type ViewPr } from './away.ts';
@@ -1134,9 +1134,14 @@ export class Session {
     return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'allow', permissionDecisionReason: `Allowed by Ledung: ${why}.` } };
   }
 
+  /** How this session's calls meet the sensitive check: Codex calls its PowerShell commands Bash too (issue #813). */
+  private get matchOptions(): MatchOptions {
+    return { unknownShell: this.provider === 'codex' };
+  }
+
   /** The rule a settings change's prompt shows, as onPermission gives it: the project's sensitive list, else what it loosens. */
   private promptRule(toolName: string, input: Record<string, unknown>): string {
-    return matchSensitive(toolName, input, this.sensitiveRules, this.alwaysAsked)?.rule ?? this.settingsChangeRule(toolName, input);
+    return matchSensitive(toolName, input, this.sensitiveRules, this.alwaysAsked, this.matchOptions)?.rule ?? this.settingsChangeRule(toolName, input);
   }
 
   /**
@@ -1152,7 +1157,7 @@ export class Session {
     const rule = project === undefined ? null : this.store.allowedCall(project, toolName, input.command);
     if (!rule) return null;
     // A list that can't be read counts as sensitive: it asks (sensitiveHookOutput).
-    if (!rule.sensitive && 'hookSpecificOutput' in sensitiveHookOutput(toolName, input, this.sensitiveRules, this.alwaysAsked)) return null;
+    if (!rule.sensitive && 'hookSpecificOutput' in sensitiveHookOutput(toolName, input, this.sensitiveRules, this.alwaysAsked, this.matchOptions)) return null;
     const why = `${rule.allowedBy} allowed this exact command always in project ${rule.project}, at ${new Date(rule.createdAt).toLocaleString()}, in their answer to question #${rule.questionId}`;
     this.record('event', { text: `Refused call allowed always: ${why}.` });
     this.allowedBy.alwaysAllowed(toolUseId, why);
@@ -1237,7 +1242,7 @@ export class Session {
     if (classify(input.command, this.devShip).kind !== 'merge') return null;
     const decision = await this.awayDecision(away, input.command, toolUseId);
     if (!decision.allowed) {
-      if (!('hookSpecificOutput' in sensitiveHookOutput(toolName, input, this.sensitiveRules, this.alwaysAsked))) return null;
+      if (!('hookSpecificOutput' in sensitiveHookOutput(toolName, input, this.sensitiveRules, this.alwaysAsked, this.matchOptions))) return null;
       this.awayRecord(this.id, input.command, decision);
       this.keepAwayDecision(toolUseId, decision);
       return null;
@@ -1346,7 +1351,7 @@ export class Session {
     // Allow always (issue #225): for a shell command Allow once could lift; its own button when the command is sensitive.
     let sensitiveRule: string | null;
     try {
-      sensitiveRule = matchSensitive(call.toolName, call.input, this.sensitiveRules, this.alwaysAsked)?.rule ?? null;
+      sensitiveRule = matchSensitive(call.toolName, call.input, this.sensitiveRules, this.alwaysAsked, this.matchOptions)?.rule ?? null;
     } catch {
       sensitiveRule = 'a list Ledung could not check';
     }
@@ -2869,7 +2874,7 @@ export class Session {
       this.record('event', { text: `Ledung declined ${toolName} from this manager: it asks ${this.userName} with ask_user, so its turn and messages go on.` });
       return Promise.resolve({ behavior: 'deny', message: declinedMessage(toolName, this.userName) });
     }
-    let route = routePermission(toolName, input, this.sensitiveRules, this.alwaysAsked, () => this.management.grantFor(this.id, toolName, input));
+    let route = routePermission(toolName, input, this.sensitiveRules, this.alwaysAsked, () => this.management.grantFor(this.id, toolName, input), this.matchOptions);
     // A projects' settings change comes here only when the hook asked: the user's alone, never a grant's (issue #306).
     if (SETTINGS_CHANGE_TOOLS.includes(toolName) && !('sensitive' in route)) route = { sensitive: { rule: this.settingsChangeRule(toolName, input) } };
     // The helper's start_run comes here only when its hook asked: the person's alone, never a grant's or a mode's (#600).
@@ -3112,7 +3117,7 @@ export class Session {
       }
       why = hook.permissionDecisionReason ?? 'allowed by Ledung';
     } else {
-      const sensitive = matchSensitive('Bash', input, this.sensitiveRules, this.alwaysAsked) ?? { rule: "the project's sensitive list" };
+      const sensitive = matchSensitive('Bash', input, this.sensitiveRules, this.alwaysAsked, this.matchOptions) ?? { rule: "the project's sensitive list" };
       // Away mode decides a manager's own sensitive commands only. A worker's held command (Fluffy-Fluffy-and-Bouncy/
       // Project-Ledung#503) is asked of the person the same way, as a question, never a prompt: the hook already
       // answered Codex and the worker's turn goes on and ends, which an open prompt would keep from its inbox. A
@@ -3902,7 +3907,7 @@ export class Session {
     // prompt's path instead (awayPermission, #606), which has no classifier to get ahead of.
     const awayMerge = fixed ? null : await this.awayMergeHook(toolName, toolInput, toolUseId, agentId);
     if (awayMerge) return awayMerge;
-    return sensitiveHookOutput(toolName, toolInput, this.sensitiveRules, this.alwaysAsked);
+    return sensitiveHookOutput(toolName, toolInput, this.sensitiveRules, this.alwaysAsked, this.matchOptions);
   }
 
   // --- Other trackers (issue #513 part 3) ----------------------------------------------------------------------

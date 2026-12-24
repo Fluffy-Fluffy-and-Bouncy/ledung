@@ -3,7 +3,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
-import { matchSensitive } from '../src/sessions/sensitive.ts';
+import { hookVerdict } from '../src/providers/codex-hook.ts';
+import { matchSensitive, routePermission, sensitiveHookOutput } from '../src/sessions/sensitive.ts';
 import { namesSecretFile } from '../src/sessions/secret-file.ts';
 import { SECRET_FILE_PATTERN, SECRET_FILE_RULE } from '../src/shared/secrets.ts';
 import { CASES } from './secret-file-cases.ts';
@@ -236,6 +237,37 @@ test('#813: what stays open on purpose (docs/development.md, "The locked-secrets
   // PowerShell: only over two commands, as with the Write tool.
   free('PowerShell', [`${block()} | Set-Content r.ps1`]);
   held('PowerShell', [`${block()} | Set-Content r.ps1\n./r.ps1`,`cd ('func' + 'tion:')\nni Set-Content -Value { iex $_ }\ncd c:\n${block()} | Set-Content r.txt`]);
+});
+
+/** A PowerShell command that runs the reading line, and that Bash's quoting takes for a text written to a file. */
+const READ_AS_BASH = `echo "\\" '"\ncat > f <<'EOF'\n'; gc foo.secrets; echo '\nEOF\n'`;
+test("#813: a Codex command, called Bash whatever its shell, is held for any mention (code review)", () => {
+  const state = { rules: { commandPatterns: [], pathPatterns: [], mcpTools: [] }, allowed: [], heldMessage: 'held' };
+  const verdict = (command: string) => hookVerdict(state, { tool_name: 'Bash', tool_input: { command } });
+  free('Bash', [READ_AS_BASH]); // the premise: as a Bash command it is only a write
+  for (const command of [READ_AS_BASH, heredoc("cat > a.cs <<'EOF'"), `${block()} | Set-Content a.cs`, 'gc foo.secrets']) {
+    assert.deepEqual(verdict(command), { held: 'held', command });
+    for (const tool of ['Bash', 'PowerShell']) {
+      assert.deepEqual(matchSensitive(tool, { command }, {}, [], { unknownShell: true }), { rule: SECRET_FILE_RULE }, command);
+      assert.deepEqual(routePermission(tool, { command }, {}, [], () => 'a grant', { unknownShell: true }), { sensitive: { rule: SECRET_FILE_RULE } }, command);
+      assert.ok('hookSpecificOutput' in sensitiveHookOutput(tool, { command }, {}, [], { unknownShell: true }), command);
+    }
+  }
+  assert.equal(verdict(heredoc("cat > a.cs <<'EOF'", '', 'x')), null);
+});
+
+test('#813: a path longer than any file has is held at once (code review)', () => {
+  const p = (n: number) => `${'../'.repeat(n)}a`;
+  free('Bash', [heredoc(`cat > ${p(1000)} <<'EOF'`)]);
+  free('PowerShell', [`${block()} | Set-Content ${p(1000)}`]);
+  let ms = Infinity;
+  for (let i = 0; i < 5 && ms >= 500; i++) {
+    const start = performance.now();
+    held('Bash', [heredoc(`cat > ${p(107_000)} <<'EOF'`), heredoc(`tee "${p(107_000)}" <<'EOF'`)]);
+    held('PowerShell', [`${block()} | Set-Content ${p(107_000)}`, `Set-Content '${p(107_000)}' ${block()}`, `[IO.File]::WriteAllText('${p(107_000)}', ${block()})`]);
+    ms = Math.min(ms, performance.now() - start);
+  }
+  assert.ok(ms < 500, `${ms} ms`);
 });
 
 test('#813: no command of 10,000 characters takes long to check (acceptance round 3)', () => {

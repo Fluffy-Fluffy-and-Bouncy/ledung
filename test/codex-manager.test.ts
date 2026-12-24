@@ -27,6 +27,7 @@ import { judgePrompt, parseVerdict, type JudgeRequest, type JudgeVerdict } from 
 import { refusalQuestion } from '../src/sessions/refusals.ts';
 import type { AgentStart } from '../src/providers/provider.ts';
 import { CODEX_ACCOUNT, type ServerEvent } from '../src/shared/protocol.ts';
+import { SECRET_FILE_RULE } from '../src/shared/secrets.ts';
 import { shownPercent } from '../src/shared/usage-stop-text.ts';
 import { removeTemp } from './temp.ts';
 import { spawnSync } from 'node:child_process';
@@ -516,6 +517,25 @@ test("a Codex manager's sensitive command that Codex's sandbox would run unasked
   // …and its one approval to run outside the sandbox, without a prompt or the judge.
   assert.equal(await c.approve(zsh(DEPLOY), 'exec-d3').answer(), 'accept');
   assert.equal(t.store.pendingPermissions().length, 0);
+  assert.equal(j.seen.length, 0);
+});
+
+test("a Codex manager's command that writes code with villager.secrets in it is held by the hook and at its approval, and the question names the rule (#813)", async () => {
+  const t = setup();
+  const j = judgeOf(() => ({ verdict: 'allow', reason: 'ordinary' }));
+  const c = await connect(t.make('cm-813', { judge: j.judge }));
+  const env = c.extra.hook!.env;
+  // Let through for a Claude session, whose shell is known; Codex calls its PowerShell commands Bash too.
+  const write = (file: string, member: string) => `cat > ${file} <<'EOF'\nvar all = villager.${member};\nEOF`;
+  assert.equal(runHook(env, write('a.cs', 'known')), null, 'premise: a plain write passes');
+  assert.equal(runHook(env, write('a.cs', 'secrets'), 'exec-813')?.permissionDecision, 'deny');
+  c.codexSays(hookBlocked);
+  await waitUntil(() => t.refusals('cm-813').length === 1);
+  assert.equal(t.refusals('cm-813')[0]!.details!.refusal!.reason, SECRET_FILE_RULE);
+  // An approval Codex asks for is the person's prompt as a sensitive one, never the judge's.
+  c.approve(write('b.cs', 'secrets'), 'exec-813b');
+  await waitUntil(() => t.store.pendingPermissions().length === 1);
+  assert.equal(t.store.pendingPermissions()[0]!.sensitive, SECRET_FILE_RULE);
   assert.equal(j.seen.length, 0);
 });
 
