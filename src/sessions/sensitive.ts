@@ -6,6 +6,8 @@
 import { suggestionName } from '../shared/sensitive-suggestions.ts';
 import { HOLDS_BACK, SETTINGS_RULE, settingsAction } from './word.ts';
 import { SECRET_FILE_PATTERN, SECRET_FILE_RULE } from '../shared/secrets.ts';
+import { namesSecretFile } from './secret-file.ts';
+import { RUN_OPTION, RUNS_ARGUMENTS, SCRIPT, SHELL, STARTS_PROGRAMS } from './programs.ts';
 import os from 'node:os';
 import { userDataDir } from '../platform/paths.ts';
 
@@ -114,8 +116,9 @@ export function matchSensitive(
   if (alwaysAsked.includes(toolName)) return { rule: settingsAction(toolName) ? SETTINGS_RULE : ALWAYS_ASKED_RULE };
   // A session reading a running session's file of locked secrets directly asks the person, whatever the lists say
   // (issue #468, the manager's addition 2 on question #1565): the values reach commands through the environment.
-  const named = [...((toolName === 'Bash' || toolName === 'PowerShell') && typeof input.command === 'string' ? [input.command] : []), ...filePaths(input)];
-  if (named.some((t) => SECRET_FILE_PATTERN.test(t))) return { rule: SECRET_FILE_RULE };
+  // A command is read for where the name stands, so code with a member of that name isn't asked (issue #813).
+  const inCommand = (toolName === 'Bash' || toolName === 'PowerShell') && typeof input.command === 'string' && namesSecretFile(input.command, toolName === 'PowerShell');
+  if (inCommand || filePaths(input).some((t) => SECRET_FILE_PATTERN.test(t))) return { rule: SECRET_FILE_RULE };
   // PowerShell quotes and escapes differently from a POSIX shell, so its commands are matched whole, line
   // by line: more asked than needed rather than a gap (#213: `Start-Process … -Verb RunAs` comes this way).
   const read = (toolName === 'Bash' || toolName === 'PowerShell') && typeof input.command === 'string'
@@ -199,22 +202,6 @@ export function sensitiveHookOutput(
 // matched against what runs: heredoc bodies, quoted text and comments are left out, except where they
 // are run themselves (a shell reading a heredoc, `bash -c "…"`, `ssh host "…"`, `eval`, `$(…)`).
 // Each line is matched on its own. A command that can't be read is matched whole, as before.
-
-/** Shells: a heredoc they read is commands, and so is a quoted argument after RUN_OPTION. */
-const SHELL = /^(?:.*[\\/])?(?:bash|sh|zsh|dash|ksh|fish|pwsh|powershell|cmd|ssh)(?:\.exe)?$/i;
-/** Interpreters: what they read is code, which runs a command only through a call that starts a program. */
-const SCRIPT = /^(?:.*[\\/])?(?:python[\d.]*|py|node|bun|deno|perl|ruby)(?:\.exe)?$/i;
-/**
- * Calls by which a script starts a program (or runs code it builds). A script without any of them, as most
- * note and file edits are, names commands only in its strings and can't run one, so its text is only text
- * (2026-10-13 22:47: a python edit of lead notes that mentioned gh pr merge was asked). With one, the whole
- * script is matched.
- */
-const STARTS_PROGRAMS = /\b(?:subprocess|os\.(?:system|popen|exec\w*|spawn\w*|posix_spawn\w*)|pty\.spawn|Popen|child_process|exec(?:File)?Sync|spawn(?:Sync)?\s*\(|exec(?:File)?\s*\(|Bun\.(?:spawn|\$)|Deno\.(?:run|Command)|system\s*\(|IPC::|open3|shell_exec|ctypes|__import__|importlib|eval\s*\()|\bqx\s*[({/]|%x[({]/;
-/** Options after which a quoted argument is run, not read: `bash -c`, `pwsh -Command`, `cmd /c`, `python -c`, `node -e`. */
-const RUN_OPTION = /^(?:-[a-z]*c|-command|--command|\/c|-e|--eval)$/i;
-/** Programs whose quoted arguments are commands: `ssh host "…"`, `eval "…"`, `watch "…"`, `xargs sh -c '…'`. */
-const RUNS_ARGUMENTS = /^(?:.*[\\/])?(?:ssh|eval|watch|xargs)(?:\.exe)?$/i;
 
 /**
  * The lines of a command that run, with text that is only read (heredoc bodies, quoted prose, comments)
