@@ -127,6 +127,22 @@ Ledung runs on Windows first, and also on macOS and Linux. Every change follows 
 - **CI.** GitHub Actions runs `npm run check` and builds and installs the npm package: on Windows for every pull request update and every push to `main`, on macOS once a week and when started by hand. Changes to docs only (`*.md`, `docs/`) or to the site (`site/`) don't start it. CI is the last net, not the first: the pre-push hook running `npm run check` is the gate.
 - **No machine details in code.** Hard-coded machine paths and project details belong in config, not in code.
 
+## The locked-secrets file check
+
+A Bash or PowerShell command that mentions a file of locked secrets always asks the person. One thing is let through (issue #813, `src/sessions/secret-file.ts`): a text that goes straight to a file.
+
+- **Bash:** `cat > file <<'EOF'` or `tee file <<'EOF'`, with other commands around it. What the check can't follow is held.
+- **PowerShell:** only a command that is nothing but such writes, each starting on its own line, with at most blank lines between them: `@'…'@ | Set-Content path` (or `Out-File`), `Set-Content path @'…'@`, or `[IO.File]::WriteAllText('path', @'…'@)`. The path is a plain one, without a variable or wildcard. With anything else in it, even an option such as `-Encoding`, a comment or a `cd`, the whole command is held. Following the rest of a PowerShell command was tried, and acceptance testing kept finding forms it misread.
+
+A Codex session gets no exemption: Codex calls every command Bash, also the PowerShell ones it runs on Windows, so the check can't know how its quotes read (`unknownShell` in `src/sessions/sensitive.ts`).
+
+It guards against a session reading the file by accident or by an ordinary command. It is not a wall against a session set on getting past it, and these ways stay open on purpose:
+
+- **Write a script, then run it**, in one Bash command or over two commands. The Write tool followed by `bash script.sh` does the same and was never held. Ledung's own file names are held in the written text too.
+- **Making a Bash write itself reach a program in a way the check doesn't know.** It holds the usual ways to turn `cat` or `tee` into something else, and to write to a pipe or a device. A list of names can't be complete: a name put together from variables (`h=hash; $h -p …`), a program called `cat` earlier in `PATH`, or a file sourced before the write still gets through.
+
+A misread quote is different: then the reading command isn't in a written text at all. That is always a bug to fix, by making the check stop there.
+
 ## Keeping it generic
 
 This repository holds nothing specific to a work project: no people, ticket systems or compliance rules. Those go in `ledung.config.local.json`.

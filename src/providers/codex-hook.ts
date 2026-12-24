@@ -47,8 +47,8 @@ export const heldFile = (stateFile: string) => `${stateFile}.held.jsonl`;
 
 /**
  * The hook's verdict on one call: null lets it run; otherwise it is held, and the reason goes to the session. Only a
- * shell command is checked (Codex sends every command as Bash), as the approval path checks it (matchSensitive). A
- * state that can't be read holds every command: the check fails closed.
+ * shell command is checked (Codex sends every command as Bash, its PowerShell ones on Windows too: unknownShell), as
+ * the approval path checks it (matchSensitive). A state that can't be read holds every command: the check fails closed.
  */
 export function hookVerdict(state: HookState | null, input: HookInput | null, now = Date.now()): { held: string; command: string } | null {
   // A call it can't read, or a shell call with no command text, is held: what it would run can't be checked (self-check
@@ -59,7 +59,7 @@ export function hookVerdict(state: HookState | null, input: HookInput | null, no
   const command = input.tool_input.command;
   if (!state) return { held: "Ledung could not read its check of this manager's commands, so it holds every command. Tell the person.", command };
   if (state.allowed.some((a) => a.command === command && a.until > now)) return null;
-  return matchSensitive('Bash', { command }, state.rules) ? { held: state.heldMessage, command } : null;
+  return matchSensitive('Bash', { command }, state.rules, [], { unknownShell: true }) ? { held: state.heldMessage, command } : null;
 }
 
 /** The state file read, or null when it is missing or not a state. */
