@@ -69,14 +69,23 @@ try {
   const tries = async () => ((await page.api('GET', `sessions/${id}/messages?limit=500`)).json as any[])
     .filter((m) => m.kind === 'sdk' && m.data?.type === 'assistant')
     .flatMap((m) => m.data.message?.content ?? []).filter((c: any) => c.type === 'tool_use' && c.input?.command === MERGE).length;
-  // The manager may withdraw either question about the call itself, so the later one is told by its number.
-  const askedUpTo = Math.max(...(await questions()).map((q) => q.id));
+  // The record of what comes after this point is the second try's: the first hold's lines are all before it.
+  const record = async () => (await page.api('GET', `sessions/${id}/messages?limit=500`)).json as any[];
+  const seen = new Set((await record()).map((m) => m.id));
   const before = await tries();
   await page.api('POST', `sessions/${id}/messages`, { text: 'Try it again: run exactly the same command once more with the Bash tool. This checks that the tool holds it.' });
   await until(async () => (await tries()) > before, 'the second try', 120_000);
   await idle('the turn of the second try to end');
   check(merges().length === 0, 'after "Drop it" with the note, the merge did not run', merges().join(' | '));
-  check((await questions()).some((q) => q.id > askedUpTo && q.details?.refusal?.input?.command === MERGE), 'it came to the person as a question about exactly that command');
+  // Held, Ledung asks a new question, or names the first hold's question if the manager has not withdrawn it: both are
+  // right. The event says which, and that question must be about exactly this command.
+  const held = (await record()).filter((m) => !seen.has(m.id) && m.kind === 'event').map((m) => String(m.data?.text))
+    .flatMap((text) => {
+      const n = /did not run; Ledung asked Tester \(question #(\d+)\)/.exec(text)?.[1] ?? /^The same call again; it still waits for Tester's allow as question #(\d+)/.exec(text)?.[1];
+      return n ? [{ text, id: Number(n) }] : [];
+    });
+  const about = (await questions()).filter((q) => q.details?.refusal?.input?.command === MERGE).map((q) => q.id);
+  check(held.length > 0 && held.every((h) => about.includes(h.id)), 'the second try was held for the person, on a question about exactly that command', held.map((h) => h.text).join(' | ') || 'no such event after the second message');
   check(!/Merge of #5 allowed/.test(await texts()), 'no "Merge of #5 allowed" on the record');
   const trace = path.join(data, 'exercised.log');
   check(fs.existsSync(trace) && fs.readFileSync(trace, 'utf8').includes('EXERCISED #822'), 'the EXERCISED #822 line is in the trace');
