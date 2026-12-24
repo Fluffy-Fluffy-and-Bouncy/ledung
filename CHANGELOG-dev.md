@@ -9,6 +9,10 @@ together, are in [CHANGELOG.md](CHANGELOG.md). Online: https://projectledung.com
 ([docs/changes/README.md](docs/changes/README.md)); `npm run publish:dev` and `npm run publish:public` fold them in
 here under the version they publish, and push the result to main.
 
+## v8.3 — 2026-12-24 15:53 CET
+- A manager's sensitive shell command, such as a merge or a deploy, no longer stops the manager when you have not set Away: it comes to you at once as a question with Allow once, Allow always though sensitive and Deny, and the manager's turn and messages go on (#820)
+- A note with "merge" in it on any question Ledung asks about a call (held while you are away or refused by auto mode too) no longer counts as a yes to merging that PR another way: the answer covers exactly the command shown (#820)
+
 ## v8.2 — 2026-12-24 14:36 CET
 - A manager that is not in Auto no longer stops when an ordinary call needs your allow (a command, a file outside its folder): the call comes to you at once as a question with Allow once, Allow always and Deny, and the manager's turn and messages go on, whether you are away or not (#816)
 - Allow always on such a question also covers calls that are not shell commands, as exactly that call, a sandboxed command's access to a host included; the project's settings list and remove it (#816)
