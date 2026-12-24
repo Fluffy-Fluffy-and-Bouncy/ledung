@@ -32,23 +32,25 @@ function setup(opts: { resume?: string } = {}) {
   store.createSession({ id: 'mgr', project: 'p', runner: 'local', title: 'Manager', parentId: null, permissionMode: 'default', role: 'manager' });
   store.createSession({ id: 's', project: 'p', runner: 'local', title: 'Worker', parentId: 'mgr', permissionMode: 'default' });
   const pushed: string[] = [];
-  const gate = { open: true };
+  const images: string[][] = [];
+  const gate: { open: boolean; hold: { kind: string; percent: number; since: number; resetsAt: null } | null } = { open: true, hold: null };
   const live = (over: { resume?: string; attachTo?: string }) => {
     const session = new Session({
       info: store.getSession('s')!, store, publish: () => {}, userName: 'Simon', management, ...over,
       runner: { cwd: '.', currentBranch: async () => null } as never,
-      gate: { mayStart: () => gate.open, started: () => {}, ended: () => {} },
+      gate: { mayStart: () => gate.open, started: () => {}, ended: () => {}, usageHold: (() => gate.hold) as never },
+      images: { blocks: (_id: string, names: string[]) => names.map((name) => ({ name })) } as never,
     });
-    const s = session as unknown as { q: unknown; onMessage(m: unknown): void; input: { push(t: string): void }; pending: Map<string, unknown>; promptContext(p: string): Promise<string> };
+    const s = session as unknown as { q: unknown; onMessage(m: unknown): void; input: { push(t: string, opts?: unknown, images?: { name: string }[]): void }; pending: Map<string, unknown>; promptContext(p: string): Promise<string> };
     s.q = { interrupt: async () => {} };
-    s.input = { push: (t: string) => pushed.push(t) };
+    s.input = { push: (t, _opts, blocks = []) => { pushed.push(t); images.push(blocks.map((b) => b.name)); } };
     return { session, feed: (m: unknown) => s.onMessage(m), pending: s.pending, prompt: (p: string) => s.promptContext(p) };
   };
   const first = live(opts);
   /** The manager's task, as SessionManager.deliverFirst hands it over. */
   const task = () => { store.addInbox('s', 'manager:mgr', TASK); first.session.deliver(); };
   const told = () => store.undeliveredInbox('mgr').map((i) => i.text);
-  return { store, pushed, gate, live, ...first, task, told, status: () => store.getSession('s')!.status };
+  return { store, pushed, images, gate, live, ...first, task, told, status: () => store.getSession('s')!.status };
 }
 
 /** A look some time from now, a little past it. */
@@ -146,7 +148,8 @@ test('Ledung looks at every running session each minute', () => {
   const manager = refuseRealSignInStores(new SessionManager(parseConfig({ userName: 'Simon', projects: [] }), new Store(openDatabase(':memory:')), () => {}));
   const inner = manager as unknown as { live: Map<string, unknown>; checkWaiting(): void };
   let looked = 0;
-  inner.live.set('s', { checkCompact: () => {}, checkFirstTask: () => { looked++; } });
+  // With its id: Node 24's SQLite refuses a lookup of undefined, which Node 26 takes as NULL (CI of PR #830).
+  inner.live.set('s', { id: 's', checkCompact: () => {}, checkFirstTask: () => { looked++; } });
   inner.checkWaiting();
   inner.live.clear();
   assert.equal(looked, 1);
@@ -172,6 +175,33 @@ test('what the person adds to an empty first turn goes in again with it, and the
   t.session.checkFirstTask(later(AGAIN_AFTER_MS));
   assert.equal(t.pushed.at(-1), 'Fix the door.\n\nAnd the window.');
   assert.equal(owed(), true);
+});
+
+test('a second message a usage stop holds after an empty first turn is kept, not replaced by the second try', () => {
+  const t = setup();
+  t.session.send('Fix the door.');
+  t.feed(EMPTY);
+  t.gate.hold = { kind: 'five_hour', percent: 95, since: 0, resetsAt: null };
+  t.session.send('And the window.');
+  t.session.checkFirstTask(later(AGAIN_AFTER_MS));
+  assert.deepEqual(t.store.heldMessages('s'), ['And the window.']);
+  assert.deepEqual(t.pushed, ['Fix the door.']);
+  t.gate.hold = null;
+  t.session.releaseHeld();
+  assert.deepEqual(t.pushed, ['Fix the door.', 'And the window.']);
+  // Nothing waits any more: the second try does come, with both.
+  t.feed(EMPTY);
+  t.session.checkFirstTask(later(AGAIN_AFTER_MS));
+  assert.equal(t.pushed.at(-1), 'Fix the door.\n\nAnd the window.');
+});
+
+test('a first message with an image goes in again with its image', () => {
+  const t = setup();
+  t.session.send('What is this?', false, ['door.png']);
+  t.feed(EMPTY);
+  t.session.checkFirstTask(later(AGAIN_AFTER_MS));
+  assert.deepEqual(t.pushed, ['What is this?', 'What is this?']);
+  assert.deepEqual(t.images, [['door.png'], ['door.png']]);
 });
 
 test('a clear and a stop end the watch; a restart by Ledung itself keeps it', async () => {
