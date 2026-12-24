@@ -1106,6 +1106,82 @@ test('#815: on a question that shows commands only the ticks decide a merge, nev
   assert.equal(await (await one.hooksOf('mgr', origin)).decide(MERGE, 'o'), null);
 });
 
+// Issue #822: Ledung's own questions name PRs and orders by number, and a note on their answer may say "merge".
+const ORIGIN = { gitState: async () => ({ head: 'main', config: 'remote.origin.url https://github.com/o/r.git', refs: '' }) };
+const prView = (mergeable: string) => JSON.stringify({ state: 'OPEN', mergeable, statusCheckRollup: [], url: 'https://github.com/o/r/pull/5', headRefOid: '9f8e7d6c5b4a39281706f5e4d3c2b1a098765432' });
+const MERGE_5 = 'gh pr merge 5 -R o/r --squash';
+/** The premise: an ordinary question's yes to merging this PR lets the merge through here, so a refusal is not the setup's. */
+async function plainYes(t: ReturnType<typeof setup>, pr: number, command: string): Promise<void> {
+  const yes = t.store.createQuestion({ sessionId: 'mgr', question: `Merge PR ${pr}?`, options: null, addressedTo: 'user' });
+  t.store.answerQuestion(yes.id, 'Yes, merge it', 'user', null, false);
+  assert.equal(await (await t.hooksOf('mgr', ORIGIN)).decide(command, `plain-${pr}`), 'allow', "an ordinary question's yes");
+}
+/** An ordered merge of PR #5 held while away because it conflicts, and Ledung's "keep it?" question about it. */
+async function heldMerge() {
+  const t = setup();
+  t.goAway(['ordered']);
+  t.github.json = prView('CONFLICTING');
+  await t.management.startSession('mgr', { task: 'Merge.', order: { command: MERGE_5, question: t.agreed(MERGE_5) } });
+  const manager = await t.hooksOf('mgr', ORIGIN);
+  assert.equal(await manager.decide(MERGE_5, 'held'), null);
+  t.away.end();
+  const keep = t.store.listQuestions(100).find((q) => q.details?.order)!;
+  assert.match(keep.question, /PR #5/);
+  const answer = (text: string) => {
+    t.store.answerQuestion(keep.id, text, 'user', null, true);
+    t.orders.answered(t.store.getQuestion(keep.id)!);
+  };
+  return { t, manager, answer };
+}
+
+test('#822: "Drop it" with a note that mentions merging the PR does not let the merge through', async () => {
+  const { t, manager, answer } = await heldMerge();
+  answer(`${DROP}\n\nNote: I'll merge PR 5 myself`);
+  assert.equal(t.store.getOrder(1)!.status, 'dropped');
+  assert.equal(await manager.decide(MERGE_5, 'after'), null);
+  await plainYes(t, 5, MERGE_5);
+});
+
+test('#822: "Keep it" with such a note runs the merge as the order, under its floors, once', async () => {
+  const { t, manager, answer } = await heldMerge();
+  answer(`${KEEP}\n\nNote: merge PR 5 when it is green`);
+  assert.equal(t.store.getOrder(1)!.status, 'open');
+  t.goAway(['ordered']);
+  assert.equal(await manager.decide(MERGE_5, 'k1'), null, 'the conflict still holds it');
+  t.github.json = prView('MERGEABLE');
+  assert.equal(await manager.decide(MERGE_5, 'k2'), 'allow');
+  assert.match((await manager.ran('k2'))!, /under order #1/);
+  assert.equal(t.store.getOrder(1)!.status, 'done');
+  assert.equal(await manager.decide(MERGE_5, 'k3'), null, 'the order is used up, and the note is no second yes');
+});
+
+test("#822: Confirm order with such a note allows the order's command, not another merge; an order's number is no PR's", async () => {
+  const t = setup();
+  // Order #1 is a deploy; PR #1 only shares its number.
+  t.typed('deploy the stats tonight');
+  const at = new Date();
+  const hhmm = `${String(at.getHours()).padStart(2, '0')}:${String(at.getMinutes()).padStart(2, '0')}`;
+  await t.management.startSession('mgr', { task: 'Deploy.', order: { command: DEPLOY, typed: { at: hhmm, words: 'deploy the stats tonight' } } as never });
+  assert.match(t.confirmQ(1).question, /order #1/i);
+  t.confirm(1, `${CONFIRM}\n\nNote: then merge the rest`);
+  assert.equal(t.store.getOrder(1)!.status, 'open');
+  const manager = await t.hooksOf('mgr', ORIGIN);
+  const MERGE_1 = 'gh pr merge 1 -R o/r --squash';
+  assert.equal(await manager.decide(MERGE_1, 'm'), null);
+  assert.equal(await manager.decide(DEPLOY, 'd'), 'allow', 'the confirmed order runs');
+  await plainYes(t, 1, MERGE_1);
+});
+
+test("#822: nor does a note on Ledung's question about one permission request or a workflow proposal", async () => {
+  for (const own of [{ aboutRequest: 'req-1' }, { details: { title: 'Change the flow for PR #5?', issue: 'It does.', flowProposal: 1 } }]) {
+    const t = setup();
+    const q = t.store.createQuestion({ sessionId: 'mgr', question: 'Allow this for PR #5?', options: null, addressedTo: 'user', ...own });
+    t.store.answerQuestion(q.id, "Deny\n\nNote: I'll merge PR 5 myself", 'user', null, true);
+    assert.equal(await (await t.hooksOf('mgr', ORIGIN)).decide(MERGE_5, 'r'), null, Object.keys(own)[0]);
+    await plainYes(t, 5, MERGE_5);
+  }
+});
+
 test('#815: an answer given on the page while away belongs to that away time: held without "ordered", run with it', async () => {
   // Test review of PR #821, finding 1: through SessionManager.answerQuestion, the path a real answer takes.
   for (const ordered of [false, true]) {
