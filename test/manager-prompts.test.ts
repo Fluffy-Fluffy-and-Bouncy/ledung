@@ -284,3 +284,51 @@ test("#816: a manager's ordinary prompt the host re-sends after a restart stays 
   assert.equal(await t.settle(t.mgr.call('Bash', NOTE, { toolUseID: 'r', requestId: 'req-1' })), 'waiting');
   assert.equal(t.asked().length, 0);
 });
+
+// A sandboxed command's network access: Claude Code asks it (`SandboxNetworkAccess`, input `host`) with no PreToolUse
+// hook before it (seen on Claude Code 2.1.356, code review of PR #819), so its answer must be found at the request.
+const NET = 'SandboxNetworkAccess';
+
+test('#816: with no hook call before it, Allow once lets the same call through once, under a new id, and the third is asked', async () => {
+  const t = setup();
+  const first = await t.settle(t.mgr.call(NET, { host: 'example.com' }, { toolUseID: 'n1' }));
+  assert.match(msg(first), /run the command that needed the network again/);
+  const [q] = t.asked();
+  assert.deepEqual(q!.options, ['Allow once', 'Allow always', 'Deny']);
+  assert.equal((await t.settle(t.mgr.call(NET, { host: 'example.com' }, { toolUseID: 'n2' })) as Result).behavior, 'deny', 'not before the answer');
+  t.store.answerQuestion(q!.id, 'Allow once', 'user');
+  assert.match(refusalAnswerText(t.store.getQuestion(q!.id)!, 'Martin'), /allowed once the network access .*example\.com.*run the command that needed it again/s);
+  assert.equal((await t.settle(t.mgr.call(NET, { host: 'other.com' }, { toolUseID: 'n3' })) as Result).behavior, 'deny', 'another host');
+  assert.deepEqual(await t.settle(t.mgr.call(NET, { host: 'example.com' }, { toolUseID: 'n4' })), { behavior: 'allow', updatedInput: { host: 'example.com' } });
+  assert.equal((await t.settle(t.mgr.call(NET, { host: 'example.com' }, { toolUseID: 'n5' })) as Result).behavior, 'deny', 'the third is asked');
+  assert.equal(t.asked().filter((x) => x.details!.refusal!.input.host === 'example.com').length, 2);
+});
+
+test('#816: with no hook call before it, Allow always lets the same call through every time, another host is asked, and a sensitive call with only a plain rule too', async () => {
+  const t = setup();
+  await t.settle(t.mgr.call(NET, { host: 'example.com' }, { toolUseID: 'n1' }));
+  const q = t.store.getQuestion(t.asked()[0]!.id)!;
+  // A worker's same call before the person's answer: a prompt to its manager.
+  assert.equal(await t.settle(t.worker.call(NET, { host: 'example.com' }, { toolUseID: 'w1' })), 'waiting');
+  t.store.answerQuestion(q.id, 'Allow always', 'user');
+  assert.equal(recordAllowAlways(t.store, t.store.getQuestion(q.id)!, 'Martin'), true);
+  assert.match(refusalAnswerText(t.store.getQuestion(q.id)!, 'Martin'), /allowed always the network access .*every session of this project/s);
+  for (const id of ['n2', 'n3']) assert.equal((await t.settle(t.mgr.call(NET, { host: 'example.com' }, { toolUseID: id })) as Result).behavior, 'allow', id);
+  assert.equal((await t.settle(t.worker.call(NET, { host: 'example.com' }, { toolUseID: 'w2' })) as Result).behavior, 'allow', "a worker's too: every session of the project");
+  assert.equal((await t.settle(t.mgr.call(NET, { host: 'other.com' }, { toolUseID: 'n4' })) as Result).behavior, 'deny', 'another host');
+  assert.equal(t.asked().length, 2);
+  // Sensitive, with only a plain rule: still the person's, a worker's still a prompt.
+  t.store.addAllowedCall({ project: 'p', toolName: PROD, command: '{"sql":"select 1"}', sensitive: false, allowedBy: 'Martin', questionId: q.id });
+  assert.equal((await t.settle(t.mgr.call(PROD, { sql: 'select 1' }, { toolUseID: 's1' })) as Result).behavior, 'deny');
+  assert.equal(await t.settle(t.worker.call(PROD, { sql: 'select 1' }, { toolUseID: 's2' })), 'waiting');
+  assert.equal(t.asked().length, 3);
+});
+
+test("#816: an answer on a command does not cover its network access asked under the command's own id", async () => {
+  const t = setup();
+  await t.settle(t.mgr.call('Bash', NOTE, { toolUseID: 'b1' }));
+  t.store.answerQuestion(t.asked()[0]!.id, 'Allow once', 'user');
+  assert.equal((await t.mgr.hook('Bash', NOTE, 'b2')).decision, 'allow');
+  assert.equal((await t.settle(t.mgr.call(NET, { host: 'example.com' }, { toolUseID: 'b2' })) as Result).behavior, 'deny');
+  assert.equal((await t.settle(t.mgr.call('Bash', NOTE, { toolUseID: 'b2' })) as Result).behavior, 'allow', 'the command itself is');
+});

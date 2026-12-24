@@ -87,7 +87,7 @@ import type { SessionRole, ShellBlock } from '../shared/protocol.ts';
 import { CHATS, effortLevel, MODEL_CHOICES, type EffortLevel } from '../shared/protocol.ts';
 import { exercisedLine } from '../platform/exercised.ts';
 import { CARRY_SCAN, carryText, personsLastWords } from './clear-carry.ts';
-import { allowedCallText, alwaysOffer, askedMessage, callText, classifierReason, closeRefusalQuestions, declinedMessage, guardedWrite, heldMessage, MANAGER_DECLINED_TOOLS, ONCE_ACTION, ONCE_GRANT_MS, onceGrant, refusalOf, refusalQuestion, sameCall, saysBlocked } from './refusals.ts';
+import { allowedCallText, alwaysOffer, askedMessage, callText, classifierReason, closeRefusalQuestions, declinedMessage, guardedWrite, heldMessage, MANAGER_DECLINED_TOOLS, ONCE_ACTION, ONCE_GRANT_MS, onceGrant, refusalOf, refusalQuestion, SANDBOX_NETWORK, sameCall, saysBlocked } from './refusals.ts';
 import { canonical, orderNote, type Orders } from './orders.ts';
 import type { ChatImages, ImageBlock } from './chat-images.ts';
 import { heldImageNames, heldText } from '../store/store.ts';
@@ -1560,6 +1560,7 @@ export class Session {
 
   /** What a tool does, for a question about a call to it (issue #399): Ledung's own tools, else the session's list. */
   private describedTool(toolName: string): { description?: string } {
+    if (toolName === SANDBOX_NETWORK) return { description: "A command in Claude Code's shell sandbox wants to reach this host." };
     const mcp = mcpParts(toolName);
     const description = !mcp ? null : mcp.server === LEDUNG_SERVER ? this.ownDescriptions.get(mcp.tool) ?? null : this.mcpDescriptions.get(toolName) ?? null;
     return description ? { description } : {};
@@ -2927,25 +2928,34 @@ export class Session {
     if (sensitive && ownManager && toolName !== 'Bash' && toolName !== 'PowerShell') {
       // A retry the person's Allow once already let through in the hook, which Claude Code still brings here: their
       // allow, not asked again (as for #262).
-      const granted = opts.toolUseID === undefined ? undefined : this.onceUsedBy.get(opts.toolUseID);
+      const granted = this.letThroughBy(toolName, opts.toolUseID);
       if (granted !== undefined) {
         this.record('event', { text: `A call ${this.userName} allowed (question #${granted}) was asked again by Claude Code; allowed on that answer, not asked again.` });
         return Promise.resolve({ behavior: 'allow', updatedInput: input });
       }
+      // Asked without a hook call before it (a sandboxed command's network access): its Allow once is found here (#816).
+      if (this.onceOnTap(toolName, input, opts.toolUseID, opts.agentID)) return Promise.resolve({ behavior: 'allow', updatedInput: input });
       return Promise.resolve(this.holdForUser(toolName, input, opts, sensitive, sensitive.rule, 'prompt'));
     }
     // A Codex manager's own ordinary call: the judge, never a prompt (issue #606, choice A (b)). Only what is not
     // sensitive, always asked or a settings change gets here: those took the paths above, and the judge never sees one.
     if (!sensitive && ownManager && this.provider === 'codex') return this.judged(toolName, input, opts);
+    // Claude Code asks some calls without a hook call before them, such as a sandboxed command's network access: the
+    // person's Allow always for exactly this call, which the hook would have found, is looked up here (issue #816).
+    // Only for a call that is not sensitive, in any session of the project, as in the hook.
+    const always = !sensitive && !resent && this.provider !== 'codex' && this.alwaysOnRule(toolName, input, opts.toolUseID);
+    if (always) return Promise.resolve({ behavior: 'allow', updatedInput: input });
     // A Claude manager's own ordinary call (issue #816): a question at once too, away or present. As a prompt it stopped
     // two managers' turns and inboxes a whole night, in projects left in Ask mode.
     if (!sensitive && ownManager) {
       // A retry the person's answer already let through in the hook, which Claude Code still brings here (as for #308).
-      const granted = opts.toolUseID === undefined ? undefined : this.onceUsedBy.get(opts.toolUseID);
+      const granted = this.letThroughBy(toolName, opts.toolUseID);
       if (granted !== undefined) {
         this.record('event', { text: `A call ${this.userName} allowed (question #${granted}) was asked again by Claude Code; allowed on that answer, not asked again.` });
         return Promise.resolve({ behavior: 'allow', updatedInput: input });
       }
+      // Its Allow once the same way, used up as in the hook.
+      if (this.onceOnTap(toolName, input, opts.toolUseID, opts.agentID)) return Promise.resolve({ behavior: 'allow', updatedInput: input });
       if (!ordinaryAskedExercised) {
         ordinaryAskedExercised = true;
         exercisedLine("EXERCISED #816 a manager's ordinary call asked as a question instead of a prompt");
@@ -2955,6 +2965,16 @@ export class Session {
       return Promise.resolve(this.holdForUser(toolName, input, opts, null, rule, 'prompt'));
     }
     return this.askPermission(toolName, input, opts, sensitive);
+  }
+
+  /**
+   * The question whose answer let this call through in the hook, if any, by its tool use id. Only for the same tool: a
+   * command's network access may be asked under its command's id, which the answer on the command doesn't cover (#816).
+   */
+  private letThroughBy(toolName: string, toolUseId: string | undefined): number | undefined {
+    const id = toolUseId === undefined ? undefined : this.onceUsedBy.get(toolUseId);
+    const q = id === undefined ? undefined : this.store.getQuestion(id);
+    return q && refusalOf(q)?.toolName === toolName ? id : undefined;
   }
 
   /**
@@ -3234,7 +3254,7 @@ export class Session {
   private holdForUser(toolName: string, input: Record<string, unknown>, opts: PermissionOpts, sensitive: { rule: string } | null, reason: string, held: 'away' | 'prompt' = 'away'): PermissionAnswer {
     const byAgent = !!opts.agentID;
     // The manager is told what the question is (issue #308: a call that would have been a prompt) or why it was held.
-    const told = (id: number, again = false) => (held === 'prompt' ? askedMessage(id, reason, this.userName, again) : heldMessage(id, reason, this.userName, again));
+    const told = (id: number, again = false) => (held === 'prompt' ? askedMessage(id, reason, this.userName, again, toolName === SANDBOX_NETWORK) : heldMessage(id, reason, this.userName, again));
     const open = this.store.refusalQuestions(this.id).find((q) => {
       const r = refusalOf(q);
       return !!r && q.status === 'open' && !r.byHand && sameCall(r, toolName, input) && (r.byAgent ?? false) === byAgent;

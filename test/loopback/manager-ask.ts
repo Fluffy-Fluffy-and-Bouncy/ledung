@@ -91,14 +91,22 @@ try {
   check(JSON.stringify(await names()) === '["Beta"]', 'while away it still names Beta');
   await shot(tab, '3-away-on');
   await ctx.close();
-  const phone = await b.newContext({ viewport: { width: 390, height: 844 }, colorScheme: 'dark' });
-  const small = await phone.newPage();
-  await small.goto(`${page.origin}/login?token=${page.token}`);
-  await small.goto(`${page.origin}/#/s/${beta}`);
-  await small.waitForTimeout(1000);
-  await small.getByRole('button', { name: 'Session settings' }).click();
-  await small.waitForTimeout(300);
-  await shot(small, '4-away-on-390');
+  // Every sample size of the web-maker skill (code review of PR #819): the box whole, inside the window, no sideways scroll.
+  const SIZES = [[390, 844], [820, 1180], [960, 950], [1280, 1300], [1280, 1500], [1280, 1024], [1440, 900], [1920, 1080], [2560, 1440]] as const;
+  const bad: string[] = [];
+  for (const [width, height] of SIZES) {
+    const at = await b.newContext({ viewport: { width, height }, colorScheme: 'dark' });
+    const one = await at.newPage();
+    await one.goto(`${page.origin}/login?token=${page.token}`);
+    await one.goto(`${page.origin}/#/s/${beta}`);
+    await one.getByRole('button', { name: 'Session settings' }).click();
+    const box = await one.locator('.away-not-auto').boundingBox();
+    const sideways = await one.evaluate('document.documentElement.scrollWidth > window.innerWidth');
+    if (!box || box.x < 0 || box.y < 0 || box.x + box.width > width || box.y + box.height > height || sideways) bad.push(`${width}x${height}`);
+    await shot(one, `4-away-on-${width}x${height}`);
+    await at.close();
+  }
+  check(bad.length === 0, `the box is whole and nothing scrolls sideways at ${SIZES.length} sizes`, bad.join(', '));
   check(out.includes('EXERCISED #816'), 'the EXERCISED #816 line is in the log');
 } catch (e) {
   check(false, 'the run', (e as Error).message);
