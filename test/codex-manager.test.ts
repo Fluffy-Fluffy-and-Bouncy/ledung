@@ -434,6 +434,16 @@ test('one the judge refers is a question to the person at once, and the manager\
   assert.equal(j.seen.length, 1, 'the retry ran on the person\'s answer, not the judge\'s');
 });
 
+test("a Codex manager's referred call that is not a shell command offers no Allow always (#816)", async () => {
+  const t = setup();
+  const c = await connect(t.make('cm', { judge: judgeOf(() => ({ verdict: 'refer', reason: 'look at it' })).judge }));
+  assert.equal(await c.patch(path.join(folder, 'notes.md'), 'p1').answer(), 'decline');
+  assert.equal(await c.approve(zsh('rm -rf build'), 'e1').answer(), 'decline');
+  const offered = Object.fromEntries(t.refusals('cm').map((q) => [q.details!.refusal!.toolName, q.options]));
+  // The positive branch: the shell command, referred the same way, is offered it.
+  assert.deepEqual(offered, { apply_patch: ['Allow once', 'Deny'], Bash: ['Allow once', 'Allow always', 'Deny'] });
+});
+
 test("one the judge refers, offered as real Codex 0.175 offers it (no decline), is declined, never cancelled: the manager's turn goes on (#631)", async () => {
   const t = setup();
   const j = judgeOf((r) => (r.input.command === 'rm -rf ../outside' ? { verdict: 'refer', reason: 'it deletes outside the project' } : { verdict: 'allow', reason: 'ordinary' }));

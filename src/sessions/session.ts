@@ -38,7 +38,7 @@ import { CODEX_ACCOUNT, compactionUsage, contextAfterCompact, usageAccount, Usag
 import { findTickets } from '../usage/links.ts';
 import { projectRepo, type PullRequestPoller } from './pr-poll.ts';
 import { helperTools, type HelperHandlers } from './helper-tools.ts';
-import { helperInstructions, helperSkillAllowed } from './helper.ts';
+import { helperInstructions, helperSkillAllowed, MODE_WORDS } from './helper.ts';
 import { REFRESH_REQUESTER, instructionsFingerprint } from './instructions-refresh.ts';
 import { CONTEXT_TOOLS, instructions, LEDUNG_SERVER, LEDUNG_TOOLS, ledungTools, MCP_LIMIT_ENV, mcpLimitFor, BASICS_TOOLS, LEDUNG_SETTING_TOOLS, SETTINGS_CHANGE_RULE, SETTINGS_CHANGE_TOOLS, SETTINGS_TOOLS, USAGE_PUBLISH_TOOLS, USER_APPROVED_TOOLS, RUN_START_TOOLS, UPDATE_TOOLS, type BoardHandlers, type ManagerHandlers, type ProposeHandlers, type ReachHandlers, type RunHandlers, type ToolHandlers } from './tools.ts';
 import type { Boards } from '../board/boards.ts';
@@ -56,7 +56,7 @@ import { readInsideProject, readStartReadingFile, sessionStartText } from './sta
 import { RemoteControl } from './remote-control.ts';
 import { McpError, mcpServerList, mcpServers, mcpToolDescriptions, reconnectMcp } from './mcp.ts';
 import { bodyHash, signTrackerBody, stringFields, targetOf, urlIn, writeToolsOf, type ListedServer, type TrackerPost, type WriteTool } from './trackers.ts';
-import { mcpParts } from '../shared/tool-call.ts';
+import { isShell, mcpParts } from '../shared/tool-call.ts';
 import { boundarySettings, withBoundary } from './boundary.ts';
 import { attributionSetting, modelDisplayName, standInTexts, trackerText, type SignatureLaunch } from '../shared/signature.ts';
 import { installStandIn, updateStandIn, withStandIn } from '../gh/install.ts';
@@ -87,7 +87,7 @@ import type { SessionRole, ShellBlock } from '../shared/protocol.ts';
 import { CHATS, effortLevel, MODEL_CHOICES, type EffortLevel } from '../shared/protocol.ts';
 import { exercisedLine } from '../platform/exercised.ts';
 import { CARRY_SCAN, carryText, personsLastWords } from './clear-carry.ts';
-import { alwaysOffer, askedMessage, callText, classifierReason, closeRefusalQuestions, declinedMessage, guardedWrite, heldMessage, MANAGER_DECLINED_TOOLS, ONCE_ACTION, ONCE_GRANT_MS, onceGrant, refusalOf, refusalQuestion, sameCall, saysBlocked } from './refusals.ts';
+import { allowedCallText, alwaysOffer, askedMessage, callText, classifierReason, closeRefusalQuestions, declinedMessage, guardedWrite, heldMessage, MANAGER_DECLINED_TOOLS, ONCE_ACTION, ONCE_GRANT_MS, onceGrant, refusalOf, refusalQuestion, SANDBOX_NETWORK, sameCall, saysBlocked } from './refusals.ts';
 import { canonical, orderNote, type Orders } from './orders.ts';
 import type { ChatImages, ImageBlock } from './chat-images.ts';
 import { heldImageNames, heldText } from '../store/store.ts';
@@ -109,6 +109,8 @@ let kindDroppedExercised = false;
 let byHandExercised = false;
 /** The EXERCISED line of issue #150, once per run. */
 let subagentGrantExercised = false;
+/** Issue #816: likewise. */
+let ordinaryAskedExercised = false;
 /** A merge by GitHub's CLI (sensitive-suggestions.ts): a Codex manager's is never judged (#606). */
 const MERGE_RE = new RegExp(MERGE_PATTERN);
 /** The stale-tools note for a Codex worker (#606): Codex takes tools only when a thread starts, so a resume can't help. */
@@ -1142,20 +1144,22 @@ export class Session {
   }
 
   /**
-   * A command the person allowed always after the classifier refused it (issue #225): a rule of this session's
-   * project for exactly this command, read at each call, so a rule added or removed counts at once in running sessions
+   * A command the person allowed always after the classifier refused it (issue #225), or any call of a manager's they
+   * allowed always on its question (issue #816): a rule of this session's project for exactly this call, read at each call, so a rule added or removed counts at once in running sessions
    * too. An `allow` here gets past the classifier, as onceOnTap's does. A command on the sensitive list now is let
    * through only when the person allowed it with the sensitive button; otherwise it goes on to the sensitive check.
    * A subagent's identical call is covered too, as a Claude Code allow rule in the project's settings would be.
    */
   private alwaysOnRule(toolName: string, input: Record<string, unknown>, toolUseId: string | undefined): Record<string, unknown> | null {
-    if ((toolName !== 'Bash' && toolName !== 'PowerShell') || typeof input.command !== 'string') return null;
+    // Settings changes and actions keep their own rules; no question offers Allow always for one.
+    if (settingsAction(toolName) || SETTINGS_CHANGE_TOOLS.includes(toolName)) return null;
+    const call = allowedCallText(toolName, input);
     const project = this.store.getSession(this.id)?.project;
-    const rule = project === undefined ? null : this.store.allowedCall(project, toolName, input.command);
+    const rule = call === null || project === undefined ? null : this.store.allowedCall(project, toolName, call);
     if (!rule) return null;
     // A list that can't be read counts as sensitive: it asks (sensitiveHookOutput).
     if (!rule.sensitive && 'hookSpecificOutput' in sensitiveHookOutput(toolName, input, this.sensitiveRules, this.alwaysAsked)) return null;
-    const why = `${rule.allowedBy} allowed this exact command always in project ${rule.project}, at ${new Date(rule.createdAt).toLocaleString()}, in their answer to question #${rule.questionId}`;
+    const why = `${rule.allowedBy} allowed this exact ${isShell(toolName) ? 'command' : 'call'} always in project ${rule.project}, at ${new Date(rule.createdAt).toLocaleString()}, in their answer to question #${rule.questionId}`;
     this.record('event', { text: `Refused call allowed always: ${why}.` });
     this.allowedBy.alwaysAllowed(toolUseId, why);
     // Should Claude Code refuse it anyway (its own safety checks come first), raiseRefusal asks for it by hand.
@@ -1558,6 +1562,7 @@ export class Session {
 
   /** What a tool does, for a question about a call to it (issue #399): Ledung's own tools, else the session's list. */
   private describedTool(toolName: string): { description?: string } {
+    if (toolName === SANDBOX_NETWORK) return { description: "A command in Claude Code's shell sandbox wants to reach this host." };
     const mcp = mcpParts(toolName);
     const description = !mcp ? null : mcp.server === LEDUNG_SERVER ? this.ownDescriptions.get(mcp.tool) ?? null : this.mcpDescriptions.get(toolName) ?? null;
     return description ? { description } : {};
@@ -2925,17 +2930,67 @@ export class Session {
     if (sensitive && ownManager && toolName !== 'Bash' && toolName !== 'PowerShell') {
       // A retry the person's Allow once already let through in the hook, which Claude Code still brings here: their
       // allow, not asked again (as for #262).
-      const granted = opts.toolUseID === undefined ? undefined : this.onceUsedBy.get(opts.toolUseID);
+      const granted = this.letThroughBy(toolName, opts.toolUseID);
       if (granted !== undefined) {
         this.record('event', { text: `A call ${this.userName} allowed (question #${granted}) was asked again by Claude Code; allowed on that answer, not asked again.` });
         return Promise.resolve({ behavior: 'allow', updatedInput: input });
       }
+      // Asked without a hook call before it (a sandboxed command's network access): its Allow once is found here (#816).
+      if (this.onceOnTap(toolName, input, opts.toolUseID, opts.agentID)) return Promise.resolve({ behavior: 'allow', updatedInput: input });
       return Promise.resolve(this.holdForUser(toolName, input, opts, sensitive, sensitive.rule, 'prompt'));
     }
     // A Codex manager's own ordinary call: the judge, never a prompt (issue #606, choice A (b)). Only what is not
     // sensitive, always asked or a settings change gets here: those took the paths above, and the judge never sees one.
     if (!sensitive && ownManager && this.provider === 'codex') return this.judged(toolName, input, opts);
+    // Claude Code asks some calls without a hook call before them, such as a sandboxed command's network access: the
+    // person's Allow always for exactly this call, which the hook would have found, is looked up here (issue #816).
+    // Only for a call that is not sensitive, in any session of the project, as in the hook.
+    const always = !sensitive && !resent && this.provider !== 'codex' && this.alwaysOnRule(toolName, input, opts.toolUseID);
+    if (always) return Promise.resolve({ behavior: 'allow', updatedInput: input });
+    // A Claude manager's own ordinary call (issue #816): a question at once too, away or present. As a prompt it stopped
+    // two managers' turns and inboxes a whole night, in projects left in Ask mode.
+    if (!sensitive && ownManager) {
+      // A retry the person's answer already let through in the hook, which Claude Code still brings here (as for #308).
+      const granted = this.letThroughBy(toolName, opts.toolUseID);
+      if (granted !== undefined) {
+        this.record('event', { text: `A call ${this.userName} allowed (question #${granted}) was asked again by Claude Code; allowed on that answer, not asked again.` });
+        return Promise.resolve({ behavior: 'allow', updatedInput: input });
+      }
+      // A call an order let through in the hook, which Claude Code still brings here: the order was taken for this run, so
+      // refusing it would ask for what was ordered and leave the order running for ever (#815 with #816).
+      const ordered = this.orderBehind(toolName, opts.toolUseID);
+      if (ordered !== undefined) {
+        this.record('event', { text: `A call order #${ordered} let through was asked again by Claude Code; allowed on that order, not asked again.` });
+        return Promise.resolve({ behavior: 'allow', updatedInput: input });
+      }
+      // Its Allow once the same way, used up as in the hook.
+      if (this.onceOnTap(toolName, input, opts.toolUseID, opts.agentID)) return Promise.resolve({ behavior: 'allow', updatedInput: input });
+      if (!ordinaryAskedExercised) {
+        ordinaryAskedExercised = true;
+        exercisedLine("EXERCISED #816 a manager's ordinary call asked as a question instead of a prompt");
+      }
+      const mode = MODE_WORDS[this.store.getSession(this.id)!.permissionMode];
+      const rule = `the manager's permission mode is ${mode}, which asks before this call${opts.decisionReason ? ` (${opts.decisionReason.trim().replace(/\.$/, '')})` : ''}`;
+      return Promise.resolve(this.holdForUser(toolName, input, opts, null, rule, 'prompt'));
+    }
     return this.askPermission(toolName, input, opts, sensitive);
+  }
+
+  /**
+   * The question whose answer let this call through in the hook, if any, by its tool use id. Only for the same tool: a
+   * command's network access may be asked under its command's id, which the answer on the command doesn't cover (#816).
+   */
+  private letThroughBy(toolName: string, toolUseId: string | undefined): number | undefined {
+    const id = toolUseId === undefined ? undefined : this.onceUsedBy.get(toolUseId);
+    const q = id === undefined ? undefined : this.store.getQuestion(id);
+    return q && refusalOf(q)?.toolName === toolName ? id : undefined;
+  }
+
+  /** The order whose run this call is, by its tool use id, and only for the order's own tool, as in letThroughBy. */
+  private orderBehind(toolName: string, toolUseId: string | undefined): number | undefined {
+    const id = toolUseId === undefined ? undefined : this.orderedRuns.get(toolUseId);
+    const o = id === undefined ? undefined : this.store.getOrder(id);
+    return o && (o.tool ? o.tool === toolName : isShell(toolName)) ? id : undefined;
   }
 
   /**
@@ -3210,12 +3265,12 @@ export class Session {
    * through, once. The same call while its question is open raises no second one. (A retry onceOnTap already let
    * through never gets here: onPermission allows it before away mode judges it.)
    * Since issue #308 also a manager's own settings change or sensitive non-shell call (`held` 'prompt'), away or
-   * present, with the rule its prompt would have shown as the reason.
+   * present, with the rule its prompt would have shown as the reason; since issue #816 its ordinary calls too.
    */
   private holdForUser(toolName: string, input: Record<string, unknown>, opts: PermissionOpts, sensitive: { rule: string } | null, reason: string, held: 'away' | 'prompt' = 'away'): PermissionAnswer {
     const byAgent = !!opts.agentID;
     // The manager is told what the question is (issue #308: a call that would have been a prompt) or why it was held.
-    const told = (id: number, again = false) => (held === 'prompt' ? askedMessage(id, reason, this.userName, again) : heldMessage(id, reason, this.userName, again));
+    const told = (id: number, again = false) => (held === 'prompt' ? askedMessage(id, reason, this.userName, again, toolName === SANDBOX_NETWORK) : heldMessage(id, reason, this.userName, again));
     const open = this.store.refusalQuestions(this.id).find((q) => {
       const r = refusalOf(q);
       return !!r && q.status === 'open' && !r.byHand && sameCall(r, toolName, input) && (r.byAgent ?? false) === byAgent;
@@ -3227,7 +3282,9 @@ export class Session {
       return { behavior: 'deny', message: told(open.id, true) };
     }
     const info = this.store.getSession(this.id)!;
-    const always = alwaysOffer(toolName, input, false, sensitive?.rule ?? null);
+    // Any tool's ordinary call of a Claude manager can be allowed always, as exactly this call (issue #816). A Codex one
+    // keeps shell commands only: its requests are not Claude Code's tool calls.
+    const always = alwaysOffer(toolName, input, false, sensitive?.rule ?? null, !sensitive && this.provider !== 'codex');
     const refusal: RefusalDetails = {
       toolName, input, reason, toolUseId: opts.toolUseID ?? '', held,
       ...(opts.requestId?.startsWith(HOOK_REQUEST) ? { codexHook: true } : {}),
@@ -3241,6 +3298,11 @@ export class Session {
       : `Away mode held a ${toolName} call; it did not run, and Ledung asked ${this.userName} (question #${q.id}).` });
     this.record('question', { questionId: q.id });
     this.publish({ type: 'question', question: q });
+    // The command's output says only "user denied" (Claude Code 2.1.356), not this message: the manager is told apart,
+    // when its turn ends, that nothing was refused yet (issue #816). Not once the question is answered or withdrawn.
+    if (toolName === SANDBOX_NETWORK) {
+      this.store.addOpenQuestionNotice(this.id, q.id, `A sandboxed command's network access${typeof input.host === 'string' ? ` to ${input.host}` : ''} was not refused by ${this.userName}, though its output may say so. ${told(q.id)}`);
+    }
     return { behavior: 'deny', message: told(q.id) };
   }
 

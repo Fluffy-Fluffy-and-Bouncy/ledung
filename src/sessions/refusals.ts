@@ -66,6 +66,12 @@ export function classifierReason(content: unknown): string | null {
 /** Where Claude Code's advice to the model starts, right after the reason (its own screen cuts the reason here). */
 const MODEL_ADVICE = ". If you have other tasks that don't depend on this action";
 
+/**
+ * What Claude Code asks when a command in its shell sandbox reaches a host not yet allowed (input: `host`). Not a tool
+ * the session can call: no PreToolUse hook comes before it, and only the command that needed the host asks it again.
+ */
+export const SANDBOX_NETWORK = 'SandboxNetworkAccess';
+
 /** The tools whose top-level `description` is only the model's label for the call, never part of what it does. */
 const LABELLED_TOOLS = ['Bash', 'PowerShell'];
 
@@ -177,12 +183,22 @@ export function allowsOnce(answer: string | null): boolean {
 }
 
 /**
- * Which Allow always a call can be offered (issue #225), or null: only a shell command, which a rule can name exactly,
- * and never one Allow once can't lift either (Project-Ledung#470). `sensitiveRule` is the project's sensitive rule the
+ * What an Allow always rule keeps of a call: a shell command as it is (issue #225); any other tool's whole input, its
+ * keys in one order (issue #816). Null: a shell call without a command, which no rule can name.
+ */
+export function allowedCallText(toolName: string, input: Record<string, unknown>): string | null {
+  if (!LABELLED_TOOLS.includes(toolName)) return callKey(toolName, input);
+  return typeof input.command === 'string' && input.command.trim() ? input.command : null;
+}
+
+/**
+ * Which Allow always a call can be offered (issue #225), or null: a shell command, which a rule can name exactly; with
+ * `anyTool` (a manager's ordinary call, issue #816) any tool's call, by its whole input; and never one Allow once can't
+ * lift either (Project-Ledung#470). `sensitiveRule` is the project's sensitive rule the
  * command matches, if any: then the button says so.
  */
-export function alwaysOffer(toolName: string, input: Record<string, unknown>, byHand: boolean, sensitiveRule: string | null): 'plain' | 'sensitive' | null {
-  if (byHand || !LABELLED_TOOLS.includes(toolName) || typeof input.command !== 'string' || !input.command.trim()) return null;
+export function alwaysOffer(toolName: string, input: Record<string, unknown>, byHand: boolean, sensitiveRule: string | null, anyTool = false): 'plain' | 'sensitive' | null {
+  if (byHand || !(anyTool || LABELLED_TOOLS.includes(toolName)) || allowedCallText(toolName, input) === null) return null;
   return sensitiveRule === null ? 'plain' : 'sensitive';
 }
 
@@ -210,8 +226,9 @@ export function recordAllowAlways(
   const always = allowsAlways(q);
   const r = refusalOf(q);
   const project = store.getSession(q.sessionId)?.project;
-  if (!always || !r || typeof r.input.command !== 'string' || project === undefined) return false;
-  store.addAllowedCall({ project, toolName: r.toolName, command: r.input.command, sensitive: always === 'sensitive', allowedBy: userName, questionId: q.id });
+  const command = r ? allowedCallText(r.toolName, r.input) : null;
+  if (!always || !r || command === null || project === undefined) return false;
+  store.addAllowedCall({ project, toolName: r.toolName, command, sensitive: always === 'sensitive', allowedBy: userName, questionId: q.id });
   return true;
 }
 
@@ -331,8 +348,8 @@ export function refusalQuestion(
       : `**${ALLOW_ONCE}** lets exactly this call run one time: Ledung tells the session to retry it, and lets the retry through. `) +
       `Any other command, and a second run of this one, is refused or asked as usual.` +
       (always
-        ? ` **${always}** lets exactly this command run from now on, in every session of project ${session.project}, without the classifier and without asking you; ` +
-          `a changed command (other arguments, a pipe, another command chained on) is asked as before. You can remove it in the project's settings, under What always goes to you.`
+        ? ` **${always}** lets exactly this ${shell ? 'command' : 'call'} run from now on, in every session of project ${session.project}, without the classifier and without asking you; ` +
+          `${shell ? 'a changed command (other arguments, a pipe, another command chained on)' : 'a call with any other input'} is asked as before. You can remove it in the project's settings, under What always goes to you.`
         : '') +
       ` **${DENY}** tells the session you said no.`,
     ...(r.always === 'sensitive'
@@ -393,6 +410,15 @@ export function closeRefusalQuestions(
   return closed;
 }
 
+/** The answer that allows a sandboxed command's network access (issue #816): the command is run again, not the request. */
+function networkAllowed(q: QuestionInfo, r: RefusalDetails, userName: string, always: boolean, note: string): string {
+  const host = typeof r.input.host === 'string' ? r.input.host : 'the host it asked for';
+  return `${userName} allowed ${always ? 'always' : 'once'} the network access of a sandboxed command (Ledung's question #${q.id}), to:\n\n${fenced(host)}\n\n` +
+    `If it is still needed, run the command that needed it again, unchanged; ${SANDBOX_NETWORK} is no tool you can call. The command itself may need its own allow. ` +
+    (always ? 'Ledung lets access to exactly this host through from now on, in every session of this project.' : 'Ledung lets one request for exactly this host through; it does not cover another host or a second request.') +
+    (note ? `\n\n${userName}'s note: ${note}` : '');
+}
+
 /** What the session is told when the person answered (buildDelivery): retry once, stop, or what they said instead. */
 export function refusalAnswerText(q: QuestionInfo, userName: string): string {
   const r = refusalOf(q)!;
@@ -411,16 +437,22 @@ export function refusalAnswerText(q: QuestionInfo, userName: string): string {
   // A question that offered no Allow once grants none, whatever its words say (Project-Ledung#470).
   if (allowsOnce(q.answer) && !r.byHand) {
     const note = q.answer!.trim().slice(ALLOW_ONCE.length).replace(/^\s*Note:\s*/, '').trim();
+    if (r.toolName === SANDBOX_NETWORK) return networkAllowed(q, r, userName, false, note);
     return `${userName} allowed, once, ${which} (Ledung's question #${q.id}). ${retry}\n\n${call}\n\n` +
       'Ledung lets that one retry through; it does not cover any other command, a changed one, or a second run.' +
+      // A manager's subagent's call (issue #816): the grant is a subagent's only (#146), and the manager reads this.
+      (held && r.byAgent ? ' A subagent made this call, so only a subagent\'s retry is let through: have one make it.' : '') +
       (note ? `\n\n${userName}'s note: ${note}` : '');
   }
   const always = allowsAlways(q);
   if (always) {
     const label = always === 'sensitive' ? ALLOW_ALWAYS_SENSITIVE : ALLOW_ALWAYS;
     const note = q.answer!.trim().slice(label.length).replace(/^\s*Note:\s*/, '').trim();
+    if (r.toolName === SANDBOX_NETWORK) return networkAllowed(q, r, userName, true, note);
     return `${userName} allowed always ${which} (Ledung's question #${q.id}). ${held ? 'If it is still needed, retry exactly this call now, unchanged:' : 'Retry exactly this call now, unchanged:'}\n\n${call}\n\n` +
-      'Ledung lets exactly this command through from now on, in every session of this project. A changed command (other arguments, a pipe, another command chained on) is not covered and is refused or asked as usual.' +
+      (isShell(r.toolName)
+        ? 'Ledung lets exactly this command through from now on, in every session of this project. A changed command (other arguments, a pipe, another command chained on) is not covered and is refused or asked as usual.'
+        : 'Ledung lets exactly this call through from now on, in every session of this project. A call with any other input is not covered and is refused or asked as usual.') +
       (note ? `\n\n${userName}'s note: ${note}` : '');
   }
   if (q.answer?.trim() === DENY) {
@@ -443,15 +475,18 @@ export function heldMessage(questionId: number, reason: string, userName: string
 }
 
 /**
- * What a manager is told at once when its own settings change or sensitive non-shell call would have been a permission
- * prompt (issue #308): asked as question #N instead, go on, retry only on Ledung's word. As heldMessage, never Claude
- * Code's classifier sentence. `rule`: what the prompt would have shown.
+ * What a manager is told at once when its own settings change, sensitive non-shell call (issue #308) or ordinary call
+ * (issue #816) would have been a permission prompt: asked as question #N instead, go on, retry only on Ledung's word.
+ * As heldMessage, never Claude Code's classifier sentence. `rule`: what the prompt would have shown. `network`: a
+ * sandboxed command's network access, which the manager can't call itself: it runs its command again.
  */
-export function askedMessage(questionId: number, rule: string, userName: string, again = false): string {
+export function askedMessage(questionId: number, rule: string, userName: string, again = false, network = false): string {
   return `${again ? 'Still waiting' : 'Waiting'} for ${userName}'s allow as Ledung question #${questionId}${again ? ', which is still open' : ''}; this call did not run. ` +
     `It needs ${userName}'s allow: ${rule}. Ledung asked instead of a prompt, so your turn and your messages go on. ` +
     `Go on with other work. Don't retry it now, and don't get the same effect another way; withdraw question #${questionId} if you no longer need it. ` +
-    `When ${userName} answers, Ledung tells you: after Allow once, retry exactly this call once, if it is still needed.`;
+    (network
+      ? `When ${userName} answers, Ledung tells you: after an allow, run the command that needed the network again, if it is still needed.`
+      : `When ${userName} answers, Ledung tells you: after Allow once, retry exactly this call once, if it is still needed.`);
 }
 
 /**

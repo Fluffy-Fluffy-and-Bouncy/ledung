@@ -318,7 +318,8 @@ export interface RefusalDetails {
   retryOf?: number;
   /**
    * Allow always was offered (issue #225): `plain`, or `sensitive` with its own button when the command is on the
-   * project's sensitive list. Absent: not offered (not a shell command, by hand, or asked before #225).
+   * project's sensitive list. A shell command, or a Claude manager's ordinary call to any tool (issue #816). Absent: not
+   * offered (another call, by hand, or asked before #225).
    */
   always?: 'plain' | 'sensitive';
   /** With `sensitive`: the sensitive rule the command matched, as the question named it. */
@@ -329,7 +330,7 @@ export interface RefusalDetails {
    * always and the passkey on the phone work as for a refusal. Absent: the classifier refused it.
    * `prompt` (issue #308): a manager's own settings change or sensitive non-shell call, which would have been a
    * permission prompt; `reason` is then the rule the prompt would have shown, and a settings change's retry is let
-   * through only while it still loosens exactly that.
+   * through only while it still loosens exactly that. Since issue #816 also a manager's ordinary call.
    */
   held?: 'away' | 'prompt';
   /**

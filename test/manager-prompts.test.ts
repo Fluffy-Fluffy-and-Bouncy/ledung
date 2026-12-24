@@ -13,7 +13,9 @@ import { Store } from '../src/store/store.ts';
 import { Management } from '../src/sessions/management.ts';
 import { Session } from '../src/sessions/session.ts';
 import { Away } from '../src/sessions/away.ts';
-import { refusalAnswerText } from '../src/sessions/refusals.ts';
+import { Orders } from '../src/sessions/orders.ts';
+import { askedQuestion } from '../src/sessions/tools.ts';
+import { recordAllowAlways, refusalAnswerText } from '../src/sessions/refusals.ts';
 
 const clock = (ms: number) => { const d = new Date(ms); return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`; };
 /** Two hours ahead of the real clock, so the away period never runs out during a test. */
@@ -39,11 +41,12 @@ function setup() {
     ensureManager: async () => { throw new Error('not used'); },
   });
   const away = new Away(store, () => {});
+  const orders = new Orders({ store, userName: 'Martin', publish: () => {}, tierOf: () => undefined, tell: () => {} });
   const make = (id: string, role: 'manager' | undefined, parentId: string | null) => {
     store.createSession({ id, project: 'p', runner: 'local', title: role ? 'Manager: p' : 'Worker', parentId, permissionMode: 'default', ...(role ? { role } : {}) });
     const pushed: string[] = [];
     const session = new Session({
-      info: store.getSession(id)!, store, publish: () => {}, userName: 'Martin', management, away, devShip: null,
+      info: store.getSession(id)!, store, publish: () => {}, userName: 'Martin', management, away, orders, devShip: null,
       runner: { cwd: '.', currentBranch: async () => null } as never,
       sensitive: { commandPatterns: [String.raw`\bgh\s+pr\s+merge\b`], pathPatterns: ['secrets/'], mcpTools: [PROD] },
       gate: { mayStart: () => true, started: () => {}, ended: () => {} },
@@ -72,7 +75,7 @@ function setup() {
   const worker = make('w', undefined, 'mgr');
   const asked = () => store.listQuestions(100).filter((q) => q.details?.refusal?.held === 'prompt');
   const settle = <T>(p: Promise<T>) => Promise.race([p, new Promise<'waiting'>((r) => setTimeout(() => r('waiting'), 50))]);
-  return { store, away, mgr, worker, asked, settle };
+  return { store, away, orders, mgr, worker, asked, settle };
 }
 
 const msg = (r: Result | 'waiting') => (r === 'waiting' ? '' : r.message ?? '');
@@ -202,4 +205,217 @@ test("#308: what keeps the prompt: a worker's call, a manager's sensitive shell 
   // The positive branch on the same sessions: the manager's own new call is a question, at once.
   assert.equal((await t.settle(t.mgr.call(PROD, { sql: 'select 1' }, { toolUseID: 'n' })) as Result).behavior, 'deny');
   assert.equal(t.asked().length, 1);
+});
+
+// --- A manager's ordinary calls (issue #816) -------------------------------------------------------------
+// The issue's evidence: in Ask mode, a line appended to its own notes with Bash, and a file read outside its folder,
+// each stopped a manager's turn and inbox for a whole night.
+
+const NOTE = { command: 'echo done >> notes.md', description: 'Append to notes' };
+const OUTSIDE = { file_path: '/elsewhere/process.md' };
+
+test("#816: a manager's own ordinary call returns at once as a question, present or away, and messages reach it meanwhile", async () => {
+  for (const awayNow of [false, true]) for (const [toolName, input] of [['Bash', NOTE], ['Read', OUTSIDE]] as const) {
+    const t = setup();
+    if (awayNow) t.away.start(later(), ['merge']);
+    t.store.addInbox('mgr', 'manager:w', 'Worker finished: PR #12 is ready.');
+    const out = await t.settle(t.mgr.call(toolName, { ...input }, { toolUseID: 'x' }));
+    assert.equal(out !== 'waiting' && out.behavior, 'deny', `${toolName}, away ${awayNow}: returned at once`);
+    assert.equal(t.store.pendingPermissions().length, 0, 'no prompt');
+    assert.notEqual(t.store.getSession('mgr')!.status, 'waiting');
+    const [q] = t.asked();
+    assert.equal(q!.addressedTo, 'user');
+    assert.deepEqual(q!.options, ['Allow once', 'Allow always', 'Deny']);
+    assert.match(q!.details!.refusal!.reason, /permission mode is Ask/);
+    assert.match(msg(out), new RegExp(`^Waiting for Martin's allow as Ledung question #${q!.id}; this call did not run`));
+    t.mgr.turnEnds();
+    assert.equal(t.mgr.pushed.length, 1, 'the message was delivered');
+    assert.equal(t.store.undeliveredInbox('mgr').length, 0);
+    assert.equal(t.store.getQuestion(q!.id)!.status, 'open', 'while the question is still open');
+  }
+  // The positive branch: a worker's same call is still a prompt, to its manager.
+  const t = setup();
+  assert.equal(await t.settle(t.worker.call('Bash', NOTE, { toolUseID: 'w' })), 'waiting');
+  assert.deepEqual(t.store.pendingPermissions().map((p) => [p.sessionId, p.addressedTo]), [['w', 'mgr']]);
+  assert.equal(t.asked().length, 0);
+});
+
+test("#816: Allow once lets the manager's exact ordinary retry through once, also when Claude Code asks for it again", async () => {
+  for (const [toolName, input, changed] of [['Bash', NOTE, { command: 'echo done >> notes.md; rm x' }], ['Read', OUTSIDE, { file_path: '/elsewhere/other.md' }]] as const) {
+    const t = setup();
+    await t.settle(t.mgr.call(toolName, { ...input }, { toolUseID: '1' }));
+    const [q] = t.asked();
+    assert.notEqual((await t.mgr.hook(toolName, { ...input }, 'early')).decision, 'allow', 'not before the answer');
+    t.store.answerQuestion(q!.id, 'Allow once', 'user');
+    assert.notEqual((await t.mgr.hook(toolName, { ...changed }, 'changed')).decision, 'allow', 'another call');
+    assert.equal((await t.mgr.hook(toolName, { ...input }, 'retry')).decision, 'allow', `${toolName}: the exact retry`);
+    assert.deepEqual(await t.settle(t.mgr.call(toolName, { ...input }, { toolUseID: 'retry' })), { behavior: 'allow', updatedInput: input });
+    assert.notEqual((await t.mgr.hook(toolName, { ...input }, 'again')).decision, 'allow', 'a second run');
+    assert.equal(t.asked().length, 1);
+  }
+});
+
+test('#816: Allow always covers exactly this call, a non-shell one too, until it is on the sensitive list', async () => {
+  const t = setup();
+  for (const [toolName, input] of [['Bash', NOTE], ['Read', OUTSIDE]] as const) {
+    await t.settle(t.mgr.call(toolName, { ...input }, { toolUseID: toolName }));
+    const q = t.asked().find((x) => x.details!.refusal!.toolName === toolName)!;
+    t.store.answerQuestion(q.id, 'Allow always', 'user');
+    assert.equal(recordAllowAlways(t.store, t.store.getQuestion(q.id)!, 'Martin'), true);
+    for (const id of ['a', 'b']) assert.equal((await t.mgr.hook(toolName, { ...input }, `${toolName}-${id}`)).decision, 'allow', `${toolName}: every time`);
+  }
+  assert.notEqual((await t.mgr.hook('Read', { ...OUTSIDE, limit: 5 }, 'other')).decision, 'allow', 'another input');
+  assert.notEqual((await t.mgr.hook('Edit', { ...OUTSIDE }, 'tool')).decision, 'allow', 'another tool');
+  // A plain rule never lets a call past the sensitive list: such a call still reaches the person.
+  t.store.addAllowedCall({ project: 'p', toolName: PROD, command: '{"sql":"select 1"}', sensitive: false, allowedBy: 'Martin', questionId: 1 });
+  assert.equal((await t.mgr.hook(PROD, { sql: 'select 1' }, 'prod')).decision, 'ask');
+});
+
+test("#816: a subagent's ordinary call is told apart: only a subagent's retry is let through, and the manager is told so", async () => {
+  const t = setup();
+  await t.settle(t.mgr.call('Bash', NOTE, { toolUseID: 's', agentID: 'agent-1' }));
+  const [q] = t.asked();
+  t.store.answerQuestion(q!.id, 'Allow once', 'user');
+  assert.match(refusalAnswerText(t.store.getQuestion(q!.id)!, 'Martin'), /only a subagent's retry is let through/);
+  assert.notEqual((await t.mgr.hook('Bash', NOTE, 'own')).decision, 'allow');
+  assert.equal((await t.mgr.hook('Bash', NOTE, 'sub', { agent_id: 'agent-2' })).decision, 'allow');
+});
+
+test("#816: a manager's ordinary prompt the host re-sends after a restart stays the prompt on screen", async () => {
+  const t = setup();
+  t.store.createPermission({ id: 'old', sessionId: 'mgr', toolName: 'Bash', input: NOTE, title: null, reason: null, requestId: 'req-1', sensitive: null });
+  assert.equal(await t.settle(t.mgr.call('Bash', NOTE, { toolUseID: 'r', requestId: 'req-1' })), 'waiting');
+  assert.equal(t.asked().length, 0);
+});
+
+// A sandboxed command's network access: Claude Code asks it (`SandboxNetworkAccess`, input `host`) with no PreToolUse
+// hook before it (seen on Claude Code 2.1.356, code review of PR #819), so its answer must be found at the request.
+const NET = 'SandboxNetworkAccess';
+
+test('#816: with no hook call before it, Allow once lets the same call through once, under a new id, and the third is asked', async () => {
+  const t = setup();
+  const first = await t.settle(t.mgr.call(NET, { host: 'example.com' }, { toolUseID: 'n1' }));
+  assert.match(msg(first), /run the command that needed the network again/);
+  // The command's output says only "user denied": the manager is told of the open question by message, once per question.
+  const told = () => t.store.undeliveredInbox('mgr').map((m) => m.text);
+  assert.equal(told().length, 1);
+  assert.match(told()[0]!, /network access to example\.com was not refused by Martin.*question #\d+/);
+  const [q] = t.asked();
+  assert.deepEqual(q!.options, ['Allow once', 'Allow always', 'Deny']);
+  assert.equal((await t.settle(t.mgr.call(NET, { host: 'example.com' }, { toolUseID: 'n2' })) as Result).behavior, 'deny', 'not before the answer');
+  assert.equal(told().length, 1, 'the same call again: no second message');
+  t.store.answerQuestion(q!.id, 'Allow once', 'user');
+  assert.match(refusalAnswerText(t.store.getQuestion(q!.id)!, 'Martin'), /allowed once the network access .*example\.com.*run the command that needed it again/s);
+  assert.equal((await t.settle(t.mgr.call(NET, { host: 'other.com' }, { toolUseID: 'n3' })) as Result).behavior, 'deny', 'another host');
+  assert.deepEqual(await t.settle(t.mgr.call(NET, { host: 'example.com' }, { toolUseID: 'n4' })), { behavior: 'allow', updatedInput: { host: 'example.com' } });
+  assert.equal((await t.settle(t.mgr.call(NET, { host: 'example.com' }, { toolUseID: 'n5' })) as Result).behavior, 'deny', 'the third is asked');
+  assert.equal(t.asked().filter((x) => x.details!.refusal!.input.host === 'example.com').length, 2);
+});
+
+test('#816: with no hook call before it, Allow always lets the same call through every time, another host is asked, and a sensitive call with only a plain rule too', async () => {
+  const t = setup();
+  await t.settle(t.mgr.call(NET, { host: 'example.com' }, { toolUseID: 'n1' }));
+  const q = t.store.getQuestion(t.asked()[0]!.id)!;
+  // A worker's same call before the person's answer: a prompt to its manager.
+  assert.equal(await t.settle(t.worker.call(NET, { host: 'example.com' }, { toolUseID: 'w1' })), 'waiting');
+  t.store.answerQuestion(q.id, 'Allow always', 'user');
+  assert.equal(recordAllowAlways(t.store, t.store.getQuestion(q.id)!, 'Martin'), true);
+  assert.match(refusalAnswerText(t.store.getQuestion(q.id)!, 'Martin'), /allowed always the network access .*every session of this project/s);
+  for (const id of ['n2', 'n3']) assert.equal((await t.settle(t.mgr.call(NET, { host: 'example.com' }, { toolUseID: id })) as Result).behavior, 'allow', id);
+  assert.equal((await t.settle(t.worker.call(NET, { host: 'example.com' }, { toolUseID: 'w2' })) as Result).behavior, 'allow', "a worker's too: every session of the project");
+  assert.equal((await t.settle(t.mgr.call(NET, { host: 'other.com' }, { toolUseID: 'n4' })) as Result).behavior, 'deny', 'another host');
+  assert.equal(t.asked().length, 2);
+  // Sensitive, with only a plain rule: still the person's, a worker's still a prompt.
+  t.store.addAllowedCall({ project: 'p', toolName: PROD, command: '{"sql":"select 1"}', sensitive: false, allowedBy: 'Martin', questionId: q.id });
+  assert.equal((await t.settle(t.mgr.call(PROD, { sql: 'select 1' }, { toolUseID: 's1' })) as Result).behavior, 'deny');
+  assert.equal(await t.settle(t.worker.call(PROD, { sql: 'select 1' }, { toolUseID: 's2' })), 'waiting');
+  assert.equal(t.asked().length, 3);
+});
+
+test("#816: an answer on a command does not cover its network access asked under the command's own id", async () => {
+  const t = setup();
+  await t.settle(t.mgr.call('Bash', NOTE, { toolUseID: 'b1' }));
+  t.store.answerQuestion(t.asked()[0]!.id, 'Allow once', 'user');
+  assert.equal((await t.mgr.hook('Bash', NOTE, 'b2')).decision, 'allow');
+  assert.equal((await t.settle(t.mgr.call(NET, { host: 'example.com' }, { toolUseID: 'b2' })) as Result).behavior, 'deny');
+  assert.equal((await t.settle(t.mgr.call('Bash', NOTE, { toolUseID: 'b2' })) as Result).behavior, 'allow', 'the command itself is');
+});
+
+test("#816: a network question closed before the turn ends brings no 'still waiting': only the answer is delivered", async () => {
+  const delivered = (t: ReturnType<typeof setup>) => t.store.listMessages('mgr', { limit: 50 }).filter((m) => m.kind === 'user').map((m) => `${m.data.text}\n${m.data.context ?? ''}`);
+  for (const [answer, says] of [['Allow once', /allowed once the network access/], ['Allow always', /allowed always the network access/], ['Deny', /declined the call/]] as const) {
+    const t = setup();
+    // Another question's notice, still open, and an ordinary message: both stay.
+    await t.settle(t.mgr.call(NET, { host: 'open.com' }, { toolUseID: 'o' }));
+    await t.settle(t.mgr.call(NET, { host: 'example.com' }, { toolUseID: 'n' }));
+    t.store.addInbox('mgr', 'manager:w', 'Worker finished.');
+    const q = t.asked().find((x) => x.details!.refusal!.input.host === 'example.com')!;
+    assert.ok(t.store.undeliveredInbox('mgr').some((i) => i.text.includes(`question #${q.id};`)), 'queued while it is open');
+    t.store.answerQuestion(q.id, answer, 'user');
+    t.mgr.turnEnds();
+    const [got, ...more] = delivered(t);
+    assert.equal(more.length, 0);
+    assert.match(got!, says, answer);
+    assert.doesNotMatch(got!, new RegExp(`Waiting for Martin's allow as Ledung question #${q.id}\\b`), answer);
+    assert.doesNotMatch(got!, /network access to example\.com was not refused/, answer);
+    assert.match(got!, /network access to open\.com was not refused by Martin/, 'the open one is still told');
+    assert.match(got!, /Worker finished/);
+  }
+  // Withdrawn before the turn ends: nothing at all.
+  const t = setup();
+  await t.settle(t.mgr.call(NET, { host: 'example.com' }, { toolUseID: 'n' }));
+  assert.equal(t.store.undeliveredInbox('mgr').length, 1);
+  t.store.withdrawQuestion(t.asked()[0]!.id, 'No longer needed.');
+  t.mgr.turnEnds();
+  assert.equal(delivered(t).length, 0);
+  // The positive branch: still open when the turn ends, it is delivered.
+  const o = setup();
+  await o.settle(o.mgr.call(NET, { host: 'example.com' }, { toolUseID: 'n' }));
+  o.mgr.turnEnds();
+  assert.match(delivered(o)[0]!, /Waiting for Martin's allow as Ledung question #\d+/);
+});
+
+test('#816: Allow once on a sensitive non-shell call that comes with no hook before it lets it through once', async () => {
+  const t = setup();
+  const call = async (toolUseID: string) => (await t.settle(t.mgr.call(PROD, { sql: 'select 1' }, { toolUseID })) as Result).behavior;
+  assert.equal(await call('1'), 'deny');
+  t.store.answerQuestion(t.asked()[0]!.id, 'Allow once', 'user');
+  assert.equal(await call('2'), 'allow');
+  assert.equal(await call('3'), 'deny');
+  assert.equal(t.asked().length, 2, 'the third is a new question');
+});
+
+// --- With orders (issue #815) ----------------------------------------------------------------------------
+
+test('#815 with #816: a confirmed command runs unasked, also when Claude Code asks for it again; any other call is a question, and its answer puts no order in force', async () => {
+  const t = setup();
+  const a = askedQuestion({ question: 'Tonight?', options: ['Not yet', 'Ask me later'], order_commands: [{ command: 'npm run ship' }, { command: 'npm run docs' }] });
+  const q = t.store.createQuestion({ sessionId: 'mgr', question: a.question, options: a.options, addressedTo: 'user', details: a.details });
+  t.store.answerQuestion(q.id, 'Confirm order', 'user', null, true);
+  t.orders.answered(t.store.getQuestion(q.id)!);
+  const [ship] = t.store.ordersFromQuestion(q.id);
+  assert.equal(ship!.command, 'npm run ship');
+
+  assert.equal((await t.mgr.hook('Bash', { command: 'npm run ship' }, 'o1')).decision, 'allow', 'the order');
+  // Claude Code's own checks may still bring it to the permission step: allowed on the order, not asked.
+  assert.deepEqual(await t.settle(t.mgr.call('Bash', { command: 'npm run ship' }, { toolUseID: 'o1' })), { behavior: 'allow', updatedInput: { command: 'npm run ship' } });
+  assert.equal(t.asked().length, 0);
+  // The order covers its command only: not its network access under the same id, nor another command.
+  assert.equal((await t.settle(t.mgr.call(NET, { host: 'example.com' }, { toolUseID: 'o1' })) as Result).behavior, 'deny');
+  assert.equal((await t.settle(t.mgr.call('Bash', NOTE, { toolUseID: 'n1' })) as Result).behavior, 'deny');
+  assert.equal(t.asked().length, 2);
+
+  // Allow once beside the orders: it works as ever, gives no order, and the manager is not told that it allows nothing.
+  const note = t.asked().find((x) => x.details!.refusal!.toolName === 'Bash')!;
+  t.store.answerQuestion(note.id, 'Allow once', 'user', null, true);
+  t.orders.answered(t.store.getQuestion(note.id)!);
+  assert.equal(t.store.ordersFromQuestion(note.id).length, 0);
+  t.mgr.turnEnds();
+  const got = t.store.listMessages('mgr', { limit: 50 }).filter((m) => m.kind === 'user').map((m) => `${m.data.text}\n${m.data.context ?? ''}`).join('\n');
+  // The premise: the confirmed question's answer does carry the line about orders.
+  assert.match(got, /Ledung put 2 orders in force/);
+  assert.match(got, /Martin allowed, once, the call Ledung asked them about/);
+  assert.doesNotMatch(got, new RegExp(`question #${note.id} puts no order in force`));
+  assert.equal((await t.mgr.hook('Bash', NOTE, 'n2')).decision, 'allow', 'the exact retry');
+  assert.equal((await t.mgr.hook('Bash', { command: 'npm run docs' }, 'o2')).decision, 'allow', 'the other order still stands');
 });

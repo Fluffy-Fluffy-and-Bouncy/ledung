@@ -42,7 +42,7 @@ export const MODEL_NAME = /^(opus|sonnet|haiku|fable|default|opusplan)(\[1m\])?$
 export const HELPER_PROFILE: Profile = { mcpServers: 'none', plugins: 'none', disallowedTools: [], userSettings: false };
 
 /** Plan < Ask < Accept edits < Auto: how much goes through without the person. */
-const MODE_ORDER: Record<PermissionMode, number> = { plan: 0, default: 1, acceptEdits: 2, auto: 3 };
+export const MODE_ORDER: Record<PermissionMode, number> = { plan: 0, default: 1, acceptEdits: 2, auto: 3 };
 export const MODE_WORDS: Record<PermissionMode, string> = { plan: 'Plan', default: 'Ask', acceptEdits: 'Accept edits', auto: 'Auto' };
 
 /** set_project_basics' input: models and effort, and what a manager may not change (mode, account, agent), which the person's own helper may (with the person's OK where it loosens). */

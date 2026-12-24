@@ -4,8 +4,9 @@
 // beside the ⚙ while away. Computer control (issue #328) is a third choice, off by default, and Change… sets
 // the time or the choices while away without pressing Back first (Martin, 2026-10-27, question #813).
 import { useState } from 'react';
-import { AWAY_DEFAULT, AWAY_KINDS, type AwayInfo, type AwayKind } from '../../../src/shared/protocol.ts';
+import { AWAY_DEFAULT, AWAY_KINDS, type AwayInfo, type AwayKind, type PermissionMode, type SessionInfo } from '../../../src/shared/protocol.ts';
 import { api } from '../api.ts';
+import { managersNotInAuto } from '../awayBanner.ts';
 
 const KIND_LABEL: Record<AwayKind, string> = { merge: 'merge', devShip: 'dev ship', ordered: 'ordered', computerControl: 'computer control' };
 
@@ -72,10 +73,32 @@ function AwayForm({ initial, submit, run, close }: { initial: { until: string; a
   );
 }
 
+const MODE_WORD: Record<PermissionMode, string> = { default: 'Ask', acceptEdits: 'Accept edits', auto: 'Auto', plan: 'Plan' };
+
+/** Before a night away (issue #816): each project whose running manager is not in Auto, with a switch to Auto. */
+export function NotInAuto({ sessions, run }: { sessions: readonly SessionInfo[]; run: Run }) {
+  const managers = managersNotInAuto(sessions);
+  if (!managers.length) return null;
+  return (
+    <div className="away-not-auto" role="note">
+      <p><strong>Not in Auto:</strong> what these managers need your allow for waits until you answer.</p>
+      <ul>
+        {managers.map((s) => (
+          <li key={s.id}>
+            <span>{s.project} <span className="muted">· {MODE_WORD[s.permissionMode]}</span></span>
+            <button type="button" className="small" title={`Switch the running manager of ${s.project} to Auto; the project's setting for new sessions stays`}
+              aria-label={`Switch the manager of ${s.project} to Auto`} onClick={() => void run(() => api.setPermissionMode(s.id, 'auto'))}>Switch to Auto</button>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
 /** What holds for a Codex manager while away (#606): its merges must come pinned, since Codex runs only what it sent. */
 const CODEX_NOTE = 'This manager runs on Codex: a merge runs only when it sends it pinned to the PR\'s head (Ledung tells it the exact command); its other calls go through the same checks as a Claude manager\'s, and every decision is in its away log.';
 
-export function AwayPanel({ away, run, codex = false }: { away: AwayInfo | null; run: Run; codex?: boolean }) {
+export function AwayPanel({ away, sessions, run, codex = false }: { away: AwayInfo | null; sessions: readonly SessionInfo[]; run: Run; codex?: boolean }) {
   const [open, setOpen] = useState(false);
   const note = codex ? <p className="muted away-codex">{CODEX_NOTE}</p> : null;
 
@@ -93,6 +116,7 @@ export function AwayPanel({ away, run, codex = false }: { away: AwayInfo | null;
           </span>
         </div>
         {open && <AwayForm initial={{ until: timeValue(away.until), allow: away.allow }} submit="Change" run={run} close={() => setOpen(false)} />}
+        <NotInAuto sessions={sessions} run={run} />
         {note}
       </div>
     );
@@ -104,6 +128,7 @@ export function AwayPanel({ away, run, codex = false }: { away: AwayInfo | null;
     <div className="away-entry">
       {entry}
       {open && <AwayForm initial={{ until: '08:00', allow: AWAY_DEFAULT }} submit="Start" run={run} close={() => setOpen(false)} />}
+      {open && <NotInAuto sessions={sessions} run={run} />}
       {open && note}
     </div>
   );

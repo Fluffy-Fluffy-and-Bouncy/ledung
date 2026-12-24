@@ -1685,6 +1685,7 @@ export function SessionView(props: {
           session={session}
           project={ledung.projects.find((p) => p.name === session.project) ?? null}
           away={ledung.away}
+          sessions={ledung.sessions}
           run={run}
           showTechnical={showTechnical}
           onToggleTechnical={toggleTechnical}
@@ -1858,6 +1859,8 @@ function SessionMenu(props: {
   /** Its project, for a manager's Workflow button (issue #310); null once the project is removed. */
   project: ProjectInfo | null;
   away: AwayInfo | null;
+  /** Every session: the away control names the managers not in Auto (issue #816). */
+  sessions: readonly SessionInfo[];
   run: (action: () => Promise<unknown>) => Promise<void>;
   showTechnical: boolean;
   onToggleTechnical: () => void;
@@ -1920,7 +1923,7 @@ function SessionMenu(props: {
           {menu.includes('away') && (
             <div className="menu-row away-row">
               <span className="menu-label">Away</span>
-              <AwayPanel away={props.away} run={run} codex={session.provider === 'codex'} />
+              <AwayPanel away={props.away} sessions={props.sessions} run={run} codex={session.provider === 'codex'} />
             </div>
           )}
           {session.role === 'manager' && props.project && (
