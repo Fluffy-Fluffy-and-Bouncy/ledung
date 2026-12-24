@@ -442,10 +442,15 @@ test('#820: Allow once lets exactly that command through once, also when Claude 
 test("#820: a note on the answer never widens it: after Allow once or Deny with 'merge' in the note, no other merge of that PR runs", async () => {
   const link = 'gh pr merge https://github.com/o/r/pull/12 --merge';
   const other = { command: 'gh pr merge 12 -R o/r --squash' };
-  for (const [answer, retry] of [['Allow once\n\nNote: merge it', 'allow'], ['Deny\n\nNote: I will merge it myself', 'ask']] as const) {
+  for (const held of ['prompt', 'away']) for (const [answer, retry] of [['Allow once\n\nNote: merge it', 'allow'], ['Deny\n\nNote: I will merge it myself', 'ask']] as const) {
     const t = setup({ ownRepo: true });
+    // Held by away mode, which allows no merge here: the same rule for its question.
+    if (held === 'away') t.away.start(later(), ['devShip']);
     await t.settle(t.mgr.call('Bash', { command: link }, { toolUseID: '1' }));
-    t.store.answerQuestion(t.asked()[0]!.id, answer, 'user');
+    const [q] = t.store.refusalQuestions('mgr');
+    assert.equal(q!.details!.refusal!.held, held);
+    t.away.end();
+    t.store.answerQuestion(q!.id, answer, 'user');
     assert.equal((await t.mgr.hook('Bash', other, 'other')).decision, 'ask', `${answer}: another form of the merge`);
     assert.equal((await t.mgr.hook('Bash', { command: link }, 'retry')).decision, retry, `${answer}: the exact command`);
     assert.equal((await t.mgr.hook('Bash', { command: link }, 'again')).decision, 'ask', `${answer}: a second run`);
@@ -453,6 +458,7 @@ test("#820: a note on the answer never widens it: after Allow once or Deny with 
     const own = t.store.createQuestion({ sessionId: 'mgr', question: 'PR #12 is ready. Merge it?', options: [], addressedTo: 'user' });
     t.store.answerQuestion(own.id, 'merge it', 'user');
     assert.equal((await t.mgr.hook('Bash', other, 'own')).decision, 'allow');
+    t.away.stop();
   }
 });
 

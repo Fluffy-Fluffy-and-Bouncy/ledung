@@ -2930,7 +2930,7 @@ export class Session {
     }
     // A manager's own settings change or sensitive call (issue #308; Martin 2026-11-13, question #2183 "a — Fix both
     // kinds"): asked as a question at once, away or present, not a prompt. Since issue #820 its shell commands too while
-    // away mode is off: going to bed without setting it left the manager on such a prompt all night. A Codex manager's
+    // away mode is off: going to bed without setting it could leave the manager on such a prompt all night. A Codex manager's
     // shell command that gets here keeps the prompt (its sensitive ones are mostly held by the hook, #631).
     const shell = isShell(toolName);
     if (sensitive && ownManager && !(shell && this.provider === 'codex')) {
