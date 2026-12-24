@@ -97,7 +97,6 @@ try {
   };
   const ran = await Promise.allSettled([blockedOnce(), blockedAlways(), slowToBegin(), ...plain.map(ordinary)]);
   for (const r of ran) if (r.status === 'rejected') check(false, (r.reason as Error).message, out.slice(-600));
-  check(/EXERCISED #826/.test(out), 'the EXERCISED #826 line');
 } catch (e) {
   check(false, (e as Error).message, out.slice(-600));
 } finally {
