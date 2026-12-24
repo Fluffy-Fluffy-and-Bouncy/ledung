@@ -28,12 +28,12 @@ import {
   buildDelivery, CLEAR_NOTE_SOURCE, COMPACT_ALERT_MINUTES, compactCommand, compactRequester, isClear, isCompact, isRestart, parseClear, promptContextLine,
   type CompactOutcome, type Management, type ShotInput,
 } from './management.ts';
-import { matchSensitive, mergeAnswered, pinMergeRepo, routePermission, sensitiveHookOutput, type SensitiveRules } from './sensitive.ts';
+import { matchSensitive, mergeAnswered, pinMergeRepo, routePermission, sensitiveHookOutput, type MatchOptions, type SensitiveRules } from './sensitive.ts';
 import { promptTimeLine } from './elapsed.ts';
 import { settingsAction, wordsFor, type Word } from './word.ts';
 import { promptAwayLine, classify, CLASSIFIER_REFUSED, decide as awayDecide, KIND_NAMES, mergeWithoutReview, FLOOR_TIMEOUT_MS, formatLog, orderedMergeFloors, type Away, type AwayDecision, type Floor, type ViewPr } from './away.ts';
 import type { AwayInfo } from '../shared/protocol.ts';
-import { askedOrders, deskQuestion, questionText, type QuestionDetails, type RefusalDetails } from '../shared/questions.ts';
+import { deskQuestion, keepsItsShape, questionText, type QuestionDetails, type RefusalDetails } from '../shared/questions.ts';
 import { CODEX_ACCOUNT, compactionUsage, contextAfterCompact, usageAccount, UsageRecorder, type SessionFacts } from '../usage/recorder.ts';
 import { findTickets } from '../usage/links.ts';
 import { projectRepo, type PullRequestPoller } from './pr-poll.ts';
@@ -109,6 +109,8 @@ let kindDroppedExercised = false;
 let byHandExercised = false;
 /** The EXERCISED line of issue #150, once per run. */
 let subagentGrantExercised = false;
+/** Issue #822: likewise. */
+let orderNoteExercised = false;
 /** A merge by GitHub's CLI (sensitive-suggestions.ts): a Codex manager's is never judged (#606). */
 const MERGE_RE = new RegExp(MERGE_PATTERN);
 /** The stale-tools note for a Codex worker (#606): Codex takes tools only when a thread starts, so a resume can't help. */
@@ -1005,11 +1007,12 @@ export class Session {
     const since = Date.now() - 2 * 24 * 3600 * 1000;
     // Only this session's answers and typed words since then, read by a query with those conditions (issue #232).
     // A withdrawn question has no answer and no answerer, so the answered ones are all mergeAnswered can use.
-    // Never a question that showed commands to confirm (issue #815): there only the ticks decide, and an ordered merge
-    // goes through onOrder and its away floors. A note such as "I'll merge PR 5 myself" allowed an unticked one.
-    // Nor a question Ledung asked about a call (issue #820): its answer covers exactly that call (onceOnTap,
-    // alwaysOnRule), so a note with "merge" in it must not let through another form of the merge, or a denied one.
-    const own = this.store.answeredSince(this.id, since).filter((q) => !askedOrders(q.details) && !refusalOf(q));
+    // Never one of Ledung's own questions that carry permissions: each answer covers exactly what its question shows, so
+    // a note with "merge" in it says yes to nothing more. Shown commands: only the ticks decide (issue #815). A call:
+    // exactly that call (onceOnTap, alwaysOnRule; issue #820). An order: kept or confirmed, it runs through onOrder and
+    // its floors; "Drop it" with "I'll merge PR 5 myself" let the merge run, and "Order #12" reads as PR 12 (issue #822).
+    const answered = this.store.answeredSince(this.id, since);
+    const own = answered.filter((q) => !keepsItsShape(q));
     // The user's own words typed into the manager count as well, as the lead pane did in agent-manager:
     // a stored user message without `from` is theirs; Ledung's deliveries carry from: 'ledung'. Ids < 0.
     // Only words typed on this computer, as for settings words (settingsOnWord; Project-Ledung#475).
@@ -1017,6 +1020,10 @@ export class Session {
       .filter((m) => !m.data.from && m.data.here === true && typeof m.data.text === 'string')
       .map((m, k) => ({ id: -(k + 1), question: m.data.text as string, answer: m.data.text as string, answeredBy: 'user', typed: true, at: m.at }));
     const hit = mergeAnswered(input.command, this.sensitiveRules, [...own, ...typed]);
+    if (!hit && !orderNoteExercised && mergeAnswered(input.command, this.sensitiveRules, answered.filter((q) => q.details?.order || q.aboutRequest || q.details?.flowProposal !== undefined))) {
+      orderNoteExercised = true;
+      exercisedLine("EXERCISED #822 a note on Ledung's own question about an order, a request or a proposal not taken as a yes to a merge");
+    }
     if (!hit || subagentCall(agentId, 'merge on an answer')) return null;
     // The word names a PR of this project: the merge must be in its repository, read from its git remote.
     const state = await Promise.resolve(this.runner.gitState?.()).catch(() => null);
@@ -1138,9 +1145,14 @@ export class Session {
     return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'allow', permissionDecisionReason: `Allowed by Ledung: ${why}.` } };
   }
 
+  /** How this session's calls meet the sensitive check: Codex calls its PowerShell commands Bash too (issue #813). */
+  private get matchOptions(): MatchOptions {
+    return { unknownShell: this.provider === 'codex' };
+  }
+
   /** The rule a settings change's prompt shows, as onPermission gives it: the project's sensitive list, else what it loosens. */
   private promptRule(toolName: string, input: Record<string, unknown>): string {
-    return matchSensitive(toolName, input, this.sensitiveRules, this.alwaysAsked)?.rule ?? this.settingsChangeRule(toolName, input);
+    return matchSensitive(toolName, input, this.sensitiveRules, this.alwaysAsked, this.matchOptions)?.rule ?? this.settingsChangeRule(toolName, input);
   }
 
   /**
@@ -1158,7 +1170,7 @@ export class Session {
     const rule = call === null || project === undefined ? null : this.store.allowedCall(project, toolName, call);
     if (!rule) return null;
     // A list that can't be read counts as sensitive: it asks (sensitiveHookOutput).
-    if (!rule.sensitive && 'hookSpecificOutput' in sensitiveHookOutput(toolName, input, this.sensitiveRules, this.alwaysAsked)) return null;
+    if (!rule.sensitive && 'hookSpecificOutput' in sensitiveHookOutput(toolName, input, this.sensitiveRules, this.alwaysAsked, this.matchOptions)) return null;
     const why = `${rule.allowedBy} allowed this exact ${isShell(toolName) ? 'command' : 'call'} always in project ${rule.project}, at ${new Date(rule.createdAt).toLocaleString()}, in their answer to question #${rule.questionId}`;
     this.record('event', { text: `Refused call allowed always: ${why}.` });
     this.allowedBy.alwaysAllowed(toolUseId, why);
@@ -1243,7 +1255,7 @@ export class Session {
     if (classify(input.command, this.devShip).kind !== 'merge') return null;
     const decision = await this.awayDecision(away, input.command, toolUseId);
     if (!decision.allowed) {
-      if (!('hookSpecificOutput' in sensitiveHookOutput(toolName, input, this.sensitiveRules, this.alwaysAsked))) return null;
+      if (!('hookSpecificOutput' in sensitiveHookOutput(toolName, input, this.sensitiveRules, this.alwaysAsked, this.matchOptions))) return null;
       this.awayRecord(this.id, input.command, decision);
       this.keepAwayDecision(toolUseId, decision);
       return null;
@@ -1352,7 +1364,7 @@ export class Session {
     // Allow always (issue #225): for a shell command Allow once could lift; its own button when the command is sensitive.
     let sensitiveRule: string | null;
     try {
-      sensitiveRule = matchSensitive(call.toolName, call.input, this.sensitiveRules, this.alwaysAsked)?.rule ?? null;
+      sensitiveRule = matchSensitive(call.toolName, call.input, this.sensitiveRules, this.alwaysAsked, this.matchOptions)?.rule ?? null;
     } catch {
       sensitiveRule = 'a list Ledung could not check';
     }
@@ -2876,7 +2888,7 @@ export class Session {
       this.record('event', { text: `Ledung declined ${toolName} from this manager: it asks ${this.userName} with ask_user, so its turn and messages go on.` });
       return Promise.resolve({ behavior: 'deny', message: declinedMessage(toolName, this.userName) });
     }
-    let route = routePermission(toolName, input, this.sensitiveRules, this.alwaysAsked, () => this.management.grantFor(this.id, toolName, input));
+    let route = routePermission(toolName, input, this.sensitiveRules, this.alwaysAsked, () => this.management.grantFor(this.id, toolName, input), this.matchOptions);
     // A projects' settings change comes here only when the hook asked: the user's alone, never a grant's (issue #306).
     if (SETTINGS_CHANGE_TOOLS.includes(toolName) && !('sensitive' in route)) route = { sensitive: { rule: this.settingsChangeRule(toolName, input) } };
     // The helper's start_run comes here only when its hook asked: the person's alone, never a grant's or a mode's (#600).
@@ -3173,7 +3185,7 @@ export class Session {
       }
       why = hook.permissionDecisionReason ?? 'allowed by Ledung';
     } else {
-      const sensitive = matchSensitive('Bash', input, this.sensitiveRules, this.alwaysAsked) ?? { rule: "the project's sensitive list" };
+      const sensitive = matchSensitive('Bash', input, this.sensitiveRules, this.alwaysAsked, this.matchOptions) ?? { rule: "the project's sensitive list" };
       // Away mode decides a manager's own sensitive commands only. A worker's held command (Fluffy-Fluffy-and-Bouncy/
       // Project-Ledung#503) is asked of the person the same way, as a question, never a prompt: the hook already
       // answered Codex and the worker's turn goes on and ends, which an open prompt would keep from its inbox. A
@@ -3974,7 +3986,7 @@ export class Session {
     // prompt's path instead (awayPermission, #606), which has no classifier to get ahead of.
     const awayMerge = fixed ? null : await this.awayMergeHook(toolName, toolInput, toolUseId, agentId);
     if (awayMerge) return awayMerge;
-    return sensitiveHookOutput(toolName, toolInput, this.sensitiveRules, this.alwaysAsked);
+    return sensitiveHookOutput(toolName, toolInput, this.sensitiveRules, this.alwaysAsked, this.matchOptions);
   }
 
   // --- Other trackers (issue #513 part 3) ----------------------------------------------------------------------
