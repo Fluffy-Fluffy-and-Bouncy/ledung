@@ -5,7 +5,7 @@
 // take the same path as the chat's question card.
 import { Fragment, lazy, Suspense, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { CHATS, projectLabel, type ChatsInfo, type LinkPairingInfo, type NewComputerInfo, type PermissionInfo, type ProjectInfo, type QuestionInfo, type SessionInfo } from '../../../src/shared/protocol.ts';
-import { disagree, evidenceFiles, mergeTiers } from '../../../src/shared/questions.ts';
+import { askedOrders, disagree, evidenceFiles, mergeTiers } from '../../../src/shared/questions.ts';
 import { findTickets } from '../../../src/shared/tickets.ts';
 import { api } from '../api.ts';
 import { conversationOf } from '../conversation.ts';
@@ -31,8 +31,8 @@ import { indexSessions } from '../sessionTree.ts';
 const FlowProposalView = lazy(() => import('./FlowProposal.tsx'));
 import { NewComputerCard } from './RelaySettings.tsx';
 import { LinkPairingCard } from './LinkPairingCard.tsx';
-import { OrderCard } from './OrderCards.tsx';
-import { callText, mcpWhat, type OrderInfo } from '../../../src/shared/orders.ts';
+import { OrderCard, OrderCommands } from './OrderCards.tsx';
+import { confirmAnswer, confirmedPlaces, type OrderInfo } from '../../../src/shared/orders.ts';
 import { plainColours } from '../../../src/shared/chat-colours.ts';
 
 export { waitingCount } from '../../../src/shared/waiting.ts';
@@ -171,7 +171,7 @@ export function WaitingView(props: {
     // the preview). Ledung's own questions carry permissions and keep their own cards (design section 1, "Still
     // alone"): a permission question, an order, a refused call, and a proposed workflow change with its diagrams.
     const d = current.q.details;
-    if (current.q.aboutRequest || d?.refusal || d?.order || d?.orderCommand) return <QuestionPage key={current.q.id} ctx={ctx} item={current} list={list} onAnswered={after} />;
+    if (current.q.aboutRequest || d?.refusal || d?.order || askedOrders(d)) return <QuestionPage key={current.q.id} ctx={ctx} item={current} list={list} onAnswered={after} />;
     if (d?.flowProposal !== undefined && !isRequest(current.q)) return <ReviewPage key={current.q.id} ctx={ctx} item={current} list={list} onAnswered={after} />;
     // Sending a screenshot question leaves it for the view it was opened from, not the next question (Martin, issue #92).
     const shotsOnly = !!current.q.shots && !isRequest(current.q);
@@ -673,6 +673,11 @@ function QuestionPage({ ctx, item, list, onAnswered }: { ctx: DeskContext; item:
   const [note, setNote] = useState('');
   const [err, setErr] = useState('');
   const [busy, setBusy] = useState(false);
+  // The exact commands it asks to confirm as orders (issues #105, #815), by place: all ticked until the person unticks one.
+  const orders = askedOrders(q.details);
+  const [leftOut, setLeftOut] = useState<readonly number[]>([]);
+  const ticked = (orders?.list ?? []).map((_, i) => i).filter((i) => !leftOut.includes(i));
+  const confirms = (key: string | null) => !!orders && key !== null && key !== 'other' && v.options.find((o) => o.key === key)?.answer === orders.confirm;
   const noteRef = useRef<HTMLTextAreaElement>(null);
   const idx = list.findIndex((i) => i.q.id === q.id);
   const otherKey = v.options.length + 1;
@@ -685,7 +690,8 @@ function QuestionPage({ ctx, item, list, onAnswered }: { ctx: DeskContext; item:
     if (!open || busy) return;
     if (!sel) return setErr('Pick an option first.');
     if (sel === 'other' && !other.trim()) { setErr('Write your answer in the box first.'); document.querySelector<HTMLElement>('.opts-block textarea')?.focus(); return; }
-    const chosen = sel === 'other' ? other.trim() : v.options.find((o) => o.key === sel)!.answer;
+    if (confirms(sel) && !ticked.length) return setErr('Tick at least one command, or pick another option.');
+    const chosen = sel === 'other' ? other.trim() : confirms(sel) ? confirmAnswer(orders!.confirm, ticked, orders!.list.length) : v.options.find((o) => o.key === sel)!.answer;
     const answer = takesNote && note.trim() ? `${chosen}\n\nNote: ${note.trim()}` : chosen;
     setBusy(true);
     setErr('');
@@ -734,14 +740,15 @@ function QuestionPage({ ctx, item, list, onAnswered }: { ctx: DeskContext; item:
   const tickets = settingsOf(project)?.tickets ?? undefined;
   const refLink = (r: string) => findTickets([r], tickets)[0]?.url;
   const chosenKey = q.status === 'answered' && q.answer !== null
-    ? v.options.find((o) => q.answer === o.answer || q.answer!.startsWith(`${o.answer}\n\nNote: `))?.key ?? null
+    ? v.options.find((o) => (confirms(o.key) && confirmedPlaces(q.answer, o.answer, orders!.list.length).length > 0) || q.answer === o.answer || q.answer!.startsWith(`${o.answer}\n\nNote: `))?.key ?? null
     : null;
   const answeredBy = q.answeredBy === 'user'
     ? q.forwardedFrom !== null ? `${props.userName} (passed on by the manager)` : props.userName
     : `Manager "${titleOf(q.answeredBy ?? '')}", under its standing grant`;
   const pickLabel = (key: string) => {
     const i = v.options.findIndex((o) => o.key === key);
-    return i < 0 ? key : `${i + 1} · ${v.options[i]!.label.replace(/\*\*/g, '')}`;
+    const count = confirms(key) && orders!.list.length > 1 ? ` (${ticked.length} of ${orders!.list.length})` : '';
+    return i < 0 ? key : `${i + 1} · ${v.options[i]!.label.replace(/\*\*/g, '')}${count}`;
   };
   const posText = q.status === 'open'
     ? q.addressedTo === 'user' ? `${idx + 1} of ${list.length} waiting` : `Manager "${titleOf(q.addressedTo)}" is handling it`
@@ -786,12 +793,13 @@ function QuestionPage({ ctx, item, list, onAnswered }: { ctx: DeskContext; item:
           <RefersTo q={q} userName={props.userName} nameOf={nameOf} tintOf={tintOf} onOpenConversation={(s, id) => props.onGoToConversation(id, s)} onOpenMessage={props.onGoToMessage} onOpenQuestion={(id) => props.questions.some((x) => x.id === id) ? () => props.onOpenQuestion(id) : null} />
 
           {v.issue && <section className="block"><h4>The issue</h4><div className="issue prose">{mdText(v.issue)}</div></section>}
-          {q.details?.orderCommand && (
-            <section className="block">
-              <h4>The order you confirm</h4>
-              <div className="muted">Answering "{q.details.orderCommand.confirm}" lets {q.details.orderCommand.tool ? mcpWhat(q.details.orderCommand, true) : q.details.orderCommand.match === 'exact' ? 'exactly this command' : 'commands of this pattern'} run without a prompt:</div>
-              <pre className="order-command">{callText(q.details.orderCommand)}</pre>
-            </section>
+          {orders && (
+            <OrderCommands
+              asked={orders}
+              open={open}
+              on={open ? ticked : q.status === 'answered' ? confirmedPlaces(q.answer, orders.confirm, orders.list.length) : null}
+              onToggle={(i) => { setErr(''); setLeftOut((l) => (l.includes(i) ? l.filter((x) => x !== i) : [...l, i])); }}
+            />
           )}
           {v.evidence && <section className="block"><details className="ev"><summary>Evidence</summary><div className="prose">{mdText(v.evidence)}</div></details></section>}
           {evidenceFiles(q.details).length > 0 && <EvidenceBlock q={q} files={evidenceFiles(q.details)} shown={evShown} onShow={setEvShown} />}

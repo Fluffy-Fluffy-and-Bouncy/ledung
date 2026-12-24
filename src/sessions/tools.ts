@@ -11,11 +11,12 @@ import { PROVIDER_IDS } from '../shared/agents.ts';
 import { failedSourcesNote, MAX_SOURCES, type SourceInput } from './sources.ts';
 import {
   ACCEPTED, CHANGES_NEEDED, detailsProblem, evidenceFiles, hasDetails, isReview, MAX_EVIDENCE_FILES, mediaKindOf, optionAnswer, questionText, splitOption, type Decision, type OrderCommandDetails, type Opinion, type QuestionDetails, type QuestionOption, type QuestionRun, type ReviewDetails,
+  askedOrders, ordersText, type AskedOrders, type OrderCommandEntry,
 } from '../shared/questions.ts';
 import type { ShotInput } from './management.ts';
 import { DECISION_KEY, isRequest, MAX_DECISIONS, MAX_REQUEST_FILES, movingDecisions, requestKinds } from '../shared/requests.ts';
 import { orderedCall, type OrderSpec } from './orders.ts';
-import { CONFIRM, CONFIRM_KEY, callText, mcpWhat } from '../shared/orders.ts';
+import { CONFIRM, CONFIRM_KEY, MAX_ORDER_COMMANDS } from '../shared/orders.ts';
 import { SETTINGS_ACTIONS } from './word.ts';
 import { colourInstructions, questionRefInstruction } from '../shared/chat-colours.ts';
 import { SETTINGS_PATCH, type SettingsPatch } from '../projects/settings-tools.ts';
@@ -341,6 +342,8 @@ export interface AskArgs {
   sources?: SourceInput[];
   /** The exact command the question asks the person to confirm as an order (issue #105); Ledung adds the option that confirms it. */
   order_command?: { command?: string; tool?: string; arguments?: Record<string, unknown>; match?: 'exact' | 'pattern' };
+  /** Several exact commands to confirm at once (issue #815), each with how long it holds. */
+  order_commands?: (NonNullable<AskArgs['order_command']> & { until?: 'once' | 'done' })[];
   /** A run's person step this question writes up (#291): the answer moves the run. */
   run?: string;
   block?: string;
@@ -352,31 +355,49 @@ export interface AskArgs {
  * command. The manager's options never confirm, and none may look like Ledung's: a label the manager writes can say
  * "No, do not push" (review round 2 of PR #107, finding 1).
  */
-function orderCommandDetails(a: AskArgs, objects: QuestionOption[] | undefined): { orderCommand: OrderCommandDetails; objects?: QuestionOption[]; plain?: string[] } {
-  const c = a.order_command!;
-  const match = c.match ?? 'exact';
-  const call = orderedCall(c, match);
-  if ('error' in call) throw new Error(`order_command: ${call.error} Nothing was asked.`);
-  const shown = { ...(call.tool ? { tool: call.tool } : {}), command: call.command };
-  const labels = objects ? objects.map((o) => splitOption(o.text).label.replace(/\*\*|`/g, '')) : (a.options as string[] | undefined) ?? [];
-  if (labels.some((l) => l.trim().toLowerCase().startsWith(CONFIRM.toLowerCase()))) {
-    throw new Error(`order_command: "${CONFIRM}" is Ledung's own option, which it adds itself; none of yours may start with it. Nothing was asked.`);
-  }
-  if (objects?.some((o) => o.key === CONFIRM_KEY)) throw new Error(`order_command: the key "${CONFIRM_KEY}" is for Ledung's own ${CONFIRM} option. Nothing was asked.`);
-  const what = call.tool ? (match === 'exact' ? 'exactly the call shown' : 'calls of the pattern shown') : match === 'exact' ? 'exactly the command shown' : 'commands of the pattern shown';
-  if (objects) {
-    const mine: QuestionOption = { key: CONFIRM_KEY, text: `**${CONFIRM}**: Ledung's own option. It lets ${what} run without a prompt; no other option does.` };
-    return { orderCommand: { ...shown, match, confirm: optionAnswer(mine) }, objects: [...objects, mine] };
-  }
-  return { orderCommand: { ...shown, match, confirm: CONFIRM }, plain: [...labels, CONFIRM] };
+function orderCommandDetails(a: AskArgs, objects: QuestionOption[] | undefined): Asked & { orderCommand: OrderCommandDetails } {
+  const { until: _until, ...shown } = orderEntry(a.order_command!, 'order_command');
+  const { tool, match } = shown;
+  const what = tool ? (match === 'exact' ? 'exactly the call shown' : 'calls of the pattern shown') : match === 'exact' ? 'exactly the command shown' : 'commands of the pattern shown';
+  const { confirm, ...asked } = withConfirm(a, objects, 'order_command', what);
+  return { orderCommand: { ...shown, confirm }, ...asked };
 }
 
-/** What the question shows of its order command, after the asker's text, so the chat and the phone show it too. */
-function orderCommandText(c: OrderCommandDetails): string {
-  const text = callText(c);
-  const fence = '`'.repeat(Math.max(2, ...(text.match(/`+/g) ?? []).map((s) => s.length)) + 1);
-  const what = c.tool ? mcpWhat(c) : c.match === 'exact' ? 'exactly this command' : 'commands of this pattern (`*` is any text; one plain command only)';
-  return `**Order for Ledung**: answering "${c.confirm}" confirms an order that lets ${what} run without a prompt:\n\n${fence}\n${text}\n${fence}`;
+/** The options of a question with order commands, Ledung's own Confirm order last: keyed ones or plain labels. */
+interface Asked { objects?: QuestionOption[]; plain?: string[] }
+
+/** order_commands (issue #815), checked the same way: every command shown in full, and one Confirm order for them all. */
+function orderCommandsDetails(a: AskArgs, objects: QuestionOption[] | undefined): Asked & { orderCommands: AskedOrders } {
+  const given = a.order_commands!;
+  if (!given.length || given.length > MAX_ORDER_COMMANDS) throw new Error(`order_commands: give 1 to ${MAX_ORDER_COMMANDS} commands; this has ${given.length}. Nothing was asked.`);
+  const list = given.map((c, i) => orderEntry(c, `order_commands[${i}]`));
+  const seen = list.map((e) => JSON.stringify([e.tool ?? null, e.match, e.command]));
+  const twice = seen.findIndex((s, i) => seen.indexOf(s) !== i);
+  if (twice >= 0) throw new Error(`order_commands[${twice}]: the same as an earlier one; give "until": "done" for one that runs more than once. Nothing was asked.`);
+  const { confirm, ...asked } = withConfirm(a, objects, 'order_commands', list.length === 1 ? 'exactly what is shown' : 'each command left ticked');
+  return { orderCommands: { confirm, list }, ...asked };
+}
+
+/** One order command as the question keeps it, or why it can't be one. */
+function orderEntry(c: NonNullable<AskArgs['order_commands']>[number], field: string): OrderCommandEntry {
+  const match = c.match ?? 'exact';
+  const call = orderedCall(c, match);
+  if ('error' in call) throw new Error(`${field}: ${call.error} Nothing was asked.`);
+  return { ...(call.tool ? { tool: call.tool } : {}), command: call.command, match, until: c.until ?? 'once' };
+}
+
+/** Adds Ledung's own Confirm order option last, and refuses an option of the manager's that could pass for it. */
+function withConfirm(a: AskArgs, objects: QuestionOption[] | undefined, field: string, what: string): Asked & { confirm: string } {
+  const labels = objects ? objects.map((o) => splitOption(o.text).label.replace(/\*\*|`/g, '')) : (a.options as string[] | undefined) ?? [];
+  if (labels.some((l) => l.trim().toLowerCase().startsWith(CONFIRM.toLowerCase()))) {
+    throw new Error(`${field}: "${CONFIRM}" is Ledung's own option, which it adds itself; none of yours may start with it. Nothing was asked.`);
+  }
+  if (objects?.some((o) => o.key === CONFIRM_KEY)) throw new Error(`${field}: the key "${CONFIRM_KEY}" is for Ledung's own ${CONFIRM} option. Nothing was asked.`);
+  if (objects) {
+    const mine: QuestionOption = { key: CONFIRM_KEY, text: `**${CONFIRM}**: Ledung's own option. It lets ${what} run without a prompt; no other option does.` };
+    return { confirm: optionAnswer(mine), objects: [...objects, mine] };
+  }
+  return { confirm: CONFIRM, plain: [...labels, CONFIRM] };
 }
 
 /** What a request with keyed decisions doesn't take at the top: they belong inside a decision (issue #502). */
@@ -441,8 +462,9 @@ export function askedQuestion(a: AskArgs): { question: string; options: string[]
     throw new Error('A request needs some context: title, issue, question or review. Nothing was asked.');
   }
   // Rule 9: an order is confirmed only by the exact answer of Ledung's own option (issue #105), never inside a longer answer.
-  if (a.order_command && (signs || shots || a.decisions?.length)) {
-    throw new Error('order_command goes on a question with only its own options: an order is confirmed by the exact answer of Ledung\'s own option, which an answer of several parts could hide. Ask the rest separately. Nothing was asked.');
+  if (a.order_command && a.order_commands) throw new Error('Give order_command or order_commands, not both: one more command is one more in order_commands. Nothing was asked.');
+  if ((a.order_command || a.order_commands) && (signs || shots || a.decisions?.length)) {
+    throw new Error(`${a.order_commands ? 'order_commands' : 'order_command'} goes on a question with only its own options: an order is confirmed by the exact answer of Ledung's own option, which an answer of several parts could hide. Ask the rest separately. Nothing was asked.`);
   }
   let keyed: Decision[] | undefined;
   let own: { options?: (string | QuestionOption)[]; opinions?: Opinion[]; title?: string; issue?: string } = { options: a.options, opinions: a.opinions, title: a.title, issue: a.issue };
@@ -473,7 +495,9 @@ export function askedQuestion(a: AskArgs): { question: string; options: string[]
     const picked = labels.findIndex((l) => RECOMMENDED_LABEL.test(l));
     if (picked >= 0) labelPick = { who: '', pick: String(picked + 1) };
   }
-  const order = a.order_command ? orderCommandDetails({ ...a, options: own.options as AskArgs['options'] }, given) : undefined;
+  const withOwn = { ...a, options: own.options as AskArgs['options'] };
+  const order: (Asked & Pick<QuestionDetails, 'orderCommand' | 'orderCommands'>) | undefined = a.order_command ? orderCommandDetails(withOwn, given)
+    : a.order_commands ? orderCommandsDetails(withOwn, given) : undefined;
   const objects = order ? order.objects : given;
   const review: ReviewDetails | undefined = a.review
     ? { solving: a.review.solving!.trim(), done: a.review.done!.trim(), ...(a.review.notes?.trim() ? { notes: a.review.notes.trim() } : {}) }
@@ -497,13 +521,15 @@ export function askedQuestion(a: AskArgs): { question: string; options: string[]
     v: beside ? 2 : undefined,
     tier: a.tier, rank: a.rank, refs: a.refs,
     orderCommand: order?.orderCommand,
+    orderCommands: order?.orderCommands,
   };
   for (const k of Object.keys(details) as (keyof QuestionDetails)[]) if (details[k] === undefined) delete details[k];
   const problem = detailsProblem(details);
   if (problem) throw new Error(problem);
   const text = questionText(a.question, details);
   if (!text.trim()) throw new Error('A request needs some context: title, issue, question or review. Nothing was asked.');
-  const question = details.orderCommand ? `${text}\n\n${orderCommandText(details.orderCommand)}` : text;
+  const orders = ordersText(details);
+  const question = orders ? `${text}\n\n${orders}` : text;
   // A request is answered on its page, every part at once: the chat gets no buttons that would answer one part.
   const buttons = request || beside ? null : objects ? objects.map(optionAnswer) : order?.plain ?? (own.options as string[] | undefined) ?? null;
   return { question, options: buttons, details: hasDetails(details) ? details : null };
@@ -675,7 +701,7 @@ export function ledungTools(h: ToolHandlers, describe?: DescribeTools): LedungTo
       shots = shots?.map((s, i) => ({ ...s, file: kept[copied.length + i]! }));
     }
     const sources = args.sources?.length && h.attach ? await h.attach(args.sources) : null;
-    return h.ask(asked.question, asked.options, aboutQuestion, null, details, shots, sources, !args.question?.trim() && !details?.orderCommand);
+    return h.ask(asked.question, asked.options, aboutQuestion, null, details, shots, sources, !args.question?.trim() && !askedOrders(details));
   };
   /** The preset a stored question is, for the reply: only a name for a common combination of blocks (issue #576). */
   const presetName = (q: QuestionInfo) => (isRequest(q) ? 'Request' : isReview(q.details) ? 'Review' : 'Question');
@@ -686,7 +712,7 @@ export function ledungTools(h: ToolHandlers, describe?: DescribeTools): LedungTo
   const askStep = async (args: AskArgs): Promise<string> => {
     if (!step) throw new Error('Your project follows no workflow here, so ask_user takes no run. Nothing was asked.');
     if (!args.run?.trim() || !args.block?.trim()) throw new Error('Give both run and block: the run and the person block it waits at, as Ledung named them. Nothing was asked.');
-    const extra = (['about_question', 'about_request', 'order_command'] as const).filter((k) => args[k] !== undefined);
+    const extra = (['about_question', 'about_request', 'order_command', 'order_commands'] as const).filter((k) => args[k] !== undefined);
     if (extra.length) throw new Error(`A run's person step is asked without ${extra.join(', ')}. Nothing was asked.`);
     // Exactly one block moves the run (D6, issue #502): the sign-off at a review step, else the one decision whose options
     // carry outcomes. Everything else on the page reaches the coordinator with the answer, as information. Since #576 a
@@ -861,8 +887,19 @@ export function ledungTools(h: ToolHandlers, describe?: DescribeTools): LedungTo
             }).optional().describe(
               `The exact command (or MCP call) this question asks ${who} to confirm as an order. Ledung shows it on the question page and adds its own last option, "${CONFIRM}"; ` +
               `none of your options confirms, and none may start with those words. If ${who} picks it, ` +
-              'an order you then give with start_session or send_message, citing this question, is in force at once, for exactly this command. ' +
+              'the order is in force at once, for exactly this command: in you, and in a session you hand it to with start_session or send_message, citing this question. ' +
               `Without it an answer only proposes an order, which ${who} must confirm on the page first.`,
+            ),
+            order_commands: z.array(z.object({
+              command: z.string().min(1).optional().describe('As in order_command. Or give tool and arguments instead.'),
+              tool: z.string().min(1).optional().describe('Instead of command, an MCP call: mcp__<server>__<tool>.'),
+              arguments: z.record(z.string(), z.unknown()).optional().describe('With tool: the call\'s arguments.'),
+              match: z.enum(['exact', 'pattern']).optional().describe('Default exact.'),
+              until: z.enum(['once', 'done']).optional().describe('once (default): until it has run once without failing; done: until you mark it done with order_done.'),
+            })).min(1).max(MAX_ORDER_COMMANDS).optional().describe(
+              `Several exact commands for ${who} to confirm at once, up to ${MAX_ORDER_COMMANDS}, such as a night's deploys and publishes, asked before ${who} goes away. The page shows each in full and ${who} can leave single ones out; ` +
+              `one "${CONFIRM}" then puts them in force in you, with no session to carry them, also while ${who} is away (an MCP call waits until ${who} is back). ` +
+              'Each must run exactly as given, as a call of its own. You still judge when: say in issue what each waits for. A yes in words, or to decisions, allows no command. Give two or more options of your own beside it, or none. Not with order_command.',
             ),
           }
           : {}),
@@ -875,7 +912,7 @@ export function ledungTools(h: ToolHandlers, describe?: DescribeTools): LedungTo
         }
         if (args.about_request) {
           return safely(() => {
-            if (args.order_command) throw new Error('order_command goes with a question of your own, not with about_request. Nothing was asked.');
+            if (args.order_command || args.order_commands) throw new Error('order_command and order_commands go with a question of your own, not with about_request. Nothing was asked.');
             // Ledung writes this question itself, so a request's blocks can't go with it (#502, rule 10 of #576): its exact
             // answer decides a permission request. Refused, never dropped silently.
             const blocks = [
@@ -1058,7 +1095,7 @@ export function ledungTools(h: ToolHandlers, describe?: DescribeTools): LedungTo
         text: z.string().min(1),
         order: orderSchema.optional(),
       }, async (a) => safely(() => m.sendMessage(a.id, a.text, orderSpec(a.order)))) as never,
-      tool('order_done', `Mark one of your orders done (an order you gave with start_session or send_message, "until": "done"): it allows nothing more. An order "until": "once" is done by itself once its command has run without failing.`, {
+      tool('order_done', `Mark one of your orders done ("until": "done": one you gave with start_session or send_message, or ${who} confirmed on your question): it allows nothing more. An order "until": "once" is done by itself once its command has run without failing.`, {
         id: z.number().int().positive().describe('The order number, as Ledung gave it when the order was recorded.'),
       }, async (a) => safely(() => m.orderDone(a.id))) as never,
       tool('stop_session', 'Stop one of your sessions.', { id }, async (a) => safely(() => m.stopSession(a.id))) as never,

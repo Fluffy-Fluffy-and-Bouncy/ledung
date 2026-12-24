@@ -3532,7 +3532,8 @@ export class Session {
       this.beginTurn('manager');
       return;
     }
-    const { userText: deliveredText, context, quotable } = buildDelivery(this.userName, answers, inbox, (id) => this.management.title(id), (id) => this.store.getOrder(id));
+    const { userText: deliveredText, context, quotable } = buildDelivery(this.userName, answers, inbox, (id) => this.management.title(id), (id) => this.store.getOrder(id),
+      (q) => (this.orders && info!.role === 'manager' ? this.store.ordersFromQuestion(q.id) : null));
     this.store.markDelivered(answers.map((a) => a.id));
     this.store.markInboxDelivered(inbox.map((i) => i.id));
     this.store.setHeldMessages(this.id, []);

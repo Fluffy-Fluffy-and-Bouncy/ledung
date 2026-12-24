@@ -1,7 +1,7 @@
 // Structured questions (issue #59): the optional fields ask_user takes besides its Markdown text, and how
 // the page's question desk shows any question, structured or plain. Modelled on the Master Question Desk.
 // Every question has a tier from its project's list, which starts as the five below (issue #96).
-import type { OrderQuestionDetails } from './orders.ts';
+import { callText, mcpWhat, orderReach, type OrderQuestionDetails } from './orders.ts';
 import type { QuestionInfo } from './protocol.ts';
 
 /** An option of a structured question: its key ("a"), its text in Markdown (a **bold** start is its label), its cost. */
@@ -262,6 +262,29 @@ export interface QuestionDetails {
    * shown on the question page, and the person's pick of `confirm` confirms an order for exactly it.
    */
   orderCommand?: OrderCommandDetails;
+  /**
+   * Several exact commands one question puts to the person (issue #815): each shown in full, all put in force by one
+   * pick of `confirm`, but for those the person left out. Read both forms through askedOrders.
+   */
+  orderCommands?: AskedOrders;
+}
+
+/** The commands a question asks the person to confirm as orders, and the answer that confirms them (issue #815). */
+export interface AskedOrders {
+  /** What Ledung's own Confirm order option gives (one of CONFIRM_ANSWERS). */
+  confirm: string;
+  list: OrderCommandEntry[];
+}
+
+/** One of them, with how long it holds, which the person sees and confirms too. */
+export type OrderCommandEntry = Omit<OrderCommandDetails, 'confirm'> & { until: 'once' | 'done' };
+
+/** The commands a question carries, from order_commands or the single order_command (which runs once); null: none. */
+export function askedOrders(d: Pick<QuestionDetails, 'orderCommand' | 'orderCommands'> | null | undefined): AskedOrders | null {
+  if (d?.orderCommands) return d.orderCommands;
+  if (!d?.orderCommand) return null;
+  const { confirm, ...call } = d.orderCommand;
+  return { confirm, list: [{ ...call, until: 'once' }] };
 }
 
 /** A command an ask_user question asks the person to confirm as an order (issue #105). */
@@ -413,7 +436,7 @@ export function decisionOpinions(opinions: readonly Opinion[] | undefined): Desk
  */
 export function keepsItsShape(q: { details: QuestionDetails | null; aboutRequest?: string | null }): boolean {
   const d = q.details;
-  return !!q.aboutRequest || !!d?.refusal || !!d?.order || !!d?.orderCommand || d?.flowProposal !== undefined;
+  return !!q.aboutRequest || !!d?.refusal || !!d?.order || !!askedOrders(d) || d?.flowProposal !== undefined;
 }
 
 /** The question's own decision (key ""): an ordinary question's options and opinions (#509). */
@@ -431,6 +454,39 @@ export function detailsProblem(d: QuestionDetails): string | null {
   const bad = (d.opinions ?? []).findIndex((o) => o.pick && !keys.includes(o.pick));
   if (bad >= 0) return notKey(`opinions[${bad}].pick`, d.opinions![bad]!.pick!);
   return null;
+}
+
+/** What the question shows of its order command, after the asker's text, so the chat and the phone show it too. */
+function orderCommandText(c: OrderCommandDetails): string {
+  const what = c.tool ? mcpWhat(c) : c.match === 'exact' ? 'exactly this command' : 'commands of this pattern (`*` is any text; one plain command only)';
+  return `**Order for Ledung**: answering "${c.confirm}" confirms an order that lets ${what} run without a prompt:\n\n${fencedCall(c)}`;
+}
+
+/** The call in a fence it can't close early. */
+function fencedCall(c: { tool?: string; command: string }): string {
+  const text = callText(c);
+  const fence = '`'.repeat(Math.max(2, ...(text.match(/`+/g) ?? []).map((s) => s.length)) + 1);
+  return `${fence}\n${text}\n${fence}`;
+}
+
+/** The same for order_commands (issue #815): every command, numbered as the answer names them. */
+function orderCommandsText(c: AskedOrders): string {
+  const one = c.list.length === 1;
+  return [
+    `**${one ? 'Order' : `${c.list.length} orders`} for Ledung**: answering "${c.confirm}" lets ${one ? 'this' : 'each of these'} run without a prompt${one ? '' : '; on its page in Waiting for you single ones can be left out'}:`,
+    ...c.list.map((e, i) => `${one ? '' : `**${i + 1}.** `}${orderReach(e)}:\n\n${fencedCall(e)}`),
+  ].join('\n\n');
+}
+
+/** What a question's text ends with when it carries order commands; '' for any other. */
+export function ordersText(d: Pick<QuestionDetails, 'orderCommand' | 'orderCommands'> | null | undefined): string {
+  return d?.orderCommand ? orderCommandText(d.orderCommand) : d?.orderCommands ? orderCommandsText(d.orderCommands) : '';
+}
+
+/** The text without that ending: the page shows the commands in a section of their own, whole, and only there (#815). */
+function withoutOrders(question: string, d: QuestionDetails | null): string {
+  const orders = ordersText(d);
+  return orders && question.endsWith(orders) ? question.slice(0, -orders.length).trimEnd() : question;
 }
 
 /** Whether anything structured was given. */
@@ -523,8 +579,9 @@ export function deskQuestion(q: Stored): DeskQuestion {
  * A question read from the fields as asked: what Ledung's own permission-carrying questions keep, and what toBlocks
  * writes down as blocks (#509). A plain one degrades: its text is The issue, a "(recommended)" option the asker's pick.
  */
-export function legacyDesk(q: Stored): DeskQuestion {
-  const d = q.details;
+export function legacyDesk(asked: Stored): DeskQuestion {
+  const d = asked.details;
+  const q = { ...asked, question: withoutOrders(asked.question, d) };
   if (d?.review) {
     return {
       structured: true, title: d.title || titleFrom(d.review.solving), issue: '', evidence: '', options: [], opinions: [],
