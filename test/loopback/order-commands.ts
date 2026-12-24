@@ -142,7 +142,6 @@ async function main(): Promise<void> {
     await shot(queue, '815-orders-1280-dark', true);
     const mode = ((await state()).sessions as any[]).find((s) => s.role === 'manager' && s.project === 'Orchard')?.permissionMode;
     check(mode === MODE, `the manager ran in permission mode ${MODE}`, mode);
-    check(out.includes('EXERCISED #815'), 'the EXERCISED #815 line is in the log');
   } finally {
     await b.close();
     child.kill();

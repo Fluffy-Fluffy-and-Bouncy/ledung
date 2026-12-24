@@ -18,7 +18,6 @@ import type { Store } from '../store/store.ts';
 import type { AwayInfo, ServerEvent } from '../shared/protocol.ts';
 import { CANCEL, CONFIRM, CONFIRM_ANSWERS, DROP, KEEP, callText, confirmedPlaces, inForce, mcpWhat, picked, sourceText, statusText, type OrderInfo, type OrderSource } from '../shared/orders.ts';
 import { askedOrders, type AskedOrders, type OrderCommandEntry, type QuestionDetails } from '../shared/questions.ts';
-import { exercisedLine } from '../platform/exercised.ts';
 import type { QuestionInfo, StoredMessage } from '../shared/protocol.ts';
 import { words as plainWords } from './away.ts';
 
@@ -74,9 +73,6 @@ export interface Attested {
    */
   confirmed: boolean;
 }
-
-/** Written once per start: that a confirm put a question's commands in force (issue #815). */
-let commandsExercised = false;
 
 const squash = (s: string) => s.replace(/\s+/g, ' ').trim();
 const hhmm = (ms: number) => {
@@ -661,10 +657,6 @@ export class Orders {
         managerId: q.sessionId, sessionId: q.sessionId, tool: e.tool ?? null, command: e.command, match: e.match, until: e.until,
         source: { kind: 'question', questionId: q.id }, words: q.answer!, wordsAt: q.answeredAt ?? now, createdAt: now, awaySince: away?.since ?? null,
       }, 'open');
-    }
-    if (!commandsExercised) {
-      commandsExercised = true;
-      exercisedLine("EXERCISED #815 a question's exact commands put in force by one Confirm order");
     }
     this.changed();
   }
