@@ -109,8 +109,6 @@ let kindDroppedExercised = false;
 let byHandExercised = false;
 /** The EXERCISED line of issue #150, once per run. */
 let subagentGrantExercised = false;
-/** Issue #816: likewise. */
-let ordinaryAskedExercised = false;
 /** A merge by GitHub's CLI (sensitive-suggestions.ts): a Codex manager's is never judged (#606). */
 const MERGE_RE = new RegExp(MERGE_PATTERN);
 /** The stale-tools note for a Codex worker (#606): Codex takes tools only when a thread starts, so a resume can't help. */
@@ -2965,10 +2963,6 @@ export class Session {
       }
       // Its Allow once the same way, used up as in the hook.
       if (this.onceOnTap(toolName, input, opts.toolUseID, opts.agentID)) return Promise.resolve({ behavior: 'allow', updatedInput: input });
-      if (!ordinaryAskedExercised) {
-        ordinaryAskedExercised = true;
-        exercisedLine("EXERCISED #816 a manager's ordinary call asked as a question instead of a prompt");
-      }
       const mode = MODE_WORDS[this.store.getSession(this.id)!.permissionMode];
       const rule = `the manager's permission mode is ${mode}, which asks before this call${opts.decisionReason ? ` (${opts.decisionReason.trim().replace(/\.$/, '')})` : ''}`;
       return Promise.resolve(this.holdForUser(toolName, input, opts, null, rule, 'prompt'));

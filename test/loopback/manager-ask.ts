@@ -107,7 +107,6 @@ try {
     await at.close();
   }
   check(bad.length === 0, `the box is whole and nothing scrolls sideways at ${SIZES.length} sizes`, bad.join(', '));
-  check(out.includes('EXERCISED #816'), 'the EXERCISED #816 line is in the log');
 } catch (e) {
   check(false, 'the run', (e as Error).message);
   console.log(out.split('\n').slice(-20).join('\n'));
