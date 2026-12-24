@@ -1172,11 +1172,15 @@ test("#822: Confirm order with such a note allows the order's command, not anoth
   await plainYes(t, 1, MERGE_1);
 });
 
-test("#822: nor does a note on Ledung's question about one permission request or a workflow proposal", async () => {
-  for (const own of [{ aboutRequest: 'req-1' }, { details: { title: 'Change the flow for PR #5?', issue: 'It does.', flowProposal: 1 } }]) {
+test("#822: nor do the person's words on a permission request they deny, or on a workflow proposal", async () => {
+  // As their pages send them: the reason typed to deny a request, and a review's Changes needed.
+  for (const [answer, own] of [
+    ["I'll merge PR 5 myself", { aboutRequest: 'req-1' }],
+    ["Changes needed: I'll merge PR 5 myself", { details: { title: 'Change the flow for PR #5?', issue: 'It does.', flowProposal: 1 } }],
+  ] as const) {
     const t = setup();
     const q = t.store.createQuestion({ sessionId: 'mgr', question: 'Allow this for PR #5?', options: null, addressedTo: 'user', ...own });
-    t.store.answerQuestion(q.id, "Deny\n\nNote: I'll merge PR 5 myself", 'user', null, true);
+    t.store.answerQuestion(q.id, answer, 'user', null, true);
     assert.equal(await (await t.hooksOf('mgr', ORIGIN)).decide(MERGE_5, 'r'), null, Object.keys(own)[0]);
     await plainYes(t, 5, MERGE_5);
   }
