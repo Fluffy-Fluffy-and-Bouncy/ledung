@@ -3282,6 +3282,11 @@ export class Session {
       : `Away mode held a ${toolName} call; it did not run, and Ledung asked ${this.userName} (question #${q.id}).` });
     this.record('question', { questionId: q.id });
     this.publish({ type: 'question', question: q });
+    // The command's output says only "user denied" (Claude Code 2.1.356), not this message: the manager is told apart,
+    // when its turn ends, that nothing was refused yet (issue #816).
+    if (toolName === SANDBOX_NETWORK) {
+      this.store.addInbox(this.id, 'ledung', `A sandboxed command's network access${typeof input.host === 'string' ? ` to ${input.host}` : ''} was not refused by ${this.userName}, though its output may say so. ${told(q.id)}`);
+    }
     return { behavior: 'deny', message: told(q.id) };
   }
 

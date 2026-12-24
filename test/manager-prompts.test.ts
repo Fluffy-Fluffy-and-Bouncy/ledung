@@ -293,9 +293,14 @@ test('#816: with no hook call before it, Allow once lets the same call through o
   const t = setup();
   const first = await t.settle(t.mgr.call(NET, { host: 'example.com' }, { toolUseID: 'n1' }));
   assert.match(msg(first), /run the command that needed the network again/);
+  // The command's output says only "user denied": the manager is told of the open question by message, once per question.
+  const told = () => t.store.undeliveredInbox('mgr').map((m) => m.text);
+  assert.equal(told().length, 1);
+  assert.match(told()[0]!, /network access to example\.com was not refused by Martin.*question #\d+/);
   const [q] = t.asked();
   assert.deepEqual(q!.options, ['Allow once', 'Allow always', 'Deny']);
   assert.equal((await t.settle(t.mgr.call(NET, { host: 'example.com' }, { toolUseID: 'n2' })) as Result).behavior, 'deny', 'not before the answer');
+  assert.equal(told().length, 1, 'the same call again: no second message');
   t.store.answerQuestion(q!.id, 'Allow once', 'user');
   assert.match(refusalAnswerText(t.store.getQuestion(q!.id)!, 'Martin'), /allowed once the network access .*example\.com.*run the command that needed it again/s);
   assert.equal((await t.settle(t.mgr.call(NET, { host: 'other.com' }, { toolUseID: 'n3' })) as Result).behavior, 'deny', 'another host');
