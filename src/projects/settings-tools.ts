@@ -154,7 +154,7 @@ export function modelProblem(patch: SettingsPatch): string | null {
 }
 
 /** Why the patch's permission mode can't be used, or null (issue #816): one of the four, never "bypass permissions". */
-export function modeProblem(patch: SettingsPatch): string | null {
+export function modeProblem(patch: { permissionMode?: unknown }): string | null {
   const v = patch.permissionMode;
   if (v === undefined || v === null || PERMISSION_MODES.includes(v as PermissionMode)) return null;
   return `permissionMode must be plan, default (Ask), acceptEdits or auto, or null for Ask; ${JSON.stringify(v)} is not.`;

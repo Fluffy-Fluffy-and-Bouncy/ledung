@@ -1943,6 +1943,9 @@ ${note}`);
    * after), or let it run unasked. A call it lets run is noted (note), so the tool runs exactly what was judged.
    */
   settingsChange(managerId: string, input: unknown, note = true): { deny: string } | { ask: string } | { allow: true } {
+    // Before the parse, whose other problems are asked: a mode that is none is never put to the user (issue #816).
+    const mode = modeProblem(input && typeof input === 'object' ? input : {});
+    if (mode) return { deny: `These settings can't be saved: ${mode}` };
     const parsed = parsePatch(input);
     if ('problem' in parsed) {
       return parsed.unknown

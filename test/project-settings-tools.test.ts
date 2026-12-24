@@ -442,5 +442,8 @@ test('#816: "bypass permissions", or any word that is no mode, is refused and ne
     assert.equal(c.decision, 'deny', permissionMode);
     assert.match(c.reason, /permissionMode must be plan, default \(Ask\), acceptEdits or auto/);
   }
+  // Also beside another field's mistake, which alone is asked (the positive branch).
+  assert.equal((await change(id, { project: 'other', effort: 'bogus' })).decision, 'ask');
+  for (const permissionMode of ['bypassPermissions', 5]) assert.equal((await change(id, { project: 'other', effort: 'bogus', permissionMode })).decision, 'deny');
   assert.equal(project('other').permissionMode, null);
 });
