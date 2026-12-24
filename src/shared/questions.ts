@@ -330,7 +330,8 @@ export interface RefusalDetails {
    * always and the passkey on the phone work as for a refusal. Absent: the classifier refused it.
    * `prompt` (issue #308): a manager's own settings change or sensitive non-shell call, which would have been a
    * permission prompt; `reason` is then the rule the prompt would have shown, and a settings change's retry is let
-   * through only while it still loosens exactly that. Since issue #816 also a manager's ordinary call.
+   * through only while it still loosens exactly that. Since issue #816 also a manager's ordinary call, and since #820 its
+   * sensitive shell command while away mode is off.
    */
   held?: 'away' | 'prompt';
   /**

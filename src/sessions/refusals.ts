@@ -475,7 +475,7 @@ export function heldMessage(questionId: number, reason: string, userName: string
 }
 
 /**
- * What a manager is told at once when its own settings change, sensitive non-shell call (issue #308) or ordinary call
+ * What a manager is told at once when its own settings change, sensitive call (issues #308, #820) or ordinary call
  * (issue #816) would have been a permission prompt: asked as question #N instead, go on, retry only on Ledung's word.
  * As heldMessage, never Claude Code's classifier sentence. `rule`: what the prompt would have shown. `network`: a
  * sandboxed command's network access, which the manager can't call itself: it runs its command again.
