@@ -346,7 +346,8 @@ test("while away, a force-push that contains the dev ship command stays held for
 
 test("while away, a request re-sent after a restart stays the prompt already on screen, untouched by away mode", async () => {
   const t = sessionSetup('manager', pr());
-  assert.equal(await t.settle(t.ask('gh pr merge 31', 'tu1', 'req-1')), 'waiting');
+  // A prompt from before issue #820: since then a manager's own new one is a question.
+  t.store.createPermission({ id: 'old', sessionId: 'mgr', toolName: 'Bash', input: { command: 'gh pr merge 31' }, title: null, reason: null, requestId: 'req-1', sensitive: 'gh pr merge' });
   t.away.start(later(), ['merge', 'devShip']);
   assert.equal(await t.settle(t.ask('gh pr merge 31', 'tu1', 'req-1')), 'waiting');
   assert.equal(t.viewed.length, 0, 'GitHub is not asked');
@@ -355,25 +356,30 @@ test("while away, a request re-sent after a restart stays the prompt already on 
   t.away.stop();
 });
 
-test("Back pressed while GitHub is being asked: the merge is held for Martin, not run", async () => {
+test("Back pressed while GitHub is being asked: the merge is held for Martin as a question, not run", async () => {
   const t = sessionSetup('manager', pr(), { onView: (away) => away.end() });
   t.away.start(later(), ['merge', 'devShip']);
-  assert.equal(await t.settle(t.ask('gh pr merge 31 -R o/r')), 'waiting');
+  // Since issue #820 no prompt here either: a question that names the rule and why away mode didn't decide it.
+  assert.equal((await t.settle(t.ask('gh pr merge 31 -R o/r')) as { behavior: string }).behavior, 'deny');
   assert.equal(t.viewed.length, 1, 'GitHub was asked while away');
-  const prompts = t.store.pendingPermissions();
-  assert.equal(prompts.length, 1);
-  assert.equal(prompts[0]!.addressedTo, 'user');
+  assert.equal(t.store.pendingPermissions().length, 0, 'no prompt');
+  const [q] = t.store.listQuestions(10);
+  assert.equal(q!.addressedTo, 'user');
+  assert.equal(q!.details!.refusal!.held, 'prompt', 'not told as held by away mode, which is over');
+  assert.match(q!.details!.refusal!.reason, /merge.*came back$/);
   assert.match(t.away.log('mgr').records[0]!.reason, /came back$/);
   t.away.stop();
 });
 
-test("not away (never set, or after Back), a manager's merge prompts Martin as before", async () => {
+test("not away (never set, or after Back), a manager's merge is a question to Martin (issue #820), and away mode stays out of it", async () => {
   const t = sessionSetup('manager', pr());
-  assert.equal(await t.settle(t.ask('gh pr merge 31', 'a')), 'waiting');
+  assert.equal((await t.settle(t.ask('gh pr merge 31', 'a')) as { behavior: string }).behavior, 'deny');
   t.away.start(later(), ['merge']);
   t.away.end();
-  assert.equal(await t.settle(t.ask('gh pr merge 32', 'b')), 'waiting');
-  assert.equal(t.store.pendingPermissions().length, 2);
+  assert.equal((await t.settle(t.ask('gh pr merge 32', 'b')) as { behavior: string }).behavior, 'deny');
+  assert.equal(t.store.pendingPermissions().length, 0);
+  assert.deepEqual(t.store.listQuestions(10).map((q) => [q.addressedTo, q.details!.refusal!.held]), [['user', 'prompt'], ['user', 'prompt']]);
+  assert.equal(t.away.log('mgr').records.length, 0, 'no away decision');
   assert.equal(t.viewed.length, 0);
   t.away.stop();
 });

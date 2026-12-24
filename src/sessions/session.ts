@@ -109,6 +109,8 @@ let kindDroppedExercised = false;
 let byHandExercised = false;
 /** The EXERCISED line of issue #150, once per run. */
 let subagentGrantExercised = false;
+/** Issue #820: likewise. */
+let sensitiveShellAskedExercised = false;
 /** A merge by GitHub's CLI (sensitive-suggestions.ts): a Codex manager's is never judged (#606). */
 const MERGE_RE = new RegExp(MERGE_PATTERN);
 /** The stale-tools note for a Codex worker (#606): Codex takes tools only when a thread starts, so a resume can't help. */
@@ -1007,7 +1009,9 @@ export class Session {
     // A withdrawn question has no answer and no answerer, so the answered ones are all mergeAnswered can use.
     // Never a question that showed commands to confirm (issue #815): there only the ticks decide, and an ordered merge
     // goes through onOrder and its away floors. A note such as "I'll merge PR 5 myself" allowed an unticked one.
-    const own = this.store.answeredSince(this.id, since).filter((q) => !askedOrders(q.details));
+    // Nor a question Ledung asked about a call (issue #820): its answer covers exactly that call (onceOnTap,
+    // alwaysOnRule), so a note with "merge" in it must not let through another form of the merge, or a denied one.
+    const own = this.store.answeredSince(this.id, since).filter((q) => !askedOrders(q.details) && !refusalOf(q));
     // The user's own words typed into the manager count as well, as the lead pane did in agent-manager:
     // a stored user message without `from` is theirs; Ledung's deliveries carry from: 'ledung'. Ids < 0.
     // Only words typed on this computer, as for settings words (settingsOnWord; Project-Ledung#475).
@@ -2922,10 +2926,12 @@ export class Session {
       const manager = toolName === 'Bash' ? this.shipManager(info, away, input.command) : null;
       if (manager) return this.awayPermission(away, input.command, toolName, input, opts, sensitive, { managerId: manager, title: info!.title });
     }
-    // A manager's own settings change or sensitive non-shell call (issue #308; Martin 2026-11-13, question #2183 "a — Fix
-    // both kinds"): asked as a question at once, away or present, not a prompt. Its shell calls keep the prompt while
-    // the person is here (#262 returns them only when away mode holds them).
-    if (sensitive && ownManager && toolName !== 'Bash' && toolName !== 'PowerShell') {
+    // A manager's own settings change or sensitive call (issue #308; Martin 2026-11-13, question #2183 "a — Fix both
+    // kinds"): asked as a question at once, away or present, not a prompt. Since issue #820 its shell commands too while
+    // away mode is off: going to bed without setting it could leave the manager on such a prompt all night. A Codex manager's
+    // shell command that gets here keeps the prompt (its sensitive ones are mostly held by the hook, #631).
+    const shell = isShell(toolName);
+    if (sensitive && ownManager && !(shell && this.provider === 'codex')) {
       // A retry the person's Allow once already let through in the hook, which Claude Code still brings here: their
       // allow, not asked again (as for #262).
       const granted = this.letThroughBy(toolName, opts.toolUseID);
@@ -2933,8 +2939,18 @@ export class Session {
         this.record('event', { text: `A call ${this.userName} allowed (question #${granted}) was asked again by Claude Code; allowed on that answer, not asked again.` });
         return Promise.resolve({ behavior: 'allow', updatedInput: input });
       }
+      // A call an order let through in the hook, brought here again: allowed on that order, as for an ordinary call below.
+      const ordered = this.orderBehind(toolName, opts.toolUseID);
+      if (ordered !== undefined) {
+        this.record('event', { text: `A call order #${ordered} let through was asked again by Claude Code; allowed on that order, not asked again.` });
+        return Promise.resolve({ behavior: 'allow', updatedInput: input });
+      }
       // Asked without a hook call before it (a sandboxed command's network access): its Allow once is found here (#816).
       if (this.onceOnTap(toolName, input, opts.toolUseID, opts.agentID)) return Promise.resolve({ behavior: 'allow', updatedInput: input });
+      if (shell && !sensitiveShellAskedExercised) {
+        sensitiveShellAskedExercised = true;
+        exercisedLine("EXERCISED #820 a manager's sensitive shell command asked as a question instead of a prompt");
+      }
       return Promise.resolve(this.holdForUser(toolName, input, opts, sensitive, sensitive.rule, 'prompt'));
     }
     // A Codex manager's own ordinary call: the judge, never a prompt (issue #606, choice A (b)). Only what is not
@@ -3243,10 +3259,12 @@ export class Session {
       this.allowedBy.away(opts.toolUseID, decision.reason);
       return { behavior: 'allow', updatedInput: pinnedInput(input, decision) };
     }
-    // A manager's own held call returns at once as a question (issue #262), so its turn and inbox go on. Not when the
-    // person came back meanwhile (the floor read takes up to 20 s): then they are here, and get the prompt as before.
-    // A session's held dev ship stays a prompt to its manager (#408), whose turn it doesn't hold.
+    // A manager's own held call returns at once as a question (issue #262), so its turn and inbox go on. When the person
+    // came back meanwhile (the floor read takes up to 20 s), as one asked while they are here (issue #820); a Codex
+    // manager's and the Ledung Helper's keep the prompt then. A session's held dev ship stays a prompt to its manager
+    // (#408), whose turn it doesn't hold.
     if (!fromSession && this.away?.current()) return this.holdForUser(toolName, input, opts, sensitive, decision.reason);
+    if (!fromSession && !this.helper && this.provider !== 'codex') return this.holdForUser(toolName, input, opts, sensitive, `${sensitive.rule}; away mode ${decision.reason}`, 'prompt');
     return this.askPermission(toolName, input, { ...opts, decisionReason: [opts.decisionReason, `Away mode ${decision.reason}.`].filter(Boolean).join(' · ') }, sensitive);
   }
 
@@ -3259,7 +3277,8 @@ export class Session {
    * through, once. The same call while its question is open raises no second one. (A retry onceOnTap already let
    * through never gets here: onPermission allows it before away mode judges it.)
    * Since issue #308 also a manager's own settings change or sensitive non-shell call (`held` 'prompt'), away or
-   * present, with the rule its prompt would have shown as the reason; since issue #816 its ordinary calls too.
+   * present, with the rule its prompt would have shown as the reason; since issue #816 its ordinary calls too, and
+   * since issue #820 its sensitive shell commands while away mode is off.
    */
   private holdForUser(toolName: string, input: Record<string, unknown>, opts: PermissionOpts, sensitive: { rule: string } | null, reason: string, held: 'away' | 'prompt' = 'away'): PermissionAnswer {
     const byAgent = !!opts.agentID;

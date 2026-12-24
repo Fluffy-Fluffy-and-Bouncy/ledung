@@ -913,11 +913,11 @@ test("#262: a subagent's held call is the subagent's question: its Allow once is
   t.away.stop();
 });
 
-test('#262: what keeps the prompt: not away, a re-sent request, and a session\'s held dev ship', async () => {
+test('#262: what keeps the prompt: a re-sent request, and a session\'s held dev ship', async () => {
   const t = setup({ gh: () => FAILING, devShip: SHIP, sensitive: [MERGE_SENSITIVE, SHIP_SENSITIVE] });
-  // Not away: the prompt, as before.
+  // A prompt from before issue #820, which made a manager's own new one a question while not away too.
   const merge = { command: MERGE, description: 'Merge' };
-  assert.equal(await t.settle(t.mgr.call('Bash', merge, { toolUseID: 'home', requestId: 'req-1' })), 'waiting');
+  t.store.createPermission({ id: 'old', sessionId: 'mgr', toolName: 'Bash', input: merge, title: null, reason: null, requestId: 'req-1', sensitive: 'gh pr merge' });
   t.away.start(later(), ['merge', 'devShip']);
   // The host re-sends that request after a restart, now while away: the prompt already on screen, not held anew.
   assert.equal(await t.settle(t.mgr.call('Bash', merge, { toolUseID: 'home', requestId: 'req-1' })), 'waiting');
