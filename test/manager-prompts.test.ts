@@ -337,3 +337,47 @@ test("#816: an answer on a command does not cover its network access asked under
   assert.equal((await t.settle(t.mgr.call(NET, { host: 'example.com' }, { toolUseID: 'b2' })) as Result).behavior, 'deny');
   assert.equal((await t.settle(t.mgr.call('Bash', NOTE, { toolUseID: 'b2' })) as Result).behavior, 'allow', 'the command itself is');
 });
+
+test("#816: a network question closed before the turn ends brings no 'still waiting': only the answer is delivered", async () => {
+  const delivered = (t: ReturnType<typeof setup>) => t.store.listMessages('mgr', { limit: 50 }).filter((m) => m.kind === 'user').map((m) => `${m.data.text}\n${m.data.context ?? ''}`);
+  for (const [answer, says] of [['Allow once', /allowed once the network access/], ['Allow always', /allowed always the network access/], ['Deny', /declined the call/]] as const) {
+    const t = setup();
+    // Another question's notice, still open, and an ordinary message: both stay.
+    await t.settle(t.mgr.call(NET, { host: 'open.com' }, { toolUseID: 'o' }));
+    await t.settle(t.mgr.call(NET, { host: 'example.com' }, { toolUseID: 'n' }));
+    t.store.addInbox('mgr', 'manager:w', 'Worker finished.');
+    const q = t.asked().find((x) => x.details!.refusal!.input.host === 'example.com')!;
+    assert.ok(t.store.undeliveredInbox('mgr').some((i) => i.text.includes(`question #${q.id};`)), 'queued while it is open');
+    t.store.answerQuestion(q.id, answer, 'user');
+    t.mgr.turnEnds();
+    const [got, ...more] = delivered(t);
+    assert.equal(more.length, 0);
+    assert.match(got!, says, answer);
+    assert.doesNotMatch(got!, new RegExp(`Waiting for Martin's allow as Ledung question #${q.id}\\b`), answer);
+    assert.doesNotMatch(got!, /network access to example\.com was not refused/, answer);
+    assert.match(got!, /network access to open\.com was not refused by Martin/, 'the open one is still told');
+    assert.match(got!, /Worker finished/);
+  }
+  // Withdrawn before the turn ends: nothing at all.
+  const t = setup();
+  await t.settle(t.mgr.call(NET, { host: 'example.com' }, { toolUseID: 'n' }));
+  assert.equal(t.store.undeliveredInbox('mgr').length, 1);
+  t.store.withdrawQuestion(t.asked()[0]!.id, 'No longer needed.');
+  t.mgr.turnEnds();
+  assert.equal(delivered(t).length, 0);
+  // The positive branch: still open when the turn ends, it is delivered.
+  const o = setup();
+  await o.settle(o.mgr.call(NET, { host: 'example.com' }, { toolUseID: 'n' }));
+  o.mgr.turnEnds();
+  assert.match(delivered(o)[0]!, /Waiting for Martin's allow as Ledung question #\d+/);
+});
+
+test('#816: Allow once on a sensitive non-shell call that comes with no hook before it lets it through once', async () => {
+  const t = setup();
+  const call = async (toolUseID: string) => (await t.settle(t.mgr.call(PROD, { sql: 'select 1' }, { toolUseID })) as Result).behavior;
+  assert.equal(await call('1'), 'deny');
+  t.store.answerQuestion(t.asked()[0]!.id, 'Allow once', 'user');
+  assert.equal(await call('2'), 'allow');
+  assert.equal(await call('3'), 'deny');
+  assert.equal(t.asked().length, 2, 'the third is a new question');
+});
