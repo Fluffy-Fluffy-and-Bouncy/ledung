@@ -2431,7 +2431,9 @@ button.link-button:hover:not(:disabled) { border: none; }
    answer" as one bar floating at the bottom of it at every width (issue #682, the mockup Martin approved, question
    #2612). The bar sticks to the bottom of the scrolling page and rests under the last block at the end; the page keeps
    its height free (scroll-padding), so what is scrolled or tabbed to never lands under it. */
-/* At the pane's left edge, where the list is (.desk-body), so opening a question moves nothing sideways (issue #837). */
+/* At the pane's left edge, where the list is (.desk-body), so opening a question moves nothing sideways (issue #837).
+   The bar reaches 0.4rem past the blocks at each side to cover the outline of a picked option passing under it; its
+   padding takes that back, so the bar's card lines up with them. */
 .req { max-width: 900px; padding: 1rem 1rem 0; }
 .request-view .desk { scroll-padding-bottom: calc(var(--req-bar-h, 0px) + 0.5rem); }
 /* Not while the bar's note has the focus, at any width and with any pointer (#704): the caret is in the bar, so it
@@ -2458,8 +2460,6 @@ button.link-button:hover:not(:disabled) { border: none; }
 .req-shot-thumbs .thumb img { width: 100%; height: 58px; object-fit: cover; display: block; border-radius: 4px; }
 .req-shot-thumbs .thumb:focus-visible { border-color: var(--accent); }
 .to-answer-chip { border-color: var(--warn-border); color: var(--text); font-weight: 600; }
-/* The bar reaches 0.4rem past the blocks at each side to cover the outline of a picked option passing under it; its
-   padding takes that back, so the card lines up with them (issue #837). */
 .req-bar { position: sticky; bottom: 0; z-index: 5; margin: 1.2rem -0.4rem 0; padding: 0 0.4rem 0.75rem; background: linear-gradient(to bottom, transparent, var(--bg) 1rem); }
 .req-bar-card { display: flex; flex-direction: column; gap: 0.45rem; background: var(--panel); border: 1px solid var(--border); border-top: 2px solid var(--accent); border-radius: 10px; padding: 0.55rem 0.75rem; box-shadow: 0 -6px 24px rgb(0 0 0 / 0.45); }
 .req-bar-top { display: flex; align-items: center; gap: 0.4rem 0.6rem; flex-wrap: wrap; }
