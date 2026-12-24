@@ -40,6 +40,11 @@ test('#291: a write-up from a session that has a manager goes to the person; its
   assert.equal(plain.isError, undefined, plain.content[0]!.text);
   assert.equal(store.listQuestions().at(-1)!.addressedTo, 'm');
 
+  // A run's step takes no order commands (#815): its answer moves the run and nothing else.
+  const withOrders = await ask.handler({ run: 'run-1', block: 'decide', tier: 'Process', issue: 'Go on?', options: ['Go on', 'Fix again'], order_commands: [{ command: 'git push origin main' }] }, {});
+  assert.equal(withOrders.isError, true);
+  assert.match(withOrders.content[0]!.text, /^A run's person step is asked without order_commands\. Nothing was asked\.$/);
+
   const written = await ask.handler({
     run: 'run-1', block: 'decide', tier: 'Blocks a finished PR', issue: 'The cart adds VAT twice.',
     options: [{ key: 'a', text: '**Go on**', outcome: 'Go on' }, { key: 'b', text: '**Fix again**', outcome: 'Fix again' }],
