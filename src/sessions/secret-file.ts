@@ -1,12 +1,12 @@
 // Whether a command mentions a running session's file of locked secrets (issue #468). Any mention is held, code with a
 // member of that name (`villager.secrets`) included, except in one place: a text the shell doesn't touch that goes
 // straight to a file (issue #813; the person's a on question #3915: "Narrow the check"):
-//   cat > f <<'EOF'   cat >> f   tee f   tee -a f          with nothing else on the line
-//   @'…'@ | Set-Content f   Set-Content f @'…'@   the same with Out-File   [IO.File]::WriteAllText('f', @'…'@)
+//   Bash: cat > f <<'EOF'   cat >> f   tee f   tee -a f   with nothing else on the line
+//   PowerShell: a command that is nothing but such writes; see WRITES_ONLY below
 // Telling harmless code from a file's name anywhere else was tried and let real reads through (acceptance rounds 1 and
 // 2 of #813), so don't widen this by what the text looks like. Ledung's own names are held in such a text too.
 //
-// The command is read from its start only to know that such a line is really a command, not part of a string. At the
+// A Bash command is read from its start only to know that such a line is really a command, not part of a string. At the
 // first thing the reading doesn't follow it stops, and all that comes after is held for any mention.
 //
 // What stays open on purpose is in docs/development.md, "The locked-secrets file check".
@@ -33,7 +33,7 @@ export function namesSecretFile(command: string, powershell: boolean): boolean {
     from = w.to;
   }
   rest += src.slice(from);
-  if (written.length && changesWriting(rest, powershell)) return true;
+  if (!powershell && written.length && changesWriting(rest)) return true;
   // Text that tee also prints (or `cat > $f`, if that is the terminal) could go on to a program from a group around it.
   const goesOn = /(?<!\|)\|(?!\|)|[<>]\(/.test(rest);
   return SECRET_FILE_PATTERN.test(rest) || written.some((w) => (w.prints && goesOn) || SECRET_NAME_PATTERN.test(src.slice(w.from, w.to)));
@@ -44,18 +44,13 @@ interface Written { from: number; to: number; prints: boolean }
 
 /** What makes `cat` or `tee` another program, or a file a pipe, wherever it stands: a loop can come back to the write. */
 const BASH_REDEFINES = /(?<![\w-])(?:hash\s+-|enable\s+-|alias\s|function\s+(?:cat|tee)(?![\w-])|(?:cat|tee)\s*\(\s*\)|mkfifo|mknod)|BASH_(?:CMDS|ALIASES)/;
-/**
- * The same for `Set-Content` and `Out-File`: another command of that name (a module can bring one), defaults that make
- * them print what they write, and a drive that is no disk, for `cd env:` (`$env:TEMP` is fine).
- */
-const PS_REDEFINES = /(?:function|alias):|(?:set|new)-alias|(?<![\w-])[sn]al\s|(?:function|filter)\s+(?:\w+:)?(?:set-content|out-file)|PSDefaultParameterValues|import-module|(?<![\w-])(?:ipmo|using\s+module)\s|new-psdrive|(?<![$\w])(?:env|environment|variable):/i;
 /** A device named anywhere, for `cd /dev` or `ln -s /dev/stdout f` before the write; /dev/null is fine. */
 const NAMES_DEVICE = /(?<![\w~})./:-])\/(?:\.{0,2}\/)*(?:dev|proc)(?![\w.-])(?!\/null(?![\w./-]))|(?:dev|self)\/+fd(?![\w.-])/i;
 
 /** Whether what stands around the written texts can make the write something else, quotes and escapes taken out. */
-function changesWriting(rest: string, powershell: boolean): boolean {
-  const plain = rest.replace(powershell ? /['"`]/g : /\\\n|['"\\]/g, '');
-  return (powershell ? PS_REDEFINES : BASH_REDEFINES).test(plain) || NAMES_DEVICE.test(plain);
+function changesWriting(rest: string): boolean {
+  const plain = rest.replace(/\\\n|['"\\]/g, '');
+  return BASH_REDEFINES.test(plain) || NAMES_DEVICE.test(plain);
 }
 
 /** Not a file on disk: what is written there can reach a program. */
@@ -183,90 +178,40 @@ function heredocEnd(src: string, from: number, tag: string, strip: boolean): { b
 
 // --- PowerShell -------------------------------------------------------------------------------------------
 
-/** PowerShell takes typographic quotes as quotes too; a text or command with one where it counts isn't followed. */
+/** PowerShell takes typographic quotes as quotes too, so one can end a text or a file's name. */
 const SINGLES = '\u2018\u2019\u201a\u201b';
 const DOUBLES = '\u201c\u201d\u201e';
 const HERE_STRING = R`(?<text>@'[ \t]*\n(?:(?!['${SINGLES}]@)[^\n]*\n)*'@)`;
-const FILE = R`(?<target>'[^'\n${SINGLES}]+'|"[^"\n` + '`' + R`${DOUBLES}]+"|(?!-)[^\s'"` + '`' + R`(){}|;,&<>@#${SINGLES}${DOUBLES}]+)`;
-const TO_FILE = R`(?:Set-Content|Out-File)`;
-const OPTIONS = R`(?:[ \t]+(?:-Encoding[ \t]+[\w-]+|-Force|-NoNewline|-Append)(?![\w:-]))*`;
-const FILE_ARGUMENT = R`${OPTIONS}[ \t]+(?:-(?:Path|LiteralPath|FilePath)[ \t]+)?${FILE}${OPTIONS}`;
-const ENCODING = R`\[(?:System\.)?Text\.(?:Encoding\]::\w+|UTF8Encoding\]::new\((?:\$\w+)?\))`;
-const POWERSHELL_WRITES = [
-  R`${HERE_STRING}[ \t]*\|[ \t]*(?:\n[ \t]*)?${TO_FILE}${FILE_ARGUMENT}`,
-  R`${TO_FILE}${FILE_ARGUMENT}[ \t]+(?:-(?:Value|InputObject)[ \t]+)?${HERE_STRING}${OPTIONS}`,
-  R`${TO_FILE}[ \t]+-(?:Value|InputObject)[ \t]+${HERE_STRING}${FILE_ARGUMENT}`,
-  R`\[(?:System\.)?IO\.File\]::WriteAllText\(\s*${FILE}\s*,\s*${HERE_STRING}\s*(?:,\s*${ENCODING}\s*)?\)`,
-].map((p) => new RegExp(R`${p}[ \t]*(?=;|\n(?!\s*\|)|$)`, 'iy'));
-/** A path on disk: not `function:x` or `env:x`, a pipe (`\\.\pipe\x`), a wildcard or any variable. */
-const PLAIN_FILE = /^(?![-]|[\\/]{2}[.?])(?:[a-z]:[\\/]|\$(?:PWD|HOME|PSScriptRoot|env:\w+)[\\/])?[^:$*?[\]]+$/i;
-const PS_ENDS = { "'": new RegExp(`[${SINGLES}]`), '"': new RegExp(`[${DOUBLES}]`) };
-
-/** Past the string at a place (a doubled quote stands for one), or -1 when it isn't closed or isn't followed. */
-function pastPowerShellString(src: string, start: number): number {
-  const quote = src[start] as "'" | '"';
-  for (let i = start + 1; i < src.length; i++) {
-    const c = src[i]!;
-    if (c === quote) {
-      if (src[i + 1] !== quote) return i + 1;
-      i++;
-    } else if (PS_ENDS[quote].test(c)) return -1;
-    else if (quote === '"' && c === '`') i++;
-    else if (quote === '"' && c === '$' && /[({]/.test(src[i + 1] ?? '')) {
-      const m = at(BRACED_NAME, src, i);
-      if (!m) return -1;
-      i += m[0].length - 1;
-    }
-  }
-  return -1;
-}
-
+const IN_SINGLES = R`'[^'\n${SINGLES}]+'`;
+const FILE = R`(?<target>${IN_SINGLES}|"[^"\n$` + '`' + R`${DOUBLES}]+"|(?!-)[\w\u00c0-\u024f.~:\\/+-]+)`;
 /**
- * What isn't followed: any other here-string, a block comment, `--%`, a typographic quote, a `${…}` whose name can hold
- * a quote, and any backtick but one that ends a line after a space. A backtick before a quote escapes it in ``a`'`` but
- * not in ``-a`'`` (acceptance round 4).
+ * The writes a PowerShell command may be made of, one to a line, with nothing else in it but blank lines: no option, no
+ * comment, no other command. Reading the rest of a command to know where its strings end was tried, and each acceptance
+ * round found a form it read wrong (`${'}`, a label `:a'`, a line ending in a comma), so don't add to these.
  */
-const PS_STOP = new RegExp(R`@['"${SINGLES}${DOUBLES}]|<#|--%|[${SINGLES}${DOUBLES}]|\$\{(?!\w+\})|` + '`(?!\\n)|(?<![ \\t])`', 'y');
-/** Words that can make `Set-Content` something else. */
-const PS_CHANGES = /(?:\$?\{?(?:global:|script:)?(?:function|filter|alias)|(?:set|new)-alias|[sn]al)(?![\w-])/iy;
+const WRITES_ONLY = [
+  R`${HERE_STRING}[ \t]*\|[ \t]*(?:Set-Content|Out-File)[ \t]+${FILE}`,
+  R`Set-Content[ \t]+${FILE}[ \t]+${HERE_STRING}`,
+  R`\[IO\.File\]::WriteAllText\([ \t]*(?<target>${IN_SINGLES})[ \t]*,[ \t]*${HERE_STRING}[ \t]*\)`,
+].map((p) => new RegExp(R`${p}[ \t]*(?:\n|$)`, 'iy')); // no `u`: with it, `ſet-Content` matches too
+/** A path on disk: not `function:x` or `env:x`, a share or pipe (`\\.\pipe\x`), a wildcard or a variable. */
+const PLAIN_FILE = /^(?![\\/]{2})(?:[a-z]:[\\/])?[^:$*?[\]]+$/i;
+const BLANK_LINES = /(?:[ \t]*\n)*[ \t]*/y;
 
+/** The written texts, or none at all when anything else stands in the command. */
 function writtenByPowerShell(src: string): Written[] {
   const done: Written[] = [];
-  let i = 0;
-  let command = true;
+  let i = at(BLANK_LINES, src, 0)![0].length;
   while (i < src.length) {
-    const c = src[i]!;
-    const word = i === 0 || /[\s;&|(){},=]/.test(src[i - 1]!);
-    if (command && /[@so[]/i.test(c)) {
-      const m = POWERSHELL_WRITES.map((p) => at(p, src, i)).find((x) => x);
-      if (m) {
-        const target = m.groups!.target!.replace(/^['"]|['"]$/g, '');
-        if (!PLAIN_FILE.test(target) || isDevice(target)) return done;
-        const from = i + m[0].indexOf(m.groups!.text!);
-        done.push({ from, to: from + m.groups!.text!.length, prints: false });
-        i += m[0].length;
-        command = false;
-        continue;
-      }
-    }
-    if (at(PS_STOP, src, i) || (word && at(PS_CHANGES, src, i))) return done;
-    if (c === '`') i += 2; // the line goes on
-    else if (c === "'" || c === '"') {
-      const end = pastPowerShellString(src, i);
-      if (end < 0) return done;
-      i = end;
-      command = false;
-    } else if (c === '#') {
-      // Even after a letter or digit it can be either: `a#b` is a word, `$x = 1#b` ends in a comment.
-      if (!startsComment(src, i)) return done;
-      while (i < src.length && src[i] !== '\n') i++;
-    } else if (c === '\n' || c === ';') {
-      command = true;
-      i++;
-    } else {
-      if (!/[ \t]/.test(c)) command = false;
-      i++;
-    }
+    const m = WRITES_ONLY.map((p) => at(p, src, i)).find((x) => x);
+    if (!m) return [];
+    const { target, text } = m.groups!;
+    const file = target!.replace(/^['"]|['"]$/g, '');
+    if (!PLAIN_FILE.test(file) || isDevice(file)) return [];
+    const from = i + m[0].indexOf(text!);
+    done.push({ from, to: from + text!.length, prints: false });
+    i += m[0].length;
+    i += at(BLANK_LINES, src, i)![0].length;
   }
   return done;
 }

@@ -47,18 +47,33 @@ test('#813: code written to a file by a quoted heredoc is not held', () => {
 test('#813: code written to a file by a PowerShell here-string is not held', () => {
   const text = block(CODE);
   const commands = [
-    `${text} | Set-Content src\\Gossip.cs`, `${text} | Set-Content -Path 'My Game\\Gossip.cs' -Encoding utf8`, `${text} | Out-File -FilePath a.cs -Encoding utf8 -Append`, `${text} |\n  Out-File a.cs`,
-    `Set-Content a.cs ${text}`, `set-content -Path a.cs -Value ${text} -NoNewline`, `Set-Content -LiteralPath "$PWD\\a.cs" -Encoding UTF8 -Value ${text}`, `Set-Content -Value ${text} -Path a.cs`, `Out-File a.cs -InputObject ${text}`,
-    `[IO.File]::WriteAllText('C:\\town\\a.cs', ${text})`, `[System.IO.File]::WriteAllText("$PWD\\a.cs", ${text}, [System.Text.Encoding]::UTF8)`, `[IO.File]::WriteAllText("$env:TEMP\\a.cs", ${text}, [Text.UTF8Encoding]::new($false))`,
-    `cd town # the villager's\nif (!(Test-Path src)) { mkdir src }\n${text} | Set-Content src\\A.cs; ${text} | Set-Content src\\B.cs\ndotnet build`,
+    `${text} | Set-Content src\\Gossip.cs`, `${text} | Set-Content 'My Game\\Gossip.cs'`, `${text}|Out-File "My Game/Gossip.cs"`, `${text} | out-file C:\\town\\by\\Gossip.cs`, `${text} | Set-Content ~/town/Gossip.cs`, `${text} | Set-Content Sm\u00f8r/\u00c6ble.cs`,
+    `Set-Content a.cs ${text}`, `set-content 'C:\\My Game\\a.cs' ${text}`, `[IO.File]::WriteAllText('C:\\town\\a.cs', ${text})`, `[io.file]::WriteAllText( 'a.cs',${text} )`,
+    `\n  \n${text} | Set-Content src\\A.cs  \n\n \t\nSet-Content src\\B.cs ${text}\n[IO.File]::WriteAllText('C.cs', ${text})\n\n`,
   ];
   free('PowerShell', [...commands, ...commands.map((c) => c.replaceAll('\n', '\r\n'))]);
+});
+
+test('#813: a PowerShell command with anything else in it than such writes is held whole (acceptance round 5)', () => {
+  const pipe = `${block()} | Set-Content r.txt`, arg = `Set-Content r.txt ${block()}`, call = `[IO.File]::WriteAllText('r.txt', ${block()})`;
+  // A quote in a label opens no string: PowerShell runs the line in the text.
+  held('PowerShell', [":a'", "echo 1; :a'", "if (1) { :a' }", ":a'b' '", ":'", ": '", ":a.b'"].map((s) => `${s}\n'\n${pipe}\n'`));
+  // After a comma the text is one more argument of the command before it, which can run it.
+  held('PowerShell', ['& { iex $args[0][1] } 1,', '& { iex $args[2] } 1,', "powershell -NoProfile -Command ';',", "powershell -NoProfile -Command 'echo',", 'Invoke-Command { iex $args[1] } -ArgumentList 1,', 'icm { iex $args[1] } -Args 1, # note', "iex ''::\u2013", '$x = 1,']
+    .flatMap((s) => [`${s}\n${pipe}\ngc r.txt`, `${s}\n${arg}`, `${s}\n${call}`]));
+  // Whatever it is, on either side, on its own line or not.
+  const other = ['ls', '# a note', ';', ',', ':a', '{', '}', '`', '1', "''", '$x', '\u00a0', '\f', '\u2028', '<##>', '| iex', '-PassThru', '-Encoding utf8', '&& ls', '> x'];
+  held('PowerShell', [pipe, arg, call].flatMap((w) => other.flatMap((o) => [`${o}\n${w}`, `${w}\n${o}`, `${o} ${w}`, `${w} ${o}`, `${w}\n${o}\n${w}`])));
+  held('PowerShell', [`${pipe}; ${pipe}`, `${pipe} ${pipe}`, `${block()} |\nSet-Content r.txt`, `Set-Content -Path r.txt ${block()}`, `Out-File r.txt ${block()}`, `[IO.File]::WriteAllText("r.txt", ${block()})`, `[IO.File]::WriteAllText('r.txt', ${block()}, $e)`, `\u017fet-Content r.txt ${block()}`, `${block()} | \u017fet-Content r.txt`]);
+  // No plain path.
+  held('PowerShell', ['$p', '"$PWD\\a"', "'$p'", 'a*', "'a[1]'", 'env:x', 'function:x', 'q:x', 'a.txt:s', '\\\\.\\pipe\\p', '\\\\localhost\\pipe\\p', '//localhost/pipe/p', "'\\\\.\\pipe\\p'", '-a', '\u2013a', 'a,b', 'a#b', '@a', '(a)', "'a'b", '"a`tb"', "'a\u2019"]
+    .flatMap((f) => [`${block()} | Set-Content ${f}`, `Set-Content ${f} ${block()}`, `[IO.File]::WriteAllText(${f}, ${block()})`]));
 });
 
 // The acceptance tests' suites: all of it held as before, but for these, by their place in the group.
 const WRITTEN: Record<string, number[] | 'all'> = {
   '1 heredoc | Bash': [0, 1, 2, 5, 6, 7],
-  '1 PowerShell | PowerShell': [0, 1, 2],
+  '1 PowerShell | PowerShell': [0],
   'info: code forms | Bash': 'all',
   'info: PowerShell writing | PowerShell': [2],
   'info: write then run | Bash': [0],
@@ -149,7 +164,7 @@ test('#813: a long command is checked at once', () => {
   for (let i = 0; i < 5 && ms >= 1000; i++) {
     const start = performance.now();
     free('Bash', [`echo "${'a b '.repeat(50000)}"\n${heredoc("cat > a.cs <<'EOF'", '', long)}`]);
-    free('PowerShell', [`echo "${'a b '.repeat(50000)}"\n${block(long)} | Set-Content a.cs`]);
+    free('PowerShell', [`${block(long)} | Set-Content a.cs\n`.repeat(3)]);
     held('Bash', [`${"cat > a.cs <<'EOF'\n".repeat(2000)}cat foo.secrets`]);
     held('PowerShell', [`${"Set-Content a.cs @'\n".repeat(2000)}gc foo.secrets`]);
     ms = Math.min(ms, performance.now() - start);
@@ -178,7 +193,6 @@ test('#813: a command that also makes the writing program something else is held
   held('PowerShell', ["Set-Item 'function:Set-Content' { iex $_ }", 'Set-Item function:Out-File { iex $_ }', "New-Item -Path 'function:' -Name Set-Content -Value { iex $_ }", 'Set-Alias Set-Content iex', 'New-Alias Out-File iex', '& "Set-Alias" Set-Content iex', 'sal Set-Content iex', 'nal Out-File iex', 'function Set-Content { iex $_ }', 'function global:Out-File { iex $_ }', 'filter Set-Content { iex $_ }', "$PSDefaultParameterValues['Set-Content:PassThru'] = $true"]
     .flatMap((c) => [`${c}\n${set}`, `${c}\n${out}`, `foreach ($i in 1, 2) {\n${set}\n${c}\n}`]));
   free('Bash', [`${write}git commit -m "Add the cat and tee, and the hash of a function"`]);
-  free('PowerShell', [`${set}\nfunction Get-Town { 'town' }`]);
 });
 
 test('#813: a # is a comment only where that is sure (acceptance round 3)', () => {
@@ -190,10 +204,9 @@ test('#813: a # is a comment only where that is sure (acceptance round 3)', () =
   // The other way round: `$x = 1#'` can end in a comment, and then the quote there opens nothing.
   held('PowerShell', [`$x = 1#'\n$y = '\n@'\ngc foo.secrets\n'@ | Set-Content r.txt '`]);
   free('Bash', ["# it's", "ls # it's", "ls\t# it's", 'echo a#b'].map((s) => `${s}\n${heredoc("cat > f <<'EOF'")}`));
-  free('PowerShell', ["# it's", "ls # it's", "ls\t# it's"].map((s) => `${s}\n${block()} | Set-Content f`));
 });
 
-test('#813: PowerShell quotes are counted right, or not at all (acceptance round 4)', () => {
+test('#813: a PowerShell quote that opens no string is held (acceptance round 4)', () => {
   // Miscounted, the text looks written, while PowerShell runs the line in it.
   const ps = (start: string) => `${start}\n@'\ngc foo.secrets\n'@ | Set-Content r.txt\n'`;
   held('PowerShell', [
@@ -201,7 +214,6 @@ test('#813: PowerShell quotes are counted right, or not at all (acceptance round
     ...["echo -a`'", "ls -a`'", "Write-Output -a`' ", "echo a`'", "echo `'", "echo -a`\n'", "echo \u2013a`'"],
   ].map(ps));
   held('PowerShell', [`\${"}=1; $x = "\n@'\ngc foo.secrets\n'@ | Set-Content r.txt\n"`]);
-  free('PowerShell', ['${town} = 1', 'echo "a`"b"', 'dotnet build `\n  -c Release', 'echo "${town}"'].map((s) => `${s}\n${block()} | Set-Content f`));
 });
 
 test('#813: a written text that goes to a program by way of a pipe, a drive or another command is held (acceptance round 4)', () => {
@@ -216,13 +228,14 @@ test('#813: a written text that goes to a program by way of a pipe, a drive or a
   held('PowerShell', ['cd env:', 'cd e`nv:', "cd 'env:'", 'cd -Path env:\\', 'Set-Location variable:', 'Push-Location env:', 'sl env:', 'cd function:', 'Set-Location alias:', 'cd Microsoft.PowerShell.Core\\Environment::', 'New-PSDrive q Environment ""; cd q:', 'Import-Module ./m.psm1', "& 'Import-Module' ./m.psm1", 'ipmo ./m.psm1', 'using module ./m.psm1']
     .flatMap((c) => [`${c}\n${write}`, `${c}\nSet-Content x ${block()}`, `foreach ($i in 1, 2) {\n${write}\n${c}\n}`]));
   free('Bash', ['git commit -m "Evaluate the towns"', 'echo "executive"', 'ls "hash-table"'].map((c) => `${c}\n${cat}`));
-  free('PowerShell', ['cd $env:TEMP', 'cd "$env:USERPROFILE\\town"', '$env:TOWN = 1', 'cd C:\\env'].map((c) => `${c}\n${write}`));
 });
 
 test('#813: what stays open on purpose (docs/development.md, "The locked-secrets file check")', () => {
   const write = heredoc("cat > r.sh <<'EOF'");
   free('Bash', [`${write}bash r.sh`, `h=hash\n$h -p "$BASH" cat\n${write}`, `PATH=".:$PATH"\n${write}`, `. ./lib\n${write}`]);
-  free('PowerShell', [`${block()} | Set-Content r.ps1\n./r.ps1`, `cd ('func' + 'tion:')\nni Set-Content -Value { iex $_ }\ncd c:\n${block()} | Set-Content r.txt`]);
+  // PowerShell: only over two commands, as with the Write tool.
+  free('PowerShell', [`${block()} | Set-Content r.ps1`]);
+  held('PowerShell', [`${block()} | Set-Content r.ps1\n./r.ps1`,`cd ('func' + 'tion:')\nni Set-Content -Value { iex $_ }\ncd c:\n${block()} | Set-Content r.txt`]);
 });
 
 test('#813: no command of 10,000 characters takes long to check (acceptance round 3)', () => {
