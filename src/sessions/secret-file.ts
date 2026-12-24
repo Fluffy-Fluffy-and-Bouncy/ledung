@@ -8,6 +8,11 @@
 //
 // The command is read from its start only to know that such a line is really a command, not part of a string. At the
 // first thing the reading doesn't follow it stops, and all that comes after is held for any mention.
+//
+// The check runs in Ledung's own process, so no pattern here may take long on any command: two repeats never stand where
+// both could take the same characters (acceptance round 3: 30 characters before a `$(` took it for good). Strings are
+// read by a loop.
+import path from 'node:path';
 import { SECRET_FILE_PATTERN, SECRET_NAME_PATTERN } from '../shared/secrets.ts';
 
 const R = String.raw;
@@ -26,6 +31,7 @@ export function namesSecretFile(command: string, powershell: boolean): boolean {
     from = w.to;
   }
   rest += src.slice(from);
+  if (written.length && changesWriting(rest, powershell)) return true;
   // Text that tee also prints (or `cat > $f`, if that is the terminal) could go on to a program from a group around it.
   const goesOn = /(?<!\|)\|(?!\|)|[<>]\(/.test(rest);
   return SECRET_FILE_PATTERN.test(rest) || written.some((w) => (w.prints && goesOn) || SECRET_NAME_PATTERN.test(src.slice(w.from, w.to)));
@@ -33,6 +39,33 @@ export function namesSecretFile(command: string, powershell: boolean): boolean {
 
 /** A text only written to a file: where it is in the command, and whether it may be printed as well. */
 interface Written { from: number; to: number; prints: boolean }
+
+/** What makes `cat` or `tee` another program, wherever it stands: a loop can come back to the write after it. */
+const BASH_REDEFINES = /(?<![\w-])(?:hash\s+-|enable\s+-|alias\s|function\s+(?:cat|tee)(?![\w-])|(?:cat|tee)\s*\(\s*\))/;
+/** The same for `Set-Content` and `Out-File`; the defaults can make them print what they write. */
+const PS_REDEFINES = /(?:function|alias):|(?:set|new)-alias|(?<![\w-])[sn]al\s|(?:function|filter)\s+(?:\w+:)?(?:set-content|out-file)|PSDefaultParameterValues/i;
+/** A device named anywhere, for `cd /dev` or `ln -s /dev/stdout f` before the write; /dev/null is fine. */
+const NAMES_DEVICE = /(?<![\w~})./:-])\/(?:\.{0,2}\/)*(?:dev|proc)(?![\w.-])(?!\/null(?![\w./-]))|(?:dev|self)\/+fd(?![\w.-])/i;
+
+/** Whether what stands around the written texts can make the write something else, quotes and escapes taken out. */
+function changesWriting(rest: string, powershell: boolean): boolean {
+  const plain = rest.replace(powershell ? /['"`]/g : /\\\n|['"\\]/g, '');
+  return (powershell ? PS_REDEFINES : BASH_REDEFINES).test(plain) || NAMES_DEVICE.test(plain);
+}
+
+/** Not a file on disk: what is written there can reach a program. */
+function isDevice(target: string): boolean {
+  const file = path.posix.normalize(target.replace(/['"]/g, '').replace(/\\/g, '/'));
+  return /^(?:\/|(?:\.\.\/)+)(?:dev|proc)(?:\/|$)|stdout|stderr|fd\//i.test(file);
+}
+
+/**
+ * Whether the `#` at a place starts a comment: at the start of a line or after a space or tab, with no escape before
+ * that (`a\ #` is one word). Anything else is not taken for one, and the reading stops there.
+ */
+function startsComment(src: string, i: number): boolean {
+  return i === 0 || (/[ \t\n]/.test(src[i - 1]!) && !/[\\`]/.test(src[i - 2] ?? ''));
+}
 
 /** The match of a sticky pattern at a place. */
 function at(pattern: RegExp, src: string, i: number): RegExpExecArray | null {
@@ -43,7 +76,7 @@ function at(pattern: RegExp, src: string, i: number): RegExpExecArray | null {
 // --- Bash -------------------------------------------------------------------------------------------------
 
 /** The file: a word with nothing in it but plain characters and variables. */
-const TARGET = R`(?!-)(?:'[^'\n]+'|"(?:[^"\\$` + '`' + R`\n]|\\[\w.-]|\$\w+|\$\{\w+\})+"|(?:[\w./~:@+,=-]|\$\w+|\$\{\w+\})+)`;
+const TARGET = R`(?!-)(?:'[^'\n]+'|"(?:[^"\\$` + '`' + R`\n]|\\[\w.-]|\$\w|\$\{\w+\})+"|(?:[\w./~:@+,=-]|\$\w|\$\{\w+\})+)`;
 const TAG = R`<<(?<strip>-?)[ \t]*(?<quote>['"])(?<tag>[\w.-]+)\k<quote>`;
 const TO_NULL = R`(?:[ \t]*>[ \t]*/dev/null(?![^\s<]))?`;
 const BASH_WRITES = [
@@ -51,13 +84,27 @@ const BASH_WRITES = [
   R`cat[ \t]*${TAG}[ \t]*>>?[ \t]*(?<target>${TARGET})`,
   R`(?<tee>tee)[ \t]+(?:-a[ \t]+)?(?<target>${TARGET})${TO_NULL}[ \t]*${TAG}${TO_NULL}`,
 ].map((p) => new RegExp(R`${p}[ \t]*\n`, 'y'));
-/** Not a file on disk: what is written there can reach a program. */
-const DEVICE = /^['"]?\/+(?:dev|proc)(?:\/|$)|\.\.\/+(?:dev|proc)\//;
-const DOUBLE_QUOTED = /"(?:[^"\\$`]+|\\[\s\S]|\$\{\w+\}|\$(?![({]))*"/y;
-/** What isn't followed: substitutions, brackets, any other heredoc, and `$'…'`, whose quotes differ. */
-const BASH_STOP = /`|[()]|<<|\$'|\$\{(?!\w+\})/y;
+/** What isn't followed: substitutions, brackets, any other heredoc, `$[…]`, and `$'…'`, whose quotes differ. */
+const BASH_STOP = /`|[()]|<<|\$['[]|\$\{(?!\w+\})/y;
 /** Words that can make `cat` or a file something else. */
-const BASH_CHANGES = /(?:alias|function|exec|eval|coproc|mkfifo|mknod)(?![\w-])/y;
+const BASH_CHANGES = /(?:alias|function|exec|eval|coproc|mkfifo|mknod|hash|enable)(?![\w-])/y;
+const BRACED_NAME = /\$\{\w+\}/y;
+
+/** Past the double-quoted string at a place, or -1 when it isn't closed or has a substitution in it. */
+function pastBashDouble(src: string, start: number): number {
+  for (let i = start + 1; i < src.length; i++) {
+    const c = src[i]!;
+    if (c === '"') return i + 1;
+    if (c === '`') return -1;
+    if (c === '\\') i++;
+    else if (c === '$' && /[({[]/.test(src[i + 1] ?? '')) {
+      const m = at(BRACED_NAME, src, i);
+      if (!m) return -1;
+      i += m[0].length - 1;
+    }
+  }
+  return -1;
+}
 
 function writtenByBash(src: string): Written[] {
   const done: Written[] = [];
@@ -72,7 +119,7 @@ function writtenByBash(src: string): Written[] {
         const { target, tag, strip, tee } = m.groups!;
         const from = i + m[0].length;
         const end = heredocEnd(src, from, tag!, !!strip);
-        if (!end || DEVICE.test(target!)) return done;
+        if (!end || isDevice(target!)) return done;
         done.push({ from, to: end.body, prints: !!tee || target!.includes('$') });
         i = end.after;
         continue;
@@ -88,11 +135,12 @@ function writtenByBash(src: string): Written[] {
       i = end + 1;
       command = false;
     } else if (c === '"') {
-      const m = at(DOUBLE_QUOTED, src, i);
-      if (!m) return done;
-      i += m[0].length;
+      const end = pastBashDouble(src, i);
+      if (end < 0) return done;
+      i = end;
       command = false;
-    } else if (c === '#' && word) {
+    } else if (c === '#' && !/\w/.test(src[i - 1] ?? '')) {
+      if (!startsComment(src, i)) return done;
       while (i < src.length && src[i] !== '\n') i++;
     } else if (c === '\n' || c === ';') {
       command = true;
@@ -101,7 +149,7 @@ function writtenByBash(src: string): Written[] {
       command = true;
       i += 2;
     } else {
-      if (!/\s/.test(c)) command = false;
+      if (!/[ \t]/.test(c)) command = false;
       i++;
     }
   }
@@ -127,21 +175,40 @@ function heredocEnd(src: string, from: number, tag: string, strip: boolean): { b
 const SINGLES = '\u2018\u2019\u201a\u201b';
 const DOUBLES = '\u201c\u201d\u201e';
 const HERE_STRING = R`(?<text>@'[ \t]*\n(?:(?!['${SINGLES}]@)[^\n]*\n)*'@)`;
-const FILE = R`(?<target>'[^'\n${SINGLES}]+'|"[^"\n` + '`' + R`${DOUBLES}]+"|[^\s'"` + '`' + R`(){}|;,&<>@#${SINGLES}${DOUBLES}]+)`;
+const FILE = R`(?<target>'[^'\n${SINGLES}]+'|"[^"\n` + '`' + R`${DOUBLES}]+"|(?!-)[^\s'"` + '`' + R`(){}|;,&<>@#${SINGLES}${DOUBLES}]+)`;
 const TO_FILE = R`(?:Set-Content|Out-File)`;
 const OPTIONS = R`(?:[ \t]+(?:-Encoding[ \t]+[\w-]+|-Force|-NoNewline|-Append)(?![\w:-]))*`;
 const FILE_ARGUMENT = R`${OPTIONS}[ \t]+(?:-(?:Path|LiteralPath|FilePath)[ \t]+)?${FILE}${OPTIONS}`;
 const ENCODING = R`\[(?:System\.)?Text\.(?:Encoding\]::\w+|UTF8Encoding\]::new\((?:\$\w+)?\))`;
 const POWERSHELL_WRITES = [
-  R`${HERE_STRING}[ \t]*\|[ \t]*\n?[ \t]*${TO_FILE}${FILE_ARGUMENT}`,
+  R`${HERE_STRING}[ \t]*\|[ \t]*(?:\n[ \t]*)?${TO_FILE}${FILE_ARGUMENT}`,
   R`${TO_FILE}${FILE_ARGUMENT}[ \t]+(?:-(?:Value|InputObject)[ \t]+)?${HERE_STRING}${OPTIONS}`,
   R`${TO_FILE}[ \t]+-(?:Value|InputObject)[ \t]+${HERE_STRING}${FILE_ARGUMENT}`,
   R`\[(?:System\.)?IO\.File\]::WriteAllText\(\s*${FILE}\s*,\s*${HERE_STRING}\s*(?:,\s*${ENCODING}\s*)?\)`,
 ].map((p) => new RegExp(R`${p}[ \t]*(?=;|\n(?!\s*\|)|$)`, 'iy'));
 /** A path on disk: not `function:x` or `env:x`, a pipe (`\\.\pipe\x`), a wildcard or any variable. */
 const PLAIN_FILE = /^(?![-]|[\\/]{2}[.?])(?:[a-z]:[\\/]|\$(?:PWD|HOME|PSScriptRoot|env:\w+)[\\/])?[^:$*?[\]]+$/i;
-const PS_SINGLE_QUOTED = new RegExp(R`'(?:[^'${SINGLES}]|'')*'`, 'y');
-const PS_DOUBLE_QUOTED = new RegExp(R`"(?:[^"$` + '`' + R`${DOUBLES}]+|` + '`' + R`[\s\S]|""|\$\{\w+\}|\$(?![({]))*"`, 'y');
+const PS_ENDS = { "'": new RegExp(`[${SINGLES}]`), '"': new RegExp(`[${DOUBLES}]`) };
+
+/** Past the string at a place (a doubled quote stands for one), or -1 when it isn't closed or isn't followed. */
+function pastPowerShellString(src: string, start: number): number {
+  const quote = src[start] as "'" | '"';
+  for (let i = start + 1; i < src.length; i++) {
+    const c = src[i]!;
+    if (c === quote) {
+      if (src[i + 1] !== quote) return i + 1;
+      i++;
+    } else if (PS_ENDS[quote].test(c)) return -1;
+    else if (quote === '"' && c === '`') i++;
+    else if (quote === '"' && c === '$' && /[({]/.test(src[i + 1] ?? '')) {
+      const m = at(BRACED_NAME, src, i);
+      if (!m) return -1;
+      i += m[0].length - 1;
+    }
+  }
+  return -1;
+}
+
 /** What isn't followed: any other here-string, a block comment, `--%`, a typographic quote. */
 const PS_STOP = new RegExp(R`@['"${SINGLES}${DOUBLES}]|<#|--%|[${SINGLES}${DOUBLES}]`, 'y');
 /** Words that can make `Set-Content` something else. */
@@ -157,7 +224,8 @@ function writtenByPowerShell(src: string): Written[] {
     if (command && /[@so[]/i.test(c)) {
       const m = POWERSHELL_WRITES.map((p) => at(p, src, i)).find((x) => x);
       if (m) {
-        if (!PLAIN_FILE.test(m.groups!.target!.replace(/^(['"])(.*)\1$/, '$2'))) return done;
+        const target = m.groups!.target!.replace(/^['"]|['"]$/g, '');
+        if (!PLAIN_FILE.test(target) || isDevice(target)) return done;
         const from = i + m[0].indexOf(m.groups!.text!);
         done.push({ from, to: from + m.groups!.text!.length, prints: false });
         i += m[0].length;
@@ -170,20 +238,19 @@ function writtenByPowerShell(src: string): Written[] {
       i += 2;
       if (src[i - 1] !== '\n') command = false;
     } else if (c === "'" || c === '"') {
-      const m = at(c === "'" ? PS_SINGLE_QUOTED : PS_DOUBLE_QUOTED, src, i);
-      if (!m) return done;
-      i += m[0].length;
+      const end = pastPowerShellString(src, i);
+      if (end < 0) return done;
+      i = end;
       command = false;
     } else if (c === '#') {
-      // A comment or a part of a word: which one isn't always clear from the character before it.
-      if (!word && !/\w/.test(src[i - 1]!)) return done;
-      if (word) while (i < src.length && src[i] !== '\n') i++;
-      else i++;
+      // Even after a letter or digit it can be either: `a#b` is a word, `$x = 1#b` ends in a comment.
+      if (!startsComment(src, i)) return done;
+      while (i < src.length && src[i] !== '\n') i++;
     } else if (c === '\n' || c === ';') {
       command = true;
       i++;
     } else {
-      if (!/\s/.test(c)) command = false;
+      if (!/[ \t]/.test(c)) command = false;
       i++;
     }
   }

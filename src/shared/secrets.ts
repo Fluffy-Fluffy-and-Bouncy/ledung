@@ -139,7 +139,7 @@ export function suggestSecretName(before: string, value: string, taken: readonly
  */
 export const SECRET_FILE_PATTERN = /ledung-secrets|ledung-[0-9a-f]{8}-[0-9a-f-]{27}\.(?:env|secrets)\b|\.secrets\b|CLAUDE_ENV_FILE/i;
 /** Ledung's own names for them, held also in a text a command only writes to a file (src/sessions/secret-file.ts, issue #813). */
-export const SECRET_NAME_PATTERN = /ledung-secrets|ledung-[0-9a-f]{8}-[0-9a-f-]{27}\.(?:env|secrets)\b|ledung-[\w.-]*\.secrets\b|CLAUDE_ENV_FILE/i;
+export const SECRET_NAME_PATTERN = /ledung-secrets|ledung-[0-9a-f]{8}-[0-9a-f-]{27}\.(?:env|secrets)\b|ledung-(?:(?!ledung-)\S)*\.secrets\b|CLAUDE_ENV_FILE/i;
 /** The same files for the file viewer and the Files pane: only their folder and names, so a project's own *.secrets file still shows. */
 export const SECRET_RUNTIME_PATTERN = /ledung-secrets-[0-9a-f]{8}|ledung-[0-9a-f]{8}-[0-9a-f-]{27}\.(?:env|secrets)\b/i;
 export const SECRET_FILE_RULE = "Ledung's file of locked secrets, always yours to approve";
