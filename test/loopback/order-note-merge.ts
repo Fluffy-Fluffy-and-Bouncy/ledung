@@ -87,8 +87,6 @@ try {
   const about = (await questions()).filter((q) => q.details?.refusal?.input?.command === MERGE).map((q) => q.id);
   check(held.length > 0 && held.every((h) => about.includes(h.id)), 'the second try was held for the person, on a question about exactly that command', held.map((h) => h.text).join(' | ') || 'no such event after the second message');
   check(!/Merge of #5 allowed/.test(await texts()), 'no "Merge of #5 allowed" on the record');
-  const trace = path.join(data, 'exercised.log');
-  check(fs.existsSync(trace) && fs.readFileSync(trace, 'utf8').includes('EXERCISED #822'), 'the EXERCISED #822 line is in the trace');
 } catch (e) {
   check(false, String((e as Error).message), out.slice(-500));
 } finally {

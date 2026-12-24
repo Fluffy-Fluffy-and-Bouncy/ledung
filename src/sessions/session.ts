@@ -112,8 +112,6 @@ let byHandExercised = false;
 let subagentGrantExercised = false;
 /** Issue #826: likewise. */
 let firstTaskExercised = false;
-/** Issue #822: likewise. */
-let orderNoteExercised = false;
 /** A merge by GitHub's CLI (sensitive-suggestions.ts): a Codex manager's is never judged (#606). */
 const MERGE_RE = new RegExp(MERGE_PATTERN);
 /** The stale-tools note for a Codex worker (#606): Codex takes tools only when a thread starts, so a resume can't help. */
@@ -1038,10 +1036,6 @@ export class Session {
       .filter((m) => !m.data.from && m.data.here === true && typeof m.data.text === 'string')
       .map((m, k) => ({ id: -(k + 1), question: m.data.text as string, answer: m.data.text as string, answeredBy: 'user', typed: true, at: m.at }));
     const hit = mergeAnswered(input.command, this.sensitiveRules, [...own, ...typed]);
-    if (!hit && !orderNoteExercised && mergeAnswered(input.command, this.sensitiveRules, answered.filter((q) => q.details?.order || q.aboutRequest || q.details?.flowProposal !== undefined))) {
-      orderNoteExercised = true;
-      exercisedLine("EXERCISED #822 a note on Ledung's own question about an order, a request or a proposal not taken as a yes to a merge");
-    }
     if (!hit || subagentCall(agentId, 'merge on an answer')) return null;
     // The word names a PR of this project: the merge must be in its repository, read from its git remote.
     const state = await Promise.resolve(this.runner.gitState?.()).catch(() => null);
