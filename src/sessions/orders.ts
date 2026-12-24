@@ -7,9 +7,9 @@
 // command in the manager and in the session the order went to, which the classifier can't see past: on 2026-11-03 it
 // refused an ordered deploy in a session the manager started, because only the manager's transcript held the words.
 //
-// The page shows every order with its words and source, and the person can cancel it there. While they are away, an
-// order recorded during the away period runs only when away mode allows "ordered"; when the period ends, every order
-// from it that is not done asks whether it stays ("a failed goal/order couldnt stay forever", question #1278).
+// The page shows every order not finished with its words and source, and the person can cancel it there. While they are
+// away, an order recorded during the away period runs only when away mode allows "ordered"; when the period ends, every
+// order from it that is not done asks whether it stays ("a failed goal/order couldnt stay forever", question #1278).
 //
 // A manager's question can also show the exact commands itself (order_command, order_commands; issue #815): the person's
 // one Confirm order puts each they left ticked in force at once, in the manager that asked, with no session to carry
@@ -23,7 +23,7 @@ import { words as plainWords } from './away.ts';
 
 /** How far back the person's words count: two days, as for a merge or a Settings action on their word. */
 export const WORDS_WINDOW_MS = 2 * 24 * 3600 * 1000;
-/** How long a finished order stays on the page. */
+/** How long a finished order is still sent to the page, which then leaves it out (issue #832). */
 export const SHOWN_FINISHED_MS = 24 * 3600 * 1000;
 
 /** The shells an order's command is for. */
@@ -437,7 +437,7 @@ export class Orders {
     this.o = o;
   }
 
-  /** What the page shows: everything not finished, and what finished in the last day. */
+  /** What the page is sent: everything not finished, and what finished in the last day. */
   list(now = Date.now()): OrderInfo[] {
     return this.o.store.ordersForPage(now - SHOWN_FINISHED_MS);
   }
@@ -574,7 +574,7 @@ export class Orders {
 
   /**
    * The end of an away period (issue #105, "After away"): every order recorded or run in it that is not done now waits
-   * on the person's word, asked first in Waiting for you: keep it or drop it. Done ones are shown as done on the page.
+   * on the person's word, asked first in Waiting for you: keep it or drop it.
    */
   settleAway(since: number, end: number, now = Date.now()): QuestionInfo[] {
     const asked: QuestionInfo[] = [];
