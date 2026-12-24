@@ -78,6 +78,7 @@ let keepQuestion = 0;
 /** Ledung's question to confirm a proposed order, and a manager's question carrying an order's exact command (#105). */
 let confirmQuestion = 0;
 let orderCommandQuestion = 0;
+let orderCommandsQuestion = 0;
 let managerQuestion = 0;
 let managerRequest = 0;
 let paneStore: Store;
@@ -184,6 +185,10 @@ before(async () => {
   const oq = store.createQuestion({ sessionId: 's1', question: 'deploy?', options: ['Yes', 'No'], addressedTo: 'user', details: { orderCommand: { command: 'scripts/deploy.sh', match: 'exact', confirm: 'Yes' } } });
   store.withdrawQuestion(oq.id, 'test');
   orderCommandQuestion = oq.id;
+  // Several commands on one question (issue #815).
+  const os815 = store.createQuestion({ sessionId: 's1', question: 'tonight?', options: ['No', 'Confirm order'], addressedTo: 'user', details: { orderCommands: { confirm: 'Confirm order', list: [{ command: 'scripts/deploy.sh', match: 'exact', until: 'once' }] } } });
+  store.withdrawQuestion(os815.id, 'test');
+  orderCommandsQuestion = os815.id;
   // A manager and a question it asked, no longer open (#104 review, finding F1).
   store.createSession({ id: 'm1', project: 'p', runner: 'local', title: 'lead', parentId: null, permissionMode: 'default', role: 'manager' });
   const mq = store.createQuestion({ sessionId: 'm1', question: 'merge #1?', options: null, addressedTo: 'user' });
@@ -1581,6 +1586,7 @@ test("answering an order's keep-it question, whose Keep puts the order back in f
   // So do a proposed order's confirm and a question that carries an order's exact command (Ledung question #1290 "a").
   assert.equal((await change(`/api/questions/${confirmQuestion}/answer`, { answer: 'Confirm order' })).status, 403);
   assert.equal((await change(`/api/questions/${orderCommandQuestion}/answer`, { answer: 'Yes' })).status, 403);
+  assert.equal((await change(`/api/questions/${orderCommandsQuestion}/answer`, { answer: 'Confirm order' })).status, 403);
   // Another question of the same ordinary session needs only the cookie, as before.
   const plain = await change(`/api/questions/${questionAbout['perm-plain']}/answer`, answer);
   assert.equal(plain.status, 400);

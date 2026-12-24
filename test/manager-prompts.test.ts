@@ -13,6 +13,8 @@ import { Store } from '../src/store/store.ts';
 import { Management } from '../src/sessions/management.ts';
 import { Session } from '../src/sessions/session.ts';
 import { Away } from '../src/sessions/away.ts';
+import { Orders } from '../src/sessions/orders.ts';
+import { askedQuestion } from '../src/sessions/tools.ts';
 import { recordAllowAlways, refusalAnswerText } from '../src/sessions/refusals.ts';
 
 const clock = (ms: number) => { const d = new Date(ms); return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`; };
@@ -39,11 +41,12 @@ function setup() {
     ensureManager: async () => { throw new Error('not used'); },
   });
   const away = new Away(store, () => {});
+  const orders = new Orders({ store, userName: 'Martin', publish: () => {}, tierOf: () => undefined, tell: () => {} });
   const make = (id: string, role: 'manager' | undefined, parentId: string | null) => {
     store.createSession({ id, project: 'p', runner: 'local', title: role ? 'Manager: p' : 'Worker', parentId, permissionMode: 'default', ...(role ? { role } : {}) });
     const pushed: string[] = [];
     const session = new Session({
-      info: store.getSession(id)!, store, publish: () => {}, userName: 'Martin', management, away, devShip: null,
+      info: store.getSession(id)!, store, publish: () => {}, userName: 'Martin', management, away, orders, devShip: null,
       runner: { cwd: '.', currentBranch: async () => null } as never,
       sensitive: { commandPatterns: [String.raw`\bgh\s+pr\s+merge\b`], pathPatterns: ['secrets/'], mcpTools: [PROD] },
       gate: { mayStart: () => true, started: () => {}, ended: () => {} },
@@ -72,7 +75,7 @@ function setup() {
   const worker = make('w', undefined, 'mgr');
   const asked = () => store.listQuestions(100).filter((q) => q.details?.refusal?.held === 'prompt');
   const settle = <T>(p: Promise<T>) => Promise.race([p, new Promise<'waiting'>((r) => setTimeout(() => r('waiting'), 50))]);
-  return { store, away, mgr, worker, asked, settle };
+  return { store, away, orders, mgr, worker, asked, settle };
 }
 
 const msg = (r: Result | 'waiting') => (r === 'waiting' ? '' : r.message ?? '');
@@ -380,4 +383,39 @@ test('#816: Allow once on a sensitive non-shell call that comes with no hook bef
   assert.equal(await call('2'), 'allow');
   assert.equal(await call('3'), 'deny');
   assert.equal(t.asked().length, 2, 'the third is a new question');
+});
+
+// --- With orders (issue #815) ----------------------------------------------------------------------------
+
+test('#815 with #816: a confirmed command runs unasked, also when Claude Code asks for it again; any other call is a question, and its answer puts no order in force', async () => {
+  const t = setup();
+  const a = askedQuestion({ question: 'Tonight?', options: ['Not yet', 'Ask me later'], order_commands: [{ command: 'npm run ship' }, { command: 'npm run docs' }] });
+  const q = t.store.createQuestion({ sessionId: 'mgr', question: a.question, options: a.options, addressedTo: 'user', details: a.details });
+  t.store.answerQuestion(q.id, 'Confirm order', 'user', null, true);
+  t.orders.answered(t.store.getQuestion(q.id)!);
+  const [ship] = t.store.ordersFromQuestion(q.id);
+  assert.equal(ship!.command, 'npm run ship');
+
+  assert.equal((await t.mgr.hook('Bash', { command: 'npm run ship' }, 'o1')).decision, 'allow', 'the order');
+  // Claude Code's own checks may still bring it to the permission step: allowed on the order, not asked.
+  assert.deepEqual(await t.settle(t.mgr.call('Bash', { command: 'npm run ship' }, { toolUseID: 'o1' })), { behavior: 'allow', updatedInput: { command: 'npm run ship' } });
+  assert.equal(t.asked().length, 0);
+  // The order covers its command only: not its network access under the same id, nor another command.
+  assert.equal((await t.settle(t.mgr.call(NET, { host: 'example.com' }, { toolUseID: 'o1' })) as Result).behavior, 'deny');
+  assert.equal((await t.settle(t.mgr.call('Bash', NOTE, { toolUseID: 'n1' })) as Result).behavior, 'deny');
+  assert.equal(t.asked().length, 2);
+
+  // Allow once beside the orders: it works as ever, gives no order, and the manager is not told that it allows nothing.
+  const note = t.asked().find((x) => x.details!.refusal!.toolName === 'Bash')!;
+  t.store.answerQuestion(note.id, 'Allow once', 'user', null, true);
+  t.orders.answered(t.store.getQuestion(note.id)!);
+  assert.equal(t.store.ordersFromQuestion(note.id).length, 0);
+  t.mgr.turnEnds();
+  const got = t.store.listMessages('mgr', { limit: 50 }).filter((m) => m.kind === 'user').map((m) => `${m.data.text}\n${m.data.context ?? ''}`).join('\n');
+  // The premise: the confirmed question's answer does carry the line about orders.
+  assert.match(got, /Ledung put 2 orders in force/);
+  assert.match(got, /Martin allowed, once, the call Ledung asked them about/);
+  assert.doesNotMatch(got, new RegExp(`question #${note.id} puts no order in force`));
+  assert.equal((await t.mgr.hook('Bash', NOTE, 'n2')).decision, 'allow', 'the exact retry');
+  assert.equal((await t.mgr.hook('Bash', { command: 'npm run docs' }, 'o2')).decision, 'allow', 'the other order still stands');
 });

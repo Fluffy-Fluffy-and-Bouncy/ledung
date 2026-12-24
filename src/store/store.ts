@@ -1476,7 +1476,12 @@ export class Store {
     return r ? Number(r.id) : undefined;
   }
 
-  /** The session an order went to, once start_session has made it. */
+  /** Every order a question's answer is the source of: one per command it confirmed (issue #815). */
+  ordersFromQuestion(questionId: number): OrderInfo[] {
+    return (this.db.prepare(`${ORDERS} WHERE o.source_kind = 'question' AND o.source_ref = ? ORDER BY o.id`).all(questionId) as Record<string, any>[]).map(toOrder);
+  }
+
+  /** The session an order went to, once start_session has made it, or it was handed on (issue #815). */
   setOrderSession(id: number, sessionId: string): void {
     this.db.prepare('UPDATE orders SET session_id = ? WHERE id = ?').run(sessionId, id);
   }

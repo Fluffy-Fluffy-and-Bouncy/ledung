@@ -1,4 +1,5 @@
 // Ledung's HTTP server: the page, the API, and the live connection that pushes updates to the page.
+import { askedOrders } from '../shared/questions.ts';
 import type { PaneFolderKey } from '../shared/files-pane.ts';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -2989,8 +2990,8 @@ export class LedungServer {
         // A sensitive one is signed for itself; else, to a manager, the page key alone (issue #192). Ledung's question
         // about a refused call too: its Allow once lets that call through, past the sensitive list (issue #104, review finding 1).
         // A question about an order (issue #105) as well: Confirm or Keep puts the person's order in force; so does the
-        // confirm option of a question that showed the exact command (order_command, Ledung question #1290 "a").
-        if ((about && store.getPermission(about)?.sensitive) || question?.details?.refusal || question?.details?.order || question?.details?.orderCommand) await this.requirePage(req, url);
+        // confirm option of a question that showed the exact command (order_command, Ledung question #1290 "a"; order_commands, issue #815).
+        if ((about && store.getPermission(about)?.sensitive) || question?.details?.refusal || question?.details?.order || askedOrders(question?.details)) await this.requirePage(req, url);
         else this.requirePageForManager(req, question?.sessionId);
         const body = await readJson(req);
         // A request page's answer comes as its parts (issue #502); Ledung writes the text from them.

@@ -36,7 +36,7 @@ import type { ComputerInfo } from '../shared/computers.ts';
 import { USAGE_REPO, type UsagePublishChange, type UsagePublishView } from '../shared/published-usage.ts';
 import { stateFor } from './elapsed.ts';
 import { refusalAnswerText, refusalOf } from './refusals.ts';
-import { keepAnswerText, orderPreamble, orderRecorded, type Orders, type OrderSpec } from './orders.ts';
+import { answerOrdersText, keepAnswerText, orderPreamble, orderRecorded, type Orders, type OrderSpec } from './orders.ts';
 import type { OrderInfo } from '../shared/orders.ts';
 import { formatWorkHistory, workHistory } from '../usage/work-history.ts';
 import { waitingForYou } from './waiting-tool.ts';
@@ -2341,6 +2341,8 @@ export function buildDelivery(
   inbox: { text: string; source?: string }[],
   titleOf: (id: string) => string,
   orderOf: (id: number) => OrderInfo | undefined = () => undefined,
+  /** The orders a manager's answered question put in force (issue #815); null for a session, which gives no orders. */
+  ordersFrom: (q: QuestionInfo) => OrderInfo[] | null = () => null,
 ): Delivery {
   const userParts: string[] = [];
   const context: string[] = [];
@@ -2361,6 +2363,8 @@ export function buildDelivery(
         `The answer to your question #${q.id} above is ${userName}'s own${q.forwardedFrom !== null ? ', passed on unchanged by your manager' : ''}. ` +
           `The question was:\n\n${q.question}`,
       );
+      const orders = q.aboutRequest || q.forwardedFrom !== null ? null : ordersFrom(q);
+      if (orders) context.push(answerOrdersText(q, orders, userName));
     } else {
       context.push(
         `Your manager "${titleOf(q.answeredBy ?? '')}" decided, under its standing grant, on your question #${q.id}: ${q.answer}\n` +
