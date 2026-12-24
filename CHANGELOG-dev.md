@@ -9,6 +9,10 @@ together, are in [CHANGELOG.md](CHANGELOG.md). Online: https://projectledung.com
 ([docs/changes/README.md](docs/changes/README.md)); `npm run publish:dev` and `npm run publish:public` fold them in
 here under the version they publish, and push the result to main.
 
+## v8.6 — 2026-12-24 23:51 CET
+- Waiting for you no longer shows orders that are done or dropped; they leave as soon as they end (#832)
+- Orders in force fold into one line at the bottom, such as "3 orders in force", which opens to show each with Cancel order; a refused order, or one that waits on your word, stays at the top (#832)
+
 ## v8.5 — 2026-12-24 22:24 CET
 - A new Claude Code session that ends its first turn without a word gets its message once more after a minute or two; if it still says nothing, its manager is told, or its chat says so (#826)
 - A manager is told when a new session has said nothing for 5 minutes in its first turn; the task is not sent again, as it may only be slow (#826)
