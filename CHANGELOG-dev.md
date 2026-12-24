@@ -9,6 +9,10 @@ together, are in [CHANGELOG.md](CHANGELOG.md). Online: https://projectledung.com
 ([docs/changes/README.md](docs/changes/README.md)); `npm run publish:dev` and `npm run publish:public` fold them in
 here under the version they publish, and push the result to main.
 
+## v8.5 — 2026-12-24 22:24 CET
+- A new Claude Code session that ends its first turn without a word gets its message once more after a minute or two; if it still says nothing, its manager is told, or its chat says so (#826)
+- A manager is told when a new session has said nothing for 5 minutes in its first turn; the task is not sent again, as it may only be slow (#826)
+
 ## v8.4 — 2026-12-24 20:27 CET
 - "Drop it", "Keep it" or "Confirm order" with a note that mentions merging no longer lets a merge run by itself: the answer covers only the order it is about, and the order's own number is never taken for a pull request's (#822)
 - The same goes for your words when you deny a permission request or answer a workflow proposal (#822)
