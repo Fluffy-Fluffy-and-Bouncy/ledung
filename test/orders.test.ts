@@ -959,7 +959,13 @@ test('#815: a yes in words allows nothing, and the manager is told so with the w
   const told = toldManager(t, yes);
   assert.match(told.context, /puts no order in force: a yes in words lets no command past auto mode/);
   assert.match(told.context, /ask with ask_user's order_commands/);
+  assert.match(told.userText, /Yes, all four, when their reviews and trial runs pass/);
   assert.doesNotMatch(told.userText, /order/, "Ledung's words are never the person's");
+  // Confirmed, but the away time ended before the answer went in: said as it is, not as run or cancelled.
+  t.goAway(['ordered']);
+  const late = askNight(t, CONFIRM, [{ command: DEPLOY }]);
+  t.away.end();
+  assert.match(toldManager(t, late.id).context, /None of the commands Simon confirmed in question #\d+ is in force now: order #1 is waiting on your word/);
   // The commands shown, but another option picked.
   assert.match(toldManager(t, askNight(t, 'Not tonight').id).context, /did not pick Ledung's "Confirm order", so none of the commands it showed is in force/);
   const session = buildDelivery('Simon', [t.store.getQuestion(yes)!], [], () => 'x', () => undefined, () => null);
@@ -1034,9 +1040,12 @@ test('#815: a single order_command, once confirmed, runs in the manager too, and
   t.orders.answered(t.store.getQuestion(a)!, null);
   assert.equal(await (await t.hooksOf('mgr')).decide(DEPLOY, 'a'), 'allow');
   const b = t.agreed(PUSH_MAIN);
+  // The page said once, so the manager can't make it more.
   t.orders.answered(t.store.getQuestion(b)!, null);
-  assert.match(await t.management.sendMessage('mgr', 'w0', 'Go.', { command: PUSH_MAIN, question: b, until: 'done' }), /Order #2 recorded/);
-  assert.equal(t.store.getOrder(2)!.until, 'done');
+  await assert.rejects(t.management.sendMessage('mgr', 'w0', 'Go.', { command: PUSH_MAIN, question: b, until: 'done' }), /confirmed order #2 as "until": "once"/);
+  t.orders.answered(t.store.getQuestion(b)!, null);
+  assert.match(await t.management.sendMessage('mgr', 'w0', 'Go.', { command: PUSH_MAIN, question: b }), /Order #2 recorded/);
+  assert.equal(t.store.getOrder(2)!.until, 'once');
   assert.equal(await (await t.hooksOf('w0')).decide(PUSH_MAIN, 'b'), 'allow');
 });
 

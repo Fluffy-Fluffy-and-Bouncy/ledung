@@ -670,7 +670,7 @@ export class Management {
       if (order) this.ctx.orders!.discard(order.id);
       throw new ManagementError(`The session could not start: ${s.endReason ?? 'unknown reason'}`);
     }
-    if (order) this.ctx.orders!.attach(order.id, s.id, order.until);
+    if (order) this.ctx.orders!.attach(order.id, s.id);
     const warning = this.ctx.profilesWarning?.(project);
     return `Started session "${s.title}" (${s.id}) in ${project}${s.workDir ? `, working in ${s.workDir}` : ''}, profile "${s.profile ?? 'full'}". Ledung wakes you when it asks a question, ends, or finishes a turn with nothing running.${order ? ` ${orderRecorded(order, this.ctx.userName)}` : ''}${warning ? ` Note: ${warning}` : ''}`;
   }

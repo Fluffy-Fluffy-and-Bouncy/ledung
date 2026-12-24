@@ -16,6 +16,8 @@ import { removeTemp } from '../temp.ts';
 const work = path.join(repo, '.test', 'order-commands-loopback');
 const PORT = Number(process.env.LEDUNG_TEST_PORT ?? 4396);
 const shots = process.env.SHOTS ? path.resolve(process.env.SHOTS) : null;
+// LEDUNG_TEST_MODE=auto: the manager under Claude Code's auto mode classifier, which an order must get past.
+const MODE = process.env.LEDUNG_TEST_MODE ?? 'default';
 type Tab = any;
 
 const COMMANDS = [
@@ -56,7 +58,7 @@ async function main(): Promise<void> {
   const ran = () => (fs.existsSync(path.join(project, 'ran.log')) ? fs.readFileSync(path.join(project, 'ran.log'), 'utf8') : '').trim().split('\n').filter(Boolean);
   fs.writeFileSync(path.join(work, 'config.json'), JSON.stringify({
     port: PORT, userName: 'Robin', remoteControl: false,
-    projects: [{ name: 'Orchard', runner: 'local', path: project, model: 'haiku', managerModel: 'haiku', permissionMode: 'default', sensitive: { commandPatterns: ['scripts/(publish|deploy)\\.sh'] } }],
+    projects: [{ name: 'Orchard', runner: 'local', path: project, model: 'haiku', managerModel: 'haiku', permissionMode: MODE, sensitive: { commandPatterns: ['scripts/deploy\\.sh'] } }],
   }, null, 2));
   const b = await browser();
   const child: ChildProcess = spawn(process.execPath, [path.join(repo, 'src', 'main.ts'), '--no-open'], {
@@ -107,6 +109,10 @@ async function main(): Promise<void> {
     const confirm = '.opt:has-text("Confirm order")';
     for (const i of [1, 2, 3, 4]) await phone.click(`.order-pick:nth-of-type(${i + 1}) input`).catch(() => {});
     const none = await phone.$$eval('.order-pick input', (els: HTMLInputElement[]) => els.filter((e) => e.checked).length);
+    await phone.click('.opt:has-text("Other answer")');
+    await phone.fill('.opts-block textarea', 'ok — Confirm order');
+    await phone.click('.send-bar button');
+    check(/pick the Confirm order option/.test(await phone.textContent('.send-bar') ?? ''), 'typed as an answer of their own, the confirm is not sent past the ticks');
     await phone.click(confirm);
     await phone.click('.send-bar button');
     check(none === 0 && /Tick at least one command/.test(await phone.textContent('.send-bar') ?? ''), 'with none ticked, Confirm order is not sent', `${none} ticked`);
@@ -134,6 +140,8 @@ async function main(): Promise<void> {
     check((await answered.$$eval('.order-pick', (els: HTMLElement[]) => els.map((e) => /not confirmed/.test(e.textContent ?? '')))).join() === 'false,false,true,false', 'the answered question shows which were confirmed');
     await shot(answered, '815-answered-1280-dark', true);
     await shot(queue, '815-orders-1280-dark', true);
+    const mode = ((await state()).sessions as any[]).find((s) => s.role === 'manager' && s.project === 'Orchard')?.permissionMode;
+    check(mode === MODE, `the manager ran in permission mode ${MODE}`, mode);
     check(out.includes('EXERCISED #815'), 'the EXERCISED #815 line is in the log');
   } finally {
     await b.close();

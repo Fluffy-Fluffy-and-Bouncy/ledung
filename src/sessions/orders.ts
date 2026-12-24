@@ -407,7 +407,12 @@ export function answerOrdersText(q: QuestionInfo, orders: readonly OrderInfo[], 
       ...(left ? [`${userName} left out ${left} of the ${asked.list.length} commands shown: ${left === 1 ? 'it is' : 'they are'} not allowed.`] : []),
     ].join('\n\n');
   }
-  if (asked && confirmedByAnswer(q, asked).length) return `The commands ${userName} confirmed in question #${q.id} are not in force any more: they have run, or ${userName} cancelled them on the page.`;
+  if (asked && confirmedByAnswer(q, asked).length) {
+    // None on record: a single order_command answered before Ledung put it in force by itself; it is given as it was then.
+    return orders.length
+      ? `None of the commands ${userName} confirmed in question #${q.id} is in force now: ${orders.map((o) => `order #${o.id} is ${statusText(o, userName)}`).join('; ')}.`
+      : `${userName} confirmed the command of question #${q.id}: give it with start_session or send_message (order, citing question ${q.id}) to put it in force.`;
+  }
   if (asked) return `${userName}'s answer to question #${q.id} did not pick Ledung's "${CONFIRM}", so none of the commands it showed is in force.`;
   return `${userName}'s answer to question #${q.id} puts no order in force: a yes in words lets no command past auto mode (a merge of a PR it says yes to is allowed as before). ` +
     `For commands you will run on it, ask with ask_user's order_commands, which shows ${userName} each exact command; one "${CONFIRM}" then allows them all.`;
@@ -457,7 +462,7 @@ export class Orders {
     const handed = this.confirmedOrder(managerId, spec, call, match);
     if (handed) {
       if ('error' in handed || !sessionId) return handed;
-      this.attach(handed.id, sessionId, handed.until, now);
+      this.attach(handed.id, sessionId, now);
       return this.o.store.getOrder(handed.id)!;
     }
     const attested = attest(this.o.store, managerId, { ...spec, ...call }, now);
@@ -477,8 +482,8 @@ export class Orders {
   /**
    * The order the person's answer to the manager's own question already put in force for this call (issue #815), to be
    * handed on to a session: the same order, so a once-order still runs once wherever it runs. Null: there is none that
-   * is still the manager's alone, and the order is attested as any other. How long it holds is what the person
-   * confirmed; a single order_command names none, so there the manager says it, as before.
+   * is still the manager's alone, and the order is attested as any other. How long it holds is what the page showed and
+   * the person confirmed, never the manager's to widen: a single order_command holds once.
    */
   private confirmedOrder(managerId: string, spec: OrderSpec, call: { tool: string | null; command: string }, match: 'exact' | 'pattern'): OrderInfo | { error: string } | null {
     if (spec.question === undefined || spec.typed !== undefined) return null;
@@ -488,15 +493,15 @@ export class Orders {
     if (!o) return null;
     if (!inForce(o)) return { error: `Order refused: order #${o.id}, which question #${spec.question} confirmed for this, is already ${statusText(o, this.o.userName)}; ask again for another.` };
     if (this.o.store.orderTaken(o.id)) return { error: `Order refused: order #${o.id}, which question #${spec.question} confirmed for this, is running in you now.` };
-    if (details!.orderCommands && spec.until !== undefined && spec.until !== o.until) {
-      return { error: `Order refused: ${this.o.userName} confirmed order #${o.id} as "until": "${o.until}"; give that, or ask again.` };
+    if (spec.until !== undefined && spec.until !== o.until) {
+      return { error: `Order refused: ${this.o.userName} confirmed order #${o.id} as "until": "${o.until}"; give that, or ask again with order_commands, which takes until.` };
     }
-    return { ...o, until: details!.orderCommands ? o.until : spec.until ?? o.until };
+    return o;
   }
 
   /** The session start_session made for the order; a proposed one is put to the person now that it has its session. */
-  attach(id: number, sessionId: string, until?: OrderInfo['until'], now = Date.now()): void {
-    this.o.store.setOrderSession(id, sessionId, until);
+  attach(id: number, sessionId: string, now = Date.now()): void {
+    this.o.store.setOrderSession(id, sessionId);
     const o = this.o.store.getOrder(id);
     if (o && proposed(o) && o.keepQuestion === null) this.askConfirm(o, now);
     this.changed();

@@ -690,6 +690,8 @@ function QuestionPage({ ctx, item, list, onAnswered }: { ctx: DeskContext; item:
     if (!open || busy) return;
     if (!sel) return setErr('Pick an option first.');
     if (sel === 'other' && !other.trim()) { setErr('Write your answer in the box first.'); document.querySelector<HTMLElement>('.opts-block textarea')?.focus(); return; }
+    // Typed, it would confirm every command, the unticked ones too: the ticks go only with the option itself.
+    if (sel === 'other' && orders && confirmedPlaces(other, orders.confirm, orders.list.length).length) return setErr('To confirm, pick the Confirm order option.');
     if (confirms(sel) && !ticked.length) return setErr('Tick at least one command, or pick another option.');
     const chosen = sel === 'other' ? other.trim() : confirms(sel) ? confirmAnswer(orders!.confirm, ticked, orders!.list.length) : v.options.find((o) => o.key === sel)!.answer;
     const answer = takesNote && note.trim() ? `${chosen}\n\nNote: ${note.trim()}` : chosen;

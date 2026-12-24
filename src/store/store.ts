@@ -1464,9 +1464,9 @@ export class Store {
     return (this.db.prepare(`${ORDERS} WHERE o.source_kind = 'question' AND o.source_ref = ? ORDER BY o.id`).all(questionId) as Record<string, any>[]).map(toOrder);
   }
 
-  /** The session an order went to, once start_session has made it; `until` when handing it on also says how long it holds. */
-  setOrderSession(id: number, sessionId: string, until?: OrderInfo['until']): void {
-    this.db.prepare('UPDATE orders SET session_id = ?, until = COALESCE(?, until) WHERE id = ?').run(sessionId, until ?? null, id);
+  /** The session an order went to, once start_session has made it, or it was handed on (issue #815). */
+  setOrderSession(id: number, sessionId: string): void {
+    this.db.prepare('UPDATE orders SET session_id = ? WHERE id = ?').run(sessionId, id);
   }
 
   /** An order whose session could not start: it never was. */
