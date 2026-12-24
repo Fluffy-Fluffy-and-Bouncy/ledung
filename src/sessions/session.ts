@@ -112,8 +112,6 @@ let byHandExercised = false;
 let subagentGrantExercised = false;
 /** Issue #826: likewise. */
 let firstTaskExercised = false;
-/** Issue #820: likewise. */
-let sensitiveShellAskedExercised = false;
 /** Issue #822: likewise. */
 let orderNoteExercised = false;
 /** A merge by GitHub's CLI (sensitive-suggestions.ts): a Codex manager's is never judged (#606). */
@@ -3023,10 +3021,6 @@ export class Session {
       }
       // Asked without a hook call before it (a sandboxed command's network access): its Allow once is found here (#816).
       if (this.onceOnTap(toolName, input, opts.toolUseID, opts.agentID)) return Promise.resolve({ behavior: 'allow', updatedInput: input });
-      if (shell && !sensitiveShellAskedExercised) {
-        sensitiveShellAskedExercised = true;
-        exercisedLine("EXERCISED #820 a manager's sensitive shell command asked as a question instead of a prompt");
-      }
       return Promise.resolve(this.holdForUser(toolName, input, opts, sensitive, sensitive.rule, 'prompt'));
     }
     // A Codex manager's own ordinary call: the judge, never a prompt (issue #606, choice A (b)). Only what is not
