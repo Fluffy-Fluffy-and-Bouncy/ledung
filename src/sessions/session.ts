@@ -110,8 +110,6 @@ let kindDroppedExercised = false;
 let byHandExercised = false;
 /** The EXERCISED line of issue #150, once per run. */
 let subagentGrantExercised = false;
-/** Issue #826: likewise. */
-let firstTaskExercised = false;
 /** A merge by GitHub's CLI (sensitive-suggestions.ts): a Codex manager's is never judged (#606). */
 const MERGE_RE = new RegExp(MERGE_PATTERN);
 /** The stale-tools note for a Codex worker (#606): Codex takes tools only when a thread starts, so a resume can't help. */
@@ -2750,10 +2748,6 @@ export class Session {
     const busy = info.paused || !!info.compacting || this.pending.size > 0 || this.shellRun !== null;
     const step = firstTaskStep(t, { status: info.status, turnOpen: this.turnOpen, busy, waiting: waitingDeliveries(this.store, this.id) > 0, lastActivity: this.lastActivity }, now);
     if (!step) return;
-    if (!firstTaskExercised) {
-      firstTaskExercised = true;
-      exercisedLine(`EXERCISED #826 a new session had not said a word (${step})`);
-    }
     const agent = this.provider === 'codex' ? 'Codex' : 'Claude Code';
     const why = `${t.taken ? '' : ', before it read the message'}${t.error ? ` (${t.error})` : ''}`;
     if (step === 'again') {
