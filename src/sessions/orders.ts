@@ -410,7 +410,7 @@ export function answerOrdersText(q: QuestionInfo, orders: readonly OrderInfo[], 
   if (asked && confirmedByAnswer(q, asked).length) {
     // None on record: a single order_command answered before Ledung put it in force by itself; it is given as it was then.
     return orders.length
-      ? `None of the commands ${userName} confirmed in question #${q.id} is in force now: ${orders.map((o) => `order #${o.id} is ${statusText(o, userName)}`).join('; ')}.`
+      ? `None of the commands ${userName} confirmed in question #${q.id} is in force now: ${orders.map((o) => `order #${o.id} is ${o.status === 'waiting' ? `waiting on ${userName}'s word` : statusText(o, userName)}`).join('; ')}.`
       : `${userName} confirmed the command of question #${q.id}: give it with start_session or send_message (order, citing question ${q.id}) to put it in force.`;
   }
   if (asked) return `${userName}'s answer to question #${q.id} did not pick Ledung's "${CONFIRM}", so none of the commands it showed is in force.`;

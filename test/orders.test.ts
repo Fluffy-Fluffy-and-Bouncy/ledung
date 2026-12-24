@@ -965,7 +965,7 @@ test('#815: a yes in words allows nothing, and the manager is told so with the w
   t.goAway(['ordered']);
   const late = askNight(t, CONFIRM, [{ command: DEPLOY }]);
   t.away.end();
-  assert.match(toldManager(t, late.id).context, /None of the commands Simon confirmed in question #\d+ is in force now: order #1 is waiting on your word/);
+  assert.match(toldManager(t, late.id).context, /None of the commands Simon confirmed in question #\d+ is in force now: order #1 is waiting on Simon's word/);
   // The commands shown, but another option picked.
   assert.match(toldManager(t, askNight(t, 'Not tonight').id).context, /did not pick Ledung's "Confirm order", so none of the commands it showed is in force/);
   const session = buildDelivery('Simon', [t.store.getQuestion(yes)!], [], () => 'x', () => undefined, () => null);
