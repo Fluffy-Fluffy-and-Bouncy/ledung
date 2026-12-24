@@ -22,7 +22,7 @@ import { checkTier, isReview, reviewAnswerProblem, tiersOf, type EvidenceFileKin
 import { CONTEXT_SENTENCE } from '../shared/delivery.ts';
 import { contextSize } from '../shared/context-size.ts';
 import { lockdownOf, type LockdownLevel } from '../projects/lockdown.ts';
-import { applyPatch, changedFields, looseningChanges, looseningRule, modelProblem, parsePatch, patchKey, projectConfigProblem, SETTINGS_FIELDS, settingsView, type SettingsPatch } from '../projects/settings-tools.ts';
+import { applyPatch, changedFields, looseningChanges, looseningRule, modelProblem, modeProblem, parsePatch, patchKey, projectConfigProblem, SETTINGS_FIELDS, settingsView, type SettingsPatch } from '../projects/settings-tools.ts';
 import { formatServers } from './mcp.ts';
 import type { IncomingMessage } from 'node:http';
 import { LinkError, type LinkedComputer } from '../remote/linked.ts';
@@ -36,7 +36,7 @@ import type { ComputerInfo } from '../shared/computers.ts';
 import { USAGE_REPO, type UsagePublishChange, type UsagePublishView } from '../shared/published-usage.ts';
 import { stateFor } from './elapsed.ts';
 import { refusalAnswerText, refusalOf } from './refusals.ts';
-import { keepAnswerText, orderPreamble, orderRecorded, type Orders, type OrderSpec } from './orders.ts';
+import { answerOrdersText, keepAnswerText, orderPreamble, orderRecorded, type Orders, type OrderSpec } from './orders.ts';
 import type { OrderInfo } from '../shared/orders.ts';
 import { formatWorkHistory, workHistory } from '../usage/work-history.ts';
 import { waitingForYou } from './waiting-tool.ts';
@@ -1922,6 +1922,8 @@ ${note}`);
     const before = this.settingsTarget(port, patch.project);
     let after: ProjectConfig;
     try {
+      const mode = modeProblem(patch);
+      if (mode) throw new Error(mode);
       after = parseProject(applyPatch(before, patch));
       // Only a workflow the call gives: one set in the page stays the user's (review of #306, M1).
       const outside = patch.workflow ? projectConfigProblem(after) : null;
@@ -1941,6 +1943,9 @@ ${note}`);
    * after), or let it run unasked. A call it lets run is noted (note), so the tool runs exactly what was judged.
    */
   settingsChange(managerId: string, input: unknown, note = true): { deny: string } | { ask: string } | { allow: true } {
+    // Before the parse, whose other problems are asked: a mode that is none is never put to the user (issue #816).
+    const mode = modeProblem(input && typeof input === 'object' ? input : {});
+    if (mode) return { deny: `These settings can't be saved: ${mode}` };
     const parsed = parsePatch(input);
     if ('problem' in parsed) {
       return parsed.unknown
@@ -2032,8 +2037,8 @@ ${note}`);
   }
 
   // --- The Ledung Helper's set_project_basics (docs/steps/ledung-helper.md) ------------------------------
-  // Models and effort, which a manager changes with set_project_settings, and what a manager may not change: permission
-  // mode, account and the workers' agent. Through the same hook as
+  // Models, effort and permission mode, which a manager changes with set_project_settings, and what a manager may not
+  // change: account and the workers' agent. Through the same hook as
   // set_project_settings: a looser mode or another account is asked of the person, the rest runs; never a locked project.
 
   // --- The Ledung Helper's change_ledung_setting (docs/steps/ledung-helper.md, "Every setting") ----------
@@ -2336,6 +2341,8 @@ export function buildDelivery(
   inbox: { text: string; source?: string }[],
   titleOf: (id: string) => string,
   orderOf: (id: number) => OrderInfo | undefined = () => undefined,
+  /** The orders a manager's answered question put in force (issue #815); null for a session, which gives no orders. */
+  ordersFrom: (q: QuestionInfo) => OrderInfo[] | null = () => null,
 ): Delivery {
   const userParts: string[] = [];
   const context: string[] = [];
@@ -2356,6 +2363,8 @@ export function buildDelivery(
         `The answer to your question #${q.id} above is ${userName}'s own${q.forwardedFrom !== null ? ', passed on unchanged by your manager' : ''}. ` +
           `The question was:\n\n${q.question}`,
       );
+      const orders = q.aboutRequest || q.forwardedFrom !== null ? null : ordersFrom(q);
+      if (orders) context.push(answerOrdersText(q, orders, userName));
     } else {
       context.push(
         `Your manager "${titleOf(q.answeredBy ?? '')}" decided, under its standing grant, on your question #${q.id}: ${q.answer}\n` +

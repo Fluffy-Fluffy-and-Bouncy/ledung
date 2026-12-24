@@ -376,7 +376,7 @@ test("a sensitive, always-asked or settings-changing call of a Codex manager nev
   const j = judgeOf(() => ({ verdict: 'allow', reason: 'would allow anything' }));
   const s = t.make('cm', { judge: j.judge });
   const c = await connect(s);
-  // Sensitive: the person's prompt, as for a Claude manager's shell call while the person is here.
+  // Sensitive: the person's prompt. Issue #820 made only a Claude manager's a question while the person is here.
   const deploy = c.approve(zsh(DEPLOY), 'e1');
   await tick();
   const p = t.store.pendingPermissions().find((x) => x.sessionId === 'cm');
@@ -433,6 +433,16 @@ test('one the judge refers is a question to the person at once, and the manager\
   t.store.answerQuestion(q[0]!.id, 'Allow once', 'user');
   assert.equal(await c.approve(zsh('rm -rf build'), 'e2').answer(), 'accept');
   assert.equal(j.seen.length, 1, 'the retry ran on the person\'s answer, not the judge\'s');
+});
+
+test("a Codex manager's referred call that is not a shell command offers no Allow always (#816)", async () => {
+  const t = setup();
+  const c = await connect(t.make('cm', { judge: judgeOf(() => ({ verdict: 'refer', reason: 'look at it' })).judge }));
+  assert.equal(await c.patch(path.join(folder, 'notes.md'), 'p1').answer(), 'decline');
+  assert.equal(await c.approve(zsh('rm -rf build'), 'e1').answer(), 'decline');
+  const offered = Object.fromEntries(t.refusals('cm').map((q) => [q.details!.refusal!.toolName, q.options]));
+  // The positive branch: the shell command, referred the same way, is offered it.
+  assert.deepEqual(offered, { apply_patch: ['Allow once', 'Deny'], Bash: ['Allow once', 'Allow always', 'Deny'] });
 });
 
 test("one the judge refers, offered as real Codex 0.175 offers it (no decline), is declined, never cancelled: the manager's turn goes on (#631)", async () => {
@@ -1047,6 +1057,25 @@ test("a Codex manager's merge whose head moved after the floors were read, or wh
   assert.equal(await c.approve(zsh(`${PINNED} && echo done`), 'e3').answer(), 'decline');
   assert.match(t.away.log('cm').records.at(-1)!.reason, /more than one plain command/);
   assert.equal(t.refusals('cm').length, 3);
+  t.away.stop();
+});
+
+test("a Codex manager's merge whose floors were being read when the person came back is still their prompt (#820 is Claude managers' only)", async () => {
+  let back = false;
+  const t = setup({ gh: () => { if (back) t.away.end(); return green(); } });
+  const s = t.make('cm');
+  const c = await connect(s);
+  t.away.start(later(), ['merge']);
+  // Premise: the same merge runs while the person stays away.
+  assert.equal(await c.approve(zsh(PINNED), 'e0').answer(), 'accept');
+  back = true;
+  const asked = c.approve(zsh(PINNED), 'e1');
+  await tick();
+  const [p] = t.store.pendingPermissions();
+  assert.equal(p?.addressedTo, 'user');
+  assert.equal(t.refusals('cm').length, 0, 'no question');
+  s.decide(p!.id, { behavior: 'deny' }, 'user');
+  assert.equal(await asked.answer(), 'decline');
   t.away.stop();
 });
 

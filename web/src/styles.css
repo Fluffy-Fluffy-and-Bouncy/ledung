@@ -1262,6 +1262,13 @@ table.calls td { white-space: nowrap; }
 .away-form p { margin: 0; font-size: 0.85em; }
 .away-kinds { display: flex; flex-wrap: wrap; gap: 0.6rem; align-items: center; }
 .away-actions { display: flex; gap: 0.4rem; }
+/* The managers not in Auto, named before a night away (issue #816). */
+.away-not-auto { margin-top: 0.4rem; padding: 0.4rem 0.6rem; font-size: 0.9em; background: var(--warn-bg); border: 1px solid var(--warn-border); border-radius: 6px; }
+.away-not-auto p { margin: 0 0 0.3rem; }
+.away-not-auto ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 0.3rem; }
+.away-not-auto li { display: flex; justify-content: space-between; align-items: center; gap: 0.5rem; }
+.away-not-auto li > span { min-width: 0; overflow-wrap: anywhere; }
+.away-not-auto li > button { flex: none; white-space: nowrap; }
 
 /* Screenshot view (issue #60): modelled on the Shot Judge, in Ledung's look. Stage and strip on the left, the judging slip on the right. */
 .shots { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) 360px; gap: 0.75rem; padding: 0.75rem 1rem; overflow: hidden; }
@@ -2235,6 +2242,13 @@ button.settings-menu-item.danger { color: var(--danger); }
 .order-card .order-source { font-size: 0.85em; }
 .order-card .order-command { margin: 0; padding: 0.35rem 0.5rem; background: var(--bg); border-radius: 4px; white-space: pre-wrap; word-break: break-all; font-size: 0.85em; }
 .order-card > button { align-self: flex-start; }
+/* The commands a question asks to confirm (issue #815): shown in full, wrapped, never scrolled out of sight. */
+.order-commands { display: flex; flex-direction: column; gap: 0.5rem; }
+.order-pick { background: var(--panel); border: 1px solid var(--border); border-radius: 8px; padding: 0.5rem 0.7rem; }
+.order-pick.off { border-style: dashed; }
+.order-pick.off .order-command { opacity: 0.6; }
+.order-pick label { display: flex; align-items: center; gap: 0.5rem; min-height: 2rem; cursor: pointer; }
+.order-pick .order-command { margin: 0.3rem 0 0; padding: 0.4rem 0.5rem; background: var(--bg); border-radius: 4px; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 0.9em; }
 
 /* The Workflow button at the right end of a project's row (#289, mockup D), and the Workflow pane beside a chat. */
 .workflow-button { flex-shrink: 0; display: inline-flex; align-items: center; gap: 0.2rem; background: none; border: 1px solid transparent; border-radius: 999px; padding: 0 0.35rem; font-size: 0.8em; line-height: 1.5; cursor: pointer; }

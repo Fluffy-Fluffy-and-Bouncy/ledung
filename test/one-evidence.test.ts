@@ -146,6 +146,7 @@ test('rules that stay: some context, files once, options or decisions, a pick na
   await refused({ question: 'Push?', tier: 'Process', options: OPTIONS, sign_off: true, order_command: { command: 'git push origin main' } }, /^order_command goes on a question with only its own options/);
   await refused({ question: 'Push?', tier: 'Process', options: OPTIONS, screenshots: [{ file: 'a.png', look_for: 'x' }], order_command: { command: 'git push origin main' } }, /^order_command goes on a question with only its own options/);
   // Rule 10: a permission question is Ledung's own.
+  await refused({ question: 'note', tier: 'Process', about_request: 'req-12345678', order_commands: [{ command: 'git push origin main' }] }, /order_commands go with a question of your own, not with about_request\. Nothing was asked\.$/);
   for (const extra of [{ review: REVIEW.review }, { sign_off: true }, { evidence: { files: [{ file: 'a.png', caption: 'a' }] } }]) {
     await refused({ question: 'note', tier: 'Process', about_request: 'req-12345678', ...extra }, /go with a request of your own, not with about_request, which Ledung writes itself\. Nothing was asked\.$/);
   }

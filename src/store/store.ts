@@ -218,6 +218,9 @@ export interface QuestionSnapshotRow {
   createdAt: number;
 }
 
+/** The inbox source of a question's "still open" notice (issue #816). */
+const openQuestionSource = (questionId: number) => `open-question:${questionId}`;
+
 export class Store {
   private readonly db: DatabaseSync;
 
@@ -920,6 +923,20 @@ export class Store {
       .map((r) => ({ id: Number(r.id), sessionId: r.session_id, createdAt: Number(r.created_at), source: r.source, text: r.text }));
   }
 
+  /**
+   * Tells a session that a question Ledung asked about its call is still open (issue #816). It goes when the question is
+   * answered or withdrawn: delivered beside the answer, "still waiting, don't retry" made a manager stop.
+   */
+  addOpenQuestionNotice(sessionId: string, questionId: number, text: string): InboxItem {
+    return this.addInbox(sessionId, openQuestionSource(questionId), text);
+  }
+
+  /** A question was answered or withdrawn: its draft goes, and its notice still waiting in an inbox. */
+  private questionClosed(id: number): void {
+    this.dropRequestDraft(id);
+    this.db.prepare('DELETE FROM inbox WHERE source = ? AND delivered_at IS NULL').run(openQuestionSource(id));
+  }
+
   /** Rewrites a waiting inbox item, e.g. the note after a compact once its outcome is known. */
   setInboxText(id: number, text: string): void {
     this.db.prepare('UPDATE inbox SET text = ? WHERE id = ? AND delivered_at IS NULL').run(this.blank.text(text), id);
@@ -1165,7 +1182,7 @@ export class Store {
     const r = this.db
       .prepare(`UPDATE questions SET status = 'answered', answer = ?, answered_at = ?, answered_by = ?, forwarded_from = ?, answered_here = ?, answer_parts = ? WHERE id = ? AND status = 'open'`)
       .run(this.blank.text(answer), this.saveTime(), by, forwardedFrom, here ? 1 : 0, parts ? this.json(parts) : null, id);
-    if (Number(r.changes) === 1) this.dropRequestDraft(id);
+    if (Number(r.changes) === 1) this.questionClosed(id);
     return Number(r.changes) === 1;
   }
 
@@ -1312,7 +1329,7 @@ export class Store {
     const r = this.db
       .prepare(`UPDATE questions SET status = 'withdrawn', withdrawn_reason = ?, answered_at = ? WHERE id = ? AND status = 'open'`)
       .run(reason, Date.now(), id);
-    if (Number(r.changes) === 1) this.dropRequestDraft(id);
+    if (Number(r.changes) === 1) this.questionClosed(id);
     return Number(r.changes) === 1;
   }
 
@@ -1459,7 +1476,12 @@ export class Store {
     return r ? Number(r.id) : undefined;
   }
 
-  /** The session an order went to, once start_session has made it. */
+  /** Every order a question's answer is the source of: one per command it confirmed (issue #815). */
+  ordersFromQuestion(questionId: number): OrderInfo[] {
+    return (this.db.prepare(`${ORDERS} WHERE o.source_kind = 'question' AND o.source_ref = ? ORDER BY o.id`).all(questionId) as Record<string, any>[]).map(toOrder);
+  }
+
+  /** The session an order went to, once start_session has made it, or it was handed on (issue #815). */
   setOrderSession(id: number, sessionId: string): void {
     this.db.prepare('UPDATE orders SET session_id = ? WHERE id = ?').run(sessionId, id);
   }

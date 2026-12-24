@@ -26,7 +26,7 @@ import type { DesktopBrowser } from '../browser/desktop.ts';
 import { AIRGAP_PROFILE, isLocked, levelProblem, lockdownOf, opensUp, othersSettings, overlapProblem, projectFolders, within } from '../projects/lockdown.ts';
 import { LATER_SUGGESTIONS, withLaterBatch, withSuggestions } from '../shared/sensitive-suggestions.ts';
 import { isNameColour, parseNameColour } from '../shared/name-colours.ts';
-import { ACCEPTED, evidenceFiles, HISTORY_DAYS, isReview, HISTORY_PER_PROJECT, ledungTier, LINKED_MARK, mediaKindOf, questionText, reviewAnswerProblem, shownFile, tiersOf, type QuestionDetails } from '../shared/questions.ts';
+import { ACCEPTED, askedOrders, evidenceFiles, HISTORY_DAYS, isReview, HISTORY_PER_PROJECT, ledungTier, LINKED_MARK, mediaKindOf, questionText, reviewAnswerProblem, shownFile, tiersOf, type QuestionDetails } from '../shared/questions.ts';
 import { isRequest, requestAnswer, type AnswerParts } from '../shared/requests.ts';
 import {
   BrowseError, createProjectFolder, defaultProjectsFolder, defaultRoots, isInside, listContainer, listContainers, listLocal,
@@ -2290,6 +2290,10 @@ export class SessionManager {
     if (form) throw new UserError(form);
     if (!this.store.answerQuestion(id, answer.trim(), 'user', null, here, stored)) throw new UserError('This question is no longer open.');
     const q = this.store.getQuestion(id)!;
+    // Orders first, before anything is awaited: the answer may reach the manager meanwhile, and it names them. A keep-it
+    // question's Keep puts its order back in force, Drop ends it (issue #105); Confirm order on a question that showed
+    // the exact commands puts them in force (issue #815).
+    this.orders.answered(q, this.away.current());
     this.publish({ type: 'question', question: q });
     this.recordAllowAlways(q);
     // An answer about a merge goes on its pull request (issue #794), by itself: the answer never waits for GitHub.
@@ -2300,8 +2304,6 @@ export class SessionManager {
     await this.settleProposal(q);
     // A person block's answer moves its run (workflow part 3b).
     await this.flowRuns.onAnswered(q).catch((e) => console.error(`Workflow: ${(e as Error).message}`));
-    // A keep-it question about an order (issue #105): Keep puts it back in force, Drop ends it.
-    this.orders.answered(q);
     // A held first board post waits for this answer (decision 6). Awaited, so the note on how the post went
     // reaches the manager together with the answer, in one turn rather than two (step 3 live test).
     await this.boards?.onUserAnswered(q).catch((e) => console.error(`Board: ${(e as Error).message}`));
@@ -6153,7 +6155,7 @@ ${firstMessage}`);
 
   /** Why a question has no side chat (issue #575), or null: Ledung's own cards, a Codex session's or the helper's questions. */
   private sideChatUnavailable(q: QuestionInfo, asker: QuestionInfo): string | null {
-    if (q.aboutRequest || q.details?.refusal || q.details?.order || q.details?.orderCommand) return 'Ask about this is for questions a session wrote; Ledung wrote this one.';
+    if (q.aboutRequest || q.details?.refusal || q.details?.order || askedOrders(q.details)) return 'Ask about this is for questions a session wrote; Ledung wrote this one.';
     const info = this.store.getSession(asker.sessionId);
     if (!info) return 'The session that asked is gone, so there is nothing to fork.';
     if (info.provider === 'codex') return 'Ask about this needs Claude Code; this question came from a Codex session.';

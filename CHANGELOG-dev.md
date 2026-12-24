@@ -9,6 +9,25 @@ together, are in [CHANGELOG.md](CHANGELOG.md). Online: https://projectledung.com
 ([docs/changes/README.md](docs/changes/README.md)); `npm run publish:dev` and `npm run publish:public` fold them in
 here under the version they publish, and push the result to main.
 
+## v8.2 — 2026-12-24 14:36 CET
+- A manager that is not in Auto no longer stops when an ordinary call needs your allow (a command, a file outside its folder): the call comes to you at once as a question with Allow once, Allow always and Deny, and the manager's turn and messages go on, whether you are away or not (#816)
+- Allow always on such a question also covers calls that are not shell commands, as exactly that call, a sandboxed command's access to a host included; the project's settings list and remove it (#816)
+- Going away names each project whose running manager is not in Auto, with a **Switch to Auto** button (#816)
+- `project_settings` and `set_project_settings` cover a project's permission mode; a looser one waits for your approval, and "bypass permissions" is refused (#816)
+
+## v8.1 — 2026-12-24 14:08 CET
+- A manager can put up to ten exact commands on one question: each is shown in full, on a phone too, you can untick single ones, and one **Confirm order** lets the rest run (#815)
+- A command you confirm on a manager's question runs in that manager at once, with nothing more to pass on, also while you are away (#815)
+- A manager is told when your answer lets no command run, and how to ask for one that does (#815)
+- A manager whose conversation Claude Code no longer has (deleted after a month unused, or the project's Claude account changed) now says so in its chat, with a **Start a new manager** button: the new one keeps its name, gets every message and answer sent to the old one since its last reply, in the order they were sent (also across failed starts and a Ledung restart), takes over its open questions and is told to read its notes first; the old chat is archived (#810)
+- Such a manager is no longer started again and again: what you write to it, and what other managers and runs send it, waits for the new manager, and other managers are told so; once replaced, the old chat's message box is closed and points to the new manager, and what still comes for the old one goes to the new one (#810)
+- A session whose Claude Code exits just as Ledung writes to it says why (for example "No conversation found") instead of "The session's host stopped unexpectedly" (#810)
+- In the desktop app, a session's side panel has a **Browser** tab: a real browser with an address bar, back, forward and reload, where you browse by hand and watch what the session opens. The **Browser** button beside Files in the session's header opens it in one click, the panel opens on it by itself when the session you're looking at starts browsing (once a turn, so it stays where you put it), and its `browser_open` and `browser_screenshot` lines in the chat have **Show in browser** (#749)
+- Sessions get `browser_open`, `browser_read` and `browser_screenshot`: they open pages in that tab, read the visible text (hidden text left out, always marked as the website's words) and see it, also while the window is hidden (#749)
+- Each project keeps its own sign-ins in the browser, apart from other projects, from another Ledung's project of the same name, and from Ledung; it never opens Ledung's own page, files or `javascript:`, refuses every permission, and cancels a download a session's page starts (#749)
+- Without the desktop app open, the browser tools say so and tell the session to ask you; a project in lockdown has no browser (#749)
+- The desktop app run from a clone keeps its profile in the data folder of the Ledung it shows (`desktop/clone-profile`), not in a shared `ledung-desktop` folder, so a test copy's cookies and sign-ins stay with that test (#749)
+
 ## v8 — 2026-12-23 08:12 CET
 The public release. Everything since v7: v7.1, v7.2, v7.3, v7.4, v7.5, v7.6, v7.7, v7.8, v7.9, v7.10, v7.11, v7.12, v7.13, v7.14, v7.15, v7.16, v7.17, v7.18, v7.19, v7.20, v7.21, v7.22, v7.23, v7.24.
 
