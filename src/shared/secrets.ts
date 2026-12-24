@@ -134,11 +134,11 @@ export function suggestSecretName(before: string, value: string, taken: readonly
 }
 
 /**
- * The runtime files a running session's secrets are in (src/secrets/runtime.ts), named in a file tool's path
- * (a command is read by src/sessions/secret-file.ts): a session reading one asks the person (sensitive), and the file viewer never shows one.
+ * The runtime files a running session's secrets are in (src/secrets/runtime.ts), named in a tool call's path or
+ * command: a session reading one asks the person (sensitive), and the file viewer never shows one.
  */
 export const SECRET_FILE_PATTERN = /ledung-secrets|ledung-[0-9a-f]{8}-[0-9a-f-]{27}\.(?:env|secrets)\b|\.secrets\b|CLAUDE_ENV_FILE/i;
-/** Ledung's own names for them, held anywhere in a command, text it only writes included (src/sessions/secret-file.ts, issue #813). */
+/** Ledung's own names for them, held also in a text a command only writes to a file (src/sessions/secret-file.ts, issue #813). */
 export const SECRET_NAME_PATTERN = /ledung-secrets|ledung-[0-9a-f]{8}-[0-9a-f-]{27}\.(?:env|secrets)\b|ledung-[\w.-]*\.secrets\b|CLAUDE_ENV_FILE/i;
 /** The same files for the file viewer and the Files pane: only their folder and names, so a project's own *.secrets file still shows. */
 export const SECRET_RUNTIME_PATTERN = /ledung-secrets-[0-9a-f]{8}|ledung-[0-9a-f]{8}-[0-9a-f-]{27}\.(?:env|secrets)\b/i;
