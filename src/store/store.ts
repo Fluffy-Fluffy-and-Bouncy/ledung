@@ -1,5 +1,6 @@
 // Reads and writes for sessions, messages and permissions.
 import type { DatabaseSync } from 'node:sqlite';
+import type { FirstTask } from '../sessions/first-task.ts';
 import type { LimitRecord, UsageRecord } from '../usage/recorder.ts';
 import type {
   AllowedCall,
@@ -781,6 +782,17 @@ export class Store {
   setInstructionsRefreshing(sessionId: string, value: { event: string; note: string } | null): void {
     if (value === null) this.deleteMeta(`instructions-refreshing:${sessionId}`);
     else this.setMeta(`instructions-refreshing:${sessionId}`, JSON.stringify(value));
+  }
+
+  /** The watch on a new session until its agent's first word (issue #826); null: none. */
+  firstTask(sessionId: string): FirstTask | null {
+    const v = this.getMeta(`first-task:${sessionId}`);
+    return v === null ? null : JSON.parse(v) as FirstTask;
+  }
+
+  setFirstTask(sessionId: string, value: FirstTask | null): void {
+    if (value === null) this.deleteMeta(`first-task:${sessionId}`);
+    else this.setMeta(`first-task:${sessionId}`, JSON.stringify(value));
   }
 
   getMeta(key: string): string | null {

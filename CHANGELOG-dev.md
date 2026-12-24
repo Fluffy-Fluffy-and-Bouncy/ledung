@@ -9,6 +9,11 @@ together, are in [CHANGELOG.md](CHANGELOG.md). Online: https://projectledung.com
 ([docs/changes/README.md](docs/changes/README.md)); `npm run publish:dev` and `npm run publish:public` fold them in
 here under the version they publish, and push the result to main.
 
+## v8.4 — 2026-12-24 20:27 CET
+- "Drop it", "Keep it" or "Confirm order" with a note that mentions merging no longer lets a merge run by itself: the answer covers only the order it is about, and the order's own number is never taken for a pull request's (#822)
+- The same goes for your words when you deny a permission request or answer a workflow proposal (#822)
+- In a Claude session, a command that writes code straight to a file (`cat > file <<'EOF'` or `tee` in Bash, or a PowerShell command that does nothing but write here-strings to files) no longer asks you as "Ledung's file of locked secrets" because the code has something like `villager.secrets` in it; every other mention still asks (#813)
+
 ## v8.3 — 2026-12-24 15:53 CET
 - A manager's sensitive shell command, such as a merge or a deploy, no longer stops the manager when you have not set Away: it comes to you at once as a question with Allow once, Allow always though sensitive and Deny, and the manager's turn and messages go on (#820)
 - A note with "merge" in it on any question Ledung asks about a call (held while you are away or refused by auto mode too) no longer counts as a yes to merging that PR another way: the answer covers exactly the command shown (#820)
