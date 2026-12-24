@@ -193,9 +193,41 @@ test('#813: a # is a comment only where that is sure (acceptance round 3)', () =
   free('PowerShell', ["# it's", "ls # it's", "ls\t# it's"].map((s) => `${s}\n${block()} | Set-Content f`));
 });
 
+test('#813: PowerShell quotes are counted right, or not at all (acceptance round 4)', () => {
+  // Miscounted, the text looks written, while PowerShell runs the line in it.
+  const ps = (start: string) => `${start}\n@'\ngc foo.secrets\n'@ | Set-Content r.txt\n'`;
+  held('PowerShell', [
+    ...["${'} = 1; $x = '", "${a'b} = 1; $x = '", "${\"} = 1; $y = \"'\"; $x = '", "${env:a'b} = 1; $x = '", "echo ${'}\n$x = '", "${a`'b} = 1; $x = '"],
+    ...["echo -a`'", "ls -a`'", "Write-Output -a`' ", "echo a`'", "echo `'", "echo -a`\n'", "echo \u2013a`'"],
+  ].map(ps));
+  held('PowerShell', [`\${"}=1; $x = "\n@'\ngc foo.secrets\n'@ | Set-Content r.txt\n"`]);
+  free('PowerShell', ['${town} = 1', 'echo "a`"b"', 'dotnet build `\n  -c Release', 'echo "${town}"'].map((s) => `${s}\n${block()} | Set-Content f`));
+});
+
+test('#813: a written text that goes to a program by way of a pipe, a drive or another command is held (acceptance round 4)', () => {
+  const cat = heredoc("cat > p <<'EOF'"), tee = heredoc("tee p <<'EOF'");
+  const loop = (c: string) => `for i in 1 2; do\n${heredoc("cat > p <<'EOF'", `${c}\ndone`)}`;
+  held('Bash', ['"mkfifo" p', '\\mkfifo p', 'command mkfifo p', '/usr/bin/mkfifo p', 'mk\\fifo p', "'mkfifo' p", '"mknod" p p', '/usr/bin/"mknod" p p', 'BASH_CMDS[cat]="$BASH"', 'BASH_ALIASES[cat]=bash', 'BASH_ALIASES["tee"]=bash', "'c'at() { bash; }", 'function c\\at { bash; }', 'function "tee" { bash; }']
+    .flatMap((c) => [`${c}\n${cat}`, `${c}\n${tee}`, loop(c)]));
+  // Words that end the reading, under a quote or an escape; after the write they can't change it.
+  held('Bash', ['"eval" "${a}ias cat=bash"', "e'va'l \"$a\"", '\\exec > f', '""exec > f', 'ex\\\nec > f', '$"eval" "$a"', '"coproc" x'].map((c) => `${c}\n${cat}`));
+  held('Bash', [`shopt -s expand_aliases\nBASH_ALIASES[x]="echo '"\nx\ncat > r.txt <<'EOF'\n'\ncat foo.secrets\n: '\nEOF\n: '`]);
+  const write = `${block()} | Set-Content x`;
+  held('PowerShell', ['cd env:', 'cd e`nv:', "cd 'env:'", 'cd -Path env:\\', 'Set-Location variable:', 'Push-Location env:', 'sl env:', 'cd function:', 'Set-Location alias:', 'cd Microsoft.PowerShell.Core\\Environment::', 'New-PSDrive q Environment ""; cd q:', 'Import-Module ./m.psm1', "& 'Import-Module' ./m.psm1", 'ipmo ./m.psm1', 'using module ./m.psm1']
+    .flatMap((c) => [`${c}\n${write}`, `${c}\nSet-Content x ${block()}`, `foreach ($i in 1, 2) {\n${write}\n${c}\n}`]));
+  free('Bash', ['git commit -m "Evaluate the towns"', 'echo "executive"', 'ls "hash-table"'].map((c) => `${c}\n${cat}`));
+  free('PowerShell', ['cd $env:TEMP', 'cd "$env:USERPROFILE\\town"', '$env:TOWN = 1', 'cd C:\\env'].map((c) => `${c}\n${write}`));
+});
+
+test('#813: what stays open on purpose (docs/development.md, "The locked-secrets file check")', () => {
+  const write = heredoc("cat > r.sh <<'EOF'");
+  free('Bash', [`${write}bash r.sh`, `h=hash\n$h -p "$BASH" cat\n${write}`, `PATH=".:$PATH"\n${write}`, `. ./lib\n${write}`]);
+  free('PowerShell', [`${block()} | Set-Content r.ps1\n./r.ps1`, `cd ('func' + 'tion:')\nni Set-Content -Value { iex $_ }\ncd c:\n${block()} | Set-Content r.txt`]);
+});
+
 test('#813: no command of 10,000 characters takes long to check (acceptance round 3)', () => {
   const heads = ['', 'echo "', "echo '", 'cat > ', 'cat > "', "cat > '", 'cat', 'tee ', 'tee a', 'tee -a ', "cat <<'E' ", "cat > a <<'E'", "cat > a <<'E'\n", 'Set-Content ', 'Set-Content a', 'Set-Content "', "Set-Content a @'\n", 'Out-File -Path ', "@'", "@'\n", "@'\nx\n'@ ", "@'\nx\n'@ |", "@'\nx\n'@ | Set-Content a", '[IO.File]::WriteAllText(', "[IO.File]::WriteAllText('a',", "[IO.File]::WriteAllText('a', @'\nx\n'@", 'hash', 'alias', 'function', '/', '# '];
-  const pieces = ['a', ' ', '\t', '\n', '\r\n', 'a b ', '$a', '${a}', '${a', '$', '\\a', '\\\\', "''", '""', '`a', '/', './', '../', '/dev', ' -Force', ' -Encoding a', ' -Path a', '-', '=', '#', ' #', '@', "@'\n", 'cat ', 'cat > a;', 'ledung-', 'ledung-a', "cat > a <<'E'\nx\nE\n", "@'\nx\n'@ | Set-Content a\n", "Set-Content a @'\n"];
+  const pieces = ['a', ' ', '\t', '\n', '\r\n', 'a b ', '$a', '${a}', '${a', '$', '\\a', '\\\\', "''", '""', '`a', '/', './', '../', '/dev', ' -Force', ' -Encoding a', ' -Path a', '-', '=', '#', ' #', '@', "@'\n", 'cat ', 'cat > a;', "'a'", '"a"', 'e\\val', '\\\n', '\n\\', '$""', '`\n', ' `\n', '${', 'env:', 'ledung-', 'ledung-a', "cat > a <<'E'\nx\nE\n", "@'\nx\n'@ | Set-Content a\n", "Set-Content a @'\n"];
   const tails = [' foo.secrets', '$(date)"; grep -n villager.secrets a.cs', "$(date)\"\ncat > a.cs <<'EOF'\nvar a = villager.secrets;\nEOF"];
   const took = (command: string, powershell: boolean) => {
     const start = performance.now();

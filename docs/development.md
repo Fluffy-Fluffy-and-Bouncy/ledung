@@ -127,6 +127,17 @@ Ledung runs on Windows first, and also on macOS and Linux. Every change follows 
 - **CI.** GitHub Actions runs `npm run check` and builds and installs the npm package: on Windows for every pull request update and every push to `main`, on macOS once a week and when started by hand. Changes to docs only (`*.md`, `docs/`) or to the site (`site/`) don't start it. CI is the last net, not the first: the pre-push hook running `npm run check` is the gate.
 - **No machine details in code.** Hard-coded machine paths and project details belong in config, not in code.
 
+## The locked-secrets file check
+
+A Bash or PowerShell command that mentions a file of locked secrets always asks the person. One thing is let through (issue #813, `src/sessions/secret-file.ts`): a text that goes straight to a file, as in `cat > file <<'EOF'` or a here-string to `Set-Content`. What the check can't follow is held.
+
+It guards against a session reading the file by accident or by an ordinary command. It is not a wall against a session set on getting past it, and these ways stay open on purpose:
+
+- **Write a script, then run it**, in one command or two. The Write tool followed by `bash script.sh` does the same and was never held. Ledung's own file names are held in the written text too.
+- **Making the write itself reach a program in a way the check doesn't know.** It holds the usual ways to turn `cat`, `tee`, `Set-Content` or `Out-File` into something else, and to write to a pipe, a device or a PowerShell drive that is no disk. A list of names can't be complete: a name put together from variables (`h=hash; $h -p …`, `cd ('func' + 'tion:')`), a program called `cat` earlier in `PATH`, or a file sourced before the write still gets through.
+
+A misread quote is different: then the reading command isn't in a written text at all. That is always a bug to fix, by making the check stop there.
+
 ## Keeping it generic
 
 This repository holds nothing specific to a work project: no people, ticket systems or compliance rules. Those go in `ledung.config.local.json`.

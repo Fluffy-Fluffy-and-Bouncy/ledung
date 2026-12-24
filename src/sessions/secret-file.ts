@@ -9,6 +9,8 @@
 // The command is read from its start only to know that such a line is really a command, not part of a string. At the
 // first thing the reading doesn't follow it stops, and all that comes after is held for any mention.
 //
+// What stays open on purpose is in docs/development.md, "The locked-secrets file check".
+//
 // The check runs in Ledung's own process, so no pattern here may take long on any command: two repeats never stand where
 // both could take the same characters (acceptance round 3: 30 characters before a `$(` took it for good). Strings are
 // read by a loop.
@@ -40,10 +42,13 @@ export function namesSecretFile(command: string, powershell: boolean): boolean {
 /** A text only written to a file: where it is in the command, and whether it may be printed as well. */
 interface Written { from: number; to: number; prints: boolean }
 
-/** What makes `cat` or `tee` another program, wherever it stands: a loop can come back to the write after it. */
-const BASH_REDEFINES = /(?<![\w-])(?:hash\s+-|enable\s+-|alias\s|function\s+(?:cat|tee)(?![\w-])|(?:cat|tee)\s*\(\s*\))/;
-/** The same for `Set-Content` and `Out-File`; the defaults can make them print what they write. */
-const PS_REDEFINES = /(?:function|alias):|(?:set|new)-alias|(?<![\w-])[sn]al\s|(?:function|filter)\s+(?:\w+:)?(?:set-content|out-file)|PSDefaultParameterValues/i;
+/** What makes `cat` or `tee` another program, or a file a pipe, wherever it stands: a loop can come back to the write. */
+const BASH_REDEFINES = /(?<![\w-])(?:hash\s+-|enable\s+-|alias\s|function\s+(?:cat|tee)(?![\w-])|(?:cat|tee)\s*\(\s*\)|mkfifo|mknod)|BASH_(?:CMDS|ALIASES)/;
+/**
+ * The same for `Set-Content` and `Out-File`: another command of that name (a module can bring one), defaults that make
+ * them print what they write, and a drive that is no disk, for `cd env:` (`$env:TEMP` is fine).
+ */
+const PS_REDEFINES = /(?:function|alias):|(?:set|new)-alias|(?<![\w-])[sn]al\s|(?:function|filter)\s+(?:\w+:)?(?:set-content|out-file)|PSDefaultParameterValues|import-module|(?<![\w-])(?:ipmo|using\s+module)\s|new-psdrive|(?<![$\w])(?:env|environment|variable):/i;
 /** A device named anywhere, for `cd /dev` or `ln -s /dev/stdout f` before the write; /dev/null is fine. */
 const NAMES_DEVICE = /(?<![\w~})./:-])\/(?:\.{0,2}\/)*(?:dev|proc)(?![\w.-])(?!\/null(?![\w./-]))|(?:dev|self)\/+fd(?![\w.-])/i;
 
@@ -86,8 +91,9 @@ const BASH_WRITES = [
 ].map((p) => new RegExp(R`${p}[ \t]*\n`, 'y'));
 /** What isn't followed: substitutions, brackets, any other heredoc, `$[…]`, and `$'…'`, whose quotes differ. */
 const BASH_STOP = /`|[()]|<<|\$['[]|\$\{(?!\w+\})/y;
-/** Words that can make `cat` or a file something else. */
-const BASH_CHANGES = /(?:alias|function|exec|eval|coproc|mkfifo|mknod|hash|enable)(?![\w-])/y;
+/** Words that can make `cat` or a file something else, compared with their quotes and escapes taken out. */
+const BASH_CHANGES = /^(?:alias|function|exec|eval|coproc|mkfifo|mknod|hash|enable)$/;
+const BASH_WORD = /(?:[\w-]|\\[\w\n-]|'[\w-]*'|\$?"[\w-]*")+/y;
 const BRACED_NAME = /\$\{\w+\}/y;
 
 /** Past the double-quoted string at a place, or -1 when it isn't closed or has a substitution in it. */
@@ -110,6 +116,7 @@ function writtenByBash(src: string): Written[] {
   const done: Written[] = [];
   let i = 0;
   let command = true; // a command may start here
+  let read = 0; // up to where words are compared: each once, or a word of many `\` line ends takes long
   while (i < src.length) {
     const c = src[i]!;
     const word = i === 0 || /[\s;&|<>]/.test(src[i - 1]!);
@@ -125,7 +132,12 @@ function writtenByBash(src: string): Written[] {
         continue;
       }
     }
-    if (at(BASH_STOP, src, i) || (word && at(BASH_CHANGES, src, i))) return done;
+    if (at(BASH_STOP, src, i)) return done;
+    if (word && i >= read) {
+      const name = at(BASH_WORD, src, i)?.[0] ?? '';
+      if (BASH_CHANGES.test(name.replace(/\\\n|['"\\$]/g, ''))) return done;
+      read = i + name.length;
+    }
     if (c === '\\') {
       i += 2;
       if (src[i - 1] !== '\n') command = false;
@@ -209,8 +221,12 @@ function pastPowerShellString(src: string, start: number): number {
   return -1;
 }
 
-/** What isn't followed: any other here-string, a block comment, `--%`, a typographic quote. */
-const PS_STOP = new RegExp(R`@['"${SINGLES}${DOUBLES}]|<#|--%|[${SINGLES}${DOUBLES}]`, 'y');
+/**
+ * What isn't followed: any other here-string, a block comment, `--%`, a typographic quote, a `${…}` whose name can hold
+ * a quote, and any backtick but one that ends a line after a space. A backtick before a quote escapes it in ``a`'`` but
+ * not in ``-a`'`` (acceptance round 4).
+ */
+const PS_STOP = new RegExp(R`@['"${SINGLES}${DOUBLES}]|<#|--%|[${SINGLES}${DOUBLES}]|\$\{(?!\w+\})|` + '`(?!\\n)|(?<![ \\t])`', 'y');
 /** Words that can make `Set-Content` something else. */
 const PS_CHANGES = /(?:\$?\{?(?:global:|script:)?(?:function|filter|alias)|(?:set|new)-alias|[sn]al)(?![\w-])/iy;
 
@@ -234,10 +250,8 @@ function writtenByPowerShell(src: string): Written[] {
       }
     }
     if (at(PS_STOP, src, i) || (word && at(PS_CHANGES, src, i))) return done;
-    if (c === '`') {
-      i += 2;
-      if (src[i - 1] !== '\n') command = false;
-    } else if (c === "'" || c === '"') {
+    if (c === '`') i += 2; // the line goes on
+    else if (c === "'" || c === '"') {
       const end = pastPowerShellString(src, i);
       if (end < 0) return done;
       i = end;
