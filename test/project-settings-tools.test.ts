@@ -297,7 +297,7 @@ test('locked projects, its own included, are refused outright, and nothing outsi
   const locked = await change(id, { project: 'island', questionTiers: ['Now'] });
   assert.equal(locked.decision, 'deny', 'refused, not asked');
   assert.match(locked.reason, /"island" is locked/);
-  for (const field of [{ lockdown: { level: 'off' } }, { projectToolsUnasked: true }, { projectSettingsTools: true }, { permissionMode: 'auto' }, { account: 'x' }, { path: '/elsewhere' }]) {
+  for (const field of [{ lockdown: { level: 'off' } }, { projectToolsUnasked: true }, { projectSettingsTools: true }, { account: 'x' }, { path: '/elsewhere' }]) {
     const c = await change(id, { project: 'other', ...field });
     assert.equal(c.decision, 'deny', JSON.stringify(field));
     assert.match(c.reason, /set_project_settings changes only managerGrant, workflow, questionTiers, sensitive, devShipCommand, tickets/);
@@ -398,4 +398,49 @@ test("#497: a new or changed outcome check command loosens the gate; a changed t
   assert.throws(() => base({ flowChecks: { 'Play Check': { command: 'x' } } }), /A check's name is lower case/);
   assert.throws(() => base({ flowChecks: { c: { command: 'x', timeoutSeconds: 1 } } }), /5 to 300 seconds/);
   assert.throws(() => base({ flowChecks: { c: { command: '  ' } } }), /Give the command/);
+});
+
+// --- A project's permission mode (issue #816) ------------------------------------------------------------
+
+test("#816: a looser permission mode is asked of the user, with before and after; a tighter one runs, and project_settings shows it", async () => {
+  const { start, run, change, project, live, store, manager } = ledung();
+  const id = await start('home');
+  const shown = async () => JSON.parse((await run(id, 'project_settings', { project: 'other' })).text).other.permissionMode;
+  assert.equal(await shown(), 'default', 'none set is Ask');
+  const input = { project: 'other', permissionMode: 'auto' };
+  const c = await change(id, input);
+  assert.equal(c.decision, 'ask');
+  assert.match(c.reason, /a change to "other" that loosens what reaches you: permission mode for new sessions Ask → Auto/);
+  // The tool alone, with no word of the user's, saves nothing.
+  assert.equal((await run(id, 'set_project_settings', input)).error, true);
+  assert.equal(await shown(), 'default');
+  // As a question, not a prompt (#308); the user's Allow once lets the retry save it, once.
+  await live(id).onPermission('mcp__ledung__set_project_settings', input, { signal: new AbortController().signal, toolUseID: 'a' });
+  const q = store.listQuestions(10).find((x) => x.details?.refusal)!;
+  assert.deepEqual(q.options, ['Allow once', 'Deny'], 'a settings change is never allowed always');
+  store.answerQuestion(q.id, 'Allow once', 'user');
+  const retry = await change(id, input);
+  assert.equal(retry.decision, 'allow', retry.reason);
+  assert.match(retry.result!.text, /^Saved permissionMode for "other"/);
+  assert.equal(await shown(), 'auto');
+  assert.equal(project('other').permissionMode, 'auto', 'what the page shows');
+  assert.equal(store.getSession((await manager.start('other', undefined, { role: 'manager' })).id)!.permissionMode, 'auto', 'its next manager starts in it');
+  // Tighter: unasked. Back to Ask is stored as none, as the page's own choice is.
+  assert.equal((await change(id, { project: 'other', permissionMode: 'acceptEdits' })).decision, 'allow');
+  assert.equal((await change(id, { project: 'other', permissionMode: 'default' })).decision, 'allow');
+  assert.equal(project('other').permissionMode, null);
+  assert.equal((await change(id, { project: 'other', permissionMode: 'plan' })).decision, 'allow');
+  // From Plan, clearing it is Ask: looser, so asked.
+  assert.equal((await change(id, { project: 'other', permissionMode: null })).decision, 'ask');
+});
+
+test('#816: "bypass permissions", or any word that is no mode, is refused and never put to the user', async () => {
+  const { start, change, project } = ledung();
+  const id = await start('home');
+  for (const permissionMode of ['bypassPermissions', 'bypass', 'dontAsk', 'Auto', '']) {
+    const c = await change(id, { project: 'other', permissionMode });
+    assert.equal(c.decision, 'deny', permissionMode);
+    assert.match(c.reason, /permissionMode must be plan, default \(Ask\), acceptEdits or auto/);
+  }
+  assert.equal(project('other').permissionMode, null);
 });

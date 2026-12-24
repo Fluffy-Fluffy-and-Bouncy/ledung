@@ -177,12 +177,22 @@ export function allowsOnce(answer: string | null): boolean {
 }
 
 /**
- * Which Allow always a call can be offered (issue #225), or null: only a shell command, which a rule can name exactly,
- * and never one Allow once can't lift either (Project-Ledung#470). `sensitiveRule` is the project's sensitive rule the
+ * What an Allow always rule keeps of a call: a shell command as it is (issue #225); any other tool's whole input, its
+ * keys in one order (issue #816). Null: a shell call without a command, which no rule can name.
+ */
+export function allowedCallText(toolName: string, input: Record<string, unknown>): string | null {
+  if (!LABELLED_TOOLS.includes(toolName)) return callKey(toolName, input);
+  return typeof input.command === 'string' && input.command.trim() ? input.command : null;
+}
+
+/**
+ * Which Allow always a call can be offered (issue #225), or null: a shell command, which a rule can name exactly; with
+ * `anyTool` (a manager's ordinary call, issue #816) any tool's call, by its whole input; and never one Allow once can't
+ * lift either (Project-Ledung#470). `sensitiveRule` is the project's sensitive rule the
  * command matches, if any: then the button says so.
  */
-export function alwaysOffer(toolName: string, input: Record<string, unknown>, byHand: boolean, sensitiveRule: string | null): 'plain' | 'sensitive' | null {
-  if (byHand || !LABELLED_TOOLS.includes(toolName) || typeof input.command !== 'string' || !input.command.trim()) return null;
+export function alwaysOffer(toolName: string, input: Record<string, unknown>, byHand: boolean, sensitiveRule: string | null, anyTool = false): 'plain' | 'sensitive' | null {
+  if (byHand || !(anyTool || LABELLED_TOOLS.includes(toolName)) || allowedCallText(toolName, input) === null) return null;
   return sensitiveRule === null ? 'plain' : 'sensitive';
 }
 
@@ -210,8 +220,9 @@ export function recordAllowAlways(
   const always = allowsAlways(q);
   const r = refusalOf(q);
   const project = store.getSession(q.sessionId)?.project;
-  if (!always || !r || typeof r.input.command !== 'string' || project === undefined) return false;
-  store.addAllowedCall({ project, toolName: r.toolName, command: r.input.command, sensitive: always === 'sensitive', allowedBy: userName, questionId: q.id });
+  const command = r ? allowedCallText(r.toolName, r.input) : null;
+  if (!always || !r || command === null || project === undefined) return false;
+  store.addAllowedCall({ project, toolName: r.toolName, command, sensitive: always === 'sensitive', allowedBy: userName, questionId: q.id });
   return true;
 }
 
@@ -331,8 +342,8 @@ export function refusalQuestion(
       : `**${ALLOW_ONCE}** lets exactly this call run one time: Ledung tells the session to retry it, and lets the retry through. `) +
       `Any other command, and a second run of this one, is refused or asked as usual.` +
       (always
-        ? ` **${always}** lets exactly this command run from now on, in every session of project ${session.project}, without the classifier and without asking you; ` +
-          `a changed command (other arguments, a pipe, another command chained on) is asked as before. You can remove it in the project's settings, under What always goes to you.`
+        ? ` **${always}** lets exactly this ${shell ? 'command' : 'call'} run from now on, in every session of project ${session.project}, without the classifier and without asking you; ` +
+          `${shell ? 'a changed command (other arguments, a pipe, another command chained on)' : 'a call with any other input'} is asked as before. You can remove it in the project's settings, under What always goes to you.`
         : '') +
       ` **${DENY}** tells the session you said no.`,
     ...(r.always === 'sensitive'
@@ -413,6 +424,8 @@ export function refusalAnswerText(q: QuestionInfo, userName: string): string {
     const note = q.answer!.trim().slice(ALLOW_ONCE.length).replace(/^\s*Note:\s*/, '').trim();
     return `${userName} allowed, once, ${which} (Ledung's question #${q.id}). ${retry}\n\n${call}\n\n` +
       'Ledung lets that one retry through; it does not cover any other command, a changed one, or a second run.' +
+      // A manager's subagent's call (issue #816): the grant is a subagent's only (#146), and the manager reads this.
+      (held && r.byAgent ? ' A subagent made this call, so only a subagent\'s retry is let through: have one make it.' : '') +
       (note ? `\n\n${userName}'s note: ${note}` : '');
   }
   const always = allowsAlways(q);
@@ -420,7 +433,9 @@ export function refusalAnswerText(q: QuestionInfo, userName: string): string {
     const label = always === 'sensitive' ? ALLOW_ALWAYS_SENSITIVE : ALLOW_ALWAYS;
     const note = q.answer!.trim().slice(label.length).replace(/^\s*Note:\s*/, '').trim();
     return `${userName} allowed always ${which} (Ledung's question #${q.id}). ${held ? 'If it is still needed, retry exactly this call now, unchanged:' : 'Retry exactly this call now, unchanged:'}\n\n${call}\n\n` +
-      'Ledung lets exactly this command through from now on, in every session of this project. A changed command (other arguments, a pipe, another command chained on) is not covered and is refused or asked as usual.' +
+      (isShell(r.toolName)
+        ? 'Ledung lets exactly this command through from now on, in every session of this project. A changed command (other arguments, a pipe, another command chained on) is not covered and is refused or asked as usual.'
+        : 'Ledung lets exactly this call through from now on, in every session of this project. A call with any other input is not covered and is refused or asked as usual.') +
       (note ? `\n\n${userName}'s note: ${note}` : '');
   }
   if (q.answer?.trim() === DENY) {
@@ -443,8 +458,8 @@ export function heldMessage(questionId: number, reason: string, userName: string
 }
 
 /**
- * What a manager is told at once when its own settings change or sensitive non-shell call would have been a permission
- * prompt (issue #308): asked as question #N instead, go on, retry only on Ledung's word. As heldMessage, never Claude
+ * What a manager is told at once when its own settings change, sensitive non-shell call (issue #308) or ordinary call
+ * (issue #816) would have been a permission prompt: asked as question #N instead, go on, retry only on Ledung's word. As heldMessage, never Claude
  * Code's classifier sentence. `rule`: what the prompt would have shown.
  */
 export function askedMessage(questionId: number, rule: string, userName: string, again = false): string {

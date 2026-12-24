@@ -599,9 +599,9 @@ export interface TrackerToolInfo {
 export interface AllowedCall {
   id: number;
   project: string;
-  /** Bash or PowerShell. */
+  /** Bash or PowerShell; since issue #816 any tool a manager's ordinary call used. */
   toolName: string;
-  /** The exact command, as the question showed it. */
+  /** The exact command, as the question showed it; another tool's call: its whole input as JSON. */
   command: string;
   /** The person also let it past the project's sensitive list, with its own button. */
   sensitive: boolean;

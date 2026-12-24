@@ -22,7 +22,7 @@ import { checkTier, isReview, reviewAnswerProblem, tiersOf, type EvidenceFileKin
 import { CONTEXT_SENTENCE } from '../shared/delivery.ts';
 import { contextSize } from '../shared/context-size.ts';
 import { lockdownOf, type LockdownLevel } from '../projects/lockdown.ts';
-import { applyPatch, changedFields, looseningChanges, looseningRule, modelProblem, parsePatch, patchKey, projectConfigProblem, SETTINGS_FIELDS, settingsView, type SettingsPatch } from '../projects/settings-tools.ts';
+import { applyPatch, changedFields, looseningChanges, looseningRule, modelProblem, modeProblem, parsePatch, patchKey, projectConfigProblem, SETTINGS_FIELDS, settingsView, type SettingsPatch } from '../projects/settings-tools.ts';
 import { formatServers } from './mcp.ts';
 import type { IncomingMessage } from 'node:http';
 import { LinkError, type LinkedComputer } from '../remote/linked.ts';
@@ -1922,6 +1922,8 @@ ${note}`);
     const before = this.settingsTarget(port, patch.project);
     let after: ProjectConfig;
     try {
+      const mode = modeProblem(patch);
+      if (mode) throw new Error(mode);
       after = parseProject(applyPatch(before, patch));
       // Only a workflow the call gives: one set in the page stays the user's (review of #306, M1).
       const outside = patch.workflow ? projectConfigProblem(after) : null;
@@ -2032,8 +2034,8 @@ ${note}`);
   }
 
   // --- The Ledung Helper's set_project_basics (docs/steps/ledung-helper.md) ------------------------------
-  // Models and effort, which a manager changes with set_project_settings, and what a manager may not change: permission
-  // mode, account and the workers' agent. Through the same hook as
+  // Models, effort and permission mode, which a manager changes with set_project_settings, and what a manager may not
+  // change: account and the workers' agent. Through the same hook as
   // set_project_settings: a looser mode or another account is asked of the person, the rest runs; never a locked project.
 
   // --- The Ledung Helper's change_ledung_setting (docs/steps/ledung-helper.md, "Every setting") ----------

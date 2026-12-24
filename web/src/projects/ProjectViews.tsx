@@ -431,7 +431,8 @@ function ChatColoursField(f: FieldProps) {
 }
 
 /**
- * The commands the person allowed always after the classifier refused them (issue #225): each exact command, who
+ * The commands the person allowed always after the classifier refused them (issue #225), and any tool's call of a
+ * manager's they allowed always on its question (issue #816): each exact command, who
  * allowed it, when and on which question. Removing one saves at once, as the name colours do: it only takes a
  * permission away, and the next call of that command is refused or asked as before.
  */
@@ -439,13 +440,14 @@ export function AllowedCallsList({ project, run }: { project: ProjectInfo; run: 
   const calls = project.allowedCalls ?? [];
   return (
     <div className="sensitive-list allowed-calls">
-      <p><strong>Allowed always</strong>{' '}<span className="muted">(commands you allowed always after auto mode refused them; each runs in every session of this project without asking, exactly as written)</span></p>
-      {calls.length === 0 && <p className="muted">None yet. A refused command's question offers Allow always.</p>}
+      <p><strong>Allowed always</strong>{' '}<span className="muted">(commands and other calls you allowed always, on a question about a refused call or a manager's call; each runs in every session of this project without asking, exactly as written)</span></p>
+      {calls.length === 0 && <p className="muted">None yet. The question about a refused command or a manager's call offers Allow always.</p>}
       <ul>
         {calls.map((c) => (
           <li key={c.id}>
             <span className="sensitive-entry">
-              <code>{c.command}</code>
+              {/* Another tool's call is its whole input (#816), a written file's text too: cut here, whole in the title. */}
+              <code title={c.command.length > 400 ? c.command : undefined}>{c.command.length > 400 ? `${c.command.slice(0, 400)}…` : c.command}</code>
               <span className="muted">
                 {c.toolName} · allowed by {c.allowedBy}, {new Date(c.createdAt).toLocaleString()}, question #{c.questionId}{c.sensitive ? ' · past the sensitive list too' : ''}
               </span>
