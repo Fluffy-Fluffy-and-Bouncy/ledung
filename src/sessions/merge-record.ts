@@ -5,7 +5,6 @@
 // stays mergeOnAnswer's (session.ts).
 import type { DatabaseSync } from 'node:sqlite';
 import type { PullRequestInfo, QuestionInfo } from '../shared/protocol.ts';
-import { exercisedLine } from '../platform/exercised.ts';
 import { deskOption, signsOff, titleFrom } from '../shared/questions.ts';
 import { projectRepo, type GhAnswer, type GitState } from './pr-poll.ts';
 import type { OwnRepo } from './sensitive.ts';
@@ -208,7 +207,6 @@ export class MergeRecords {
   private readonly p: MergeRecordPorts;
   /** Being posted now, so a start's resume never posts one a second time. */
   private readonly busy = new Set<number>();
-  private exercised = false;
 
   constructor(db: DatabaseSync, ports: MergeRecordPorts) {
     this.db = db;
@@ -283,10 +281,6 @@ export class MergeRecords {
       return;
     }
     this.done(id, 'posted', posted.url, null);
-    if (!this.exercised) {
-      this.exercised = true;
-      exercisedLine('EXERCISED #794 merge answer posted on its pull request');
-    }
     this.p.tell(q.sessionId, `Ledung: ${who} is posted on PR #${posted.pr} as the "Decision —" comment: ${posted.url}`, true);
   }
 
