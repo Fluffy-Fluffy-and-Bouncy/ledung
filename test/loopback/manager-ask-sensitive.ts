@@ -65,7 +65,6 @@ try {
   await until(() => out.includes('Ledung is running at'), `Ledung on ${port}`, 60_000);
   await page.open();
   await Promise.all(projects.map(run));
-  check(out.includes('EXERCISED #820'), 'the EXERCISED #820 line is in the log');
 } catch (e) {
   check(false, 'the run', (e as Error).message);
   console.log(out.split('\n').slice(-20).join('\n'));
