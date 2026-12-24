@@ -460,6 +460,7 @@ button.link { background: none; border: none; padding: 0; color: var(--accent); 
 /* Several refused calls from one session as one card (issue #548): its rows open under the summary. */
 .refusal-card { margin-top: 0.3rem; background: var(--panel); border: 1px solid var(--border); border-left: 4px solid var(--danger); border-radius: 8px; }
 .refusal-card.tinted { border-left-color: var(--nc); }
+.refusal-card.orders-fold { margin-top: 0.9rem; border-left-color: var(--accent); }
 .refusal-card > summary { display: grid; grid-template-columns: 1.3rem 1fr auto; gap: 0.1rem 0.5rem; padding: 0.7rem 0.8rem 0.55rem; cursor: pointer; list-style: none; }
 .refusal-card > summary::-webkit-details-marker { display: none; }
 .refusal-card > summary .chev { color: var(--muted); transition: transform 0.15s; display: inline-block; }

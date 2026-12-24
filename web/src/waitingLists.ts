@@ -1,6 +1,7 @@
 // Waiting for you's lists: what waits for the user, sorted by tier, and the recently answered. A question
 // a manager is handling is in neither (issue #96) but still opens on its own. Pure, so it can be tested.
 import type { QuestionInfo } from '../../src/shared/protocol.ts';
+import type { OrderInfo } from '../../src/shared/orders.ts';
 import { waitingFirst } from '../../src/shared/waiting.ts';
 import { deskCompare, deskQuestion, HISTORY_DAYS, HISTORY_PER_PROJECT, tierOf, type DeskQuestion } from '../../src/shared/questions.ts';
 
@@ -160,3 +161,19 @@ export function refusalQueue(forYou: Item[], stale: (i: Item) => boolean): { gro
   const rest = others.filter((i) => !i.q.details?.order);
   return { groups, stale: old, order: [...orders, ...groups.flat(), ...rest, ...old] };
 }
+
+/**
+ * The orders on the page (issue #832; Martin, 2026-12-24, Ledung question #3161 "a"): a refused one, or one that waits
+ * on the person's word, is a card at the top; one in force needs nothing from them and goes in the folded line at the
+ * bottom; one done or dropped is in neither.
+ */
+export function orderLists(orders: OrderInfo[], shown: (project: string) => boolean): { needYou: OrderInfo[]; inForce: OrderInfo[] } {
+  const here = orders.filter((o) => shown(o.project));
+  return {
+    needYou: here.filter((o) => o.status === 'refused' || o.status === 'waiting'),
+    inForce: here.filter((o) => o.status === 'open'),
+  };
+}
+
+/** The folded line's words. */
+export const ordersInForceText = (n: number): string => `${n} ${n === 1 ? 'order' : 'orders'} in force`;

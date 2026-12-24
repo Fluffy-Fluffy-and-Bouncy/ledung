@@ -1517,7 +1517,7 @@ export class Store {
       .all(sessionId, sessionId) as Record<string, any>[]).map(toOrder);
   }
 
-  /** Every order not finished, and the finished ones since `since`: what the page shows. */
+  /** Every order not finished, and the finished ones since `since`: what the page is sent. */
   ordersForPage(since: number): OrderInfo[] {
     return (this.db.prepare(`${ORDERS} WHERE o.session_id IS NOT NULL AND (o.status IN ('open', 'refused', 'waiting') OR o.status_at >= ?) ORDER BY o.id DESC LIMIT 200`)
       .all(since) as Record<string, any>[]).map(toOrder);

@@ -9,7 +9,7 @@ import { askedOrders, disagree, evidenceFiles, mergeTiers } from '../../../src/s
 import { findTickets } from '../../../src/shared/tickets.ts';
 import { api } from '../api.ts';
 import { conversationOf } from '../conversation.ts';
-import { filterShows, nextProject, opened, readFilter, refusalQueue, showOnly, staleRefusal, switchAll, toggleHidden, usableFilter, waitingLists, writeFilter, type Filter, type Item } from '../waitingLists.ts';
+import { filterShows, nextProject, opened, orderLists, ordersInForceText, readFilter, refusalQueue, showOnly, staleRefusal, switchAll, toggleHidden, usableFilter, waitingLists, writeFilter, type Filter, type Item } from '../waitingLists.ts';
 import { pictureChip } from '../pictureCount.ts';
 import { focusFilter, showAll, withManager, type Aside, type WaitingFocus } from '../waitingFocus.ts';
 import { nameTint, questionLabel, withChatsColour } from '../nameTint.ts';
@@ -69,7 +69,7 @@ export function WaitingView(props: {
   linkPairings: LinkPairingInfo[];
   /** The page came through the relay (issue #412): a new computer's card says where to approve it instead. */
   throughPublicName?: boolean;
-  /** Orders on record (issue #105): shown first, each with Cancel. */
+  /** Orders on record (issue #105), each with Cancel: those that need the person first, those in force folded last (issue #832). */
   orders: OrderInfo[];
   /** Reads Waiting for you history (issue #306), when the view opens. */
   onLoadHistory?: () => Promise<void>;
@@ -457,8 +457,9 @@ function Queue(p: {
   const keep = p.forYou.filter((i) => i.q.details?.order && !i.q.details.order.confirm);
   // Proposed orders (Ledung question #1290 "a"): the person confirms the exact command before it is in force.
   const confirm = p.forYou.filter((i) => i.q.details?.order?.confirm);
-  // The orders themselves, in the projects shown.
-  const orders = props.orders.filter((o) => filterShows(filter, o.project));
+  // The orders themselves, in the projects shown: only those that need the person are cards at the top (issue #832).
+  const orders = orderLists(props.orders, (project) => filterShows(filter, project));
+  const orderCard = (o: OrderInfo) => <OrderCard key={o.id} order={o} userName={props.userName} sessionTitle={titleOf} onOpenSession={props.onOpenSession} run={props.run} />;
   // Calls the auto mode classifier refused (issue #104), and a manager's calls away mode held (#262), first in the list;
   // several from one session as one card (issue #548), which opens to show each.
   const refused = rq.groups.flat();
@@ -504,12 +505,10 @@ function Queue(p: {
               {' · '}<button className="link" onClick={p.onShowAll}>Show all</button>
             </div>
           )}
-          {!waiting && !p.focus && <div className="empty-box">Nothing is waiting for you{filter.mode === 'one' && filter.one ? ` in ${filter.one}` : ''}. New questions appear here as they are asked.</div>}
+          {!waiting && !orders.needYou.length && !p.focus && <div className="empty-box">Nothing is waiting for you{filter.mode === 'one' && filter.one ? ` in ${filter.one}` : ''}. New questions appear here as they are asked.</div>}
           {keep.length > 0 && <div className="group">{groupHead('Orders from your away time: keep them?', 'var(--danger)', keep.length)}{keep.map((i) => row(i, ++place))}</div>}
           {confirm.length > 0 && <div className="group">{groupHead('Orders to confirm', 'var(--danger)', confirm.length)}{confirm.map((i) => row(i, ++place))}</div>}
-          {orders.length > 0 && <div className="group">{groupHead('Orders', 'var(--accent)', orders.length)}{orders.map((o) => (
-            <OrderCard key={o.id} order={o} userName={props.userName} sessionTitle={titleOf} onOpenSession={props.onOpenSession} run={props.run} />
-          ))}</div>}
+          {orders.needYou.length > 0 && <div className="group">{groupHead('Orders', 'var(--accent)', orders.needYou.length)}{orders.needYou.map(orderCard)}</div>}
           {refused.length > 0 && <div className="group">{groupHead('Calls refused or held for you', 'var(--danger)', refused.length)}{rq.groups.map((g) => (g.length === 1 ? row(g[0]!, ++place) : refusalCard(g)))}</div>}
           {props.newComputers.length > 0 && <>{groupHead('New computers', 'var(--warn-border)', props.newComputers.length)}{props.newComputers.map((c) => <NewComputerCard key={c.name} computer={c} run={props.run} throughPublicName={props.throughPublicName} />)}</>}
           {props.linkPairings.length > 0 && <>{groupHead('Paired through the link', 'var(--warn-border)', props.linkPairings.length)}{props.linkPairings.map((l) => <LinkPairingCard key={l.id} pairing={l} run={props.run} />)}</>}
@@ -534,6 +533,13 @@ function Queue(p: {
               </div>
               {rq.stale.map((i) => row(i, ++place))}
             </div>
+          )}
+          {/* Last of what is open, above the history: nothing here needs an answer (issue #832). */}
+          {orders.inForce.length > 0 && (
+            <details className="refusal-card orders-fold">
+              <summary><span className="chev" aria-hidden="true">▸</span><span className="t">{ordersInForceText(orders.inForce.length)}</span></summary>
+              <div className="refusal-card-rows">{orders.inForce.map(orderCard)}</div>
+            </details>
           )}
           {p.done.length > 0 && <>{groupHead('Answered recently', 'var(--ok)')}{p.done.map((i) => row(i, null))}</>}
           <div className="keys">
