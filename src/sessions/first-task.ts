@@ -33,8 +33,10 @@ export const newFirstTask = (): FirstTask => ({ at: null, held: [], inbox: [], t
 export interface FirstTaskState {
   status: SessionStatus;
   turnOpen: boolean;
-  /** Paused, a permission prompt open, a "!" command or a compact running, or something waiting to be delivered. */
+  /** Paused, a permission prompt open, a "!" command or a compact running. */
   busy: boolean;
+  /** Something waits to be delivered: it goes in first. A turn under way holds it, so it says nothing against telling. */
+  waiting: boolean;
   lastActivity: number;
 }
 
@@ -45,7 +47,9 @@ export interface FirstTaskState {
  */
 export function firstTaskStep(t: FirstTask, s: FirstTaskState, now: number): 'again' | 'never' | 'slow' | null {
   if (t.at === null || s.busy) return null;
-  if (s.status === 'idle' && !s.turnOpen && !t.working) {
+  // 'starting' is a session Ledung restarted itself and nobody has spoken to since.
+  if ((s.status === 'idle' || s.status === 'starting') && !s.turnOpen && !t.working) {
+    if (s.waiting) return null;
     if (now - Math.max(t.at, s.lastActivity) < AGAIN_AFTER_MS) return null;
     return t.again ? 'never' : 'again';
   }

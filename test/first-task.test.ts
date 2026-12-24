@@ -10,6 +10,7 @@ import { Management } from '../src/sessions/management.ts';
 import { Session } from '../src/sessions/session.ts';
 import { parseConfig } from '../src/config.ts';
 import { SessionManager } from '../src/sessions/manager.ts';
+import { refuseRealSignInStores } from './signin-stores.ts';
 import { AGAIN_AFTER_MS, SLOW_AFTER_MS } from '../src/sessions/first-task.ts';
 
 const EMPTY = { type: 'result', subtype: 'success', is_error: false, num_turns: 0, result: '' };
@@ -142,13 +143,60 @@ test('a hook that blocked the prompt is named to the manager', () => {
 });
 
 test('Ledung looks at every running session each minute', () => {
-  const manager = new SessionManager(parseConfig({ userName: 'Simon', projects: [] }), new Store(openDatabase(':memory:')), () => {});
+  const manager = refuseRealSignInStores(new SessionManager(parseConfig({ userName: 'Simon', projects: [] }), new Store(openDatabase(':memory:')), () => {}));
   const inner = manager as unknown as { live: Map<string, unknown>; checkWaiting(): void };
   let looked = 0;
   inner.live.set('s', { checkCompact: () => {}, checkFirstTask: () => { looked++; } });
   inner.checkWaiting();
   inner.live.clear();
   assert.equal(looked, 1);
+});
+
+test('a message waiting for a session that hangs in its first turn does not keep its manager from being told', () => {
+  const t = setup();
+  t.task();
+  t.store.addInbox('s', 'manager:mgr', 'Are you there?');
+  t.session.checkFirstTask(later(SLOW_AFTER_MS));
+  assert.equal(t.pushed.length, 1);
+  assert.match(t.told()[0]!, /has not said a word/);
+});
+
+test('what the person adds to an empty first turn goes in again with it, and the start-reading list is owed again', async () => {
+  const t = setup();
+  t.session.send('Fix the door.');
+  await t.prompt('Fix the door.');
+  t.session.send('And the window.');
+  t.feed(EMPTY);
+  const owed = () => (t.session as unknown as { startReadingPending: boolean }).startReadingPending;
+  assert.equal(owed(), false);
+  t.session.checkFirstTask(later(AGAIN_AFTER_MS));
+  assert.equal(t.pushed.at(-1), 'Fix the door.\n\nAnd the window.');
+  assert.equal(owed(), true);
+});
+
+test('a clear and a stop end the watch; a restart by Ledung itself keeps it', async () => {
+  const cleared = setup();
+  cleared.task();
+  cleared.feed(EMPTY);
+  assert.ok(cleared.store.firstTask('s'));
+  cleared.store.addInbox('s', 'clear:10:mgr', '');
+  cleared.store.updateSession('s', { clearDue: Date.now() - 1 });
+  cleared.session.deliver();
+  assert.equal(cleared.pushed.at(-1), '/clear');
+  assert.equal(cleared.store.firstTask('s'), null);
+
+  for (const restart of [false, true]) {
+    const t = setup();
+    (t.session as unknown as { q: unknown }).q = { close: () => {} };
+    t.task();
+    t.feed(EMPTY);
+    (t.session as unknown as { input: unknown }).input = { close: () => {}, push: () => {} };
+    await t.session.stop('Stopped.', { restart });
+    assert.equal(!!t.store.firstTask('s'), restart);
+    t.store.updateSession('s', { status: 'starting' });
+    t.live({ resume: 'c' }).session.checkFirstTask(later(AGAIN_AFTER_MS));
+    assert.equal(t.pushed.length, restart ? 2 : 1);
+  }
 });
 
 test('thinking counts as having begun', () => {

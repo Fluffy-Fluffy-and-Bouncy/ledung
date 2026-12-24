@@ -33,7 +33,7 @@ const once = `import fs from 'node:fs'; const f = new URL('./seen', import.meta.
 const always = `import fs from 'node:fs'; let s = ''; for await (const c of process.stdin) s += c; const i = JSON.parse(s);
 const f = new URL('./manager', import.meta.url); if (/ASK-MANAGER/.test(i.prompt)) fs.writeFileSync(f, i.session_id);
 if (!fs.existsSync(f) || fs.readFileSync(f, 'utf8') !== i.session_id) { ${BLOCK} }`;
-fs.writeFileSync(path.join(dir, 'config.json'), JSON.stringify({ port, userName: 'Tester', remoteControl: false, projects: [
+fs.writeFileSync(path.join(dir, 'config.json'), JSON.stringify({ port, userName: 'Tester', remoteControl: false, profiles: { slim: { mcpServers: 'none', plugins: 'none' } }, projects: [
   { name: 'Once', runner: 'local', path: folder('once', once), model: 'haiku' },
   { name: 'Always', runner: 'local', path: folder('always', always), model: 'haiku' },
   { name: 'Slow', runner: 'local', path: folder('slow', 'await new Promise((r) => setTimeout(r, 130_000));'), model: 'haiku' },

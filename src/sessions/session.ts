@@ -573,6 +573,8 @@ export class Session {
   }
   private connection: HostConnection | null = null;
   private stopping = false;
+  /** Stopped only to be resumed at once (new settings, another account): its first-message watch goes on (issue #826). */
+  private restarting = false;
   private detaching = false;
   private stderrTail: string[] = [];
   private lastInit = '';
@@ -741,8 +743,9 @@ export class Session {
     this.skills = opts.skills ?? null;
     this.projectSkillSource = opts.projectSkills ?? null;
     this.awaitingResumeResult = !!opts.resume && !opts.attachTo;
-    // A resumed session began before; one reattached after a Ledung restart goes on being watched where it was.
-    this.watchFirst(opts.attachTo ? this.store.firstTask(this.id) : opts.resume ? null : newFirstTask());
+    // A session reattached after a Ledung restart, or restarted by Ledung, goes on being watched where it was; any other
+    // resumed one has no watch left.
+    this.watchFirst(opts.attachTo || opts.resume ? this.store.firstTask(this.id) : newFirstTask());
     this.openQuery = opts.query;
     this.board = opts.board ?? null;
     this.pullRequests = opts.pullRequests ?? null;
@@ -857,7 +860,7 @@ export class Session {
   private update(fields: Parameters<Store['updateSession']>[1]): void {
     this.store.updateSession(this.id, fields);
     this.publish({ type: 'session', session: this.info });
-    if (fields.status === 'ended') this.watchFirst(null);
+    if (fields.status === 'ended' && !this.restarting) this.watchFirst(null);
     if (fields.status === 'ended' && this.ghStandIn) {
       try {
         this.onEnded?.();
@@ -2745,8 +2748,8 @@ export class Session {
     const t = this.firstTask;
     const info = this.store.getSession(this.id);
     if (!t || !info || !this.agent || this.stopping || this.detaching) return;
-    const busy = info.paused || !!info.compacting || this.pending.size > 0 || this.shellRun !== null || waitingDeliveries(this.store, this.id) > 0;
-    const step = firstTaskStep(t, { status: info.status, turnOpen: this.turnOpen, busy, lastActivity: this.lastActivity }, now);
+    const busy = info.paused || !!info.compacting || this.pending.size > 0 || this.shellRun !== null;
+    const step = firstTaskStep(t, { status: info.status, turnOpen: this.turnOpen, busy, waiting: waitingDeliveries(this.store, this.id) > 0, lastActivity: this.lastActivity }, now);
     if (!step) return;
     if (!firstTaskExercised) {
       firstTaskExercised = true;
@@ -4358,6 +4361,7 @@ export class Session {
   async stop(reason = 'Stopped.', opts: { quiet?: boolean; restart?: boolean; endsWork?: boolean } = {}): Promise<void> {
     if (this.stopping || this.detaching || !this.agent) return;
     this.stopping = true;
+    this.restarting = !!opts.restart;
     this.pullRequests?.forget(this.id);
     if (this.clearTimer) clearTimeout(this.clearTimer);
     if (this.store.getSession(this.id)?.clearDue != null) this.update({ clearDue: null, clearKind: null });
