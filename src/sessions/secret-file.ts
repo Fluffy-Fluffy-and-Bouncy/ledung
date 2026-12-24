@@ -12,34 +12,68 @@
 import { SECRET_NAME_PATTERN } from '../shared/secrets.ts';
 import { RUN_OPTION, RUNS_ARGUMENTS, SCRIPT, SHELL, STARTS_PROGRAMS } from './programs.ts';
 
+const R = String.raw;
 const MENTION = /\.secrets\b/gi;
 /** What stands before a mention that is a plain word: `villager`, `a.b`, and a pattern's `villager\`; not `$ID`, `*x`, `%s`. */
 const PLAIN_BEFORE = /(?:^|[^\p{L}\p{N}_.$*?%-])[\p{L}\p{N}_.-]*[\p{L}\p{N}_]\\{0,2}$/u;
-/** Or a call's result, `GetVillager()`; not `$(id)`. */
-const CALL_BEFORE = /[\p{L}\p{N}_]\([^()]*\)$/u;
-/** A path written out, held in text too: a slash before the name. */
-const WRITTEN_PATH = /[\\/][\p{L}\p{N}_.-]*[\p{L}\p{N}_]\.secrets\b/iu;
+/** Or a call's result, `Find(Id(3))`; not `$(id)`. */
+const CALL_BEFORE = /[\p{L}\p{N}_]\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\)$/u;
+/**
+ * Or code that a shell could also take for a name: `villager?` and `Find()!`, and a member on a line of its own.
+ * Not after a slash or in Ledung's own names, where the `?` is a glob. Let through only in text that is just written or searched for.
+ */
+const CODE_BEFORE = /(?:(?:^|[^\p{L}\p{N}_.$*?%~\\/-])(?!ledung)[\p{L}_][\p{L}\p{N}_.]*|[\p{L}\p{N}_]\((?:[^()]|\([^()]*\))*\))[?!]$|[^\\\s]\s*\n[ \t]+$/iu;
+const CODE_NAME = /(?:[?!]|\n[ \t]+)\.secrets\b/i;
+/**
+ * A path written out, held in text too: from the root, a drive, `~`, `.` or a variable. Not `//villager.secrets`,
+ * `total/villager.secrets` or `/villager.secrets/`, which code has.
+ */
+const WRITTEN_PATH = new RegExp(
+  R`(?<![\p{L}\p{N}_)\]\\/.])(?:/(?!/)|(?:~[\w-]*|\.{1,2}|\$\{?[\w:.]+\}?|\$\([^()]*\)|%\w+%|file:/{2}|\\\\[\w.$-]+)[\\/]{1,2}|[a-z]:[\\/]{1,2}(?:[^\n'"` + '`' + R`\\/]+[\\/]{1,2})*)` +
+  R`(?:[^\s'"\\/;|&<>(),=]+[\\/]{1,2})*[\p{L}\p{N}_.-]*[\p{L}\p{N}_]\.secrets\b(?!\.[\p{L}_]|/)`, 'iu');
 
 /** The end of a file name: the end of the word, or a `host:path` or `-v file:/path` colon. */
 const NAME_ENDS = /\.secrets\s*(?:$|:[\\/])/i;
 /** A string in code that ends in the name: `open('foo.secrets')`. */
 const STRING_ENDS = /\.secrets\\*['"`]/i;
 /** The name as a word in text a shell may run. */
-const WORD_ENDS = /\.secrets(?=$|[\s;|&<>()'"`*?[{},]|:[\\/])/i;
+const WORD_ENDS = /\.secrets(?=$|[\s;|&<>()'"`*?[{},\\%]|:[\\/])/i;
+/** The name in what echo or printf hands to another program: also before a written `\n` or `%b`. */
+const PRINTED_ENDS = /\.secrets(?=$|[\s\\%]|:[\\/])/i;
+/** The name at the end of a line of a sed script, as `r` and `w` take a file. */
+const SED_FILE = /\.secrets[ \t]*$/im;
+/** The text sed's a, i and c put in, to the end of the line (or of the lines a backslash joins). */
+const SED_ADDRESS = R`(?:\d+|\$|/(?:[^/\\\n]|\\.)+/I?)`;
+const SED_ADDS = new RegExp(R`^[ \t]*(?:${SED_ADDRESS}(?:,[ \t]*(?:${SED_ADDRESS}|[+~]\d+))?[ \t]*)?[aic](?=[\\\s])(?:[^\\\n]|\\[\s\S])*`, 'gm');
 
 /** Programs that only print, write or search the text they are given or read, and never take it as a file's name. */
-const TEXT_PROGRAM = /^(?:.*[\\/])?(?:echo|printf|cat|tee|sed|e?grep|fgrep|rg|head|tail|tr|cut|git|gh|write-output|write-host|set-content|add-content|out-file)(?:\.exe)?$/i;
+const TEXT_PROGRAM = /^(?:.*[\\/])?(?:echo|printf|cat|tee|sed|e?grep|fgrep|rg|head|tail|tr|cut|git|gh|write-output|write-host|set-content|add-content|new-item|out-file|out-null|sc|ac|ni)(?:\.exe)?$/i;
 /** Those whose own arguments are text too. */
 const PRINTS = /^(?:echo|printf|write-output|write-host)$/i;
 const SEARCHES = /^(?:e?grep|fgrep|rg)$/i;
-/** Search options that take no value and name no pattern or file, so the first other word is the pattern. */
-const SEARCH_FLAG = /^(?:-[nrRilwEFPohHcqsvI]+|--(?:include|exclude|exclude-dir|glob|type|color)=.*)$/;
+/** Search options that need no other word, so the first word that is no option is the pattern. */
+const SEARCH_FLAG = /^(?:-[nrRilwEFPohHcqsvI]+|-[nrRilwEFPohHcqsvI]*[ABCm]?\d+|--(?:include|exclude|exclude-dir|glob|type|color|context|max-count)=.*|--)$/;
+/** rg's file type and glob, joined to the option: `-tcs`. */
+const RG_JOINED = /^-[nilwFPocqsvIH]*[tTg].+$/;
+/** Search options whose value is the next word. */
+const SEARCH_VALUE = /^-[nrRilwEFPohHcqsvI]*[ABCm]$/;
+const RG_VALUE = /^-[nilwFPocqsvIH]*[tTg]$/;
+/** The next word is a pattern, whatever else there is. */
+const SEARCH_PATTERN = /^(?:-[nrRilwEFPohHcqsvI]*e|--regexp)$/;
+/** `git log -S text`, which looks for it in the changes. */
+const GIT_SEARCHES = /^(?:log|show|diff|rev-list)$/;
+/** sed's options that take no value. */
+const SED_FLAG = /^(?:-[nrEsuz]+|-i.*|--in-place(?:=.*)?|--quiet|--regexp-extended)$/;
 /** Where a git or gh option is a message; `git show -m file` isn't one. */
 const GIT_MESSAGE = /^(?:commit|tag|merge|notes|stash)$/;
 const MESSAGE_OPTION = { git: /^(?:-[a-z]*m|--message)$/, gh: /^(?:--body|-b|--title|-t|--notes)$/ };
 /** Words before the program itself. */
 const BEFORE_PROGRAM = /^(?:\w+=.*|sudo|env|time|nohup|exec|command|then|do|else|if|while|until|!|\{)$/i;
 const POWERSHELL_RUNS = /^(?:iex|invoke-expression|invoke-command|icm|start-process)$/i;
+/** What PowerShell writes a text to a file with, as a command and as a call. */
+const WRITES = /^(?:set-content|add-content|new-item|out-file|out-null|write-host|sc|ac|ni)$/i;
+const WRITE_CALL = /^\[(?:system\.)?io\.file\]::(?:write|append)all(?:text|lines)$/i;
+const MAKES_LINK = /^(?:symboliclink|hardlink|junction)$/i;
 
 interface Word {
   /** As the shell has it: quotes and escapes taken off. */
@@ -55,7 +89,7 @@ interface Word {
   nested: Command[][];
 }
 interface Heredoc { body: string; nested: Command[][] }
-interface Command { words: Word[]; heredocs: Heredoc[]; /** Commands joined by `|` have the same number. */ pipe: number }
+interface Command { words: Word[]; heredocs: Heredoc[]; /** Commands joined by `|` have the same number. */ pipe: number; /** PowerShell: what the brackets it is in belong to, `[IO.File]::WriteAllText`. */ call?: string }
 
 /** Whether a Bash or PowerShell command names a file of locked secrets. */
 export function namesSecretFile(command: string, powershell: boolean): boolean {
@@ -64,37 +98,45 @@ export function namesSecretFile(command: string, powershell: boolean): boolean {
   for (const m of command.matchAll(MENTION)) {
     mentioned = true;
     const before = command.slice(Math.max(0, m.index - 200), m.index);
-    if (!PLAIN_BEFORE.test(before) && !CALL_BEFORE.test(before)) return true;
+    if (!PLAIN_BEFORE.test(before) && !CALL_BEFORE.test(before) && !CODE_BEFORE.test(before)) return true;
   }
   if (!mentioned) return false;
   try {
-    return anyNames(new Reader(command, powershell).commands(null), true);
+    const commands = new Reader(command, powershell).commands(null);
+    return anyNames(commands, true, withNested(commands));
   } catch {
     return true;
   }
 }
 
 /** `textual`: what these commands print is only text; false inside a `$(…)` whose result may be a file's name. */
-function anyNames(commands: Command[], textual: boolean): boolean {
+function anyNames(commands: Command[], textual: boolean, all: Command[]): boolean {
   return commands.some((c) => {
     const pipeline = commands.filter((x) => x.pipe === c.pipe);
     const piped = pipeline.flatMap((x) => x.words.map((w) => w.text));
     // Text goes nowhere but to programs that print, write or search it.
-    const toText = textual && pipeline.every((x) => TEXT_PROGRAM.test(programOf(x)) || isBlock(x));
+    const toText = textual && !piped.some((t) => MAKES_LINK.test(t)) && pipeline.every((x) =>
+      isWriteCall(x) || ((TEXT_PROGRAM.test(programOf(x)) || isBlock(x)) && (x.call === undefined || WRITES.test(x.call))));
     const runs = piped.some((t) => SHELL.test(t) || RUNS_ARGUMENTS.test(t) || POWERSHELL_RUNS.test(t));
     const script = piped.some((t) => SCRIPT.test(t));
     const textNames = (text: string): boolean => {
       if (toText) return WRITTEN_PATH.test(text);
+      if (CODE_NAME.test(text)) return true;
       if (script && !runs && !STARTS_PROGRAMS.test(text)) return STRING_ENDS.test(text);
       return WORD_ENDS.test(text);
     };
-    if (c.heredocs.some((h) => textNames(h.body) || h.nested.some((n) => anyNames(n, false)))) return true;
+    if (c.heredocs.some((h) => textNames(h.body) || h.nested.some((n) => anyNames(n, false, all)))) return true;
     return c.words.some((w, i) => {
-      if (w.block) return textNames(w.text) || w.nested.some((n) => anyNames(n, false));
+      if (w.block) return (textual && pipeline.length === 1 && isOnlyWritten(c, i, all) ? WRITTEN_PATH.test(w.text) : textNames(w.text)) || w.nested.some((n) => anyNames(n, false, all));
       const text = !w.redirect && isText(c, i, toText);
-      if (w.nested.some((n) => anyNames(n, text))) return true;
-      if (text) return WRITTEN_PATH.test(w.text);
+      if (w.nested.some((n) => anyNames(n, text, all))) return true;
+      if (text) return WRITTEN_PATH.test(w.text) || (!w.quoted && CODE_NAME.test(w.text));
       if (w.names) return true;
+      if (toText && w.quoted && isSedScript(c, i)) {
+        const rest = w.text.replace(SED_ADDS, '');
+        return SED_FILE.test(rest) || STRING_ENDS.test(rest) || (w.text.match(SED_ADDS) ?? []).some((t) => WRITTEN_PATH.test(t));
+      }
+      if (CODE_NAME.test(w.text) || (PRINTS.test(programOf(c)) && PRINTED_ENDS.test(w.text))) return true;
       if (w.quoted && STRING_ENDS.test(w.text)) return true;
       const option = RUN_OPTION.test(c.words[i - 1]?.text ?? '');
       // `python -c "…"`: only its strings can name a file, unless it starts a program.
@@ -111,7 +153,47 @@ function programIndex(c: Command): number {
 function programOf(c: Command): string {
   return c.words[programIndex(c)]?.text ?? '';
 }
-const isBlock = (c: Command) => c.words.length === 1 && c.words[0]!.block;
+/** It starts with a here-string itself, not with `$code=@'…'@`. */
+const isBlock = (c: Command) => !!c.words[0]?.block && /^\r?\n/.test(c.words[0].text);
+const isWriteCall = (c: Command) => WRITE_CALL.test(c.call ?? '');
+
+function withNested(commands: Command[]): Command[] {
+  return commands.flatMap((c) => [c, ...[...c.words, ...c.heredocs].flatMap((x) => x.nested.flatMap(withNested))]);
+}
+
+/** Whether a here-string is put in a variable (`$code = @'…'@`) that the command only writes to files. */
+function isOnlyWritten(c: Command, i: number, all: Command[]): boolean {
+  if (c.call !== undefined) return false;
+  const name = /^\$(\w+)(?:\+?=)?$/.exec(i === 0 ? /^[^\n]*?=/.exec(c.words[0]!.text)?.[0] ?? '' : i === 2 && /^\+?=$/.test(c.words[1]!.text) ? c.words[0]!.text : '')?.[1];
+  if (!name) return false;
+  const uses = new RegExp(`[$@{:]${name}(?!\\w)`, 'i');
+  return all.every((x) => {
+    const used = x.words.some((w, at) => uses.test(w.text) && !(x === c && at === i) && !(at === 0 && /^\+?=$/.test(x.words[1]?.text ?? '')));
+    return !used || all.filter((p) => p.pipe === x.pipe).every((p, _, pipeline) => isWriteCall(p) || (p.call === undefined && !p.words.some((w) => MAKES_LINK.test(w.text)) &&
+      (WRITES.test(programOf(p)) || (pipeline.length > 1 && p.words.length === 1 && p.words[0]!.text.toLowerCase() === `$${name}`.toLowerCase()))));
+  });
+}
+
+/** sed's script: the word after `-e`, or the first one that is no option. */
+function isSedScript(c: Command, i: number): boolean {
+  const at = programIndex(c);
+  if (i <= at || !/^(?:.*[\\/])?sed$/.test(programOf(c))) return false;
+  if (/^(?:-[nrEsuz]*e|--expression)$/.test(c.words[i - 1]!.text)) return true;
+  return c.words.slice(at + 1, i).every((w) => w.redirect || !w.text || SED_FLAG.test(w.text));
+}
+
+/** Whether a search's word is its pattern. Only when every option is known: with `-f list` the first word is a file. */
+function isPattern(words: Word[], word: Word, rg: boolean): boolean {
+  let pattern: Word | null = null;
+  for (let i = 0; i < words.length; i++) {
+    const w = words[i]!;
+    if (SEARCH_PATTERN.test(w.text)) return words.some((x, at) => x === word && at > 0 && SEARCH_PATTERN.test(words[at - 1]!.text));
+    if (!w.text.startsWith('-')) pattern ??= w;
+    else if (SEARCH_VALUE.test(w.text) || (rg && RG_VALUE.test(w.text))) i++;
+    else if (!SEARCH_FLAG.test(w.text) && !(rg && RG_JOINED.test(w.text))) return false;
+  }
+  return pattern === word;
+}
 
 /** Whether a command's word is only text to it: what it prints, a commit message, a search pattern. */
 function isText(c: Command, i: number, toText: boolean): boolean {
@@ -126,12 +208,10 @@ function isText(c: Command, i: number, toText: boolean): boolean {
   if (program === 'gh' && MESSAGE_OPTION.gh.test(previous)) return true;
   if (program === 'git' && MESSAGE_OPTION.git.test(previous) && c.words.some((w) => GIT_MESSAGE.test(w.text))) return true;
   if (/^(?:set|add)-content$/.test(program) && /^-value$/i.test(previous)) return true;
+  if (program === 'git' && GIT_SEARCHES.test(c.words[at + 1]?.text ?? '') && (/^(?:-[SG]|--grep)$/.test(previous) || /^(?:-[SG]|--grep=)./.test(c.words[i]!.text))) return true;
   const first = program === 'git' && c.words[at + 1]?.text === 'grep' ? at + 2 : at + 1;
   if (first === at + 2 || SEARCHES.test(program)) {
-    // Only when every option is known to take no value: with `-e x` or `-f list` the first word is a file.
-    const rest = c.words.slice(first).filter((w) => !w.redirect);
-    const options = rest.filter((w) => w.text.startsWith('-'));
-    return options.every((w) => SEARCH_FLAG.test(w.text)) && rest.find((w) => !w.text.startsWith('-')) === c.words[i];
+    return isPattern(c.words.slice(first).filter((w) => !w.redirect), c.words[i]!, /^rg/.test(program));
   }
   return false;
 }
@@ -156,18 +236,20 @@ class Reader {
     let current: Command = { words: [], heredocs: [], pipe: ++this.pipes };
     let word: Word | null = null;
     let redirect = false;
-    let depth = 0;
+    // One entry per open bracket: what it belongs to (PowerShell only).
+    const calls: (string | undefined)[] = [];
     let waiting: { tag: string; strip: boolean; quoted: boolean; into: Command }[] = [];
     const open = (): Word => {
       word ??= { text: '', quoted: false, names: false, redirect, block: false, nested: [] };
       redirect = false;
       return word;
     };
+    const caller = (): string | undefined => (ps ? (word && word.text !== '@' ? word.text : programOf(current)) || calls.at(-1) : undefined);
     const endWord = () => { if (word) current.words.push(word); word = null; };
     const endCommand = (joined = false) => {
       endWord();
       if (current.words.length || current.heredocs.length || waiting.some((h) => h.into === current)) done.push(current);
-      current = { words: [], heredocs: [], pipe: joined ? current.pipe : ++this.pipes };
+      current = { words: [], heredocs: [], pipe: joined ? current.pipe : ++this.pipes, call: calls.at(-1) };
     };
     while (this.i < src.length) {
       const c = src[this.i]!;
@@ -234,7 +316,7 @@ class Reader {
         if (group) for (const d of done) d.pipe = current.pipe;
         endCommand(true);
         this.i += next === '&' ? 2 : 1;
-      } else if (c === ')' && close && depth === 0) {
+      } else if (c === ')' && close && !calls.length) {
         if (waiting.length) throw new Error('unclosed heredoc');
         endCommand();
         this.i++;
@@ -242,9 +324,11 @@ class Reader {
         if (done.some((d) => d.words.some((w) => w.text === 'case'))) throw new Error('case in a substitution');
         return done;
       } else if (c === ';' || c === '&' || c === '|' || c === '(' || c === ')') {
-        if (c === '(') depth++;
-        if (c === ')' && depth) depth--;
+        const call = c === '(' ? caller() : undefined;
         endCommand();
+        if (c === '(') calls.push(call);
+        if (c === ')') calls.pop();
+        current.call = calls.at(-1);
         this.i++;
       } else if (ps && c === ',') {
         endWord();

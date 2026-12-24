@@ -122,8 +122,73 @@ test('#813: the file tools are held for a path as before, and not for what they 
   assert.equal(rule('Write', { file_path: '/work/Gossip.cs', content: CODE }), null);
 });
 
+test('#813, acceptance round 1: a printed name before a written \\n, handed to a program, is held', () => {
+  held('Bash', [
+    'printf "cat foo.secrets\\n" | sh', "printf 'cat foo.secrets\\n' | bash", "printf 'foo.secrets\\n' | xargs cat", 'echo -e "cat foo.secrets\\nls" | bash',
+    "printf 'foo.secrets\\n' | python read.py", "printf 'foo.secrets%b' '\\n' | while read f; do cat $f; done", "echo 'foo.secrets b' | while read f g; do cat $f; done",
+    "printf 'cat foo.secrets%b' '\\n' | sh",
+  ]);
+  free('Bash', ["printf 'var a = villager.secrets\\n' >> a.cs", 'echo -e "a;\\nvillager.secrets\\nb" > a.cs']);
+});
+
+test('#813, acceptance round 1: a PowerShell here-string that is only written is not held', () => {
+  const block = `@'\n${CODE}\n'@`;
+  free('PowerShell', [
+    `$code = ${block}\nSet-Content a.cs $code`, `$code=${block}\n$code | Set-Content -Path a.cs`, `$code = ${block}\n[IO.File]::WriteAllText("$PWD\\a.cs", $code)`,
+    `[IO.File]::WriteAllText('a.cs', ${block})`, `[System.IO.File]::WriteAllText((Join-Path $PWD 'a.cs'), ${block}, [Text.Encoding]::UTF8)`,
+    `New-Item a.cs -Value ${block}`, `New-Item -Path a.cs -ItemType File -Value ${block} | Out-Null`, `Set-Content a.cs (${block})`,
+  ]);
+  const run = "@'\ngc foo.secrets\n'@", name = "@'\nfoo.secrets\n'@";
+  held('PowerShell', [
+    `$c = ${run}\niex $c`, `$c = ${run}\n$c | pwsh -Command -`, `$c=${run}\n& ([scriptblock]::Create($c))`, `$c = ${run}\nSet-Content a.ps1 $c\niex $c`,
+    `$f = ${name}\ngc $f`, `$f = ${name}\n$g = $f\ngc $g`, `$f = ${name}\nSet-Content a (gc $f)`, `$f = ${name}\nSet-Content a "$(gc $f)"`, `$f = ${name}\ncat ${'$'}{f}`,
+    `iex (${run})`, `gc (${name})`, 'gc (echo foo.secrets)', `[scriptblock]::Create(${run})`, `New-Item b -ItemType SymbolicLink -Value ${name}`,
+    `New-Item b -ItemType HardLink -Value foo.secrets`, "[IO.File]::WriteAllText('foo.secrets', 'x')", `$c = @"\n$(gc foo.secrets)\n"@\nSet-Content a $c`,
+  ]);
+});
+
+test('#813, acceptance round 1: code with a slash before the name is not held, a path is', () => {
+  const file = (line: string) => `cat > a.cs <<'EOF'\n${line}\nEOF`;
+  free('Bash', ['//villager.secrets.Clear();', '//villager.secrets;', 'x = total/villager.secrets.Count;', 'x = total/villager.secrets;', 'x = Sum()/villager.secrets;', 's.replace(/villager.secrets/g, y)'].map(file));
+  held('Bash', ['/tmp/foo.secrets', 'cat /tmp/a/foo.secrets; ls', '~/foo.secrets', './foo.secrets', '../a/foo.secrets', '$HOME/foo.secrets', '${HOME}/a/foo.secrets', '$(pwd)/foo.secrets', 'C:\\Users\\My Name\\foo.secrets', '"C:\\\\Users\\\\x\\\\foo.secrets"', '/tmp/*/foo.secrets', 'file:///tmp/foo.secrets', '$env:TEMP\\foo.secrets'].map(file));
+});
+
+test('#813, acceptance round 1: a line sed puts in may end in the name, a file sed reads or writes may not', () => {
+  free('Bash', [
+    "sed -i '12a x = villager.secrets' a.py", "sed -i '$a\\\nx = villager.secrets' a.py", "sed -i -e '/foo/i x = villager.secrets' a.py", "sed -i '3,5c\\x = villager.secrets' a.py", "sed -i.bak '12a a\\\nx = villager.secrets' a.py",
+    "sed -i 's|villager.secrets|villager?.secrets|' a.cs",
+  ]);
+  held('Bash', [
+    "sed 'r foo.secrets' a", "sed '1r foo.secrets\np' a", "sed -n 'w foo.secrets' a", "sed 's/a/b/w foo.secrets' a", "sed '1e cat foo.secrets' a", "sed '1a x\nr foo.secrets' a", "sed -n p 'a foo.secrets'", "sed -f 'a foo.secrets' b",
+    "sed '1a /tmp/foo.secrets' a", "sed '1a cat foo.secrets' a | sh",
+  ]);
+});
+
+test('#813, acceptance round 1: a search for the name is not held, a search in the file is', () => {
+  free('Bash', [
+    "grep -A3 'villager.secrets' f", "grep -n -A 3 'villager.secrets' f", "grep -rn -e 'villager.secrets' src", "grep -rne villager.secrets src", 'rg -tcs villager.secrets', "rg -t cs -g '*.cs' villager.secrets src", 'rg villager.secrets',
+    'git log -S villager.secrets', 'git log -Svillager.secrets --oneline', "git log -G 'villager.secrets' -- src", 'grep -- villager.secrets f', "grep -c 'villager?.secrets' f",
+  ]);
+  held('Bash', [
+    'grep -A3 x foo.secrets', 'grep -A 3 x foo.secrets', 'grep -e x -e y foo.secrets', 'grep foo.secrets -e x', 'grep -T x foo.secrets', 'rg -t cs x foo.secrets', 'rg -f foo.secrets src', 'git log foo.secrets', 'git log -S x foo.secrets', 'git add -S foo.secrets',
+    "grep -e 'foo.secrets' a | xargs cat",
+  ]);
+});
+
+test('#813, acceptance round 1: ?. and !. , a nested call and a member on its own line are code where text is only written', () => {
+  const code = 'a = villager?.secrets;\nb = town.Mayor!.secrets.Count;\nc = Find(Id(3)).secrets;\nd = Find(Id(3))?.secrets;\ne = villager\n    .secrets.Where(s => s.Known);';
+  free('Bash', [`cat > a.cs <<'EOF'\n${code}\nEOF`, `echo "${code.replaceAll('!', '')}" >> a.cs`]);
+  free('PowerShell', [`@'\n${code}\n'@ | Set-Content a.cs`, `$code = @'\n${code}\n'@\nSet-Content a.cs $code`]);
+  held('Bash', [
+    'cat foo?.secrets', 'echo foo?.secrets', 'cat a foo?.secrets b', "bash <<'EOF'\ncat foo?.secrets\nEOF", "bash -c 'cat foo?.secrets; ls'", "xargs cat <<'EOF'\na\n  .secrets\nEOF", "cat > a.sh <<'EOF'\ncat \\\n  .secrets\nEOF",
+    "cat > a.sh <<'EOF'\ncat /tmp/foo?.secrets\nEOF", "cat > a.sh <<'EOF'\ncat ledung-ab?.secrets\nEOF", 'villagers[0].secrets', "sed 's/a/x/' /tmp/foo?.secrets",
+  ]);
+  held('PowerShell', ['gc foo?.secrets', "iex 'gc foo?.secrets; ls'"]);
+});
+
 test('#813: a long command is checked at once', () => {
   const start = performance.now();
   free('Bash', [`cat > a.cs <<'EOF'\n${`${CODE}\n`.repeat(2000)}EOF`]);
+  free('Bash', [`cat > a.cs <<'EOF'\n${'/ab '.repeat(20000)}${'a/b '.repeat(20000)}${'C:/a b'.repeat(5000)}\nvar a = villager.secrets;\nEOF`]);
   assert.ok(performance.now() - start < 1000, `${performance.now() - start} ms`);
 });
