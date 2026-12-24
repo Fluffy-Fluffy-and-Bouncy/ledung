@@ -33,7 +33,7 @@ import { promptTimeLine } from './elapsed.ts';
 import { settingsAction, wordsFor, type Word } from './word.ts';
 import { promptAwayLine, classify, CLASSIFIER_REFUSED, decide as awayDecide, KIND_NAMES, mergeWithoutReview, FLOOR_TIMEOUT_MS, formatLog, orderedMergeFloors, type Away, type AwayDecision, type Floor, type ViewPr } from './away.ts';
 import type { AwayInfo } from '../shared/protocol.ts';
-import { askedOrders, deskQuestion, questionText, type QuestionDetails, type RefusalDetails } from '../shared/questions.ts';
+import { deskQuestion, keepsItsShape, questionText, type QuestionDetails, type RefusalDetails } from '../shared/questions.ts';
 import { CODEX_ACCOUNT, compactionUsage, contextAfterCompact, usageAccount, UsageRecorder, type SessionFacts } from '../usage/recorder.ts';
 import { findTickets } from '../usage/links.ts';
 import { projectRepo, type PullRequestPoller } from './pr-poll.ts';
@@ -114,6 +114,8 @@ let subagentGrantExercised = false;
 let firstTaskExercised = false;
 /** Issue #820: likewise. */
 let sensitiveShellAskedExercised = false;
+/** Issue #822: likewise. */
+let orderNoteExercised = false;
 /** A merge by GitHub's CLI (sensitive-suggestions.ts): a Codex manager's is never judged (#606). */
 const MERGE_RE = new RegExp(MERGE_PATTERN);
 /** The stale-tools note for a Codex worker (#606): Codex takes tools only when a thread starts, so a resume can't help. */
@@ -1025,11 +1027,12 @@ export class Session {
     const since = Date.now() - 2 * 24 * 3600 * 1000;
     // Only this session's answers and typed words since then, read by a query with those conditions (issue #232).
     // A withdrawn question has no answer and no answerer, so the answered ones are all mergeAnswered can use.
-    // Never a question that showed commands to confirm (issue #815): there only the ticks decide, and an ordered merge
-    // goes through onOrder and its away floors. A note such as "I'll merge PR 5 myself" allowed an unticked one.
-    // Nor a question Ledung asked about a call (issue #820): its answer covers exactly that call (onceOnTap,
-    // alwaysOnRule), so a note with "merge" in it must not let through another form of the merge, or a denied one.
-    const own = this.store.answeredSince(this.id, since).filter((q) => !askedOrders(q.details) && !refusalOf(q));
+    // Never one of Ledung's own questions that carry permissions: each answer covers exactly what its question shows, so
+    // a note with "merge" in it says yes to nothing more. Shown commands: only the ticks decide (issue #815). A call:
+    // exactly that call (onceOnTap, alwaysOnRule; issue #820). An order: kept or confirmed, it runs through onOrder and
+    // its floors; "Drop it" with "I'll merge PR 5 myself" let the merge run, and "Order #12" reads as PR 12 (issue #822).
+    const answered = this.store.answeredSince(this.id, since);
+    const own = answered.filter((q) => !keepsItsShape(q));
     // The user's own words typed into the manager count as well, as the lead pane did in agent-manager:
     // a stored user message without `from` is theirs; Ledung's deliveries carry from: 'ledung'. Ids < 0.
     // Only words typed on this computer, as for settings words (settingsOnWord; Project-Ledung#475).
@@ -1037,6 +1040,10 @@ export class Session {
       .filter((m) => !m.data.from && m.data.here === true && typeof m.data.text === 'string')
       .map((m, k) => ({ id: -(k + 1), question: m.data.text as string, answer: m.data.text as string, answeredBy: 'user', typed: true, at: m.at }));
     const hit = mergeAnswered(input.command, this.sensitiveRules, [...own, ...typed]);
+    if (!hit && !orderNoteExercised && mergeAnswered(input.command, this.sensitiveRules, answered.filter((q) => q.details?.order || q.aboutRequest || q.details?.flowProposal !== undefined))) {
+      orderNoteExercised = true;
+      exercisedLine("EXERCISED #822 a note on Ledung's own question about an order, a request or a proposal not taken as a yes to a merge");
+    }
     if (!hit || subagentCall(agentId, 'merge on an answer')) return null;
     // The word names a PR of this project: the merge must be in its repository, read from its git remote.
     const state = await Promise.resolve(this.runner.gitState?.()).catch(() => null);

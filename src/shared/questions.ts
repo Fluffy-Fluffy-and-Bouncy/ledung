@@ -434,7 +434,8 @@ export function decisionOpinions(opinions: readonly Opinion[] | undefined): Desk
 /**
  * Ledung's own questions that carry permissions keep the shape they were asked in (#509, point 2): a permission question
  * (about_request), a refused or held call, an order, an order command and a workflow proposal. They have their own
- * pages, and their answers allow things, so they are never rewritten.
+ * pages, and their answers allow things, so they are never rewritten. Nor is an answer to one a yes to a merge
+ * (session.ts, mergeOnAnswer; issue #822): it covers only what its question shows.
  */
 export function keepsItsShape(q: { details: QuestionDetails | null; aboutRequest?: string | null }): boolean {
   const d = q.details;
