@@ -33,7 +33,7 @@ import { promptTimeLine } from './elapsed.ts';
 import { settingsAction, wordsFor, type Word } from './word.ts';
 import { promptAwayLine, classify, CLASSIFIER_REFUSED, decide as awayDecide, KIND_NAMES, mergeWithoutReview, FLOOR_TIMEOUT_MS, formatLog, orderedMergeFloors, type Away, type AwayDecision, type Floor, type ViewPr } from './away.ts';
 import type { AwayInfo } from '../shared/protocol.ts';
-import { deskQuestion, questionText, type QuestionDetails, type RefusalDetails } from '../shared/questions.ts';
+import { askedOrders, deskQuestion, questionText, type QuestionDetails, type RefusalDetails } from '../shared/questions.ts';
 import { CODEX_ACCOUNT, compactionUsage, contextAfterCompact, usageAccount, UsageRecorder, type SessionFacts } from '../usage/recorder.ts';
 import { findTickets } from '../usage/links.ts';
 import { projectRepo, type PullRequestPoller } from './pr-poll.ts';
@@ -1005,7 +1005,9 @@ export class Session {
     const since = Date.now() - 2 * 24 * 3600 * 1000;
     // Only this session's answers and typed words since then, read by a query with those conditions (issue #232).
     // A withdrawn question has no answer and no answerer, so the answered ones are all mergeAnswered can use.
-    const own = this.store.answeredSince(this.id, since);
+    // Never a question that showed commands to confirm (issue #815): there only the ticks decide, and an ordered merge
+    // goes through onOrder and its away floors. A note such as "I'll merge PR 5 myself" allowed an unticked one.
+    const own = this.store.answeredSince(this.id, since).filter((q) => !askedOrders(q.details));
     // The user's own words typed into the manager count as well, as the lead pane did in agent-manager:
     // a stored user message without `from` is theirs; Ledung's deliveries carry from: 'ledung'. Ids < 0.
     // Only words typed on this computer, as for settings words (settingsOnWord; Project-Ledung#475).
@@ -3532,7 +3534,8 @@ export class Session {
       this.beginTurn('manager');
       return;
     }
-    const { userText: deliveredText, context, quotable } = buildDelivery(this.userName, answers, inbox, (id) => this.management.title(id), (id) => this.store.getOrder(id));
+    const { userText: deliveredText, context, quotable } = buildDelivery(this.userName, answers, inbox, (id) => this.management.title(id), (id) => this.store.getOrder(id),
+      (q) => (this.orders && info!.role === 'manager' ? this.store.ordersFromQuestion(q.id) : null));
     this.store.markDelivered(answers.map((a) => a.id));
     this.store.markInboxDelivered(inbox.map((i) => i.id));
     this.store.setHeldMessages(this.id, []);

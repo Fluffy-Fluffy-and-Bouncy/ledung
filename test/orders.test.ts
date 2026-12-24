@@ -9,11 +9,15 @@ import { openDatabase } from '../src/store/database.ts';
 import { Store } from '../src/store/store.ts';
 import { buildDelivery, Management } from '../src/sessions/management.ts';
 import { Session } from '../src/sessions/session.ts';
+import { SessionManager } from '../src/sessions/manager.ts';
+import { parseConfig } from '../src/config.ts';
+import { refuseRealSignInStores } from './signin-stores.ts';
 import { LocalRunner } from '../src/runners/local-runner.ts';
 import { Away, formatLog } from '../src/sessions/away.ts';
 import { commandProblem, covers, mcpProblem, orderedCall, Orders } from '../src/sessions/orders.ts';
 import { askedQuestion } from '../src/sessions/tools.ts';
-import { CANCEL, CONFIRM, DROP, KEEP, statusText } from '../src/shared/orders.ts';
+import { deskQuestion } from '../src/shared/questions.ts';
+import { CANCEL, CONFIRM, confirmAnswer, confirmedPlaces, DROP, KEEP, statusText } from '../src/shared/orders.ts';
 import { waitingLists } from '../web/src/waitingLists.ts';
 import type { AwayKind, ServerEvent } from '../src/shared/protocol.ts';
 
@@ -82,10 +86,11 @@ function setup() {
   const github = { json: JSON.stringify({ state: 'OPEN', mergeable: 'MERGEABLE', statusCheckRollup: [] }) };
   /** Words the person typed into the manager: on this computer's page (here) unless told otherwise, and with no `from`. */
   const typed = (text: string, at = Date.now(), data: Record<string, unknown> = { here: true, page: true }) => store.addMessage('mgr', 'user', { text, ...data }, at);
-  const hooksOf = async (id: string) => {
+  /** `runner`: more of what the session's runner answers, such as the project's git remote. */
+  const hooksOf = async (id: string, runner: Record<string, unknown> = {}) => {
     const session = new Session({
       info: store.getSession(id)!, store, userName: 'Simon', management, away, orders,
-      publish, runner: { cwd: '.', currentBranch: async () => null, pullRequestView: async () => ({ json: github.json }) } as never,
+      publish, runner: { cwd: '.', currentBranch: async () => null, pullRequestView: async () => ({ json: github.json }), ...runner } as never,
       gate: { mayStart: () => true, started: () => {}, ended: () => {} },
     });
     (session as unknown as { q: unknown }).q = {};
@@ -820,4 +825,313 @@ test('#765: an answer and typed words given through the public name back an orde
   const here = t.store.userMessagesSince('mgr', 0).at(-1)!;
   assert.deepEqual([here.data.page, here.data.here], [true, true]);
   assert.equal(await linkCode(), 'allow', 'typed on this computer: allowed');
+});
+
+// --- Several exact commands on one question (issue #815) ---------------------------------------------------------
+
+const NIGHT = ['scripts/publish.sh --release 12', 'scripts/deploy.sh --site one', 'scripts/deploy.sh --site two', 'scripts/deploy.sh --site three'];
+
+/** A manager's question with order_commands, as ask_user makes it, answered as the page answers it. */
+function askNight(t: ReturnType<typeof setup>, answer: string | null, commands: NonNullable<Parameters<typeof askedQuestion>[0]['order_commands']> = NIGHT.map((command) => ({ command })), by: { answeredBy?: string; forwarded?: number; question?: string } = {}) {
+  const a = askedQuestion({ question: by.question ?? 'Run these tonight, each once its review passes?', options: ['Not tonight'], tier: 'Process', order_commands: commands });
+  const q = t.store.createQuestion({ sessionId: 'mgr', question: a.question, options: a.options, addressedTo: 'user', details: a.details });
+  if (answer !== null) {
+    t.store.answerQuestion(q.id, answer, by.answeredBy ?? 'user', by.forwarded ?? null, false);
+    t.orders.answered(t.store.getQuestion(q.id)!, t.away.current());
+  }
+  return t.store.getQuestion(q.id)!;
+}
+
+/** What the manager is told with the answer, as its session composes it. */
+const toldManager = (t: ReturnType<typeof setup>, id: number) =>
+  buildDelivery('Simon', [t.store.getQuestion(id)!], [], () => 'x', (o) => t.store.getOrder(o), (q) => t.store.ordersFromQuestion(q.id));
+
+test('#815: order_commands shows every command in full and adds one Confirm order of Ledung\'s own', () => {
+  const long = `scripts/deploy.sh --note "${'x'.repeat(1500)}"`;
+  const a = askedQuestion({ question: 'Tonight?', options: ['No'], order_commands: [{ command: DEPLOY }, { command: long, until: 'done' }, { tool: APPLY, arguments: SITE }] });
+  assert.deepEqual(a.options, ['No', CONFIRM]);
+  assert.deepEqual(a.details!.orderCommands, {
+    confirm: CONFIRM,
+    list: [
+      { command: DEPLOY, match: 'exact', until: 'once' }, { command: long, match: 'exact', until: 'done' },
+      { tool: APPLY, command: '{"dir":"dist/site","dry_run":false,"site":"example.org"}', match: 'exact', until: 'once' },
+    ],
+  });
+  // The chat and a phone's notification read the same text: each command whole, numbered, with how long it holds.
+  assert.match(a.question, /\*\*1\.\*\* Exactly this command, once:\n\n```\nscripts\/deploy\.sh --stats\n```/);
+  assert.match(a.question, /\*\*2\.\*\* Exactly this command, until the manager marks it done:/);
+  assert.ok(a.question.includes(long));
+  assert.ok(a.question.includes(APPLY));
+
+  // The page shows the commands in a section of their own, so its issue is the manager's words alone.
+  assert.equal(deskQuestion({ ...a, aboutRequest: null }).issue, 'Tonight?');
+  const keyed = askedQuestion({ title: 'Tonight', issue: 'Both are reviewed.', options: [{ key: 'a', text: 'No' }], order_commands: [{ command: DEPLOY }] });
+  assert.equal(deskQuestion({ ...keyed, aboutRequest: null }).issue, 'Both are reviewed.');
+  assert.ok(keyed.question.includes(DEPLOY), 'while the text the chat shows keeps them');
+
+  const ask = (extra: object) => () => askedQuestion({ question: 'Tonight?', options: ['No'], order_commands: [{ command: DEPLOY }], ...extra });
+  assert.doesNotThrow(ask({}), 'the premise: the same call without the fault is asked');
+  assert.throws(ask({ order_commands: [] }), /give 1 to 10 commands/);
+  assert.throws(ask({ order_commands: Array.from({ length: 11 }, (_, i) => ({ command: `run ${i}` })) }), /give 1 to 10 commands; this has 11/);
+  assert.throws(ask({ order_commands: [{ command: DEPLOY }, { command: ` ${DEPLOY} ` }] }), /order_commands\[1\]: the same as an earlier one/);
+  assert.throws(ask({ order_commands: [{ command: DEPLOY }, { command: '*', match: 'pattern' }] }), /order_commands\[1\]: A pattern must start with the program/);
+  assert.throws(ask({ options: ['Confirm order: all'] }), /Ledung's own option/);
+  assert.throws(ask({ order_command: { command: DEPLOY } }), /not both/);
+  assert.throws(ask({ sign_off: true }), /^Error: order_commands goes on a question with only its own options/);
+  assert.throws(ask({ options: undefined, decisions: [{ key: 'd1', title: 'Go?', options: [{ key: 'a', text: 'Yes' }, { key: 'b', text: 'No' }] }] }), /only its own options/);
+});
+
+test('#815: an answer names the commands it confirms; anything that only looks like it names none', () => {
+  assert.equal(confirmAnswer(CONFIRM, [0, 1, 2], 3), CONFIRM);
+  assert.equal(confirmAnswer(CONFIRM, [0, 2], 3), 'Confirm order: 1, 3 of 3');
+  for (const places of [[0], [1, 2], [0, 1, 2]]) {
+    for (const confirm of [CONFIRM, 'ok — Confirm order']) {
+      assert.deepEqual(confirmedPlaces(confirmAnswer(confirm, places, 3), confirm, 3), places);
+      assert.deepEqual(confirmedPlaces(`${confirmAnswer(confirm, places, 3)}\n\nNote: not before 2`, confirm, 3), places);
+    }
+  }
+  for (const no of [null, '', 'Yes, all four', 'Confirm orders', 'Confirm order, but not 2', 'Confirm order: 4 of 3', 'Confirm order: 0 of 3', 'Confirm order: 1 of 4', 'Confirm order: 2, 1 of 3', 'Confirm order: 1, 1 of 3', 'Confirm order: 1, 2', 'Confirm order: none of 3', 'No. Confirm order']) {
+    assert.deepEqual(confirmedPlaces(no, CONFIRM, 3), [], String(no));
+  }
+});
+
+test('#815: one confirm puts every command in force in the manager that asked, with no session to carry it; each runs once, and nothing else does', async () => {
+  const t = setup();
+  t.store.createSession({ id: 'w0', project: 'p', runner: 'local', title: 'Worker 0', parentId: 'mgr', permissionMode: 'auto' });
+  const manager = await t.hooksOf('mgr');
+  const asked = askNight(t, null);
+  assert.equal(await manager.decide(NIGHT[0]!, 'before'), null, 'asked is not confirmed');
+  t.store.answerQuestion(asked.id, CONFIRM, 'user', null, false);
+  t.orders.answered(t.store.getQuestion(asked.id)!, null);
+  assert.deepEqual(t.store.ordersFromQuestion(asked.id).map((o) => [o.command, o.status, o.managerId, o.sessionId, o.until, o.words]), NIGHT.map((c) => [c, 'open', 'mgr', 'mgr', 'once', CONFIRM]));
+  assert.ok(t.published.some((e) => e.type === 'orders' && e.orders.length === 4), 'the page shows them');
+  // Told twice (a restart, a repeated event): still one order each.
+  t.orders.answered(t.store.getQuestion(asked.id)!, null);
+  assert.equal(t.orders.list().length, 4);
+  for (const [i, command] of NIGHT.entries()) {
+    assert.equal(await manager.decide(`${command} && rm -rf build`, `x${i}`), null);
+    assert.equal(await manager.decide(command, `s${i}`, {}, { agent_id: 'a1' }), null, "a subagent's call is not covered");
+    assert.equal(await manager.decide(command, `r${i}`), 'allow');
+    assert.match((await manager.ran(`r${i}`))!, new RegExp(`under order #${i + 1}: Simon's own words, "Confirm order" \\(answer to question #${asked.id}`));
+    assert.equal(await manager.decide(command, `again${i}`), null, 'once');
+  }
+  assert.equal(await manager.decide('scripts/deploy.sh --site four', 'other'), null);
+  // Another manager and a session of this one have nothing from it.
+  const second = askNight(t, CONFIRM);
+  assert.equal(await (await t.hooksOf('mgr2')).decide(NIGHT[1]!, 'm2'), null);
+  assert.equal(await (await t.hooksOf('w0')).decide(NIGHT[1]!, 'w'), null);
+  assert.equal(await manager.decide(NIGHT[1]!, 'mine'), 'allow');
+  // The page's Cancel order takes one back.
+  t.orders.cancel(t.store.ordersFromQuestion(second.id)[2]!.id);
+  assert.equal(await manager.decide(NIGHT[2]!, 'cancelled'), null);
+  assert.equal(await manager.decide(NIGHT[3]!, 'kept'), 'allow');
+});
+
+test('#815: commands the person left out, and every answer but Ledung\'s own option from the person, allow nothing', async () => {
+  const t = setup();
+  const manager = await t.hooksOf('mgr');
+  const some = askNight(t, confirmAnswer(CONFIRM, [0, 2], 4));
+  assert.deepEqual(t.store.ordersFromQuestion(some.id).map((o) => o.command), [NIGHT[0], NIGHT[2]]);
+  assert.equal(await manager.decide(NIGHT[1]!, 'a'), null);
+  assert.equal(await manager.decide(NIGHT[2]!, 'b'), 'allow');
+  const told = toldManager(t, some.id).context;
+  assert.match(told, /Ledung put 2 orders in force from Simon's answer/);
+  assert.match(told, /Order #1 allows exactly this command to run without a prompt, in you, once:\n\n```\nscripts\/publish\.sh --release 12\n```/);
+  assert.match(told, /Simon left out 2 of the 4 commands shown: they are not allowed\./);
+
+  for (const [answer, by] of [
+    ['Yes, all four, when their reviews pass', {}], ['Not tonight', {}], ['Confirm order: 1, 9 of 4', {}],
+    [CONFIRM, { answeredBy: 'mgr2' }], [CONFIRM, { forwarded: 99 }],
+  ] as const) {
+    const q = askNight(t, answer, undefined, by);
+    assert.deepEqual(t.store.ordersFromQuestion(q.id), [], `${answer} ${JSON.stringify(by)}`);
+  }
+  assert.equal(await manager.decide(NIGHT[3]!, 'c'), null);
+  // A confirm the manager wrote itself is not Ledung's.
+  const own = t.store.createQuestion({ sessionId: 'mgr', question: '?', options: ['Yes'], addressedTo: 'user', details: { orderCommands: { confirm: 'Yes', list: [{ command: NIGHT[3]!, match: 'exact', until: 'once' }] } } });
+  t.store.answerQuestion(own.id, 'Yes', 'user', null, false);
+  t.orders.answered(t.store.getQuestion(own.id)!, null);
+  assert.equal(await manager.decide(NIGHT[3]!, 'd'), null);
+  // The same command, confirmed properly, runs.
+  askNight(t, CONFIRM);
+  assert.equal(await manager.decide(NIGHT[3]!, 'e'), 'allow');
+});
+
+test('#815: a yes in words allows nothing, and the manager is told so with the way to ask; a session is not', () => {
+  const t = setup();
+  const yes = t.answered('Yes, all four, when their reviews and trial runs pass');
+  const told = toldManager(t, yes);
+  assert.match(told.context, /puts no order in force: a yes in words lets no command past auto mode/);
+  assert.match(told.context, /ask with ask_user's order_commands/);
+  assert.match(told.userText, /Yes, all four, when their reviews and trial runs pass/);
+  assert.doesNotMatch(told.userText, /order/, "Ledung's words are never the person's");
+  // Confirmed, but the away time ended before the answer went in: said as it is, not as run or cancelled.
+  t.goAway(['ordered']);
+  const late = askNight(t, CONFIRM, [{ command: DEPLOY }]);
+  t.away.end();
+  assert.match(toldManager(t, late.id).context, /None of the commands Simon confirmed in question #\d+ is in force now: order #1 is waiting on Simon's word/);
+  // The commands shown, but another option picked.
+  assert.match(toldManager(t, askNight(t, 'Not tonight').id).context, /did not pick Ledung's "Confirm order", so none of the commands it showed is in force/);
+  const session = buildDelivery('Simon', [t.store.getQuestion(yes)!], [], () => 'x', () => undefined, () => null);
+  assert.match(session.context, /is Simon's own/);
+  assert.doesNotMatch(session.context, /order_commands/);
+});
+
+test('#815: while the person is away the commands follow the rules for orders: "ordered", the merge floors, away_log, keep it?', async () => {
+  const merge = 'gh pr merge 5 -R o/r --squash';
+  const call = { tool: APPLY, arguments: SITE };
+  // Confirmed before they left: runs with the kind off, as any order from before.
+  const before = setup();
+  askNight(before, CONFIRM);
+  before.goAway(['merge']);
+  assert.equal(await (await before.hooksOf('mgr')).decide(NIGHT[0]!, 'a'), 'allow');
+  // Confirmed from the phone while away: only when away mode allows "ordered".
+  for (const kind of [true, false]) {
+    const t = setup();
+    t.goAway(kind ? ['ordered'] : ['merge']);
+    askNight(t, CONFIRM, [{ command: NIGHT[0]! }, { command: NIGHT[1]! }, { command: merge }, call]);
+    const manager = await t.hooksOf('mgr');
+    assert.equal(await manager.decide(NIGHT[0]!, 'a'), kind ? 'allow' : null);
+    if (!kind) {
+      assert.equal(t.store.getOrder(1)!.status, 'refused');
+      continue;
+    }
+    await manager.ran('a');
+    t.github.json = JSON.stringify({ state: 'OPEN', mergeable: 'CONFLICTING', statusCheckRollup: [] });
+    assert.equal(await manager.decide(merge, 'm1'), null, 'a merge that conflicts is held');
+    // With the link and head the floors ask for (issues #143, #144).
+    t.github.json = JSON.stringify({ state: 'OPEN', mergeable: 'MERGEABLE', statusCheckRollup: [], url: 'https://github.com/o/r/pull/5', headRefOid: '9f8e7d6c5b4a39281706f5e4d3c2b1a098765432' });
+    assert.equal(await manager.decide(merge, 'm2'), 'allow');
+    await manager.ran('m2');
+    assert.equal(await manager.decideTool(APPLY, SITE, 'p'), null, 'an MCP call waits until they are back');
+    const log = formatLog(t.away.log('mgr'), t.away.current(), 'Simon');
+    assert.match(log, /ALLOWED · ordered[^\n]*\n?[^\n]*scripts\/publish\.sh --release 12/);
+    assert.match(log, /Allowed by order #3/);
+    t.away.end();
+    const keep = t.store.listQuestions(100).filter((q) => q.details?.order).map((q) => q.details!.order!.orderId).sort();
+    assert.deepEqual(keep, [2, 4], 'the two not done ask whether they stay');
+  }
+});
+
+test('#815: a confirmed command can be handed to a session as the same order: one run wherever it runs; a start that fails leaves it the manager\'s', async () => {
+  const t = setup();
+  t.store.createSession({ id: 'w0', project: 'p', runner: 'local', title: 'Worker 0', parentId: 'mgr', permissionMode: 'auto' });
+  const q = askNight(t, confirmAnswer(CONFIRM, [0, 1], 3), [{ command: NIGHT[0]! }, { command: NIGHT[1]!, until: 'done' }, { command: NIGHT[2]! }]).id;
+  const manager = await t.hooksOf('mgr');
+  const send = (command: string, extra: object = {}) => t.management.sendMessage('mgr', 'w0', 'Go.', { command, question: q, ...extra });
+  t.starts.end = true;
+  await assert.rejects(t.management.startSession('mgr', { task: 'Publish.', order: { command: NIGHT[0]!, question: q } }), /could not start/);
+  assert.equal(t.store.getOrder(1)!.sessionId, 'mgr', 'still in force in the manager');
+  assert.match(await send(NIGHT[0]!), /Order #1 recorded/);
+  const worker = await t.hooksOf('w0');
+  assert.equal(await worker.decide(NIGHT[0]!, 'a'), 'allow');
+  await worker.ran('a');
+  assert.equal(await manager.decide(NIGHT[0]!, 'b'), null, 'the one run is used');
+  await assert.rejects(send(NIGHT[0]!), /has already confirmed order #1/);
+  // How long it holds is what the person saw; what they left out or never saw is refused.
+  await assert.rejects(send(NIGHT[1]!, { until: 'once' }), /confirmed order #2 as "until": "done"/);
+  assert.match(await send(NIGHT[1]!), /Order #2 recorded/);
+  assert.equal(t.store.getOrder(2)!.until, 'done');
+  await assert.rejects(send(NIGHT[2]!), /the person did not confirm this command in question/);
+  await assert.rejects(send(NIGHT[3]!), /did not show the person this command/);
+  assert.equal(t.orders.list().length, 2);
+});
+
+test('#815: a single order_command, once confirmed, runs in the manager too, and can still go to a session', async () => {
+  const t = setup();
+  t.store.createSession({ id: 'w0', project: 'p', runner: 'local', title: 'Worker 0', parentId: 'mgr', permissionMode: 'auto' });
+  const a = t.agreed(DEPLOY);
+  t.orders.answered(t.store.getQuestion(a)!, null);
+  assert.equal(await (await t.hooksOf('mgr')).decide(DEPLOY, 'a'), 'allow');
+  const b = t.agreed(PUSH_MAIN);
+  // The page said once, so the manager can't make it more.
+  t.orders.answered(t.store.getQuestion(b)!, null);
+  await assert.rejects(t.management.sendMessage('mgr', 'w0', 'Go.', { command: PUSH_MAIN, question: b, until: 'done' }), /confirmed order #2 as "until": "once"/);
+  t.orders.answered(t.store.getQuestion(b)!, null);
+  assert.match(await t.management.sendMessage('mgr', 'w0', 'Go.', { command: PUSH_MAIN, question: b }), /Order #2 recorded/);
+  assert.equal(t.store.getOrder(2)!.until, 'once');
+  assert.equal(await (await t.hooksOf('w0')).decide(PUSH_MAIN, 'b'), 'allow');
+});
+
+test('#815: a once-order still running does not hold up another that covers the same command', async () => {
+  const t = setup();
+  askNight(t, CONFIRM, [{ command: 'scripts/deploy.sh --site *', match: 'pattern' }, { command: NIGHT[1]! }]);
+  const manager = await t.hooksOf('mgr');
+  assert.equal(await manager.decide(NIGHT[1]!, 'a'), 'allow');
+  assert.equal(t.store.getOrder(2)!.runs, 1, 'the exact order first, so the pattern is left for another');
+  assert.equal(await manager.decide(NIGHT[2]!, 'b'), 'allow');
+  assert.equal(await manager.decide(NIGHT[3]!, 'c'), null, 'both are running');
+});
+
+test('#815: on a question that shows commands only the ticks decide a merge, never the word "merge" in the note', async () => {
+  // Code review of PR #821, Critical 1: the older rule for a merge the person said yes to read the same answer first.
+  const MERGE = 'gh pr merge 5 -R o/r --squash';
+  const NOTE = "\n\nNote: I'll merge PR 5 myself in the morning";
+  const origin = { gitState: async () => ({ head: 'main', config: 'remote.origin.url https://github.com/o/r.git', refs: '' }) };
+  const conflicting = JSON.stringify({ state: 'OPEN', mergeable: 'CONFLICTING', statusCheckRollup: [], url: 'https://github.com/o/r/pull/5', headRefOid: '9f8e7d6c5b4a39281706f5e4d3c2b1a098765432' });
+  const both = [{ command: DEPLOY }, { command: MERGE }];
+  // The older rule reads only a question whose own words name the PR.
+  const question = { question: 'Deploy, and merge PR 5?' };
+  // The premise: an ordinary question's yes to the merge is still allowed here, so the refusals below are the ticks'.
+  const plain = setup();
+  const yes = plain.store.createQuestion({ sessionId: 'mgr', question: 'Merge PR 5?', options: null, addressedTo: 'user' });
+  plain.store.answerQuestion(yes.id, 'Yes, merge it', 'user', null, false);
+  assert.equal(await (await plain.hooksOf('mgr', origin)).decide(MERGE, 'p'), 'allow');
+
+  for (const away of [false, true]) {
+    const t = setup();
+    if (away) t.goAway(['ordered']);
+    t.github.json = conflicting;
+    const manager = await t.hooksOf('mgr', origin);
+    const left = askNight(t, `${confirmAnswer(CONFIRM, [0], 2)}${NOTE}`, both, question);
+    assert.deepEqual(t.store.ordersFromQuestion(left.id).map((o) => o.command), [DEPLOY]);
+    assert.equal(await manager.decide(MERGE, 'u'), null, `unticked, ${away ? 'away' : 'here'}`);
+    assert.equal(await manager.decide(DEPLOY, 'd'), 'allow', 'the ticked one runs');
+  }
+  // Ticked, with the same note: away mode's floors still hold it, and what runs is the order.
+  const t = setup();
+  t.goAway(['ordered']);
+  t.github.json = conflicting;
+  const manager = await t.hooksOf('mgr', origin);
+  askNight(t, `${CONFIRM}${NOTE}`, both, question);
+  assert.equal(await manager.decide(MERGE, 'a'), null, 'a failing floor holds it');
+  assert.match(t.store.getOrder(2)!.note!, /order #2/);
+  t.github.json = conflicting.replace('CONFLICTING', 'MERGEABLE');
+  assert.equal(await manager.decide(MERGE, 'b'), 'allow');
+  assert.equal(t.store.getOrder(2)!.runs, 1);
+  // The single order_command's question too.
+  const one = setup();
+  const a = one.agreed(MERGE, `Leave it${NOTE}`);
+  one.store.database.prepare("UPDATE questions SET question = 'Merge PR 5? ' || question WHERE id = ?").run(a);
+  assert.equal(await (await one.hooksOf('mgr', origin)).decide(MERGE, 'o'), null);
+});
+
+test('#815: an answer given on the page while away belongs to that away time: held without "ordered", run with it', async () => {
+  // Test review of PR #821, finding 1: through SessionManager.answerQuestion, the path a real answer takes.
+  for (const ordered of [false, true]) {
+    const store = new Store(openDatabase(':memory:'));
+    const manager = refuseRealSignInStores(new SessionManager(parseConfig({ userName: 'Simon' }), store, () => {}));
+    // Nothing runs here: resuming the session would start Claude Code.
+    (manager as unknown as { resumeIfEnded(id: string): Promise<void> }).resumeIfEnded = async () => {};
+    const info = store.createSession({ id: 'mgr', project: 'p', runner: 'local', title: 'Manager', parentId: null, permissionMode: 'auto', role: 'manager' });
+    try {
+      const away = manager.setAway('23:59', ordered ? ['ordered'] : ['merge']);
+      const a = askedQuestion({ question: 'Tonight?', options: ['No'], order_commands: [{ command: DEPLOY }] });
+      const q = store.createQuestion({ sessionId: 'mgr', question: a.question, options: a.options, addressedTo: 'user', details: a.details });
+      await manager.answerQuestion(q.id, CONFIRM);
+      const [order] = store.ordersFromQuestion(q.id);
+      assert.equal(order!.awaySince, away.since);
+      const session = new Session({
+        info, store, publish: () => {}, userName: 'Simon', management: (manager as unknown as { management: Management }).management, away: manager.away, orders: manager.orders,
+        runner: { cwd: '.', currentBranch: async () => null } as never, gate: { mayStart: () => true, started: () => {}, ended: () => {} },
+      });
+      (session as unknown as { q: unknown }).q = {};
+      const pre = (await session.claudeOptions({ onLine: () => {}, onStderr: () => {} })).hooks!.PreToolUse![0]!.hooks[0]!;
+      const out = await pre({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: DEPLOY } } as never, 'a', { signal: new AbortController().signal }) as { hookSpecificOutput?: { permissionDecision?: string } };
+      assert.equal(out.hookSpecificOutput?.permissionDecision === 'allow', ordered);
+      assert.equal(store.getOrder(order!.id)!.status, ordered ? 'open' : 'refused');
+    } finally {
+      manager.away.stop();
+    }
+  }
 });

@@ -10,10 +10,15 @@
 // The page shows every order with its words and source, and the person can cancel it there. While they are away, an
 // order recorded during the away period runs only when away mode allows "ordered"; when the period ends, every order
 // from it that is not done asks whether it stays ("a failed goal/order couldnt stay forever", question #1278).
+//
+// A manager's question can also show the exact commands itself (order_command, order_commands; issue #815): the person's
+// one Confirm order puts each they left ticked in force at once, in the manager that asked, with no session to carry
+// it. start_session or send_message may still hand one on to a session.
 import type { Store } from '../store/store.ts';
 import type { AwayInfo, ServerEvent } from '../shared/protocol.ts';
-import { CANCEL, CONFIRM, CONFIRM_ANSWERS, DROP, KEEP, callText, inForce, mcpWhat, picked, sourceText, statusText, type OrderInfo, type OrderSource } from '../shared/orders.ts';
-import type { QuestionDetails } from '../shared/questions.ts';
+import { CANCEL, CONFIRM, CONFIRM_ANSWERS, DROP, KEEP, callText, confirmedPlaces, inForce, mcpWhat, picked, sourceText, statusText, type OrderInfo, type OrderSource } from '../shared/orders.ts';
+import { askedOrders, type AskedOrders, type OrderCommandEntry, type QuestionDetails } from '../shared/questions.ts';
+import { exercisedLine } from '../platform/exercised.ts';
 import type { QuestionInfo, StoredMessage } from '../shared/protocol.ts';
 import { words as plainWords } from './away.ts';
 
@@ -69,6 +74,9 @@ export interface Attested {
    */
   confirmed: boolean;
 }
+
+/** Written once per start: that a confirm put a question's commands in force (issue #815). */
+let commandsExercised = false;
 
 const squash = (s: string) => s.replace(/\s+/g, ' ').trim();
 const hhmm = (ms: number) => {
@@ -213,6 +221,9 @@ export function attest(store: Store, managerId: string, spec: Pick<OrderSpec, 'm
       : (q.answeredAt ?? 0) <= since ? `the answer to question #${q.id} is more than two days old; ask the person again`
       : null;
     if (why) return { error: `Ledung can't attest this order: ${why}.` };
+    // Several commands on one question (issue #815) are in force from the answer itself: one that gets here is not.
+    const several = q!.details?.orderCommands;
+    if (several) return { error: `Ledung can't attest this order: ${severalRefusal(store, q!, several, spec)}.` };
     const c = q!.details?.orderCommand;
     const used = c ? store.orderFromQuestion(q!.id) : undefined;
     const bound = !c ? null
@@ -242,6 +253,23 @@ export function attest(store: Store, managerId: string, spec: Pick<OrderSpec, 'm
   return { source: { kind: 'typed', messageId: hit.id }, words: (hit.data.text as string).trim(), wordsAt: hit.at, confirmed: false };
 }
 
+/** Whether a call is this one of a question's commands. */
+const sameCall = (e: Pick<OrderCommandEntry, 'command' | 'match'> & { tool?: string | null }, spec: Pick<OrderSpec, 'match'> & { command: string; tool?: string | null }) =>
+  e.command === spec.command.trim() && (e.tool ?? null) === (spec.tool ?? null) && e.match === (spec.match ?? 'exact');
+
+/** Why a question's confirmed commands (issue #815) don't back this order, in words the manager can act on. */
+function severalRefusal(store: Store, q: QuestionInfo, asked: AskedOrders, spec: Pick<OrderSpec, 'match'> & { command: string; tool?: string | null }): string {
+  const at = asked.list.findIndex((e) => sameCall(e, spec));
+  if (at < 0) return `question #${q.id} did not show the person this ${spec.tool ? 'call' : 'command'}; order exactly one it showed, or ask again with the new one`;
+  if (!confirmedByAnswer(q, asked).includes(at)) return `the person did not confirm this ${spec.tool ? 'call' : 'command'} in question #${q.id}`;
+  const used = store.ordersFromQuestion(q.id).find((o) => sameCall(o, spec));
+  return used ? `question #${q.id} has already confirmed order #${used.id}; ask again for another` : `question #${q.id} put no order in force; ask again`;
+}
+
+/** The commands (by place) the person's answer confirms: only by Ledung's own Confirm order option. */
+const confirmedByAnswer = (q: QuestionInfo, asked: AskedOrders): number[] =>
+  CONFIRM_ANSWERS.includes(asked.confirm) ? confirmedPlaces(q.answer, asked.confirm, asked.list.length) : [];
+
 /**
  * Why no typed message backs the order, in words the manager can act on (issue #765): the words are there but at
  * another time, or not typed by the person, or the message at that time says something else, or there is none.
@@ -264,9 +292,10 @@ function typedRefusal(
 }
 
 /** What the order allows, in a sentence. */
-function allowsText(o: Pick<OrderInfo, 'match' | 'until' | 'tool'>, where: 'session' | 'manager'): string {
+function allowsText(o: Pick<OrderInfo, 'match' | 'until' | 'tool' | 'managerId' | 'sessionId'>, where: 'session' | 'manager'): string {
   const what = o.tool ? mcpWhat(o) : o.match === 'exact' ? 'exactly this command' : 'commands that match this pattern in full (`*` is any text; one plain command only)';
-  const place = where === 'session' ? 'here and in your manager' : 'in you and in that session';
+  // Confirmed on the manager's own question (issue #815), an order is the manager's alone until it hands it on.
+  const place = where === 'session' ? 'here and in your manager' : o.sessionId === o.managerId ? 'in you' : 'in you and in that session';
   return `${what} to run without a prompt, ${place}, ${o.until === 'once' ? 'once' : `until ${where === 'session' ? 'your manager marks' : 'you mark'} the order done`}`;
 }
 
@@ -361,6 +390,34 @@ export function keepAnswerText(q: QuestionInfo, o: OrderInfo | undefined, userNa
   return `${head} without keeping or dropping it, so it stays waiting on their word and allows nothing:\n\n${a}`;
 }
 
+/**
+ * What a manager is told with the person's answer to its own question (issue #815): the orders the answer put in force,
+ * or that it put none. A yes in words allows no command, and a manager that took one as an order had each command
+ * refused, one after another, for a night; so the answer says it, with the way to ask.
+ */
+export function answerOrdersText(q: QuestionInfo, orders: readonly OrderInfo[], userName: string): string {
+  const asked = askedOrders(q.details);
+  // Only what the answer itself confirmed; an order it merely proposed waits for the person's own confirm.
+  const live = asked ? orders.filter((o) => inForce(o)) : [];
+  if (asked && live.length) {
+    const left = asked.list.length - confirmedByAnswer(q, asked).length;
+    return [
+      `Ledung put ${live.length === 1 ? 'an order' : `${live.length} orders`} in force from ${userName}'s answer to question #${q.id}. Run each yourself exactly as shown, on its own, or hand it to a session with start_session or send_message (order, citing question ${q.id}):`,
+      ...live.map((o) => `Order #${o.id} allows ${allowsText(o, 'manager')}:\n\n${fenced(callText(o))}`),
+      ...(left ? [`${userName} left out ${left} of the ${asked.list.length} commands shown: ${left === 1 ? 'it is' : 'they are'} not allowed.`] : []),
+    ].join('\n\n');
+  }
+  if (asked && confirmedByAnswer(q, asked).length) {
+    // None on record: a single order_command answered before Ledung put it in force by itself; it is given as it was then.
+    return orders.length
+      ? `None of the commands ${userName} confirmed in question #${q.id} is in force now: ${orders.map((o) => `order #${o.id} is ${o.status === 'waiting' ? `waiting on ${userName}'s word` : statusText(o, userName)}`).join('; ')}.`
+      : `${userName} confirmed the command of question #${q.id}: give it with start_session or send_message (order, citing question ${q.id}) to put it in force.`;
+  }
+  if (asked) return `${userName}'s answer to question #${q.id} did not pick Ledung's "${CONFIRM}", so none of the commands it showed is in force.`;
+  return `${userName}'s answer to question #${q.id} puts no order in force: a yes in words lets no command past auto mode (a merge of a PR it says yes to is allowed as before). ` +
+    `For commands you will run on it, ask with ask_user's order_commands, which shows ${userName} each exact command; one "${CONFIRM}" then allows them all.`;
+}
+
 const note = (answer: string, button: string) => {
   const n = answer.slice(button.length).replace(/^\s*Note:\s*/, '').trim();
   return n ? `\n\nTheir note: ${n}` : '';
@@ -402,6 +459,12 @@ export class Orders {
     const until = spec.until ?? 'once';
     const call = orderedCall(spec, match);
     if ('error' in call) return { error: `Order refused: ${call.error}` };
+    const handed = this.confirmedOrder(managerId, spec, call, match);
+    if (handed) {
+      if ('error' in handed || !sessionId) return handed;
+      this.attach(handed.id, sessionId, now);
+      return this.o.store.getOrder(handed.id)!;
+    }
     const attested = attest(this.o.store, managerId, { ...spec, ...call }, now);
     if ('error' in attested) return attested;
     const { confirmed, ...word } = attested;
@@ -414,6 +477,26 @@ export class Orders {
       this.changed();
     }
     return this.o.store.getOrder(o.id)!;
+  }
+
+  /**
+   * The order the person's answer to the manager's own question already put in force for this call (issue #815), to be
+   * handed on to a session: the same order, so a once-order still runs once wherever it runs. Null: there is none that
+   * is still the manager's alone, and the order is attested as any other. How long it holds is what the page showed and
+   * the person confirmed, never the manager's to widen: a single order_command holds once.
+   */
+  private confirmedOrder(managerId: string, spec: OrderSpec, call: { tool: string | null; command: string }, match: 'exact' | 'pattern'): OrderInfo | { error: string } | null {
+    if (spec.question === undefined || spec.typed !== undefined) return null;
+    const details = this.o.store.getQuestion(spec.question)?.details;
+    if (!askedOrders(details)) return null;
+    const o = this.o.store.ordersFromQuestion(spec.question).find((x) => x.managerId === managerId && x.sessionId === managerId && sameCall(x, { ...call, match }));
+    if (!o) return null;
+    if (!inForce(o)) return { error: `Order refused: order #${o.id}, which question #${spec.question} confirmed for this, is already ${statusText(o, this.o.userName)}; ask again for another.` };
+    if (this.o.store.orderTaken(o.id)) return { error: `Order refused: order #${o.id}, which question #${spec.question} confirmed for this, is running in you now.` };
+    if (spec.until !== undefined && spec.until !== o.until) {
+      return { error: `Order refused: ${this.o.userName} confirmed order #${o.id} as "until": "${o.until}"; give that, or ask again with order_commands, which takes until.` };
+    }
+    return o;
   }
 
   /** The session start_session made for the order; a proposed one is put to the person now that it has its session. */
@@ -434,15 +517,20 @@ export class Orders {
     return q;
   }
 
-  /** start_session failed: the order never was. */
+  /** start_session failed: the order never was; one the person's answer put in force stays the manager's (issue #815). */
   discard(id: number): void {
-    this.o.store.deleteOrder(id);
+    if (this.o.store.getOrder(id)?.sessionId === '') this.o.store.deleteOrder(id);
   }
 
-  /** The order in force for this session that covers this call, if any. */
+  /**
+   * The order in force for this session that covers this call, if any. Of several, one that is free to run, and an exact
+   * one before a pattern: a once-order still running, or a pattern used up by it, must not hold up another (issue #815).
+   */
   covering(sessionId: string, toolName: string, input: Record<string, unknown>): OrderInfo | null {
     if (!SHELLS.includes(toolName) && !MCP_TOOL.test(toolName)) return null;
-    return this.o.store.ordersInForce(sessionId).find((o) => covers(o, toolName, input)) ?? null;
+    const all = this.o.store.ordersInForce(sessionId).filter((o) => covers(o, toolName, input));
+    const free = all.filter((o) => o.until === 'done' || !this.o.store.orderTaken(o.id));
+    return free.find((o) => o.match === 'exact') ?? free[0] ?? all[0] ?? null;
   }
 
   /** Takes one run of the order; false when it is used up or no longer in force. */
@@ -534,7 +622,8 @@ export class Orders {
    * told; Keep puts a not-done one back; Cancel and Drop end it; anything else leaves it waiting. Only the person's own
    * answer to the question the order waits on: never a manager's, never a forwarded one.
    */
-  answered(q: QuestionInfo, now = Date.now()): void {
+  answered(q: QuestionInfo, away: AwayInfo | null = null, now = Date.now()): void {
+    if (askedOrders(q.details)) return this.confirmCommands(q, away, now);
     const id = q.details?.order?.orderId;
     if (id === undefined || q.answeredBy !== 'user' || q.forwardedFrom !== null) return;
     if (this.o.store.getOrder(id)?.keepQuestion !== q.id) return;
@@ -554,5 +643,29 @@ export class Orders {
       : a.startsWith(DROP) ? this.o.store.setOrderStatus(id, 'dropped', `dropped on ${this.o.userName}'s word`, now, ['waiting'], null)
       : false;
     if (changed) this.changed();
+  }
+  /**
+   * The person picked Confirm order on a manager's own question that showed the exact commands (issue #815): each one
+   * they left ticked is an order in force in that manager, at once. The same rules as an order's other sources (attest):
+   * the person's own answer, never a manager's or one passed on, and only Ledung's own option. One answer does it once.
+   */
+  private confirmCommands(q: QuestionInfo, away: AwayInfo | null, now: number): void {
+    const asked = askedOrders(q.details)!;
+    if (q.status !== 'answered' || q.answeredBy !== 'user' || q.forwardedFrom !== null || q.aboutRequest) return;
+    if (this.o.store.getSession(q.sessionId)?.role !== 'manager' || this.o.store.ordersFromQuestion(q.id).length) return;
+    const places = confirmedByAnswer(q, asked);
+    if (!places.length) return;
+    for (const p of places) {
+      const e = asked.list[p]!;
+      this.o.store.addOrder({
+        managerId: q.sessionId, sessionId: q.sessionId, tool: e.tool ?? null, command: e.command, match: e.match, until: e.until,
+        source: { kind: 'question', questionId: q.id }, words: q.answer!, wordsAt: q.answeredAt ?? now, createdAt: now, awaySince: away?.since ?? null,
+      }, 'open');
+    }
+    if (!commandsExercised) {
+      commandsExercised = true;
+      exercisedLine("EXERCISED #815 a question's exact commands put in force by one Confirm order");
+    }
+    this.changed();
   }
 }
