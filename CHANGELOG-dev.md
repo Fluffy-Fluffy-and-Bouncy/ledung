@@ -9,6 +9,12 @@ together, are in [CHANGELOG.md](CHANGELOG.md). Online: https://projectledung.com
 ([docs/changes/README.md](docs/changes/README.md)); `npm run publish:dev` and `npm run publish:public` fold them in
 here under the version they publish, and push the result to main.
 
+## v8.2 — 2026-12-24 14:36 CET
+- A manager that is not in Auto no longer stops when an ordinary call needs your allow (a command, a file outside its folder): the call comes to you at once as a question with Allow once, Allow always and Deny, and the manager's turn and messages go on, whether you are away or not (#816)
+- Allow always on such a question also covers calls that are not shell commands, as exactly that call, a sandboxed command's access to a host included; the project's settings list and remove it (#816)
+- Going away names each project whose running manager is not in Auto, with a **Switch to Auto** button (#816)
+- `project_settings` and `set_project_settings` cover a project's permission mode; a looser one waits for your approval, and "bypass permissions" is refused (#816)
+
 ## v8.1 — 2026-12-24 14:08 CET
 - A manager can put up to ten exact commands on one question: each is shown in full, on a phone too, you can untick single ones, and one **Confirm order** lets the rest run (#815)
 - A command you confirm on a manager's question runs in that manager at once, with nothing more to pass on, also while you are away (#815)
