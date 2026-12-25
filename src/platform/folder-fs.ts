@@ -287,7 +287,7 @@ function realpathKnown(p: string, op: 'realpath' | 'realpathNative' = 'realpathN
     lastReal.set(p, real);
     return real;
   } catch (e) {
-    return e instanceof FolderHeldError ? lastReal.get(p) ?? path.resolve(p) : null;
+    return unanswered(e) ? lastReal.get(p) ?? path.resolve(p) : null;
   }
 }
 

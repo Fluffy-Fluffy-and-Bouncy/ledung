@@ -107,7 +107,7 @@ import { MAX_CHAT_IMAGE_BYTES } from '../sessions/chat-images.ts';
 import { DROP_TOO_LARGE, MAX_DROP_BYTES } from '../sessions/drops.ts';
 import { checkTerm, searchSession } from '../sessions/search.ts';
 import { computerFrames, computerList, editComputer, knownComputers, readComputerEdits, withEdits, type ComputerInfo, type ComputerSetting } from '../shared/computers.ts';
-import { folderFs, FolderHeldError, heldFolders } from '../platform/folder-fs.ts';
+import { folderFs, unanswered, heldFolders } from '../platform/folder-fs.ts';
 
 const MAX_BODY = 1024 * 1024;
 /** What the message box may upload (issue #128); the manager checks the bytes themselves. */
@@ -3364,7 +3364,7 @@ export class LedungServer {
     try {
       found = read();
     } catch (e) {
-      const status = e instanceof HttpError ? e.status : e instanceof UserError ? 400 : e instanceof FolderHeldError ? 503 : 500;
+      const status = e instanceof HttpError ? e.status : e instanceof UserError ? 400 : unanswered(e) ? 503 : 500;
       if (status === 500) console.error(e);
       const said = Buffer.from(e instanceof Error ? e.message : String(e));
       res.writeHead(status, { ...headers, 'Content-Type': 'text/plain; charset=utf-8', 'Content-Length': said.length });
@@ -3403,7 +3403,7 @@ export class LedungServer {
   }
 
   private fail(res: ServerResponse, e: unknown): void {
-    const status = e instanceof HttpError ? e.status : e instanceof UserError ? 400 : e instanceof FolderHeldError ? 503 : 500;
+    const status = e instanceof HttpError ? e.status : e instanceof UserError ? 400 : unanswered(e) ? 503 : 500;
     if (status === 500) console.error(e);
     if (res.headersSent) {
       res.destroy();

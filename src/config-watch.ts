@@ -6,7 +6,7 @@ import path from 'node:path';
 import { changedSettings, configProblem, SETTING_RELOAD, withLiveSettings, type LedungConfig, type SettingName } from './config.ts';
 import type { ConfigStatus } from './shared/protocol.ts';
 import { exercisedLine } from './platform/exercised.ts';
-import { folderFs, FolderHeldError } from './platform/folder-fs.ts';
+import { folderFs, unanswered } from './platform/folder-fs.ts';
 
 export interface ConfigWatcherOptions {
   file: string;
@@ -108,7 +108,7 @@ export class ConfigWatcher {
       return `${s.ino}:${s.size}:${s.mtimeMs}`;
     } catch (e) {
       // The config may be on a drive that stops answering (issue #840): not a change of the file.
-      if (e instanceof FolderHeldError) return this.stamp;
+      if (unanswered(e)) return this.stamp;
       return (e as NodeJS.ErrnoException).code ?? 'error';
     }
   }
@@ -144,7 +144,7 @@ export class ConfigWatcher {
     try {
       text = folderFs.readFileSync(this.opts.file, 'utf8');
     } catch (e) {
-      if (e instanceof FolderHeldError) {
+      if (unanswered(e)) {
         // Read once it answers: the next look finds the file changed since this.
         this.stamp = '';
         return false;

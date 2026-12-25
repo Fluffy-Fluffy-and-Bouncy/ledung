@@ -8,6 +8,9 @@
 import { fork, type ChildProcess, type ForkOptions } from 'node:child_process';
 import { parentPort, workerData, type MessagePort } from 'node:worker_threads';
 import { WRITES, type Op, type OpAnswer } from './folder-ops.ts';
+
+/** Reads that take as long as the file is large; any other read is quick or never answers. */
+const WHOLE_FILE: ReadonlySet<Op> = new Set<Op>(['readFile', 'hash', 'part']);
 import type { FolderCall, FolderReply, FolderTimes, Place, WorkerEvent } from './folder-fs.ts';
 
 const { entry, sync, signal, times } = workerData as { entry: string; sync: MessagePort; signal: Int32Array; times: FolderTimes };
@@ -126,7 +129,7 @@ function run(job: Job): void {
   const check = () => {
     if (job.done) return;
     const waited = Date.now() - job.at;
-    const most = !job.call.sync ? times.asyncMs : WRITES.has(job.call.op) ? times.writeMs : times.readMs;
+    const most = !job.call.sync && (WRITES.has(job.call.op) || WHOLE_FILE.has(job.call.op)) ? times.asyncMs : WRITES.has(job.call.op) ? times.writeMs : times.readMs;
     if (waited >= most) {
       // A read that never ends (a pipe, say) is given up; a write is left to finish, never cut in the middle.
       if (!WRITES.has(job.call.op)) h.child.kill('SIGKILL');

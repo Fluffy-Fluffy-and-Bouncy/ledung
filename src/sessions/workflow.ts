@@ -8,7 +8,7 @@ import path from 'node:path';
 import type { ProjectConfig, WorkflowConfig, WorkflowFiles } from '../config.ts';
 import type { SessionRole } from '../shared/protocol.ts';
 import type { StartReading } from './start-reading.ts';
-import { folderFs as fs, FolderHeldError } from '../platform/folder-fs.ts';
+import { folderFs as fs, unanswered } from '../platform/folder-fs.ts';
 
 export interface ProjectWorkflow {
   /** The file this kind of session reads first, as the session sees it. */
@@ -46,7 +46,7 @@ function isThere(file: string): boolean | null {
     fs.statSync(file);
     return true;
   } catch (e) {
-    return e instanceof FolderHeldError ? null : false;
+    return unanswered(e) ? null : false;
   }
 }
 

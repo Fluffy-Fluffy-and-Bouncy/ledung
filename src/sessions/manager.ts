@@ -165,7 +165,7 @@ import { isSetupStep, markProblem, setupView, stepLine, STEPS_PHASES, type Helpe
 import { ASKED_KEY as SHORTCUTS_ASKED_KEY } from '../platform/shortcuts.ts';
 import { NOTICE_KEY as CHECKIN_NOTICE_KEY } from '../update/checkin.ts';
 import { managerConversationGone, MANAGER_GONE_WAITS, newManagerNote } from '../shared/conversation-gone.ts';
-import { folderFs, FolderHeldError, heldAt } from '../platform/folder-fs.ts';
+import { folderFs, unanswered, heldAt } from '../platform/folder-fs.ts';
 
 /** Ledung's own plugin with the Ledung Helper's "ledung-help" skill (docs/steps/ledung-helper.md). */
 export const HELP_PLUGIN = () => path.join(appDir(), 'plugins', 'ledung-help');
@@ -3426,7 +3426,7 @@ export class SessionManager {
     try {
       folderFs.answersSync(folder);
     } catch (e) {
-      throw e instanceof FolderHeldError ? new UserError(e.message) : e;
+      throw unanswered(e) ? new UserError(e.message) : e;
     }
   }
 
@@ -5099,10 +5099,10 @@ ${firstMessage}`);
   private noteFolderWait(id: string, failed: string | null): void {
     const info = this.store.getSession(id);
     const project = info && this.configOrNull(info);
-    const waits = failed !== null && !this.closing && project?.runner === 'local' && heldAt(info?.workDir ?? project.path);
+    const waits = failed !== null && !this.closing && !!info && !!project && this.folderHeld(info, project);
     if (waits) {
       // Refused before it could end by itself: it must not look as if it were starting.
-      if (info?.status === 'starting') {
+      if (info.status === 'starting') {
         this.store.updateSession(id, { status: 'ended', endedAt: Date.now(), endReason: failed });
         this.publish({ type: 'session', session: this.store.getSession(id)! });
       }
@@ -5113,8 +5113,17 @@ ${firstMessage}`);
     this.keepManagersToResume();
   }
 
+  /** Whether a folder the session's start reads doesn't answer now: its own, or the workflow's its project follows. */
+  private folderHeld(info: SessionInfo, project: ProjectConfig): boolean {
+    const chosen = chosenWorkflow(workflowsOf(this.config), project);
+    const workflow = projectWorkflow(chosen, project) ? chosen : undefined;
+    return (project.runner === 'local' && heldAt(info.workDir ?? project.path)) || (!!workflow && heldAt(workflow.folder));
+  }
+
   /** Managers waiting for their folder, or not yet resumed at start, come back at the next start too (#391, issue #840). */
   private keepManagersToResume(): void {
+    // shutdown() has written those running when it stopped them; a resume that ends after that must not replace them.
+    if (this.closing) return;
     this.store.setMeta(MANAGERS_AT_STOP_KEY, JSON.stringify([...new Set([...this.managersComingBack, ...this.managersWaiting()])]));
   }
 
@@ -5127,7 +5136,7 @@ ${firstMessage}`);
     for (const id of [...this.waitForFolder]) {
       const info = this.store.getSession(id);
       const project = info && this.configOrNull(info);
-      if (project?.runner === 'local' && heldAt(info?.workDir ?? project.path)) continue;
+      if (info && project && this.folderHeld(info, project)) continue;
       if (this.closing || !this.waitForFolder.delete(id)) continue;
       this.keepManagersToResume();
       if (!info || !project || info.archivedAt || info.replacedBy) continue;
@@ -6200,6 +6209,8 @@ ${firstMessage}`);
 
   private async resumeEach(ids: string[]): Promise<void> {
     for (const id of ids) {
+      // Stopped meanwhile: shutdown() has written the rest down for the next start.
+      if (this.closing) return;
       const info = this.store.getSession(id);
       if (!info || !conversationId(info) || (this.live.has(id) && info.status !== 'ended')) continue;
       let problem: string | null = null;
@@ -6209,6 +6220,7 @@ ${firstMessage}`);
       } catch (e) {
         problem = (e as Error).message;
       }
+      if (!this.closing) this.managersComingBack.delete(id);
       const text = problem
         ? `It was running when Ledung stopped, but could not be resumed when Ledung started: ${problem}`
         : 'Resumed when Ledung started: it was running when Ledung stopped.';
@@ -6315,7 +6327,7 @@ ${firstMessage}`);
     // Written before any of them stops, so the next start resumes these and only these (#391). A manager stopped on
     // purpose is no longer live, and one being stopped right now is 'stopping': neither is written.
     const managers = [...this.live.values()].map((s) => s.info).filter((i) => i.role === 'manager' && RUNNING_STATUSES.has(i.status)).map((i) => i.id);
-    this.store.setMeta(MANAGERS_AT_STOP_KEY, JSON.stringify([...new Set([...managers, ...this.managersWaiting()])]));
+    this.store.setMeta(MANAGERS_AT_STOP_KEY, JSON.stringify([...new Set([...managers, ...this.managersComingBack, ...this.managersWaiting()])]));
     // From here no wake-up resumes a manager (issue #524): its sessions' ends would bring it straight back.
     this.closing = true;
     this.monitor.stop();

@@ -6,7 +6,7 @@ import { execFile } from 'node:child_process';
 import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
-import { folderFs as fs, FolderHeldError, type FolderDirent, type FolderStat } from '../platform/folder-fs.ts';
+import { folderFs as fs, unanswered, type FolderDirent, type FolderStat } from '../platform/folder-fs.ts';
 
 const run = promisify(execFile);
 
@@ -51,7 +51,7 @@ function notHeld(folder: string): void {
   try {
     fs.answersSync(folder);
   } catch (e) {
-    throw e instanceof FolderHeldError ? new BrowseError(e.message) : e;
+    throw unanswered(e) ? new BrowseError(e.message) : e;
   }
 }
 
@@ -96,7 +96,7 @@ export function listLocal(folder: string | undefined, roots: string[], projects:
   try {
     names = fs.readdirSync(dir, { withFileTypes: true });
   } catch (e) {
-    throw new BrowseError(e instanceof FolderHeldError ? e.message : `Can't read that folder: ${(e as NodeJS.ErrnoException).code ?? (e as Error).message}`);
+    throw new BrowseError(unanswered(e) ? e.message : `Can't read that folder: ${(e as NodeJS.ErrnoException).code ?? (e as Error).message}`);
   }
   const entries: FolderEntry[] = [];
   for (const d of names) {

@@ -3,7 +3,7 @@
 // session still belongs to the project; only where Claude Code runs, and what the file viewer shows,
 // change. Anything outside those folders is refused, also by way of `..`, symlinks or junctions.
 import path from 'node:path';
-import { folderFs as fs, FolderHeldError } from '../platform/folder-fs.ts';
+import { folderFs as fs, unanswered } from '../platform/folder-fs.ts';
 
 export class WorkFolderError extends Error {}
 
@@ -18,7 +18,7 @@ function realFolder(folder: string): string | null {
     const real = fs.realpathSync(folder);
     return fs.statSync(real).isDirectory() ? real : null;
   } catch (e) {
-    if (e instanceof FolderHeldError) throw new WorkFolderError(e.message);
+    if (unanswered(e)) throw new WorkFolderError(e.message);
     return null;
   }
 }

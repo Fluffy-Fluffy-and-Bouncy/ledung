@@ -93,7 +93,7 @@ import { canonical, orderNote, type Orders } from './orders.ts';
 import type { ChatImages, ImageBlock } from './chat-images.ts';
 import { heldImageNames, heldText } from '../store/store.ts';
 import { onToolServerConnected, STALE_TOOLS_NOTE, toolSchemaHash } from './tool-schema.ts';
-import { folderFs, FolderHeldError } from '../platform/folder-fs.ts';
+import { folderFs, unanswered } from '../platform/folder-fs.ts';
 
 /** The EXERCISED line of issue #164, once per run. */
 let staleToolsExercised = false;
@@ -187,7 +187,7 @@ export function pinnedInput(input: Record<string, unknown>, decision: Pick<AwayD
  */
 export async function shellFolderInside(projectFolder: string, shellFolder: string): Promise<string | null> {
   // One that doesn't answer (issue #840) can't be shown inside either.
-  const real = (f: string) => folderFs.promises.realpath(f).catch((e) => (e instanceof FolderHeldError ? null : f));
+  const real = (f: string) => folderFs.promises.realpath(f).catch((e) => (unanswered(e) ? null : f));
   const [project, shell] = await Promise.all([real(projectFolder), real(shellFolder)]);
   if (project === null || shell === null) return null;
   // A container's folders are POSIX paths, whatever this computer is; a Windows folder starts with a drive or \\.

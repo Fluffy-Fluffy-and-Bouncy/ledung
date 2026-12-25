@@ -11,7 +11,7 @@ import type { WorkflowFiles } from '../config.ts';
 import type { ProfileSource } from '../shared/protocol.ts';
 import { LEARN_MANAGER_TOOLS_DEFAULT } from './manager-tools.ts';
 import { ProfilePatchSetting, ProfileSetting, RoleProfilesSetting, validateProfiles, withoutComments, type Profile, type ProfilePatch, type RoleProfiles } from './profiles.ts';
-import { folderFs as fs, FolderHeldError } from '../platform/folder-fs.ts';
+import { folderFs as fs, unanswered } from '../platform/folder-fs.ts';
 
 const WorkflowProfilesFile = z.preprocess(withoutComments, z.object({
   version: z.literal(1, { message: 'version must be 1' }),
@@ -92,7 +92,7 @@ export function readWorkflowProfiles(workflow: Pick<WorkflowFiles, 'folder' | 'p
   try {
     text = fs.readFileSync(file, 'utf8');
   } catch (e) {
-    if (e instanceof FolderHeldError) return { file, problem: `The workflow's profiles file ${file} can't be read now: ${e.message}` };
+    if (unanswered(e)) return { file, problem: `The workflow's profiles file ${file} can't be read now: ${e.message}` };
     text = null;
   }
   return parseWorkflowProfiles(file, text);

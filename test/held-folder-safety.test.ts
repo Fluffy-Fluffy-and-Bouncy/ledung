@@ -15,6 +15,8 @@ import { flowPlaces, sharedFolderOf } from '../src/sessions/flow-files.ts';
 import { SessionManager } from '../src/sessions/manager.ts';
 import { localWorktreeHost, makeWorktree } from '../src/sessions/run-worktrees.ts';
 import { realPathOrNull, sideChatToolProblem } from '../src/sessions/side-chat.ts';
+import { readStartReadingFile } from '../src/sessions/start-reading.ts';
+import { listTree } from '../src/sessions/tree.ts';
 import { openDatabase } from '../src/store/database.ts';
 import { Store } from '../src/store/store.ts';
 import type { HeldFolder } from '../src/shared/protocol.ts';
@@ -122,25 +124,41 @@ test("a run whose worktree is made keeps it when its setup command can't start t
   assert.ok(fs.existsSync(made.worktree.path));
 });
 
-test('a manager whose folder is held at start waits for it, across a restart too, and is resumed once it answers', { timeout: HANG_MS }, async () => {
+/** A Ledung whose sessions start as far as asking their folder: there is no Claude Code here to go on with. */
+async function withManagers(projects: Record<string, string>, workflows: object[], profile: string | null, run: (t: { manager: SessionManager; store: Store; tried: string[]; record: () => string[] }) => Promise<void>): Promise<void> {
   const tried: string[] = [];
   const prepare = LocalRunner.prototype.prepare;
-  // The real start asks the folder first; this test has no Claude Code to go on with.
   LocalRunner.prototype.prepare = async function (this: LocalRunner) {
     await folderFs.answers(this.cwd);
     tried.push(path.basename(this.cwd));
     throw new Error('no Claude Code in tests');
   };
   const store = new Store(openDatabase(':memory:'));
-  const config = parseConfig({ browseRoots: [base], projects: [['held', held], ['well', well]].map(([name, p]) => ({ name, runner: 'local', path: p })) });
+  const config = parseConfig({ browseRoots: [base], workflows, projects: Object.entries(projects).map(([name, p]) => ({ name, runner: 'local', path: p })) });
   const manager = refuseRealSignInStores(new SessionManager(config, store, () => {}));
   try {
-    for (const name of ['held', 'well']) {
-      store.createSession({ id: `m-${name}`, project: name, runner: 'local', title: name, parentId: null, permissionMode: 'default', role: 'manager' });
+    for (const name of Object.keys(projects)) {
+      store.createSession({ id: `m-${name}`, project: name, runner: 'local', title: name, parentId: null, permissionMode: 'default', role: 'manager', profile });
       store.updateSession(`m-${name}`, { status: 'running', claudeSessionId: `cc-${name}` });
       manager.projectStore.setManager(name, `m-${name}`);
     }
     await helpers((h) => manager.setHeldFolders(h));
+    await run({ manager, store, tried, record: () => JSON.parse(store.getMeta('managers-at-stop')!) as string[] });
+  } finally {
+    LocalRunner.prototype.prepare = prepare;
+    manager.detachAll();
+  }
+}
+
+async function until(what: string, ok: () => boolean): Promise<void> {
+  for (const end = Date.now() + WAIT_MS; !ok();) {
+    assert.ok(Date.now() < end, what);
+    await new Promise((r) => setTimeout(r, 50));
+  }
+}
+
+test('a manager whose folder is held at start waits for it, across a restart too, and is resumed once it answers', { timeout: HANG_MS }, async () => {
+  await withManagers({ held, well }, [], null, async ({ manager, store, tried, record }) => {
     fs.writeFileSync(blocked, '');
     const found = manager.managersRunningAtStop([]);
     store.markUnfinishedSessionsEnded('Ledung stopped.');
@@ -148,16 +166,61 @@ test('a manager whose folder is held at start waits for it, across a restart too
     assert.deepEqual(tried, ['well'], 'the other one is not kept waiting');
     assert.equal(store.getSession('m-held')!.status, 'ended');
     // Ledung or the computer restarted meanwhile: the next start finds it, and only it.
-    assert.deepEqual(JSON.parse(store.getMeta('managers-at-stop')!), ['m-held']);
+    assert.deepEqual(record(), ['m-held']);
     fs.rmSync(blocked);
-    for (const end = Date.now() + WAIT_MS; !tried.includes('held');) {
-      assert.ok(Date.now() < end, 'resumed by itself');
-      await new Promise((r) => setTimeout(r, 50));
-    }
+    await until('resumed by itself', () => tried.includes('held'));
     assert.deepEqual(tried, ['well', 'held']);
-    assert.deepEqual(JSON.parse(store.getMeta('managers-at-stop')!), [], 'and the record is spent');
+    assert.deepEqual(record(), [], 'and the record is spent');
+  });
+});
+
+test("a manager refused because its workflow's folder is held waits for that one", { timeout: HANG_MS }, async () => {
+  const folder = path.join(held, 'process');
+  fs.mkdirSync(folder);
+  fs.writeFileSync(path.join(folder, 'profiles.json'), JSON.stringify({ version: 1, profiles: { lean: {} } }));
+  await withManagers({ well }, [{ name: 'team', folder, managerFile: 'lead.md', sessionFile: 'worker.md', projectConfig: 'cfg.md', profilesFile: 'profiles.json' }], 'lean', async ({ manager, store, tried, record }) => {
+    fs.writeFileSync(blocked, '');
+    const found = manager.managersRunningAtStop([]);
+    store.markUnfinishedSessionsEnded('Ledung stopped.');
+    await manager.resumeManagersAtStart(found);
+    assert.deepEqual(tried, [], 'refused before its own folder is asked');
+    assert.equal(store.getSession('m-well')!.status, 'ended', 'not left as if it were starting');
+    assert.deepEqual(record(), ['m-well']);
+    fs.rmSync(blocked);
+    await until('resumed by itself', () => (tried as string[]).includes('well'));
+  });
+});
+
+test('Ledung stopped while managers are still coming back leaves them all for the next start', { timeout: HANG_MS }, async () => {
+  await withManagers({ well }, [], null, async ({ manager, store, record }) => {
+    const found = manager.managersRunningAtStop([]);
+    store.markUnfinishedSessionsEnded('Ledung stopped.');
+    let go = () => {};
+    const gate = new Promise<void>((r) => { go = r; });
+    (manager as unknown as { startResumed(id: string): Promise<unknown> }).startResumed = async (id: string) => { await gate; return store.getSession(id); };
+    // One that is up already when Ledung is stopped.
+    store.createSession({ id: 'm-up', project: 'well', runner: 'local', title: 'up', parentId: null, permissionMode: 'default', role: 'manager' });
+    store.updateSession('m-up', { status: 'idle' });
+    (manager as unknown as { live: Map<string, unknown> }).live.set('m-up', { get info() { return store.getSession('m-up')!; }, detach: () => {}, stop: async () => { go(); await coming; } });
+    const coming = manager.resumeManagersAtStart(found);
+    await manager.shutdown();
+    assert.deepEqual(record().sort(), ['m-up', 'm-well'], 'what the stop wrote stays');
+  });
+});
+
+test('one link that never answers is left out of its folder\'s list; the rest is shown', { timeout: HANG_MS, skip: process.platform === 'win32' && 'links to files need a privilege on Windows' }, async () => {
+  const folder = path.join(well, 'listed');
+  fs.mkdirSync(folder);
+  fs.writeFileSync(path.join(folder, 'a.md'), 'a');
+  fs.symlinkSync(held, path.join(folder, 'dead'), LINK);
+  // The stand-in goes by the path asked for: this one is the drive the link leads to, dead by itself.
+  process.env.BLOCKED_DIR = path.join(folder, 'dead');
+  try {
+    assert.equal(await startFolderHelpers({ roots: () => [held, well], times: { readMs: 1000 } }), true);
+    fs.writeFileSync(blocked, '');
+    assert.deepEqual((await listTree(well, 'listed', { refused: [], hiddenFrom: [] })).entries.map((e) => e.name), ['a.md']);
+    assert.match(readStartReadingFile(path.join(folder, 'dead')).problem!, /can't be read now/);
   } finally {
-    LocalRunner.prototype.prepare = prepare;
-    manager.detachAll();
+    process.env.BLOCKED_DIR = held;
   }
 });

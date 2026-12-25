@@ -7,7 +7,7 @@ import path from 'node:path';
 import { z } from 'zod';
 import type { SessionRole } from '../shared/protocol.ts';
 import { withoutComments } from './profiles.ts';
-import { folderFs as fs, FolderHeldError, rethrowHeld } from '../platform/folder-fs.ts';
+import { folderFs as fs, unanswered, rethrowHeld } from '../platform/folder-fs.ts';
 
 const WorkflowPath = z.string().trim().min(1);
 // A project file the list may print stays inside the project folder: nothing absolute, nothing climbing out.
@@ -181,7 +181,7 @@ export function readStartReadingFile(file: string, folder?: string): StartReadin
     return readListFile(file, folder);
   } catch (e) {
     // Not "not found" (issue #840).
-    if (e instanceof FolderHeldError) return { problem: `The workflow's start-reading list ${file} can't be read now: ${e.message}` };
+    if (unanswered(e)) return { problem: `The workflow's start-reading list ${file} can't be read now: ${e.message}` };
     throw e;
   }
 }

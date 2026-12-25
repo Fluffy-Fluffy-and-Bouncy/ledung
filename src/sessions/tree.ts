@@ -8,7 +8,7 @@ import { FileError, heldFileError } from './files.ts';
 import type { TreeEntry, TreeListing } from '../shared/files-pane.ts';
 import { gitRead } from './git-read.ts';
 import { SECRET_RUNTIME_PATTERN } from '../shared/secrets.ts';
-import { folderFs as fs, type FolderDirent } from '../platform/folder-fs.ts';
+import { folderFs as fs, FolderHeldError, type FolderDirent } from '../platform/folder-fs.ts';
 
 export type { TreeEntry, TreeListing };
 
@@ -34,6 +34,16 @@ function longName(p: string): string | null {
     return fs.realpathSync.native(p);
   } catch (e) {
     heldFileError(e);
+    return null;
+  }
+}
+
+/** Where a link in a listing leads; null, so left out, when that isn't there or never answers (a dead network drive). */
+function linkTarget(p: string): string | null {
+  try {
+    return fs.realpathSync.native(p);
+  } catch (e) {
+    if (e instanceof FolderHeldError) heldFileError(e);
     return null;
   }
 }
@@ -91,7 +101,7 @@ export async function listTree(root: string, rel: string, rules: TreeRules): Pro
     if (hiddenName(d.name) || SECRET_RUNTIME_PATTERN.test(d.name)) continue;
     const full = path.join(real, d.name);
     // A link or junction is followed only to somewhere the same rules allow (Node reports a junction as a link).
-    const target = d.isSymbolicLink() ? longName(full) : full;
+    const target = d.isSymbolicLink() ? linkTarget(full) : full;
     if (target && !problem(realRoot, target, hiddenFrom, refused)) targets.push({ d, target });
   }
   const stats = fs.statManySync(real, targets.map((t) => t.target));
