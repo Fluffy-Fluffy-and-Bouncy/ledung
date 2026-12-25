@@ -379,6 +379,8 @@ details.ev .prose { margin-top: 0.4rem; }
 .rec .pick { font-weight: 600; }
 .rec .none { color: var(--muted); font-style: italic; }
 .rec.empty { border-left-color: var(--border); }
+/* Not centred as the page's .empty is; a phone keeps what it had (issue #837). */
+@media (min-width: 761px) { .rec.empty { margin: 0; text-align: left; } }
 textarea.box { width: 100%; min-height: 4.2rem; resize: vertical; border: 1px solid var(--border); border-radius: 8px; padding: 0.45rem 0.6rem; background: var(--panel); color: inherit; font: inherit; }
 textarea.box:focus { border-color: var(--accent); outline: none; }
 .send { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 0.9rem; margin-top: 0.2rem; }

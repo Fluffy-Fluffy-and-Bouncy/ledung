@@ -3,7 +3,7 @@
 // the answer bar, must start where the list does, with the sidebar shown and hidden. Not in CI (it needs a browser);
 // it starts no session, so it uses no plan.
 //
-//   PLAYWRIGHT=/path/to/playwright-core [CHROMIUM=/path/to/chrome] [SHOTS=<folder>] [LEDUNG_TEST_PORT=4396] node test/loopback/waiting-left-edge.ts
+//   PLAYWRIGHT=/path/to/playwright-core [CHROMIUM=/path/to/chrome] [SHOTS=<folder>] [LEDUNG_TEST_PORT=4396] [SIZES=390x844,1920x1080] node test/loopback/waiting-left-edge.ts
 //
 // Needs `npm run build` first. Exit code 1 on any FAIL. Two runs with different SHOTS folders give the same pictures
 // where nothing moved: the questions' times are fixed.
@@ -24,7 +24,7 @@ const data = path.join(work, 'data');
 const project = path.join(work, 'orchard');
 const PORT = Number(process.env.LEDUNG_TEST_PORT ?? 4396);
 const shots = process.env.SHOTS ? path.resolve(process.env.SHOTS) : null;
-const SIZES = [[390, 844], [820, 1180], [960, 950], [1280, 1300], [1280, 1500], [1280, 1024], [1440, 900], [1920, 1080], [2560, 1440]] as const;
+const SIZES = (process.env.SIZES ?? '390x844,820x1180,960x950,1280x1300,1280x1500,1280x1024,1440x900,1920x1080,2560x1440').split(',').map((s) => s.split('x').map(Number) as [number, number]);
 
 /** One question of each kind; the pages to open, by name. */
 async function seed(): Promise<Record<string, number | null>> {
@@ -41,7 +41,7 @@ async function seed(): Promise<Record<string, number | null>> {
   const opinions = [{ who: 'Manager', pick: 'a', why: 'Fewest people notice.' }];
   const review = { solving: 'The basket lost its items after a reload.', done: 'The basket is kept until it is paid or emptied.' };
   const pages: Record<string, number | null> = { list: null };
-  pages.question = ask({ title: 'When does the new shop go live?', issue: 'The build is done and reviewed.', tier: 'Process', options, opinions, evidence: 'All tests pass.' });
+  pages.question = ask({ title: 'When does the new shop go live?', issue: 'The build is done and reviewed.', tier: 'Process', options, opinions: [...opinions, { who: 'Reviewer', why: 'Either works.' }], evidence: 'All tests pass.' });
   pages.review = ask({ title: 'The basket survives a reload', tier: 'Blocks a finished PR', refs: ['#12'], review });
   pages.screenshots = ask({ title: 'Does the shop page look right?', tier: 'Process', v: 2 }, ['shop.png', 'basket.png']);
   pages.decisions = ask({ title: 'Two things about the shop', issue: 'Both wait for you.', tier: 'Process', decisions: [{ key: 'when', title: 'When?', options, opinions }, { key: 'who', title: 'Who tells the customers?', options: [{ key: 'a', text: '**The shop**' }, { key: 'b', text: '**Nobody**' }] }] });
@@ -65,7 +65,7 @@ async function seed(): Promise<Record<string, number | null>> {
   return pages;
 }
 
-/** Where the column's content starts, the blocks in it that start elsewhere, and the answer bar's edges. */
+/** Where the column's content and its blocks start, the opinions' boxes inside them, the answer bar's edges, and whether anything passes the screen's. */
 const edges = (tab: any) => tab.evaluate(() => {
   const column = document.querySelector('.desk > .desk-body, .desk > .req')!;
   const box = column.getBoundingClientRect();
@@ -74,57 +74,81 @@ const edges = (tab: any) => tab.evaluate(() => {
   const right = box.right - parseFloat(style.paddingRight);
   const blocks = column.matches('.req') ? [...column.querySelector('.req-blocks')!.children] : [...column.children];
   const bar = document.querySelector('.req-bar-card')?.getBoundingClientRect();
+  const desk = document.querySelector('.desk')!;
+  // The opinions sit inside a block, so a box centred there leaves the block itself at the edge.
+  const opinions = [...column.querySelectorAll('.rec')].map((e) => {
+    const cell = e.parentElement!;
+    return { left: e.getBoundingClientRect().left - cell.getBoundingClientRect().left - parseFloat(getComputedStyle(cell).paddingLeft), align: getComputedStyle(e).textAlign };
+  });
   return {
+    opinions,
     pane: document.querySelector('.desk')!.getBoundingClientRect().left,
     column: box.left, left, right,
     blocks: blocks.filter((e) => e.getClientRects().length).map((e) => ({ what: String(e.className), left: e.getBoundingClientRect().left })),
     bar: bar ? { left: bar.left, right: bar.right } : null,
-    past: document.documentElement.scrollWidth > innerWidth || [...column.querySelectorAll('.req-bar-card, .req-block, .opt, .qhead')].some((e) => e.getBoundingClientRect().right > innerWidth),
+    // .desk scrolls its own content, so the document never grows with it.
+    past: document.documentElement.scrollWidth > innerWidth || desk.scrollWidth > desk.clientWidth || [...column.querySelectorAll('.req-bar-card, .req-block, .opt, .qhead')].some((e) => e.getBoundingClientRect().right > innerWidth),
   };
-}) as Promise<{ pane: number; column: number; left: number; right: number; blocks: { what: string; left: number }[]; bar: { left: number; right: number } | null; past: boolean }>;
+}) as Promise<{ opinions: { left: number; align: string }[]; pane: number; column: number; left: number; right: number; blocks: { what: string; left: number }[]; bar: { left: number; right: number } | null; past: boolean }>;
 const same = (a: number, b: number) => Math.abs(a - b) < 0.5;
 
 /** Opens each page at every size, the list first: the others are measured against it. */
 async function measure(b: any, page: Page, pages: Record<string, number | null>): Promise<void> {
-  for (const [width, height] of SIZES) {
-    // The sidebar can only be hidden where there is room for it beside the view.
-    for (const sidebar of width > 760 ? ['shown', 'hidden'] : ['shown']) {
-      const ctx = await b.newContext({ viewport: { width, height }, colorScheme: 'dark' });
-      await ctx.addInitScript((v: string) => localStorage.setItem('ledung.waitingSidebar', v), sidebar);
-      const at = `${width}x${height}, sidebar ${sidebar}`;
-      let list = 0;
-      for (const [name, id] of Object.entries(pages)) {
-        const tab = await ctx.newPage();
-        await tab.goto(`${page.origin}/login?token=${page.token}`);
-        await tab.goto(`${page.origin}/#/waiting${id === null ? '' : `/q/${id}`}`);
-        await tab.waitForSelector('.desk > .desk-body, .desk > .req');
-        if (name === 'proposal') await tab.waitForSelector('.proposal');
-        if (name === 'empty') {
-          await tab.waitForSelector('.empty-box');
-          await tab.click('.orders-fold > summary');
+  const left = [...SIZES];
+  // Three windows at a time.
+  await Promise.all([1, 2, 3].map(async () => {
+    for (let size = left.shift(); size; size = left.shift()) {
+      const [width, height] = size;
+      // The sidebar can only be hidden where there is room for it beside the view.
+      for (const sidebar of width > 760 ? ['shown', 'hidden'] : ['shown']) {
+        const ctx = await b.newContext({ viewport: { width, height }, colorScheme: 'dark' });
+        await ctx.addInitScript((v: string) => localStorage.setItem('ledung.waitingSidebar', v), sidebar);
+        const at = `${width}x${height}, sidebar ${sidebar}`;
+        let list = 0;
+        const signIn = await ctx.newPage();
+        await signIn.goto(`${page.origin}/login?token=${page.token}`);
+        await signIn.close();
+        for (const [name, id] of Object.entries(pages)) {
+          const tab = await ctx.newPage();
+          await tab.goto(`${page.origin}/#/waiting${id === null ? '' : `/q/${id}`}`);
+          await tab.waitForSelector('.desk > .desk-body, .desk > .req');
+          if (name === 'proposal') await tab.waitForSelector('.proposal');
+          if (name === 'empty') {
+            await tab.waitForSelector('.empty-box');
+            await tab.click('.orders-fold > summary');
+          }
+          if (name === 'permission') await tab.waitForSelector('.desk-body > .qhead');
+          await tab.waitForTimeout(300);
+          const e = await edges(tab);
+          const drawn = await tab.evaluate(() => ({ req: !!document.querySelector('.desk > .req'), bar: !!document.querySelector('.req-bar-card') }));
+          if (id === null) check(e.blocks.some((x) => x.what.includes('orders-fold')), `${name} at ${at}: the folded orders line is drawn`);
+          if (['question', 'review', 'screenshots', 'decisions'].includes(name)) check(drawn.req && drawn.bar, `${name} at ${at}: its page and answer bar are drawn`);
+          if (id === null) list = e.left;
+          check(!e.past, `${name} at ${at}: nothing past the screen's edge`);
+          // A phone keeps its own narrower margins and its bar from edge to edge; there every column fills the screen.
+          if (width > 760) {
+            check(same(e.column, e.pane), `${name} at ${at}: at the pane's left edge`, `${e.column} and ${e.pane}`);
+            check(same(e.left, list), `${name} at ${at}: starts where the list does`, `${e.left} and ${list}`);
+            const off = e.blocks.filter((x) => !same(x.left, e.left));
+            check(e.blocks.length > 0 && !off.length, `${name} at ${at}: every block starts at that edge`, off.length ? JSON.stringify(off) : `${e.blocks.length} blocks`);
+            if (['question', 'answered', 'withdrawn'].includes(name)) {
+              const moved = e.opinions.filter((o) => !same(o.left, 0) || o.align === 'center');
+              check(e.opinions.length > 0 && !moved.length, `${name} at ${at}: the opinions are aligned left`, moved.length ? JSON.stringify(moved) : `${e.opinions.length} boxes`);
+            }
+            if (e.bar) check(same(e.bar.left, e.left) && same(e.bar.right, e.right), `${name} at ${at}: the answer bar lines up with the blocks`, `${e.bar.left}–${e.bar.right} and ${e.left}–${e.right}`);
+          }
+          if (shots) await tab.screenshot({ path: path.join(shots, `837-${name}-${width}x${height}${sidebar === 'hidden' ? '-nosidebar' : ''}-dark.png`) });
+          if (width <= 760) {
+            // The probe itself: a block of this page made too wide is found, so "nothing past the edge" can fail here.
+            await tab.evaluate(() => { const c = document.querySelector('.desk > .desk-body, .desk > .req .req-blocks')!; (c.lastElementChild as HTMLElement).style.cssText += '; display: block; min-width: 700px'; });
+            check((await edges(tab)).past, `${name} at ${at}: a block too wide would be found`);
+          }
+          await tab.close();
         }
-        if (name === 'permission') await tab.waitForSelector('.desk-body > .qhead');
-        await tab.waitForTimeout(300);
-        const e = await edges(tab);
-        const drawn = await tab.evaluate(() => ({ req: !!document.querySelector('.desk > .req'), bar: !!document.querySelector('.req-bar-card') }));
-        if (id === null) check(e.blocks.some((x) => x.what.includes('orders-fold')), `${name} at ${at}: the folded orders line is drawn`);
-        if (['question', 'review', 'screenshots', 'decisions'].includes(name)) check(drawn.req && drawn.bar, `${name} at ${at}: its page and answer bar are drawn`);
-        if (id === null) list = e.left;
-        check(!e.past, `${name} at ${at}: nothing past the screen's edge`);
-        // A phone keeps its own narrower margins and its bar from edge to edge; there every column fills the screen.
-        if (width > 760) {
-          check(same(e.column, e.pane), `${name} at ${at}: at the pane's left edge`, `${e.column} and ${e.pane}`);
-          check(same(e.left, list), `${name} at ${at}: starts where the list does`, `${e.left} and ${list}`);
-          const off = e.blocks.filter((x) => !same(x.left, e.left));
-          check(e.blocks.length > 0 && !off.length, `${name} at ${at}: every block starts at that edge`, off.length ? JSON.stringify(off) : `${e.blocks.length} blocks`);
-          if (e.bar) check(same(e.bar.left, e.left) && same(e.bar.right, e.right), `${name} at ${at}: the answer bar lines up with the blocks`, `${e.bar.left}–${e.bar.right} and ${e.left}–${e.right}`);
-        }
-        if (shots) await tab.screenshot({ path: path.join(shots, `837-${name}-${width}x${height}${sidebar === 'hidden' ? '-nosidebar' : ''}-dark.png`) });
-        await tab.close();
+        await ctx.close();
       }
-      await ctx.close();
     }
-  }
+  }));
 }
 
 async function main(): Promise<void> {

@@ -28,6 +28,14 @@ test('no column of Waiting for you is centred, with the sidebar shown or hidden'
   for (const column of ['.desk-body', '.req']) assert.ok(rulesFor(column).length > 0, `${column} is still the column's name`);
 });
 
+// "No opinions given." and an opinion with no pick take the page's .empty, which centres a box and its text.
+test('an opinion box without a pick is not centred on a wide screen', () => {
+  const box = css.match(/@media \(min-width: 761px\) \{\s*\.rec\.empty \{([^{}]*)\}/)?.[1] ?? '';
+  assert.match(rulesFor('.empty').find((r) => r.selector === '.empty')?.body ?? '', /margin:\s*auto;\s*text-align:\s*center/, 'the rule it takes back');
+  assert.match(box, /(?:^|;)\s*margin:\s*0\s*;/);
+  assert.match(box, /(?:^|;)\s*text-align:\s*left\s*;/);
+});
+
 test('the answer bar is as wide as the blocks above it, and from edge to edge on a phone', () => {
   const sides = rulesFor('.req-bar').map(({ body }) => {
     const side = (property: string) => parseFloat(body.match(new RegExp(`(?:^|;)\\s*${property}:\\s*([^;]+)`))?.[1]!.trim().split(/\s+/)[1] ?? 'NaN');
