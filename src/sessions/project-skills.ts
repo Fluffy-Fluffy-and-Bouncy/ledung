@@ -59,20 +59,22 @@ export type ProjectSkills = Record<SkillAgent, ProjectSkill[]>;
 
 /**
  * The skills each agent finds in `root`: every `<folder>/<name>/SKILL.md` that is a plain file in a plain folder (a link
- * is not followed: it could lead anywhere). One per name and agent, the first folder winning, sorted by name.
+ * is not followed: it could lead anywhere). One per name and agent, the first folder winning, sorted by name. Throws
+ * while the folder doesn't answer (issue #840): that is not "no skills".
  */
 export async function projectSkills(root: string): Promise<ProjectSkills> {
   const out: ProjectSkills = { claude: [], codex: [] };
+  const none = <T>(nothing: T) => (e: unknown): T => { rethrowHeld(e); return nothing; };
   for (const agent of ['claude', 'codex'] as const) {
     const seen = new Set<string>();
     for (const from of SKILL_FOLDERS[agent]) {
       const folder = path.join(root, ...from.split('/'));
-      const st = await folderFs.promises.lstat(folder).catch(() => null);
+      const st = await folderFs.promises.lstat(folder).catch(none(null));
       if (!st?.isDirectory()) continue;
-      const entries = await folderFs.promises.readdir(folder, { withFileTypes: true }).catch(() => []);
+      const entries = await folderFs.promises.readdir(folder, { withFileTypes: true }).catch(none([]));
       for (const e of entries) {
         if (!e.isDirectory() || e.name.startsWith('.') || !SKILL_NAME.test(e.name) || seen.has(e.name.toLowerCase())) continue;
-        const md = await folderFs.promises.lstat(path.join(folder, e.name, 'SKILL.md')).catch(() => null);
+        const md = await folderFs.promises.lstat(path.join(folder, e.name, 'SKILL.md')).catch(none(null));
         if (!md?.isFile()) continue;
         seen.add(e.name.toLowerCase());
         out[agent].push({ name: e.name, dir: path.join(folder, e.name), from });

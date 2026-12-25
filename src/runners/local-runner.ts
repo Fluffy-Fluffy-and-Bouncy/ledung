@@ -112,7 +112,7 @@ export class LocalRunner implements Runner {
   }
 
   async readProjectFile(relative: string): Promise<string | null> {
-    return folderFs.promises.readFile(path.join(this.cwd, relative), 'utf8').catch(() => null);
+    return folderFs.promises.readFile(path.join(this.cwd, relative), 'utf8').catch((e) => { rethrowHeld(e); return null; });
   }
 
   async pullRequestView(pr: number, repo: string | null, fields: string, timeoutMs: number, cwd?: string): Promise<{ json: string } | { error: string }> {

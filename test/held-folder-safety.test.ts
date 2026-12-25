@@ -10,12 +10,15 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseConfig } from '../src/config.ts';
 import { folderFs, startFolderHelpers, stopFolderHelpers } from '../src/platform/folder-fs.ts';
+import { overlapProblem } from '../src/projects/lockdown.ts';
+import { sensitiveFiles } from '../src/providers/codex-profile.ts';
 import { LocalRunner } from '../src/runners/local-runner.ts';
 import { flowPlaces, sharedFolderOf } from '../src/sessions/flow-files.ts';
 import { SessionManager } from '../src/sessions/manager.ts';
 import { localWorktreeHost, makeWorktree } from '../src/sessions/run-worktrees.ts';
 import { realPathOrNull, sideChatToolProblem } from '../src/sessions/side-chat.ts';
-import { readStartReadingFile } from '../src/sessions/start-reading.ts';
+import { projectSkills } from '../src/sessions/project-skills.ts';
+import { readInsideProject, readStartReadingFile, sessionStartText } from '../src/sessions/start-reading.ts';
 import { listTree } from '../src/sessions/tree.ts';
 import { openDatabase } from '../src/store/database.ts';
 import { Store } from '../src/store/store.ts';
@@ -124,6 +127,59 @@ test("a run whose worktree is made keeps it when its setup command can't start t
   assert.ok(fs.existsSync(made.worktree.path));
 });
 
+test('a list of secret files is refused, not shortened, while a linked folder is held', { timeout: HANG_MS }, async () => {
+  const project = path.join(well, 'secrets');
+  const linked = path.join(held, 'secrets');
+  for (const d of [project, linked]) {
+    fs.mkdirSync(d);
+    fs.writeFileSync(path.join(d, '.env'), 'A=1');
+  }
+  fs.symlinkSync(linked, path.join(project, 'link'), LINK);
+  await helpers();
+  const patterns = [String.raw`(^|[\\/])\.env$`];
+  assert.deepEqual((await sensitiveFiles(project, patterns)).paths.sort(), [path.join(linked, '.env'), path.join(project, '.env')].sort());
+  fs.writeFileSync(blocked, '');
+  await assert.rejects(sensitiveFiles(project, patterns), /is not answering/);
+});
+
+test("a locked project's folder stays refused while the link it is set up through can't be followed", { timeout: HANG_MS }, async () => {
+  const real = path.join(well, 'locked');
+  fs.mkdirSync(path.join(real, 'inner'), { recursive: true });
+  const link = path.join(held, 'locked');
+  fs.symlinkSync(real, link, LINK);
+  await helpers();
+  const refused = /is inside the locked project "secret"/;
+  assert.match(overlapProblem(path.join(real, 'inner'), 'secret', [link])!, refused);
+  fs.writeFileSync(blocked, '');
+  assert.match(overlapProblem(path.join(real, 'inner'), 'secret', [link])!, refused);
+  assert.equal(overlapProblem(path.join(well, 'other'), 'secret', [link]), null, 'and nothing else is');
+});
+
+test("a start-reading list says what a held project's folder leaves out, and its skills are not called none", { timeout: HANG_MS }, async () => {
+  const folder = path.join(well, 'workflow');
+  const project = path.join(held, 'listed');
+  fs.mkdirSync(folder);
+  fs.mkdirSync(path.join(project, '.claude', 'skills', 'one'), { recursive: true });
+  fs.writeFileSync(path.join(project, '.claude', 'skills', 'one', 'SKILL.md'), 'x');
+  fs.writeFileSync(path.join(project, 'CONFIG.md'), '');
+  fs.writeFileSync(path.join(project, 'NOTES.md'), 'notes');
+  const file = path.join(folder, 'list.json');
+  fs.writeFileSync(file, JSON.stringify({ version: 1, session: { read: ['worker.md'], projectFiles: [{ path: 'NOTES.md' }] } }));
+  const start = () => sessionStartText({ file, folder, projectFolder: project, projectConfig: path.join(project, 'CONFIG.md'), local: true }, { role: 'session', title: 'x' }, (f) => readInsideProject(project, f));
+  await helpers();
+  const whole = await start();
+  assert.match(whole!, /worker\.md/);
+  assert.match(whole!, /NOTES\.md/);
+  assert.doesNotMatch(whole!, /can't be read now/);
+  assert.deepEqual((await projectSkills(project)).claude.map((s) => s.name), ['one']);
+  fs.writeFileSync(blocked, '');
+  const short = await start();
+  assert.match(short!, /worker\.md/, 'what can be read is still named');
+  assert.doesNotMatch(short!, /NOTES\.md/);
+  assert.match(short!, /can't be read now\. .*is not answering/);
+  await assert.rejects(projectSkills(project), /is not answering/);
+});
+
 /** A Ledung whose sessions start as far as asking their folder: there is no Claude Code here to go on with. */
 async function withManagers(projects: Record<string, string>, workflows: object[], profile: string | null, run: (t: { manager: SessionManager; store: Store; tried: string[]; record: () => string[] }) => Promise<void>): Promise<void> {
   const tried: string[] = [];
@@ -167,6 +223,13 @@ test('a manager whose folder is held at start waits for it, across a restart too
     assert.equal(store.getSession('m-held')!.status, 'ended');
     // Ledung or the computer restarted meanwhile: the next start finds it, and only it.
     assert.deepEqual(record(), ['m-held']);
+    const said = () => store.listMessages('m-held').filter((m) => /by itself when its folder answers/.test(String(m.data?.text))).length;
+    assert.equal(said(), 1);
+    // One that never got a conversation can't be resumed at all: nothing is promised.
+    store.createSession({ id: 'w-early', project: 'held', runner: 'local', title: 'early', parentId: null, permissionMode: 'default' });
+    store.updateSession('w-early', { status: 'ended' });
+    await assert.rejects(manager.resume('w-early'), /before it got going/);
+    assert.deepEqual(store.listMessages('w-early'), []);
     fs.rmSync(blocked);
     await until('resumed by itself', () => tried.includes('held'));
     assert.deepEqual(tried, ['well', 'held']);
@@ -208,7 +271,7 @@ test('Ledung stopped while managers are still coming back leaves them all for th
   });
 });
 
-test('one link that never answers is left out of its folder\'s list; the rest is shown', { timeout: HANG_MS, skip: process.platform === 'win32' && 'links to files need a privilege on Windows' }, async () => {
+test('one link that never answers is left out of its folder\'s list; the rest is shown', { timeout: HANG_MS }, async () => {
   const folder = path.join(well, 'listed');
   fs.mkdirSync(folder);
   fs.writeFileSync(path.join(folder, 'a.md'), 'a');

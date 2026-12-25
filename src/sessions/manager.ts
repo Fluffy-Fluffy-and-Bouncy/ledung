@@ -3814,7 +3814,7 @@ export class SessionManager {
 
   /** A local project's skills for both agents and what its setting makes of them (issue #610). */
   private async projectSkillsView(folder: string, source: ProjectSkillSource, locked: boolean): Promise<ProjectSkillsView> {
-    const found = await projectSkills(folder);
+    const found = await projectSkills(folder).catch((e) => { throw unanswered(e) ? new UserError(e.message) : e; });
     return {
       claude: found.claude.map((s) => s.name), codex: found.codex.map((s) => s.name),
       summaries: Object.fromEntries(ProjectSkillSourceSetting.options.map((o) => [o, skillSourceSummary(found, o, locked)])) as ProjectSkillsView['summaries'],
@@ -5099,7 +5099,9 @@ ${firstMessage}`);
   private noteFolderWait(id: string, failed: string | null): void {
     const info = this.store.getSession(id);
     const project = info && this.configOrNull(info);
-    const waits = failed !== null && !this.closing && !!info && !!project && this.folderHeld(info, project);
+    // Only what a later try can bring back: not one refused for good, whatever its folder does.
+    const can = !!info && !!conversationId(info) && !info.replacedBy && !this.managerGone(info);
+    const waits = failed !== null && !this.closing && can && !!project && this.folderHeld(info, project);
     if (waits) {
       // Refused before it could end by itself: it must not look as if it were starting.
       if (info.status === 'starting') {

@@ -55,58 +55,96 @@ test('the log says which folder stopped answering, since when, and that it is ba
   assert.deepEqual(heldChanges([f], [f]), []);
 });
 
-test('the release launcher notes a core that freezes while it runs', { timeout: HANG_MS }, async () => {
-  const src = path.join(import.meta.dirname, '..', 'src');
-  const dir = path.join(base, 'release');
-  const data = path.join(base, 'data');
-  fs.mkdirSync(path.join(dir, 'src', 'platform'), { recursive: true });
-  fs.mkdirSync(data);
+const src = path.join(import.meta.dirname, '..', 'src');
+
+/** A data folder and config, and the text of a stand-in core: it answers as Ledung does, then holds its own main thread as a held file access does. */
+async function standIn(name: string) {
+  const at = path.join(base, name);
+  const data = path.join(at, 'data');
+  fs.mkdirSync(data, { recursive: true });
   const token = 'a'.repeat(64);
   const port = await freePort();
-  const configFile = path.join(base, 'config.json');
-  const freeze = path.join(base, 'freeze');
+  const config = path.join(at, 'config.json');
+  const freeze = path.join(at, 'freeze');
+  const answered = path.join(at, 'answered');
   fs.writeFileSync(path.join(data, 'auth-token'), token);
-  fs.writeFileSync(configFile, JSON.stringify({ port }));
-  // A stand-in core: answers as Ledung does, then holds its own main thread, as a held file access does.
-  fs.writeFileSync(path.join(dir, 'src', 'main.ts'), `
+  fs.writeFileSync(config, JSON.stringify({ port }));
+  const core = `
 import fs from 'node:fs';
 import http from 'node:http';
 import { runningProof } from ${JSON.stringify(pathToFileURL(path.join(src, 'platform', 'running.ts')).href)};
 http.createServer((req, res) => {
-  res.end(JSON.stringify({ proof: runningProof(${JSON.stringify(token)}, new URL(req.url!, 'http://x').searchParams.get('nonce')!) }));
-  fs.writeFileSync(${JSON.stringify(path.join(base, 'answered'))}, '');
+  res.end(JSON.stringify({ proof: runningProof(${JSON.stringify(token)}, new URL(req.url, 'http://x').searchParams.get('nonce')) }));
+  fs.writeFileSync(${JSON.stringify(answered)}, '');
 }).listen(${port}, '127.0.0.1');
 setInterval(() => { while (fs.existsSync(${JSON.stringify(freeze)})) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50); }, 20);
-`);
+`;
+  return { at, data, config, freeze, answered, core };
+}
+
+/** Starts `args`, freezes the core it started, and checks that the freeze and its end are written down. */
+async function freezeIsNoted(t: Awaited<ReturnType<typeof standIn>>, args: string[], more: Record<string, string> = {}): Promise<void> {
+  const env: Record<string, string> = {};
+  for (const [k, v] of Object.entries(process.env)) if (v !== undefined && !k.startsWith('LEDUNG_')) env[k] = v;
+  const log = path.join(t.data, NOT_ANSWERING_FILE);
+  const text = () => (fs.existsSync(log) ? fs.readFileSync(log, 'utf8') : '');
+  const child = spawn(process.execPath, args, { env: { ...env, LEDUNG_DATA_DIR: t.data, ...more }, stdio: 'ignore', detached: process.platform !== 'win32' });
+  try {
+    await until('the first answer', () => fs.existsSync(t.answered));
+    // Two more rounds, so the launcher has had that answer.
+    await new Promise((r) => setTimeout(r, 500));
+    assert.equal(text(), '');
+    const frozen = Date.now();
+    fs.writeFileSync(t.freeze, '');
+    await until('the note', () => /Ledung stopped answering: its last answer was at /.test(text()));
+    const last = Date.parse(/its last answer was at (\S+),/.exec(text())![1]!);
+    assert.ok(last <= frozen + 1000 && last > frozen - 5000, `${new Date(last).toISOString()} is about when it froze, ${new Date(frozen).toISOString()}`);
+    fs.rmSync(t.freeze);
+    await until('the end of it', () => /Ledung answers again, /.test(text()));
+  } finally {
+    fs.rmSync(t.freeze, { force: true });
+    if (child.exitCode === null && child.signalCode === null) {
+      const gone = new Promise((r) => child.once('exit', r));
+      if (process.platform === 'win32') spawn('taskkill', ['/PID', String(child.pid), '/T', '/F']);
+      else process.kill(-child.pid!, 'SIGKILL');
+      await gone;
+    }
+  }
+}
+
+test('the release launcher notes a core that freezes while it runs', { timeout: HANG_MS }, async () => {
+  const t = await standIn('launcher');
+  const dir = path.join(t.at, 'release');
+  fs.mkdirSync(path.join(dir, 'src', 'platform'), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'src', 'main.ts'), t.core);
   // The release's own watch, with a test's times.
   fs.writeFileSync(path.join(dir, 'src', 'platform', 'not-answering.ts'), `
 import { watchStartedCore as watch } from ${JSON.stringify(pathToFileURL(path.join(src, 'platform', 'not-answering.ts')).href)};
 export const watchStartedCore = (configFile: string) => watch(configFile, { everyMs: 100, misses: 2, timeoutMs: 500 });
 `);
-  fs.writeFileSync(path.join(base, 'current.json'), JSON.stringify({ dir, config: configFile }));
-  const launcher = path.join(base, 'launcher.mjs');
+  fs.writeFileSync(path.join(t.at, 'current.json'), JSON.stringify({ dir, config: t.config }));
+  const launcher = path.join(t.at, 'launcher.mjs');
   fs.writeFileSync(launcher, LAUNCHER);
-  const env: Record<string, string> = {};
-  for (const [k, v] of Object.entries(process.env)) if (v !== undefined && !k.startsWith('LEDUNG_')) env[k] = v;
-  const log = path.join(data, NOT_ANSWERING_FILE);
-  const text = () => (fs.existsSync(log) ? fs.readFileSync(log, 'utf8') : '');
-  const child = spawn(process.execPath, [launcher, '--no-open'], { env: { ...env, LEDUNG_DATA_DIR: data }, stdio: 'ignore', detached: process.platform !== 'win32' });
-  try {
-    await until('the first answer', () => fs.existsSync(path.join(base, 'answered')));
-    // Two more rounds, so the launcher has had that answer.
-    await new Promise((r) => setTimeout(r, 500));
-    assert.equal(text(), '');
-    const frozen = Date.now();
-    fs.writeFileSync(freeze, '');
-    await until('the note', () => /Ledung stopped answering: its last answer was at /.test(text()));
-    const last = Date.parse(/its last answer was at (\S+),/.exec(text())![1]!);
-    assert.ok(last <= frozen + 1000 && last > frozen - 5000, `${new Date(last).toISOString()} is about when it froze, ${new Date(frozen).toISOString()}`);
-    fs.rmSync(freeze);
-    await until('the end of it', () => /Ledung answers again, /.test(text()));
-  } finally {
-    fs.rmSync(freeze, { force: true });
-    if (process.platform === 'win32') spawn('taskkill', ['/PID', String(child.pid), '/T', '/F']);
-    else process.kill(-child.pid!, 'SIGKILL');
-    await new Promise((r) => (child.exitCode !== null || child.signalCode !== null ? r(0) : child.once('exit', r)));
-  }
+  await freezeIsNoted(t, [launcher, '--no-open']);
+});
+
+test('the ledung command notes it too, for the config in use', { timeout: HANG_MS }, async () => {
+  const t = await standIn('command');
+  // Loaded into the command and the core it starts: the core is the stand-in, and the command's watch has a test's times.
+  const core = path.join(t.at, 'core.mjs');
+  fs.writeFileSync(core, t.core);
+  const preload = path.join(t.at, 'preload.mjs');
+  fs.writeFileSync(preload, `
+import http from 'node:http';
+if (/[\\\\/]main\.ts$/.test(process.argv[1] ?? '')) {
+  await import(${JSON.stringify(pathToFileURL(core).href)});
+  await new Promise(() => {});
+} else {
+  const { setTimeout: real } = globalThis;
+  globalThis.setTimeout = (f, ms, ...a) => real(f, ms === 15_000 ? 100 : ms, ...a);
+  const { get } = http;
+  http.get = (o, f) => get({ ...o, timeout: 500 }, f);
+}
+`);
+  await freezeIsNoted(t, [path.join(src, 'cli.ts'), '--foreground', '--no-open'], { LEDUNG_CONFIG: t.config, NODE_OPTIONS: `--import=${pathToFileURL(preload).href}` });
 });

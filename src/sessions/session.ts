@@ -2026,7 +2026,12 @@ export class Session {
       await fs.promises.rm(skillCopyDir(userDataDir(), this.id), { recursive: true, force: true });
       return null;
     }
-    const delivered = skillsToDeliver(agent, await projectSkills(this.runner.cwd), this.projectSkillSource);
+    const found = await projectSkills(this.runner.cwd).catch((e) => {
+      if (!unanswered(e)) throw e;
+      this.record('event', { text: `The project's skills for its other agent are not delivered at this start: ${e.message}` });
+      return { claude: [], codex: [] };
+    });
+    const delivered = skillsToDeliver(agent, found, this.projectSkillSource);
     // Called with none too, so a copy left from an earlier start goes.
     const copy = await copySkills(agent, delivered, skillCopyDir(userDataDir(), this.id), { denied, pathPatterns: this.sensitiveRules.pathPatterns ?? [] });
     const note = deliveryNote(agent, delivered, copy);

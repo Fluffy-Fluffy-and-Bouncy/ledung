@@ -23,6 +23,8 @@ if (BLOCKED_DIR && BLOCKED_WHILE && BLOCKED_SEEN) {
   };
   const wrap = (on: Record<string, unknown>, name: string, what: string) => {
     const real = on[name] as ((...a: unknown[]) => unknown) & Record<string, unknown>;
+    // A name a system doesn't have: fs.lchmodSync is there but undefined outside macOS.
+    if (typeof real !== 'function') return;
     const held = function (this: unknown, ...a: unknown[]) { hold(what, a); return real.apply(this, a); };
     on[name] = Object.assign(held, real);
     if (typeof real.native === 'function') wrap(on[name] as Record<string, unknown>, 'native', `${what}.native`);
