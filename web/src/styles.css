@@ -379,6 +379,8 @@ details.ev .prose { margin-top: 0.4rem; }
 .rec .pick { font-weight: 600; }
 .rec .none { color: var(--muted); font-style: italic; }
 .rec.empty { border-left-color: var(--border); }
+/* Not centred as the page's .empty is; a phone keeps what it had (issue #837). */
+@media (min-width: 761px) { .rec.empty { margin: 0; text-align: left; } }
 textarea.box { width: 100%; min-height: 4.2rem; resize: vertical; border: 1px solid var(--border); border-radius: 8px; padding: 0.45rem 0.6rem; background: var(--panel); color: inherit; font: inherit; }
 textarea.box:focus { border-color: var(--accent); outline: none; }
 .send { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 0.9rem; margin-top: 0.2rem; }
@@ -436,7 +438,6 @@ button.icon:hover { color: var(--text); }
 button.icon svg { width: 16px; height: 16px; }
 /* Hidden sidebar in Waiting for you (remembered in the browser). */
 .app.no-sidebar .sidebar { display: none; }
-.app.no-sidebar .desk-body { margin: 0 auto; }
 @media (max-width: 760px) {
   .qrow { grid-template-columns: 1.6rem 1fr; }
   .qrow .when, .qrow .pill { grid-column: 2; }
@@ -2432,7 +2433,10 @@ button.link-button:hover:not(:disabled) { border: none; }
    answer" as one bar floating at the bottom of it at every width (issue #682, the mockup Martin approved, question
    #2612). The bar sticks to the bottom of the scrolling page and rests under the last block at the end; the page keeps
    its height free (scroll-padding), so what is scrolled or tabbed to never lands under it. */
-.req { max-width: 900px; margin: 0 auto; padding: 1rem 1rem 0; }
+/* At the pane's left edge, where the list is (.desk-body), so opening a question moves nothing sideways (issue #837).
+   The bar reaches 0.4rem past the blocks at each side to cover the outline of a picked option passing under it; its
+   padding takes that back, so the bar's card lines up with them. */
+.req { max-width: 900px; padding: 1rem 1rem 0; }
 .request-view .desk { scroll-padding-bottom: calc(var(--req-bar-h, 0px) + 0.5rem); }
 /* Not while the bar's note has the focus, at any width and with any pointer (#704): the caret is in the bar, so it
    always lies in that room, and the browser brought it clear on every key, scrolling the question up to its end. The
@@ -2458,7 +2462,7 @@ button.link-button:hover:not(:disabled) { border: none; }
 .req-shot-thumbs .thumb img { width: 100%; height: 58px; object-fit: cover; display: block; border-radius: 4px; }
 .req-shot-thumbs .thumb:focus-visible { border-color: var(--accent); }
 .to-answer-chip { border-color: var(--warn-border); color: var(--text); font-weight: 600; }
-.req-bar { position: sticky; bottom: 0; z-index: 5; margin: 1.2rem -0.4rem 0; padding: 0 0 0.75rem; background: linear-gradient(to bottom, transparent, var(--bg) 1rem); }
+.req-bar { position: sticky; bottom: 0; z-index: 5; margin: 1.2rem -0.4rem 0; padding: 0 0.4rem 0.75rem; background: linear-gradient(to bottom, transparent, var(--bg) 1rem); }
 .req-bar-card { display: flex; flex-direction: column; gap: 0.45rem; background: var(--panel); border: 1px solid var(--border); border-top: 2px solid var(--accent); border-radius: 10px; padding: 0.55rem 0.75rem; box-shadow: 0 -6px 24px rgb(0 0 0 / 0.45); }
 .req-bar-top { display: flex; align-items: center; gap: 0.4rem 0.6rem; flex-wrap: wrap; }
 .req-bar-top .req-head { font-size: 0.72rem; letter-spacing: 0.06em; font-weight: 600; }
