@@ -137,7 +137,9 @@ test('a list of secret files is refused, not shortened, while a linked folder is
   fs.symlinkSync(linked, path.join(project, 'link'), LINK);
   await helpers();
   const patterns = [String.raw`(^|[\\/])\.env$`];
-  assert.deepEqual((await sensitiveFiles(project, patterns)).paths.sort(), [path.join(linked, '.env'), path.join(project, '.env')].sort());
+  // The linked one by the system's real path: on Windows the temp folder may have a short name (C:\\Users\\RUNNER~1).
+  const there = fs.realpathSync.native(path.join(linked, '.env'));
+  assert.deepEqual((await sensitiveFiles(project, patterns)).paths.sort(), [there, path.join(project, '.env')].sort());
   fs.writeFileSync(blocked, '');
   await assert.rejects(sensitiveFiles(project, patterns), /is not answering/);
 });
