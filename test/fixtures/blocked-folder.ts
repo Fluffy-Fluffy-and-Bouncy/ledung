@@ -12,7 +12,8 @@ const { BLOCKED_DIR, BLOCKED_WHILE, BLOCKED_SEEN } = process.env;
 if (BLOCKED_DIR && BLOCKED_WHILE && BLOCKED_SEEN) {
   const exists = fs.existsSync;
   const append = fs.appendFileSync;
-  const dirs = [BLOCKED_DIR, fs.realpathSync(BLOCKED_DIR)];
+  // By the system's real path too: on Windows it is the long name of a short one (RUNNER~1), which only the native call gives.
+  const dirs = [BLOCKED_DIR, fs.realpathSync(BLOCKED_DIR), fs.realpathSync.native(BLOCKED_DIR)];
   const core = /[\\/](?:main|folder-worker)\.(?:ts|js)$/.test(process.argv[1] ?? '') ;
   const inside = (p: unknown) => typeof p === 'string' && dirs.some((d) => p === d || p.startsWith(d + path.sep));
   const lock = new Int32Array(new SharedArrayBuffer(4));
