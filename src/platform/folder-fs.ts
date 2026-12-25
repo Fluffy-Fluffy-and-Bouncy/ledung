@@ -14,7 +14,6 @@ import os from 'node:os';
 import path from 'node:path';
 import { Readable } from 'node:stream';
 import { MessageChannel, receiveMessageOnPort, Worker, type MessagePort } from 'node:worker_threads';
-import { exercisedLine } from './exercised.ts';
 import { runOp, type Op, type OpAnswer, type OpArgs, type OpResult, type PlainKind, type PlainStat } from './folder-ops.ts';
 import { folderEntry } from './paths.ts';
 import type { HeldFolder } from '../shared/protocol.ts';
@@ -146,7 +145,6 @@ const waiting = new Map<number, (r: FolderReply) => void>();
  * read that works.
  */
 const heldNow = new Map<string, number>();
-let exercised840 = false;
 
 export function heldFolders(): HeldFolder[] {
   return [...heldNow].map(([folder, since]) => ({ folder, since, platform: process.platform }));
@@ -160,10 +158,6 @@ export function heldAt(folder: string): boolean {
 function noteHeld(key: string, since: number): void {
   if (heldNow.has(key)) return;
   heldNow.set(key, since);
-  if (!exercised840) {
-    exercised840 = true;
-    exercisedLine('EXERCISED #840 a folder that does not answer is held apart, and the main thread goes on');
-  }
   guard?.onChange(heldFolders());
 }
 
