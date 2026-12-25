@@ -165,7 +165,7 @@ import { isSetupStep, markProblem, setupView, stepLine, STEPS_PHASES, type Helpe
 import { ASKED_KEY as SHORTCUTS_ASKED_KEY } from '../platform/shortcuts.ts';
 import { NOTICE_KEY as CHECKIN_NOTICE_KEY } from '../update/checkin.ts';
 import { managerConversationGone, MANAGER_GONE_WAITS, newManagerNote } from '../shared/conversation-gone.ts';
-import { folderFs, FolderHeldError } from '../platform/folder-fs.ts';
+import { folderFs, FolderHeldError, heldAt } from '../platform/folder-fs.ts';
 
 /** Ledung's own plugin with the Ledung Helper's "ledung-help" skill (docs/steps/ledung-helper.md). */
 export const HELP_PLUGIN = () => path.join(appDir(), 'plugins', 'ledung-help');
@@ -306,6 +306,8 @@ export class SessionManager {
   private readonly resuming = new Map<string, Promise<SessionInfo>>();
   /** The managers found at start that resumeManagersAtStart brings back (#391); until then they are ended. */
   private managersComingBack = new Set<string>();
+  /** The sessions whose resume failed while their folder didn't answer (issue #840): resumed when it does. */
+  private waitForFolder = new Set<string>();
   /** Shutting down or detaching: wake-ups no longer resume ended managers (issue #524). */
   private closing = false;
   /** The last reason a wake-up could not resume a manager, so its chat says each reason once (issue #524). */
@@ -3440,6 +3442,7 @@ export class SessionManager {
   /** The folders that don't answer now changed: the page says which (issue #840). */
   setHeldFolders(held: HeldFolder[]): void {
     this.publish({ type: 'heldFolders', heldFolders: held });
+    if (this.waitForFolder.size) void this.resumeWaiting();
   }
 
   /** Adds an existing project; its manager is started when first needed (decided 2026-10-11). */
@@ -5084,9 +5087,52 @@ ${firstMessage}`);
   resume(id: string, opts: { account?: string | null; fresh?: boolean } = {}): Promise<SessionInfo> {
     const under = this.resuming.get(id);
     if (under) return under;
-    const resuming = this.startResumed(id, opts).finally(() => this.resuming.delete(id));
+    const resuming = this.startResumed(id, opts).then(
+      (after) => { this.noteFolderWait(id, after.status === 'ended' ? after.endReason : null); return after; },
+      (e) => { this.noteFolderWait(id, (e as Error).message); throw e; },
+    ).finally(() => this.resuming.delete(id));
     this.resuming.set(id, resuming);
     return resuming;
+  }
+
+  /** After a resume: one that failed with its folder held waits for the folder (issue #840). `failed`: why, or null when it runs. */
+  private noteFolderWait(id: string, failed: string | null): void {
+    const info = this.store.getSession(id);
+    const project = info && this.configOrNull(info);
+    const waits = failed !== null && !this.closing && project?.runner === 'local' && heldAt(info?.workDir ?? project.path);
+    if (waits) {
+      // Refused before it could end by itself: it must not look as if it were starting.
+      if (info?.status === 'starting') {
+        this.store.updateSession(id, { status: 'ended', endedAt: Date.now(), endReason: failed });
+        this.publish({ type: 'session', session: this.store.getSession(id)! });
+      }
+      if (this.waitForFolder.has(id)) return;
+      this.waitForFolder.add(id);
+      this.publish({ type: 'message', message: this.store.addMessage(id, 'event', { text: 'Ledung resumes this session by itself when its folder answers again.' }) });
+    } else if (!this.waitForFolder.delete(id)) return;
+    this.keepManagersToResume();
+  }
+
+  /** Managers waiting for their folder, or not yet resumed at start, come back at the next start too (#391, issue #840). */
+  private keepManagersToResume(): void {
+    this.store.setMeta(MANAGERS_AT_STOP_KEY, JSON.stringify([...new Set([...this.managersComingBack, ...this.managersWaiting()])]));
+  }
+
+  private managersWaiting(): string[] {
+    return [...this.waitForFolder].filter((id) => this.store.getSession(id)?.role === 'manager');
+  }
+
+  /** Resumes the sessions whose folder answers again, one after another, with what waited for them. */
+  private async resumeWaiting(): Promise<void> {
+    for (const id of [...this.waitForFolder]) {
+      const info = this.store.getSession(id);
+      const project = info && this.configOrNull(info);
+      if (project?.runner === 'local' && heldAt(info?.workDir ?? project.path)) continue;
+      if (this.closing || !this.waitForFolder.delete(id)) continue;
+      this.keepManagersToResume();
+      if (!info || !project || info.archivedAt || info.replacedBy) continue;
+      await this.resumeIfEnded(id).catch((e) => console.error(`Resuming ${id} when its folder answered again: ${(e as Error).message}`));
+    }
   }
 
   private async startResumed(id: string, opts: { account?: string | null; fresh?: boolean } = {}): Promise<SessionInfo> {
@@ -6148,6 +6194,7 @@ ${firstMessage}`);
       await this.resumeEach(ids);
     } finally {
       this.managersComingBack.clear();
+      this.keepManagersToResume();
     }
   }
 
@@ -6268,7 +6315,7 @@ ${firstMessage}`);
     // Written before any of them stops, so the next start resumes these and only these (#391). A manager stopped on
     // purpose is no longer live, and one being stopped right now is 'stopping': neither is written.
     const managers = [...this.live.values()].map((s) => s.info).filter((i) => i.role === 'manager' && RUNNING_STATUSES.has(i.status)).map((i) => i.id);
-    this.store.setMeta(MANAGERS_AT_STOP_KEY, JSON.stringify(managers));
+    this.store.setMeta(MANAGERS_AT_STOP_KEY, JSON.stringify([...new Set([...managers, ...this.managersWaiting()])]));
     // From here no wake-up resumes a manager (issue #524): its sessions' ends would bring it straight back.
     this.closing = true;
     this.monitor.stop();

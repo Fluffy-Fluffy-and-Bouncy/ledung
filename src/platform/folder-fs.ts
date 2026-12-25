@@ -58,9 +58,14 @@ export function heldLine(folder: string, platform: NodeJS.Platform = process.pla
   return `${folder} is not answering: ${platform === 'darwin' ? 'macOS' : 'the system'} is holding file access there. Try again when it answers.`;
 }
 
+/** Nothing can be said of what is there: its folder is held, or this one thing (a link to a dead drive) never answered. */
+export function unanswered(e: unknown): e is Error {
+  return e instanceof FolderHeldError || (e as NodeJS.ErrnoException | null)?.code === 'ETIMEDOUT';
+}
+
 /** Passes a held folder on, from a `catch` that would otherwise read it as "not there". */
 export function rethrowHeld(e: unknown): void {
-  if (e instanceof FolderHeldError) throw e;
+  if (unanswered(e)) throw e;
 }
 
 /** The drive a path is on when drives are held as a whole: an external or network one, or a folder macOS guards by itself. */
@@ -145,6 +150,11 @@ let exercised840 = false;
 
 export function heldFolders(): HeldFolder[] {
   return [...heldNow].map(([folder, since]) => ({ folder, since, platform: process.platform }));
+}
+
+/** Whether `folder` is in a place that doesn't answer now. */
+export function heldAt(folder: string): boolean {
+  return !!guard && heldNow.has(placeOf(folder, rootsOf(guard), true).key);
 }
 
 function noteHeld(key: string, since: number): void {
@@ -283,13 +293,18 @@ function realpathKnown(p: string, op: 'realpath' | 'realpathNative' = 'realpathN
 
 const STREAM_CHUNK = 256 * 1024;
 
-/** The bytes from `start` to `end` (both included; without one, to the file's end) as a stream, a part at a time. */
+/**
+ * The bytes from `start` to `end` (both included; without one, to the file's end) as a stream, a part at a time. Each
+ * part opens the path again, so a file replaced meanwhile, or a link put in its place, ends the stream with an error.
+ */
 function createReadStream(p: string, opts: { start?: number; end?: number } = {}): Readable {
   return Readable.from((async function* parts() {
     let at = opts.start ?? 0;
     const end = opts.end ?? Infinity;
+    let first: string | null = null;
     while (at <= end) {
-      const { bytes } = await callAsync('part', p, at, Math.min(STREAM_CHUNK, end - at + 1));
+      const { bytes, file } = await callAsync('part', p, at, Math.min(STREAM_CHUNK, end - at + 1));
+      if (file !== (first ??= file)) throw new Error('the file was replaced while it was read; try again.');
       if (!bytes.length) return;
       yield asBuffer(bytes);
       at += bytes.length;
@@ -362,6 +377,8 @@ export async function startFolderHelpers(o: {
   const ready = await new Promise<boolean>((resolve) => {
     worker.on('message', (m: WorkerEvent) => {
       if ('ready' in m) resolve(m.ready);
+      // One already on its way when the helpers were stopped says nothing about those started since.
+      else if (guard?.worker !== worker) return;
       else if ('held' in m) noteHeld(m.held.key, m.held.since);
       else if ('released' in m) {
         if (heldNow.delete(m.released)) guard?.onChange(heldFolders());

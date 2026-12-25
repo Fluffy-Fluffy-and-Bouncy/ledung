@@ -2,7 +2,7 @@
 // inside the project folder: the page can be reachable from the local network without sign-in.
 import path from 'node:path';
 import { SECRET_RUNTIME_PATTERN } from '../shared/secrets.ts';
-import { folderFs as fs, FolderHeldError } from '../platform/folder-fs.ts';
+import { folderFs as fs, unanswered } from '../platform/folder-fs.ts';
 
 const MAX_BYTES = 2 * 1024 * 1024;
 
@@ -17,7 +17,7 @@ export class FileError extends Error {}
 
 /** Passes a folder that isn't answering on as a refusal that says so (issue #840), never as a file that isn't there. */
 export function heldFileError(e: unknown): void {
-  if (e instanceof FolderHeldError) throw new FileError(e.message);
+  if (unanswered(e)) throw new FileError(e.message);
 }
 
 /**

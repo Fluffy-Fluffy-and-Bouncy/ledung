@@ -107,7 +107,12 @@ export function branchFor(pattern: string | undefined, run: { id: string; ref: s
 /** Runs the setup command in the new worktree; null when it went through, else what it said. */
 async function setUp(host: WorktreeHost, command: string, cwd: string): Promise<string | null> {
   const spec = host.shell(command, cwd);
-  if (spec.cwd) await fs.answers(spec.cwd);
+  try {
+    if (spec.cwd) await fs.answers(spec.cwd);
+  } catch (e) {
+    // The worktree is made by now, so the run keeps it and says why its setup didn't run (issue #840).
+    return (e as Error).message;
+  }
   return new Promise((resolve) => {
     const child = spawn(spec.command, spec.args, { cwd: spec.cwd, env: spec.env, windowsHide: true });
     let out = '';

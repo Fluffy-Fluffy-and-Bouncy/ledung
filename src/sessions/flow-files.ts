@@ -230,12 +230,15 @@ const LINKS_MAX = 40;
 function wouldBe(p: string, links = 0): string | null {
   try {
     return fs.realpathSync.native(p);
-  } catch {
+  } catch (e) {
+    // Never taken for missing when it doesn't answer (issue #840): a save is refused by where this leads.
+    rethrowHeld(e);
     // Missing, or a link to something missing: below.
   }
   try {
     if (fs.lstatSync(p).isSymbolicLink()) return links >= LINKS_MAX ? null : wouldBe(path.resolve(path.dirname(p), fs.readlinkSync(p)), links + 1);
-  } catch {
+  } catch (e) {
+    rethrowHeld(e);
     // Not there at all: its folder is resolved instead.
   }
   const parent = path.dirname(p);
@@ -318,7 +321,14 @@ async function refuseShared(projectFolder: string, files: readonly string[], wor
  */
 export function flowPlaces(project: ProjectConfig, workflow: WorkflowConfig | undefined, container?: ContainerFiles, workflows: readonly WorkflowConfig[] = workflow ? [workflow] : []): FlowPlace[] {
   const places: FlowPlace[] = [];
-  const shared = project.runner === 'local' ? sharedFolderOf(project.path, workflows) : undefined;
+  let shared: WorkflowConfig | undefined;
+  // Whether it is a shared workflow's can't be told while one of the folders doesn't answer (issue #840): read, not saved.
+  let unknown: Error | null = null;
+  try {
+    shared = project.runner === 'local' ? sharedFolderOf(project.path, workflows) : undefined;
+  } catch (e) {
+    unknown = e as Error;
+  }
   if (project.runner === 'local' && shared) {
     places.push({
       kind: 'workflow', folder: path.join(project.path, ...FLOW_FOLDER.split('/')), workflow: shared.name,
@@ -332,7 +342,8 @@ export function flowPlaces(project: ProjectConfig, workflow: WorkflowConfig | un
       read: localReader(project.path, FLOW_FOLDER), list: localLister(project.path, FLOW_FOLDER),
       // Nothing it writes may be a file a shared workflow's folder links to (review round 3 of PR #116).
       write: async (files) => {
-        await refuseShared(project.path, files.map((f) => f.path), workflows);
+        if (unknown) throw new FileError(`Not saved: Ledung can't tell now whether a shared workflow uses these files. ${unknown.message}`);
+        await refuseShared(project.path, files.map((f) => f.path), workflows).catch((e) => { heldFileError(e); throw e; });
         await write(files);
       },
     });

@@ -7,8 +7,8 @@ import fs from 'node:fs';
 /** What a stat gives across the process boundary: the fields Ledung reads, and what the thing is. */
 export interface PlainStat { size: number; mtimeMs: number; mode: number; ino: number; kind: PlainKind }
 export type PlainKind = 'file' | 'dir' | 'link' | 'other';
-/** A file's size and its bytes from `start`, both from one open file. */
-export interface Part { size: number; bytes: Buffer }
+/** A file's size and its bytes from `start`, both from one open file, and which file that was: a path opened again may be another. */
+export interface Part { size: number; bytes: Buffer; file: string }
 
 const kindOf = (e: { isFile(): boolean; isDirectory(): boolean; isSymbolicLink(): boolean }): PlainKind =>
   e.isSymbolicLink() ? 'link' : e.isDirectory() ? 'dir' : e.isFile() ? 'file' : 'other';
@@ -18,7 +18,7 @@ const plain = (s: fs.Stats): PlainStat => ({ size: s.size, mtimeMs: s.mtimeMs, m
 function part(file: string, start: number, length: number): Part {
   const fd = fs.openSync(file, 'r');
   try {
-    const size = fs.fstatSync(fd).size;
+    const { size, dev, ino, birthtimeMs } = fs.fstatSync(fd);
     const buf = Buffer.alloc(length);
     let got = 0;
     while (got < length) {
@@ -26,7 +26,7 @@ function part(file: string, start: number, length: number): Part {
       if (n === 0) break;
       got += n;
     }
-    return { size, bytes: buf.subarray(0, got) };
+    return { size, bytes: buf.subarray(0, got), file: `${dev}:${ino}:${birthtimeMs}` };
   } finally {
     fs.closeSync(fd);
   }
