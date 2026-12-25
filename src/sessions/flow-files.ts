@@ -9,14 +9,14 @@
 // replacing exactly the version the page read. A project whose folder is a shared workflow's folder has no own place
 // at all (ledung#109): its flow is the one every project following that workflow runs, so it is shown read-only.
 import crypto from 'node:crypto';
-import fs from 'node:fs';
 import path from 'node:path';
 import type { ProjectConfig, WorkflowConfig } from '../config.ts';
 import { DEFAULT_FLOW, FLOW_FILE, FLOW_FOLDER, FLOW_IN_FOLDER, FLOW_TEXT_FOLDERS, FLOWS_FOLDER, linkedTexts, MANAGER_FILE, RULES_FILE, WRITABLE_FLOW_FILE, type Flow, type FlowEntry, type FlowFileWrite, type FlowProblem, type FlowView } from '../shared/flow.ts';
-import { FileError, readProjectBytes } from './files.ts';
+import { FileError, heldFileError, readProjectBytes } from './files.ts';
 import { sameFolder } from '../accounts/store.ts';
 import { checkFlow, checkFlowCalls, inFolder, machinePathIn, parseFlow, personGatedFlows, type FlowAgents } from '../shared/flow-check.ts';
 import { projectWorkflow } from './workflow.ts';
+import { folderFs as fs, rethrowHeld, type FolderStat } from '../platform/folder-fs.ts';
 
 /** flow.json, rules.md and every brief: big enough for long judgement, small enough for one answer to the page. */
 export const FLOW_TEXT_MAX_BYTES = 256 * 1024;
@@ -150,10 +150,11 @@ export function localWriter(root: string, hooks: { beforeWrite?: (target: string
     for (const [i, part] of parts.entries()) {
       at = path.join(at, part);
       const shown = parts.slice(0, i + 1).join('/');
-      let stat: fs.Stats | null = null;
+      let stat: FolderStat | null = null;
       try {
         stat = fs.lstatSync(at);
-      } catch {
+      } catch (e) {
+        heldFileError(e);
         // Not there yet: made when writing.
       }
       const last = i === parts.length - 1;
@@ -174,7 +175,8 @@ export function localWriter(root: string, hooks: { beforeWrite?: (target: string
     let realRoot: string;
     try {
       realRoot = fs.realpathSync.native(root);
-    } catch {
+    } catch (e) {
+      heldFileError(e);
       throw new FileError("The project's folder is not there.");
     }
     for (const f of files) walk(realRoot, f.path, false);
@@ -198,6 +200,7 @@ export function localWriter(root: string, hooks: { beforeWrite?: (target: string
         walk(realRoot, f.path, false);
         fs.renameSync(temp, target);
       } catch (e) {
+        heldFileError(e);
         fs.rmSync(temp, { force: true });
         if (e instanceof FileError) throw e;
         throw new FileError(`${f.path} could not be written: ${(e as Error).message}`);
@@ -227,12 +230,15 @@ const LINKS_MAX = 40;
 function wouldBe(p: string, links = 0): string | null {
   try {
     return fs.realpathSync.native(p);
-  } catch {
+  } catch (e) {
+    // Never taken for missing when it doesn't answer (issue #840): a save is refused by where this leads.
+    rethrowHeld(e);
     // Missing, or a link to something missing: below.
   }
   try {
     if (fs.lstatSync(p).isSymbolicLink()) return links >= LINKS_MAX ? null : wouldBe(path.resolve(path.dirname(p), fs.readlinkSync(p)), links + 1);
-  } catch {
+  } catch (e) {
+    rethrowHeld(e);
     // Not there at all: its folder is resolved instead.
   }
   const parent = path.dirname(p);
@@ -315,7 +321,14 @@ async function refuseShared(projectFolder: string, files: readonly string[], wor
  */
 export function flowPlaces(project: ProjectConfig, workflow: WorkflowConfig | undefined, container?: ContainerFiles, workflows: readonly WorkflowConfig[] = workflow ? [workflow] : []): FlowPlace[] {
   const places: FlowPlace[] = [];
-  const shared = project.runner === 'local' ? sharedFolderOf(project.path, workflows) : undefined;
+  let shared: WorkflowConfig | undefined;
+  // Whether it is a shared workflow's can't be told while one of the folders doesn't answer (issue #840): read, not saved.
+  let unknown: Error | null = null;
+  try {
+    shared = project.runner === 'local' ? sharedFolderOf(project.path, workflows) : undefined;
+  } catch (e) {
+    unknown = e as Error;
+  }
   if (project.runner === 'local' && shared) {
     places.push({
       kind: 'workflow', folder: path.join(project.path, ...FLOW_FOLDER.split('/')), workflow: shared.name,
@@ -329,7 +342,8 @@ export function flowPlaces(project: ProjectConfig, workflow: WorkflowConfig | un
       read: localReader(project.path, FLOW_FOLDER), list: localLister(project.path, FLOW_FOLDER),
       // Nothing it writes may be a file a shared workflow's folder links to (review round 3 of PR #116).
       write: async (files) => {
-        await refuseShared(project.path, files.map((f) => f.path), workflows);
+        if (unknown) throw new FileError(`Not saved: Ledung can't tell now whether a shared workflow uses these files. ${unknown.message}`);
+        await refuseShared(project.path, files.map((f) => f.path), workflows).catch((e) => { heldFileError(e); throw e; });
         await write(files);
       },
     });

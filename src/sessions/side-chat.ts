@@ -15,6 +15,7 @@ import { isAskUser } from '../shared/quiet-reply.ts';
 import { requestModel, type RequestModel } from '../shared/requests.ts';
 import type { SideChatRow, Store } from '../store/store.ts';
 import { UsageRecorder, type SessionFacts } from '../usage/recorder.ts';
+import { folderFs, rethrowHeld } from '../platform/folder-fs.ts';
 
 /** Claude Code's built-in tools a side chat keeps (choice 1): reading only. */
 export const SIDE_CHAT_TOOLS = ['Read', 'Grep', 'Glob'];
@@ -114,8 +115,15 @@ export function sideChatToolProblem(toolName: string, input: Record<string, unkn
     const target = p.resolve(folder, raw);
     if (!inside(folder, target)) return outside;
     if (real) {
-      const root = real(folder);
-      const there = real(target);
+      let root: string | null;
+      let there: string | null;
+      try {
+        root = real(folder);
+        there = real(target);
+      } catch (e) {
+        // Where a link leads can't be told now (issue #840): refused, since the read may go through later.
+        return `That can't be read now: ${(e as Error).message}`;
+      }
       if (root && there && !inside(root, there)) return outside;
     }
   }
@@ -126,11 +134,12 @@ export function sideChatToolProblem(toolName: string, input: Record<string, unkn
   return null;
 }
 
-/** The real path of something on this computer, or null when it isn't there. */
+/** The real path of something on this computer, or null when it isn't there; throws when its folder doesn't answer (issue #840). */
 export function realPathOrNull(p: string): string | null {
   try {
-    return fs.realpathSync(p);
-  } catch {
+    return folderFs.realpathSync(p);
+  } catch (e) {
+    rethrowHeld(e);
     return null;
   }
 }

@@ -107,6 +107,7 @@ import { MAX_CHAT_IMAGE_BYTES } from '../sessions/chat-images.ts';
 import { DROP_TOO_LARGE, MAX_DROP_BYTES } from '../sessions/drops.ts';
 import { checkTerm, searchSession } from '../sessions/search.ts';
 import { computerFrames, computerList, editComputer, knownComputers, readComputerEdits, withEdits, type ComputerInfo, type ComputerSetting } from '../shared/computers.ts';
+import { folderFs, unanswered, heldFolders } from '../platform/folder-fs.ts';
 
 const MAX_BODY = 1024 * 1024;
 /** What the message box may upload (issue #128); the manager checks the bytes themselves. */
@@ -944,6 +945,7 @@ export class LedungServer {
       board: manager.boardStatus(),
       github: manager.githubBudget(),
       config: manager.configStatus(),
+      heldFolders: heldFolders(),
       lockdownB: levelProblem({ ...NO_LOCKDOWN, level: 'B' }),
       bangShell: manager.bangShellName(),
       remote: this.remote,
@@ -3348,7 +3350,7 @@ export class LedungServer {
       exercisedLine('EXERCISED #520 project video streamed by Range (206)');
     }
     // A failed read after the head went out can only cut the answer short; pipeline ends both sides either way.
-    await pipeline(fs.createReadStream(media.real, { start, end, highWaterMark: 64 * 1024 }), res).catch(() => {});
+    await pipeline(folderFs.createReadStream(media.real, { start, end }), res).catch(() => {});
   }
 
   /**
@@ -3362,7 +3364,7 @@ export class LedungServer {
     try {
       found = read();
     } catch (e) {
-      const status = e instanceof HttpError ? e.status : e instanceof UserError ? 400 : 500;
+      const status = e instanceof HttpError ? e.status : e instanceof UserError ? 400 : unanswered(e) ? 503 : 500;
       if (status === 500) console.error(e);
       const said = Buffer.from(e instanceof Error ? e.message : String(e));
       res.writeHead(status, { ...headers, 'Content-Type': 'text/plain; charset=utf-8', 'Content-Length': said.length });
@@ -3401,7 +3403,7 @@ export class LedungServer {
   }
 
   private fail(res: ServerResponse, e: unknown): void {
-    const status = e instanceof HttpError ? e.status : e instanceof UserError ? 400 : 500;
+    const status = e instanceof HttpError ? e.status : e instanceof UserError ? 400 : unanswered(e) ? 503 : 500;
     if (status === 500) console.error(e);
     if (res.headersSent) {
       res.destroy();

@@ -3,11 +3,11 @@
 // folder's git remote, read from its git config (no network, no git process), so a copy can name its original
 // without a path on one computer.
 import crypto from 'node:crypto';
-import fs from 'node:fs';
 import path from 'node:path';
 import { FLOW_FILE, FLOW_IN_FOLDER, type FlowOrigin, type FlowView } from '../shared/flow.ts';
 import { chainAfter, cleanRemote, repoKey } from '../shared/flow-origin.ts';
 import { readFlowView, type FlowPlace } from './flow-files.ts';
+import { folderFs as fs, type FolderStat } from '../platform/folder-fs.ts';
 
 /** JSON with its keys sorted at every level, as the "differs" check (ledung#110) reads a flow: order means nothing. */
 export function sortedJson(value: unknown): string {
@@ -54,7 +54,7 @@ function gitConfigOf(folder: string): string | null {
   let dir = path.resolve(folder);
   for (;;) {
     const dotGit = path.join(dir, '.git');
-    let st: fs.Stats | null = null;
+    let st: FolderStat | null = null;
     try {
       st = fs.statSync(dotGit);
     } catch {

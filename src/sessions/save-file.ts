@@ -13,13 +13,13 @@
 // - never over anything already there, a dangling link included: the file is hard-linked into place, which fails if
 //   the name is taken, where a rename would replace it.
 import crypto from 'node:crypto';
-import fs from 'node:fs';
 import path from 'node:path';
 import { linkedKindLabel, type LinkedKind } from '../remote/stream-kinds.ts';
 import { within } from '../projects/lockdown.ts';
 import { userDataDir } from '../platform/paths.ts';
 import { SECRET_RUNTIME_PATTERN } from '../shared/secrets.ts';
-import { FileError } from './files.ts';
+import { FileError, heldFileError } from './files.ts';
+import { folderFs as fs, type FolderStat } from '../platform/folder-fs.ts';
 
 /** The extensions a saved file may have, by its kind (the kinds a linked computer can send, issue #158). */
 export const SAVE_EXTENSIONS: Record<LinkedKind, readonly string[]> = {
@@ -80,7 +80,8 @@ export function saveIntoWorktree(root: string, rel: string, kind: LinkedKind, by
   let realRoot: string;
   try {
     realRoot = fs.realpathSync.native(root);
-  } catch {
+  } catch (e) {
+    heldFileError(e);
     throw new FileError("The session's worktree is not there.");
   }
   const full = path.join(realRoot, ...parts);
@@ -116,10 +117,11 @@ export function saveIntoWorktree(root: string, rel: string, kind: LinkedKind, by
       at = path.join(at, part);
       const shown = parts.slice(0, i + 1).join('/');
       const last = i === parts.length - 1;
-      let stat: fs.Stats | null = null;
+      let stat: FolderStat | null = null;
       try {
         stat = fs.lstatSync(at);
-      } catch {
+      } catch (e) {
+        heldFileError(e);
         // Not there yet.
       }
       if (stat?.isSymbolicLink()) throw new FileError(`${shown} is a link; Ledung saves only into the worktree itself, never through a link.`);
@@ -155,7 +157,7 @@ export function saveIntoWorktree(root: string, rel: string, kind: LinkedKind, by
       fs.copyFileSync(bytes.file, temp, fs.constants.COPYFILE_EXCL);
       // The copy kept the data folder's 0600; a plain file in the worktree instead, never executable.
       fs.chmodSync(temp, 0o644);
-      ({ size, sha } = hashFile(temp));
+      ({ size, sha } = fs.hashSync(temp));
       if (sha !== bytes.sha) throw new FileError(`Ledung's copy of the file has changed since it came; it is not saved.`);
     }
     hooks.beforePlace?.(target);
@@ -181,7 +183,7 @@ export function saveIntoWorktree(root: string, rel: string, kind: LinkedKind, by
       }
     }
   } catch (e) {
-    fs.rmSync(temp, { force: true });
+    removeQuietly(temp);
     if (e instanceof FileError) throw e;
     throw new FileError(`${inside} could not be saved: ${(e as Error).message}`);
   }
@@ -207,21 +209,13 @@ export function saveIntoWorktree(root: string, rel: string, kind: LinkedKind, by
   return { inside, full: target, size, sha };
 }
 
-/** A file's size and SHA-256, read a megabyte at a time: a streamed copy is never held whole (issue #159). */
-function hashFile(file: string): { size: number; sha: string } {
-  const hash = crypto.createHash('sha256');
-  const buf = Buffer.alloc(1024 * 1024);
-  const fd = fs.openSync(file, 'r');
-  let size = 0;
+/** Takes a temp file away after a failure; in a folder that stopped answering it stays, and the failure is what is told. */
+function removeQuietly(file: string): void {
   try {
-    for (let n = fs.readSync(fd, buf); n > 0; n = fs.readSync(fd, buf)) {
-      hash.update(buf.subarray(0, n));
-      size += n;
-    }
-  } finally {
-    fs.closeSync(fd);
+    fs.rmSync(file, { force: true });
+  } catch {
+    // Left behind.
   }
-  return { size, sha: hash.digest('hex') };
 }
 
 /** The native real path of `p`'s nearest folder that is there, with the rest as given: long names, case on disk. */

@@ -93,6 +93,7 @@ import { canonical, orderNote, type Orders } from './orders.ts';
 import type { ChatImages, ImageBlock } from './chat-images.ts';
 import { heldImageNames, heldText } from '../store/store.ts';
 import { onToolServerConnected, STALE_TOOLS_NOTE, toolSchemaHash } from './tool-schema.ts';
+import { folderFs, unanswered } from '../platform/folder-fs.ts';
 
 /** The EXERCISED line of issue #164, once per run. */
 let staleToolsExercised = false;
@@ -185,8 +186,10 @@ export function pinnedInput(input: Record<string, unknown>, decision: Pick<AwayD
  * container's folders): a folder that can't be shown inside is outside, which holds the merge.
  */
 export async function shellFolderInside(projectFolder: string, shellFolder: string): Promise<string | null> {
-  const real = (f: string) => fs.promises.realpath(f).catch(() => f);
+  // One that doesn't answer (issue #840) can't be shown inside either.
+  const real = (f: string) => folderFs.promises.realpath(f).catch((e) => (unanswered(e) ? null : f));
   const [project, shell] = await Promise.all([real(projectFolder), real(shellFolder)]);
+  if (project === null || shell === null) return null;
   // A container's folders are POSIX paths, whatever this computer is; a Windows folder starts with a drive or \\.
   const p = /^(?:[A-Za-z]:[\\/]|\\\\)/.test(project) ? path.win32 : path.posix;
   if (!p.isAbsolute(project) || !p.isAbsolute(shell)) return null;
@@ -2023,7 +2026,12 @@ export class Session {
       await fs.promises.rm(skillCopyDir(userDataDir(), this.id), { recursive: true, force: true });
       return null;
     }
-    const delivered = skillsToDeliver(agent, await projectSkills(this.runner.cwd), this.projectSkillSource);
+    const found = await projectSkills(this.runner.cwd).catch((e) => {
+      if (!unanswered(e)) throw e;
+      this.record('event', { text: `The project's skills for its other agent are not delivered at this start: ${e.message}` });
+      return { claude: [], codex: [] };
+    });
+    const delivered = skillsToDeliver(agent, found, this.projectSkillSource);
     // Called with none too, so a copy left from an earlier start goes.
     const copy = await copySkills(agent, delivered, skillCopyDir(userDataDir(), this.id), { denied, pathPatterns: this.sensitiveRules.pathPatterns ?? [] });
     const note = deliveryNote(agent, delivered, copy);
@@ -2379,7 +2387,7 @@ export class Session {
   /** Whether the project folder has this file as the agent would find it, through a link too (issue #605). */
   private async projectFileExists(relative: string): Promise<boolean> {
     if (this.runner.kind === 'docker') return (await this.runner.readProjectFile(relative)) !== null;
-    return fs.promises.access(path.join(this.runner.cwd, relative)).then(() => true, () => false);
+    return folderFs.promises.access(path.join(this.runner.cwd, relative)).then(() => true, () => false);
   }
 
   /**
@@ -3859,6 +3867,8 @@ export class Session {
     const powershell = this.runner.kind === 'local' && process.platform === 'win32' && kind === 'powershell';
     const values = this.secrets?.env() ?? {};
     const spec = this.runner.shell(this.secrets?.shellCommand(command, powershell) ?? command, kind, { ...this.shellEnvironment(), ...values }, Object.keys(values));
+    // Started in the folder, so the start itself would wait for it (issue #840).
+    if (spec.cwd) folderFs.answersSync(spec.cwd);
     const run = startShell(spec, { timeoutMs });
     this.shellRun = { command, startedAt: Date.now(), run };
     this.lastActivity = Date.now();

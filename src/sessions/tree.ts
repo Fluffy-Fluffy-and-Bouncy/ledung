@@ -3,12 +3,12 @@
 // path so links, junctions and Windows 8.3 short names can't lead out or hide a dot (#211, #219); dot- and
 // $-names hidden at every level, not only for chats; folders holding settings and sign-ins left out; and
 // node_modules and what .gitignore names shown greyed, never opened.
-import fs from 'node:fs';
 import path from 'node:path';
-import { FileError } from './files.ts';
+import { FileError, heldFileError } from './files.ts';
 import type { TreeEntry, TreeListing } from '../shared/files-pane.ts';
 import { gitRead } from './git-read.ts';
 import { SECRET_RUNTIME_PATTERN } from '../shared/secrets.ts';
+import { folderFs as fs, FolderHeldError, type FolderDirent } from '../platform/folder-fs.ts';
 
 export type { TreeEntry, TreeListing };
 
@@ -32,7 +32,18 @@ const hiddenName = (name: string) => name.startsWith('.') || name.startsWith('$'
 function longName(p: string): string | null {
   try {
     return fs.realpathSync.native(p);
-  } catch {
+  } catch (e) {
+    heldFileError(e);
+    return null;
+  }
+}
+
+/** Where a link in a listing leads; null, so left out, when that isn't there or never answers (a dead network drive). */
+function linkTarget(p: string): string | null {
+  try {
+    return fs.realpathSync.native(p);
+  } catch (e) {
+    if (e instanceof FolderHeldError) heldFileError(e);
     return null;
   }
 }
@@ -44,16 +55,15 @@ function within(root: string, real: string): string | null {
 }
 
 /** Why the real path `real` (inside `realRoot`) is not listed, or null. */
-function problem(realRoot: string, real: string, rules: TreeRules, refused: string[]): string | null {
+function problem(realRoot: string, real: string, hiddenFrom: readonly string[], refused: string[]): string | null {
   const inside = within(realRoot, real);
   if (inside === null) return 'Only folders inside the session\'s folder can be listed.';
   if (inside.split(path.sep).some(hiddenName)) return 'Hidden folders and files (names starting with . or $) are not listed.';
   if (refused.some((r) => within(r, real) !== null)) return 'Folders where settings and sign-ins are kept are not listed.';
   // A running session's file of locked secrets, wherever its folder is (issue #468).
   if (SECRET_RUNTIME_PATTERN.test(real)) return 'Folders where settings and sign-ins are kept are not listed.';
-  for (const r of rules.hiddenFrom) {
-    const at = longName(r);
-    const rel = at === null ? null : within(at, real);
+  for (const at of hiddenFrom) {
+    const rel = within(at, real);
     if (rel && rel.split(path.sep).some(hiddenName)) return 'Hidden folders and files (names starting with . or $) are not listed.';
   }
   return null;
@@ -63,43 +73,43 @@ function problem(realRoot: string, real: string, rules: TreeRules, refused: stri
 export async function listTree(root: string, rel: string, rules: TreeRules): Promise<TreeListing> {
   const realRoot = longName(root);
   if (!realRoot) throw new FileError(`The folder ${root} does not exist.`);
-  const refused = rules.refused.map(longName).filter((r): r is string => r !== null);
+  // Resolved once, not for every name listed: each is a call to the file helpers (issue #840).
+  const known = (folders: readonly string[]) => folders.map((r) => fs.realpathKnown(r)).filter((r): r is string => r !== null);
+  const refused = known(rules.refused);
+  const hiddenFrom = known(rules.hiddenFrom);
   // An absolute path outside the folder is refused as outside, as on Windows; stripping its leading
   // slash below would turn a POSIX one into a missing folder under the root instead (#233).
   if (path.isAbsolute(rel) && /[^\\/]/.test(rel) && within(realRoot, longName(rel) ?? path.resolve(rel)) === null) throw new FileError('Only folders inside the session\'s folder can be listed.');
   const wanted = rel.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
   const real = longName(path.resolve(realRoot, wanted));
   if (!real) throw new FileError(`There is no folder ${wanted} in the session's folder.`);
-  const why = problem(realRoot, real, rules, refused);
+  const why = problem(realRoot, real, hiddenFrom, refused);
   if (why) throw new FileError(why);
   if (!fs.statSync(real).isDirectory()) throw new FileError(`${wanted} is a file, not a folder.`);
 
-  let dirents: fs.Dirent[];
+  let dirents: FolderDirent[];
   try {
     dirents = fs.readdirSync(real, { withFileTypes: true });
   } catch (e) {
+    heldFileError(e);
     throw new FileError(`Can't read that folder: ${(e as NodeJS.ErrnoException).code ?? (e as Error).message}`);
   }
   const at = within(realRoot, real)!.split(path.sep).filter(Boolean).join('/');
   const entries: TreeEntry[] = [];
+  const targets: { d: FolderDirent; target: string }[] = [];
   for (const d of dirents) {
     if (hiddenName(d.name) || SECRET_RUNTIME_PATTERN.test(d.name)) continue;
     const full = path.join(real, d.name);
-    let dir: boolean;
-    let size: number | null = null;
     // A link or junction is followed only to somewhere the same rules allow (Node reports a junction as a link).
-    const target = d.isSymbolicLink() ? longName(full) : full;
-    if (!target || problem(realRoot, target, rules, refused)) continue;
-    try {
-      const st = fs.statSync(target);
-      if (st.isDirectory()) dir = true;
-      else if (st.isFile()) {
-        dir = false;
-        size = st.size;
-      } else continue;
-    } catch {
-      continue;
-    }
+    const target = d.isSymbolicLink() ? linkTarget(full) : full;
+    if (target && !problem(realRoot, target, hiddenFrom, refused)) targets.push({ d, target });
+  }
+  const stats = fs.statManySync(real, targets.map((t) => t.target));
+  for (const [i, { d }] of targets.entries()) {
+    const st = stats[i];
+    if (!st || (!st.isDirectory() && !st.isFile())) continue;
+    const dir = st.isDirectory();
+    const size = dir ? null : st.size;
     entries.push({ name: d.name, path: at ? `${at}/${d.name}` : d.name, dir, size, skipped: dir && HEAVY.has(d.name) ? 'heavy' : null });
   }
   entries.sort((a, b) => (a.dir === b.dir ? a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }) : a.dir ? -1 : 1));

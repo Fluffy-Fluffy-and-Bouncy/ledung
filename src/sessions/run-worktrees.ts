@@ -4,7 +4,6 @@
 // but only after a plain safety check: nothing uncommitted (untracked files count) and the branch merged into its base
 // or pushed with nothing more; otherwise it keeps it and says why. A container project's goes through `docker exec`.
 import { execFile, spawn } from 'node:child_process';
-import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
@@ -12,6 +11,7 @@ import type { DockerProjectConfig } from '../config.ts';
 import { DEFAULT_BRANCH, type FlowWorktree } from '../shared/flow.ts';
 import type { RunWorktree } from '../shared/flow-run.ts';
 import type { ShellSpawn } from '../runners/shell-run.ts';
+import { folderFs as fs } from '../platform/folder-fs.ts';
 
 /** Where runs' worktrees go, inside the project folder (so its sessions may work there), kept out of git's view. */
 export const WORKTREES_FOLDER = '.ledung/worktrees';
@@ -105,9 +105,15 @@ export function branchFor(pattern: string | undefined, run: { id: string; ref: s
 }
 
 /** Runs the setup command in the new worktree; null when it went through, else what it said. */
-function setUp(host: WorktreeHost, command: string, cwd: string): Promise<string | null> {
+async function setUp(host: WorktreeHost, command: string, cwd: string): Promise<string | null> {
+  const spec = host.shell(command, cwd);
+  try {
+    if (spec.cwd) await fs.answers(spec.cwd);
+  } catch (e) {
+    // The worktree is made by now, so the run keeps it and says why its setup didn't run (issue #840).
+    return (e as Error).message;
+  }
   return new Promise((resolve) => {
-    const spec = host.shell(command, cwd);
     const child = spawn(spec.command, spec.args, { cwd: spec.cwd, env: spec.env, windowsHide: true });
     let out = '';
     const keep = (d: Buffer) => { out = (out + d.toString()).slice(-4000); };

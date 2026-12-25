@@ -76,7 +76,7 @@ import {
 import { resolveWorkFolder, WorkFolderError } from './work-folder.ts';
 import { saveIntoWorktree, type Saved } from './save-file.ts';
 import { saveDrop, type Dropped } from './drops.ts';
-import { FileError, handoffProblem, hiddenProblem, sensitivePathProblem, openProjectAudio, openProjectVideo, PAGE_NAME, readProjectFile, readProjectImage, readProjectModel, readProjectPage, type ProjectAudio, type ProjectFile, type ProjectImage, type ProjectModel, type ProjectMedia, type ProjectVideo } from './files.ts';
+import { FileError, heldFileError, handoffProblem, hiddenProblem, sensitivePathProblem, openProjectAudio, openProjectVideo, PAGE_NAME, readProjectFile, readProjectImage, readProjectModel, readProjectPage, type ProjectAudio, type ProjectFile, type ProjectImage, type ProjectModel, type ProjectMedia, type ProjectVideo } from './files.ts';
 import { listTree, type TreeListing } from './tree.ts';
 import type { PaneFolderKey, PaneFolders } from '../shared/files-pane.ts';
 import { sessionChanges, type SessionChanges } from './changes.ts';
@@ -121,7 +121,7 @@ import { PullRequestPoller } from './pr-poll.ts';
 import { macrosProblem, type Macro } from '../shared/macros.ts';
 import { MacroList } from './macro-list.ts';
 import { holdingStop, liftKey, nextReset, stopStates, validStop, windowName, type LiftedStops, type UsageStops } from '../usage/stops.ts';
-import type { AgentsCheckView, ClaudeCheckView, ClaudeCodeView, CodexCheckView, ClaudeUpdateStatus, ConfigStatus, ProfilesView, ProjectSkillsView, SignInCommands, SkillListView, UsageStopInfo } from '../shared/protocol.ts';
+import type { AgentsCheckView, ClaudeCheckView, ClaudeCodeView, CodexCheckView, ClaudeUpdateStatus, ConfigStatus, HeldFolder, ProfilesView, ProjectSkillsView, SignInCommands, SkillListView, UsageStopInfo } from '../shared/protocol.ts';
 import { canOpenTerminal } from '../platform/open-terminal.ts';
 import { effectiveProfiles, readWorkflowProfiles, type EffectiveProfiles } from './workflow-profiles.ts';
 import { SkillChoicesSetting, skillsFromFiles, type SkillChoices } from './skills.ts';
@@ -165,6 +165,7 @@ import { isSetupStep, markProblem, setupView, stepLine, STEPS_PHASES, type Helpe
 import { ASKED_KEY as SHORTCUTS_ASKED_KEY } from '../platform/shortcuts.ts';
 import { NOTICE_KEY as CHECKIN_NOTICE_KEY } from '../update/checkin.ts';
 import { managerConversationGone, MANAGER_GONE_WAITS, newManagerNote } from '../shared/conversation-gone.ts';
+import { folderFs, unanswered, heldAt } from '../platform/folder-fs.ts';
 
 /** Ledung's own plugin with the Ledung Helper's "ledung-help" skill (docs/steps/ledung-helper.md). */
 export const HELP_PLUGIN = () => path.join(appDir(), 'plugins', 'ledung-help');
@@ -305,6 +306,8 @@ export class SessionManager {
   private readonly resuming = new Map<string, Promise<SessionInfo>>();
   /** The managers found at start that resumeManagersAtStart brings back (#391); until then they are ended. */
   private managersComingBack = new Set<string>();
+  /** The sessions whose resume failed while their folder didn't answer (issue #840): resumed when it does. */
+  private waitForFolder = new Set<string>();
   /** Shutting down or detaching: wake-ups no longer resume ended managers (issue #524). */
   private closing = false;
   /** The last reason a wake-up could not resume a manager, so its chat says each reason once (issue #524). */
@@ -637,7 +640,7 @@ export class SessionManager {
         const local = this.projectStore.get(name)?.config.runner === 'local';
         const real = (p: string) => {
           try {
-            return local ? fs.realpathSync.native(p) : p;
+            return local ? folderFs.realpathKnown(p) ?? p : p;
           } catch {
             return p;
           }
@@ -1056,7 +1059,7 @@ export class SessionManager {
     }
     if (isCopyRef(file) || file.startsWith(BOARD_FILE_PREFIX)) throw new UserError(`${shownFile(file)} is not played: audio and video come from the project folder.`);
     const m = kind === 'audio' ? this.openAudio(sessionId, file) : this.openVideo(sessionId, file);
-    return { ...m, mtime: Math.floor(fs.statSync(m.real).mtimeMs) };
+    return { ...m, mtime: Math.floor(folderFs.statSync(m.real).mtimeMs) };
   }
 
   /** A board attachment's image for the page (GET /api/board-attachment). */
@@ -3347,7 +3350,7 @@ export class SessionManager {
     // A missing file has no real path to check, so check the nearest folder that exists (the path is resolved, so no ".." is left).
     const mayLook = (file: string) => {
       let at = file;
-      while (!fs.existsSync(at) && path.dirname(at) !== at) at = path.dirname(at);
+      while (!folderFs.existsSync(at) && path.dirname(at) !== at) at = path.dirname(at);
       return isInside(at, this.allowedFolders());
     };
     const workflows = workflowsOf(this.config);
@@ -3364,9 +3367,9 @@ export class SessionManager {
     const roots = defaultRoots(this.config.browseRoots);
     const projects = this.projectsFolder;
     // The projects folder is offered as a starting point too, once it exists.
-    const starts = fs.existsSync(projects) && !roots.some((r) => path.resolve(r) === projects) ? [...roots, projects] : roots;
+    const starts = folderFs.existsSync(projects) && !roots.some((r) => path.resolve(r) === projects) ? [...roots, projects] : roots;
     try {
-      return { ...listLocal(folder, this.allowedFolders().filter((f) => fs.existsSync(f)), local), roots: starts };
+      return { ...listLocal(folder, this.allowedFolders().filter((f) => folderFs.existsSync(f)), local), roots: starts };
     } catch (e) {
       throw e instanceof BrowseError ? new UserError(e.message) : e;
     }
@@ -3406,10 +3409,10 @@ export class SessionManager {
     // Before the folder is made, so a refused lockdown or workflow leaves nothing behind (issues #109, #132).
     this.checkLockdown(settings);
     this.checkWorkflow(settings, undefined);
-    if (parent === this.projectsFolder) fs.mkdirSync(parent, { recursive: true });
+    if (parent === this.projectsFolder) folderFs.mkdirSync(parent, { recursive: true });
     let made: Awaited<ReturnType<typeof createProjectFolder>>;
     try {
-      made = await createProjectFolder(parent, settings.name, this.allowedFolders().filter((f) => fs.existsSync(f)), opts.github);
+      made = await createProjectFolder(parent, settings.name, this.allowedFolders().filter((f) => folderFs.existsSync(f)), opts.github);
     } catch (e) {
       throw e instanceof BrowseError ? new UserError(e.message) : e;
     }
@@ -3418,11 +3421,36 @@ export class SessionManager {
     return { project: this.projects().find((p) => p.name === project.name) ?? project, warning: made.warning, githubUrl: made.githubUrl };
   }
 
+  /** Refuses a folder that doesn't answer with the reason (issue #840), rather than as one that doesn't exist. */
+  private answering(folder: string): void {
+    try {
+      folderFs.answersSync(folder);
+    } catch (e) {
+      throw unanswered(e) ? new UserError(e.message) : e;
+    }
+  }
+
+  /** The folders Ledung works in, for the file helpers (issue #840): one that stops answering is held apart from the rest. */
+  workingFolders(): string[] {
+    return [
+      ...this.projectStore.list().flatMap((p) => projectFolders(p.config)),
+      ...workflowsOf(this.config).map((w) => w.folder),
+      this.chats().folder,
+    ];
+  }
+
+  /** The folders that don't answer now changed: the page says which (issue #840). */
+  setHeldFolders(held: HeldFolder[]): void {
+    this.publish({ type: 'heldFolders', heldFolders: held });
+    if (this.waitForFolder.size) void this.resumeWaiting();
+  }
+
   /** Adds an existing project; its manager is started when first needed (decided 2026-10-11). */
   addProject(config: ProjectConfig): ProjectInfo {
     if (config?.runner === 'local') {
       const folder = path.resolve(String(config.path ?? ''));
-      if (!fs.existsSync(folder) || !fs.statSync(folder).isDirectory()) throw new UserError("That folder doesn't exist.");
+      this.answering(folder);
+      if (!folderFs.existsSync(folder) || !folderFs.statSync(folder).isDirectory()) throw new UserError("That folder doesn't exist.");
       if (!isInside(folder, this.allowedFolders())) throw new UserError('That folder is outside the folders Ledung may use.');
       config = { ...config, path: folder };
     }
@@ -3786,7 +3814,7 @@ export class SessionManager {
 
   /** A local project's skills for both agents and what its setting makes of them (issue #610). */
   private async projectSkillsView(folder: string, source: ProjectSkillSource, locked: boolean): Promise<ProjectSkillsView> {
-    const found = await projectSkills(folder);
+    const found = await projectSkills(folder).catch((e) => { throw unanswered(e) ? new UserError(e.message) : e; });
     return {
       claude: found.claude.map((s) => s.name), codex: found.codex.map((s) => s.name),
       summaries: Object.fromEntries(ProjectSkillSourceSetting.options.map((o) => [o, skillSourceSummary(found, o, locked)])) as ProjectSkillsView['summaries'],
@@ -3828,7 +3856,7 @@ export class SessionManager {
   /** What Ledung sees for itself, for the steps that name a thing. */
   private setupFacts(state: SetupState): SetupFacts {
     const project = state.project ? this.projectStore.get(state.project)?.config : undefined;
-    const ownFlow = project?.runner === 'local' && fs.existsSync(path.join(project.path, '.ledung', 'workflow', 'flow.json'));
+    const ownFlow = project?.runner === 'local' && folderFs.existsSync(path.join(project.path, '.ledung', 'workflow', 'flow.json'));
     return {
       named: this.config.userName !== DEFAULT_USER_NAME,
       project: !!project,
@@ -4730,12 +4758,13 @@ export class SessionManager {
   private chatFolder(wanted: string | undefined): string {
     const given = path.resolve(this.chats().folder, wanted?.trim() || '.');
     let real: string;
+    this.answering(given);
     try {
-      real = fs.realpathSync(given);
+      real = folderFs.realpathSync(given);
     } catch {
       throw new UserError(`The folder ${given} does not exist.`);
     }
-    if (!fs.statSync(real).isDirectory()) throw new UserError(`${given} is not a folder.`);
+    if (!folderFs.statSync(real).isDirectory()) throw new UserError(`${given} is not a folder.`);
     if (!isInside(real, this.allowedFolders())) {
       throw new UserError(`${given} is outside the folders Ledung may use; a chat can start in any folder the folder browser shows (${defaultRoots(this.config.browseRoots).join(', ')}).`);
     }
@@ -5058,9 +5087,63 @@ ${firstMessage}`);
   resume(id: string, opts: { account?: string | null; fresh?: boolean } = {}): Promise<SessionInfo> {
     const under = this.resuming.get(id);
     if (under) return under;
-    const resuming = this.startResumed(id, opts).finally(() => this.resuming.delete(id));
+    const resuming = this.startResumed(id, opts).then(
+      (after) => { this.noteFolderWait(id, after.status === 'ended' ? after.endReason : null); return after; },
+      (e) => { this.noteFolderWait(id, (e as Error).message); throw e; },
+    ).finally(() => this.resuming.delete(id));
     this.resuming.set(id, resuming);
     return resuming;
+  }
+
+  /** After a resume: one that failed with its folder held waits for the folder (issue #840). `failed`: why, or null when it runs. */
+  private noteFolderWait(id: string, failed: string | null): void {
+    const info = this.store.getSession(id);
+    const project = info && this.configOrNull(info);
+    // Only what a later try can bring back: not one refused for good, whatever its folder does.
+    const can = !!info && !!conversationId(info) && !info.replacedBy && !this.managerGone(info);
+    const waits = failed !== null && !this.closing && can && !!project && this.folderHeld(info, project);
+    if (waits) {
+      // Refused before it could end by itself: it must not look as if it were starting.
+      if (info.status === 'starting') {
+        this.store.updateSession(id, { status: 'ended', endedAt: Date.now(), endReason: failed });
+        this.publish({ type: 'session', session: this.store.getSession(id)! });
+      }
+      if (this.waitForFolder.has(id)) return;
+      this.waitForFolder.add(id);
+      this.publish({ type: 'message', message: this.store.addMessage(id, 'event', { text: 'Ledung resumes this session by itself when its folder answers again.' }) });
+    } else if (!this.waitForFolder.delete(id)) return;
+    this.keepManagersToResume();
+  }
+
+  /** Whether a folder the session's start reads doesn't answer now: its own, or the workflow's its project follows. */
+  private folderHeld(info: SessionInfo, project: ProjectConfig): boolean {
+    const chosen = chosenWorkflow(workflowsOf(this.config), project);
+    const workflow = projectWorkflow(chosen, project) ? chosen : undefined;
+    return (project.runner === 'local' && heldAt(info.workDir ?? project.path)) || (!!workflow && heldAt(workflow.folder));
+  }
+
+  /** Managers waiting for their folder, or not yet resumed at start, come back at the next start too (#391, issue #840). */
+  private keepManagersToResume(): void {
+    // shutdown() has written those running when it stopped them; a resume that ends after that must not replace them.
+    if (this.closing) return;
+    this.store.setMeta(MANAGERS_AT_STOP_KEY, JSON.stringify([...new Set([...this.managersComingBack, ...this.managersWaiting()])]));
+  }
+
+  private managersWaiting(): string[] {
+    return [...this.waitForFolder].filter((id) => this.store.getSession(id)?.role === 'manager');
+  }
+
+  /** Resumes the sessions whose folder answers again, one after another, with what waited for them. */
+  private async resumeWaiting(): Promise<void> {
+    for (const id of [...this.waitForFolder]) {
+      const info = this.store.getSession(id);
+      const project = info && this.configOrNull(info);
+      if (info && project && this.folderHeld(info, project)) continue;
+      if (this.closing || !this.waitForFolder.delete(id)) continue;
+      this.keepManagersToResume();
+      if (!info || !project || info.archivedAt || info.replacedBy) continue;
+      await this.resumeIfEnded(id).catch((e) => console.error(`Resuming ${id} when its folder answered again: ${(e as Error).message}`));
+    }
   }
 
   private async startResumed(id: string, opts: { account?: string | null; fresh?: boolean } = {}): Promise<SessionInfo> {
@@ -5578,7 +5661,7 @@ ${firstMessage}`);
     const { info, project } = this.paneSession(sessionId);
     const own = this.sessionFolder(info, project);
     const folders: PaneFolders['folders'] = [{ key: 'session', path: own, label: info.project === CHATS ? "This chat's folder" : "This session's folder" }];
-    const same = (a: string, b: string) => { try { return path.relative(fs.realpathSync(a), fs.realpathSync(b)) === ''; } catch { return a === b; } };
+    const same = (a: string, b: string) => { try { return path.relative(folderFs.realpathSync(a), folderFs.realpathSync(b)) === ''; } catch { return a === b; } };
     const projectFolder = project.runner === 'docker' ? project.pathInContainer : project.path;
     if (info.project !== CHATS && (project.runner === 'docker' ? path.posix.relative(own, projectFolder) !== '' : !same(own, projectFolder))) {
       folders[0]!.label = "This session's worktree";
@@ -5677,7 +5760,7 @@ ${firstMessage}`);
       }
       // A project's sensitive path patterns (.env by the suggested one) shut the viewer here as in a container (#732).
       if (viewer && real && info.project !== CHATS) {
-        const inside = path.relative(fs.realpathSync.native(root), real).split(path.sep).join('/');
+        const inside = path.relative(folderFs.realpathSync.native(root), real).split(path.sep).join('/');
         const sensitive = sensitivePathProblem([...this.config.sensitive.pathPatterns, ...project.sensitive.pathPatterns], real, inside);
         if (sensitive) throw new UserError(sensitive);
       }
@@ -6122,11 +6205,14 @@ ${firstMessage}`);
       await this.resumeEach(ids);
     } finally {
       this.managersComingBack.clear();
+      this.keepManagersToResume();
     }
   }
 
   private async resumeEach(ids: string[]): Promise<void> {
     for (const id of ids) {
+      // Stopped meanwhile: shutdown() has written the rest down for the next start.
+      if (this.closing) return;
       const info = this.store.getSession(id);
       if (!info || !conversationId(info) || (this.live.has(id) && info.status !== 'ended')) continue;
       let problem: string | null = null;
@@ -6136,6 +6222,7 @@ ${firstMessage}`);
       } catch (e) {
         problem = (e as Error).message;
       }
+      if (!this.closing) this.managersComingBack.delete(id);
       const text = problem
         ? `It was running when Ledung stopped, but could not be resumed when Ledung started: ${problem}`
         : 'Resumed when Ledung started: it was running when Ledung stopped.';
@@ -6242,7 +6329,7 @@ ${firstMessage}`);
     // Written before any of them stops, so the next start resumes these and only these (#391). A manager stopped on
     // purpose is no longer live, and one being stopped right now is 'stopping': neither is written.
     const managers = [...this.live.values()].map((s) => s.info).filter((i) => i.role === 'manager' && RUNNING_STATUSES.has(i.status)).map((i) => i.id);
-    this.store.setMeta(MANAGERS_AT_STOP_KEY, JSON.stringify(managers));
+    this.store.setMeta(MANAGERS_AT_STOP_KEY, JSON.stringify([...new Set([...managers, ...this.managersComingBack, ...this.managersWaiting()])]));
     // From here no wake-up resumes a manager (issue #524): its sessions' ends would bring it straight back.
     this.closing = true;
     this.monitor.stop();
@@ -6354,20 +6441,17 @@ function realTarget(root: string, link: string): string | null {
   }
   try {
     // From the root's real path by the same call readProjectFile uses, so ".." in the link means the same folder to both.
-    return fs.realpathSync.native(path.resolve(fs.realpathSync(root), wanted));
-  } catch {
+    return folderFs.realpathSync.native(path.resolve(folderFs.realpathSync(root), wanted));
+  } catch (e) {
+    // Never null, which skips the checks made with it (issue #840).
+    heldFileError(e);
     return null;
   }
 }
 
 /** Is the real path `real` the folder `folder` or inside it? Native real paths on both sides, as the tree compares. */
 function nativeWithin(folder: string, real: string): boolean {
-  let at: string;
-  try {
-    at = fs.realpathSync.native(folder);
-  } catch {
-    at = path.resolve(folder);
-  }
+  const at = folderFs.realpathKnown(folder) ?? path.resolve(folder);
   const rel = path.relative(at, real);
   return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
 }

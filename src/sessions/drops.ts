@@ -14,12 +14,12 @@
 //   number added when it is taken; the file is created only where nothing is (O_EXCL, which a link at the name fails);
 // - where it landed is checked once more after the write, so a folder swapped for a link meanwhile is refused.
 // The drops folder holds a .gitignore of "*", so a drop never shows in git status (and the .gitignore with it).
-import fs from 'node:fs';
 import path from 'node:path';
 import { within } from '../projects/lockdown.ts';
 import { userDataDir } from '../platform/paths.ts';
-import { FileError } from './files.ts';
+import { FileError, heldFileError } from './files.ts';
 import { nativeWithin } from './save-file.ts';
+import { folderFs as fs, type FolderStat } from '../platform/folder-fs.ts';
 
 /** The most a dropped file may have (issue #339). */
 export const MAX_DROP_BYTES = 50 * 1024 * 1024;
@@ -76,10 +76,11 @@ export function plainDropName(name: string): string {
 
 /** A folder on the way: made when missing, refused when it is a link or not a folder. */
 function folderAt(at: string, shown: string): void {
-  let stat: fs.Stats | null = null;
+  let stat: FolderStat | null = null;
   try {
     stat = fs.lstatSync(at);
-  } catch {
+  } catch (e) {
+    heldFileError(e);
     // Not there yet.
   }
   if (stat?.isSymbolicLink()) throw new FileError(`${shown} is a link; Ledung saves a dropped file only into the folder itself, never through a link.`);
@@ -111,7 +112,8 @@ export function saveDrop(root: string, name: string, bytes: Buffer, now = new Da
   let realRoot: string;
   try {
     realRoot = fs.realpathSync.native(root);
-  } catch {
+  } catch (e) {
+    heldFileError(e);
     throw new FileError("The session's folder is not there.");
   }
   // Read on each call, so the folder a test or a throwaway Ledung sets is the one refused. Both forms, as save-file.ts
@@ -146,6 +148,7 @@ export function saveDrop(root: string, name: string, bytes: Buffer, now = new Da
       fs.writeFileSync(full, bytes, { flag: 'wx' });
     } catch (e) {
       if ((e as NodeJS.ErrnoException).code === 'EEXIST') continue;
+      heldFileError(e);
       fs.rmSync(full, { force: true });
       throw new FileError(`${DROPS_FOLDER}/${file} could not be saved: ${(e as Error).message}`);
     }

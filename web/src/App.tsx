@@ -34,6 +34,7 @@ import { AwayBanner, AwayMarker, AwayPanel } from './components/AwayPanel.tsx';
 import { awayBannerShown } from './awayBanner.ts';
 import { SettingsView } from './components/SettingsView.tsx';
 import { SettingsFrame, type UpdateState } from './components/SettingsFrame.tsx';
+import { heldFolderText } from './heldFolder.ts';
 import { bannerView, tabGroupView, tabOf, tabView } from './settingsGroups.ts';
 import { ClaudeUpdateButton, ClaudeUpdateResult, LookedList } from './components/ClaudeCodeSettings.tsx';
 import { BannerSteps } from './components/SetupText.tsx';
@@ -572,6 +573,13 @@ export function App() {
   // On a phone they fold to one line you can tap (issue #692); elsewhere they show as before.
   const banners = (
     <BannerFold>
+      {/* A folder the system holds file access to (issue #840): which, since when and what to do. First, since it is what
+          the one folded line on a phone shows. */}
+      {ledung.heldFolders.map((f) => (
+        <div key={`held:${f.folder}`} className="banner updated signin" role="alert">
+          <span>{heldFolderText(f)}</span>
+        </div>
+      ))}
       {/* In the made desktop app after an update (#408) the window restarts instead: a reload would keep the old app. */}
       {desktopUpdate ? (
         <div className="banner updated">

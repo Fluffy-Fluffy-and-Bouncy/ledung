@@ -3,11 +3,11 @@
 // SessionStart hook prints, after every startup, clear, compact and resume, what the session reads first; the
 // workflow's startReadingFile says what that is, so the code knows the format and no process (repository stays
 // generic). A cleared manager had read only its lead file, not the module file its config switched on.
-import fs from 'node:fs';
 import path from 'node:path';
 import { z } from 'zod';
 import type { SessionRole } from '../shared/protocol.ts';
 import { withoutComments } from './profiles.ts';
+import { folderFs as fs, unanswered, rethrowHeld } from '../platform/folder-fs.ts';
 
 const WorkflowPath = z.string().trim().min(1);
 // A project file the list may print stays inside the project folder: nothing absolute, nothing climbing out.
@@ -162,7 +162,8 @@ export class OutsideFolder extends Error {}
 const realOrNull = (p: string): string | null => {
   try {
     return fs.realpathSync.native(p);
-  } catch {
+  } catch (e) {
+    rethrowHeld(e);
     return null;
   }
 };
@@ -176,6 +177,16 @@ const isInside = (root: string, real: string) => {
  * link or ".." in the workflow's startReadingFile can't make Ledung read a file from elsewhere.
  */
 export function readStartReadingFile(file: string, folder?: string): StartReadingRead {
+  try {
+    return readListFile(file, folder);
+  } catch (e) {
+    // Not "not found" (issue #840).
+    if (unanswered(e)) return { problem: `The workflow's start-reading list ${file} can't be read now: ${e.message}` };
+    throw e;
+  }
+}
+
+function readListFile(file: string, folder: string | undefined): StartReadingRead {
   const real = realOrNull(file);
   if (real !== null && folder !== undefined) {
     const root = realOrNull(folder);
@@ -185,7 +196,8 @@ export function readStartReadingFile(file: string, folder?: string): StartReadin
   if (real !== null) {
     try {
       text = fs.readFileSync(real, 'utf8');
-    } catch {
+    } catch (e) {
+      rethrowHeld(e);
       text = null;
     }
   }
@@ -201,14 +213,15 @@ export async function readInsideProject(projectFolder: string, file: string): Pr
   const real = realOrNull(file);
   if (root === null || real === null) return null;
   if (!isInside(root, real)) throw new OutsideFolder(`${file} leads outside the project folder`);
-  return fs.promises.readFile(real, 'utf8').catch(() => null);
+  return fs.promises.readFile(real, 'utf8').catch((e) => { rethrowHeld(e); return null; });
 }
 
 /**
  * The SessionStart hook's text for a session, or null for nothing to add. A broken list is told at every start
  * until it is fixed, not once per session as nudges are: a start is a fresh context, so a notice told before it is
  * gone (Martin, 2026-11-06 00:11, Ledung question #1498, "a — At every start"). `readProject` reads a file as the
- * session sees it (null when missing); it never throws here.
+ * session sees it (null when missing). While the project's folder doesn't answer, the list says that its files are left
+ * out and why (issue #840), never as if they were missing.
  */
 export async function sessionStartText(
   sr: StartReading | undefined,
@@ -219,7 +232,12 @@ export async function sessionStartText(
   if (!sr || !s) return null;
   const r = read(sr.file, sr.folder);
   if (r.problem !== null) return startReadingProblemLine(r.problem, s.role);
-  const safeRead = (f: string) => readProject(f).catch(() => null);
+  let left: string | null = null;
+  const missing = (e: unknown) => {
+    if (unanswered(e)) left ??= e.message;
+    return null;
+  };
+  const safeRead = (f: string) => readProject(f).catch(missing);
   const own = s.role === 'manager' ? r.list.manager : r.list.session;
   const needsConfig = !!own && (own.modules.length > 0 || (s.role === 'session' && !!r.list.session?.byTitlePrefix.some((b) => b.when.length > 0)));
   const values = configValues(needsConfig ? await safeRead(sr.projectConfig) : null);
@@ -233,8 +251,11 @@ export async function sessionStartText(
       texts.set(i.file, await readProject(i.file));
     } catch (e) {
       if (e instanceof OutsideFolder) return startReadingProblemLine(`The workflow's start-reading list ${sr.file} names ${i.file}, which leads outside the project folder`, s.role);
-      texts.set(i.file, null);
+      texts.set(i.file, missing(e));
     }
   }
-  return startReadingText(items, texts);
+  const text = startReadingText(items, texts);
+  if (left === null) return text;
+  const note = `Not everything on the workflow's start-reading list ${sr.file} is named here: files in the project's folder, and what its settings switch on, can't be read now. ${left} Read the list again then.`;
+  return text === null ? note : `${text}\n${note}`;
 }

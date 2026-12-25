@@ -13,6 +13,7 @@ import path from 'node:path';
 import { z } from 'zod';
 import { rulePath } from '../sessions/boundary.ts';
 import type { Profile } from '../sessions/profiles.ts';
+import { folderFs } from '../platform/folder-fs.ts';
 
 export const LOCKDOWN_LEVELS = ['off', 'A', 'B'] as const;
 export type LockdownLevel = (typeof LOCKDOWN_LEVELS)[number];
@@ -96,11 +97,7 @@ export function projectFolders(p: { runner: string; path?: string; extraFolders?
 }
 
 function realOrResolved(folder: string): string {
-  try {
-    return fs.realpathSync(folder);
-  } catch {
-    return path.resolve(folder);
-  }
+  return folderFs.realpathKnown(folder, 'realpath') ?? path.resolve(folder);
 }
 
 /** Is `inner` the folder `outer` or inside it? Real paths, so a link can't hide it. */

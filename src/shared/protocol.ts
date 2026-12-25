@@ -1770,6 +1770,15 @@ export interface SourceOffer {
   url: string;
 }
 
+/** A folder whose file access the system is holding (issue #840): a drive as a whole, or one folder. */
+export interface HeldFolder {
+  folder: string;
+  /** When the call that found it began. */
+  since: number;
+  /** Node's name for the system Ledung runs on: what to do about it differs. */
+  platform: string;
+}
+
 /** The config file as Settings shows it (issue #353): when it was last read, why a changed one was refused, what waits for a restart. */
 export interface ConfigStatus {
   file: string;
@@ -1927,10 +1936,13 @@ export type ServerEvent =
       github?: GitHubBudget[];
       /** The config file's reloads (issue #353). */
       config?: ConfigStatus;
+      /** The folders that don't answer now (issue #840); left out by an older Ledung. */
+      heldFolders?: HeldFolder[];
       /** The macros from Settings, in their order (issue #410); left out: none. */
       macros?: Macro[];
     }
   | { type: 'config'; config: ConfigStatus }
+  | { type: 'heldFolders'; heldFolders: HeldFolder[] }
   /** A project's runs through its flows changed (workflow part 3): all of them, the latest changed first. */
   | { type: 'runs'; project: string; runs: FlowRun[] }
   /** A project's flow was saved or taken away: the page reads again which projects have one (the sidebar's Workflow row). */

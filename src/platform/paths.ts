@@ -114,6 +114,11 @@ export function hostEntry(packaged = PACKAGED): string {
   return packaged ? path.join(appDir(), 'dist', 'host.js') : path.join(appDir(), 'src', 'host', 'host.ts');
 }
 
+/** The file helpers' worker and process (issue #840, folder-fs.ts): the bundled ones in the npm package, the source otherwise. */
+export function folderEntry(which: 'worker' | 'child', packaged = PACKAGED): string {
+  return packaged ? path.join(appDir(), 'dist', `folder-${which}.js`) : path.join(appDir(), 'src', 'platform', `folder-${which}.ts`);
+}
+
 /** The stand-in gh a local session runs (issue #513): the bundled one in the npm package, the source otherwise. */
 export function ghStandInEntry(packaged = PACKAGED): string {
   return packaged ? path.join(appDir(), 'dist', 'gh-stand-in.js') : path.join(appDir(), 'src', 'gh', 'stand-in.ts');
