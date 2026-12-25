@@ -56,6 +56,9 @@ test('the log says which folder stopped answering, since when, and that it is ba
 });
 
 const src = path.join(import.meta.dirname, '..', 'src');
+/** The watch's own times, shortened: how often it asks, and how long an ask waits for its answer. Not hang limits. */
+const EVERY_MS = 100;
+const ASK_MS = 1000;
 
 /** A data folder and config, and the text of a stand-in core: it answers as Ledung does, then holds its own main thread as a held file access does. */
 async function standIn(name: string) {
@@ -120,7 +123,7 @@ test('the release launcher notes a core that freezes while it runs', { timeout: 
   // The release's own watch, with a test's times.
   fs.writeFileSync(path.join(dir, 'src', 'platform', 'not-answering.ts'), `
 import { watchStartedCore as watch } from ${JSON.stringify(pathToFileURL(path.join(src, 'platform', 'not-answering.ts')).href)};
-export const watchStartedCore = (configFile: string) => watch(configFile, { everyMs: 100, misses: 2, timeoutMs: 500 });
+export const watchStartedCore = (configFile: string) => watch(configFile, { everyMs: ${EVERY_MS}, timeoutMs: ${ASK_MS} });
 `);
   fs.writeFileSync(path.join(t.at, 'current.json'), JSON.stringify({ dir, config: t.config }));
   const launcher = path.join(t.at, 'launcher.mjs');
@@ -141,9 +144,9 @@ if (/[\\\\/]main\.ts$/.test(process.argv[1] ?? '')) {
   await new Promise(() => {});
 } else {
   const { setTimeout: real } = globalThis;
-  globalThis.setTimeout = (f, ms, ...a) => real(f, ms === 15_000 ? 100 : ms, ...a);
+  globalThis.setTimeout = (f, ms, ...a) => real(f, ms === 15_000 ? ${EVERY_MS} : ms, ...a);
   const { get } = http;
-  http.get = (o, f) => get({ ...o, timeout: 500 }, f);
+  http.get = (o, f) => get({ ...o, timeout: ${ASK_MS} }, f);
 }
 `);
   await freezeIsNoted(t, [path.join(src, 'cli.ts'), '--foreground', '--no-open'], { LEDUNG_CONFIG: t.config, NODE_OPTIONS: `--import=${pathToFileURL(preload).href}` });
