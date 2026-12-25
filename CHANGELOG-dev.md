@@ -9,6 +9,9 @@ together, are in [CHANGELOG.md](CHANGELOG.md). Online: https://projectledung.com
 ([docs/changes/README.md](docs/changes/README.md)); `npm run publish:dev` and `npm run publish:public` fold them in
 here under the version they publish, and push the result to main.
 
+## v8.7 — 2026-12-25 13:25 CET
+- Waiting for you is aligned left everywhere: an opened question, review or request starts where the list does, and the answer bar lines up with it, with the sidebar shown or hidden (#837)
+
 ## v8.6 — 2026-12-24 23:51 CET
 - Waiting for you no longer shows orders that are done or dropped; they leave as soon as they end (#832)
 - Orders in force fold into one line at the bottom, such as "3 orders in force", which opens to show each with Cancel order; a refused order, or one that waits on your word, stays at the top (#832)
