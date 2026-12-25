@@ -9,9 +9,12 @@ import os from 'node:os';
 import path from 'node:path';
 import { boardConfig, configPath, createDefaultConfig, loadConfig } from './config.ts';
 import { ConfigWatcher } from './config-watch.ts';
+import { startFolderHelpers } from './platform/folder-fs.ts';
+import { heldChanges, noteNotAnswering } from './platform/not-answering.ts';
 import { openBrowser } from './platform/open-browser.ts';
 import { Tray, trayIconFile, trayKind, TraySwitch } from './platform/tray.ts';
 import { waitingCount } from './shared/waiting.ts';
+import type { HeldFolder } from './shared/protocol.ts';
 import { exercisedLine } from './platform/exercised.ts';
 import { lanNames } from './platform/network.ts';
 import { iconFiles, launchTarget, Shortcuts, startMenuFolder } from './platform/shortcuts.ts';
@@ -108,11 +111,26 @@ async function main(): Promise<void> {
   let link: RemoteLink | null = null;
   let watcher: ConfigWatcher | null = null;
   let tray: Tray | null = null;
+  // From here on, before anything reads a project folder: one that doesn't answer holds a helper, not Ledung (#840).
+  let folders: () => string[] = () => [];
+  let held: HeldFolder[] = [];
+  let onHeld: (now: HeldFolder[]) => void = () => {};
+  const helpers = await startFolderHelpers({
+    roots: () => folders(),
+    onChange: (now) => {
+      for (const line of heldChanges(held, now)) noteNotAnswering(line);
+      held = now;
+      onHeld(now);
+    },
+  });
+  if (!helpers) console.log("Ledung's file helpers did not start: a folder that stops answering would hold Ledung up.");
   const manager = new SessionManager(config, store, (event) => {
     server?.broadcast(event);
     // Its status line and waiting count follow sessions, questions and prompts (#347); sent only when they change.
     tray?.changed();
   });
+  folders = () => manager.workingFolders();
+  onHeld = (now) => manager.setHeldFolders(now);
   // The message boards between managers: each project names its repo (docs/steps/message-board.md, "Per project").
   const pollMs = boardConfig(config).pollSeconds * 1000;
   // Board attachments are kept in the data folder's board cache, never in a project folder.

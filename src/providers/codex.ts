@@ -19,7 +19,6 @@
 //   thread whose answer names another reviewer (Codex's own auto_review) ends the session before its first turn.
 import { execFile } from 'node:child_process';
 import crypto from 'node:crypto';
-import fs from 'node:fs';
 import path from 'node:path';
 import readline from 'node:readline';
 import { z } from 'zod';
@@ -34,6 +33,7 @@ import { ledungHook } from './codex-hook.ts';
 import { CODEX_VERSIONS, codexVersionsText } from './codex-versions.ts';
 import { codexMcpStatus, elicitationAnswer, mcpToolApproval } from './codex-mcp.ts';
 import type { McpServerInfo } from '../shared/protocol.ts';
+import { folderFs, FolderHeldError } from '../platform/folder-fs.ts';
 
 /**
  * The Codex versions this provider speaks (research §4.6: app-server's protocol is per version; pin it), a list since
@@ -256,7 +256,7 @@ function pathsOf(platform: NodeJS.Platform) {
 
 /**
  * The real path of `file`, or of its nearest folder that exists with the rest joined on; null when none can be read;
- * undefined when a link on the way points nowhere yet (self-check of #634, finding 2): where a write through it lands
+ * undefined in a folder that doesn't answer (issue #840), or when a link on the way points nowhere yet (self-check of #634, finding 2): where a write through it lands
  * can't be known, so it is not taken as inside anything.
  */
 function realPathOf(file: string, p: typeof path.posix): string | null | undefined {
@@ -264,9 +264,10 @@ function realPathOf(file: string, p: typeof path.posix): string | null | undefin
   const rest: string[] = [];
   for (;;) {
     try {
-      return p.join(fs.realpathSync.native(at), ...rest.reverse());
-    } catch {
-      if (fs.lstatSync(at, { throwIfNoEntry: false })?.isSymbolicLink()) return undefined;
+      return p.join(folderFs.realpathSync.native(at), ...rest.reverse());
+    } catch (e) {
+      if (e instanceof FolderHeldError) return undefined;
+      if (folderFs.lstatSync(at, { throwIfNoEntry: false })?.isSymbolicLink()) return undefined;
       const up = p.dirname(at);
       if (up === at) return null;
       rest.push(p.basename(at));

@@ -15,6 +15,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import { FileError } from '../sessions/files.ts';
 import { LinkedFileError } from './linked-files.ts';
 import { KIND_HEAD_BYTES, streamKindOf, type StreamKind } from './stream-kinds.ts';
+import { folderFs } from '../platform/folder-fs.ts';
 
 const ID = /^[0-9a-f]{16}$/;
 const LINK_ID = /^[A-Za-z0-9-]{1,64}$/;
@@ -23,8 +24,6 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 const HELD_MS = 60 * 60 * 1000;
 /** A snapshot read to its end goes after this long: time for a resume or a second try, no more. */
 export const FETCHED_KEEP_MS = 60 * 60 * 1000;
-/** A snapshot is copied this much at a time. */
-const COPY_CHUNK = 1024 * 1024;
 
 /** What a message carries of a streamed file: the handle's id on the sender, and what the bytes must be. */
 export interface StreamOffer { id: string; name: string; kind: StreamKind; size: number; sha: string }
@@ -65,18 +64,13 @@ export class LinkedOutbox {
     const hash = crypto.createHash('sha256');
     let size = 0;
     const head = Buffer.alloc(KIND_HEAD_BYTES);
-    // One buffer, read into and written from in turn: no garbage per chunk, so a large file never shows in memory as
-    // buffers waiting to be collected (the loopback of #159 measures it), and the event loop is free between chunks.
-    const buf = Buffer.alloc(COPY_CHUNK);
-    let src: fs.promises.FileHandle | null = null;
+    // One part at a time, written before the next is asked for, and the event loop is free between them.
     let dst: fs.promises.FileHandle | null = null;
     try {
-      src = await fs.promises.open(real, 'r');
+      // The session's folder may stop answering midway (issue #840): each part is read through the file helpers.
       dst = await fs.promises.open(temp, 'wx', 0o600);
-      for (;;) {
-        const { bytesRead } = await src.read(buf, 0, buf.length, null);
-        if (bytesRead === 0) break;
-        const chunk = buf.subarray(0, bytesRead);
+      for await (const chunk of folderFs.createReadStream(real) as AsyncIterable<Buffer>) {
+        const bytesRead = chunk.length;
         if (size < KIND_HEAD_BYTES) chunk.copy(head, size, 0, Math.min(bytesRead, KIND_HEAD_BYTES - size));
         hash.update(chunk);
         await dst.write(chunk, 0, bytesRead, null);
@@ -86,8 +80,6 @@ export class LinkedOutbox {
       await dst?.close().catch(() => {});
       fs.rmSync(temp, { force: true });
       throw new FileError(`${meta.inside} could not be read: ${(e as Error).message}`);
-    } finally {
-      await src?.close().catch(() => {});
     }
     await dst.close();
     if (streamKindOf(head.subarray(0, Math.min(size, KIND_HEAD_BYTES)), meta.name) !== meta.kind) {

@@ -1,8 +1,8 @@
 // Reading files from a session's project folder, for the page's file viewer. Read-only, and only
 // inside the project folder: the page can be reachable from the local network without sign-in.
-import fs from 'node:fs';
 import path from 'node:path';
 import { SECRET_RUNTIME_PATTERN } from '../shared/secrets.ts';
+import { folderFs as fs, FolderHeldError } from '../platform/folder-fs.ts';
 
 const MAX_BYTES = 2 * 1024 * 1024;
 
@@ -14,6 +14,11 @@ export interface ProjectFile {
 }
 
 export class FileError extends Error {}
+
+/** Passes a folder that isn't answering on as a refusal that says so (issue #840), never as a file that isn't there. */
+export function heldFileError(e: unknown): void {
+  if (e instanceof FolderHeldError) throw new FileError(e.message);
+}
 
 /**
  * Why a file the viewer would show is not shown, or null: it matches one of the sensitive path patterns (the config's
@@ -51,7 +56,8 @@ function resolveInside(root: string, link: string): { real: string; inside: stri
     realRoot = fs.realpathSync(root);
     // realpath also resolves links, so a link inside the folder can't lead outside it.
     real = fs.realpathSync(path.resolve(realRoot, wanted));
-  } catch {
+  } catch (e) {
+    heldFileError(e);
     throw new FileError(`There is no file ${wanted} in the project.`);
   }
   const inside = path.relative(realRoot, real);
@@ -77,7 +83,9 @@ export function hiddenProblem(root: string, link: string, roots: readonly string
   const longName = (p: string): string | null => {
     try {
       return fs.realpathSync.native(p);
-    } catch {
+    } catch (e) {
+      // A folder that can't be checked now is no reason to show what is in it (issue #840).
+      heldFileError(e);
       return null;
     }
   };
@@ -85,13 +93,13 @@ export function hiddenProblem(root: string, link: string, roots: readonly string
   // Folders that hold settings and tokens without a dot in their name (Martin, question #317): on the real path,
   // so a link into one or a chat started inside one is refused too. path.relative ignores case on Windows.
   for (const folder of refused) {
-    const at = longName(folder);
+    const at = fs.realpathKnown(folder);
     if (!at) continue;
     const rel = path.relative(at, real);
     if (rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel))) return `${inside} is not shown: it is inside ${folder}, where settings and sign-ins are kept.`;
   }
   const from = (r: string): string | null => {
-    const at = longName(r);
+    const at = fs.realpathKnown(r);
     return at === null ? null : path.relative(at, real);
   };
   const under = roots.map(from).find((rel) => rel !== null && rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel));
@@ -185,15 +193,8 @@ export function readProjectBytes(root: string, link: string, maxBytes: number): 
  */
 export function openProjectFile(root: string, link: string, headBytes: number): { path: string; real: string; size: number; head: Buffer } {
   const { real, inside } = resolveInside(root, link);
-  const fd = fs.openSync(real, 'r');
-  try {
-    const size = fs.fstatSync(fd).size;
-    const head = Buffer.alloc(Math.min(headBytes, size));
-    const read = fs.readSync(fd, head, 0, head.length, 0);
-    return { path: inside, real, size, head: head.subarray(0, read) };
-  } finally {
-    fs.closeSync(fd);
-  }
+  const { size, bytes: head } = fs.headSync(real, headBytes);
+  return { path: inside, real, size, head };
 }
 
 /** A video or an audio file opened for the page's player: streamed in parts (Range), never read here whole. */
@@ -265,16 +266,9 @@ function openProjectMedia<T extends string>(root: string, link: string, kinds: M
   const { real, inside } = resolveInside(root, link);
   const kind = kinds.find((k) => k.ext.test(inside));
   if (!kind) throw new FileError(`${inside} ${unknown}`);
-  const fd = fs.openSync(real, 'r');
-  try {
-    const size = fs.fstatSync(fd).size;
-    const head = Buffer.alloc(need);
-    const read = fs.readSync(fd, head, 0, need, 0);
-    if (read < need || !kind.starts(head)) throw new FileError(`${inside} is not really ${kind.name} ${noun}.`);
-    return { path: inside, real, size, type: kind.type };
-  } finally {
-    fs.closeSync(fd);
-  }
+  const { size, bytes: head } = fs.headSync(real, need);
+  if (head.length < need || !kind.starts(head)) throw new FileError(`${inside} is not really ${kind.name} ${noun}.`);
+  return { path: inside, real, size, type: kind.type };
 }
 
 /** A video for the page's player (issue #520): .mp4, .m4v, .mov, .webm or .ogv, by openProjectMedia's rules. */

@@ -6,6 +6,7 @@
 import { FLOW_CHECK_SECONDS } from '../config.ts';
 import { startShell, type ShellResult } from '../runners/shell-run.ts';
 import type { WorktreeHost } from './run-worktrees.ts';
+import { folderFs } from '../platform/folder-fs.ts';
 
 /** The most of each of a check's output streams Ledung keeps (the first so many characters, as a "!" command's). */
 const KEPT_CHARS = 30_000;
@@ -57,6 +58,7 @@ export async function runCheck(host: WorktreeHost, check: CheckCommand, cwd: str
   let spec;
   try {
     spec = host.shell(check.command, cwd, env);
+    if (spec.cwd) await folderFs.answers(spec.cwd);
   } catch (e) {
     return { passed: false, why: 'start', lines: [(e as Error).message], exitCode: null };
   }

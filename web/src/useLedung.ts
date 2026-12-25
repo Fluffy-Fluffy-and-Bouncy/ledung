@@ -1,7 +1,7 @@
 // The page's live view of Ledung: sessions, pending permissions and the open session's messages,
 // kept up to date over the live connection.
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { AccountChoices, ClaudeUpdateStatus, CodexStatus, AccountInfoView, DefaultAccountView, ChatsInfo, AwayInfo, ConfigStatus, BoardStatus, GitHubBudget, LimitInfo, UsageStopInfo, SignInProblem, SignInCommands, MachineInfo, Overview, PermissionInfo, ProjectInfo, QuestionInfo, NewComputerInfo, LinkPairingInfo, DesktopAppInfo, RemoteStatus, ServerEvent, SessionInfo, SourceOffer } from '../../src/shared/protocol.ts';
+import type { AccountChoices, ClaudeUpdateStatus, CodexStatus, AccountInfoView, DefaultAccountView, ChatsInfo, AwayInfo, ConfigStatus, HeldFolder, BoardStatus, GitHubBudget, LimitInfo, UsageStopInfo, SignInProblem, SignInCommands, MachineInfo, Overview, PermissionInfo, ProjectInfo, QuestionInfo, NewComputerInfo, LinkPairingInfo, DesktopAppInfo, RemoteStatus, ServerEvent, SessionInfo, SourceOffer } from '../../src/shared/protocol.ts';
 import type { HelperInfo } from '../../src/shared/setup.ts';
 import type { OrderInfo } from '../../src/shared/orders.ts';
 import type { Macro } from '../../src/shared/macros.ts';
@@ -86,6 +86,7 @@ export function useLedung(openSessionId: string | null) {
   const [codex, setCodex] = useState<CodexStatus | null>(null);
   /** The config file's reloads (issue #353). */
   const [configStatus, setConfigStatus] = useState<ConfigStatus | null>(null);
+  const [heldFolders, setHeldFolders] = useState<HeldFolder[]>([]);
   const buildRef = useRef<string | null>(null);
   /** The live connection, while it is open: the open session is watched on it (issue #231). */
   const liveRef = useRef<WebSocket | null>(null);
@@ -197,6 +198,7 @@ export function useLedung(openSessionId: string | null) {
             setOnThisComputer(event.onThisComputer === true);
             setThroughPublicName(event.throughPublicName ?? false);
             setConfigStatus(event.config ?? null);
+            setHeldFolders(event.heldFolders ?? []);
             setCodex(event.codex ?? null);
             setPermissions(Object.fromEntries(event.permissions.map((p) => [p.id, p])));
             // Tells this connection what the page shows; Ledung's answer starts the read (or after a reconnect the
@@ -231,6 +233,9 @@ export function useLedung(openSessionId: string | null) {
             break;
           case 'config':
             setConfigStatus(event.config);
+            break;
+          case 'heldFolders':
+            setHeldFolders(event.heldFolders);
             break;
           case 'codex':
             setCodex(event.codex);
@@ -381,5 +386,5 @@ export function useLedung(openSessionId: string | null) {
     };
   }, []);
 
-  return { runs, workflows, connection, loaded, canRestart, hellos, updated, desktopApp, desktopAppHere, onThisComputer, signInCommands, userName, source, questions, limits, usageStops, macros, signedOut, claudeProblem, claudeLooked, claudeWarning, claudeCanUpdate, claudeUpdate, accountProblems, overview, machine, away, orders, accounts, accountChoices, defaultIdentity, board, github, remote, computers, newComputers, linkPairings, throughPublicName, configStatus, codex, chats, helper, profiles, lockdownB, bangShell, sessions, olderArchived, loadArchived, loadHistory, projects, permissions, messages, hasEarlier, loadEarlier, loadBackTo };
+  return { runs, workflows, connection, loaded, canRestart, hellos, updated, desktopApp, desktopAppHere, onThisComputer, signInCommands, userName, source, questions, limits, usageStops, macros, signedOut, claudeProblem, claudeLooked, claudeWarning, claudeCanUpdate, claudeUpdate, accountProblems, overview, machine, away, orders, accounts, accountChoices, defaultIdentity, board, github, remote, computers, newComputers, linkPairings, throughPublicName, configStatus, heldFolders, codex, chats, helper, profiles, lockdownB, bangShell, sessions, olderArchived, loadArchived, loadHistory, projects, permissions, messages, hasEarlier, loadEarlier, loadBackTo };
 }

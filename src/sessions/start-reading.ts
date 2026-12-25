@@ -3,11 +3,11 @@
 // SessionStart hook prints, after every startup, clear, compact and resume, what the session reads first; the
 // workflow's startReadingFile says what that is, so the code knows the format and no process (repository stays
 // generic). A cleared manager had read only its lead file, not the module file its config switched on.
-import fs from 'node:fs';
 import path from 'node:path';
 import { z } from 'zod';
 import type { SessionRole } from '../shared/protocol.ts';
 import { withoutComments } from './profiles.ts';
+import { folderFs as fs, FolderHeldError, rethrowHeld } from '../platform/folder-fs.ts';
 
 const WorkflowPath = z.string().trim().min(1);
 // A project file the list may print stays inside the project folder: nothing absolute, nothing climbing out.
@@ -162,7 +162,8 @@ export class OutsideFolder extends Error {}
 const realOrNull = (p: string): string | null => {
   try {
     return fs.realpathSync.native(p);
-  } catch {
+  } catch (e) {
+    rethrowHeld(e);
     return null;
   }
 };
@@ -176,6 +177,16 @@ const isInside = (root: string, real: string) => {
  * link or ".." in the workflow's startReadingFile can't make Ledung read a file from elsewhere.
  */
 export function readStartReadingFile(file: string, folder?: string): StartReadingRead {
+  try {
+    return readListFile(file, folder);
+  } catch (e) {
+    // Not "not found" (issue #840).
+    if (e instanceof FolderHeldError) return { problem: `The workflow's start-reading list ${file} can't be read now: ${e.message}` };
+    throw e;
+  }
+}
+
+function readListFile(file: string, folder: string | undefined): StartReadingRead {
   const real = realOrNull(file);
   if (real !== null && folder !== undefined) {
     const root = realOrNull(folder);
@@ -185,7 +196,8 @@ export function readStartReadingFile(file: string, folder?: string): StartReadin
   if (real !== null) {
     try {
       text = fs.readFileSync(real, 'utf8');
-    } catch {
+    } catch (e) {
+      rethrowHeld(e);
       text = null;
     }
   }

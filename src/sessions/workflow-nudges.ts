@@ -3,10 +3,10 @@
 // A rule left for the agent to remember is forgotten ("clear yourself at 200k" against a 521k average); the
 // thresholds and texts are the workflow's, never Ledung's (repository stays generic). Read at every prompt, but
 // parsed again only when the file changes, so an edit counts from the next prompt.
-import fs from 'node:fs';
 import { z } from 'zod';
 import type { SessionRole } from '../shared/protocol.ts';
 import { withoutComments } from './profiles.ts';
+import { folderFs as fs, FolderHeldError } from '../platform/folder-fs.ts';
 
 const Nudge = z.preprocess(withoutComments, z.object({
   role: z.enum(['manager', 'session'], { message: 'role must be "manager" or "session"' }),
@@ -51,7 +51,9 @@ export function readWorkflowNudges(file: string): WorkflowNudgesRead {
   try {
     const st = fs.statSync(file);
     stamp = `${st.mtimeMs}:${st.size}`;
-  } catch {
+  } catch (e) {
+    // Not a missing file (issue #840): what it last said still counts, and nothing is said about it.
+    if (e instanceof FolderHeldError) return cache.get(file)?.read ?? { file, nudges: [], problem: null };
     cache.delete(file);
     return parseWorkflowNudges(file, null);
   }
@@ -60,7 +62,8 @@ export function readWorkflowNudges(file: string): WorkflowNudgesRead {
   let text: string | null;
   try {
     text = fs.readFileSync(file, 'utf8');
-  } catch {
+  } catch (e) {
+    if (e instanceof FolderHeldError) return hit?.read ?? { file, nudges: [], problem: null };
     text = null;
   }
   const read = parseWorkflowNudges(file, text);

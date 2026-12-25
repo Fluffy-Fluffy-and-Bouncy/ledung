@@ -26,6 +26,7 @@ import { HOOK_CHECK_CALL, HOOK_STATE_VAR, hookCheckProblem, ledungHook } from '.
 // The versions this was built and tested with (research report §4.6: pin them; issue #651: a list). A job still runs
 // on another one: its sandbox and profile are checked on every run, not taken from the version.
 import { CODEX_NEWEST } from '../providers/codex-versions.ts';
+import { folderFs } from '../platform/folder-fs.ts';
 
 /** The permission profile's name in Codex's config. */
 const PROFILE = 'ledung_job';
@@ -241,7 +242,8 @@ export function readEvents(stdout: string): CodexResult & { error: string | null
   return { answer, threadId, usage, error };
 }
 
-function run(command: string, args: string[], o: { env: Record<string, string>; cwd: string; input?: string; timeoutMs: number; signal?: AbortSignal }): Promise<{ code: number | null; stdout: string; stderr: string; timedOut: boolean }> {
+async function run(command: string, args: string[], o: { env: Record<string, string>; cwd: string; input?: string; timeoutMs: number; signal?: AbortSignal }): Promise<{ code: number | null; stdout: string; stderr: string; timedOut: boolean }> {
+  await folderFs.answers(o.cwd);
   return new Promise((resolve, reject) => {
     const child = spawn(command, args, { cwd: o.cwd, env: o.env, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
     let stdout = '';
@@ -471,6 +473,7 @@ export const HOOK_TRUST_TIMEOUT_MS = 30_000;
 export async function codexHookTrust(o: { program: string; home?: string; cwd: string; hookArgs: string[]; command: string; baseEnv?: NodeJS.ProcessEnv }): Promise<{ key: string; hash: string }> {
   const env = codexEnv(o.baseEnv ?? process.env, o.home);
   const { command, args } = commandFor(o.program);
+  await folderFs.answers(o.cwd);
   const child = spawn(command, [...args, 'app-server', ...o.hookArgs], { cwd: o.cwd, env, stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true });
   try {
     const list = await new Promise<unknown>((resolve, reject) => {

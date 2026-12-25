@@ -6,6 +6,7 @@ import path from 'node:path';
 import { changedSettings, configProblem, SETTING_RELOAD, withLiveSettings, type LedungConfig, type SettingName } from './config.ts';
 import type { ConfigStatus } from './shared/protocol.ts';
 import { exercisedLine } from './platform/exercised.ts';
+import { folderFs, FolderHeldError } from './platform/folder-fs.ts';
 
 export interface ConfigWatcherOptions {
   file: string;
@@ -103,9 +104,11 @@ export class ConfigWatcher {
   /** What the backstop compares: a rename over the file changes its inode, an edit in place its time or size. */
   private fileStamp(): string {
     try {
-      const s = fs.statSync(this.opts.file);
+      const s = folderFs.statSync(this.opts.file);
       return `${s.ino}:${s.size}:${s.mtimeMs}`;
     } catch (e) {
+      // The config may be on a drive that stops answering (issue #840): not a change of the file.
+      if (e instanceof FolderHeldError) return this.stamp;
       return (e as NodeJS.ErrnoException).code ?? 'error';
     }
   }
@@ -139,8 +142,13 @@ export class ConfigWatcher {
     if (this.poll) this.stamp = this.fileStamp();
     let text: string;
     try {
-      text = fs.readFileSync(this.opts.file, 'utf8');
+      text = folderFs.readFileSync(this.opts.file, 'utf8');
     } catch (e) {
+      if (e instanceof FolderHeldError) {
+        // Read once it answers: the next look finds the file changed since this.
+        this.stamp = '';
+        return false;
+      }
       // Between an editor's delete and its new file; the next event reads it again.
       if ((e as NodeJS.ErrnoException).code === 'ENOENT') return this.refuse('The config file is missing.');
       return this.refuse(`The config file can't be read (${(e as NodeJS.ErrnoException).code ?? 'error'}).`);

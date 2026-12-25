@@ -18,6 +18,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { codexDenied, codexRoot } from '../runners/codex-job.ts';
 import { SECRET_FILE_PATTERN } from '../shared/secrets.ts';
+import { folderFs, rethrowHeld, type FolderDirent } from '../platform/folder-fs.ts';
 
 /**
  * What a Codex session's transcript says at its start (spike change 3): the calls shown are the ones Codex reported, so
@@ -257,7 +258,8 @@ export async function sensitiveFiles(root: string, pathPatterns: readonly string
   const named = (full: string) => SECRET_FILE_PATTERN.test(full) || patterns.some((re) => re.test(full));
   const paths: string[] = [];
   let seen = 0;
-  const real = async (p: string) => fs.promises.realpath(p).catch(() => null);
+  // A folder that stops answering midway ends the search with an error (issue #840), never with a shorter list.
+  const real = async (p: string) => folderFs.promises.realpath(p).catch((e) => { rethrowHeld(e); return null; });
   // Folders by their real path, each searched once: a link to a folder is searched where it points, since Codex's
   // sandbox checks the real path (self-check finding 3), and a link loop ends.
   const visited = new Set<string>();
@@ -267,10 +269,11 @@ export async function sensitiveFiles(root: string, pathPatterns: readonly string
     const at = await real(dir);
     if (!at || visited.has(at)) continue;
     visited.add(at);
-    let entries: fs.Dirent[];
+    let entries: FolderDirent[];
     try {
-      entries = await fs.promises.readdir(dir, { withFileTypes: true });
-    } catch {
+      entries = await folderFs.promises.readdir(dir, { withFileTypes: true });
+    } catch (e) {
+      rethrowHeld(e);
       continue;
     }
     for (const e of entries) {
@@ -284,7 +287,7 @@ export async function sensitiveFiles(root: string, pathPatterns: readonly string
         continue;
       } else if (e.isDirectory()) {
         dirs.push(full);
-      } else if (link && (await fs.promises.stat(link).catch(() => null))?.isDirectory()) {
+      } else if (link && (await folderFs.promises.stat(link).catch((e) => { rethrowHeld(e); return null; }))?.isDirectory()) {
         dirs.push(link);
       }
     }
@@ -306,11 +309,8 @@ export function codexHomesDenied(own: string | undefined, others: readonly strin
 
 /** A path, and the same path with its folder's real path when that differs (on macOS /var is /private/var). */
 function withReal(p: string): string[] {
-  try {
-    return [p, path.join(fs.realpathSync(path.dirname(p)), path.basename(p))];
-  } catch {
-    return [p];
-  }
+  const folder = folderFs.realpathKnown(path.dirname(p), 'realpath');
+  return folder === null ? [p] : [p, path.join(folder, path.basename(p))];
 }
 
 /**

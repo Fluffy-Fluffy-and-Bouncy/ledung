@@ -12,6 +12,7 @@ import { GIT_STATE, type GhAnswer, type GitState } from '../sessions/pr-poll.ts'
 import { localShell, type ShellKind, type ShellSpawn } from './shell-run.ts';
 import { SKILL_HEAD_BYTES, type SkillFile } from '../sessions/skills.ts';
 import { copyConversationHere, removeConversationCopyHere } from '../sessions/conversation-copy.ts';
+import { folderFs, rethrowHeld } from '../platform/folder-fs.ts';
 
 /** The first bytes of a file as text; null when it can't be read. */
 async function readStart(file: string, bytes: number): Promise<string | null> {
@@ -46,9 +47,10 @@ export class LocalRunner implements Runner {
   }
 
   async prepare(): Promise<void> {
-    if (!fs.existsSync(this.cwd) || !fs.statSync(this.cwd).isDirectory()) {
-      throw new Error(`The folder ${this.cwd} does not exist.`);
-    }
+    // A folder that doesn't answer says so itself (issue #840).
+    await folderFs.answers(this.cwd);
+    const there = await folderFs.promises.stat(this.cwd).then((s) => s.isDirectory(), (e) => { rethrowHeld(e); return false; });
+    if (!there) throw new Error(`The folder ${this.cwd} does not exist.`);
   }
 
   /** The version `--version` of the program a session starts reports. */
@@ -84,7 +86,7 @@ export class LocalRunner implements Runner {
   async pluginSettingsTexts(configDir: string | null): Promise<string[]> {
     const dir = configDir ?? process.env.CLAUDE_CONFIG_DIR ?? path.join(os.homedir(), '.claude');
     const files = [...PLUGIN_FILES.config.map((f) => path.join(dir, f)), ...PLUGIN_FILES.project.map((f) => path.join(this.cwd, f))];
-    const texts = await Promise.all(files.map((f) => fs.promises.readFile(f, 'utf8').catch(() => null)));
+    const texts = await Promise.all(files.map((f) => folderFs.promises.readFile(f, 'utf8').catch(() => null)));
     return texts.filter((t): t is string => t !== null);
   }
 
@@ -110,12 +112,13 @@ export class LocalRunner implements Runner {
   }
 
   async readProjectFile(relative: string): Promise<string | null> {
-    return fs.promises.readFile(path.join(this.cwd, relative), 'utf8').catch(() => null);
+    return folderFs.promises.readFile(path.join(this.cwd, relative), 'utf8').catch(() => null);
   }
 
   async pullRequestView(pr: number, repo: string | null, fields: string, timeoutMs: number, cwd?: string): Promise<{ json: string } | { error: string }> {
     try {
       const args = ['pr', 'view', String(pr), ...(repo ? ['-R', repo] : []), '--json', fields];
+      await folderFs.answers(cwd ?? this.cwd);
       const { stdout } = await promisify(execFile)('gh', args, { cwd: cwd ?? this.cwd, windowsHide: true, timeout: timeoutMs });
       return { json: stdout };
     } catch (e) {

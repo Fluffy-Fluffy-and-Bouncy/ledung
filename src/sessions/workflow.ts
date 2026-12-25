@@ -4,11 +4,11 @@
 // instructions (placement kept by the user, question #29). Names and paths all come from the config;
 // without the block, sessions get exactly the instructions they got before. Several named workflows
 // (issue #132): a project names the one it follows; a project that names none follows the first.
-import fs from 'node:fs';
 import path from 'node:path';
 import type { ProjectConfig, WorkflowConfig, WorkflowFiles } from '../config.ts';
 import type { SessionRole } from '../shared/protocol.ts';
 import type { StartReading } from './start-reading.ts';
+import { folderFs as fs, FolderHeldError } from '../platform/folder-fs.ts';
 
 export interface ProjectWorkflow {
   /** The file this kind of session reads first, as the session sees it. */
@@ -40,6 +40,16 @@ export function chosenWorkflow(workflows: readonly WorkflowConfig[], project: Pr
   return name === undefined ? workflows[0] : workflows.find((w) => w.name === name);
 }
 
+/** Whether the file is there; null when its folder doesn't answer (issue #840), so nobody is told it is missing. */
+function isThere(file: string): boolean | null {
+  try {
+    fs.statSync(file);
+    return true;
+  } catch (e) {
+    return e instanceof FolderHeldError ? null : false;
+  }
+}
+
 /** The workflow a project follows, or null: none configured, or the project is out of it. */
 export function projectWorkflow(workflow: WorkflowFiles | undefined, project: ProjectConfig): ProjectWorkflow | null {
   if (!workflow) return null;
@@ -51,7 +61,7 @@ export function projectWorkflow(workflow: WorkflowFiles | undefined, project: Pr
   return {
     rulesFile: (role) => path.join(workflow.folder, role === 'manager' ? workflow.managerFile : workflow.sessionFile),
     projectConfig,
-    configExists: project.runner === 'local' ? fs.existsSync(projectConfig) : null,
+    configExists: project.runner === 'local' ? isThere(projectConfig) : null,
     // The file is in the process folder on this computer, which Ledung reads itself, also for a container's sessions.
     ...(workflow.nudgesFile ? { nudgesFile: path.resolve(workflow.folder, workflow.nudgesFile) } : {}),
     // Named in the workflow block like the nudges file, so the code knows no process folder's layout (#469).
@@ -96,5 +106,5 @@ export function checkFolder(
   if (!workflow) return { on: false, projectConfig: null, exists: null };
   const relative = projectConfig || workflow.projectConfig;
   const file = folder ? path.resolve(folder, relative) : null;
-  return { on: true, projectConfig: relative, exists: file && mayLook(file) ? fs.existsSync(file) : null };
+  return { on: true, projectConfig: relative, exists: file && mayLook(file) ? isThere(file) : null };
 }

@@ -9,14 +9,14 @@
 // replacing exactly the version the page read. A project whose folder is a shared workflow's folder has no own place
 // at all (ledung#109): its flow is the one every project following that workflow runs, so it is shown read-only.
 import crypto from 'node:crypto';
-import fs from 'node:fs';
 import path from 'node:path';
 import type { ProjectConfig, WorkflowConfig } from '../config.ts';
 import { DEFAULT_FLOW, FLOW_FILE, FLOW_FOLDER, FLOW_IN_FOLDER, FLOW_TEXT_FOLDERS, FLOWS_FOLDER, linkedTexts, MANAGER_FILE, RULES_FILE, WRITABLE_FLOW_FILE, type Flow, type FlowEntry, type FlowFileWrite, type FlowProblem, type FlowView } from '../shared/flow.ts';
-import { FileError, readProjectBytes } from './files.ts';
+import { FileError, heldFileError, readProjectBytes } from './files.ts';
 import { sameFolder } from '../accounts/store.ts';
 import { checkFlow, checkFlowCalls, inFolder, machinePathIn, parseFlow, personGatedFlows, type FlowAgents } from '../shared/flow-check.ts';
 import { projectWorkflow } from './workflow.ts';
+import { folderFs as fs, rethrowHeld, type FolderStat } from '../platform/folder-fs.ts';
 
 /** flow.json, rules.md and every brief: big enough for long judgement, small enough for one answer to the page. */
 export const FLOW_TEXT_MAX_BYTES = 256 * 1024;
@@ -150,10 +150,11 @@ export function localWriter(root: string, hooks: { beforeWrite?: (target: string
     for (const [i, part] of parts.entries()) {
       at = path.join(at, part);
       const shown = parts.slice(0, i + 1).join('/');
-      let stat: fs.Stats | null = null;
+      let stat: FolderStat | null = null;
       try {
         stat = fs.lstatSync(at);
-      } catch {
+      } catch (e) {
+        heldFileError(e);
         // Not there yet: made when writing.
       }
       const last = i === parts.length - 1;
@@ -174,7 +175,8 @@ export function localWriter(root: string, hooks: { beforeWrite?: (target: string
     let realRoot: string;
     try {
       realRoot = fs.realpathSync.native(root);
-    } catch {
+    } catch (e) {
+      heldFileError(e);
       throw new FileError("The project's folder is not there.");
     }
     for (const f of files) walk(realRoot, f.path, false);
@@ -198,6 +200,7 @@ export function localWriter(root: string, hooks: { beforeWrite?: (target: string
         walk(realRoot, f.path, false);
         fs.renameSync(temp, target);
       } catch (e) {
+        heldFileError(e);
         fs.rmSync(temp, { force: true });
         if (e instanceof FileError) throw e;
         throw new FileError(`${f.path} could not be written: ${(e as Error).message}`);

@@ -18,6 +18,7 @@ import { z } from 'zod';
 import { SECRET_FILE_PATTERN } from '../shared/secrets.ts';
 import { runtimeDir } from '../platform/paths.ts';
 import { SKILL_NAME } from './skills.ts';
+import { folderFs, rethrowHeld } from '../platform/folder-fs.ts';
 
 export type SkillAgent = 'claude' | 'codex';
 
@@ -66,12 +67,12 @@ export async function projectSkills(root: string): Promise<ProjectSkills> {
     const seen = new Set<string>();
     for (const from of SKILL_FOLDERS[agent]) {
       const folder = path.join(root, ...from.split('/'));
-      const st = await fs.promises.lstat(folder).catch(() => null);
+      const st = await folderFs.promises.lstat(folder).catch(() => null);
       if (!st?.isDirectory()) continue;
-      const entries = await fs.promises.readdir(folder, { withFileTypes: true }).catch(() => []);
+      const entries = await folderFs.promises.readdir(folder, { withFileTypes: true }).catch(() => []);
       for (const e of entries) {
         if (!e.isDirectory() || e.name.startsWith('.') || !SKILL_NAME.test(e.name) || seen.has(e.name.toLowerCase())) continue;
-        const md = await fs.promises.lstat(path.join(folder, e.name, 'SKILL.md')).catch(() => null);
+        const md = await folderFs.promises.lstat(path.join(folder, e.name, 'SKILL.md')).catch(() => null);
         if (!md?.isFile()) continue;
         seen.add(e.name.toLowerCase());
         out[agent].push({ name: e.name, dir: path.join(folder, e.name), from });
@@ -146,8 +147,9 @@ function within(child: string, parent: string): boolean {
 export function refusedFile(full: string, o: { denied: readonly string[]; pathPatterns: readonly string[] }): string | null {
   let real = full;
   try {
-    real = fs.realpathSync(full);
-  } catch {
+    real = folderFs.realpathSync(full);
+  } catch (e) {
+    rethrowHeld(e);
     // Read as written.
   }
   if (o.denied.some((d) => within(full, d) || within(real, d))) return "it is on the session's deny list";
@@ -186,7 +188,7 @@ export async function copySkills(agent: SkillAgent, skills: ProjectSkill[], dest
     const shown = (full: string) => `${skill.from}/${path.relative(path.dirname(skill.dir), full).split(path.sep).join('/')}`;
     const copyDir = async (from: string, to: string): Promise<void> => {
       await fs.promises.mkdir(to, { recursive: true, mode: 0o700 });
-      for (const e of await fs.promises.readdir(from, { withFileTypes: true })) {
+      for (const e of await folderFs.promises.readdir(from, { withFileTypes: true })) {
         const full = path.join(from, e.name);
         const why = e.isSymbolicLink() ? 'it is a link' : refusedFile(full, rules);
         if (why) {
@@ -196,14 +198,14 @@ export async function copySkills(agent: SkillAgent, skills: ProjectSkill[], dest
         if (e.isDirectory()) {
           await copyDir(full, path.join(to, e.name));
         } else if (e.isFile()) {
-          const size = (await fs.promises.stat(full)).size;
+          const size = (await folderFs.promises.stat(full)).size;
           if (files + 1 > MAX_COPY_FILES || bytes + size > MAX_COPY_BYTES) {
             out.left.push({ file: shown(full), why: `the copies would pass ${MAX_COPY_FILES} files or ${MAX_COPY_BYTES / 1024 / 1024} MB` });
             continue;
           }
           files++;
           bytes += size;
-          await fs.promises.copyFile(full, path.join(to, e.name));
+          await folderFs.promises.copyFile(full, path.join(to, e.name));
         }
       }
     };

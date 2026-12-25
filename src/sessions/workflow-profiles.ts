@@ -5,13 +5,13 @@
 // A profile in the config with a workflow profile's name changes it field by field; a new name is this
 // computer's own. pluginsOff lists are unioned. A missing or broken file leaves the computer's profiles only,
 // with a warning in Settings and in the error of a start that needed it: never a silent full.
-import fs from 'node:fs';
 import path from 'node:path';
 import { z } from 'zod';
 import type { WorkflowFiles } from '../config.ts';
 import type { ProfileSource } from '../shared/protocol.ts';
 import { LEARN_MANAGER_TOOLS_DEFAULT } from './manager-tools.ts';
 import { ProfilePatchSetting, ProfileSetting, RoleProfilesSetting, validateProfiles, withoutComments, type Profile, type ProfilePatch, type RoleProfiles } from './profiles.ts';
+import { folderFs as fs, FolderHeldError } from '../platform/folder-fs.ts';
 
 const WorkflowProfilesFile = z.preprocess(withoutComments, z.object({
   version: z.literal(1, { message: 'version must be 1' }),
@@ -91,7 +91,8 @@ export function readWorkflowProfiles(workflow: Pick<WorkflowFiles, 'folder' | 'p
   let text: string | null;
   try {
     text = fs.readFileSync(file, 'utf8');
-  } catch {
+  } catch (e) {
+    if (e instanceof FolderHeldError) return { file, problem: `The workflow's profiles file ${file} can't be read now: ${e.message}` };
     text = null;
   }
   return parseWorkflowProfiles(file, text);

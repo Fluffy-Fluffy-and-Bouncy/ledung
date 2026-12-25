@@ -6,6 +6,7 @@
 // time limit and a cap on what it may print.
 import { spawn } from 'node:child_process';
 import os from 'node:os';
+import { folderFs } from '../platform/folder-fs.ts';
 
 /** What a read may print before it is cut off. */
 export const GIT_READ_MAX_BYTES = 1024 * 1024;
@@ -41,7 +42,13 @@ export interface GitRead {
 }
 
 /** Runs `git <hardening> <args>` in `cwd`, never through a shell, and gives what it printed, cut at `maxBytes`. */
-export function gitRead(cwd: string, args: readonly string[], opts: { input?: string; maxBytes?: number; timeoutMs?: number } = {}): Promise<GitRead> {
+export async function gitRead(cwd: string, args: readonly string[], opts: { input?: string; maxBytes?: number; timeoutMs?: number } = {}): Promise<GitRead> {
+  try {
+    // Started in the folder, so the start itself would wait for it (issue #840).
+    await folderFs.answers(cwd);
+  } catch (e) {
+    return { code: null, stdout: '', stderr: (e as Error).message, truncated: false };
+  }
   return runCapped('git', [...GIT_HARDENING, ...args], { ...opts, cwd, env: gitEnv() });
 }
 

@@ -120,6 +120,7 @@ Ledung runs on Windows first, and also on macOS and Linux. Every change follows 
 
 - **Paths.** Build paths with Node's `path` utilities. Never write `\`, `/` or drive letters by hand.
 - **User data.** Keep user data in the platform's usual place (`%APPDATA%` on Windows, `~/Library/Application Support` on macOS, the XDG folders on Linux), behind one helper.
+- **Project folders.** Read and write a project's, a session's or a workflow's folder only through `folderFs` (`src/platform/folder-fs.ts`), which has `node:fs`'s names, and call `folderFs.answers(folder)` before starting a program in one. The system can hold every file access to a drive for hours (macOS did, issue #840); these calls run in a small process of their own, and a folder that doesn't answer is given up after about two seconds with a `FolderHeldError`. Never take that error for "not there" (`rethrowHeld`, `heldFileError`). Ledung's own files stay on `node:fs`; `test/folder-fs.test.ts` names every module that uses it.
 - **Processes.** Everything about starting and stopping processes stays inside the runners: binary names such as `claude.cmd` versus `claude`, argument quoting, and stopping a whole process tree.
 - **Machine measurement.** CPU and memory measurement sits behind one module, with a version per platform.
 - **Line endings.** All files use LF; `.gitattributes` enforces this.

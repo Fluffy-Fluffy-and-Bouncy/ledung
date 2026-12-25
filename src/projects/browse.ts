@@ -3,10 +3,10 @@
 // may be open to the home network without sign-in. Links and junctions are resolved before checking,
 // so they can't lead outside. Defaults come from whoever runs Ledung, never from the code.
 import { execFile } from 'node:child_process';
-import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
+import { folderFs as fs, FolderHeldError, type FolderDirent, type FolderStat } from '../platform/folder-fs.ts';
 
 const run = promisify(execFile);
 
@@ -46,6 +46,15 @@ function real(p: string): string | null {
   }
 }
 
+/** Refuses a folder that doesn't answer with the reason (issue #840), rather than as one outside the allowed folders. */
+function notHeld(folder: string): void {
+  try {
+    fs.answersSync(folder);
+  } catch (e) {
+    throw e instanceof FolderHeldError ? new BrowseError(e.message) : e;
+  }
+}
+
 /** True if the folder, with links resolved, is one of the roots or inside one. */
 export function isInside(folder: string, roots: string[]): boolean {
   const target = real(folder);
@@ -61,7 +70,7 @@ export function isInside(folder: string, roots: string[]): boolean {
 /** The branch from .git/HEAD without running git; "" if the repository has no branch checked out. */
 export function gitBranch(folder: string): string | null {
   const dotGit = path.join(folder, '.git');
-  let stat: fs.Stats;
+  let stat: FolderStat;
   try {
     stat = fs.statSync(dotGit);
   } catch {
@@ -81,12 +90,13 @@ const sameFolder = (a: string, b: string) => (process.platform === 'win32' ? a.t
 /** The folders in one folder on this computer. */
 export function listLocal(folder: string | undefined, roots: string[], projects: { name: string; path: string }[]): FolderListing {
   const dir = path.resolve(folder || roots[0]!);
+  notHeld(dir);
   if (!isInside(dir, roots)) throw new BrowseError('That folder is outside the folders Ledung may show.');
-  let names: fs.Dirent[];
+  let names: FolderDirent[];
   try {
     names = fs.readdirSync(dir, { withFileTypes: true });
   } catch (e) {
-    throw new BrowseError(`Can't read that folder: ${(e as NodeJS.ErrnoException).code ?? (e as Error).message}`);
+    throw new BrowseError(e instanceof FolderHeldError ? e.message : `Can't read that folder: ${(e as NodeJS.ErrnoException).code ?? (e as Error).message}`);
   }
   const entries: FolderEntry[] = [];
   for (const d of names) {
@@ -190,11 +200,13 @@ export async function createProjectFolder(
   parent: string, name: string, allowed: string[], github: boolean,
 ): Promise<{ path: string; warning: string | null; githubUrl: string | null }> {
   const parentDir = path.resolve(parent);
+  notHeld(parentDir);
   if (!isInside(parentDir, allowed)) throw new BrowseError('That folder is outside the folders Ledung may use.');
   const dir = path.join(parentDir, name);
   if (fs.existsSync(dir)) throw new BrowseError(`There is already a folder named "${name}" there.`);
   fs.mkdirSync(dir);
   try {
+    await fs.answers(dir);
     await run('git', ['init', '-b', 'main'], { cwd: dir, windowsHide: true, timeout: 30000 });
   } catch (e) {
     return { path: dir, warning: `The folder was created, but git init failed: ${(e as Error).message.split('\n')[0]}`, githubUrl: null };

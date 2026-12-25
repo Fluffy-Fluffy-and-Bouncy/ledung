@@ -39,6 +39,9 @@ for (;;) {
   const current = readCurrent();
   const args = [path.join(current.dir, 'src', 'main.ts'), ...passthrough];
   if (restarted && !args.includes('--no-open')) args.push('--no-open');
+  // Writes down when the core stops answering, which the core itself then can't (#840); a release without it just runs.
+  const watch = await import(pathToFileURL(path.join(current.dir, 'src', 'platform', 'not-answering.ts')).href)
+    .then((m) => m.watchStartedCore(process.env.LEDUNG_CONFIG ?? current.config), () => null);
   const code = await new Promise((resolve) => {
     const child = spawn(process.execPath, args, {
       stdio: 'inherit',
@@ -49,6 +52,7 @@ for (;;) {
     child.on('exit', (c) => resolve(c ?? 1));
     child.on('error', (e) => { console.error(e.message); resolve(1); });
   });
+  watch?.stop();
   if (code !== RESTART_CODE) process.exit(code);
   restarted = true;
   console.log('Restarting Ledung...');

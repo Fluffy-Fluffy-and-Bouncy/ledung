@@ -35,6 +35,7 @@ import {
   backgroundArgs, codeIntoKept, desktopAppOff, desktopAvailability, ensureApp, madeApp, NO_APP, openChoice, openApp, openDesktop, progressPrinter,
   waitForExit,
 } from './platform/desktop-app.ts';
+import { watchStartedCore } from './platform/not-answering.ts';
 import { openBrowser } from './platform/open-browser.ts';
 import { startMenuFolder } from './platform/shortcuts.ts';
 
@@ -149,6 +150,8 @@ let restarted = false;
 for (;;) {
   // With a preload that keeps Node's SQLite warning off the console (#428).
   const args = coreArgs(entry, passthrough, restarted);
+  // Writes down when the core stops answering, which the core itself then can't (#840).
+  const watch = watchStartedCore(configPath());
   const code = await new Promise<number>((resolve) => {
     const child = spawn(process.execPath, args, {
       stdio: 'inherit',
@@ -161,6 +164,7 @@ for (;;) {
     child.on('exit', (c) => resolve(c ?? 1));
     child.on('error', (e) => { console.error(e.message); resolve(1); });
   });
+  watch.stop();
   if (code !== RESTART_CODE) process.exit(code);
   restarted = true;
   console.log('Restarting Ledung...');

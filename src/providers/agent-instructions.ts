@@ -3,9 +3,9 @@
 // CLAUDE.md where a folder has no AGENTS.md (CODEX_FALLBACK_DOCS), and Ledung passes only what a loader can't reach:
 // for Codex the user's own CLAUDE.md and the project's CLAUDE.local.md, for Claude Code a project's AGENTS.md when it
 // has no CLAUDE.md. A Codex session also gets a short preamble on the tool names that differ between the two.
-import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { folderFs as fs, rethrowHeld } from '../platform/folder-fs.ts';
 
 /**
  * The file names Codex reads where a folder has no AGENTS.md (its `project_doc_fallback_filenames`), set per thread in
@@ -72,7 +72,8 @@ const within = (root: string, real: string) => {
 const realOrNull = (p: string): string | null => {
   try {
     return fs.realpathSync.native(p);
-  } catch {
+  } catch (e) {
+    rethrowHeld(e);
     return null;
   }
 };
@@ -86,7 +87,7 @@ export async function readPassed(file: string, denied: readonly string[], inside
   const real = realOrNull(file);
   if (real === null) return null;
   // The deny list first: what the sandbox keeps from the session is the reason that matters most.
-  if (denied.some((d) => within(realOrNull(d) ?? d, real))) return { file, text: null, cut: false, refused: "it is on this session's deny list" };
+  if (denied.some((d) => within(fs.realpathKnown(d) ?? d, real))) return { file, text: null, cut: false, refused: "it is on this session's deny list" };
   const root = inside === undefined ? null : realOrNull(inside);
   if (inside !== undefined && (root === null || !within(root, real))) return { file, text: null, cut: false, refused: 'it leads outside the project folder' };
   const text = await fs.promises.readFile(real, 'utf8').catch(() => null);

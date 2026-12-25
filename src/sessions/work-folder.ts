@@ -2,8 +2,8 @@
 // of the project, or in a folder under one of the project's extra roots (such as its git worktrees). The
 // session still belongs to the project; only where Claude Code runs, and what the file viewer shows,
 // change. Anything outside those folders is refused, also by way of `..`, symlinks or junctions.
-import fs from 'node:fs';
 import path from 'node:path';
+import { folderFs as fs, FolderHeldError } from '../platform/folder-fs.ts';
 
 export class WorkFolderError extends Error {}
 
@@ -17,7 +17,8 @@ function realFolder(folder: string): string | null {
   try {
     const real = fs.realpathSync(folder);
     return fs.statSync(real).isDirectory() ? real : null;
-  } catch {
+  } catch (e) {
+    if (e instanceof FolderHeldError) throw new WorkFolderError(e.message);
     return null;
   }
 }

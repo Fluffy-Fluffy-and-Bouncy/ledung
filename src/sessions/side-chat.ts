@@ -15,6 +15,7 @@ import { isAskUser } from '../shared/quiet-reply.ts';
 import { requestModel, type RequestModel } from '../shared/requests.ts';
 import type { SideChatRow, Store } from '../store/store.ts';
 import { UsageRecorder, type SessionFacts } from '../usage/recorder.ts';
+import { folderFs } from '../platform/folder-fs.ts';
 
 /** Claude Code's built-in tools a side chat keeps (choice 1): reading only. */
 export const SIDE_CHAT_TOOLS = ['Read', 'Grep', 'Glob'];
@@ -129,7 +130,7 @@ export function sideChatToolProblem(toolName: string, input: Record<string, unkn
 /** The real path of something on this computer, or null when it isn't there. */
 export function realPathOrNull(p: string): string | null {
   try {
-    return fs.realpathSync(p);
+    return folderFs.realpathSync(p);
   } catch {
     return null;
   }

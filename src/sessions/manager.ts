@@ -76,7 +76,7 @@ import {
 import { resolveWorkFolder, WorkFolderError } from './work-folder.ts';
 import { saveIntoWorktree, type Saved } from './save-file.ts';
 import { saveDrop, type Dropped } from './drops.ts';
-import { FileError, handoffProblem, hiddenProblem, sensitivePathProblem, openProjectAudio, openProjectVideo, PAGE_NAME, readProjectFile, readProjectImage, readProjectModel, readProjectPage, type ProjectAudio, type ProjectFile, type ProjectImage, type ProjectModel, type ProjectMedia, type ProjectVideo } from './files.ts';
+import { FileError, heldFileError, handoffProblem, hiddenProblem, sensitivePathProblem, openProjectAudio, openProjectVideo, PAGE_NAME, readProjectFile, readProjectImage, readProjectModel, readProjectPage, type ProjectAudio, type ProjectFile, type ProjectImage, type ProjectModel, type ProjectMedia, type ProjectVideo } from './files.ts';
 import { listTree, type TreeListing } from './tree.ts';
 import type { PaneFolderKey, PaneFolders } from '../shared/files-pane.ts';
 import { sessionChanges, type SessionChanges } from './changes.ts';
@@ -121,7 +121,7 @@ import { PullRequestPoller } from './pr-poll.ts';
 import { macrosProblem, type Macro } from '../shared/macros.ts';
 import { MacroList } from './macro-list.ts';
 import { holdingStop, liftKey, nextReset, stopStates, validStop, windowName, type LiftedStops, type UsageStops } from '../usage/stops.ts';
-import type { AgentsCheckView, ClaudeCheckView, ClaudeCodeView, CodexCheckView, ClaudeUpdateStatus, ConfigStatus, ProfilesView, ProjectSkillsView, SignInCommands, SkillListView, UsageStopInfo } from '../shared/protocol.ts';
+import type { AgentsCheckView, ClaudeCheckView, ClaudeCodeView, CodexCheckView, ClaudeUpdateStatus, ConfigStatus, HeldFolder, ProfilesView, ProjectSkillsView, SignInCommands, SkillListView, UsageStopInfo } from '../shared/protocol.ts';
 import { canOpenTerminal } from '../platform/open-terminal.ts';
 import { effectiveProfiles, readWorkflowProfiles, type EffectiveProfiles } from './workflow-profiles.ts';
 import { SkillChoicesSetting, skillsFromFiles, type SkillChoices } from './skills.ts';
@@ -165,6 +165,7 @@ import { isSetupStep, markProblem, setupView, stepLine, STEPS_PHASES, type Helpe
 import { ASKED_KEY as SHORTCUTS_ASKED_KEY } from '../platform/shortcuts.ts';
 import { NOTICE_KEY as CHECKIN_NOTICE_KEY } from '../update/checkin.ts';
 import { managerConversationGone, MANAGER_GONE_WAITS, newManagerNote } from '../shared/conversation-gone.ts';
+import { folderFs, FolderHeldError } from '../platform/folder-fs.ts';
 
 /** Ledung's own plugin with the Ledung Helper's "ledung-help" skill (docs/steps/ledung-helper.md). */
 export const HELP_PLUGIN = () => path.join(appDir(), 'plugins', 'ledung-help');
@@ -637,7 +638,7 @@ export class SessionManager {
         const local = this.projectStore.get(name)?.config.runner === 'local';
         const real = (p: string) => {
           try {
-            return local ? fs.realpathSync.native(p) : p;
+            return local ? folderFs.realpathKnown(p) ?? p : p;
           } catch {
             return p;
           }
@@ -1056,7 +1057,7 @@ export class SessionManager {
     }
     if (isCopyRef(file) || file.startsWith(BOARD_FILE_PREFIX)) throw new UserError(`${shownFile(file)} is not played: audio and video come from the project folder.`);
     const m = kind === 'audio' ? this.openAudio(sessionId, file) : this.openVideo(sessionId, file);
-    return { ...m, mtime: Math.floor(fs.statSync(m.real).mtimeMs) };
+    return { ...m, mtime: Math.floor(folderFs.statSync(m.real).mtimeMs) };
   }
 
   /** A board attachment's image for the page (GET /api/board-attachment). */
@@ -3347,7 +3348,7 @@ export class SessionManager {
     // A missing file has no real path to check, so check the nearest folder that exists (the path is resolved, so no ".." is left).
     const mayLook = (file: string) => {
       let at = file;
-      while (!fs.existsSync(at) && path.dirname(at) !== at) at = path.dirname(at);
+      while (!folderFs.existsSync(at) && path.dirname(at) !== at) at = path.dirname(at);
       return isInside(at, this.allowedFolders());
     };
     const workflows = workflowsOf(this.config);
@@ -3364,9 +3365,9 @@ export class SessionManager {
     const roots = defaultRoots(this.config.browseRoots);
     const projects = this.projectsFolder;
     // The projects folder is offered as a starting point too, once it exists.
-    const starts = fs.existsSync(projects) && !roots.some((r) => path.resolve(r) === projects) ? [...roots, projects] : roots;
+    const starts = folderFs.existsSync(projects) && !roots.some((r) => path.resolve(r) === projects) ? [...roots, projects] : roots;
     try {
-      return { ...listLocal(folder, this.allowedFolders().filter((f) => fs.existsSync(f)), local), roots: starts };
+      return { ...listLocal(folder, this.allowedFolders().filter((f) => folderFs.existsSync(f)), local), roots: starts };
     } catch (e) {
       throw e instanceof BrowseError ? new UserError(e.message) : e;
     }
@@ -3406,10 +3407,10 @@ export class SessionManager {
     // Before the folder is made, so a refused lockdown or workflow leaves nothing behind (issues #109, #132).
     this.checkLockdown(settings);
     this.checkWorkflow(settings, undefined);
-    if (parent === this.projectsFolder) fs.mkdirSync(parent, { recursive: true });
+    if (parent === this.projectsFolder) folderFs.mkdirSync(parent, { recursive: true });
     let made: Awaited<ReturnType<typeof createProjectFolder>>;
     try {
-      made = await createProjectFolder(parent, settings.name, this.allowedFolders().filter((f) => fs.existsSync(f)), opts.github);
+      made = await createProjectFolder(parent, settings.name, this.allowedFolders().filter((f) => folderFs.existsSync(f)), opts.github);
     } catch (e) {
       throw e instanceof BrowseError ? new UserError(e.message) : e;
     }
@@ -3418,11 +3419,35 @@ export class SessionManager {
     return { project: this.projects().find((p) => p.name === project.name) ?? project, warning: made.warning, githubUrl: made.githubUrl };
   }
 
+  /** Refuses a folder that doesn't answer with the reason (issue #840), rather than as one that doesn't exist. */
+  private answering(folder: string): void {
+    try {
+      folderFs.answersSync(folder);
+    } catch (e) {
+      throw e instanceof FolderHeldError ? new UserError(e.message) : e;
+    }
+  }
+
+  /** The folders Ledung works in, for the file helpers (issue #840): one that stops answering is held apart from the rest. */
+  workingFolders(): string[] {
+    return [
+      ...this.projectStore.list().flatMap((p) => projectFolders(p.config)),
+      ...workflowsOf(this.config).map((w) => w.folder),
+      this.chats().folder,
+    ];
+  }
+
+  /** The folders that don't answer now changed: the page says which (issue #840). */
+  setHeldFolders(held: HeldFolder[]): void {
+    this.publish({ type: 'heldFolders', heldFolders: held });
+  }
+
   /** Adds an existing project; its manager is started when first needed (decided 2026-10-11). */
   addProject(config: ProjectConfig): ProjectInfo {
     if (config?.runner === 'local') {
       const folder = path.resolve(String(config.path ?? ''));
-      if (!fs.existsSync(folder) || !fs.statSync(folder).isDirectory()) throw new UserError("That folder doesn't exist.");
+      this.answering(folder);
+      if (!folderFs.existsSync(folder) || !folderFs.statSync(folder).isDirectory()) throw new UserError("That folder doesn't exist.");
       if (!isInside(folder, this.allowedFolders())) throw new UserError('That folder is outside the folders Ledung may use.');
       config = { ...config, path: folder };
     }
@@ -3828,7 +3853,7 @@ export class SessionManager {
   /** What Ledung sees for itself, for the steps that name a thing. */
   private setupFacts(state: SetupState): SetupFacts {
     const project = state.project ? this.projectStore.get(state.project)?.config : undefined;
-    const ownFlow = project?.runner === 'local' && fs.existsSync(path.join(project.path, '.ledung', 'workflow', 'flow.json'));
+    const ownFlow = project?.runner === 'local' && folderFs.existsSync(path.join(project.path, '.ledung', 'workflow', 'flow.json'));
     return {
       named: this.config.userName !== DEFAULT_USER_NAME,
       project: !!project,
@@ -4730,12 +4755,13 @@ export class SessionManager {
   private chatFolder(wanted: string | undefined): string {
     const given = path.resolve(this.chats().folder, wanted?.trim() || '.');
     let real: string;
+    this.answering(given);
     try {
-      real = fs.realpathSync(given);
+      real = folderFs.realpathSync(given);
     } catch {
       throw new UserError(`The folder ${given} does not exist.`);
     }
-    if (!fs.statSync(real).isDirectory()) throw new UserError(`${given} is not a folder.`);
+    if (!folderFs.statSync(real).isDirectory()) throw new UserError(`${given} is not a folder.`);
     if (!isInside(real, this.allowedFolders())) {
       throw new UserError(`${given} is outside the folders Ledung may use; a chat can start in any folder the folder browser shows (${defaultRoots(this.config.browseRoots).join(', ')}).`);
     }
@@ -5578,7 +5604,7 @@ ${firstMessage}`);
     const { info, project } = this.paneSession(sessionId);
     const own = this.sessionFolder(info, project);
     const folders: PaneFolders['folders'] = [{ key: 'session', path: own, label: info.project === CHATS ? "This chat's folder" : "This session's folder" }];
-    const same = (a: string, b: string) => { try { return path.relative(fs.realpathSync(a), fs.realpathSync(b)) === ''; } catch { return a === b; } };
+    const same = (a: string, b: string) => { try { return path.relative(folderFs.realpathSync(a), folderFs.realpathSync(b)) === ''; } catch { return a === b; } };
     const projectFolder = project.runner === 'docker' ? project.pathInContainer : project.path;
     if (info.project !== CHATS && (project.runner === 'docker' ? path.posix.relative(own, projectFolder) !== '' : !same(own, projectFolder))) {
       folders[0]!.label = "This session's worktree";
@@ -5677,7 +5703,7 @@ ${firstMessage}`);
       }
       // A project's sensitive path patterns (.env by the suggested one) shut the viewer here as in a container (#732).
       if (viewer && real && info.project !== CHATS) {
-        const inside = path.relative(fs.realpathSync.native(root), real).split(path.sep).join('/');
+        const inside = path.relative(folderFs.realpathSync.native(root), real).split(path.sep).join('/');
         const sensitive = sensitivePathProblem([...this.config.sensitive.pathPatterns, ...project.sensitive.pathPatterns], real, inside);
         if (sensitive) throw new UserError(sensitive);
       }
@@ -6354,20 +6380,17 @@ function realTarget(root: string, link: string): string | null {
   }
   try {
     // From the root's real path by the same call readProjectFile uses, so ".." in the link means the same folder to both.
-    return fs.realpathSync.native(path.resolve(fs.realpathSync(root), wanted));
-  } catch {
+    return folderFs.realpathSync.native(path.resolve(folderFs.realpathSync(root), wanted));
+  } catch (e) {
+    // Never null, which skips the checks made with it (issue #840).
+    heldFileError(e);
     return null;
   }
 }
 
 /** Is the real path `real` the folder `folder` or inside it? Native real paths on both sides, as the tree compares. */
 function nativeWithin(folder: string, real: string): boolean {
-  let at: string;
-  try {
-    at = fs.realpathSync.native(folder);
-  } catch {
-    at = path.resolve(folder);
-  }
+  const at = folderFs.realpathKnown(folder) ?? path.resolve(folder);
   const rel = path.relative(at, real);
   return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
 }
