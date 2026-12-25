@@ -9,6 +9,11 @@ together, are in [CHANGELOG.md](CHANGELOG.md). Online: https://projectledung.com
 ([docs/changes/README.md](docs/changes/README.md)); `npm run publish:dev` and `npm run publish:public` fold them in
 here under the version they publish, and push the result to main.
 
+## v8.8 — 2026-12-25 16:44 CET
+- Ledung keeps working when an external drive or a project folder stops answering (macOS holding file access, for example): the page opens, and sessions in other folders still get their messages; a session that could not be resumed because of it starts by itself when the folder answers (#840)
+- The page names a folder that isn't answering, since when, and what to do (#840)
+- `not-answering.log` in the user data folder says when a folder, or Ledung itself, stopped answering and when it answered again (#840)
+
 ## v8.7 — 2026-12-25 13:25 CET
 - Waiting for you is aligned left everywhere: an opened question, review or request starts where the list does, and the answer bar lines up with it, with the sidebar shown or hidden (#837)
 
