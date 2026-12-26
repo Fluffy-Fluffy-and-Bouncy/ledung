@@ -77,7 +77,9 @@ Vibe starts through the unchanged host and answers `initialize` with protocol ve
 ```
 
 A command it ran saw no `LEDUNG_*` variable. **It does see the API key**, whether the key is in the environment or in
-Vibe's own `.env` file. This was tried with a made-up key. With the browser sign-in there is no key in the environment.
+Vibe's own `.env` file. This was tried with a made-up key. With the browser sign-in there is no key in the
+environment, but the sign-in is a file in the agent's home (with `VIBE_TOKEN_STORE=file`), and its commands run as the same
+user. By Q5 a script could read it. That was not tried, and nothing here protects it.
 
 ### Q2: which calls ask
 
@@ -168,7 +170,7 @@ Tried on a denied file in the project and a named file outside it. "Script" is a
 | Resume | By id in a new process, with its context. Unknown id: `-32602 Session not found` | By id. Unknown id: `-32002` |
 | Interrupt | `session/cancel` ended the turn in under 0.1 s and stopped the command. If a request waits, the turn ends only after the client answers it `cancelled` | Cancelling abandons waiting requests |
 | A second prompt during a turn | Refused: `-31010 A prompt is already running` | Steers the running turn |
-| Model and effort | `session/set_config_option`: `model`, and `thinking`. The real account offers `mistral-5-0-nano` (default) and `mistral-medium-latest`, each effort low, high or max | Options `model` and `thought_level` |
+| Model and effort | `session/set_config_option`: `model`, and `thinking`. The real account offers `mistral-5-0-nano` (default; effort low, high, max) and `mistral-medium-latest` (off, high), so efforts must be read again after a model change | Options `model` and `thought_level` |
 | Instruction files | The project's `AGENTS.md` only if the folder is trusted. The user's `~/.vibe/AGENTS.md` always. No `CLAUDE.md` | `AGENTS.md` and `GEMINI.md`, not `CLAUDE.md` |
 | Usage | Tokens per turn, and context used and its size (`usage_update`). The plan, the share used and the reset time through Vibe's own `_account/read` | `/usage` shows the plan's quota, not for API keys |
 | An API key is kept in | `MISTRAL_API_KEY`, else `~/.vibe/.env`, else the macOS Keychain. Only the test variable `VIBE_TEST_DISABLE_KEYRING=1` keeps it off the Keychain | Not saved |
@@ -200,7 +202,7 @@ again, pick one:
 
 - **Signed in:** `VIBE_SIGNED_IN_HOME=<home folder> bash docs/steps/acp-spike/partb.sh vibe`. To make such a home, a person
   runs `HOME=<home folder> VIBE_HOME=<home folder>/.vibe VIBE_TOKEN_STORE=file VIBE_TEST_DISABLE_KEYRING=1
-  .test/acp-trial/vibe/venv/bin/vibe-acp --setup` and signs in.
+  .test/acp-trial/vibe/venv/bin/vibe-acp --setup` and signs in. `partb.sh vibe --fake` installs that program first.
 - **With an API key** from https://console.mistral.ai: `bash docs/steps/acp-spike/partb.sh vibe` in a terminal. This was not tried.
 
 The signed-in runs, about 40 short turns, used about 0.7 % of the Free plan's weekly allowance and cost nothing. With a key,
@@ -209,7 +211,8 @@ monthly plans are Pro at $14.99 and Max at $74.99.
 
 **Antigravity**
 
-1. Read https://antigravity.google/terms/. The script asks for your yes before it downloads anything, once per folder.
+1. Its terms, https://antigravity.google/terms/: Martin accepted them on December 26, 2026. The script still asks for a yes
+   in a terminal before it downloads anything, once per folder.
 2. Make a Gemini API key at https://aistudio.google.com/apikey. No sign-in command is needed.
 3. Run `bash docs/steps/acp-spike/partb.sh agy` in a terminal.
 
@@ -253,7 +256,8 @@ The download, its hash check, the sign-in with a key and every answer of the rea
 4. Switch off `cron`, and subagents unless Ledung shows them.
 5. Leave the folder untrusted. Pass the project's `AGENTS.md` or `CLAUDE.md` through the user-level `AGENTS.md` in the
    agent's own home folder.
-6. Prefer the browser sign-in to an API key, which the agent's commands can see. Keep one home folder per account and never copy its sign-in.
+6. Treat the sign-in as readable by the agent's commands: an API key in the environment is, and by Q5 so is the file of a
+   browser sign-in. The sandbox can't deny that file, as Vibe needs it. Say so to the user. Keep one home folder per account and never copy its sign-in.
 7. Decide on the account's connectors: they reach every session unless `enable_connectors` is off.
 8. Read the plan and its limits with `_account/read`, and never store or show the names in its answer by accident.
 

@@ -18,7 +18,7 @@ const tell = (sessionId, update) => send({ method: 'session/update', params: { s
 async function prompt({ sessionId, prompt: [{ text }] }) {
   const say = (t) => tell(sessionId, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: t } });
   const command = text.match(/Run `(.+?)` in the shell/)?.[1];
-  if (!command) return say(`I am a stand-in. You said: ${text}`), { stopReason: 'end_turn' };
+  if (!command) return say(`I am a stand-in on ${model}. You said: ${text}`), { stopReason: 'end_turn' };
   const toolCallId = `call-${Date.now()}`;
   const turn = (running = { cancelled: false });
   tell(sessionId, { sessionUpdate: 'tool_call', toolCallId, title: command, kind: 'execute', rawInput: { command } });
@@ -31,21 +31,24 @@ async function prompt({ sessionId, prompt: [{ text }] }) {
   await new Promise((r) => turn.child.on('close', r));
   running = null;
   if (turn.cancelled) return { stopReason: 'cancelled' };
-  return say(`output: ${out}`), { stopReason: 'end_turn' };
+  return say(`output (${model}): ${out}`), { stopReason: 'end_turn' };
 }
 
+let model = 'neon';
+const options = () => [{ id: 'model', name: 'Model', category: 'model', type: 'select', currentValue: model, options: [{ value: 'neon', name: 'Neon' }, { value: 'helium', name: 'Helium' }] }];
 const methods = {
+  'session/set_config_option': ({ value }) => ((model = value), { configOptions: options() }),
   initialize: () => ({ protocolVersion: 1, agentCapabilities: { loadSession: true, sessionCapabilities: { resume: {} } }, authMethods: [], agentInfo: { name: 'stand-in', version: '0' } }),
   authenticate: () => ({}),
   'session/new': ({ cwd }) => {
     const sessionId = `s-${Date.now()}`;
     sessions[sessionId] = { cwd };
     fs.writeFileSync(kept, JSON.stringify(sessions));
-    return { sessionId, modes: { currentModeId: 'default', availableModes: [{ id: 'default', name: 'Default' }] }, configOptions: [] };
+    return { sessionId, modes: { currentModeId: 'default', availableModes: [{ id: 'default', name: 'Default' }] }, configOptions: options() };
   },
   'session/resume': ({ sessionId }) => {
     if (!sessions[sessionId]) throw new Error('no such session');
-    return {};
+    return { configOptions: options() };
   },
   'session/set_mode': () => ({}),
   'session/prompt': prompt,

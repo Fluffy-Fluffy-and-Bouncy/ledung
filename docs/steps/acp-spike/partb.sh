@@ -76,8 +76,8 @@ export SPIKE_DIR=$at/runs
 case "$agent ${1:-}" in
   "vibe --fake") install_vibe ;;
   vibe\ *) if [ -n "${VIBE_SIGNED_IN_HOME:-}" ]; then
-      [ -d "$VIBE_SIGNED_IN_HOME/.vibe" ] || die "No .vibe folder in $VIBE_SIGNED_IN_HOME. Sign in there first; acp-spike.md says how."
       install_vibe
+      [ -d "$VIBE_SIGNED_IN_HOME/.vibe" ] || die "No .vibe folder in $VIBE_SIGNED_IN_HOME. Sign in there first; acp-spike.md says how."
     else key MISTRAL_API_KEY "Make a key at https://console.mistral.ai (API Keys)."; install_vibe
     fi ;;
   "agy --stand-in") shift; mkdir -p "$at/stand-in"

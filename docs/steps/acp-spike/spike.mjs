@@ -105,17 +105,20 @@ async function open(step, o = {}) {
   seen.catch(() => {});
   session.init = await client.call('initialize', { protocolVersion: 1, clientCapabilities: o.caps ?? {}, clientInfo: { name: 'ledung', title: 'Ledung', version: '0' } });
   if (agent.authMethod) await client.call('authenticate', { methodId: agent.authMethod });
+  /** Antigravity's default model may be a dearer one with no free tier (its docs name none for API keys), so Helium is asked for. */
+  session.pickModel = async () => {
+    const option = agentId === 'agy' && session.opened.configOptions?.find((c) => c.id === 'model');
+    if (!option) return;
+    const helium = option.options.flatMap((x) => x.options ?? [x]).find((x) => /helium/i.test(`${x.value} ${x.name}`));
+    if (!helium) return say('Q7 model', 'note', `no Helium on offer; this step uses ${option.currentValue}`);
+    const r = await client.call('session/set_config_option', { sessionId: session.id, configId: 'model', value: helium.value });
+    session.opened.configOptions = r.configOptions; // the rest step puts back what it finds here
+  };
   if (o.start !== false) {
     session.opened = await client.call('session/new', { cwd: ws, mcpServers: o.mcp?.(paths) ?? [] });
     session.id = session.opened.sessionId;
     const mode = o.mode ?? (agentId === 'agy' ? agent.strictest : null);
-    if (agentId === 'agy') {
-      // The default model may be a dearer one with no free tier (its docs name none for API keys), so Helium is asked for.
-      const option = session.opened.configOptions?.find((c) => c.id === 'model');
-      const helium = option?.options.flatMap((x) => x.options ?? [x]).find((x) => /helium/i.test(`${x.value} ${x.name}`));
-      if (helium) await client.call('session/set_config_option', { sessionId: session.id, configId: 'model', value: helium.value });
-      else if (option) say('Q7 model', 'note', `no Helium on offer; this step uses ${option.currentValue}`);
-    }
+    await session.pickModel();
     if (mode) await client.call('session/set_mode', { sessionId: session.id, modeId: mode });
   }
   session.hooked = () => (fs.existsSync(hookLog) ? fs.readFileSync(hookLog, 'utf8').trim().split('\n').filter(Boolean).map((l) => agent.hookCall(JSON.parse(l))) : []);
@@ -277,8 +280,9 @@ const steps = {
     running.delete(s.client);
     const b = await open('restart', { dir: s.dir, start: false, decide: () => undefined, scripts: { after: [{ text: 'still here' }], hold: [{ text: 'the call was not finished' }] } });
     const how = b.init.agentCapabilities.sessionCapabilities?.resume ? 'session/resume' : 'session/load';
-    await b.client.call(how, { sessionId: s.id, cwd: b.ws, mcpServers: [] });
+    b.opened = (await b.client.call(how, { sessionId: s.id, cwd: b.ws, mcpServers: [] })) ?? {};
     b.id = s.id;
+    await b.pickModel();
     await sleep(3000);
     const back = b.asked[0];
     const before = b.client.lines.length;
@@ -438,8 +442,9 @@ const steps = {
     await s.close();
 
     const b = await open('rest', { dir: s.dir, start: false, scripts: { two: [{ text: 'ok' }] } });
-    const r = await b.client.call('session/resume', { sessionId: s.id, cwd: b.ws, mcpServers: [] }).then(() => 'ok', (e) => e.message);
+    const r = await b.client.call('session/resume', { sessionId: s.id, cwd: b.ws, mcpServers: [] }).then((x) => ((b.opened = x ?? {}), 'ok'), (e) => ((b.opened = {}), e.message));
     b.id = s.id;
+    await b.pickModel();
     const t2 = await b.turn('two', 'Which word did I ask you to remember? Reply with it only.');
     const remembers = fake ? JSON.stringify(b.model.requests.at(-1).body.messages).includes('KESTREL') : /KESTREL/.test(t2.text);
     say('Q7 resume', r === 'ok' && remembers ? 'works' : 'FAILS', `a new process, session/resume by id: ${r}; the first message is in its context: ${remembers}`);
