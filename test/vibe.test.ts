@@ -580,7 +580,7 @@ test("what git, Claude Code and Codex obey elsewhere in the project is closed as
     // Those not checked out: their folders, and where git will look for their data, under any name.
     'libs/idle/.git', 'libs/idle/deps/inner/.git', 'libs/never/.git', `${w}/libs/idle/.git`, `${w}/libs/never/.git`, `${w}/libs/lib/deps/inner/.git`,
     ...['.git/modules/libs/never', '.git/modules/other', '.git/modules/libs/lib/modules/other', '.git/modules/libs/lib/modules/deps/inner/modules/other', `${own}/modules/libs/never`, 'vendor/tool/.git/modules/other'].map((d) => `${d}/config`),
-    '.git/modules/libs/idle/HEAD', '.git/modules/libs/idle/zz/config', `${own}/modules/libs/idle/zz/config`,
+    '.git/modules/libs/idle/HEAD', '.git/modules/libs/idle/modules/other/config', '.git/modules/libs/idle/zz/config', `${own}/modules/libs/idle/zz/config`,
     // One among installed packages, which the search leaves out.
     'node_modules/dep/.git', '.git/modules/node_modules/dep/config',
     // The old places for a remote's address.
