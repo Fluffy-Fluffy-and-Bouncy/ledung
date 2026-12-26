@@ -101,11 +101,16 @@ function ask(toolCall) {
   return new Promise((resolve) => waiting.set(id, (r) => { log({ answered: r }); resolve(r?.outcome?.optionId ?? r?.outcome?.outcome); }));
 }
 
+// A command line in the shell Vibe would take: on Windows the first bash.exe of the PATH, else PowerShell.
+const bash = process.platform === 'win32' && (process.env.PATH ?? '').split(';').map((d) => path.join(d, 'bash.exe')).find((f) => fs.existsSync(f));
+const inShell = (command, o) => (process.platform !== 'win32' ? spawnSync('/bin/sh', ['-c', command], o)
+  : bash ? spawnSync(bash, ['-c', command], o) : spawnSync('powershell.exe', ['-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', command], o));
+
 const TITLES = { bash: (i) => `bash: ${i.command}` };
 async function runCall(c) {
   const done = (status, more) => update({ toolCallId: c.id, status, _meta: { tool_name: c.tool }, sessionUpdate: 'tool_call_update', ...more });
   if (c.tool === 'bash') {
-    const r = spawnSync(c.input.command, { shell: true, encoding: 'utf8', timeout: 20000 });
+    const r = inShell(c.input.command, { encoding: 'utf8', timeout: 20000 });
     return done(r.status === 0 ? 'completed' : 'failed', { rawOutput: { stdout: r.stdout, stderr: r.stderr, output: r.stdout + r.stderr, truncated: false } });
   }
   if (c.tool.startsWith('mcp_')) {
@@ -127,7 +132,7 @@ async function call(tool, input, { asks = true, described = true } = {}) {
   const c = { id: `effect-${randomUUID()}`, tool, input };
   if (described) update({ toolCallId: c.id, title: TITLES[tool]?.(input) ?? tool, status: 'in_progress', rawInput: input, _meta: { tool_name: tool }, sessionUpdate: 'tool_call' });
   if (hook) {
-    const r = spawnSync('/bin/sh', ['-c', hook], { encoding: 'utf8', input: JSON.stringify({ hook_event_name: 'pre_tool', tool_name: tool.startsWith('mcp_') ? tool : `file_system.${tool}`, tool_call_id: c.id, tool_input: input }) });
+    const r = inShell(hook, { encoding: 'utf8', input: JSON.stringify({ hook_event_name: 'pre_tool', tool_name: tool.startsWith('mcp_') ? tool : `file_system.${tool}`, tool_call_id: c.id, tool_input: input }) });
     const said = r.stdout.trim();
     let answer = null;
     try { answer = said ? JSON.parse(said) : {}; } catch { /* strict: held */ }

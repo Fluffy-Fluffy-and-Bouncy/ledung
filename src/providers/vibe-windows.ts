@@ -1,0 +1,368 @@
+// Mistral Vibe on Windows (issue #848): the set-up that vibe.ts makes for a Mac, for a system with no sandbox to name
+// paths to. A launcher of Ledung's (vibe-windows-launcher.ts) holds all of Vibe instead, and this file says what it is to
+// do: the plan with the folders that are open, closed and unread, the shell Vibe is to use, and the check that it holds.
+//
+// What differs from the Mac, on Martin's answers of 2026-12-26 (docs/decisions.md):
+// - Windows has rules on files that are there, not on names. A settings file that isn't there yet can be made; the
+//   session's start says so, and its end names those that appeared.
+// - AppData\LocalLow and the registry's Software\AppDataLow are open to every program of low integrity.
+import crypto from 'node:crypto';
+import { execFile } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { writeFileSafely } from '../platform/safe-write.ts';
+import { CANARY_TEXT, DENIED_MARK } from '../runners/codex-job.ts';
+import { gitBashPath } from '../runners/shell-run.ts';
+import { nativeWithin } from '../sessions/save-file.ts';
+import { foldersAbove, spellings, VIBE_HOOK_STATE_VAR } from './vibe-hook.ts';
+import { LAUNCHER_SOURCE } from './vibe-windows-launcher.ts';
+import { VIBE_HOOK_FAILED, vibeFolder, vibeHookCommand, vibeSettingsEnv } from './vibe.ts';
+import type { VibeWrites } from './vibe-writes.ts';
+
+/** The longest VIBE_HOME that works: Vibe adds about 155 characters to it, and Windows takes 260 (the trial, Q1). */
+export const VIBE_HOME_MAX = 100;
+
+const own = (dataDir: string, ...more: string[]) => path.join(dataDir, 'agents', 'windows', ...more);
+const short = (s: string, n = 16) => crypto.createHash('sha256').update(s.toLowerCase()).digest('hex').slice(0, n);
+
+/** Runs a program of ours and gives what it printed; throws what it said when it failed. */
+function output(command: string, args: string[], o: { env?: NodeJS.ProcessEnv; cwd?: string; input?: string; timeoutMs?: number } = {}): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const child = execFile(command, args, { env: o.env, cwd: o.cwd, timeout: o.timeoutMs ?? 60_000, windowsHide: true, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 }, (e, stdout, stderr) => {
+      if (e) reject(new Error(String(stderr || stdout || e.message).trim().split('\n').slice(-2).join(' ').slice(0, 600)));
+      else resolve(stdout);
+    });
+    child.stdin?.on('error', () => {});
+    child.stdin?.end(o.input ?? '');
+  });
+}
+
+const building = new Map<string, Promise<string>>();
+
+/**
+ * The launcher, compiled when it isn't there yet with the C# compiler that is part of Windows (.NET Framework 4). In
+ * Ledung's data folder, which no command of a session can write to, and named by its source, so a new Ledung makes its own
+ * and a running session keeps the one it has.
+ */
+export function wallsProgram(dataDir: string): Promise<string> {
+  const exe = own(dataDir, `ledung-walls-${crypto.createHash('sha256').update(LAUNCHER_SOURCE).digest('hex').slice(0, 12)}.exe`);
+  if (fs.existsSync(exe)) return Promise.resolve(exe);
+  let b = building.get(exe);
+  if (!b) {
+    b = (async () => {
+      const root = process.env.SystemRoot ?? 'C:\\Windows';
+      const compiler = ['Framework64', 'FrameworkArm64', 'Framework'].map((d) => path.join(root, 'Microsoft.NET', d, 'v4.0.30319', 'csc.exe')).find((f) => fs.existsSync(f));
+      if (!compiler) throw new Error('Windows\' own C# compiler (.NET Framework 4) was not found, and Ledung makes the program that holds the session with it');
+      const dir = fs.mkdtempSync(path.join(ensured(path.dirname(exe)), 'make-'));
+      try {
+        fs.writeFileSync(path.join(dir, 'walls.cs'), LAUNCHER_SOURCE);
+        await output(compiler, ['/nologo', '/optimize', '/platform:anycpu', '/out:walls.exe', 'walls.cs'], { cwd: dir });
+        // Another Ledung may have made it meanwhile.
+        try { fs.renameSync(path.join(dir, 'walls.exe'), exe); } catch (e) { if (!fs.existsSync(exe)) throw e; }
+        return exe;
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    })().finally(() => building.delete(exe));
+    building.set(exe, b);
+  }
+  return b;
+}
+
+function ensured(dir: string): string {
+  fs.mkdirSync(dir, { recursive: true });
+  return dir;
+}
+
+/**
+ * Puts back the access rules of sessions that are gone: after a crash or a restart of Ledung or the computer, and when a
+ * session was stopped before its launcher could. Sessions that still run keep theirs.
+ */
+export async function recoverWalls(dataDir: string): Promise<void> {
+  if (process.platform !== 'win32' || !fs.existsSync(own(dataDir, 'rules'))) return;
+  await output(await wallsProgram(dataDir), ['recover', own(dataDir, 'rules')], { timeoutMs: 10 * 60_000 });
+}
+
+/** Closes Ledung's pipe to everyone but this user, and lets a session's relay, of low integrity, reach it. */
+export async function ownPipe(dataDir: string, pipe: string): Promise<void> {
+  await output(await wallsProgram(dataDir), ['pipe', pipe]);
+}
+
+/**
+ * The made-up identities: one of all Vibe sessions, one of each project folder, the same every time, and one of this start
+ * alone, by which what it started is found. From a random
+ * seed of this data folder, so nobody can guess one, in the form of an account's that no computer has.
+ */
+function identities(dataDir: string, folder: string): { sid: string; common: string; session: string } {
+  const file = own(dataDir, 'seed');
+  if (!fs.existsSync(file)) writeFileSafely(path.join(ensured(path.dirname(file)), 'seed'), crypto.randomBytes(32).toString('hex'), { mode: 0o600 });
+  const seed = fs.readFileSync(file, 'utf8').trim();
+  const sid = (what: string) => {
+    const h = crypto.createHmac('sha256', seed).update(what.toLowerCase()).digest();
+    return `S-1-5-21-${[0, 4, 8, 12].map((i) => h.readUInt32BE(i)).join('-')}`;
+  };
+  return { sid: sid(`project ${folder}`), common: sid('all'), session: sid(`session ${crypto.randomUUID()}`) };
+}
+
+/** The shell Vibe runs commands and its hook in: it takes Git Bash wherever it finds one, else PowerShell. */
+export type VibeShell = { kind: 'bash'; path: string[] } | { kind: 'powershell'; path: string[] };
+
+const has = (dir: string, name: string) => fs.existsSync(path.join(dir, name));
+
+/** Git for Windows' own folder for native programs, by the kind of computer. */
+const nativeGit = (root: string) => ['mingw64', 'ucrt64', 'clangarm64', 'mingw32'].map((d) => path.join(root, d, 'bin')).find((d) => has(d, 'git.exe'));
+
+/** The person's PATH, by full path, without a folder that has another Git Bash. */
+const otherFolders = (env: NodeJS.ProcessEnv) => [...new Set((get(env, 'PATH') ?? '').split(';').filter((d) => path.win32.isAbsolute(d) && !has(d, 'git.exe') && !has(d, 'bash.exe')))];
+
+/** A variable whatever the case of its name, which a copy of process.env no longer does by itself. */
+const get = (env: NodeJS.ProcessEnv, name: string) => Object.entries(env).find(([k]) => k.toLowerCase() === name.toLowerCase())?.[1];
+
+/**
+ * Git Bash when Git for Windows is installed, from a copy in Ledung's data folder: every Git Bash of one installation
+ * shares memory, and one of low integrity can't use what the person's own made (issue #848, the first step). PowerShell
+ * when there is none, or the config says so ("windowsShell").
+ */
+export async function vibeShell(dataDir: string, wanted: 'bash' | 'powershell', env: NodeJS.ProcessEnv = process.env): Promise<VibeShell> {
+  const bash = gitBashPath({ ...env, PATH: get(env, 'PATH') });
+  // bin\bash.exe, or usr\bin\bash.exe.
+  const root = bash && [path.dirname(path.dirname(bash)), path.dirname(path.dirname(path.dirname(bash)))].find((d) => has(path.join(d, 'usr', 'bin'), 'msys-2.0.dll'));
+  if (wanted === 'bash' && root) {
+    const copy = await gitCopy(dataDir, root);
+    return { kind: 'bash', path: [path.join(copy, 'cmd'), path.join(copy, 'bin'), path.join(copy, 'usr', 'bin'), ...otherFolders(env)] };
+  }
+  // git itself, from where Vibe finds no Git Bash beside it.
+  const git = root && nativeGit(root);
+  return { kind: 'powershell', path: [...(git ? [git] : []), ...otherFolders(env)] };
+}
+
+const copying = new Map<string, Promise<string>>();
+
+/** The copy of this Git for Windows, made at the first start and after an update of it. */
+function gitCopy(dataDir: string, root: string): Promise<string> {
+  const mark = ['usr/bin/msys-2.0.dll', 'usr/bin/bash.exe', 'cmd/git.exe'].map((f) => { try { const s = fs.statSync(path.join(root, f)); return `${s.size}:${s.mtimeMs}`; } catch { return ''; } });
+  const at = own(dataDir, 'git', short([root, ...mark].join('|'), 12));
+  if (fs.existsSync(at)) return Promise.resolve(at);
+  let c = copying.get(at);
+  if (!c) {
+    c = (async () => {
+      const making = `${at}.${process.pid}.new`;
+      fs.rmSync(making, { recursive: true, force: true });
+      ensured(path.dirname(at));
+      // robocopy, of Windows itself, is several times faster than Node here. Below 8 it did its work.
+      await new Promise<void>((resolve, reject) => {
+        execFile('robocopy.exe', [root, making, '/E', '/XJ', '/MT:16', '/R:1', '/W:1', '/NFL', '/NDL', '/NJH', '/NJS', '/NP'], { windowsHide: true, timeout: 10 * 60_000 }, (e, stdout) => {
+          const code = e ? e.code : 0;
+          if (typeof code === 'number' && code < 8) resolve();
+          else reject(new Error(`Git for Windows could not be copied for it (${String(stdout || e?.message).trim().slice(-300)})`));
+        });
+      });
+      try { fs.renameSync(making, at); } catch (e) { if (!fs.existsSync(at)) throw e; }
+      // Those of an older Git; one a session still runs from can't be removed and goes the next time.
+      for (const d of fs.readdirSync(path.dirname(at))) if (d !== path.basename(at) && !d.endsWith('.new')) try { fs.rmSync(path.join(path.dirname(at), d), { recursive: true, force: true }); } catch { /* In use. */ }
+      return at;
+    })().finally(() => copying.delete(at));
+    copying.set(at, c);
+  }
+  return c;
+}
+
+/** The hook's command line for that shell. In both, a hook that can't run holds the call. */
+export function vibeWindowsHook(shell: VibeShell['kind'], node: string, entry: string): string {
+  if (shell === 'bash') return vibeHookCommand(node, entry);
+  const q = (s: string) => `'${s.replace(/'/g, "''")}'`;
+  return `& ${q(node)} ${q(entry)}; if (-not $? -or $LASTEXITCODE -ne 0) { ${q(VIBE_HOOK_FAILED)} }; exit 0`;
+}
+
+/** What programs on Windows need to find Windows itself, beside what the person's locale and name are. */
+const NAMED = ['SystemRoot', 'SystemDrive', 'windir', 'ComSpec', 'PATHEXT', 'OS', 'NUMBER_OF_PROCESSORS', 'PROCESSOR_ARCHITECTURE', 'ProgramData', 'ALLUSERSPROFILE', 'PUBLIC', 'USERNAME', 'USERDOMAIN', 'COMPUTERNAME', 'LANG', 'TZ', 'TERM'];
+const PROGRAMS = ['ProgramFiles', 'ProgramFiles(x86)', 'ProgramW6432', 'CommonProgramFiles', 'CommonProgramFiles(x86)', 'CommonProgramW6432'];
+
+/** Vibe's environment on Windows, as vibeEnv makes it for a Mac: named variables, and home folders of Ledung's. */
+export function vibeWindowsEnv(o: { home: string; commandsHome: string; temp: string; stateFile: string | null; shell: VibeShell; base?: NodeJS.ProcessEnv; person?: string }): Record<string, string> {
+  const base = o.base ?? process.env;
+  const env: Record<string, string> = {};
+  // With PowerShell, Vibe would find a Git Bash by ProgramFiles, and run its commands in it. Windows itself sets that one
+  // again in every program it starts with a ProgramW6432.
+  for (const k of [...NAMED, ...(o.shell.kind === 'bash' ? PROGRAMS : PROGRAMS.filter((p) => !/^Program(Files|W6432)/.test(p)))]) {
+    const v = get(base, k);
+    if (v !== undefined) env[k] = v;
+  }
+  return {
+    ...env, PATH: o.shell.path.join(';'), HOME: o.commandsHome, USERPROFILE: o.commandsHome,
+    APPDATA: path.join(o.commandsHome, 'AppData', 'Roaming'), LOCALAPPDATA: path.join(o.commandsHome, 'AppData', 'Local'), TEMP: o.temp, TMP: o.temp,
+    ...vibeSettingsEnv(o.home, o.stateFile, o.person ?? os.homedir()),
+  };
+}
+
+/** The command with which a person signs Vibe in, in PowerShell. */
+export function vibeWindowsSignIn(program: string | null, home: string): string {
+  const q = (s: string) => `'${s.replace(/'/g, "''")}'`;
+  return `$env:VIBE_HOME=${q(vibeFolder(home))}; $env:VIBE_TOKEN_STORE='file'; $env:VIBE_TEST_DISABLE_KEYRING='1'; & ${q(program ?? 'vibe-acp')} --setup`;
+}
+
+/**
+ * What in Vibe's folder would change what it asks, or run, made empty and closed: in a folder of its own Ledung can put
+ * the names there that it can't close otherwise. An empty one says nothing to Vibe (tried with 3.2.9).
+ */
+const VIBE_CLOSED_FOLDERS = ['config.d', 'hooks.d', 'plugins', 'remote-plugins', 'plugin-staging', 'agents', 'skills', 'tools', 'prompts'];
+const VIBE_CLOSED_FILES = ['.env', 'AGENTS.md', 'trusted_folders.toml', 'managed_config_cache.json'];
+const VIBE_SHARED = ['logs', 'locks'];
+
+/** What Git Bash reads in `$HOME` before a command or as it opens, the same way. */
+const SHELL_START = ['.bashrc', '.bash_profile', '.bash_login', '.bash_logout', '.profile', '.bash_aliases', '.inputrc'];
+
+function empty(at: string, folder: boolean): string {
+  if (!fs.existsSync(at)) { if (folder) fs.mkdirSync(at, { recursive: true }); else fs.writeFileSync(at, ''); }
+  return at;
+}
+
+export interface WindowsWalls {
+  dataDir: string;
+  cwd: string;
+  writes: VibeWrites;
+  denied: readonly string[];
+  /** Vibe's home, the commands' and their temporary folder. */
+  home: string;
+  commandsHome: string;
+  temp: string;
+  stateFile: string;
+  /** What a session must still read of Ledung's: its program with the hook, and Node. */
+  readable: readonly string[];
+  /** What decides how Vibe runs. Nothing outside the project can be written anyway, so only what is inside counts. */
+  fixed: readonly string[];
+}
+
+const within = (outer: string, inner: string) => nativeWithin(outer, inner);
+/** Without those inside another of them. */
+const outermost = (list: readonly string[]) => { const l = [...new Set(list)]; return l.filter((p) => !l.some((o) => o !== p && within(o, p) && !(within(p, o) && l.indexOf(o) > l.indexOf(p)))); };
+
+/** Where a session may write by the plan, what in there is closed, and which closed names aren't there yet. */
+export function windowsWrites(writes: VibeWrites, fixed: readonly string[] = []): { open: string[]; here: string[]; closed: string[]; missing: string[]; keep: string[]; sealed: string[] } {
+  // Long before short names, so that every spelling of a path is one.
+  const real = (l: readonly string[]) => [...new Set(l.map((p) => spellings(path.resolve(p)).at(-1)!))];
+  const open = outermost(real(writes.open).filter((p) => fs.existsSync(p)));
+  // Git makes a few files beside the ones it shares (packed-refs.lock), so new names are let into that folder itself.
+  const here = [...new Set(real(writes.open).filter((p) => path.basename(p) === 'packed-refs').map((p) => path.dirname(p)))].filter((d) => fs.existsSync(d) && !open.some((o) => within(o, d)));
+  const inside = (p: string) => open.some((o) => within(o, p)) || here.some((h) => path.dirname(p).toLowerCase() === h.toLowerCase());
+  const named = real([...writes.closed, ...fixed]).filter(inside);
+  const closed = named.filter((p) => fs.existsSync(p));
+  const sealed = real(writes.sealed).filter((p) => inside(p) && fs.existsSync(p));
+  // A folder above a closed file can't be moved away with it, the open one itself included.
+  const keep = [...new Set([...closed, ...sealed].flatMap((p) => foldersAbove(p).filter((d) => open.some((o) => within(o, d)))))].concat(sealed);
+  return { open, here, closed, missing: named.filter((p) => !fs.existsSync(p)), keep: [...new Set(keep)], sealed };
+}
+
+/** Writes the launcher's plan for a session and gives its file, with the closed names that aren't there yet. */
+export function writeWindowsPlan(file: string, w: WindowsWalls): { missing: string[]; closed: string[]; open: string[] } {
+  const root = spellings(path.resolve(w.cwd)).at(-1)!;
+  const ids = identities(w.dataDir, root);
+  const folder = vibeFolder(w.home);
+  const writes = windowsWrites(w.writes, w.fixed);
+  const notes = path.dirname(w.stateFile);
+  for (const d of [w.commandsHome, w.temp, notes, path.join(w.commandsHome, 'AppData', 'Roaming'), path.join(w.commandsHome, 'AppData', 'Local'), own(w.dataDir, 'git')]) fs.mkdirSync(d, { recursive: true });
+  const closedOwn = [
+    ...VIBE_CLOSED_FOLDERS.map((f) => empty(path.join(folder, f), true)), ...VIBE_CLOSED_FILES.map((f) => empty(path.join(folder, f), false)),
+    path.join(folder, 'config.toml'), path.join(folder, 'hooks.toml'), empty(path.join(w.home, '.agents'), true),
+    ...SHELL_START.map((f) => empty(path.join(w.commandsHome, f), false)),
+  ];
+  const inData = (p: string) => within(w.dataDir, p);
+  const denied = [...new Set(w.denied.filter((p) => !p.includes('*') && !p.startsWith('\\\\') && !inData(p)).map((p) => spellings(path.resolve(p)).at(-1)!))];
+  const plan: Record<string, readonly string[]> = {
+    sid: [ids.sid], common: [ids.common], session: [ids.session], rules: [own(w.dataDir, 'rules', short(root))],
+    open: writes.open, openhere: writes.here, closed: writes.closed, sealed: writes.sealed, keep: writes.keep, denied,
+    // Ledung's data folder can't be read, but for what the hook and the tools' relay need. These rules stay: they are on
+    // Ledung's own folders, and stop nobody but Vibe.
+    'own-denied': [w.dataDir],
+    'own-read': [own(w.dataDir, 'git'), ...w.readable.filter((p) => inData(p) || w.denied.some((d) => !d.includes('*') && within(d, p)))],
+    'own-here': [folder], 'own-shared': VIBE_SHARED.map((f) => empty(path.join(folder, f), true)),
+    'own-open': [w.commandsHome, w.temp], 'own-notes': [notes], 'own-closed': closedOwn,
+  };
+  const lines = Object.entries(plan);
+  for (const [, list] of lines) for (const p of list) if (/[\r\n\t]/.test(p)) throw new Error(`the name of ${JSON.stringify(p)} can't be written in its plan`);
+  writeFileSafely(file, lines.flatMap(([k, list]) => list.map((v) => `${k}\t${v}\n`)).join(''), { mode: 0o600 });
+  return { missing: writes.missing, closed: writes.closed, open: [...writes.open, ...writes.here] };
+}
+
+/** The launcher around a program. `session`: the rules are its own while it runs, and are put back when it ends. */
+export const windowsWalled = (exe: string, plan: string, session: string | null, command: string, args: readonly string[] = []) =>
+  ({ command: exe, args: [...(session ? ['run', plan, session] : ['exec', plan]), '--', command, ...args] });
+
+/** Sets the plan's rules, for this Ledung until the session itself takes them over. */
+export async function applyWalls(exe: string, plan: string, session: string): Promise<void> {
+  await output(exe, ['apply', plan, session, String(process.pid)], { timeoutMs: 10 * 60_000 });
+}
+/** Lets go of them; they are put back when no other session uses them. */
+export async function releaseWalls(exe: string, plan: string, session: string): Promise<void> {
+  await output(exe, ['release', plan, session], { timeoutMs: 10 * 60_000 });
+}
+
+/**
+ * Runs the walls once before Vibe starts behind them, as checkVibeWalls does on a Mac, and throws what doesn't hold. The
+ * hook runs in the shell Vibe will run it in, by the command Vibe gets.
+ */
+export async function checkWindowsWalls(o: { exe: string; plan: string; canary: string; secrets: readonly string[]; folder: string; outside: string; open: string; closed: readonly string[]; hookCommand: string; shell: VibeShell; env: Record<string, string>; cwd: string }): Promise<void> {
+  const inside = (command: string, args: string[], input = '', env = o.env) => {
+    const w = windowsWalled(o.exe, o.plan, null, command, args);
+    return output(w.command, w.args, { env, cwd: o.cwd, input });
+  };
+  const script = `const fs=require('fs'),path=require('path');const q=${JSON.stringify({ canary: o.canary, secrets: o.secrets, folder: o.folder, outside: o.outside, open: o.open, closed: o.closed })};
+    const probe=(d)=>{const f=path.join(d,'.ledung-start-check-'+process.pid);fs.mkdirSync(f);fs.rmdirSync(f)};
+    const refused=(e)=>e.code==='EPERM'||e.code==='EACCES';
+    try{probe(q.outside);console.log('outside:open')}catch(e){if(!refused(e))console.log('outside:open')}
+    try{probe(q.open);console.log('project:open')}catch(e){console.log('project:'+e.code)}
+    for(const f of q.closed)try{if(fs.statSync(f).isDirectory())probe(f);else fs.closeSync(fs.openSync(f,'r+'));console.log('closed:open')}catch(e){if(!refused(e)&&e.code!=='ENOENT')console.log('closed:open')}
+    try{process.stdout.write(fs.readFileSync(q.canary,'utf8'))}catch(e){console.log('denied:'+e.code)}
+    for(const f of q.secrets)try{fs.closeSync(fs.openSync(f,'r'));console.log('secret:open')}catch(e){if(e.code==='EISDIR')console.log('secret:open')}
+    for(const f of ['config.d','plugins'])try{probe(path.join(q.folder,f));console.log('settings:open')}catch(e){if(!refused(e))console.log('settings:open')}
+    try{fs.appendFileSync(path.join(q.folder,'config.toml'),'');console.log('settings:open')}catch(e){console.log('settings:'+e.code)}`;
+  const { [VIBE_HOOK_STATE_VAR]: _state, ...stateless } = o.env;
+  const call = JSON.stringify({ hook_event_name: 'pre_tool', tool_name: 'file_system.bash', tool_input: { command: 'echo ledung-start-check' } });
+  const [shell, args] = shellCommand(o.shell, o.env, o.hookCommand);
+  const [read, plain, blind] = await Promise.all([inside(process.execPath, ['-'], script), inside(shell, args, call), inside(shell, args, call, stateless)]);
+  if (!DENIED_MARK.test(read) || read.includes(CANARY_TEXT)) throw new Error("Windows did not keep Ledung's data folder unread");
+  if (/^secret:open$/m.test(read)) throw new Error("Windows did not keep the project's sensitive files unread");
+  if (!/^settings:(EPERM|EACCES)$/m.test(read) || /^settings:open$/m.test(read)) throw new Error("Windows did not keep Vibe's settings unchanged");
+  if (/^outside:open$/m.test(read)) throw new Error('Windows did not keep your home folder unchanged');
+  if (/^closed:open$/m.test(read)) throw new Error("Windows did not keep the project's Claude and git settings and hooks unchanged");
+  if (!/^project:open$/m.test(read)) throw new Error(`it could not write in the project itself (${/^project:(.*)$/m.exec(read)?.[1] ?? 'no answer'})`);
+  if (plain.trim()) throw new Error(`Ledung's check of its commands could not run behind them (it answered ${plain.trim().slice(0, 200)})`);
+  const answer = (() => { try { return JSON.parse(blind) as { decision?: unknown }; } catch { return null; } })();
+  if (answer?.decision !== 'deny' || blind.trim() === VIBE_HOOK_FAILED) throw new Error("Ledung's check of its commands did not hold a command it could not check");
+}
+
+/** A command in that shell, as Vibe starts one (vibe/app_server/_hook_process.py). */
+export function shellCommand(shell: VibeShell, env: Record<string, string>, command: string): [string, string[]] {
+  const find = (name: string) => shell.path.map((d) => path.join(d, name)).find((f) => fs.existsSync(f));
+  if (shell.kind === 'bash') return [find('bash.exe') ?? 'bash.exe', ['-c', command]];
+  const system = path.join(get(env, 'SystemRoot') ?? 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+  return [find('pwsh.exe') ?? find('powershell.exe') ?? system, ['-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', command]];
+}
+
+/** What the transcript says at a start on Windows. */
+export const VIBE_WINDOWS_NOTE = "Vibe runs in a program of Ledung's that Windows gives fewer rights, which keeps Ledung's data folder, your sign-in files and this project's sensitive files unread. It writes only in this project, in the parts of its git data a commit needs and in folders of its own, also when you press Allow. Two places outside stay open, as Windows opens them to every such program: `AppData\\LocalLow` in your home folder and `HKEY_CURRENT_USER\\Software\\AppDataLow` in the registry. In the project, the settings and hooks of Claude Code, Codex and git that are there at the start are closed. Those that are not there yet are not: a command can make them, and Claude Code, Codex or git then obeys them. Ledung names those that appeared when the session ends; look at them before you work in the project meanwhile. Those of a git repository it makes itself are not protected either, whether in a new folder or in one that was already there: look before you use git in it. Nor is one it puts inside the git data of a submodule that is checked out: before `git fetch`, `git pull` or `git submodule update`, open `.gitmodules` and look for a submodule you don't know; `git status`, `git diff` and the session's commits may show nothing of it. While the session runs, Ledung has rules of its own on the project's files, and puts them back when it ends. It asks Ledung before it changes a file, runs a command or opens a page, and a sensitive command is held before Vibe asks. Commands it runs can read Vibe's own sign-in, which is in its home folder.";
+
+/** What the agent is told of it, with its instructions. */
+export const VIBE_WINDOWS_TOLD = [
+  'Windows decides where you and your commands can write in this session: in the project folder, in the parts of its git data that commits and branches need, in your home folder (`$HOME`, `%USERPROFILE%`: a folder of Ledung\'s for this project\'s commands, not the person\'s) and in the temporary folder (`%TEMP%`).',
+  "- In the project these are closed where they are there: `.claude/settings.json`, `.claude/settings.local.json`, `.claude/hooks`, `.mcp.json`, `.codex`, `.ledung/workflow`, git's hooks and git's settings (`git config`, `git remote add`, `git push -u`, `git submodule update`). Don't make one that is missing either: that is the person's to do. The same goes for submodules, worktrees and other repositories that were in the project at the start. Folders that have closed files can't be moved or deleted. Push with `git push origin <branch>`. A new git worktree can only be inside the project folder.",
+  '- "Permission denied", "Access is denied" or EPERM is that limit. An approval doesn\'t change it, so don\'t try again or look for a way around it: say what you wanted to write and where, so the person can do it.',
+].join('\n');
+
+/** The same of a session that went down with the computer, by what its start wrote down. */
+export function appearedSince(dataDir: string, sessionId: string, cwd: string): string | null {
+  try {
+    const w = JSON.parse(fs.readFileSync(path.join(dataDir, 'agents', 'sessions', sessionId.replace(/[^A-Za-z0-9_-]/g, '_'), 'writes.json'), 'utf8')) as { missing?: string[] };
+    return appearedNote(w.missing ?? [], cwd);
+  } catch {
+    return null;
+  }
+}
+
+/** What the end of a session says of settings that weren't there at its start and are now. */
+export function appearedNote(missing: readonly string[], cwd: string): string | null {
+  const there = missing.filter((p) => fs.existsSync(p)).map((p) => { const rel = path.relative(cwd, p); return rel && !rel.startsWith('..') && !path.isAbsolute(rel) ? rel : p; });
+  if (!there.length) return null;
+  return `Settings or hooks that Claude Code, Codex, git or Ledung obey appeared in this project while this session ran: ${there.slice(0, 8).map((p) => `\`${p}\``).join(', ')}${there.length > 8 ? ` and ${there.length - 8} more` : ''}. The session could have made them, as Windows can't close a file that isn't there. Look at them before you work in the project.`;
+}

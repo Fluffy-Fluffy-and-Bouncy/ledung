@@ -145,6 +145,7 @@ import { codexVersion, codexVersionProblem, readCodexVersion } from '../provider
 import { codexHomeOf, codexUserConfig, userConfigRefusal } from '../providers/codex-profile.ts';
 import { acpAgent } from '../providers/acp-agents.ts';
 import { vibeHome } from '../providers/vibe.ts';
+import { appearedSince, recoverWalls } from '../providers/vibe-windows.ts';
 import { CODEX_NEWEST } from '../providers/codex-versions.ts';
 import { stepsText } from '../shared/setup-steps.ts';
 import { usageAccount } from '../usage/recorder.ts';
@@ -361,6 +362,8 @@ export class SessionManager {
     if (given) config.userName = given;
     this.config = config;
     this.store = store;
+    // Access rules a Vibe session on Windows left on the person's files when it, Ledung or the computer went down (issue #848).
+    void recoverWalls(userDataDir()).catch((e) => console.error(`Access rules of ended Mistral Vibe sessions: ${(e as Error).message}`));
     // Only this computer's sessions: a container's Claude Code has a setup of its own (issue #431).
     this.managerTools = new ManagerTools(store, {
       sessions: () => store.listSessions().filter((s) => s.runner === 'local' && s.project !== HELPER)
@@ -1753,7 +1756,7 @@ export class SessionManager {
       // Codex jobs (issue #573), read at each call so a config change counts at once; never for the Ledung Helper.
       codex: helper ? null : { settings: () => this.codexSettings(), lockedFolders: () => this.lockedFoldersBesides(project.name) },
       vibe: helper ? null : {
-        settings: () => this.config.vibe, lockedFolders: () => this.lockedFoldersBesides(project.name),
+        settings: () => this.config.vibe, lockedFolders: () => this.lockedFoldersBesides(project.name), shell: () => this.config.windowsShell,
         programs: () => [this.config.claudeExecutable, this.codexSettings().program].filter((p): p is string => !!p && path.isAbsolute(p)),
         // Another project's folder can be inside this one's.
         settingsFiles: () => [...new Set([project, ...this.projectStore.list().map((p) => p.config)].flatMap((p) => this.settingsFilesOf(p)))],
@@ -6195,6 +6198,13 @@ ${firstMessage}`);
         continue;
       }
       attached.push(info.id);
+    }
+    // A Vibe session on Windows that went down with the computer: its end is told now (issue #848).
+    if (process.platform === 'win32') for (const s of this.store.listSessions()) {
+      if (s.provider !== 'vibe' || s.status === 'ended' || attached.includes(s.id)) continue;
+      const cwd = (() => { try { const p = this.configOf(s); return p.runner === 'local' ? p.path : null; } catch { return null; } })();
+      const note = cwd && appearedSince(userDataDir(), s.id, cwd);
+      if (note) this.store.addMessage(s.id, 'event', { text: note });
     }
     this.dispatch();
     // A host keeps the settings it was launched with: one launched before a lockdown change takes it now (issue #109).

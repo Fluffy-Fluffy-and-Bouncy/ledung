@@ -1,0 +1,419 @@
+// The program that keeps a Mistral Vibe session in bounds on Windows (issue #848), where nothing like macOS's sandbox-exec
+// is at hand. C# source: Ledung compiles it once with the compiler every Windows has (vibe-windows.ts), so no program
+// comes with Ledung and nothing is installed. What was tried first, and what gets past it, is on issue #848 ("First step").
+//
+// Three things together, all without administrator rights:
+// - Low integrity: Windows then refuses every write to what isn't labelled low, and the person's other programs refuse its
+//   messages, handles and COM calls. Only the project and folders of Ledung's own get that label.
+// - A restricted token with made-up identities: one for each project folder (`sid`) and one for all of Vibe (`common`). No
+//   other program has them, so a rule that denies them stops Vibe alone, reading too, and nobody else.
+// - A job object that ends the session's processes with the launcher, also when that is stopped hard; and a third made-up
+//   identity, of this one session, by which the launcher finds what was started outside the job, as Vibe 3.2.9 does with a
+//   command's detached programs.
+//
+// The rules are on the person's own files, so they are written down in the `rules` folder before they are set, with who
+// uses them, and undone when the last user is gone: by `run` as it ends, or by `recover` after a crash or a restart.
+export const LAUNCHER_SOURCE = String.raw`
+using System; using System.Collections.Generic; using System.ComponentModel; using System.Diagnostics; using System.IO;
+using System.Linq; using System.Runtime.InteropServices; using System.Security.Principal; using System.Text; using System.Threading;
+
+static class Walls {
+  // What a rule takes: writing (also deleting, and changing the rules or the owner), and that with reading. Seeing that a
+  // file is there stays free, as programs look at every folder above a file they open.
+  const string WRITE = "0xd0156", ALL = "0xd017f", CHANGE = "0xc0040";
+  const string LOW = "(ML;OICI;NW;;;LW)", LOW_HERE = "(ML;;NW;;;LW)";
+  const string OWNER = "(A;OICI;RCWD;;;OW)";
+
+  // ---- The plan: one "key<tab>value" per line, written by Ledung.
+  class Plan {
+    public string Sid, Common, Session, Rules;
+    public List<string[]> Ops = new List<string[]>();
+    public Plan(string file) {
+      foreach (var l in File.ReadAllLines(file, Encoding.UTF8)) {
+        var i = l.IndexOf('\t'); if (i < 0) continue; string k = l.Substring(0, i), v = l.Substring(i + 1);
+        if (k == "sid") Sid = v; else if (k == "common") Common = v; else if (k == "session") Session = v; else if (k == "rules") Rules = v; else Ops.Add(new[] { k, v });
+      }
+      if (Sid == null || Common == null || Session == null || Rules == null) throw new Exception("the plan is not complete");
+    }
+    public IEnumerable<string> Of(string kind) { return Ops.Where(o => o[0] == kind).Select(o => o[1]); }
+  }
+
+  // ---- Access rules, as SDDL text: .NET's own classes drop kinds of rules they don't know.
+  static string Long(string p) { return p.StartsWith(@"\\?\") ? p : p.StartsWith(@"\\") ? @"\\?\UNC\" + p.Substring(2) : @"\\?\" + p; }
+  /** The number a file keeps when it is renamed or moved on its disk; "0" for none. */
+  static string Id(string p) {
+    var h = CreateFile(Long(p), 0, 7, IntPtr.Zero, 3, 0x02200000, IntPtr.Zero); if (h.ToInt64() == -1) return "0";
+    try { var i = new uint[13]; return GetFileInformationByHandle(h, i) ? (((ulong)i[11] << 32) | i[12]).ToString() : "0"; } finally { CloseHandle(h); }
+  }
+  /** Where a path is now, and where the file that was there then went to: both can have the rule. */
+  static List<string> Now(string id, string p) {
+    var l = new List<string>(); if (There(p)) l.Add(p); if (id == "0") return l;
+    var disk = CreateFile(p.Substring(0, 3), 0, 7, IntPtr.Zero, 3, 0x02000000, IntPtr.Zero); if (disk.ToInt64() == -1) return l;
+    var d = new FID { Size = 24, Id = long.Parse(id) }; var h = OpenFileById(disk, ref d, 0, 7, IntPtr.Zero, 0x02200000); CloseHandle(disk); if (h.ToInt64() == -1) return l;
+    var s = new StringBuilder(33000); uint n = GetFinalPathNameByHandle(h, s, 33000, 0); CloseHandle(h);
+    // Its number can be another file's by now: only a rule of this session's is taken off, so that one stays as it is.
+    if (n > 0 && n < 33000) { var at = s.ToString().Replace(@"\\?\", ""); if (!l.Contains(at, StringComparer.OrdinalIgnoreCase)) l.Add(at); }
+    return l;
+  }
+  static bool There(string p) { return GetFileAttributes(Long(p)) != 0xFFFFFFFF; }
+  static bool IsLink(string p) { var a = GetFileAttributes(Long(p)); return a != 0xFFFFFFFF && (a & 0x400) != 0; }
+  static bool IsFolder(string p) { var a = GetFileAttributes(Long(p)); return a != 0xFFFFFFFF && (a & 0x10) != 0; }
+
+  static string Read(string p, int what) {
+    IntPtr sd, s; int n; int r = GetNamedSecurityInfo(Long(p), 1, what, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, out sd);
+    if (r != 0) throw new Win32Exception(r, p + ": " + new Win32Exception(r).Message);
+    try {
+      if (!ConvertSecurityDescriptorToStringSecurityDescriptor(sd, 1, what, out s, out n)) throw new Win32Exception();
+      try { return Marshal.PtrToStringUni(s); } finally { LocalFree(s); }
+    } finally { LocalFree(sd); }
+  }
+  /** Sets a path's rules, its label or both, each null to leave it. Together, as Windows goes through all that is in a folder for each call. */
+  static void Write(string p, string rules, string label) {
+    IntPtr a = IntPtr.Zero, b = IntPtr.Zero, dacl = IntPtr.Zero, sacl = IntPtr.Zero; int n, what = 0; bool there, d;
+    try {
+      if (rules != null) {
+        if (!ConvertStringSecurityDescriptorToSecurityDescriptor(rules, 1, out a, out n)) throw new Win32Exception();
+        // One that takes no rules from above keeps that.
+        GetSecurityDescriptorDacl(a, out there, out dacl, out d); what = 4 | (rules.StartsWith("D:P") ? unchecked((int)0x80000000) : 0);
+      }
+      if (label != null) {
+        if (!ConvertStringSecurityDescriptorToSecurityDescriptor("S:" + label, 1, out b, out n)) throw new Win32Exception();
+        GetSecurityDescriptorSacl(b, out there, out sacl, out d); what |= 0x10;
+      }
+      int r = SetNamedSecurityInfo(Long(p), 1, what, IntPtr.Zero, IntPtr.Zero, dacl, sacl);
+      if (r != 0) throw new Win32Exception(r, p + ": " + new Win32Exception(r).Message);
+    } finally { if (a != IntPtr.Zero) LocalFree(a); if (b != IntPtr.Zero) LocalFree(b); }
+  }
+  /** The text before the first rule, and the rules one by one. */
+  static List<string> Aces(string sddl, out string head) {
+    var l = new List<string>(); int depth = 0, from = 0, first = sddl.IndexOf('('); head = first < 0 ? sddl : sddl.Substring(0, first);
+    for (int i = Math.Max(first, 0); first >= 0 && i < sddl.Length; i++) {
+      if (sddl[i] == '(' && depth++ == 0) from = i; else if (sddl[i] == ')' && --depth == 0) l.Add(sddl.Substring(from, i - from + 1));
+    }
+    return l;
+  }
+  static bool Inherited(string ace) { return ace.Split(';')[1].Contains("ID"); }
+  static bool Denies(string ace) { return ace.StartsWith("(D;") || ace.StartsWith("(XD;") || ace.StartsWith("(OD;"); }
+  static string SidOf(string ace) { var f = ace.Trim('(', ')').Split(';'); return f.Length > 5 ? f[5] : ""; }
+  /** Takes rules off a path, puts others on and sets its label (null: as it is), and writes only what that changes. */
+  static void Change(string p, IEnumerable<string> put, Func<string, bool> drop, string label) {
+    string head; var now = Aces(Read(p, 4), out head); var aces = put.ToList();
+    var rest = now.Where(a => Inherited(a) || !(drop != null && drop(a) || aces.Any(b => Same(a, b)))).ToList(); string rules = null;
+    if (now.Any(a => !Inherited(a) && drop != null && drop(a)) || !aces.All(b => now.Any(a => !Inherited(a) && Same(a, b)))) {
+      // No list at all lets everyone in: a rule in a new list would then keep the person out.
+      if (head.Contains("NO_ACCESS_CONTROL")) throw new Exception(p + " has no access rules to add to");
+      rest.InsertRange(0, aces.Where(Denies)); rest.InsertRange(rest.TakeWhile(a => !Inherited(a) && Denies(a)).Count(), aces.Where(a => !Denies(a)));
+      rules = head + string.Concat(rest);
+    }
+    if (label != null && Label(p) == label) label = null;
+    if (rules != null || label != null) Write(p, rules, label);
+  }
+  /** Equal rules can be written differently ("SD" for 0x10000), so both are read back from the system's own form. */
+  static readonly Dictionary<string, string> forms = new Dictionary<string, string>();
+  static string Form(string ace) {
+    string f; if (forms.TryGetValue(ace, out f)) return f;
+    IntPtr sd, s; int n; f = ace;
+    if (ConvertStringSecurityDescriptorToSecurityDescriptor("D:" + ace, 1, out sd, out n)) {
+      if (ConvertSecurityDescriptorToStringSecurityDescriptor(sd, 1, 4, out s, out n)) { f = Marshal.PtrToStringUni(s).Substring(2); LocalFree(s); }
+      LocalFree(sd);
+    }
+    return forms[ace] = f;
+  }
+  static bool Same(string a, string b) { return Form(a) == Form(b); }
+  static bool Has(string p, string ace) { string head; return Aces(Read(p, 4), out head).Any(a => !Inherited(a) && Same(a, ace)); }
+  /** The label set on this path itself, "" for none. */
+  static string Label(string p) { string head; return string.Concat(Aces(Read(p, 0x10), out head).Where(a => !Inherited(a))); }
+  static string For(string p, string ace) { return IsFolder(p) ? ace : ace.Replace(";OICI;", ";;"); }
+
+  /** The rule one entry of the plan asks for. */
+  static string RuleOf(string kind, string p, string sid) {
+    if (kind == "closed") return For(p, "(D;OICI;" + WRITE + ";;;" + sid + ")");
+    if (kind == "denied") return For(p, "(D;OICI;" + ALL + ";;;" + sid + ")");
+    if (kind == "keep") return "(D;;SD;;;" + sid + ")";
+    if (kind == "sealed") return "(D;;0x6;;;" + sid + ")";
+    if (kind == "foreign") return "(D;OICI;" + WRITE + ";;;" + sid + ")";
+    return null;
+  }
+
+  // ---- The rules of one project folder, in a folder of their own under rules: "paths" says what they are on, and there
+  // is a file for each session that uses them, with its process.
+  class Record {
+    public string Dir, Sid; public List<string> Opened = new List<string>(), Paths = new List<string>();
+    public Record(string dir) {
+      Dir = dir; var f = Path.Combine(dir, "paths"); if (!File.Exists(f)) return;
+      foreach (var l in File.ReadAllLines(f, Encoding.UTF8)) {
+        var i = l.IndexOf('\t'); if (i < 0) continue; string k = l.Substring(0, i), v = l.Substring(i + 1);
+        if (k == "sid") Sid = v; else if (k == "open") Opened.Add(v); else if (k == "path") Paths.Add(v);
+      }
+    }
+    public void Save() {
+      Directory.CreateDirectory(Dir); var f = Path.Combine(Dir, "paths"); var t = f + ".new";
+      using (var s = new FileStream(t, FileMode.Create)) {
+        var b = Encoding.UTF8.GetBytes("sid\t" + Sid + "\n" + string.Concat(Opened.Select(o => "open\t" + o + "\n")) + string.Concat(Paths.Distinct().Select(o => "path\t" + o + "\n")));
+        s.Write(b, 0, b.Length); s.Flush(true);
+      }
+      if (!MoveFileEx(t, f, 9)) throw new Win32Exception();
+    }
+    /** The folders it opened: their path without what else is kept with it. */
+    public IEnumerable<string> Roots() { return Opened.Select(o => o.Split('\t')[3]); }
+    public void On(IEnumerable<string> paths) { foreach (var p in paths) Paths.Add(Id(p) + "\t" + p); }
+    public bool Used() {
+      if (!Directory.Exists(Dir)) return false; bool used = false;
+      foreach (var f in Directory.GetFiles(Dir, "*.user")) {
+        var p = File.ReadAllText(f).Split('\t'); int pid; long at;
+        if (p.Length == 3 && int.TryParse(p[0], out pid) && long.TryParse(p[1], out at) && Started(pid) == at) { used = true; continue; }
+        if (p.Length == 3) EndAll(p[2]); File.Delete(f);
+      }
+      return used;
+    }
+    /** Undoes all of it. What could not be reached (a disk that is away) stays written down for the next time. */
+    public bool Undo() {
+      // By the path each is at now: a folder can be there for more than one reason.
+      var common = Common(Dir); var at = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase); var left = new HashSet<string>();
+      foreach (var l in Paths.Select(x => "path\t" + x).Concat(Opened.Select(x => "open\t" + x)).Distinct()) {
+        var f = l.Split('\t'); int n = f.Length;
+        if (!DiskThere(f[n - 1])) { left.Add(l); continue; }
+        foreach (var p in Now(f[n - 2], f[n - 1])) { if (!at.ContainsKey(p)) at[p] = new List<string>(); at[p].Add(l); }
+      }
+      foreach (var p in at.Keys) try {
+        // The label it had, whether the owner's rule was there before, its number and the path. Another folder may be in its place by now.
+        string head; var o = at[p].Where(l => l.StartsWith("open\t")).Select(l => l.Split('\t')).FirstOrDefault();
+        if (o != null && !Aces(Read(p, 4), out head).Any(a => !Inherited(a) && SidOf(a) == common)) o = null;
+        Change(p, new string[0], a => SidOf(a) == Sid || o != null && (SidOf(a) == common || o[2] == "-" && Same(a, OWNER)), o == null ? null : o[1] == "-" ? "" : o[1]);
+      } catch { foreach (var l in at[p]) left.Add(l); }
+      if (left.Count == 0) { try { Directory.Delete(Dir, true); } catch { } return true; }
+      Paths = left.Where(l => l.StartsWith("path\t")).Select(l => l.Substring(5)).ToList(); Opened = left.Where(l => l.StartsWith("open\t")).Select(l => l.Substring(5)).ToList(); Save(); return false;
+    }
+  }
+  static bool DiskThere(string p) { return There(p.Substring(0, Math.Min(3, p.Length))); }
+  static string Common(string dir) { return File.ReadAllText(Path.Combine(Path.GetDirectoryName(dir), "common")).Trim(); }
+  static long Started(int pid) {
+    var h = OpenProcess(0x1000, false, pid); if (h == IntPtr.Zero) return 0;
+    try { long c, e, k, u; int code; return GetExitCodeProcess(h, out code) && code == 259 && GetProcessTimes(h, out c, out e, out k, out u) ? c : 0; } finally { CloseHandle(h); }
+  }
+
+  static T Locked<T>(string rules, Func<T> f) {
+    Directory.CreateDirectory(rules);
+    // One at a time, for every Ledung with this data folder.
+    using (var m = new Mutex(false, "Local\\ledung-walls-" + new string(rules.ToLowerInvariant().Select(c => char.IsLetterOrDigit(c) ? c : '_').ToArray()).Substring(Math.Max(0, rules.Length - 150)))) {
+      try { if (!m.WaitOne(120000)) throw new Exception("another session is still setting its access rules"); } catch (AbandonedMutexException) { }
+      try { return f(); } finally { m.ReleaseMutex(); }
+    }
+  }
+  static bool Within(string inner, string outer) { return inner.Equals(outer, StringComparison.OrdinalIgnoreCase) || inner.StartsWith(outer.TrimEnd('\\') + "\\", StringComparison.OrdinalIgnoreCase); }
+  static List<Record> Records(string rules) { return Directory.GetDirectories(rules).Select(d => new Record(d)).Where(r => r.Sid != null).ToList(); }
+
+  static void Recover(string rules) {
+    if (!Directory.Exists(rules)) return;
+    Locked(rules, () => { foreach (var r in Records(rules)) if (!r.Used()) r.Undo(); return 0; });
+  }
+
+  static void Apply(Plan p, string user, int pid) {
+    var rules = Path.GetDirectoryName(p.Rules);
+    Locked(rules, () => {
+      File.WriteAllText(Path.Combine(rules, "common"), p.Common);
+      foreach (var other in Records(rules)) if (!other.Used()) other.Undo();
+      foreach (var o in p.Of("open").Concat(p.Of("openhere"))) {
+        var disk = o.Substring(0, 3); uint a, b, flags;
+        if (o[1] != ':' || !GetVolumeInformation(disk, null, 0, out a, out b, out flags, null, 0) || (flags & 8) == 0) throw new Exception(o + " is on a disk without access rules (it is not NTFS), so nothing can be closed there");
+      }
+      Directory.CreateDirectory(p.Rules);
+      File.WriteAllText(Path.Combine(p.Rules, user + ".user"), pid + "\t" + Started(pid) + "\t" + p.Session);
+      var rec = new Record(p.Rules); rec.Sid = p.Sid;
+      // Written down first: a crash in the middle leaves nothing that isn't known.
+      foreach (var kind in new[] { "open", "openhere" }) foreach (var o in p.Of(kind)) if (There(o) && !rec.Roots().Contains(o, StringComparer.OrdinalIgnoreCase)) { var l = Label(o); rec.Opened.Add((l == "" ? "-" : l) + "\t" + (Has(o, OWNER) ? "+" : "-") + "\t" + Id(o) + "\t" + o); }
+      var others = Records(rules).Where(r => r.Sid != p.Sid).ToList(); var mine = rec.Roots().ToList();
+      var foreign = new List<string>(); var set = new Changes();
+      foreach (var r in others) {
+        // Another project's session writes in its own folder only, and this one not there; in a folder inside its own it may.
+        foreach (var at in r.Roots()) if (!mine.Any(m => Within(at, m))) foreign.Add(at);
+        var theirs = mine.Where(m => !r.Roots().Any(at => Within(m, at))).ToList();
+        if (theirs.Count > 0) { r.On(theirs); r.Save(); foreach (var m in theirs) set.Add(m, null, RuleOf("foreign", m, r.Sid)); }
+      }
+      rec.On(foreign);
+      foreach (var kind in new[] { "closed", "denied", "keep", "sealed" }) rec.On(p.Of(kind));
+      rec.Save();
+      // What is closed first, so that nothing is open in between; the folders themselves last.
+      foreach (var kind in new[] { "denied", "closed", "keep", "sealed" }) foreach (var f in p.Of(kind)) set.Add(f, null, RuleOf(kind, f, p.Sid));
+      foreach (var f in foreign) set.Add(f, null, RuleOf("foreign", f, p.Sid));
+      foreach (var o in p.Of("open")) Open(set, o, p.Sid, p.Common, true);
+      foreach (var o in p.Of("openhere")) Open(set, o, p.Sid, p.Common, false);
+      // Ledung's own folders keep theirs.
+      foreach (var o in p.Of("own-denied")) set.Add(o, null, "(D;OICI;" + ALL + ";;;" + p.Common + ")");
+      foreach (var o in p.Of("own-read")) set.Add(o, null, For(o, "(A;OICI;0x1200a9;;;" + p.Common + ")"));
+      foreach (var o in p.Of("own-open")) Open(set, o, p.Sid, p.Common, true);
+      foreach (var o in p.Of("own-shared")) Open(set, o, p.Common, p.Common, true);
+      foreach (var o in p.Of("own-here")) set.Add(o, LOW_HERE, "(D;OICI;" + CHANGE + ";;;" + p.Common + ")", "(A;OICI;0x1301bf;;;" + p.Common + ")", OWNER);
+      foreach (var o in p.Of("own-notes")) set.Add(o, LOW_HERE, "(D;OICI;" + CHANGE + ";;;" + p.Common + ")", "(A;OICI;0x12019f;;;" + p.Sid + ")", OWNER);
+      foreach (var o in p.Of("own-closed")) set.Add(o, For(o, "(ML;OICI;NW;;;ME)"), For(o, "(D;OICI;" + WRITE + ";;;" + p.Common + ")"));
+      set.Do();
+      return 0;
+    });
+  }
+  /** What is to change, by path. The folders that get a label go last. */
+  class Changes {
+    readonly List<string> order = new List<string>(); readonly Dictionary<string, List<string>> aces = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase); readonly Dictionary<string, string> labels = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+    public void Add(string p, string label, params string[] a) { if (!aces.ContainsKey(p)) { order.Add(p); aces[p] = new List<string>(); } aces[p].AddRange(a); if (label != null) labels[p] = label; }
+    public void Do() { foreach (var p in order.OrderBy(o => labels.ContainsKey(o))) if (There(p)) Change(p, aces[p].Distinct(), null, labels.ContainsKey(p) ? labels[p] : null); }
+  }
+  static void Open(Changes set, string o, string sid, string common, bool all) {
+    Func<string, string> f = a => all ? a : a.Replace(";OICI;", ";;");
+    set.Add(o, all ? LOW : LOW_HERE, f("(D;OICI;" + CHANGE + ";;;" + common + ")"), f("(A;OICI;FA;;;" + sid + ")"), f(OWNER));
+  }
+  static void Release(Plan p, string user) {
+    var rules = Path.GetDirectoryName(p.Rules);
+    Locked(rules, () => {
+      // By what its start wrote down: the plan can be a later start's by now.
+      var f = Path.Combine(p.Rules, user + ".user"); if (File.Exists(f)) { var u = File.ReadAllText(f).Split('\t'); if (u.Length == 3) EndAll(u[2]); File.Delete(f); }
+      var r = new Record(p.Rules); if (r.Sid != null && !r.Used()) r.Undo(); return 0;
+    });
+  }
+  /** A program that saves by putting a new file in the place of the old takes the rule away with it: it is set again. */
+  static void Again(Plan p) {
+    foreach (var kind in new[] { "denied", "closed" }) foreach (var f in p.Of(kind)) try {
+      if (!There(f)) continue; var rule = RuleOf(kind, f, p.Sid); if (Has(f, rule)) continue;
+      Locked(Path.GetDirectoryName(p.Rules), () => { var r = new Record(p.Rules); r.On(new[] { f }); r.Save(); return 0; });
+      Change(f, new[] { rule }, null, null);
+    } catch { /* Gone again, or in use: the next round. */ }
+  }
+
+  // ---- The process.
+  static void Ok(bool b, string what) { if (!b) throw new Exception(what + ": " + new Win32Exception(Marshal.GetLastWin32Error()).Message); }
+  static IntPtr SidPtr(string s) { var sid = new SecurityIdentifier(s); var b = new byte[sid.BinaryLength]; sid.GetBinaryForm(b, 0); var p = Marshal.AllocHGlobal(b.Length); Marshal.Copy(b, 0, p, b.Length); return p; }
+  static IntPtr Token(Plan p) {
+    IntPtr own, made; Ok(OpenProcessToken(GetCurrentProcess(), 0xF01FF, out own), "reading this program's rights");
+    int n; GetTokenInformation(own, 2, IntPtr.Zero, 0, out n); var buf = Marshal.AllocHGlobal(n); Ok(GetTokenInformation(own, 2, buf, n, out n), "reading this program's groups");
+    var list = new List<SA>(); int count = Marshal.ReadInt32(buf), size = Marshal.SizeOf(typeof(SA));
+    for (int i = 0; i < count; i++) {
+      var g = (SA)Marshal.PtrToStructure(new IntPtr(buf.ToInt64() + IntPtr.Size + i * size), typeof(SA));
+      // Those in use, but the integrity level and the administrators.
+      if ((g.Attr & 4) == 0 || (g.Attr & 0x20) != 0 || new SecurityIdentifier(g.Sid).Value == "S-1-5-32-544") continue;
+      list.Add(new SA { Sid = g.Sid });
+    }
+    var me = WindowsIdentity.GetCurrent().User.Value;
+    foreach (var s in new[] { me, p.Sid, p.Common, p.Session, "S-1-5-12" }) list.Add(new SA { Sid = SidPtr(s) });
+    var admins = new[] { new SA { Sid = SidPtr("S-1-5-32-544") } };
+    Ok(CreateRestrictedToken(own, 1, 1, admins, 0, IntPtr.Zero, list.Count, list.ToArray(), out made), "restricting its rights");
+    var low = new SA { Sid = SidPtr("S-1-16-4096"), Attr = 0x20 }; Ok(SetTokenInformation(made, 25, ref low, Marshal.SizeOf(low)), "lowering its level");
+    return made;
+  }
+  static string Quote(string a) {
+    if (a.Length > 0 && a.IndexOfAny(new[] { ' ', '\t', '\n', '"' }) < 0) return a;
+    var s = new StringBuilder("\""); int slashes = 0;
+    foreach (var c in a) { if (c == '\\') { slashes++; continue; } if (c == '"') s.Append('\\', slashes * 2 + 1); else s.Append('\\', slashes); slashes = 0; s.Append(c); }
+    return s.Append('\\', slashes * 2).Append('"').ToString();
+  }
+  static int Run(Plan p, string[] command, Action tick) {
+    var token = Token(p); var job = CreateJobObject(IntPtr.Zero, null); var limits = new EXT(); limits.B.Flags = 0x2000;
+    Ok(SetInformationJobObject(job, 9, ref limits, Marshal.SizeOf(limits)), "making its job");
+    var si = new SIX(); si.S.cb = Marshal.SizeOf(si); si.S.flags = 0x100; si.S.i = GetStdHandle(-10); si.S.o = GetStdHandle(-11); si.S.e = GetStdHandle(-12);
+    // Only its input and output go to it, none of the handles this program happened to get.
+    var handles = new[] { si.S.i, si.S.o, si.S.e }.Where(h => h != IntPtr.Zero && h.ToInt64() != -1).Distinct().ToArray();
+    foreach (var h in handles) SetHandleInformation(h, 1, 1);
+    var size = IntPtr.Zero; InitializeProcThreadAttributeList(IntPtr.Zero, 1, 0, ref size); si.L = Marshal.AllocHGlobal(size); Ok(InitializeProcThreadAttributeList(si.L, 1, 0, ref size), "preparing its start");
+    var pin = GCHandle.Alloc(handles, GCHandleType.Pinned); Ok(UpdateProcThreadAttribute(si.L, 0, new IntPtr(0x20002), pin.AddrOfPinnedObject(), new IntPtr(IntPtr.Size * handles.Length), IntPtr.Zero, IntPtr.Zero), "preparing its input");
+    PI pi; Ok(CreateProcessAsUser(token, command[0], new StringBuilder(string.Join(" ", command.Select(Quote))), IntPtr.Zero, IntPtr.Zero, true, 0x08080004, IntPtr.Zero, null, ref si, out pi), "starting " + command[0]);
+    if (!AssignProcessToJobObject(job, pi.p)) { TerminateProcess(pi.p, 1); Ok(false, "putting it in its job"); }
+    ResumeThread(pi.t); CloseHandle(pi.t);
+    while (WaitForSingleObject(pi.p, 2000) == 0x102) if (tick != null) tick();
+    int code; GetExitCodeProcess(pi.p, out code);
+    // Whatever its commands left, whoever started it.
+    TerminateJobObject(job, 1); CloseHandle(job); return code;
+  }
+  /** Ends every process that has this session's identity, until a look finds none: one can start another meanwhile. */
+  static void EndAll(string session) {
+    for (int round = 0, found = 1; found > 0 && round < 100; round++) {
+      found = 0;
+      foreach (var q in Process.GetProcesses()) using (q) {
+        var h = OpenProcess(0x101001, false, q.Id); if (h == IntPtr.Zero) continue;
+        try { if (Carries(h, session) && WaitForSingleObject(h, 0) == 0x102) { found++; TerminateProcess(h, 1); WaitForSingleObject(h, 2000); } } finally { CloseHandle(h); }
+      }
+    }
+  }
+  static bool Carries(IntPtr process, string sid) {
+    IntPtr t; int n; if (!OpenProcessToken(process, 8, out t)) return false;
+    try {
+      // The identities a restricted token is held to; none for every other program.
+      GetTokenInformation(t, 11, IntPtr.Zero, 0, out n); if (n < 8) return false;
+      var b = Marshal.AllocHGlobal(n);
+      try {
+        if (!GetTokenInformation(t, 11, b, n, out n)) return false;
+        for (int i = 0, c = Marshal.ReadInt32(b), size = Marshal.SizeOf(typeof(SA)); i < c; i++) if (new SecurityIdentifier(Marshal.ReadIntPtr(b, IntPtr.Size + i * size)).Value == sid) return true;
+        return false;
+      } finally { Marshal.FreeHGlobal(b); }
+    } finally { CloseHandle(t); }
+  }
+
+  /** Ledung's own pipe, for this user alone, and open to a session's low level: Node lets everyone read it by default. */
+  static void Pipe(string name) {
+    var h = CreateFile(name, 0xE0000, 3, IntPtr.Zero, 3, 0, IntPtr.Zero); Ok(h.ToInt64() != -1, "opening " + name);
+    IntPtr sd, dacl, sacl; int n; bool a, b;
+    Ok(ConvertStringSecurityDescriptorToSecurityDescriptor("D:P(A;;FA;;;" + WindowsIdentity.GetCurrent().User.Value + ")S:(ML;;NW;;;LW)", 1, out sd, out n), "the pipe's rules");
+    GetSecurityDescriptorDacl(sd, out a, out dacl, out b); GetSecurityDescriptorSacl(sd, out a, out sacl, out b);
+    int r = SetSecurityInfo(h, 6, unchecked((int)0x80000014), IntPtr.Zero, IntPtr.Zero, dacl, sacl); CloseHandle(h);
+    if (r != 0) throw new Win32Exception(r);
+  }
+
+  static int Main(string[] a) {
+    try {
+      int at = Array.IndexOf(a, "--"); var command = at < 0 ? new string[0] : a.Skip(at + 1).ToArray();
+      switch (a[0]) {
+        case "apply": Apply(new Plan(a[1]), a[2], int.Parse(a[3])); return 0;
+        case "release": Release(new Plan(a[1]), a[2]); return 0;
+        case "recover": Recover(a[1]); return 0;
+        case "pipe": Pipe(a[1]); return 0;
+        case "exec": return Run(new Plan(a[1]), command, null);
+        case "run":
+          var p = new Plan(a[1]); Apply(p, a[2], Process.GetCurrentProcess().Id);
+          try { return Run(p, command, () => Again(p)); } finally { Release(p, a[2]); }
+      }
+      throw new Exception("unknown: " + a[0]);
+    } catch (Exception e) { Console.Error.WriteLine("Ledung's walls for this session: " + e.Message); return 97; }
+  }
+
+  // ---- Windows' own functions.
+  [StructLayout(LayoutKind.Sequential)] struct SA { public IntPtr Sid; public uint Attr; }
+  [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)] struct SI { public int cb; public string r, desktop, title; public int x, y, xs, ys, xc, yc, fill, flags; public short show, cb2; public IntPtr r2, i, o, e; }
+  [StructLayout(LayoutKind.Sequential)] struct SIX { public SI S; public IntPtr L; }
+  [StructLayout(LayoutKind.Sequential)] struct PI { public IntPtr p, t; public int pid, tid; }
+  [StructLayout(LayoutKind.Sequential)] struct BASIC { public long a, b; public uint Flags; public UIntPtr c, d; public uint e; public UIntPtr f; public uint g, h; }
+  [StructLayout(LayoutKind.Sequential)] struct EXT { public BASIC B; public ulong i1, i2, i3, i4, i5, i6; public UIntPtr m1, m2, m3, m4; }
+  [DllImport("advapi32", SetLastError = true)] static extern bool OpenProcessToken(IntPtr p, uint a, out IntPtr t);
+  [DllImport("advapi32", SetLastError = true)] static extern bool GetTokenInformation(IntPtr t, int c, IntPtr b, int n, out int m);
+  [DllImport("advapi32", SetLastError = true)] static extern bool SetTokenInformation(IntPtr t, int c, ref SA v, int n);
+  [DllImport("advapi32", SetLastError = true)] static extern bool CreateRestrictedToken(IntPtr t, uint f, int nd, SA[] d, int np, IntPtr p, int nr, SA[] r, out IntPtr n);
+  [DllImport("advapi32", SetLastError = true, CharSet = CharSet.Unicode)] static extern bool CreateProcessAsUser(IntPtr t, string app, StringBuilder cmd, IntPtr a, IntPtr b, bool inh, uint f, IntPtr env, string cwd, ref SIX si, out PI pi);
+  [DllImport("advapi32", SetLastError = true, CharSet = CharSet.Unicode)] static extern bool ConvertStringSecurityDescriptorToSecurityDescriptor(string s, int r, out IntPtr sd, out int n);
+  [DllImport("advapi32", SetLastError = true, CharSet = CharSet.Unicode)] static extern bool ConvertSecurityDescriptorToStringSecurityDescriptor(IntPtr sd, int r, int i, out IntPtr s, out int n);
+  [DllImport("advapi32", CharSet = CharSet.Unicode)] static extern int GetNamedSecurityInfo(string n, int t, int i, IntPtr o, IntPtr g, IntPtr d, IntPtr s, out IntPtr sd);
+  [DllImport("advapi32", CharSet = CharSet.Unicode)] static extern int SetNamedSecurityInfo(string n, int t, int i, IntPtr o, IntPtr g, IntPtr d, IntPtr s);
+  [DllImport("advapi32")] static extern int SetSecurityInfo(IntPtr h, int t, int i, IntPtr o, IntPtr g, IntPtr d, IntPtr s);
+  [DllImport("advapi32", SetLastError = true)] static extern bool GetSecurityDescriptorDacl(IntPtr sd, out bool p, out IntPtr acl, out bool d);
+  [DllImport("advapi32", SetLastError = true)] static extern bool GetSecurityDescriptorSacl(IntPtr sd, out bool p, out IntPtr acl, out bool d);
+  [DllImport("kernel32")] static extern IntPtr LocalFree(IntPtr p);
+  [DllImport("kernel32")] static extern IntPtr GetCurrentProcess();
+  [DllImport("kernel32")] static extern IntPtr GetStdHandle(int n);
+  [DllImport("kernel32", SetLastError = true)] static extern bool SetHandleInformation(IntPtr h, int m, int f);
+  [DllImport("kernel32", SetLastError = true, CharSet = CharSet.Unicode)] static extern IntPtr CreateJobObject(IntPtr a, string n);
+  [DllImport("kernel32", SetLastError = true)] static extern bool SetInformationJobObject(IntPtr j, int c, ref EXT e, int n);
+  [DllImport("kernel32", SetLastError = true)] static extern bool AssignProcessToJobObject(IntPtr j, IntPtr p);
+  [DllImport("kernel32")] static extern bool TerminateJobObject(IntPtr j, uint c);
+  [DllImport("kernel32")] static extern bool TerminateProcess(IntPtr p, uint c);
+  [DllImport("kernel32")] static extern uint ResumeThread(IntPtr t);
+  [DllImport("kernel32")] static extern uint WaitForSingleObject(IntPtr h, uint ms);
+  [DllImport("kernel32")] static extern bool GetExitCodeProcess(IntPtr h, out int c);
+  [DllImport("kernel32")] static extern bool GetProcessTimes(IntPtr h, out long c, out long e, out long k, out long u);
+  [DllImport("kernel32")] static extern IntPtr OpenProcess(uint a, bool i, int pid);
+  [DllImport("kernel32")] static extern bool CloseHandle(IntPtr h);
+  [DllImport("kernel32", SetLastError = true)] static extern bool InitializeProcThreadAttributeList(IntPtr l, int n, int f, ref IntPtr s);
+  [DllImport("kernel32", SetLastError = true)] static extern bool UpdateProcThreadAttribute(IntPtr l, uint f, IntPtr a, IntPtr v, IntPtr s, IntPtr p, IntPtr r);
+  [DllImport("kernel32", CharSet = CharSet.Unicode)] static extern uint GetFileAttributes(string p);
+  [DllImport("kernel32", SetLastError = true, CharSet = CharSet.Unicode)] static extern bool MoveFileEx(string a, string b, int f);
+  [DllImport("kernel32", SetLastError = true, CharSet = CharSet.Unicode)] static extern IntPtr CreateFile(string n, uint a, uint s, IntPtr sa, uint d, uint f, IntPtr t);
+  [StructLayout(LayoutKind.Sequential)] struct FID { public int Size, Type; public long Id, More; }
+  [DllImport("kernel32", SetLastError = true)] static extern bool GetFileInformationByHandle(IntPtr h, [Out] uint[] i);
+  [DllImport("kernel32", SetLastError = true)] static extern IntPtr OpenFileById(IntPtr disk, ref FID d, uint a, uint s, IntPtr sa, uint f);
+  [DllImport("kernel32", SetLastError = true, CharSet = CharSet.Unicode)] static extern uint GetFinalPathNameByHandle(IntPtr h, StringBuilder p, uint n, uint f);
+  [DllImport("kernel32", SetLastError = true, CharSet = CharSet.Unicode)] static extern bool GetVolumeInformation(string r, StringBuilder n, int nn, out uint serial, out uint max, out uint flags, StringBuilder f, int fn);
+}
+`;

@@ -508,7 +508,7 @@ const Config = z.object({
     timeoutMinutes: z.number().int().min(1).max(60).default(10),
   }).default({ enabled: false, timeoutMinutes: 10 }),
   /**
-   * Mistral Vibe as a session's agent (issue #844), over the Agent Client Protocol: a worker, on macOS only. Off by
+   * Mistral Vibe as a session's agent (issue #844), over the Agent Client Protocol: a worker, on macOS and Windows. Off by
    * default; read at each start.
    */
   vibe: z.object({

@@ -77,7 +77,7 @@ interface Named {
 /** What git's settings name, as `git config <args>` in `cwd` says it; `failed` when git can't read them. `top`: where the hooks run. */
 async function gitSays(cwd: string, args: readonly string[], top: string, home: string): Promise<Named | { failed: string }> {
   const r = await gitRead(cwd, [...args, '--list', '--show-origin', '-z']);
-  // No git on this Mac obeys nothing; otherwise, nothing said at all is not an answer: git may still obey what it holds.
+  // With no git on this computer nothing is obeyed; otherwise, nothing said at all is not an answer: git may still obey what it holds.
   if (r.code === null && /\bENOENT\b/.test(r.stderr)) return { failed: r.stderr };
   if (r.code === null || r.truncated) throw new Error(notSaid(cwd, r.stderr));
   if (r.code !== 0) return { failed: r.stderr };
@@ -95,6 +95,9 @@ async function gitSays(cwd: string, args: readonly string[], top: string, home: 
   }
   return out;
 }
+
+/** What the person reads this computer called. */
+const HERE = process.platform === 'win32' ? 'PC' : 'Mac';
 
 const notSaid = (cwd: string, why: string) => `git did not say which settings and hooks ${cwd} uses${why.trim() ? ` (${why.trim().slice(0, 300)})` : ''}`;
 
@@ -146,6 +149,7 @@ const FIND_BYTES = 32 * 1024 * 1024;
 async function placesIn(cwd: string): Promise<{ tops: string[]; bare: string[]; settings: string[]; unread: string[] }> {
   // Started for that folder, so it would wait for it (issue #840).
   await fs.answers(cwd);
+  if (process.platform === 'win32') return placed(await walked(cwd));
   const names = ['.claude', '.mcp.json', '.codex', '.ledung', 'HEAD'].flatMap((n) => ['-o', '-iname', n]);
   const r = await runCapped('/usr/bin/find', [`${cwd}/.`, '-iname', 'node_modules', '-prune', '-o', '(', '-iname', '.git', '-prune', ...names, ')', '-print0'], { cwd: '/', env: { LC_ALL: 'C' }, timeoutMs: FIND_MS, maxBytes: FIND_BYTES, maxErrorBytes: FIND_BYTES });
   if (r.code === null || r.truncated || r.stderr.length >= FIND_BYTES) throw new Error(`Ledung could not search all of ${cwd} for git folders and settings in ${FIND_MS / 60_000} minutes`);
@@ -153,13 +157,51 @@ async function placesIn(cwd: string): Promise<{ tops: string[]; bare: string[]; 
   const errors = r.stderr.split('\n').filter((l) => l && !/^find: .+: (No such file or directory|Not a directory)$/.test(l)).map((l) => /^find: (.+): (?:Permission denied|Operation not permitted)$/.exec(l)?.[1] ?? l);
   const lost = errors.find((l) => !l.startsWith('/'));
   if (lost !== undefined) throw new Error(`Ledung could not search all of ${cwd} for git folders and settings (${lost.slice(0, 300)})`);
-  const found = r.stdout.split('\0').filter(Boolean).map((f) => path.resolve(f));
+  // A folder nobody may read now can be opened by a command, with what is in it.
+  return placed({ found: r.stdout.split('\0').filter(Boolean).map((f) => path.resolve(f)), unread: errors.map((f) => path.resolve(f)) });
+}
+
+interface Found { found: string[]; unread: string[] }
+
+/** The same search without `find`, which Windows has not: never through a link, whose target takes no rule from here. */
+async function walked(cwd: string): Promise<Found> {
+  const out: Found = { found: [], unread: [] };
+  const until = Date.now() + FIND_MS;
+  let level = [path.resolve(cwd)];
+  while (level.length) {
+    const next: string[] = [];
+    await each(level, async (dir) => {
+      if (Date.now() > until) throw new Error(`Ledung could not search all of ${cwd} for git folders and settings in ${FIND_MS / 60_000} minutes`);
+      let entries;
+      try {
+        entries = await fs.promises.readdir(dir, { withFileTypes: true });
+      } catch (e) {
+        rethrowHeld(e);
+        const code = (e as NodeJS.ErrnoException).code;
+        if (code === 'EPERM' || code === 'EACCES') out.unread.push(dir);
+        else if (code !== 'ENOENT' && code !== 'ENOTDIR') throw new Error(`Ledung could not search all of ${cwd} for git folders and settings (${(e as Error).message.slice(0, 300)})`);
+        return;
+      }
+      for (const e of entries) {
+        const name = e.name.toLowerCase();
+        if (name === 'node_modules') continue;
+        const at = path.join(dir, e.name);
+        if (PLACE_NAMES.includes(name)) out.found.push(at);
+        if (name !== '.git' && e.isDirectory()) next.push(at);
+      }
+    });
+    level = next;
+  }
+  return out;
+}
+const PLACE_NAMES = ['.git', '.claude', '.mcp.json', '.codex', '.ledung', 'head'];
+
+function placed({ found, unread }: Found): { tops: string[]; bare: string[]; settings: string[]; unread: string[] } {
   const at = (name: RegExp) => [...new Set(found.filter((f) => name.test(path.basename(f))).map((f) => path.dirname(f)))];
   return {
     tops: at(/^\.git$/i), settings: at(/^\.(claude|mcp\.json|codex|ledung)$/i),
     bare: at(/^HEAD$/i).filter((d) => isFolder(path.join(d, 'objects')) && isFolder(path.join(d, 'refs'))),
-    // A folder nobody may read now can be opened by a command, with what is in it.
-    unread: errors.map((f) => path.resolve(f)),
+    unread,
   };
 }
 
@@ -288,7 +330,8 @@ async function closedElsewhere(cwd: string, git: { link: string; own: string; sh
 
 /** The temporary folders a command uses: the one it is told of, and `/tmp`, which zsh and many tools use whatever they are told. */
 export const temporary = (home = os.homedir(), tmp = os.tmpdir()): string[] =>
-  [...new Set([tmp, '/tmp'])].filter((d) => path.isAbsolute(d) && !nativeWithin(d, home));
+  // Windows' own is not among them: a session has one of Ledung's (vibe-windows.ts).
+  process.platform === 'win32' ? [] : [...new Set([tmp, '/tmp'])].filter((d) => path.isAbsolute(d) && !nativeWithin(d, home));
 
 /**
  * Whether the disk this folder is on, there or not yet, has macOS's own format, as the one macOS starts from always has. On
@@ -307,7 +350,7 @@ function onMacDisk(folder: string): boolean {
  */
 export async function vibeWrites(o: { cwd: string; named?: readonly string[]; kept?: readonly string[]; home?: string; tmp?: string }): Promise<VibeWrites> {
   const home = o.home ?? os.homedir();
-  if (nativeWithin(o.cwd, home)) throw new Error('your whole home folder is in the project, and with it what your Mac starts by itself');
+  if (nativeWithin(o.cwd, home)) throw new Error(`your whole home folder is in the project, and with it what your ${HERE} starts by itself`);
   await fs.answers(o.cwd);
   const git = gitFolders(o.cwd);
   const other = [o.cwd, ...(git ? [git.shared] : []), ...o.kept ?? []].find((d) => !onMacDisk(d));

@@ -120,7 +120,7 @@ export const AGENTS = [
     job: { tool: 'codex_job', from: ['claude'] },
   },
   {
-    // Over the Agent Client Protocol (issue #844), as a worker on macOS only: what the trial (docs/steps/acp-spike.md)
+    // Over the Agent Client Protocol (issue #844), as a worker on macOS and Windows only: what the trial (docs/steps/acp-spike.md)
     // left unsafe or untried is refused, so it has none of the capabilities below.
     id: 'vibe', name: 'Mistral Vibe', maker: 'Mistral AI', on: { key: 'vibe', field: 'enabled', default: false },
     program: { key: 'vibe', field: 'program', value: 'a full path to vibe-acp, or null for vibe-acp on the PATH' },

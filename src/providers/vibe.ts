@@ -95,7 +95,8 @@ export const vibeFolder = (home: string) => path.join(home, '.vibe');
 export function findVibe(program: string | undefined, env: Record<string, string | undefined> = process.env): string | null {
   const isFile = (f: string) => { try { return fs.statSync(f).isFile(); } catch { return false; } };
   if (program) return isFile(program) ? program : null;
-  return pathFolders(env.PATH).map((d) => path.join(d, 'vibe-acp')).find(isFile) ?? null;
+  const name = process.platform === 'win32' ? 'vibe-acp.exe' : 'vibe-acp';
+  return pathFolders(env.PATH ?? env.Path).map((d) => path.join(d, name)).find(isFile) ?? null;
 }
 
 /** What Vibe and its commands get of Ledung's environment: these, by name, and nothing else. */
@@ -114,9 +115,14 @@ export function vibeEnv(home: string, commandsHome: string, stateFile: string | 
   const env: Record<string, string> = {};
   for (const k of NAMED) if (base[k] !== undefined) env[k] = base[k]!;
   if (env.PATH !== undefined) env.PATH = pathFolders(env.PATH).join(':');
+  return { ...env, HOME: commandsHome, SHELL: '/bin/bash', [COMMAND_SHELL_VAR]: '/bin/bash', ...vibeSettingsEnv(home, stateFile, person) };
+}
+
+/** Vibe's own settings in its environment, and git's, the same on every system. `person`: the person's home folder. */
+export function vibeSettingsEnv(home: string, stateFile: string | null, person: string): Record<string, string> {
   const git = path.join(person, '.gitconfig');
   return {
-    ...env, HOME: commandsHome, SHELL: '/bin/bash', [COMMAND_SHELL_VAR]: '/bin/bash', VIBE_HOME: vibeFolder(home), VIBE_TOKEN_STORE: 'file', VIBE_TEST_DISABLE_KEYRING: '1', VIBE_DISABLE_EXTERNAL_MONITORING: '1', VIBE_TOOLS: SHELL_ASKS,
+    VIBE_HOME: vibeFolder(home), VIBE_TOKEN_STORE: 'file', VIBE_TEST_DISABLE_KEYRING: '1', VIBE_DISABLE_EXTERNAL_MONITORING: '1', VIBE_TOOLS: SHELL_ASKS,
     // A branch made from a remote one is otherwise written in git's settings, which are closed, and the command fails.
     // And a fetch goes by itself into a submodule the remote moved, whose data is closed when it isn't checked out.
     GIT_CONFIG_COUNT: '2', GIT_CONFIG_KEY_0: 'branch.autoSetupMerge', GIT_CONFIG_VALUE_0: 'false', GIT_CONFIG_KEY_1: 'fetch.recurseSubmodules', GIT_CONFIG_VALUE_1: 'false',
@@ -372,10 +378,10 @@ export async function checkVibeWalls(o: { profileFile: string; canary: string; s
  * them (the trial, Q5). Run inside the sandbox, as a repository's settings can name programs git runs. [] when git
  * doesn't answer in time, or there is no repository.
  */
-export async function inGitHistory(o: { profileFile: string; env: Record<string, string>; cwd: string; files: readonly string[] }): Promise<string[]> {
-  const files = o.files.map((f) => path.relative(o.cwd, f)).filter((f) => f && !f.startsWith('..') && !path.isAbsolute(f)).slice(0, 200);
+export async function inGitHistory(o: { wall: (command: string, args: string[]) => { command: string; args: string[] }; git: string; env: Record<string, string>; cwd: string; files: readonly string[] }): Promise<string[]> {
+  const files = o.files.map((f) => path.relative(o.cwd, f).split(path.sep).join('/')).filter((f) => f && !f.startsWith('..') && !path.isAbsolute(f)).slice(0, 200);
   if (!files.length) return [];
-  const w = walled(o.profileFile, 'git', ['--no-pager', '--literal-pathspecs', '-c', 'core.quotePath=false', 'log', '--all', '--format=', '--name-only', '--relative', '-z', '--diff-filter=A', '--', ...files]);
+  const w = o.wall(o.git, ['--no-pager', '--literal-pathspecs', '-c', 'core.quotePath=false', 'log', '--all', '--format=', '--name-only', '--relative', '-z', '--diff-filter=A', '--', ...files]);
   const names = new Set((await output(w.command, w.args, { ...o.env, GIT_NO_LAZY_FETCH: '1', GIT_OPTIONAL_LOCKS: '0' }, o.cwd).catch(() => '')).split(/[\0\n]/).filter(Boolean));
   return files.filter((f) => names.has(f) || [...names].some((n) => n.startsWith(`${f}/`)));
 }
