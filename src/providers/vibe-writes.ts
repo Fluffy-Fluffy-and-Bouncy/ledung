@@ -268,11 +268,14 @@ async function closedElsewhere(cwd: string, git: { link: string; own: string; sh
   const inside = new Set<string>();
   for (const g of new Set([...(git ? [git.shared] : []), ...repositories.map((r) => sharedOf(r.own))])) for (const f of await gitFoldersIn(g)) inside.add(f);
   const used = repositories.filter((r) => r.top !== r.own).flatMap((r) => [r.own, sharedOf(r.own)]);
+  // By real path, each looked up once: comparing every one with every other held up all of Ledung for seconds.
+  const real = (f: string) => { try { return fs.realpathSync.native(f); } catch { return f; } };
+  const inUse = new Set(used.map(real));
   for (const d of new Set([...(git ? [git.own, git.shared] : []), ...inside, ...repositories.flatMap((r) => [r.own, sharedOf(r.own)])])) {
     const m = await modulesIn(d);
     // One that isn't checked out is closed as a whole: nobody commits in it, and git would take up a repository put inside it
     // for another submodule. In one that is, a commit writes, so that stays open and the README says so.
-    closed.push(...m.closed, ...m.data.filter((f) => !used.some((u) => nativeWithin(f, u))));
+    closed.push(...m.closed, ...m.data.filter((f) => !inUse.has(real(f))));
     sealed.push(...m.sealed);
   }
   repositories.push(...[...inside].filter((f) => !known.has(f)).map((f) => ({ top: f, own: f })));

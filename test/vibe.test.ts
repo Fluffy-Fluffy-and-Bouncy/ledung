@@ -76,7 +76,7 @@ test("its environment is only named variables: no key of the person's and nothin
   assert.deepEqual(env, {
     PATH: '/bin', LANG: 'C', HOME: '/project-home', SHELL: '/bin/bash', MISTRALAI_SANDBOX_COMMAND_SHELL: '/bin/bash', VIBE_HOME: path.join('/h', '.vibe'), VIBE_TOKEN_STORE: 'file', VIBE_TEST_DISABLE_KEYRING: '1',
     VIBE_DISABLE_EXTERNAL_MONITORING: '1', VIBE_TOOLS: '{"bash":{"allowlist":[]}}',
-    GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'branch.autoSetupMerge', GIT_CONFIG_VALUE_0: 'false', [VIBE_HOOK_STATE_VAR]: '/state.json',
+    GIT_CONFIG_COUNT: '2', GIT_CONFIG_KEY_0: 'branch.autoSetupMerge', GIT_CONFIG_VALUE_0: 'false', GIT_CONFIG_KEY_1: 'fetch.recurseSubmodules', GIT_CONFIG_VALUE_1: 'false', [VIBE_HOOK_STATE_VAR]: '/state.json',
   });
 });
 
@@ -523,6 +523,32 @@ test('commits and branches work from a clone and from a worktree; git takes no s
       again();
     }
   }
+});
+
+test("a session pulls when the remote moved a submodule that isn't checked out: git leaves that one's data alone", DARWIN, async () => {
+  const m = mac('pull');
+  const file = ['-c', 'protocol.file.allow=always'];
+  m.git('.', 'clone', '-q', m.at('origin'), m.at('lib'));
+  m.git('origin', ...file, 'submodule', '--quiet', 'add', m.at('lib'), 'libs/idle');
+  m.git('origin', 'commit', '-qm', 'a submodule');
+  m.git('home/shop', 'pull', '-q', '--ff-only');
+  m.git('home/shop', ...file, 'submodule', '--quiet', 'update', '--init');
+  m.git('home/shop', 'submodule', '--quiet', 'deinit', 'libs/idle');
+  const move = (name: string) => {
+    m.git('lib', 'commit', '-q', '--allow-empty', '-m', name);
+    m.git('origin/libs/idle', ...file, 'pull', '-q', '--ff-only');
+    m.git('origin', 'commit', '-qam', name);
+  };
+  move('moved');
+  const run = await m.session('home/shop');
+  const pull = 'export GIT_ALLOW_PROTOCOL=file; git pull -q --ff-only';
+  const r = run(pull);
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(m.git('home/shop', 'log', '-1', '--format=%s'), 'moved');
+  move('again');
+  const without = run(`export GIT_CONFIG_COUNT=1; ${pull}`);
+  assert.notEqual(without.status, 0, 'premise: git goes into it by itself otherwise');
+  assert.match(without.stderr, /FETCH_HEAD.*not permitted/);
 });
 
 /** A project with what it can have in it from before a session: submodules, one inside another; worktrees; and other repositories. */
