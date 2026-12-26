@@ -199,9 +199,36 @@ test('two projects at once: neither session writes in the other, nor after the o
   const third = await sub.stays('sub');
   assert.deepEqual(sub.inside(tries(a)), { own: 'open', other: 'EPERM' }, "from inside, not in the rest of it");
   assert.deepEqual(a.inside("t('below',()=>fs.writeFileSync('sub/x','x'))"), { below: 'open' });
-  for (const s of [second, third, first]) { s.child.kill('SIGKILL'); await s.gone; }
+  second.child.kill('SIGKILL'); await second.gone;
+  await recoverWalls(dataDir);
+  assert.equal(rules(b.cwd), before[1], 'an ended one keeps no rule of those that still run');
+  assert.deepEqual(a.inside(tries(b)), { own: 'open', other: 'EPERM' }, 'and is closed to them all the same');
+  for (const s of [third, first]) { s.child.kill('SIGKILL'); await s.gone; }
   await recoverWalls(dataDir);
   assert.deepEqual([a.cwd, b.cwd].map(rules), before);
+});
+
+test('two worktrees of one repository at once: the first to end leaves the git data they share open to the other, the last puts it back', WINDOWS, async () => {
+  const main = path.join(base, 'shared');
+  const git = (cwd: string, ...args: string[]) => { const r = spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.org', ...args], { cwd, encoding: 'utf8', windowsHide: true }); assert.equal(r.status, 0, r.stdout + r.stderr); };
+  put(path.join(main, 'a.txt'));
+  git(main, 'init', '-q', '-b', 'main'); git(main, 'add', '.'); git(main, 'commit', '-qm', 'x');
+  for (const w of ['one', 'two']) git(main, 'worktree', 'add', '-q', path.join(base, w), '-b', w);
+  const objects = path.join(main, '.git', 'objects');
+  const [one, two] = [await project({ cwd: path.join(base, 'one') }), await project({ cwd: path.join(base, 'two') })];
+  assert.ok(one.made.open.includes(objects) && two.made.open.includes(objects), 'premise: both write there');
+  const at = [objects, path.join(main, '.git'), one.cwd, two.cwd];
+  const before = at.map(rules);
+  const [first, second] = [await one.stays('one'), await two.stays('two')];
+  const write = `t('shared',()=>fs.writeFileSync(${J(path.join(objects, 'x'))},'x'))`;
+  assert.deepEqual([one.inside(write), two.inside(write)], [{ shared: 'open' }, { shared: 'open' }]);
+  first.child.kill('SIGKILL'); await first.gone;
+  await recoverWalls(dataDir);
+  assert.deepEqual(two.inside(write), { shared: 'open' });
+  assert.equal(rules(one.cwd), before[2]);
+  second.child.kill('SIGKILL'); await second.gone;
+  await recoverWalls(dataDir);
+  assert.deepEqual(at.map(rules), before);
 });
 
 test('a link in the project to a folder elsewhere takes no rule there; labels that were set before come back; a deep folder works', WINDOWS, async () => {

@@ -92,6 +92,7 @@ const BARE_RENAMES: Record<string, string> = {
   'src/sessions/flow-files.ts': "the project's own files, checked for links between the write and the rename",
   'src/providers/codex-hook.ts': "the hook's note of held commands moved aside to be read, not written (issue #631)",
   'src/gh/install.ts': "the real gh.exe linked or copied beside the stand-in on Windows, made again at the next session's start (issue #643)",
+  'src/providers/vibe-windows.ts': "the program that holds a Vibe session and its copy of Git, each made in a folder of its own and made again when missing (issue #848)",
   'src/platform/folder-ops.ts': 'the rename the file helper makes for a caller, which is listed here by itself (issue #840)',
 };
 

@@ -101,7 +101,8 @@ function ask(toolCall) {
   return new Promise((resolve) => waiting.set(id, (r) => { log({ answered: r }); resolve(r?.outcome?.optionId ?? r?.outcome?.outcome); }));
 }
 
-// A command line in the shell Vibe would take: on Windows the first bash.exe of the PATH, else PowerShell.
+// A command line in the shell Vibe would take: on Windows the first bash.exe of the PATH, else PowerShell. Without a hook,
+// as in the tests of the connection alone, in the system's own, which starts faster.
 const bash = process.platform === 'win32' && (process.env.PATH ?? '').split(';').map((d) => path.join(d, 'bash.exe')).find((f) => fs.existsSync(f));
 const inShell = (command, o) => (process.platform !== 'win32' ? spawnSync('/bin/sh', ['-c', command], o)
   : bash ? spawnSync(bash, ['-c', command], o) : spawnSync('powershell.exe', ['-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', command], o));
@@ -110,7 +111,8 @@ const TITLES = { bash: (i) => `bash: ${i.command}` };
 async function runCall(c) {
   const done = (status, more) => update({ toolCallId: c.id, status, _meta: { tool_name: c.tool }, sessionUpdate: 'tool_call_update', ...more });
   if (c.tool === 'bash') {
-    const r = inShell(c.input.command, { encoding: 'utf8', timeout: 20000 });
+    const o = { encoding: 'utf8', timeout: 20000 };
+    const r = hook ? inShell(c.input.command, o) : spawnSync(c.input.command, { ...o, shell: true });
     return done(r.status === 0 ? 'completed' : 'failed', { rawOutput: { stdout: r.stdout, stderr: r.stderr, output: r.stdout + r.stderr, truncated: false } });
   }
   if (c.tool.startsWith('mcp_')) {

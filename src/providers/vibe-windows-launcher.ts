@@ -22,7 +22,8 @@ static class Walls {
   // file is there stays free, as programs look at every folder above a file they open.
   const string WRITE = "0xd0156", ALL = "0xd017f", CHANGE = "0xc0040";
   const string LOW = "(ML;OICI;NW;;;LW)", LOW_HERE = "(ML;;NW;;;LW)";
-  const string OWNER = "(A;OICI;RCWD;;;OW)";
+  const string OWNER = "(A;OICI;RCWD;;;OW)", OWNER_HERE = "(A;;RCWD;;;OW)";
+  static bool IsOwners(string ace) { return Same(ace, OWNER) || Same(ace, OWNER_HERE); }
 
   // ---- The plan: one "key<tab>value" per line, written by Ledung.
   class Plan {
@@ -195,7 +196,7 @@ static class Walls {
     /** Undoes all of it. What could not be reached (a disk that is away) stays written down for the next time. */
     public bool Undo() {
       // By the path each is at now: a folder can be there for more than one reason.
-      var common = Common(Dir); var at = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase); var left = new HashSet<string>();
+      var common = Common(Dir); var others = Records(Path.GetDirectoryName(Dir)).Where(r => r.Sid != Sid).ToList(); var at = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase); var left = new HashSet<string>();
       foreach (var l in Paths.Select(x => "path\t" + x).Concat(Opened.Select(x => "open\t" + x)).Distinct()) {
         var f = l.Split('\t'); int n = f.Length;
         if (!DiskThere(f[n - 1])) { left.Add(l); continue; }
@@ -205,7 +206,10 @@ static class Walls {
         // The label it had, whether the owner's rule was there before, its number and the path. Another folder may be in its place by now.
         string head; var o = at[p].Where(l => l.StartsWith("open\t")).Select(l => l.Split('\t')).FirstOrDefault();
         if (o != null && !Aces(Read(p, 4), out head).Any(a => !Inherited(a) && SidOf(a) == common)) o = null;
-        Change(p, new string[0], a => SidOf(a) == Sid || o != null && (SidOf(a) == common || o[2] == "-" && Same(a, OWNER)), o == null ? null : o[1] == "-" ? "" : o[1]);
+        // Git's data that a session in another worktree writes in too stays open; the last of them puts it back.
+        if (o != null && others.Any(r => r.Roots().Contains(o[4], StringComparer.OrdinalIgnoreCase))) o = null;
+        // Without the low label no other session can write here, so the rules that kept them out go as well.
+        Change(p, new string[0], a => SidOf(a) == Sid || o != null && (SidOf(a) == common || others.Any(r => SidOf(a) == r.Sid && Same(a, RuleOf("foreign", p, r.Sid))) || o[2] == "-" && IsOwners(a)), o == null ? null : o[1] == "-" ? "" : o[1]);
       } catch { foreach (var l in at[p]) left.Add(l); }
       if (left.Count == 0) { try { Directory.Delete(Dir, true); } catch { } return true; }
       Paths = left.Where(l => l.StartsWith("path\t")).Select(l => l.Substring(5)).ToList(); Opened = left.Where(l => l.StartsWith("open\t")).Select(l => l.Substring(5)).ToList(); Save(); return false;
@@ -247,8 +251,13 @@ static class Walls {
       File.WriteAllText(Path.Combine(p.Rules, user + ".user"), pid + "\t" + Started(pid) + "\t" + p.Session);
       var rec = new Record(p.Rules); rec.Sid = p.Sid;
       // Written down first: a crash in the middle leaves nothing that isn't known.
-      foreach (var kind in new[] { "open", "openhere" }) foreach (var o in p.Of(kind)) if (There(o) && !rec.Roots().Contains(o, StringComparer.OrdinalIgnoreCase)) { var l = Label(o); rec.Opened.Add((l == "" ? "-" : l) + "\t" + (Has(o, OWNER) ? "+" : "-") + "\t" + Id(o) + "\t" + o); }
-      var others = Records(rules).Where(r => r.Sid != p.Sid).ToList(); var mine = rec.Roots().ToList();
+      var others = Records(rules).Where(r => r.Sid != p.Sid).ToList();
+      foreach (var kind in new[] { "open", "openhere" }) foreach (var o in p.Of(kind)) if (There(o) && !rec.Roots().Contains(o, StringComparer.OrdinalIgnoreCase)) {
+        // What another session has opened already is written down as it was before that one.
+        var was = others.SelectMany(r => r.Opened).Select(x => x.Split('\t')).FirstOrDefault(x => x[3].Equals(o, StringComparison.OrdinalIgnoreCase)); var l = Label(o);
+        rec.Opened.Add((was != null ? was[0] + "\t" + was[1] : (l == "" ? "-" : l) + "\t" + (Has(o, OWNER) || Has(o, OWNER_HERE) ? "+" : "-")) + "\t" + Id(o) + "\t" + o);
+      }
+      var mine = rec.Roots().ToList();
       var foreign = new List<string>(); var set = new Changes();
       foreach (var r in others) {
         // Another project's session writes in its own folder only, and this one not there; in a folder inside its own it may.

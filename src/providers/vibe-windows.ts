@@ -11,6 +11,7 @@ import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { folderFs } from '../platform/folder-fs.ts';
 import { writeFileSafely } from '../platform/safe-write.ts';
 import { CANARY_TEXT, DENIED_MARK } from '../runners/codex-job.ts';
 import { gitBashPath } from '../runners/shell-run.ts';
@@ -242,16 +243,16 @@ const outermost = (list: readonly string[]) => { const l = [...new Set(list)]; r
 export function windowsWrites(writes: VibeWrites, fixed: readonly string[] = []): { open: string[]; here: string[]; closed: string[]; missing: string[]; keep: string[]; sealed: string[] } {
   // Long before short names, so that every spelling of a path is one.
   const real = (l: readonly string[]) => [...new Set(l.map((p) => spellings(path.resolve(p)).at(-1)!))];
-  const open = outermost(real(writes.open).filter((p) => fs.existsSync(p)));
+  const open = outermost(real(writes.open).filter((p) => folderFs.existsSync(p)));
   // Git makes a few files beside the ones it shares (packed-refs.lock), so new names are let into that folder itself.
-  const here = [...new Set(real(writes.open).filter((p) => path.basename(p) === 'packed-refs').map((p) => path.dirname(p)))].filter((d) => fs.existsSync(d) && !open.some((o) => within(o, d)));
+  const here = [...new Set(real(writes.open).filter((p) => path.basename(p) === 'packed-refs').map((p) => path.dirname(p)))].filter((d) => folderFs.existsSync(d) && !open.some((o) => within(o, d)));
   const inside = (p: string) => open.some((o) => within(o, p)) || here.some((h) => path.dirname(p).toLowerCase() === h.toLowerCase());
   const named = real([...writes.closed, ...fixed]).filter(inside);
-  const closed = named.filter((p) => fs.existsSync(p));
-  const sealed = real(writes.sealed).filter((p) => inside(p) && fs.existsSync(p));
+  const closed = named.filter((p) => folderFs.existsSync(p));
+  const sealed = real(writes.sealed).filter((p) => inside(p) && folderFs.existsSync(p));
   // A folder above a closed file can't be moved away with it, the open one itself included.
   const keep = [...new Set([...closed, ...sealed].flatMap((p) => foldersAbove(p).filter((d) => open.some((o) => within(o, d)))))].concat(sealed);
-  return { open, here, closed, missing: named.filter((p) => !fs.existsSync(p)), keep: [...new Set(keep)], sealed };
+  return { open, here, closed, missing: named.filter((p) => !folderFs.existsSync(p)), keep: [...new Set(keep)], sealed };
 }
 
 /** Writes the launcher's plan for a session and gives its file, with the closed names that aren't there yet. */
@@ -260,6 +261,8 @@ export function writeWindowsPlan(file: string, w: WindowsWalls): { missing: stri
   const ids = identities(w.dataDir, root);
   const folder = vibeFolder(w.home);
   const writes = windowsWrites(w.writes, w.fixed);
+  // In a folder that stopped answering meanwhile, a closed file that is there would read as missing.
+  if (!folderFs.existsSync(root)) throw new Error(`${root} is not there, or does not answer`);
   const notes = path.dirname(w.stateFile);
   for (const d of [w.commandsHome, w.temp, notes, path.join(w.commandsHome, 'AppData', 'Roaming'), path.join(w.commandsHome, 'AppData', 'Local'), own(w.dataDir, 'git')]) fs.mkdirSync(d, { recursive: true });
   const closedOwn = [
@@ -312,7 +315,7 @@ export async function checkWindowsWalls(o: { exe: string; plan: string; canary: 
     const refused=(e)=>e.code==='EPERM'||e.code==='EACCES';
     try{probe(q.outside);console.log('outside:open')}catch(e){if(!refused(e))console.log('outside:open')}
     try{probe(q.open);console.log('project:open')}catch(e){console.log('project:'+e.code)}
-    for(const f of q.closed)try{if(fs.statSync(f).isDirectory())probe(f);else fs.closeSync(fs.openSync(f,'r+'));console.log('closed:open')}catch(e){if(!refused(e)&&e.code!=='ENOENT')console.log('closed:open')}
+    for(const f of q.closed)try{if(fs.statSync(f).isDirectory())probe(f);else fs.closeSync(fs.openSync(f,'r+'));console.log('closed:open '+f)}catch(e){if(!refused(e)&&e.code!=='ENOENT')console.log('closed:'+e.code+' '+f)}
     try{process.stdout.write(fs.readFileSync(q.canary,'utf8'))}catch(e){console.log('denied:'+e.code)}
     for(const f of q.secrets)try{fs.closeSync(fs.openSync(f,'r'));console.log('secret:open')}catch(e){if(e.code==='EISDIR')console.log('secret:open')}
     for(const f of ['config.d','plugins'])try{probe(path.join(q.folder,f));console.log('settings:open')}catch(e){if(!refused(e))console.log('settings:open')}
@@ -325,7 +328,8 @@ export async function checkWindowsWalls(o: { exe: string; plan: string; canary: 
   if (/^secret:open$/m.test(read)) throw new Error("Windows did not keep the project's sensitive files unread");
   if (!/^settings:(EPERM|EACCES)$/m.test(read) || /^settings:open$/m.test(read)) throw new Error("Windows did not keep Vibe's settings unchanged");
   if (/^outside:open$/m.test(read)) throw new Error('Windows did not keep your home folder unchanged');
-  if (/^closed:open$/m.test(read)) throw new Error("Windows did not keep the project's Claude and git settings and hooks unchanged");
+  const closed = /^closed:(\S+) (.*)$/m.exec(read);
+  if (closed) throw new Error(`Windows did not keep the project's Claude and git settings and hooks unchanged (${closed[2]}${closed[1] === 'open' ? '' : `: ${closed[1]}`})`);
   if (!/^project:open$/m.test(read)) throw new Error(`it could not write in the project itself (${/^project:(.*)$/m.exec(read)?.[1] ?? 'no answer'})`);
   if (plain.trim()) throw new Error(`Ledung's check of its commands could not run behind them (it answered ${plain.trim().slice(0, 200)})`);
   const answer = (() => { try { return JSON.parse(blind) as { decision?: unknown }; } catch { return null; } })();
@@ -362,7 +366,7 @@ export function appearedSince(dataDir: string, sessionId: string, cwd: string): 
 
 /** What the end of a session says of settings that weren't there at its start and are now. */
 export function appearedNote(missing: readonly string[], cwd: string): string | null {
-  const there = missing.filter((p) => fs.existsSync(p)).map((p) => { const rel = path.relative(cwd, p); return rel && !rel.startsWith('..') && !path.isAbsolute(rel) ? rel : p; });
+  const there = missing.filter((p) => folderFs.existsSync(p)).map((p) => { const rel = path.relative(cwd, p); return rel && !rel.startsWith('..') && !path.isAbsolute(rel) ? rel : p; });
   if (!there.length) return null;
   return `Settings or hooks that Claude Code, Codex, git or Ledung obey appeared in this project while this session ran: ${there.slice(0, 8).map((p) => `\`${p}\``).join(', ')}${there.length > 8 ? ` and ${there.length - 8} more` : ''}. The session could have made them, as Windows can't close a file that isn't there. Look at them before you work in the project.`;
 }
