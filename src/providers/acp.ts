@@ -46,6 +46,8 @@ export interface AcpSaved {
   queue: Waiting[];
   /** The prompt the agent has, by its request's id: it may still refuse it. */
   sent: (Built & { id: string }) | null;
+  /** One the agent had before that, whose end may have been missed: only its answer says it wasn't. */
+  earlier?: string | null;
   /** Context-only prompts (a `!` command's output, #212), sent with the next prompt that starts a turn. */
   context: string[];
   /** What Ledung declined since the last prompt, and why: the agent's answer has no room for a reason. */
@@ -82,6 +84,8 @@ export interface AcpExtra {
   quietMs?: number;
   /** How long a turn may say nothing before the transcript says so; for tests. */
   silentMs?: number;
+  /** How long a turn from before a restart must be quiet before the next prompt is tried; for tests. */
+  unseenMs?: number;
 }
 
 /** JSON-RPC's "method not found", the answer to a request Ledung does not take. */
@@ -173,7 +177,7 @@ export class AcpConnection implements AgentConnection {
       ...(extra.reattachThread ? before : start.resume && before ? { instructionsDue: before.instructionsDue, context: before.context, told: before.told } : {}),
     };
     // A new process has no turn to wait for: what an earlier one never got isn't sent by surprise.
-    const lost = extra.reattachThread ? 0 : before?.queue.filter((q) => 'text' in q && !q.contextOnly && !q.text.startsWith('/')).length ?? 0;
+    const lost = extra.reattachThread ? 0 : before?.queue.filter((q) => ('blocks' in q ? q.kind === 'prompt' : !q.contextOnly && !q.text.startsWith('/'))).length ?? 0;
     if (lost) extra.note?.(`${lost === 1 ? 'A message' : `${lost} messages`} sent while ${this.agent.name} worked had not reached it when it stopped. Send ${lost === 1 ? 'it' : 'them'} again if still wanted.`);
     this.lines = new AcpMessages(this.agent, start.tools.name, start.cwd, extra.reattachThread ?? start.resume ?? null);
     readline.createInterface({ input: host.stdout }).on('line', (line) => this.onLine(line)).on('close', () => this.ended());
@@ -303,6 +307,9 @@ export class AcpConnection implements AgentConnection {
         this.waiting.delete(String(m.id));
         if (m.error) w.reject(new AcpError(acpErrorText(m.error, this.agent), m.error.code));
         else w.resolve(m.result);
+      } else if (this.saved.earlier === String(m.id)) {
+        this.save({ earlier: null });
+        this.turnOver();
       } else if (this.saved.sent?.id === String(m.id)) {
         // A prompt sent before a Ledung restart: the turn found running is over, or the agent never took it.
         const { kind, blocks } = this.saved.sent;
@@ -343,7 +350,7 @@ export class AcpConnection implements AgentConnection {
       if (this.quiet) clearTimeout(this.quiet);
       this.quiet = setTimeout(() => {
         // The answer to a prompt from before a restart is still to come: that is its turn's end.
-        if (this.closed || !this.ownTurn || this.answering.size || this.saved.sent) return;
+        if (this.closed || !this.ownTurn || this.answering.size || this.saved.sent || this.saved.earlier) return;
         this.turnOver();
         for (const m of this.lines.ownTurnEnded()) this.show(m);
       }, this.extra.quietMs ?? 3000);
@@ -475,14 +482,14 @@ export class AcpConnection implements AgentConnection {
    */
   private async free(): Promise<boolean> {
     while (!this.closed && (this.ownTurn || this.saved.sent)) {
-      const left = UNSEEN_END_MS - (Date.now() - this.heardAt);
+      const left = (this.extra.unseenMs ?? UNSEEN_END_MS) - (Date.now() - this.heardAt);
       if (left <= 0 && !this.answering.size) {
         this.ownTurn = false;
-        this.save({ sent: null });
+        this.save({ sent: null, earlier: this.saved.sent?.id ?? this.saved.earlier });
         break;
       }
       await new Promise<void>((r) => {
-        const t = setTimeout(r, Math.max(left, 1000));
+        const t = setTimeout(r, Math.max(left, 50));
         this.wake = () => { clearTimeout(t); r(); };
       });
       this.wake = null;
@@ -503,7 +510,7 @@ export class AcpConnection implements AgentConnection {
     this.save({ ...change, sent: { id, kind, blocks }, queue: this.saved.queue.slice(1) });
     try {
       await this.request(kind, 'session/prompt', { sessionId: this.thread, prompt: blocks });
-      this.save({ sent: null });
+      this.save({ sent: null, earlier: null });
       this.turnOver();
     } catch (e) {
       if (!(e instanceof AcpError) || e.code === undefined) throw e;

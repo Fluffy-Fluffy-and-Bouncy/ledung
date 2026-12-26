@@ -37,7 +37,7 @@ interface Asked { name: string; input: Record<string, unknown>; context: Permiss
 
 let n = 0;
 /** A connection to a stand-in of its own; `home` keeps its sessions, so another one can resume them. */
-async function open(o: { fake?: Record<string, unknown>; home?: string; resume?: string; extra?: Partial<AcpExtra>; model?: string; effort?: string } = {}) {
+async function open(o: { fake?: Record<string, unknown>; home?: string; resume?: string; extra?: Partial<AcpExtra>; child?: ReturnType<typeof spawn>; model?: string; effort?: string } = {}) {
   const home = o.home ?? path.join(base, `h${n++}`);
   fs.mkdirSync(home, { recursive: true });
   if (o.fake) fs.writeFileSync(path.join(home, 'fake.json'), JSON.stringify(o.fake));
@@ -50,7 +50,7 @@ async function open(o: { fake?: Record<string, unknown>; home?: string; resume?:
     cwd: home, permissionMode: 'default', env: {}, prompts, model: o.model, effort: o.effort, resume: o.resume,
     tools: { name: 'ledung', version: '1', instructions: '', tools: [{ name: 'ask_user' }] } as never,
     launch: () => {
-      const child = spawn(process.execPath, [FAKE], { cwd: home, env: { ...process.env, VIBE_HOME: home }, stdio: ['pipe', 'pipe', 'inherit'] });
+      const child = o.child ?? spawn(process.execPath, [FAKE], { cwd: home, env: { ...process.env, VIBE_HOME: home }, stdio: ['pipe', 'pipe', 'inherit'] });
       return { stdout: child.stdout, stdin: child.stdin, on: (e: string, f: never) => child.on(e, f), stop: () => { state.stopped = true; child.kill(); }, kill: () => child.kill() } as never;
     },
     onPermission: (name, input, context) => new Promise((answer) => asked.push({ name, input, context, answer })),
@@ -224,6 +224,30 @@ test('reattached before the agent had confirmed its mode, it is set again, and n
   assert.ok(!JSON.stringify(again.got()).includes('kept'));
   const known = await open({ home: s.home, fake: {}, extra: { reattachThread: thread, saved: { read: () => kept(true), write: () => {} } } });
   await until(() => known.got().some((m) => m.method === 'session/prompt' && JSON.stringify(m).includes('kept')));
+});
+
+test('a turn from before a restart that is long silent: the next message waits for it, and each turn ends once', async () => {
+  const home = path.join(base, `h${n++}`);
+  fs.mkdirSync(home, { recursive: true });
+  const child = spawn(process.execPath, [FAKE], { cwd: home, env: { ...process.env, VIBE_HOME: home }, stdio: ['pipe', 'pipe', 'inherit'] });
+  let kept: AcpSaved | null = null;
+  const saved = { read: () => kept, write: (x: AcpSaved) => { kept = structuredClone(x); } };
+  const first = await open({ home, child, fake: { slow: 1500 }, extra: { saved } });
+  first.prompts.push('SLOW first');
+  await until(() => kept?.sent);
+  const thread = await until(() => first.got().findLast((m) => m.method === 'session/prompt')?.params.sessionId as string);
+  // Ledung lets go: the agent goes on.
+  child.kill = () => true;
+  first.conn.close();
+  const next = await open({ home, child, extra: { saved, unseenMs: 200, reattachThread: thread, turnRunning: true } });
+  next.prompts.push('second');
+  await until(() => next.texts().some((t) => t.includes('second')));
+  await until(() => next.results().length >= 2);
+  await new Promise((r) => setTimeout(r, 500));
+  assert.equal(next.results().length, 2, 'one end for each turn');
+  assert.equal(next.texts().filter((t) => t.includes('second')).length, 1);
+  assert.ok(next.got().filter((m) => m.method === 'session/prompt').length > 2, 'premise: it was tried and refused meanwhile');
+  process.kill(child.pid!);
 });
 
 test('what waited when the agent stopped is said at its resume, not sent by surprise', async () => {

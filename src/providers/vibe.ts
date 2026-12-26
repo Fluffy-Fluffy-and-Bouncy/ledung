@@ -102,9 +102,10 @@ const NAMED = ['PATH', 'LANG', 'LC_ALL', 'LC_CTYPE', 'TERM', 'TMPDIR', 'USER', '
 /**
  * Vibe's environment: only named variables, so none of the person's keys. `$HOME` is one of Ledung's for the project's
  * commands, apart from Vibe's own folder: a shared one would let a script of one project leave settings for another's
- * tools. git still finds the person's name and settings. Where Vibe
- * lets the shell be chosen it is bash, which reads no start file for a command; the sandbox closes those files too, as a
- * script could add to every later command in them, unseen in its prompt and by the hook. No API key is passed, as every command the agent runs would see it: it signs in in the
+ * tools. git still finds the person's name and settings. Vibe's
+ * own commands run in the first of zsh, bash and sh on the PATH, whatever is said here; the rest of it in bash. The
+ * sandbox closes the shells' start files (SHELL_START), as a script could add to every later command in them, unseen in
+ * its prompt and by the hook. No API key is passed, as every command the agent runs would see it: it signs in in the
  * browser, and the sign-in is kept in a file of its home rather than the Keychain, which it doesn't look in.
  */
 export function vibeEnv(home: string, commandsHome: string, stateFile: string | null, base: Record<string, string | undefined> = process.env, person = os.homedir()): Record<string, string> {
@@ -172,6 +173,8 @@ export function spellings(p: string): string[] {
 }
 
 const quoted = (s: string) => JSON.stringify(s);
+/** A path as it stands, in a regular expression of the profile's. */
+const escaped = (p: string) => p.replace(/[.+?^${}()|[\]\\*]/g, '\\$&').replace(/"/g, '\\"');
 /** A denied path that names files by a `*` (the hosts' sockets), as a regular expression over it and what is inside. */
 const pattern = (p: string, end = '(/|$)') => `#"^${p.replace(/[.+?^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '[^/]*').replace(/"/g, '\\"')}${end}"`;
 /** Every folder above a path, the root left out. */
@@ -200,8 +203,8 @@ export interface VibeWalls {
  */
 const VIBE_STATE = String.raw`/(\.?(oidc_tokens|auth_mechanism)[^/]*|\.vibe-[0-9a-f]+\.tmp|(logs|locks)(/.*)?)$`;
 
-/** What shells read before a command or as they open. */
-const SHELL_START = ['.zshenv', '.zprofile', '.zshrc', '.zlogin', '.bashrc', '.bash_profile', '.bash_login', '.profile', '.config/fish'];
+/** What zsh, bash and sh read in `$HOME` before a command or as they open, by how the name begins: zsh also takes a compiled `.zshenv.zwc`. */
+const SHELL_START = String.raw`/\.(z|bash|profile|login|agents)[^/]*(/|$)`;
 
 /**
  * What Vibe keeps in the temporary folder and runs again before each command: the login shell's functions and aliases, and
@@ -210,11 +213,14 @@ const SHELL_START = ['.zshenv', '.zprofile', '.zshrc', '.zlogin', '.bashrc', '.b
  */
 const VIBE_TEMP = String.raw`/mistralai-vibe-(login-shell|session|sandbox-helper|skills)[^/]*(/|$)`;
 
-/** The virtual environment Vibe is installed in, by its real path; none when it isn't in one. */
+/** The virtual environment Vibe is installed in and the Python it runs on, by their real paths; none when it isn't in one. */
 export function vibeInstall(program: string): string[] {
   try {
     const root = path.dirname(path.dirname(fs.realpathSync(program)));
-    return fs.existsSync(path.join(root, 'pyvenv.cfg')) ? [root] : [];
+    if (!fs.existsSync(path.join(root, 'pyvenv.cfg'))) return [];
+    const python = path.dirname(path.dirname(fs.realpathSync(path.join(root, 'bin', 'python'))));
+    // Not all of /usr: the system's own can't be written anyway.
+    return [root, ...(python.split('/').length > 3 ? [python] : [])];
   } catch {
     return [];
   }
@@ -237,7 +243,7 @@ export function vibeProfile(w: VibeWalls): string {
   // Node looks at every folder above a file it opens; seeing that they are there says nothing of what is in them.
   const above = new Set(readable.flatMap(foldersAbove));
   // `.agents` in the home is a second place Vibe takes agents and skills from.
-  const own = paths([w.folder, path.join(path.dirname(w.folder), '.agents'), ...(w.commandsHome ? ['.agents', ...SHELL_START].map((f) => path.join(w.commandsHome!, f)) : [])]);
+  const own = paths([w.folder, path.join(path.dirname(w.folder), '.agents')]);
   const fixed = paths(w.fixed ?? []);
   const moved = [...new Set([...list, ...own, ...fixed].flatMap(foldersAbove))];
   return [
@@ -251,7 +257,8 @@ export function vibeProfile(w: VibeWalls): string {
     // And what is denied inside one of those stays denied.
     ...list.filter((d) => readable.some((r) => inside(d, r))).flatMap(deny),
     ...own.map((p) => `(deny file-write* (subpath ${quoted(p)}))`),
-    ...paths([w.folder]).map((p) => `(allow file-write* (regex #"^${p.replace(/[.+?^${}()|[\]\\*]/g, '\\$&').replace(/"/g, '\\"')}${VIBE_STATE}"))`),
+    ...paths([w.folder]).map((p) => `(allow file-write* (regex #"^${escaped(p)}${VIBE_STATE}"))`),
+    ...(w.commandsHome ? paths([w.commandsHome]) : []).map((p) => `(deny file-write* (regex #"^${escaped(p)}${SHELL_START}"))`),
     `(deny file-write* (regex #"${VIBE_TEMP}"))`,
     // The rules go by path: moving a folder above a denied file, or cloning it whole (clonefile), would give the file a
     // name no rule knows (the trial, Q5), and moving Vibe's folder away would make room for another.

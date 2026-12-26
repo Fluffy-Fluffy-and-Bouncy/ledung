@@ -135,8 +135,9 @@ test('the sandbox profile keeps the deny list unread, by pattern too, but for wh
   fs.mkdirSync(home);
   const homes = path.join(base, 'homes.sb');
   fs.writeFileSync(homes, vibeProfile({ denied: [data], readable: [], writable: [folder, home], folder, commandsHome: home }));
+  // zsh takes the compiled form too, with no other there (the self-check of #844).
   assert.deepEqual([
-    `mkdir ${q(home, '.npm')}`, `echo y > ${q(home, '.zshenv')}`, `echo y > ${q(home, 'x')} && mv ${q(home, 'x')} ${q(home, '.bash_profile')}`, `mkdir -p ${q(home, '.config', 'fish')}`,
+    `mkdir ${q(home, '.npm')}`, `echo y > ${q(home, '.zshenv')}`, `echo y > ${q(home, 'x')} && mv ${q(home, 'x')} ${q(home, '.bash_profile')}`, `echo y > ${q(home, 'x')} && mv ${q(home, 'x')} ${q(home, '.zshenv.zwc')}`,
   ].map((script) => spawnSync('/usr/bin/sandbox-exec', ['-f', homes, '/bin/sh', '-c', script], { stdio: 'ignore' }).status === 0), [true, false, false, false]);
   // All else in Vibe's folder can change what it asks (the self-check of #844: config.d did).
   for (const f of ['config.d', 'trusted_folders.toml', 'managed_config_cache.json', 'plugins', 'agents', 'skills', 'tools', 'prompts', 'hooks.d', '.env', 'new', 'config.toml.x', path.join('..', '.agents')]) {
