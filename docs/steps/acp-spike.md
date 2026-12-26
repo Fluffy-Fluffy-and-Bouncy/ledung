@@ -2,7 +2,7 @@
 
 December 26, 2026, on a Mac with an Apple chip. Issue #843; the findings feed #844 (one shared ACP connection).
 **Result: go for Mistral Vibe as a worker, with the conditions at the end. Antigravity stays undecided until it has
-run once: installing it accepts Google's terms, which only a person may do.** Nothing in Ledung changed.
+run once.** Martin accepted Google's terms on December 26, 2026, but the session that wrote this had no Gemini API key. Nothing in Ledung changed.
 
 - [Set-up](#set-up) · [Verdicts](#verdicts) · [Findings per question](#findings-per-question)
 - [Part B: what to do first, and what it costs](#part-b-what-to-do-first-and-what-it-costs)
@@ -45,8 +45,8 @@ of its folders read-only, so run `chmod -R u+w .test/acp-trial` first.
 
 ## Verdicts
 
-"Needs an account" names the step that settles it: `bash docs/steps/acp-spike/partb.sh agy <step>`. For Antigravity it
-also means a person's yes to its terms.
+"Needs an account" names the step that settles it: `bash docs/steps/acp-spike/partb.sh agy <step>`. For Antigravity
+that is a Gemini API key; its terms are accepted.
 
 | Question | Mistral Vibe 3.2.9 | Model used for Vibe | Antigravity CLI 1.6.4 |
 |---|---|---|---|
