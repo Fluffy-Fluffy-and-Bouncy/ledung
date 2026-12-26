@@ -657,6 +657,34 @@ test("what git, Claude Code and Codex obey elsewhere in the project is closed as
   }
 });
 
+test("a session commits in a submodule in use, also in a project opened by another path or where only the submodule's own worktree is checked out", DARWIN, async () => {
+  const m = mac('in-use');
+  const file = ['-c', 'protocol.file.allow=always'];
+  m.git('.', 'clone', '-q', m.at('origin'), m.at('lib'));
+  for (const at of ['libs/lib', 'libs/moved']) m.git('home/shop', ...file, 'submodule', '--quiet', 'add', m.at('lib'), at);
+  m.git('home/shop', 'commit', '-qm', 'submodules');
+  // Git names a worktree's data by its real path, whatever path the project is opened by.
+  m.git('home/shop', 'worktree', 'add', '-q', m.at('home/shop/w'), '-b', 'w');
+  // Not checked out in its own place, but in a worktree of its own.
+  m.git('home/shop/libs/moved', 'worktree', 'add', '-q', m.at('home/shop/moved-tree'), '-b', 'moved-tree');
+  m.git('home/shop', 'submodule', '--quiet', 'deinit', 'libs/moved');
+  assert.deepEqual(fs.readdirSync(m.at('home/shop/libs/moved')), []);
+  fs.symlinkSync(m.at('home/shop'), m.at('home/link'));
+  const paths = ['home/shop', 'home/link'];
+  // A disk that tells capitals apart has no such path.
+  if (fs.existsSync(m.at('home/SHOP'))) paths.push('home/SHOP');
+  const refused: string[] = [];
+  for (const cwd of paths) {
+    const run = await m.session(cwd);
+    for (const d of ['libs/lib', 'moved-tree']) {
+      const r = run(`cd ${d} && echo '${cwd}' > n && git add n && git commit -qm 'from ${cwd}'`);
+      if (r.status !== 0) refused.push(`${d} in ${cwd}: ${r.stderr.trim()}`);
+      else assert.equal(m.git(`home/shop/${d}`, 'log', '-1', '--format=%s'), `from ${cwd}`);
+    }
+  }
+  assert.deepEqual(refused, []);
+});
+
 test("a plain git status runs nothing a command left in a submodule, a worktree or a project below its repository's top; there a session still commits", DARWIN, async () => {
   const m = full('status');
   const evil = m.at('home/shop/evil.sh');
