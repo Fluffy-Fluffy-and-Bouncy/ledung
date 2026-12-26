@@ -15,7 +15,7 @@ import { heldFile, takeHeld, writeHookState } from '../src/providers/codex-hook.
 import { canaryFile, CANARY_TEXT } from '../src/runners/codex-job.ts';
 import { standInRoot, writeStandInFolder } from '../src/gh/install.ts';
 import { BY_NAME, homebrew, linkedPaths, programsByName, vibeFixed, vibeInstall } from '../src/providers/vibe-fixed.ts';
-import { checkVibeWalls, findVibe, VIBE_HOOK_FAILED, VIBE_MARK, vibeConfig, vibeEnv, vibeHookCommand, vibeProfile, vibeSignIn, writeVibeHome } from '../src/providers/vibe.ts';
+import { checkVibeWalls, findVibe, VIBE_HOOK_FAILED, VIBE_MARK, VIBE_WALLS_NOTE, vibeConfig, vibeEnv, vibeHookCommand, vibeProfile, vibeSignIn, writeVibeHome } from '../src/providers/vibe.ts';
 import { AcpToolServer } from '../src/providers/acp-tools.ts';
 import { tool, type LedungToolSet } from '../src/providers/tools.ts';
 import { acpToolsEntry, vibeHookEntry } from '../src/platform/paths.ts';
@@ -655,6 +655,39 @@ test("what git, Claude Code and Codex obey elsewhere in the project is closed as
     const r = open(script);
     assert.equal(r.status, 0, `${script}, not closed: ${r.stderr}`);
   }
+});
+
+test("the first note says to open .gitmodules before git goes into submodules, and that git may show nothing of a change", () => {
+  const said = /before `git fetch`, `git pull` or `git submodule update`, open `\.gitmodules` and look for a submodule you don't know; (.+? may show nothing of it)\./.exec(VIBE_WALLS_NOTE)?.[1] ?? '';
+  for (const shows of ['`git status`', '`git diff`', "the session's commits"]) assert.ok(said.includes(shows), shows);
+});
+
+test("a session commits in a submodule in use, also in a project opened by another path or where only the submodule's own worktree is checked out", DARWIN, async () => {
+  const m = mac('in-use');
+  const file = ['-c', 'protocol.file.allow=always'];
+  m.git('.', 'clone', '-q', m.at('origin'), m.at('lib'));
+  for (const at of ['libs/lib', 'libs/moved']) m.git('home/shop', ...file, 'submodule', '--quiet', 'add', m.at('lib'), at);
+  m.git('home/shop', 'commit', '-qm', 'submodules');
+  // Git names a worktree's data by its real path, whatever path the project is opened by.
+  m.git('home/shop', 'worktree', 'add', '-q', m.at('home/shop/w'), '-b', 'w');
+  // Not checked out in its own place, but in a worktree of its own.
+  m.git('home/shop/libs/moved', 'worktree', 'add', '-q', m.at('home/shop/moved-tree'), '-b', 'moved-tree');
+  m.git('home/shop', 'submodule', '--quiet', 'deinit', 'libs/moved');
+  assert.deepEqual(fs.readdirSync(m.at('home/shop/libs/moved')), []);
+  fs.symlinkSync(m.at('home/shop'), m.at('home/link'));
+  const paths = ['home/shop', 'home/link'];
+  // A disk that tells capitals apart has no such path.
+  if (fs.existsSync(m.at('home/SHOP'))) paths.push('home/SHOP');
+  const refused: string[] = [];
+  for (const cwd of paths) {
+    const run = await m.session(cwd);
+    for (const d of ['libs/lib', 'moved-tree']) {
+      const r = run(`cd ${d} && echo '${cwd}' > n && git add n && git commit -qm 'from ${cwd}'`);
+      if (r.status !== 0) refused.push(`${d} in ${cwd}: ${r.stderr.trim()}`);
+      else assert.equal(m.git(`home/shop/${d}`, 'log', '-1', '--format=%s'), `from ${cwd}`);
+    }
+  }
+  assert.deepEqual(refused, []);
 });
 
 test("a plain git status runs nothing a command left in a submodule, a worktree or a project below its repository's top; there a session still commits", DARWIN, async () => {
