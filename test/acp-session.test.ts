@@ -213,14 +213,17 @@ test("a session protects the PATH it runs with, also in the project, and Ledung'
   // A folder of the PATH in the project of the next Ledung, where a command may write.
   const early = path.join(base, `l${n}`, 'shop', 'bin');
   fs.mkdirSync(early, { recursive: true });
+  // A Claude Code the config names, in the project too, where only its own rule closes it.
+  const claude = path.join(base, `l${n}`, 'shop', 'tools', 'claude-of-the-project');
   const was = process.env.PATH;
   process.env.PATH = `${early}:${was}`;
-  // Where the config says Claude Code is (the setup of these tests), though it isn't there.
   try {
-    const l = ledung();
+    const l = ledung(undefined, {}, {}, [], { claudeExecutable: claude });
+    // Ledung's own program is outside every open folder here, so the default closes it: its rule by name is for a Ledung
+    // that itself lies in the temporary folder, which this test doesn't have.
     const hook = vibeHookEntry();
     // Opened to be added to, and nothing added: Ledung's own files stay as they are even without the wall.
-    fs.writeFileSync(path.join(l.shop, 'plant.sh'), `echo x > "${early}/zsh"; echo x > "${path.dirname(l.shop)}/no-claude-here"; : >> "${hook}" && echo HOOK-OPEN; echo x > "${early}/ordinary" && echo RAN\n`);
+    fs.writeFileSync(path.join(l.shop, 'plant.sh'), `echo x > "${early}/zsh"; mkdir "${path.dirname(claude)}"; echo x > "${claude}"; : >> "${hook}" && echo HOOK-OPEN; echo x > "${early}/ordinary" && echo RAN\n`);
     const s = await start(l.manager, 'DO run sh plant.sh');
     l.manager.decide((await until(() => pending(l.store, s.id)[0], 'the prompt', l.store, s.id)).id, { behavior: 'allow' } as never);
     await idle(l.store, s.id);
@@ -228,7 +231,7 @@ test("a session protects the PATH it runs with, also in the project, and Ledung'
     assert.match(all, /RAN/);
     assert.ok(!all.includes('HOOK-OPEN\\n'), 'the hook can not be written');
     assert.deepEqual(fs.readdirSync(early), ['ordinary']);
-    assert.ok(!fs.existsSync(path.join(path.dirname(l.shop), 'no-claude-here')), 'nor can another Claude Code be put where the config names it');
+    assert.ok(!fs.existsSync(claude), 'nor can another Claude Code be put where the config names it');
   } finally {
     process.env.PATH = was;
   }
@@ -300,10 +303,42 @@ test('a session writes in its project and commits there, from a clone and from a
     // In words, for the agent and the person: the call's own result, and a line after a command's.
     assert.match(all, /outside\.txt is outside what macOS's sandbox lets this session write[^"]*Allowing it doesn't change that/);
     assert.match(all, /settings\.json is closed to this session by macOS's sandbox[^"]*Allowing it doesn't change that/);
-    assert.match(events(l.store, s.id), /Refused in this call: `.*\.zshrc: Operation not permitted`[\s\S]*Allow doesn't change it/);
+    assert.match(events(l.store, s.id), /A command printed `.*\.zshrc: Operation not permitted`[\s\S]*may have refused it\. If it did, Allow doesn't change it/);
     assert.match(events(l.store, s.id), /It writes only in this project/, "and at the session's start");
     assert.match(texts(l.store, s.id).join('\n'), /"Operation not permitted" is that sandbox\. An approval doesn't change it/, 'the agent was told before');
   }
+});
+
+test("the settings files Ledung reads are closed where they are in the project: its config, the workflow's profiles and another project's inside it", MAC, async () => {
+  const shop = path.join(base, `l${n}`, 'shop');
+  const files = ['ledung.config.json', 'flow/profiles.json', 'conf/worker.json', 'sub/conf/worker.json'].map((f) => path.join(shop, f));
+  for (const f of files) { fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, '{}'); }
+  const was = files.map((f) => fs.readFileSync(f, 'utf8'));
+  process.env.LEDUNG_CONFIG = files[0];
+  try {
+    const l = ledung(undefined, {}, {}, [{ name: 'sub', runner: 'local', path: path.join(shop, 'sub') }], { workflow: { folder: path.join(shop, 'flow'), managerFile: 'm.md', sessionFile: 's.md', projectConfig: 'p.md', profilesFile: 'profiles.json' }, profiles: { careful: { settingsFile: 'conf/worker.json' } } });
+    fs.writeFileSync(path.join(shop, 'try.sh'), [...files.map((f) => `echo x > "${f}" && echo OPEN-${path.basename(f)}`), ...files.map((f) => `echo x > "${f}.other" && echo BESIDE`)].join('\n'));
+    const s = await start(l.manager, 'DO run sh try.sh');
+    l.manager.decide((await until(() => pending(l.store, s.id)[0], 'the prompt', l.store, s.id)).id, { behavior: 'allow' } as never);
+    await idle(l.store, s.id);
+    assert.deepEqual(files.map((f) => fs.readFileSync(f, 'utf8')), was);
+    assert.deepEqual(files.map((f) => fs.existsSync(`${f}.other`)), files.map(() => true), 'premise: the script ran, and beside each a file is written');
+  } finally {
+    delete process.env.LEDUNG_CONFIG;
+  }
+});
+
+test("the conversation says the sandbox may have refused something after a command that printed so, not after a file that has the words", MAC, async () => {
+  const l = ledung();
+  const notes = path.join(l.shop, 'notes.md');
+  fs.writeFileSync(notes, 'cat: x: Operation not permitted\n');
+  const s = await start(l.manager, `DO read ${notes}`);
+  await idle(l.store, s.id);
+  assert.match(JSON.stringify(l.store.listMessages(s.id)), /cat: x: Operation not permitted/, 'premise: the file was read');
+  assert.doesNotMatch(events(l.store, s.id), /may have refused/);
+  l.manager.send(s.id, 'DO run cat notes.md');
+  l.manager.decide((await until(() => pending(l.store, s.id)[0], 'the prompt', l.store, s.id)).id, { behavior: 'allow' } as never);
+  await until(() => /A command printed `cat: x: Operation not permitted`.*may have refused it\. If it did, Allow doesn't change it/.test(events(l.store, s.id)), 'the line', l.store, s.id);
 });
 
 test('a project that holds the whole home folder is refused in plain words', MAC, async () => {
@@ -411,6 +446,15 @@ test('a waiting approval survives Restart Ledung: the same prompt, answered in t
   assert.equal(texts(l.store, s.id).filter((t) => t.includes('FAKE VIBE HEARD')).length, 1);
   next.send(s.id, 'and on');
   await until(() => texts(l.store, s.id).some((t) => t.includes('and on')), 'the next turn', l.store, s.id);
+  await idle(l.store, s.id);
+  // And a write the sandbox refuses is still told at once: nobody is asked for what an Allow can't give.
+  const outside = path.join(path.dirname(l.shop), 'outside.txt');
+  next.send(s.id, `DO write ${outside}\nDO write ${path.join(l.shop, 'inside.txt')}`);
+  const inside = await until(() => pending(l.store, s.id)[0], 'the prompt for the one inside', l.store, s.id);
+  assert.equal((inside.input as { file_path: string }).file_path, path.join(l.shop, 'inside.txt'));
+  assert.match(JSON.stringify(l.store.listMessages(s.id)), /outside\.txt is outside what macOS's sandbox lets this session write/);
+  next.decide(inside.id, { behavior: 'allow' } as never);
+  await idle(l.store, s.id);
 });
 
 test('a message sent while a prompt waits is not lost over Restart Ledung: the agent gets it once, after its turn', MAC, async () => {

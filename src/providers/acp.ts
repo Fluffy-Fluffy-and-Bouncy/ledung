@@ -78,7 +78,7 @@ export interface AcpExtra {
   sending?: () => void;
   /** A tool call ended or a turn did: the hook may have held a command meanwhile. */
   checkHeld?: () => void;
-  /** What a call other than one of Ledung's own printed, as it ended. */
+  /** What a command printed, as it ended: not what a file has that was read or searched. */
   printed?: (output: string) => void;
   /** How to sign in, for a session that finds it isn't. */
   signInHelp: string;
@@ -332,8 +332,10 @@ export class AcpConnection implements AgentConnection {
     if (!ACP_INTERNAL_TYPES.has(String(m.type))) this.stream.push(m);
     if (m.type !== 'user') return;
     for (const c of (m as { message: { content: { type?: string; tool_use_id?: string; content?: unknown }[] } }).message.content) {
-      const tool = this.lines.call(c.tool_use_id ?? '')?.tool;
-      if (c.type === 'tool_result' && typeof c.content === 'string' && !(tool && this.agent.ownTool(tool) !== null)) this.extra.printed?.(c.content);
+      if (c.type !== 'tool_result' || typeof c.content !== 'string') continue;
+      const id = c.tool_use_id ?? '';
+      const call = namedCall(this.lines.call(id), this.agent, this.start.tools.name) ?? this.extra.knownCall?.(id);
+      if (call?.name === 'Bash') this.extra.printed?.(c.content);
     }
   }
 

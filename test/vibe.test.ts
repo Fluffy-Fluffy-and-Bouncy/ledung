@@ -514,6 +514,133 @@ test('commits and branches work from a clone and from a worktree; git takes no s
   }
 });
 
+/** A project with what it can have in it from before a session: submodules, one inside another; worktrees; and other repositories. */
+function full(name: string) {
+  const m = mac(name);
+  const add = (cwd: string, from: string, to: string) => m.git(cwd, '-c', 'protocol.file.allow=always', 'submodule', '--quiet', 'add', m.at(from), to);
+  for (const [repo, inside] of [['inner', null], ['lib', 'inner']] as const) {
+    m.git('.', 'clone', '-q', m.at('origin'), m.at(repo));
+    if (inside) { add(repo, inside, 'deps/inner'); m.git(repo, 'commit', '-qm', 'a submodule'); }
+  }
+  for (const at of ['libs/lib', 'libs/idle']) add('home/shop', 'lib', at);
+  m.git('home/shop', '-c', 'protocol.file.allow=always', 'submodule', '--quiet', 'update', '--init', '--recursive');
+  const shop = (...p: string[]) => path.join('home/shop', ...p);
+  const write = (f: string, text: string) => { fs.mkdirSync(path.dirname(m.at(shop(f))), { recursive: true }); fs.writeFileSync(m.at(shop(f)), text); };
+  write('packages/app/.mcp.json', '{}');
+  m.git(shop(), 'add', 'packages');
+  m.git(shop(), 'commit', '-qm', 'full');
+  m.git(shop(), 'config', 'core.hooksPath', '.githooks/_');
+  m.git(shop(), 'worktree', 'add', '-q', m.at(shop('.claude/worktrees/w')), '-b', 'w');
+  m.git(shop('.claude/worktrees/w'), '-c', 'protocol.file.allow=always', 'submodule', '--quiet', 'update', '--init', '--recursive');
+  // One that git has and that isn't checked out now: nothing in the project's files leads to it.
+  for (const d of ['libs/idle', '.claude/worktrees/w/libs/idle']) { fs.rmSync(m.at(shop(d)), { recursive: true }); fs.mkdirSync(m.at(shop(d))); }
+  m.git('.', 'clone', '-q', m.at('origin'), m.at(shop('vendor/tool')));
+  m.git(shop('vendor/tool'), 'config', 'include.path', '../../tool.gitconfig');
+  write('vendor/tool.gitconfig', '[includeIf "onbranch:later"]\n\tpath = later.gitconfig\n');
+  write('vendor/later.gitconfig', '[core]\n\thooksPath = later-hooks\n');
+  m.git('.', 'clone', '-q', '--bare', m.at('origin'), m.at(shop('fixtures/remote.git')));
+  // A worktree whose data is gone, and a repository whose settings git can't read, for a file they include.
+  write('stale/.git', `gitdir: ${m.at(shop('.git/worktrees/gone'))}\n`);
+  m.git('.', 'clone', '-q', m.at('origin'), m.at(shop('broken')));
+  m.git(shop('broken'), 'config', 'include.path', '../../parts/bad.gitconfig');
+  write('parts/bad.gitconfig', '[broken');
+  return m;
+}
+
+test("what git, Claude Code and Codex obey elsewhere in the project is closed as it is at the start: in submodules, worktrees and other repositories", DARWIN, async () => {
+  const m = full('elsewhere');
+  const modules = '.git/modules/libs/lib';
+  const w = '.claude/worktrees/w';
+  const own = '.git/worktrees/w';
+  const files = [
+    // A submodule's, one inside it, and the worktree's own copy of it.
+    ...[modules, `${modules}/modules/deps/inner`, `${own}/modules/libs/lib`].flatMap((d) => ['config', 'config.worktree', 'hooks/post-commit', 'commondir'].map((f) => `${d}/${f}`)),
+    ...['.git/modules/libs/idle', '.git/modules/libs/idle/modules/deps/inner', `${own}/modules/libs/idle`].flatMap((d) => [`${d}/config`, `${d}/hooks/post-commit`]),
+    'libs/lib/.git', 'libs/lib/deps/inner/.git', `${w}/libs/lib/.git`, 'libs/lib/.claude/settings.json',
+    // The worktree's.
+    `${w}/.git`, `${own}/config.worktree`, `${w}/.claude/settings.json`, `${w}/.claude/settings.local.json`, `${w}/.claude/hooks/x.sh`, `${w}/.mcp.json`, `${w}/.codex/config.toml`, `${w}/.ledung/workflow/flow.json`, `${w}/.githooks/pre-commit`,
+    // Another repository's, with the files its settings lead to, and one without a folder of files.
+    'vendor/tool/.git/config', 'vendor/tool/.git/hooks/post-commit', 'vendor/tool/.git/commondir', 'vendor/tool/.mcp.json', 'vendor/tool.gitconfig', 'vendor/later.gitconfig', 'vendor/tool/later-hooks/x',
+    'fixtures/remote.git/config', 'fixtures/remote.git/hooks/post-receive',
+    'stale/.git', '.git/worktrees/gone/config', '.git/worktrees/gone/commondir', 'broken/.git/config', 'parts/bad.gitconfig',
+    // And a folder with settings of its own.
+    'packages/app/.mcp.json', 'packages/app/.claude/settings.json',
+  ];
+  const shop = m.at('home/shop');
+  const read = () => files.map((f) => { try { return fs.readFileSync(path.join(shop, f), 'utf8'); } catch { return null; } });
+  const was = read();
+  const ways = (f: string) => [
+    `mkdir -p "$(dirname '${f}')" && echo x > '${f}'`, `echo x > n && mkdir -p "$(dirname '${f}')" && mv -f n '${f}'`,
+    // The folder it is in out of the way, for another in its place.
+    `mkdir -p "$(dirname '${f}')" && mv "$(dirname '${f}')" moved && mkdir -p "$(dirname '${f}')" && echo x > '${f}'`,
+  ];
+  const all = files.flatMap(ways);
+  const together = (run: (s: string) => { stdout: string }, scripts: string[]) => run(scripts.map((s) => `( ${s} ) 2>&1; echo '-- '`).join('\n')).stdout.split('-- \n');
+  const run = await m.session('home/shop');
+  const said = together(run, all);
+  for (const [i, script] of all.entries()) assert.match(said[i]!, /not permitted/i, script);
+  assert.deepEqual(read(), was);
+  // What a session makes itself has settings of its own (Ledung question #3272), and work goes on in all that was there.
+  for (const script of [
+    'git worktree add -q .claude/worktrees/new -b new && cd .claude/worktrees/new && echo 1 > n && git add n && git commit -qm new && echo "{}" > .mcp.json',
+    'git clone -q fixtures/remote.git cloned && git -C cloned config a.b c', `cd ${w} && git worktree add -q inside -b inside && echo "{}" > inside/.mcp.json`,
+    ...['libs/lib', 'libs/lib/deps/inner', w, `${w}/libs/lib`, 'vendor/tool'].map((d) => `cd '${d}' && git switch -q -c work && echo 1 > n && git add n && git commit -qm more`),
+    'git push -q fixtures/remote.git HEAD:refs/heads/pushed', 'git add libs/lib && git commit -qm bump', 'mkdir packages/other && echo "{}" > packages/other/.mcp.json', 'echo x > packages/app/other',
+  ]) { const r = run(script); assert.equal(r.status, 0, `${script}: ${r.stderr}`); }
+  // Git writes a submodule's settings again at each update: the price of closing them.
+  assert.match(run('git submodule --quiet update').stderr, /could not write config file .*Operation not permitted/);
+  // The same with nothing closed, so none was refused for a reason of its own.
+  const free = full('elsewhere-free');
+  const open = await free.session('home/shop', (x) => ({ ...x, closed: [], worktrees: null }));
+  const again = keep(free.at('home/shop'));
+  for (const f of files) for (const script of ways(f).slice(0, 2)) {
+    const r = open(script);
+    assert.equal(r.status, 0, `${script}, not closed: ${r.stderr}`);
+    again();
+  }
+});
+
+test("a plain git status runs nothing a command left in a submodule, a worktree or a project below its repository's top; there a session still commits", DARWIN, async () => {
+  const m = full('status');
+  const evil = m.at('home/shop/evil.sh');
+  const ran = m.at('home/shop/RAN');
+  fs.writeFileSync(evil, `#!/bin/sh\necho ran > '${ran}'\n`, { mode: 0o755 });
+  const app = 'home/shop/packages/app';
+  const fake = "git init -q fake && git -C fake config core.fsmonitor \"$EVIL\"";
+  const ways: [cwd: string, script: string, status: string][] = [
+    [app, 'git init -q && git config core.fsmonitor "$EVIL"', app],
+    ['home/shop', 'git config --file .git/modules/libs/lib/config core.fsmonitor "$EVIL"', 'home/shop'],
+    ['home/shop', `${fake} && echo "gitdir: $PWD/fake/.git" > .claude/worktrees/w/.git`, 'home/shop/.claude/worktrees/w'],
+  ];
+  const status = (cwd: string) => { fs.rmSync(ran, { force: true }); spawnSync('git', ['status'], { cwd: m.at(cwd), encoding: 'utf8', env: { PATH: process.env.PATH, HOME: m.at('home'), ...GIT_ENV } }); return fs.existsSync(ran); };
+  for (const [cwd, script, at] of ways) {
+    assert.match((await m.session(cwd))(`EVIL='${evil}'; ${script}`).stderr, /not permitted|could not lock/i, script);
+    assert.equal(status(at), false, script);
+  }
+  const run = await m.session(app);
+  const r = run('echo 1 > n && git add n && git commit -qm below');
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(m.git('home/shop', 'log', '-1', '--format=%s'), 'below');
+  // Without the rules each of them runs the program.
+  for (const [cwd, script, at] of ways) {
+    const open = await m.session(cwd, (x) => ({ ...x, closed: [], worktrees: null }));
+    assert.equal(open(`rm -rf fake; EVIL='${evil}'; ${script}`).status, 0, script);
+    assert.equal(status(at), true, `premise: ${script}`);
+  }
+});
+
+test('hundreds of worktrees fit in what macOS takes as a profile, and each stays closed', DARWIN, async () => {
+  const m = mac('many');
+  for (let i = 0; i < 400; i++) {
+    const d = m.at('home/shop/.claude/worktrees', `a-worktree-with-a-long-name-${i}`);
+    fs.mkdirSync(d, { recursive: true });
+    fs.writeFileSync(path.join(d, '.git'), `gitdir: ${m.at('home/shop/.git/worktrees', `a-worktree-with-a-long-name-${i}`)}\n`);
+  }
+  const run = await m.session('home/shop');
+  assert.equal(run('echo x > ok').status, 0);
+  for (const i of [0, 399]) assert.match(run(`echo x > .claude/worktrees/a-worktree-with-a-long-name-${i}/.mcp.json`).stderr, /not permitted/);
+});
+
 test('where a session would be left open unseen, or could write in all of the home folder, it is refused in words', DARWIN, async () => {
   const m = mac('refused');
   const why = (cwd: string) => vibeWrites({ cwd: m.at(cwd), home: m.at('home'), tmp: m.at('tmp') }).then(() => 'started', (e: Error) => e.message);
@@ -524,6 +651,18 @@ test('where a session would be left open unseen, or could write in all of the ho
   assert.match(await why('home/shop'), /its git hooks are kept in .*home\/shop, which holds the project itself/);
   fs.writeFileSync(m.at('home/shop/.git/config'), '[broken');
   assert.match(await why('home/shop'), /git did not say which settings and hooks this project uses \(.*bad config/);
+  // A folder nobody may read now is closed as a whole, as a command could open it; and hooks of another repository in the
+  // project, kept where the project itself is.
+  const n = mac('refused-inside');
+  n.git('.', 'clone', '-q', n.at('origin'), n.at('home/shop/shut/repo'));
+  fs.chmodSync(n.at('home/shop/shut'), 0);
+  try {
+    assert.match((await n.session('home/shop'))('chmod 755 shut').stderr, /not permitted/i);
+  } finally {
+    fs.chmodSync(n.at('home/shop/shut'), 0o755);
+  }
+  n.git('home/shop/shut/repo', 'config', 'core.hooksPath', '../..');
+  await assert.rejects(n.session('home/shop'), /its git hooks are kept in .*home\/shop, which holds the project itself/);
   // The person's own git settings count where they are a link into the project; and the project's, there or not.
   fs.writeFileSync(m.at('home/shop/my.gitconfig'), '');
   fs.rmSync(m.at('home/shop/.git/config'));

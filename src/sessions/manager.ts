@@ -1755,7 +1755,8 @@ export class SessionManager {
       vibe: helper ? null : {
         settings: () => this.config.vibe, lockedFolders: () => this.lockedFoldersBesides(project.name),
         programs: () => [this.config.claudeExecutable, this.codexSettings().program].filter((p): p is string => !!p && path.isAbsolute(p)),
-        settingsFiles: () => this.settingsFilesOf(project),
+        // Another project's folder can be inside this one's.
+        settingsFiles: () => [...new Set([project, ...this.projectStore.list().map((p) => p.config)].flatMap((p) => this.settingsFilesOf(p)))],
       },
       // The browser in the side panel (issue #749): none for the Helper or a locked project (lockdown A or B, design
       // choice 6); a lockdown set since the start is refused at each call.

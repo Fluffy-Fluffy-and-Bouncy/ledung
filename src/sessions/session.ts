@@ -2130,12 +2130,15 @@ export class Session {
   /** What the sandbox was already said to have refused. */
   private readonly acpRefusals = new Set<string>();
 
-  /** Says in the transcript what the sandbox refused a command, which prints only the system's words for it: each once. */
+  /**
+   * Says in the transcript that the sandbox may have refused a command something, which prints only the system's words for
+   * it: each once. "May", as a command can also print those words from a file.
+   */
   private acpRefused(output: string): void {
     const lines = output.split('\n').filter((l) => /operation not permitted|\bEPERM\b/i.test(l)).map((l) => l.trim().slice(0, 300)).filter((l) => !this.acpRefusals.has(l));
     if (!lines.length) return;
     for (const l of lines) this.acpRefusals.add(l);
-    this.record('event', { text: `Refused in this call: \`${lines.slice(0, 3).join('\` \`')}\`${lines.length > 3 ? ` and ${lines.length - 3} more` : ''}. Those are macOS's words for what the sandbox around this session keeps closed, and Allow doesn't change it: the session writes only in the project, its git data and the temporary folder, not in the settings and hooks of Claude Code, Codex and git, and reads no sensitive file. If it is needed, do it yourself.` });
+    this.record('event', { text: `A command printed \`${lines.slice(0, 3).join('\` \`')}\`${lines.length > 3 ? ` and ${lines.length - 3} more` : ''}. Those are macOS's words when it refuses something, so the sandbox around this session may have refused it. If it did, Allow doesn't change it: the session writes only in the project, its git data and the temporary folder, not in the settings and hooks of Claude Code, Codex and git, and reads no sensitive file. If it is needed, do it yourself.` });
   }
 
   /** The `$HOME` of an ACP session's commands: one per project folder, so tools keep their caches there and nothing crosses. */
