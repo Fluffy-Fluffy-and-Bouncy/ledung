@@ -9,6 +9,10 @@ together, are in [CHANGELOG.md](CHANGELOG.md). Online: https://projectledung.com
 ([docs/changes/README.md](docs/changes/README.md)); `npm run publish:dev` and `npm run publish:public` fold them in
 here under the version they publish, and push the result to main.
 
+## v8.9 — 2026-12-26 16:33 CET
+- A session on an agent this Ledung doesn't know, such as one a newer Ledung made, is named as that agent and refused in plain words, instead of being run as Claude Code (#844)
+- A project's sessions can run Mistral Vibe on a Mac, off by default (`"vibe": {"enabled": true}`): it asks before it changes a file or runs a command as a Codex session does, and has Ledung's own tools. macOS lets it write only in the project, its git data, the temporary folder and folders of its own, and there not in the settings and hooks of Claude Code, Codex and git that are in the project when it starts, also when you press Allow. A git repository it makes, in a new folder or in one that was already there, has settings and hooks that are not protected: look before you use git in it. In a project with submodules, look for a changed `.gitmodules`, also in the session's commits, before `git fetch`, `git pull` or `git submodule update`; `git status` may show nothing. It can't be a manager or a chat yet, nor run in a container (#844)
+
 ## v8.8 — 2026-12-25 16:44 CET
 - Ledung keeps working when an external drive or a project folder stops answering (macOS holding file access, for example): the page opens, and sessions in other folders still get their messages; a session that could not be resumed because of it starts by itself when the folder answers (#840)
 - The page names a folder that isn't answering, since when, and what to do (#840)
