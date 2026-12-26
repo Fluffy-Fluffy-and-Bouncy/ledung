@@ -5,6 +5,7 @@ export class Messages implements AsyncIterable<unknown> {
   private readonly queue: unknown[] = [];
   private wake: (() => void) | null = null;
   private done = false;
+  private readers: (() => void)[] = [];
   private error: Error | null = null;
 
   push(m: unknown): void {
@@ -19,14 +20,21 @@ export class Messages implements AsyncIterable<unknown> {
     this.wake?.();
   }
 
+  /** Resolves once the session has taken in all that was said so far. */
+  read(): Promise<void> {
+    if (this.done || (this.wake && !this.queue.length)) return Promise.resolve();
+    return new Promise((r) => this.readers.push(r));
+  }
+
   async *[Symbol.asyncIterator](): AsyncIterator<unknown> {
     for (;;) {
       while (this.queue.length) yield this.queue.shift();
+      for (const r of this.readers.splice(0)) r();
       if (this.done) {
         if (this.error) throw this.error;
         return;
       }
-      await new Promise<void>((r) => (this.wake = r));
+      if (!this.queue.length) await new Promise<void>((r) => (this.wake = r));
       this.wake = null;
     }
   }

@@ -48,12 +48,25 @@ test("Ledung writes only its own settings files in Vibe's home: a person's own s
   fs.writeFileSync(file, 'theme = "mine"\n');
   assert.throws(() => writeVibeHome(home, 'the hook'), /config\.toml is not Ledung's.*give Vibe another home folder/);
   assert.equal(fs.readFileSync(file, 'utf8'), 'theme = "mine"\n');
+  // Nor settings it would follow besides those two files; a list that trusts nothing, or an empty folder, is none.
+  const other = path.join(base, 'home-with-settings');
+  writeVibeHome(other, 'HOOK');
+  fs.mkdirSync(path.join(other, '.vibe', 'config.d'));
+  fs.writeFileSync(path.join(other, '.vibe', 'trusted_folders.toml'), 'trusted = []\nuntrusted = ["/x"]\n');
+  writeVibeHome(other, 'HOOK');
+  for (const [f, text] of [['config.d/a.toml', '[tools.bash]'], ['trusted_folders.toml', 'trusted = [\n  "/x",\n]\n'], ['.env', 'KEY=x'], ['../.agents/skills', 'x']] as const) {
+    const at = path.join(other, '.vibe', f);
+    fs.mkdirSync(path.dirname(at), { recursive: true });
+    fs.writeFileSync(at, text);
+    assert.throws(() => writeVibeHome(other, 'HOOK'), /settings that are not Ledung's .*they could stop it asking/, f);
+    fs.rmSync(at);
+  }
 });
 
 test("its environment is only named variables: no key of the person's and nothing of Ledung's", () => {
-  const env = vibeEnv('/h', '/state.json', { PATH: '/bin', LANG: 'C', MISTRAL_API_KEY: 'k', LEDUNG_DATA_DIR: '/d', GITHUB_TOKEN: 't', HOME: '/person' }, base);
+  const env = vibeEnv('/h', '/project-home', '/state.json', { PATH: '/bin', LANG: 'C', MISTRAL_API_KEY: 'k', LEDUNG_DATA_DIR: '/d', GITHUB_TOKEN: 't', HOME: '/person' }, base);
   assert.deepEqual(env, {
-    PATH: '/bin', LANG: 'C', HOME: '/h', VIBE_HOME: path.join('/h', '.vibe'), VIBE_TOKEN_STORE: 'file', VIBE_TEST_DISABLE_KEYRING: '1',
+    PATH: '/bin', LANG: 'C', HOME: '/project-home', SHELL: '/bin/bash', MISTRALAI_SANDBOX_COMMAND_SHELL: '/bin/bash', VIBE_HOME: path.join('/h', '.vibe'), VIBE_TOKEN_STORE: 'file', VIBE_TEST_DISABLE_KEYRING: '1',
     VIBE_DISABLE_EXTERNAL_MONITORING: '1', VIBE_TOOLS: '{"bash":{"allowlist":[]}}', [VIBE_HOOK_STATE_VAR]: '/state.json',
   });
 });
@@ -115,6 +128,16 @@ test('the sandbox profile keeps the deny list unread, by pattern too, but for wh
   assert.deepEqual([`cat ${q(base, 'free')}`, `cat ${q(data, 'state')}`, `cat ${q(folder, 'logs', 'other')}`, `echo y > ${q(folder, 'logs', 'other')}`,
     // Its sign-in, as Vibe renews it.
     `echo y > ${q(folder, '.vibe-0a1b.tmp')} && mv ${q(folder, '.vibe-0a1b.tmp')} ${q(folder, 'oidc_tokens.json')}`].map(can), Array(5).fill(true));
+  // Nor what Vibe would run before each command from the temporary folder, which every program can write to.
+  for (const f of ['mistralai-vibe-login-shell-x1', 'mistralai-vibe-session-x1']) assert.equal(can(`mkdir ${q(base, f)}`), false, f);
+  // The commands' home: tools keep their caches there, but no shell start file, which every later command would run.
+  const home = path.join(data, 'commands-home');
+  fs.mkdirSync(home);
+  const homes = path.join(base, 'homes.sb');
+  fs.writeFileSync(homes, vibeProfile({ denied: [data], readable: [], writable: [folder, home], folder, commandsHome: home }));
+  assert.deepEqual([
+    `mkdir ${q(home, '.npm')}`, `echo y > ${q(home, '.zshenv')}`, `echo y > ${q(home, 'x')} && mv ${q(home, 'x')} ${q(home, '.bash_profile')}`, `mkdir -p ${q(home, '.config', 'fish')}`,
+  ].map((script) => spawnSync('/usr/bin/sandbox-exec', ['-f', homes, '/bin/sh', '-c', script], { stdio: 'ignore' }).status === 0), [true, false, false, false]);
   // All else in Vibe's folder can change what it asks (the self-check of #844: config.d did).
   for (const f of ['config.d', 'trusted_folders.toml', 'managed_config_cache.json', 'plugins', 'agents', 'skills', 'tools', 'prompts', 'hooks.d', '.env', 'new', 'config.toml.x', path.join('..', '.agents')]) {
     assert.equal(can(`mkdir ${q(folder, f)}`), false, f);

@@ -27,6 +27,9 @@ export interface VibeSettings {
   model?: string;
 }
 
+/** Where a part of Vibe's runtime takes its shell from, else the person's login shell (mistralai/vibe/harness/sandbox_helpers/shell.py). */
+const COMMAND_SHELL_VAR = 'MISTRALAI_SANDBOX_COMMAND_SHELL';
+
 /** The first line of the settings Ledung writes in Vibe's home: a file without it is the person's, and never replaced. */
 export const VIBE_MARK = "# Written by Ledung at each start of a Vibe session (issue #844): changes here don't stay.";
 
@@ -94,19 +97,22 @@ export function findVibe(program: string | undefined, env: Record<string, string
 }
 
 /** What Vibe and its commands get of Ledung's environment: these, by name, and nothing else. */
-const NAMED = ['PATH', 'LANG', 'LC_ALL', 'LC_CTYPE', 'TERM', 'TMPDIR', 'SHELL', 'USER', 'LOGNAME', 'TZ'];
+const NAMED = ['PATH', 'LANG', 'LC_ALL', 'LC_CTYPE', 'TERM', 'TMPDIR', 'USER', 'LOGNAME', 'TZ'];
 
 /**
- * Vibe's environment: only named variables, so none of the person's keys. Its home is its own; git still finds the
- * person's name and settings. No API key is passed, as every command the agent runs would see it: it signs in in the
+ * Vibe's environment: only named variables, so none of the person's keys. `$HOME` is one of Ledung's for the project's
+ * commands, apart from Vibe's own folder: a shared one would let a script of one project leave settings for another's
+ * tools. git still finds the person's name and settings. Where Vibe
+ * lets the shell be chosen it is bash, which reads no start file for a command; the sandbox closes those files too, as a
+ * script could add to every later command in them, unseen in its prompt and by the hook. No API key is passed, as every command the agent runs would see it: it signs in in the
  * browser, and the sign-in is kept in a file of its home rather than the Keychain, which it doesn't look in.
  */
-export function vibeEnv(home: string, stateFile: string | null, base: Record<string, string | undefined> = process.env, person = os.homedir()): Record<string, string> {
+export function vibeEnv(home: string, commandsHome: string, stateFile: string | null, base: Record<string, string | undefined> = process.env, person = os.homedir()): Record<string, string> {
   const env: Record<string, string> = {};
   for (const k of NAMED) if (base[k] !== undefined) env[k] = base[k]!;
   const git = path.join(person, '.gitconfig');
   return {
-    ...env, HOME: home, VIBE_HOME: vibeFolder(home), VIBE_TOKEN_STORE: 'file', VIBE_TEST_DISABLE_KEYRING: '1', VIBE_DISABLE_EXTERNAL_MONITORING: '1', VIBE_TOOLS: SHELL_ASKS,
+    ...env, HOME: commandsHome, SHELL: '/bin/bash', [COMMAND_SHELL_VAR]: '/bin/bash', VIBE_HOME: vibeFolder(home), VIBE_TOKEN_STORE: 'file', VIBE_TEST_DISABLE_KEYRING: '1', VIBE_DISABLE_EXTERNAL_MONITORING: '1', VIBE_TOOLS: SHELL_ASKS,
     ...(fs.existsSync(git) ? { GIT_CONFIG_GLOBAL: git } : {}),
     ...(stateFile ? { [VIBE_HOOK_STATE_VAR]: stateFile } : {}),
   };
@@ -119,6 +125,19 @@ export function vibeSignIn(program: string | null, home: string): string {
   return `HOME=${sh(home)} VIBE_HOME=${sh(vibeFolder(home))} VIBE_TOKEN_STORE=file VIBE_TEST_DISABLE_KEYRING=1 ${sh(program ?? 'vibe-acp')} --setup`;
 }
 
+/**
+ * Settings that others left in Vibe's folder, which Vibe would follow and Ledung can't vouch for: a home the person uses
+ * with Vibe themselves, or an API key given at the sign-in (`.env`), which every command could read.
+ */
+function foreignSettings(dir: string): string[] {
+  const holds = (f: string) => { try { return fs.statSync(f).isDirectory() ? fs.readdirSync(f).length > 0 : fs.statSync(f).size > 0; } catch { return false; } };
+  const trusts = (f: string) => { try { return /^\s*trusted\s*=\s*\[\s*["']/m.test(fs.readFileSync(f, 'utf8')); } catch { return false; } };
+  return [
+    ...['config.d', 'hooks.d', 'plugins', 'remote-plugins', 'agents', 'skills', 'tools', 'prompts', '.env', 'AGENTS.md', path.join('..', '.agents')].map((f) => path.join(dir, f)).filter(holds),
+    ...[path.join(dir, 'trusted_folders.toml')].filter(trusts),
+  ];
+}
+
 const VIBE_FOLDERS = ['logs', 'locks', path.join('plugin-data', 'vibe')];
 
 /** Writes Ledung's settings in Vibe's home, each only when its text changed; a file that isn't Ledung's stops the start. */
@@ -126,6 +145,8 @@ export function writeVibeHome(home: string, hookCommand: string): void {
   const dir = vibeFolder(home);
   // The folders Vibe makes as it starts, which its sandbox then refuses: there already, they are left alone.
   for (const d of ['', ...VIBE_FOLDERS]) fs.mkdirSync(path.join(dir, d), { recursive: true, mode: 0o700 });
+  const foreign = foreignSettings(dir);
+  if (foreign.length) throw new Error(`Vibe's home has settings that are not Ledung's (${foreign.join(', ')}), and they could stop it asking. Move them away, or give Vibe another home folder ("vibe": {"home": "<full path>"}).`);
   for (const [name, text] of [['config.toml', vibeConfig()], ['hooks.toml', vibeHooks(hookCommand)]] as const) {
     const file = path.join(dir, name);
     const now = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : null;
@@ -165,7 +186,9 @@ export interface VibeWalls {
   writable: readonly string[];
   /** Vibe's folder, where only its state (VIBE_STATE) can be written: the rest is its settings. */
   folder: string;
-  /** What else decides how Vibe runs, and no command may change: its own program. */
+  /** The commands' `$HOME`, where no shell start file can be written. */
+  commandsHome?: string;
+  /** What else decides how Vibe runs, and no command may change: its own program, and Ledung's hook. */
   fixed?: readonly string[];
 }
 
@@ -176,6 +199,16 @@ export interface VibeWalls {
  * agents, skills and tools bring their own. Its other caches fail to be written without harm.
  */
 const VIBE_STATE = String.raw`/(\.?(oidc_tokens|auth_mechanism)[^/]*|\.vibe-[0-9a-f]+\.tmp|(logs|locks)(/.*)?)$`;
+
+/** What shells read before a command or as they open. */
+const SHELL_START = ['.zshenv', '.zprofile', '.zshrc', '.zlogin', '.bashrc', '.bash_profile', '.bash_login', '.profile', '.config/fish'];
+
+/**
+ * What Vibe keeps in the temporary folder and runs again before each command: the login shell's functions and aliases, and
+ * a copy of its own helper (mistralai_vibe_local_harness, _sandbox_helper.py). Every program can write there, so a script
+ * of any project could add to every later command. Nobody makes them: Vibe then keeps the first in memory.
+ */
+const VIBE_TEMP = String.raw`/mistralai-vibe-(login-shell|session|sandbox-helper|skills)[^/]*(/|$)`;
 
 /** The virtual environment Vibe is installed in, by its real path; none when it isn't in one. */
 export function vibeInstall(program: string): string[] {
@@ -203,12 +236,14 @@ export function vibeProfile(w: VibeWalls): string {
   const readable = reopened([...w.readable, ...w.writable]);
   // Node looks at every folder above a file it opens; seeing that they are there says nothing of what is in them.
   const above = new Set(readable.flatMap(foldersAbove));
-  // `.agents` next to it is a second place Vibe takes agents and skills from.
-  const own = paths([w.folder, path.join(path.dirname(w.folder), '.agents'), ...(w.fixed ?? [])]);
-  const moved = [...new Set([...list, ...own].flatMap(foldersAbove))];
+  // `.agents` in the home is a second place Vibe takes agents and skills from.
+  const own = paths([w.folder, path.join(path.dirname(w.folder), '.agents'), ...(w.commandsHome ? ['.agents', ...SHELL_START].map((f) => path.join(w.commandsHome!, f)) : [])]);
+  const fixed = paths(w.fixed ?? []);
+  const moved = [...new Set([...list, ...own, ...fixed].flatMap(foldersAbove))];
   return [
     '(version 1)',
     '(allow default)',
+    ...fixed.map((p) => `(deny file-write* (subpath ${quoted(p)}))`),
     ...list.flatMap(deny),
     ...[...above].map((p) => `(allow file-read-metadata (literal ${quoted(p)}))`),
     ...readable.map((p) => `(allow file-read* (subpath ${quoted(p)}))`),
@@ -217,6 +252,7 @@ export function vibeProfile(w: VibeWalls): string {
     ...list.filter((d) => readable.some((r) => inside(d, r))).flatMap(deny),
     ...own.map((p) => `(deny file-write* (subpath ${quoted(p)}))`),
     ...paths([w.folder]).map((p) => `(allow file-write* (regex #"^${p.replace(/[.+?^${}()|[\]\\*]/g, '\\$&').replace(/"/g, '\\"')}${VIBE_STATE}"))`),
+    `(deny file-write* (regex #"${VIBE_TEMP}"))`,
     // The rules go by path: moving a folder above a denied file, or cloning it whole (clonefile), would give the file a
     // name no rule knows (the trial, Q5), and moving Vibe's folder away would make room for another.
     ...moved.map((p) => `(deny file-write-unlink file-clone ${p.includes('*') ? `(regex ${pattern(p, '$')})` : `(literal ${quoted(p)})`})`),
@@ -282,7 +318,7 @@ export async function checkVibeWalls(o: { profileFile: string; canary: string; s
 export async function inGitHistory(o: { profileFile: string; env: Record<string, string>; cwd: string; files: readonly string[] }): Promise<string[]> {
   const files = o.files.map((f) => path.relative(o.cwd, f)).filter((f) => f && !f.startsWith('..') && !path.isAbsolute(f)).slice(0, 200);
   if (!files.length) return [];
-  const w = walled(o.profileFile, 'git', ['--no-pager', '--literal-pathspecs', '-c', 'core.quotePath=false', 'log', '--all', '--format=', '--name-only', '-z', '--diff-filter=A', '--', ...files]);
+  const w = walled(o.profileFile, 'git', ['--no-pager', '--literal-pathspecs', '-c', 'core.quotePath=false', 'log', '--all', '--format=', '--name-only', '--relative', '-z', '--diff-filter=A', '--', ...files]);
   const names = new Set((await output(w.command, w.args, { ...o.env, GIT_NO_LAZY_FETCH: '1', GIT_OPTIONAL_LOCKS: '0' }, o.cwd).catch(() => '')).split(/[\0\n]/).filter(Boolean));
   return files.filter((f) => names.has(f) || [...names].some((n) => n.startsWith(`${f}/`)));
 }

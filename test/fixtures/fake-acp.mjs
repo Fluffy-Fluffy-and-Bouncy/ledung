@@ -16,7 +16,7 @@
 //   DO silent            nothing at all until it is cancelled
 //   DO limit             the plan's limit is reached
 // $VIBE_HOME/fake.json changes how it behaves: version, signedOut, mode (the one it stays in), refuseModel,
-// clearMode (the one a second session stays in).
+// clearMode (the one a second session stays in), slow (how long it waits before it answers a prompt that says SLOW).
 // $VIBE_HOME/logs, the one folder of it the sandbox lets it write, has fake.log: every line it got and its environment.
 import { spawn, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
@@ -157,6 +157,7 @@ async function prompt(m) {
   const text = m.params.prompt.map((b) => b.text ?? `[${b.type}]`).join('\n');
   let own = null;
   let failed = null;
+  if (opts.slow && text.includes('SLOW')) await new Promise((r) => setTimeout(r, opts.slow));
   for (const [, verb, rest] of text.matchAll(/^DO (\w+) ?(.*)$/gm)) {
     let go = true;
     if (verb === 'run') go = await call('bash', { command: rest, timeout: 120 });

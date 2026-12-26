@@ -72,6 +72,8 @@ export interface AcpExtra {
   knownCall?: (id: string) => NamedCall | undefined;
   /** Something for the transcript. */
   note?: (text: string) => void;
+  /** A prompt goes to the agent now. */
+  sending?: () => void;
   /** A tool call ended or a turn did: the hook may have held a command meanwhile. */
   checkHeld?: () => void;
   /** How to sign in, for a session that finds it isn't. */
@@ -88,6 +90,9 @@ const NOT_HANDLED = -32601;
 const BUSY_RETRY_MS = 1000;
 /** A turn that says nothing this long is pointed out, as an agent can hang without an error (the trial's point 10). */
 const SILENT_MS = 5 * 60_000;
+
+/** A turn that isn't this connection's may have ended unseen: this quiet, the next prompt is tried. */
+const UNSEEN_END_MS = 10_000;
 
 /** An error answer of the agent's, with its code. */
 class AcpError extends Error {
@@ -139,6 +144,8 @@ export class AcpConnection implements AgentConnection {
   private model: string | undefined;
   private effort: string | undefined;
   private readonly saved: AcpSaved;
+  private saveFailed = false;
+  private heardAt = Date.now();
   private wake: (() => void) | null = null;
   /** A prompt of this connection's is running. */
   private prompting = false;
@@ -166,7 +173,7 @@ export class AcpConnection implements AgentConnection {
       ...(extra.reattachThread ? before : start.resume && before ? { instructionsDue: before.instructionsDue, context: before.context, told: before.told } : {}),
     };
     // A new process has no turn to wait for: what an earlier one never got isn't sent by surprise.
-    const lost = extra.reattachThread ? 0 : before?.queue.filter((q) => !('contextOnly' in q && q.contextOnly)).length ?? 0;
+    const lost = extra.reattachThread ? 0 : before?.queue.filter((q) => 'text' in q && !q.contextOnly && !q.text.startsWith('/')).length ?? 0;
     if (lost) extra.note?.(`${lost === 1 ? 'A message' : `${lost} messages`} sent while ${this.agent.name} worked had not reached it when it stopped. Send ${lost === 1 ? 'it' : 'them'} again if still wanted.`);
     this.lines = new AcpMessages(this.agent, start.tools.name, start.cwd, extra.reattachThread ?? start.resume ?? null);
     readline.createInterface({ input: host.stdout }).on('line', (line) => this.onLine(line)).on('close', () => this.ended());
@@ -262,6 +269,7 @@ export class AcpConnection implements AgentConnection {
 
   /** Something was said or asked: the wait for a silent turn starts over. */
   private heard(): void {
+    this.heardAt = Date.now();
     if (this.silent) clearTimeout(this.silent);
     this.silent = null;
     if (this.closed) return;
@@ -334,7 +342,8 @@ export class AcpConnection implements AgentConnection {
     } else if (u?.sessionUpdate === 'usage_update' && this.ownTurn) {
       if (this.quiet) clearTimeout(this.quiet);
       this.quiet = setTimeout(() => {
-        if (this.closed || !this.ownTurn || this.answering.size) return;
+        // The answer to a prompt from before a restart is still to come: that is its turn's end.
+        if (this.closed || !this.ownTurn || this.answering.size || this.saved.sent) return;
         this.turnOver();
         for (const m of this.lines.ownTurnEnded()) this.show(m);
       }, this.extra.quietMs ?? 3000);
@@ -349,6 +358,7 @@ export class AcpConnection implements AgentConnection {
     this.quiet = null;
     this.extra.checkHeld?.();
     this.readLimits();
+    this.wake?.();
   }
 
   private async answer(m: { id: string | number; method: string; params?: any }): Promise<void> {
@@ -402,7 +412,14 @@ export class AcpConnection implements AgentConnection {
   private save(change: Partial<AcpSaved>): void {
     Object.assign(this.saved, change);
     // Not once it has ended or Ledung let go: what is saved then is the next connection's.
-    if (!this.closed) this.extra.saved?.write(this.saved);
+    if (this.closed) return;
+    try {
+      this.extra.saved?.write(this.saved);
+    } catch (e) {
+      // It still goes to the agent; only a restart now would lose it.
+      if (!this.saveFailed) this.extra.note?.(`Ledung could not keep this session's waiting messages on disk (${(e as Error).message}), so one that waits is lost if Ledung restarts.`);
+      this.saveFailed = true;
+    }
   }
 
   /** The session's prompts as they come, saved until the agent has them. */
@@ -424,6 +441,7 @@ export class AcpConnection implements AgentConnection {
           this.wake = null;
           continue;
         }
+        if (!('contextOnly' in p && p.contextOnly) && !(await this.free())) continue;
         const rest = () => this.saved.queue.slice(1);
         if ('blocks' in p) {
           await this.turn(p.kind, p.blocks, {});
@@ -451,12 +469,35 @@ export class AcpConnection implements AgentConnection {
     }
   }
 
+  /**
+   * Waits while a turn runs that this connection didn't start: the agent's own, or one from before a restart. Its end can
+   * have been missed, so after a quiet while the prompt is sent all the same, and an agent still at work refuses it.
+   */
+  private async free(): Promise<boolean> {
+    while (!this.closed && (this.ownTurn || this.saved.sent)) {
+      const left = UNSEEN_END_MS - (Date.now() - this.heardAt);
+      if (left <= 0 && !this.answering.size) {
+        this.ownTurn = false;
+        this.save({ sent: null });
+        break;
+      }
+      await new Promise<void>((r) => {
+        const t = setTimeout(r, Math.max(left, 1000));
+        this.wake = () => { clearTimeout(t); r(); };
+      });
+      this.wake = null;
+    }
+    return !this.closed;
+  }
+
   /** The first waiting prompt, sent, to its turn's end; refused because a turn runs, it waits first in line again. */
   private async turn(kind: 'prompt' | 'compact', blocks: unknown[], change: Partial<AcpSaved>): Promise<void> {
+    // The end of the turn before it is the session's first: the session is then at work again.
+    await this.stream.read();
     if (this.closed) return;
-    // A turn left from before a restart: its end is seen, or the agent says so by refusing.
-    this.prompting = !this.ownTurn;
+    this.prompting = true;
     this.heard();
+    this.extra.sending?.();
     const id = acpRequestId(this.unique, kind, this.nextId);
     // Saved before it is written: sent twice would be worse than a restart in between.
     this.save({ ...change, sent: { id, kind, blocks }, queue: this.saved.queue.slice(1) });

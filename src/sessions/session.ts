@@ -4,7 +4,7 @@
 // Claude Code runs in a session host (src/host/), so the session survives a Ledung restart: on restart
 // Ledung only detaches, and the next Ledung attaches again and gets what it missed. Messages are stored
 // as they arrive from the host, each with its sequence number, in one write.
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -29,6 +29,7 @@ import { acpAgent, type AcpAgent } from '../providers/acp-agents.ts';
 import { ACP_INTERNAL_TYPES, AcpMessages } from '../providers/acp-messages.ts';
 import { AcpToolServer } from '../providers/acp-tools.ts';
 import { writeFileSafely } from '../platform/safe-write.ts';
+import { nativeWithin } from './save-file.ts';
 import { checkVibeWalls, findVibe, inGitHistory, spellings, VIBE_WALLS_NOTE, vibeEnv, vibeFolder, vibeHome, vibeHookCommand, vibeInstall, vibeProfile, vibeSignIn, walled, writeVibeHome, type VibeSettings } from '../providers/vibe.ts';
 import type { LedungToolSet } from '../providers/tools.ts';
 import {
@@ -2084,6 +2085,7 @@ export class Session {
     const home = vibeHome(settings, userDataDir());
     const hookCommand = vibeHookCommand(process.execPath, vibeHookEntry());
     writeVibeHome(home, hookCommand);
+    fs.mkdirSync(this.acpCommandsHome(), { recursive: true, mode: 0o700 });
     this.writeHookState();
     const found = await sensitiveFiles(this.runner.cwd, this.sensitiveRules.pathPatterns ?? []);
     if (found.cut) this.record('event', { text: codexSearchCutNote(MAX_ENTRIES).replaceAll('Codex', agent.name) });
@@ -2093,17 +2095,26 @@ export class Session {
     fs.writeFileSync(this.acpFile('denied.json'), JSON.stringify(denied), { mode: 0o600 });
     fs.writeFileSync(this.acpFile('walls.sb'), vibeProfile({
       denied, folder: vibeFolder(home),
-      readable: [appDir(), process.execPath, this.hookStateFile()], writable: [home, heldFile(this.hookStateFile())], fixed: vibeInstall(program),
+      readable: [appDir(), process.execPath, this.hookStateFile()], writable: [vibeFolder(home), this.acpCommandsHome(), heldFile(this.hookStateFile())], commandsHome: this.acpCommandsHome(),
+      // Ledung's own program too, which has the hook: not when this project is Ledung's own folder.
+      fixed: [...vibeInstall(program), ...(nativeWithin(appDir(), this.runner.cwd) || nativeWithin(this.runner.cwd, appDir()) ? [] : [appDir()])],
     }), { mode: 0o600 });
     try {
-      await checkVibeWalls({ profileFile: this.acpFile('walls.sb'), canary: canaryFile(userDataDir()), secrets: found.paths.slice(0, 5), folder: vibeFolder(home), hookCommand, env: vibeEnv(home, this.hookStateFile()), cwd: this.runner.cwd });
+      await checkVibeWalls({ profileFile: this.acpFile('walls.sb'), canary: canaryFile(userDataDir()), secrets: found.paths.slice(0, 5), folder: vibeFolder(home), hookCommand, env: vibeEnv(home, this.acpCommandsHome(), this.hookStateFile()), cwd: this.runner.cwd });
     } catch (e) {
       throw new Error(`Ledung could not put up what keeps this ${agent.name} session in bounds (${(e as Error).message}), so the session did not start.`);
     }
     if (!this.resume) this.record('event', { text: VIBE_WALLS_NOTE });
-    const kept = await inGitHistory({ profileFile: this.acpFile('walls.sb'), env: vibeEnv(home, null), cwd: this.runner.cwd, files: found.paths });
-    if (kept.length) this.record('event', { text: `This project's git history has ${kept.slice(0, 5).join(', ')}${kept.length > 5 ? ` and ${kept.length - 5} more of its sensitive files` : ''}. The sandbox keeps the file itself unread, but a git command can still show what was committed. ${agent.name} asks before every command.` });
+    // Not waited for: a long history takes git a while.
+    void inGitHistory({ profileFile: this.acpFile('walls.sb'), env: vibeEnv(home, this.acpCommandsHome(), null), cwd: this.runner.cwd, files: found.paths }).then((kept) => {
+      if (kept.length && !this.detaching) this.record('event', { text: `This project's git history has ${kept.slice(0, 5).join(', ')}${kept.length > 5 ? ` and ${kept.length - 5} more of its sensitive files` : ''}. The sandbox keeps the file itself unread, but a git command can still show what was committed. ${agent.name} asks before every command.` });
+    }).catch((e) => console.error(`Git history for session ${this.id}: ${(e as Error).message}`));
     this.update({ claudeProgram: null, effort: null });
+  }
+
+  /** The `$HOME` of an ACP session's commands: one per project folder, so tools keep their caches there and nothing crosses. */
+  private acpCommandsHome(): string {
+    return path.join(userDataDir(), 'agents', 'homes', createHash('sha256').update(this.runner.cwd).digest('hex').slice(0, 16));
   }
 
   /** What an ACP session's sandbox keeps unread, with these sensitive files of the project. */
@@ -2145,7 +2156,7 @@ export class Session {
     const model = this.model && !modelAgents(this.model).some((a) => a !== agent.id) ? this.model : settings?.model;
     const start: AgentStart = {
       cwd: this.runner.cwd, model, effort: this.effort, resume: this.attachTo ? undefined : this.resume ?? undefined,
-      env: vibeEnv(home, this.hookStateFile()),
+      env: vibeEnv(home, this.acpCommandsHome(), this.hookStateFile()),
       permissionMode: info.permissionMode, prompts: this.input, tools: set,
       launch: (o) => {
         this.connection = connectHost(this.id, this.attachTo ? { attachTo: this.attachTo, fromSeq: this.store.hostSeq(this.id) } : { launch: this.runner.launchSpec(o) }, handlers);
@@ -2172,6 +2183,12 @@ export class Session {
       },
       knownCall: (id) => this.store.toolCall(this.id, id),
       note: (text) => this.record('event', { text }),
+      // One that waited for the turn before it: the session is at work again before the agent says anything.
+      sending: () => {
+        if (this.stopping || this.detaching) return;
+        if (this.store.getSession(this.id)?.status === 'idle') this.update({ status: 'running' });
+        this.beginTurn(this.usage.currentTrigger);
+      },
       checkHeld: () => void this.codexHookHeld(),
       signInHelp: `Sign in once in your own terminal, on this computer: ${vibeSignIn(program, home)}`,
     };
