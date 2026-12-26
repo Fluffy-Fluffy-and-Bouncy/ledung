@@ -1,5 +1,6 @@
 // Which account's limits the sidebar strip shows: the selected project's, else the last one selected.
-import { CODEX_ACCOUNT, type ProjectInfo, type SessionInfo } from '../../src/shared/protocol.ts';
+import { agentAccount } from '../../src/shared/agents.ts';
+import { type ProjectInfo, type SessionInfo } from '../../src/shared/protocol.ts';
 
 export const DEFAULT_ACCOUNT = 'default';
 
@@ -28,10 +29,11 @@ export function stripAccount(
   projects: Pick<ProjectInfo, 'name' | 'account'>[],
   remembered: string | null,
 ): { account: string; remember: boolean } {
-  // An open Codex session shows OpenAI's plan windows (issue #580); not remembered, so the project's Claude account
+  // An open session of an agent with its own account shows that account's plan windows (a Codex session OpenAI's, issue #580); not remembered, so the project's Claude account
   // comes back on the next view without a session.
   const open = openSession(openId, sessions);
-  if (open?.provider === 'codex') return { account: CODEX_ACCOUNT, remember: false };
+  const own = open && agentAccount(open.provider);
+  if (own) return { account: own, remember: false };
   const project = projects.find((p) => p.name === (open ? open.project : selectedProject(openId, [])));
   if (project) return { account: project.account ?? DEFAULT_ACCOUNT, remember: true };
   return { account: remembered ?? projects[0]?.account ?? DEFAULT_ACCOUNT, remember: false };

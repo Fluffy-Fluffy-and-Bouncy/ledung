@@ -13,6 +13,45 @@ export interface AgentConfigPlace {
   default?: unknown;
 }
 
+/**
+ * What an agent's sessions can do beyond the common core (issues #578, #844), for the core and the page alike: a check
+ * asks for the capability it means, never "is it Codex", so an agent added later is not read as Claude Code.
+ */
+export interface AgentCapabilities {
+  /** Session profiles: a settings file, plugins, MCP servers of the profile's (#20). */
+  readonly profiles: boolean;
+  /** The person's own skills, picked per role (#300). */
+  readonly skills: boolean;
+  /** Claude's Remote Control (#118). */
+  readonly remoteControl: boolean;
+  /** Listing and reconnecting a session's MCP servers. */
+  readonly mcpStatus: boolean;
+  /** Away mode's decisions on the session's calls (#35). */
+  readonly awayMode: boolean;
+  /** Lockdown level B, the airgap (#109). */
+  readonly lockdownB: boolean;
+  /** The Docker runner. */
+  readonly docker: boolean;
+  /** Claude Code's permission modes (plan, default, acceptEdits, auto), changed while running. */
+  readonly permissionModes: boolean;
+  /** It can be a project's manager (#606). */
+  readonly managers: boolean;
+  /** An allow can change the call's input (a merge pinned to its PR's head); false: it runs only what it asked (#604). */
+  readonly changesInput: boolean;
+  /** Its shell calls say which shell runs them; false: a PowerShell command may be called Bash (#813). */
+  readonly namesShell: boolean;
+  /** Its hooks bring the start-reading list in after a clear or a compact; false: its next prompt carries it (#605). */
+  readonly startHook: boolean;
+  /** Its auto mode refuses calls by itself, so it gets need_refused_call (#625). */
+  readonly refusesCalls: boolean;
+  /** "Allow always" for exactly this call, whatever the tool (#816); false: its shell commands at most. */
+  readonly alwaysRules: boolean;
+  /** A pause holds its next call; false: no hook holds a call it runs unasked, so a pause ends its turn (#609). */
+  readonly pauseHolds: boolean;
+  /** A question it asked can be forked into a side chat (#575). */
+  readonly sideChat: boolean;
+}
+
 export interface AgentDef {
   readonly id: string;
   /** As the person knows it: "Claude Code", "Codex". */
@@ -29,6 +68,10 @@ export interface AgentDef {
   /** Its sessions can be a project's workers; container projects too. */
   readonly workers: boolean;
   readonly containers: boolean;
+  /** What its sessions can do; none: nothing beyond the common core. */
+  readonly can?: AgentCapabilities;
+  /** The account its usage and limits are under, whatever Claude account its project names (#580); none: that one. */
+  readonly account?: string;
   /**
    * Its own model names, as a pattern (issue #751): a workflow block that names one of them on another agent is refused,
    * so the model never reaches an agent that doesn't have it. A name no agent's pattern takes is left to the agent;
@@ -39,12 +82,23 @@ export interface AgentDef {
   readonly job?: { tool: string; from: readonly string[] };
 }
 
+/**
+ * The account a Codex job's and a Codex session's usage and limits are recorded under (issues #573, #580): never a
+ * Claude account's, so no Claude plan counts it; the space and brackets keep it from ever being a Claude account's
+ * name (ACCOUNT_NAME).
+ */
+export const CODEX_ACCOUNT = 'Codex (OpenAI)';
+
 export const AGENTS = [
   {
     id: 'claude', name: 'Claude Code', maker: 'Anthropic', on: 'always',
     program: { key: 'claudeExecutable', default: 'installed', value: '"installed", "bundled" or a full path to Claude Code' },
     signIn: { link: 'accounts', where: 'Settings → Claude & usage → Accounts', how: "this computer's own Claude login is enough to start; more accounts are other subscriptions, each signed in once with the command the page shows" },
     workers: true, containers: true,
+    can: {
+      profiles: true, skills: true, remoteControl: true, mcpStatus: true, awayMode: true, lockdownB: true, docker: true, permissionModes: true,
+      managers: true, changesInput: true, namesShell: true, startHook: true, refusesCalls: true, alwaysRules: true, pauseHolds: true, sideChat: true,
+    },
     // Its aliases (opus, sonnet, haiku, fable, opusplan, with a [1m] or such after) and its full ids (claude-…).
     models: '^(?:claude-|opus|sonnet|haiku|fable)',
   },
@@ -54,6 +108,11 @@ export const AGENTS = [
     home: { key: 'codex', field: 'home', value: "a full path to Codex's sign-in folder (CODEX_HOME), or null for the Codex account Ledung makes" },
     signIn: { link: 'accounts', where: 'Settings → Claude & usage → Accounts → Codex', how: "one Codex account per computer: Add Codex account, then sign in with Codex's own login in their own terminal (the page shows the command)" },
     workers: true, containers: false,
+    can: {
+      profiles: true, skills: false, remoteControl: false, mcpStatus: true, awayMode: true, lockdownB: false, docker: false, permissionModes: false,
+      managers: true, changesInput: false, namesShell: false, startHook: false, refusesCalls: false, alwaysRules: false, pauseHolds: false, sideChat: false,
+    },
+    account: CODEX_ACCOUNT,
     // OpenAI's names: gpt-…, the o-series (o3, o4-mini), codex-….
     models: '^(?:gpt-|o\\d|codex-)',
     job: { tool: 'codex_job', from: ['claude'] },
@@ -66,6 +125,33 @@ export const PROVIDER_IDS = AGENTS.map((a) => a.id) as [ProviderId, ...ProviderI
 
 /** The agent that is always on, the default for every session (Claude Code): a project that names it stores nothing. */
 export const DEFAULT_AGENT: ProviderId = AGENTS.find((a) => a.on === 'always')!.id;
+
+/** What an agent this Ledung doesn't know can do: nothing, so no check takes it for Claude Code or Codex (issue #844). */
+export const NO_CAPABILITIES: AgentCapabilities = {
+  profiles: false, skills: false, remoteControl: false, mcpStatus: false, awayMode: false, lockdownB: false, docker: false, permissionModes: false,
+  managers: false, changesInput: false, namesShell: false, startHook: false, refusesCalls: false, alwaysRules: false, pauseHolds: false, sideChat: false,
+};
+
+/** What a session's agent can do. No id: a session from before agents were recorded, which ran Claude Code. */
+export function agentCan(id: string | undefined, agents: readonly AgentDef[] = AGENTS): AgentCapabilities {
+  return agentById(id ?? DEFAULT_AGENT, agents)?.can ?? NO_CAPABILITIES;
+}
+
+/** Whether a session runs Claude Code: its id says so, or it is from before agents were recorded. */
+export const isDefaultAgent = (id: string | undefined): boolean => (id ?? DEFAULT_AGENT) === DEFAULT_AGENT;
+
+/**
+ * The account an agent's usage is under when it isn't its project's Claude account (issue #580): its own, or for an
+ * agent this Ledung doesn't know one named after it. Null: the project's Claude account.
+ */
+export function agentAccount(id: string | undefined, agents: readonly AgentDef[] = AGENTS): string | null {
+  if (isDefaultAgent(id)) return null;
+  return agentById(id!, agents)?.account ?? `${agentName(id!, agents)} (its own account)`;
+}
+
+/** Why a session on an agent this Ledung doesn't know is not run, on any agent. */
+export const unknownAgent = (id: string): string =>
+  `This session runs on "${id}", an agent this Ledung doesn't know, so Ledung does not run it. An agent it knows: ${AGENTS.map((a) => `${a.id} (${a.name})`).join(', ')}.`;
 
 /** A value at an agent's place in a config (the parsed one or the file's own object); its default when not there. */
 export function agentValue(config: Record<string, unknown>, place: AgentConfigPlace): unknown {

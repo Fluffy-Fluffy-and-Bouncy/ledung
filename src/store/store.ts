@@ -29,6 +29,7 @@ import { isAskUser, quietTexts, type TurnEntry } from '../shared/quiet-reply.ts'
 import { elevates, raisesUac } from '../shared/elevation.ts';
 import { COPY_REFS, lightQuestion, type QuestionDetails, type RefusalDetails } from '../shared/questions.ts';
 import { toBlocks } from '../shared/blocks.ts';
+import { DEFAULT_AGENT } from '../shared/agents.ts';
 import type { AnswerParts } from '../shared/requests.ts';
 import type { OrderInfo, OrderStatus } from '../shared/orders.ts';
 import type { WaitingLine } from '../shared/waiting-line.ts';
@@ -64,7 +65,8 @@ function toSession(r: Row): SessionInfo {
     role: r.role ?? 'session',
     permissionMode: r.permission_mode ?? 'default',
     claudeSessionId: r.claude_session_id ?? null,
-    provider: r.provider === 'codex' ? 'codex' : 'claude',
+    // As stored: an agent this Ledung doesn't know (a newer one's session) keeps its id, and is never run (issue #844).
+    provider: (r.provider ?? DEFAULT_AGENT) as ProviderId,
     threadId: r.thread_id ?? null,
     model: r.model ?? null,
     claudeVersion: r.claude_version ?? null,
@@ -264,7 +266,7 @@ export class Store {
     const now = Date.now();
     this.db
       .prepare('INSERT INTO sessions (id, project, runner, title, status, permission_mode, created_at, status_since, parent_id, role, requested_model, requested_effort, profile, work_dir, provider) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
-      .run(s.id, s.project, s.runner, s.title, 'starting', s.permissionMode, now, now, s.parentId, s.role ?? 'session', s.requestedModel ?? null, s.requestedEffort ?? null, s.profile ?? null, s.workDir ?? null, s.provider ?? 'claude');
+      .run(s.id, s.project, s.runner, s.title, 'starting', s.permissionMode, now, now, s.parentId, s.role ?? 'session', s.requestedModel ?? null, s.requestedEffort ?? null, s.profile ?? null, s.workDir ?? null, s.provider ?? DEFAULT_AGENT);
     return this.getSession(s.id)!;
   }
 

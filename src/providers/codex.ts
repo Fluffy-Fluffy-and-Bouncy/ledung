@@ -1026,7 +1026,6 @@ function approvalRequestId(p: any): string {
 
 export const codexProvider: AgentProvider<CodexExtra, CodexConnection> = {
   id: 'codex',
-  capabilities: { profiles: true, skills: false, remoteControl: false, mcpStatus: true, awayMode: true, lockdownB: false, docker: false, permissionModes: false },
   async start(start: AgentStart, extra: CodexExtra): Promise<CodexConnection> {
     const { command, args } = commandFor(extra.program);
     const host = start.launch({

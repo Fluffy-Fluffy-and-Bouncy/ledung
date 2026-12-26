@@ -3,7 +3,7 @@
 // Used live by each session and, for sessions from before step 5, over the stored history.
 import os from 'node:os';
 import { callCost } from './pricing.ts';
-import { CODEX_ACCOUNT } from '../shared/protocol.ts';
+import { agentAccount, CODEX_ACCOUNT } from '../shared/agents.ts';
 
 // 'side-chat': a side chat on one of its questions (issue #575), recorded under the session that asked.
 export type Trigger = 'user' | 'answer' | 'manager' | 'ledung' | 'side-chat' | 'unknown';
@@ -66,15 +66,15 @@ export interface LimitRecord {
 
 const MACHINE = os.hostname();
 
-/** The Codex account's name (shared/protocol.ts), kept here for the usage code that imports it. */
+/** The Codex account's name (shared/agents.ts), kept here for the usage code that imports it. */
 export { CODEX_ACCOUNT };
 
 /**
- * The account a session's usage, limits and usage stops are under (issue #580): a Codex session's is the Codex
- * account, whatever Claude account its project has; any other session's is its Claude account.
+ * The account a session's usage, limits and usage stops are under (issue #580): a Claude Code session's is its Claude
+ * account; any other agent's is that agent's own (a Codex session's the Codex account), whatever its project has.
  */
 export function usageAccount(info: { provider?: string; account?: string | null }): string {
-  return info.provider === 'codex' ? CODEX_ACCOUNT : info.account ?? 'default';
+  return agentAccount(info.provider) ?? info.account ?? 'default';
 }
 
 /**

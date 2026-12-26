@@ -76,9 +76,9 @@ export function groupActions(kind: 'project' | 'chats' | 'removed', hasWorkflow:
  * A Codex session's (codexModels given) are Codex's own (issue #580): the ones its last session listed, after
  * "Codex's default" (null); with none known yet, only that.
  */
-export function modelChoices(requested: string | null, codexModels?: readonly CodexModelInfo[]): { model: string | null; label: string }[] {
+export function modelChoices(requested: string | null, codexModels?: readonly CodexModelInfo[], agent = 'Codex'): { model: string | null; label: string }[] {
   if (codexModels) {
-    const own: { model: string | null; label: string }[] = [{ model: null, label: "Codex's default" }, ...codexModels.map((m) => ({ model: m.id, label: m.name || m.id }))];
+    const own: { model: string | null; label: string }[] = [{ model: null, label: `${agent}'s default` }, ...codexModels.map((m) => ({ model: m.id, label: m.name || m.id }))];
     return requested && !codexModels.some((m) => m.id === requested) ? [...own, { model: requested, label: requested }] : own;
   }
   const offered = [null, ...MODEL_CHOICES].map((m) => ({ model: m, label: m ? m[0]!.toUpperCase() + m.slice(1) : "Project's default" }));
@@ -96,11 +96,11 @@ export const CODEX_EFFORT_LEVELS: readonly EffortLevel[] = ['low', 'medium', 'hi
  * #580) are Codex's, after "Codex's default": narrowed to what its model takes when that model is listed (no model
  * chosen: Codex's default model).
  */
-export function effortChoices(codex?: { models: readonly CodexModelInfo[]; model: string | null }): { effort: EffortLevel | null; label: string }[] {
+export function effortChoices(codex?: { models: readonly CodexModelInfo[]; model: string | null }, agent = 'Codex'): { effort: EffortLevel | null; label: string }[] {
   if (!codex) return [null, ...EFFORT_LEVELS].map((e) => ({ effort: e, label: e ? EFFORT_LABEL[e] : "Project's default" }));
   const model = codex.models.find((m) => (codex.model ? m.id === codex.model : m.isDefault));
   const levels = model ? CODEX_EFFORT_LEVELS.filter((e) => model.efforts.includes(e)) : CODEX_EFFORT_LEVELS;
-  return [null, ...levels].map((e) => ({ effort: e, label: e ? EFFORT_LABEL[e] : "Codex's default" }));
+  return [null, ...levels].map((e) => ({ effort: e, label: e ? EFFORT_LABEL[e] : `${agent}'s default` }));
 }
 
 /** The project's effort for a session of this role, as the server works it out (defaultEffortFor); null: Claude Code's own. */

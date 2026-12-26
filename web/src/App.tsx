@@ -123,7 +123,8 @@ import { suggestSecretName } from '../../src/shared/secrets.ts';
 import { errorText, isStalePageError } from './pageError.ts';
 import { guardFor, heldRecently, noteHeld, setLeaveGuard, workflowFromHash, workflowHash } from './flowNav.ts';
 import { asideCount, badgeTitle, type WaitingFocus } from './waitingFocus.ts';
-import { accountChip, assistantName, composerTo } from './sessionAgent.ts';
+import { agentCan, agentName, DEFAULT_AGENT, isDefaultAgent } from '../../src/shared/agents.ts';
+import { accountChip, agentChip, assistantName, composerTo } from './sessionAgent.ts';
 import { profileChip } from './profileChip.ts';
 
 /** Shown in a frame on another computer's page (issue #241): fixed for the page's life. */
@@ -1008,8 +1009,9 @@ const Sidebar = memo(function Sidebar(props: {
       if (a === 'model') {
         // One row, "Model ▸ Haiku", opening the choices (Simon, 2026-11-08).
         // A Codex session's lists are Codex's own (issue #580), without the project's Claude defaults.
-        const codex = s.provider === 'codex' ? { models: props.codex?.models ?? [], model: s.requestedModel ?? s.model } : undefined;
-        const choices = modelChoices(s.requestedModel, codex?.models);
+        // Any other agent than Claude Code never gets Claude's names: its default alone until its models are known (#844).
+        const codex = isDefaultAgent(s.provider) ? undefined : { models: s.provider === 'codex' ? props.codex?.models ?? [] : [], model: s.requestedModel ?? s.model };
+        const choices = modelChoices(s.requestedModel, codex?.models, agentName(s.provider ?? DEFAULT_AGENT));
         entries.push({ kind: 'separator' }, {
           kind: 'submenu',
           label: 'Model',
@@ -1030,7 +1032,7 @@ const Sidebar = memo(function Sidebar(props: {
           label: 'Effort',
           value: asked ? EFFORT_LABEL[asked] : 'Default',
           note: s.status === 'ended' ? 'When it is resumed' : 'From its next reply',
-          entries: effortChoices(codex).map((e) => ({
+          entries: effortChoices(codex, agentName(s.provider ?? DEFAULT_AGENT)).map((e) => ({
             kind: 'radio' as const,
             label: e.effort === null && effortDefault ? `${e.label} (${EFFORT_LABEL[effortDefault]})` : e.label,
             checked: e.effort === asked,
@@ -1080,13 +1082,14 @@ const Sidebar = memo(function Sidebar(props: {
       // New session runs the project's own agent (issue #612), named to the server as always (pageStartProvider); the
       // other agent is the second entry. A Codex one takes the project's profile for its role, which gives it its MCP
       // servers (issue #610); no picker for it here.
-      const codexProject = project?.agent === 'codex';
+      const own = isDefaultAgent(project?.agent ?? undefined) ? null : project!.agent as ProviderId;
       const claudeSession = () => newSession(name, project?.profileNames ?? props.profiles);
       const codexSession = () => props.onStart(name, undefined, 'codex');
-      if (a === 'newSession') return codexProject
-        ? { kind: 'item', label: 'New session', hint: "Runs Codex, the project's agent", onPick: codexSession }
+      // Its own agent whichever it is: one this Ledung doesn't know is refused by the server, never run as Claude (#844).
+      if (a === 'newSession') return own
+        ? { kind: 'item', label: 'New session', hint: `Runs ${agentName(own)}, the project's agent`, onPick: () => props.onStart(name, undefined, own) }
         : { kind: 'item', label: 'New session', onPick: claudeSession };
-      if (a === 'newCodexSession') return codexProject
+      if (a === 'newCodexSession') return own === 'codex'
         ? { kind: 'item', label: 'New Claude Code session', hint: "Runs Anthropic's Claude Code instead of Codex", onPick: claudeSession }
         : { kind: 'item', label: 'New Codex session', hint: "Runs OpenAI's Codex instead of Claude Code", onPick: codexSession };
       if (a === 'account' && project) {
@@ -1212,7 +1215,7 @@ const Sidebar = memo(function Sidebar(props: {
         >
           {rowStatus(dotShown, s).dot && <span className={`dot ${waitingToStart(props.machine, s) ? 'queued' : statusLook(s)}`} title={waitingToStart(props.machine, s) ? 'Waiting to start' : waitingForReservation(props.machine, s) && s.status === 'idle' ? 'Waiting for its reservation' : statusLabel(s)} />}
           <span className="session-text">
-            <span className="session-title">{s.role === 'manager' && <span className="chip">Manager</span>}{s.provider === 'codex' && <span className="chip" title="Runs OpenAI's Codex">Codex</span>} <Named colour={sessionColour(s, withChatsColour(props.projects, props.chats))}>{s.title}</Named></span>
+            <span className="session-title">{s.role === 'manager' && <span className="chip">Manager</span>}{agentChip(s) && <span className="chip" title={agentChip(s)!.title}>{agentChip(s)!.text}</span>} <Named colour={sessionColour(s, withChatsColour(props.projects, props.chats))}>{s.title}</Named></span>
             {shows.time && <span className="session-sub">{time}</span>}
             {shows.usage && usage && <span className="session-sub usage-line">{usage}</span>}
           </span>
@@ -1629,7 +1632,7 @@ export function SessionView(props: {
           <h2>
             <span className={`dot ${waitingToStart(ledung.machine, session) ? 'queued' : statusLook(session)} phone-dot`} title={waitingToStart(ledung.machine, session) ? 'Waiting to start' : statusLabel(session)} />
             {session.role === 'manager' && <span className="chip">Manager</span>}
-            {session.provider === 'codex' && <span className="chip" title="Runs OpenAI's Codex">Codex</span>}{' '}
+            {agentChip(session) && <span className="chip" title={agentChip(session)!.title}>{agentChip(session)!.text}</span>}{' '}
             {renaming
               ? <NameEditor value={session.title} label={`New name for ${session.title}`} onDone={() => setRenaming(false)} onSave={(name) => run(() => api.rename(session.id, name))} />
               : <>
@@ -1679,7 +1682,7 @@ export function SessionView(props: {
             {session.branch ? <> · <span className="mono">{session.branch}</span></> : null}
             {session.pr ? <> · <a href={session.pr.url} target="_blank" rel="noreferrer noopener" title={`${session.pr.title} — checks ${session.pr.checks}`}>{prLabel(session.pr)}</a></> : null}
             {session.tickets.map((t) => <span key={t.id}> · <a href={t.url} target="_blank" rel="noreferrer noopener">{t.id}</a></span>)}
-            {session.remoteControl && session.provider !== 'codex' ? <> · <RemoteControlLink rc={session.remoteControl} /></> : null}
+            {session.remoteControl && agentCan(session.provider).remoteControl ? <> · <RemoteControlLink rc={session.remoteControl} /></> : null}
             {session.refusedCalls ? <> · <RefusedCallsMark count={session.refusedCalls} open={refusedOpen} onToggle={() => setRefusedOpen((v) => !v)} /></> : null}
           </div>
         </div>
@@ -1974,7 +1977,7 @@ function SessionMenu(props: {
             <div className="menu-row menu-buttons">
               {menu.includes('pause') && (
                 <button
-                  title={session.paused ? 'Let it go on' : session.provider === 'codex'
+                  title={session.paused ? 'Let it go on' : !agentCan(session.provider).pauseHolds
                     // What a pause does to a Codex session (#609, Martin's choice P "b"): its running turn is interrupted.
                     ? 'Ends the running turn at once: the command running now finishes, nothing more runs, and no new turn starts. On Resume the session is told to pick up where it stopped'
                     : 'The command running now finishes; the next tool call waits, and no new turn starts'}

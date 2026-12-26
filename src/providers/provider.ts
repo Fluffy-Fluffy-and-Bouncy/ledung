@@ -11,26 +11,6 @@ import type { LedungToolSet } from './tools.ts';
 
 export type { ProviderId };
 
-/** What a provider's sessions can do beyond the common core; the page and the session leave out what is false. */
-export interface ProviderCapabilities {
-  /** Session profiles: a settings file, plugins, MCP servers of the profile's (#20). */
-  profiles: boolean;
-  /** The person's own skills, picked per role (#300). */
-  skills: boolean;
-  /** Claude's Remote Control (#118). */
-  remoteControl: boolean;
-  /** Listing and reconnecting a session's MCP servers. */
-  mcpStatus: boolean;
-  /** Away mode's decisions on the session's calls (#35). */
-  awayMode: boolean;
-  /** Lockdown level B, the airgap (#109). */
-  lockdownB: boolean;
-  /** The Docker runner. */
-  docker: boolean;
-  /** Claude Code's permission modes (plan, default, acceptEdits, auto), changed while running. */
-  permissionModes: boolean;
-}
-
 /**
  * One message for the agent, as the session queues it: the person's words, a prompt Ledung writes, or context that
  * starts no turn (a `!` command's output, #212). Images come before the text, as the person sent them (#128).
@@ -140,6 +120,5 @@ export interface AgentConnection {
  */
 export interface AgentProvider<Extra, Connection extends AgentConnection = AgentConnection> {
   readonly id: ProviderId;
-  readonly capabilities: ProviderCapabilities;
   start(start: AgentStart, extra: Extra): Promise<Connection>;
 }

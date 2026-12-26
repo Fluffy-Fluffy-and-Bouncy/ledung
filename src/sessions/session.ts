@@ -20,6 +20,7 @@ import type { AttachedSource, CompactingInfo, McpServerInfo, PermissionDecision,
 import type { McpSdkServerConfigWithInstance } from '@anthropic-ai/claude-agent-sdk';
 import { AllowedNotes, describeRule, exactRule, rulesFromSuggestions, type GrantRule, type SuggestedUpdate } from './grants.ts';
 import { ClaudeConnection, claudeOptions, claudeProvider, type ClaudeExtra } from '../providers/claude.ts';
+import { agentById, agentCan, agentName, DEFAULT_AGENT, isDefaultAgent, unknownAgent, type AgentCapabilities } from '../shared/agents.ts';
 import { PromptQueue, type AgentConnection, type AgentStart, type PermissionAnswer, type PermissionContext, type ProviderId } from '../providers/provider.ts';
 import { APPROVALS_REVIEWER, CODEX_EFFORTS, codexProvider, codexToolsFingerprint, codexShellCommand, codexVersion, codexVersionProblem, readCodexVersion, type CodexExtra } from '../providers/codex.ts';
 import { CODEX_NEWEST } from '../providers/codex-versions.ts';
@@ -543,6 +544,8 @@ export class Session {
   private agent: AgentConnection | null = null;
   /** Which agent runs this session (issue #579); fixed for the session's life. */
   private readonly provider: ProviderId;
+  /** What its agent can do (shared/agents.ts): nothing, for an agent this Ledung doesn't know (issue #844). */
+  private readonly can: AgentCapabilities;
   /** The Codex program this start found (codexPreflight). */
   private codexProgram: string | null = null;
   /** The transcript has had this session's note on its approvals (codexHoldsNote, issue #603). */
@@ -690,7 +693,8 @@ export class Session {
 
   constructor(opts: SessionOptions) {
     this.id = opts.info.id;
-    this.provider = opts.info.provider ?? 'claude';
+    this.provider = opts.info.provider ?? DEFAULT_AGENT;
+    this.can = agentCan(this.provider);
     this.lastPromptAt = opts.store.lastUserMessageAt(opts.info.id);
     this.runner = opts.runner;
     this.store = opts.store;
@@ -938,6 +942,12 @@ export class Session {
   }
 
   async start(): Promise<void> {
+    // Before anything of it starts or is reattached (issue #844): never run as Claude Code, or as Codex.
+    if (!agentById(this.provider)) {
+      this.record('event', { text: unknownAgent(this.provider) });
+      this.update({ status: 'ended', endedAt: Date.now(), endReason: unknownAgent(this.provider) });
+      return;
+    }
     if (!this.attachTo) {
       try {
         await this.runner.prepare();
@@ -1001,9 +1011,11 @@ export class Session {
     if (this.provider === 'codex') {
       const { start, extra } = await this.codexStart(handlers);
       this.agent = await codexProvider.start(start, extra);
-    } else {
+    } else if (this.provider === 'claude') {
       const { start, extra } = await this.claudeStart(handlers);
       this.agent = await claudeProvider.start(start, { ...extra, query: this.openQuery });
+    } else {
+      throw new Error(unknownAgent(this.provider));
     }
     // Only once the query is open: a reattach that throws is reported by the manager, not first called a success (review of PR #441, round 2).
     if (this.attachTo) this.record('event', { text: 'Ledung restarted; reconnected to the running session.' });
@@ -1158,9 +1170,9 @@ export class Session {
     return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'allow', permissionDecisionReason: `Allowed by Ledung: ${why}.` } };
   }
 
-  /** How this session's calls meet the sensitive check: Codex calls its PowerShell commands Bash too (issue #813). */
+  /** How this session's calls meet the sensitive check: an agent such as Codex calls its PowerShell commands Bash too (issue #813). */
   private get matchOptions(): MatchOptions {
-    return { unknownShell: this.provider === 'codex' };
+    return { unknownShell: !this.can.namesShell };
   }
 
   /** The rule a settings change's prompt shows, as onPermission gives it: the project's sensitive list, else what it loosens. */
@@ -1287,7 +1299,7 @@ export class Session {
 
   /** An away decision into the record, saying when it was about a Codex session (issue #606). */
   private awayRecord(managerId: string, command: string, d: AwayDecision): void {
-    this.away?.record(managerId, command, this.provider === 'codex' ? { ...d, reason: `${d.reason} [about a Codex session]` } : d);
+    this.away?.record(managerId, command, isDefaultAgent(this.provider) ? d : { ...d, reason: `${d.reason} [about a ${agentName(this.provider)} session]` });
   }
 
   private keepAwayDecision(toolUseId: string | undefined, decision: AwayDecision): void {
@@ -1746,7 +1758,7 @@ export class Session {
       // Here and not with the other handlers: its line is in the instructions, so the refresh check must see it as the
       // launch does, or every session is told the line is gone when nothing changed (issue #625).
       // Claude Code's auto mode refusals only: a Codex session has none in that form (#606).
-      needRefusedCall: this.provider === 'claude' ? (why, which) => this.needRefusedCall(why, which) : undefined,
+      needRefusedCall: this.can.refusesCalls ? (why, which) => this.needRefusedCall(why, which) : undefined,
       userName: this.userName,
       role,
       asksWhom: manager ? `your manager "${manager.title}"` : this.userName,
@@ -1804,6 +1816,11 @@ export class Session {
     return claudeOptions(start, extra);
   }
 
+  /** Whether its agent may hand Codex a bounded job (codex_job, #573): the list says which do. */
+  private get getsCodexJob(): boolean {
+    return (agentById('codex')?.job?.from ?? []).includes(this.provider);
+  }
+
   /** Ledung's tools for this session (ask_user and the rest), whichever agent runs it. */
   private async toolHandlers(): Promise<ToolHandlers> {
     const role = this.store.getSession(this.id)!.role;
@@ -1829,7 +1846,7 @@ export class Session {
         ...(this.gate.resourceFacts?.() ?? { threads: 0, gpus: [] }),
       } : undefined,
       // Only while the config has Codex jobs on (issue #573): off, the session has no such tool, nor has a Codex session.
-      codex: this.provider === 'claude' && this.codex?.settings().enabled ? { run: (args, signal) => this.codexJob(args, signal) } : undefined,
+      codex: this.getsCodexJob && this.codex?.settings().enabled ? { run: (args, signal) => this.codexJob(args, signal) } : undefined,
       browser: this.browser ? { ...this.browser, session: this.id } : undefined,
     };
   }
@@ -2553,6 +2570,15 @@ export class Session {
     for (const r of records ?? []) this.store.addUsage(r);
   }
 
+  /**
+   * A line of the agent's as the message it shows, in Claude Code's shape; a keep_alive for one that shows nothing. Only
+   * Claude Code's own lines are taken as they are.
+   */
+  private hostMessage(parsed: any): any {
+    if (this.provider === 'claude') return parsed;
+    return (this.provider === 'codex' ? codexMessage(parsed, LEDUNG_SERVER) : null) ?? { type: 'keep_alive' };
+  }
+
   /** Every line from the host is stored (or skipped) together with its number, before the SDK sees it. */
   private onHostLine(seq: number, at: number, json: string): void {
     let data: any = null;
@@ -2560,8 +2586,8 @@ export class Session {
       const parsed = JSON.parse(json);
       // A Codex line is stored as the message it shows (issue #579), and a line that shows nothing as nothing; either way
       // the session was heard from.
-      const m = this.provider === 'codex' ? codexMessage(parsed, LEDUNG_SERVER) ?? { type: 'keep_alive' } : parsed;
-      if (m.type !== 'keep_alive' || this.provider === 'codex') this.lastActivity = Date.now();
+      const m = this.hostMessage(parsed);
+      if (m.type !== 'keep_alive' || !isDefaultAgent(this.provider)) this.lastActivity = Date.now();
       // The empty result a `!` command's output gives: not stored, not counted, not a turn's end (#212).
       const shellResult = m.type === 'result' && m.num_turns === 0 && this.shellResultsDue > 0;
       if (shellResult) {
@@ -2605,9 +2631,8 @@ export class Session {
     this.pullRequests?.forget(this.id);
     const exit = this.connection?.exitInfo;
     const tail = (exit?.stderr || this.stderrTail.join('\n')).split('\n').slice(-5).join('\n');
-    const agentName = this.provider === 'codex' ? 'Codex' : 'Claude Code';
     const reason = exit
-      ? `${agentName} exited${exit.code ? ` with code ${exit.code}` : ''}.${exit.code && tail ? `\n${tail}` : ''}`
+      ? `${agentName(this.provider)} exited${exit.code ? ` with code ${exit.code}` : ''}.${exit.code && tail ? `\n${tail}` : ''}`
       // A host that couldn't listen, or something else answering where it listens, says so in its own words
       // (Fluffy-Fluffy-and-Bouncy/Project-Ledung#502).
       : this.connection?.failure ?? `The session's host stopped unexpectedly${error ? `: ${error}` : '.'}`;
@@ -2650,7 +2675,7 @@ export class Session {
         // At each thread's start (a start, a resume, a clear): the instruction files it has (issue #605).
         this.record('event', { text: codexInstructionsNote((m as { instruction_sources?: string[] }).instruction_sources ?? [], this.codexPassed) });
       }
-      else this.update({ claudeSessionId: m.session_id, model: m.model, claudeVersion: m.claude_code_version, cwd: m.cwd });
+      else if (this.provider === 'claude') this.update({ claudeSessionId: m.session_id, model: m.model, claudeVersion: m.claude_code_version, cwd: m.cwd });
       // The model Claude Code runs is known now (an alias or none at the start), or was switched: {model} refilled.
       if (this.signature && modelDisplayName(m.model) !== this.signatureModel) void this.refreshSignature();
     }
@@ -2683,13 +2708,13 @@ export class Session {
     const sys = m as { type: string; subtype?: string; parent_tool_use_id?: string | null };
     if (sys.type === 'system' && sys.subtype === 'compact_boundary' && !sys.parent_tool_use_id) this.instructionsReloaded(true);
     else if (sys.type === 'conversation_reset') this.instructionsReloaded(false);
-    // A Codex session has no SessionStart hook: its next prompt carries the start-reading list after a clear or a
+    // An agent such as Codex has no SessionStart hook: its next prompt carries the start-reading list after a clear or a
     // compact, as a Claude session gets it after each (issue #605).
-    if (this.provider === 'codex' && ((sys.type === 'system' && sys.subtype === 'compact_boundary' && !sys.parent_tool_use_id) || sys.type === 'conversation_reset')) {
+    if (!this.can.startHook && ((sys.type === 'system' && sys.subtype === 'compact_boundary' && !sys.parent_tool_use_id) || sys.type === 'conversation_reset')) {
       this.startReadingPending = true;
     }
     // A Codex clear has no SessionStart either: the person's last messages are taken now and go with its next prompt (#705).
-    if (this.provider === 'codex' && sys.type === 'conversation_reset') this.clearCarryPending = this.clearCarry();
+    if (!this.can.startHook && sys.type === 'conversation_reset') this.clearCarryPending = this.clearCarry();
     if (m.type === 'result' && m.num_turns === 0 && this.shellResultsToSkip > 0) {
       this.shellResultsToSkip--;
       return;
@@ -2756,7 +2781,7 @@ export class Session {
     const busy = info.paused || !!info.compacting || this.pending.size > 0 || this.shellRun !== null;
     const step = firstTaskStep(t, { status: info.status, turnOpen: this.turnOpen, busy, waiting: waitingDeliveries(this.store, this.id) > 0, lastActivity: this.lastActivity }, now);
     if (!step) return;
-    const agent = this.provider === 'codex' ? 'Codex' : 'Claude Code';
+    const agent = agentName(this.provider);
     const why = `${t.taken ? '' : ', before it read the message'}${t.error ? ` (${t.error})` : ''}`;
     if (step === 'again') {
       this.record('event', { text: `${agent} ended the first turn without a reply${why}. Ledung gives it the message once more.` });
@@ -3025,7 +3050,7 @@ export class Session {
     // Claude Code asks some calls without a hook call before them, such as a sandboxed command's network access: the
     // person's Allow always for exactly this call, which the hook would have found, is looked up here (issue #816).
     // Only for a call that is not sensitive, in any session of the project, as in the hook.
-    const always = !sensitive && !resent && this.provider !== 'codex' && this.alwaysOnRule(toolName, input, opts.toolUseID);
+    const always = !sensitive && !resent && this.can.alwaysRules && this.alwaysOnRule(toolName, input, opts.toolUseID);
     if (always) return Promise.resolve({ behavior: 'allow', updatedInput: input });
     // A Claude manager's own ordinary call (issue #816): a question at once too, away or present. As a prompt it stopped
     // two managers' turns and inboxes a whole night, in projects left in Ask mode.
@@ -3308,7 +3333,7 @@ export class Session {
     // Codex runs only the command it asked (#604), never the pinned one: an allowed merge runs for a Codex manager only
     // when it was sent pinned already, to the PR's link and the head its floors were read at; otherwise it is refused,
     // saying that command, and recorded as held (issue #606, away-mode Done bullets).
-    const pinnedOnlyAs = decision.allowed && this.provider === 'codex' && decision.command && decision.command !== command ? decision.command : null;
+    const pinnedOnlyAs = decision.allowed && !this.can.changesInput && decision.command && decision.command !== command ? decision.command : null;
     if (pinnedOnlyAs) {
       decision = { ...decision, allowed: false, reason: `held for ${this.userName}: away mode runs this merge only pinned, and Codex runs only the command it sent; send exactly \`${pinnedOnlyAs}\`` };
     }
@@ -3330,7 +3355,7 @@ export class Session {
     // manager's and the Ledung Helper's keep the prompt then. A session's held dev ship stays a prompt to its manager
     // (#408), whose turn it doesn't hold.
     if (!fromSession && this.away?.current()) return this.holdForUser(toolName, input, opts, sensitive, decision.reason);
-    if (!fromSession && !this.helper && this.provider !== 'codex') return this.holdForUser(toolName, input, opts, sensitive, `${sensitive.rule}; away mode ${decision.reason}`, 'prompt');
+    if (!fromSession && !this.helper && isDefaultAgent(this.provider)) return this.holdForUser(toolName, input, opts, sensitive, `${sensitive.rule}; away mode ${decision.reason}`, 'prompt');
     return this.askPermission(toolName, input, { ...opts, decisionReason: [opts.decisionReason, `Away mode ${decision.reason}.`].filter(Boolean).join(' · ') }, sensitive);
   }
 
@@ -3363,7 +3388,7 @@ export class Session {
     const info = this.store.getSession(this.id)!;
     // Any tool's ordinary call of a Claude manager can be allowed always, as exactly this call (issue #816). A Codex one
     // keeps shell commands only: its requests are not Claude Code's tool calls.
-    const always = alwaysOffer(toolName, input, false, sensitive?.rule ?? null, !sensitive && this.provider !== 'codex');
+    const always = alwaysOffer(toolName, input, false, sensitive?.rule ?? null, !sensitive && this.can.alwaysRules);
     const refusal: RefusalDetails = {
       toolName, input, reason, toolUseId: opts.toolUseID ?? '', held,
       ...(opts.requestId?.startsWith(HOOK_REQUEST) ? { codexHook: true } : {}),
@@ -3970,7 +3995,7 @@ export class Session {
     if (!info || info.paused === paused) return;
     this.update({ paused });
     this.record('event', { text: `${paused ? 'Paused' : 'Resumed'} by ${by}.` });
-    if (paused && this.provider === 'codex' && (this.turnOpen || info.status === 'running' || info.status === 'waiting')) void this.pauseCodexTurn(by);
+    if (paused && !this.can.pauseHolds && (this.turnOpen || info.status === 'running' || info.status === 'waiting')) void this.pauseTurn(by);
     if (!paused) {
       for (const w of this.pauseWaiters.splice(0)) w();
       this.deliver();
@@ -3983,7 +4008,7 @@ export class Session {
    * already running finishes (seen with Codex 0.175.0), as under a Claude pause; nothing after it runs. The note waits
    * in the inbox, which a paused session doesn't get, so it arrives with Resume and the session picks up from it.
    */
-  private async pauseCodexTurn(by: string): Promise<void> {
+  private async pauseTurn(by: string): Promise<void> {
     if (!this.agent || this.stopping) return;
     this.pausedTurn = true;
     this.quietedReply = null;
@@ -4204,14 +4229,15 @@ export class Session {
     if (this.stopping) throw new Error('The session is stopping.');
     const fileModel = typeof this.fileSettings?.model === 'string' ? this.fileSettings.model : undefined;
     // A Codex session's default is Codex's own (codexStart): the project's default is a Claude Code name.
-    const named = this.provider === 'codex' ? codexModel(model) ?? this.codex?.settings().model : model ?? fileModel ?? this.defaultModel;
+    const named = this.provider === 'codex' ? codexModel(model) ?? this.codex?.settings().model
+      : isDefaultAgent(this.provider) ? model ?? fileModel ?? this.defaultModel : model ?? undefined;
     // Still starting, Claude Code isn't there yet: it starts with this.model (claudeOptions). And a default that only
     // the project's own Claude settings name can't be given by name, so it waits for the resume, which reads them.
     const now = !!this.agent && named !== undefined;
     if (now) await this.agent!.setModel(named);
     // Codex sends no new init for it: the model it now runs is noted here, for its usage and efforts (issue #580,
     // self-check round 2).
-    if (now && this.provider === 'codex') this.update({ model: named });
+    if (now && !isDefaultAgent(this.provider)) this.update({ model: named });
     this.model = model ?? undefined;
     const when = now || !this.agent ? 'it applies from the next reply' : 'it applies when the session is resumed';
     this.record('event', { text: `Model set to ${model ?? "the project's default"} by ${by === 'user' ? this.userName : by}; ${when}.` });
@@ -4266,7 +4292,7 @@ export class Session {
     // A Codex session's default is Codex's own, and a level Codex lacks (max) is not sent: a turn/start Codex refuses
     // would end the session (self-check finding 3).
     const named = this.provider === 'codex' ? (effort && CODEX_EFFORTS.has(effort) ? effort : undefined)
-      : effort ?? effortLevel(this.fileSettings?.effortLevel) ?? this.defaultEffort;
+      : isDefaultAgent(this.provider) ? effort ?? effortLevel(this.fileSettings?.effortLevel) ?? this.defaultEffort : effort ?? undefined;
     // Still starting: it starts with this.effort (claudeOptions). A default nothing names waits for the resume.
     const now = !!this.agent && named !== undefined;
     if (now) await this.agent!.setEffort(named);
