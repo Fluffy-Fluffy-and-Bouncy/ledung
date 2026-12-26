@@ -15,7 +15,7 @@ import { heldFile, takeHeld, writeHookState } from '../src/providers/codex-hook.
 import { canaryFile, CANARY_TEXT } from '../src/runners/codex-job.ts';
 import { standInRoot, writeStandInFolder } from '../src/gh/install.ts';
 import { BY_NAME, homebrew, linkedPaths, programsByName, vibeFixed, vibeInstall } from '../src/providers/vibe-fixed.ts';
-import { checkVibeWalls, findVibe, VIBE_HOOK_FAILED, VIBE_MARK, vibeConfig, vibeEnv, vibeHookCommand, vibeProfile, vibeSignIn, writeVibeHome } from '../src/providers/vibe.ts';
+import { checkVibeWalls, findVibe, VIBE_HOOK_FAILED, VIBE_MARK, VIBE_WALLS_NOTE, vibeConfig, vibeEnv, vibeHookCommand, vibeProfile, vibeSignIn, writeVibeHome } from '../src/providers/vibe.ts';
 import { AcpToolServer } from '../src/providers/acp-tools.ts';
 import { tool, type LedungToolSet } from '../src/providers/tools.ts';
 import { acpToolsEntry, vibeHookEntry } from '../src/platform/paths.ts';
@@ -655,6 +655,11 @@ test("what git, Claude Code and Codex obey elsewhere in the project is closed as
     const r = open(script);
     assert.equal(r.status, 0, `${script}, not closed: ${r.stderr}`);
   }
+});
+
+test("the first note says to open .gitmodules before git goes into submodules, and that git may show nothing of a change", () => {
+  const said = /before `git fetch`, `git pull` or `git submodule update`, open `\.gitmodules` and look for a submodule you don't know; (.+? may show nothing of it)\./.exec(VIBE_WALLS_NOTE)?.[1] ?? '';
+  for (const shows of ['`git status`', '`git diff`', "the session's commits"]) assert.ok(said.includes(shows), shows);
 });
 
 test("a session commits in a submodule in use, also in a project opened by another path or where only the submodule's own worktree is checked out", DARWIN, async () => {
