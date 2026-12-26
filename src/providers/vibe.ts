@@ -192,9 +192,13 @@ export function vibeProfile(w: VibeWalls): string {
     // And what is denied inside one of those stays denied.
     ...list.filter((d) => readable.some((r) => inside(d, r))).flatMap(deny),
     ...own.map((p) => `(deny file-write* (subpath ${quoted(p)}))`),
-    // The rules go by path: moving a folder above a denied file would give the file a name no rule knows (the trial, Q5),
-    // and moving Vibe's folder away would make room for another.
-    ...moved.map((p) => `(deny file-write-unlink ${p.includes('*') ? `(regex ${pattern(p, '$')})` : `(literal ${quoted(p)})`})`),
+    // The rules go by path: moving a folder above a denied file, or cloning it whole (clonefile), would give the file a
+    // name no rule knows (the trial, Q5), and moving Vibe's folder away would make room for another.
+    ...moved.map((p) => `(deny file-write-unlink file-clone ${p.includes('*') ? `(regex ${pattern(p, '$')})` : `(literal ${quoted(p)})`})`),
+    // An app macOS opens for a command, or one told what to do by Apple events, runs outside this sandbox: a script could
+    // write a small app that prints a denied file, and open it. (launchctl is refused in any sandbox.)
+    '(deny lsopen)',
+    '(deny appleevent-send)',
     '',
   ].join('\n');
 }
@@ -243,4 +247,4 @@ export async function checkVibeWalls(o: { profileFile: string; canary: string; f
 }
 
 /** What the transcript says at a start about what this session's calls show and don't. */
-export const VIBE_WALLS_NOTE = "Vibe runs inside macOS's sandbox, which keeps Ledung's data folder, your sign-in files and this project's sensitive files unread. It asks Ledung before it changes a file, runs a command or opens a page, and a sensitive command is held before Vibe asks. Commands it runs can read Vibe's own sign-in, which is in its home folder.";
+export const VIBE_WALLS_NOTE = "Vibe runs inside macOS's sandbox, which keeps Ledung's data folder, your sign-in files and this project's sensitive files unread. It asks Ledung before it changes a file, runs a command or opens a page, and a sensitive command is held before Vibe asks. Commands it runs can't open apps, and they can read Vibe's own sign-in, which is in its home folder.";

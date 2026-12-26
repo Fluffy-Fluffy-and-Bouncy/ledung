@@ -133,7 +133,7 @@ test('a data folder inside the program folder stays unread, and a sensitive file
   assert.deepEqual([path.join(data, 'token'), path.join(release, '.env')].map(reads), [false, false]);
 });
 
-test('a denied file gets no other name: not by moving or swapping a folder above it, by a link, or in other letters', { skip: process.platform !== 'darwin' && "macOS's sandbox" }, () => {
+test('a denied file gets no other name: not by moving, swapping or cloning a folder above it, by a link, or in other letters', { skip: process.platform !== 'darwin' && "macOS's sandbox" }, () => {
   const top = path.join(base, 'moves');
   const deep = path.join(top, 'shop', 'conf', 'live');
   const hosts = path.join(top, 'hosts', 'h-1');
@@ -162,7 +162,30 @@ test('a denied file gets no other name: not by moving or swapping a folder above
     assert.equal(run(swap(a, b)).stdout.trim(), '-1', `${a} and ${b} did not swap`);
     assert.ok(!run(`cat ${file}`).stdout.includes('TOPSECRET'), file);
   }
+  // A folder cloned whole by the system call itself: `cp -Rc` clones file by file.
+  const clone = (a: string, b: string) => `osascript -l JavaScript -e 'ObjC.bindFunction("clonefile", ["int", ["char *", "char *", "unsigned int"]]); $.clonefile("${path.join(top, a)}", "${path.join(top, b)}", 0)'`;
+  assert.equal(run(clone('shop/other', 'cloned')).stdout.trim(), '0', 'premise: an ordinary folder is cloned');
+  for (const [i, a] of ['shop/conf/live', 'shop/conf', 'shop', 'hosts/h-1', 'hosts'].entries()) {
+    assert.equal(run(clone(a, `clone-${i}`)).stdout.trim(), '-1', `${a} was not cloned`);
+    assert.ok(!fs.existsSync(path.join(top, `clone-${i}`)), a);
+  }
   assert.equal(fs.readFileSync(path.join(deep, '.env'), 'utf8'), 'TOPSECRET');
+});
+
+test('a command cannot open an app, which would run outside the sandbox', { skip: process.platform !== 'darwin' && "macOS's sandbox", timeout: HANG_MS }, async () => {
+  const top = path.join(base, 'opens');
+  const contents = path.join(top, 'Probe.app', 'Contents');
+  const folder = path.join(top, 'vibe', '.vibe');
+  for (const d of [path.join(contents, 'MacOS'), folder]) fs.mkdirSync(d, { recursive: true });
+  fs.writeFileSync(path.join(top, '.env'), 'TOPSECRET');
+  fs.writeFileSync(path.join(contents, 'Info.plist'), `<?xml version="1.0"?><plist version="1.0"><dict><key>CFBundleExecutable</key><string>p</string><key>CFBundleIdentifier</key><string>org.example.ledung-test.p${process.pid}</string><key>CFBundlePackageType</key><string>APPL</string><key>LSBackgroundOnly</key><true/></dict></plist>`);
+  fs.writeFileSync(path.join(contents, 'MacOS', 'p'), `#!/bin/sh\ncat '${top}/.env' > '${top}/opened'\n`, { mode: 0o755 });
+  const profile = path.join(base, 'opens.sb');
+  fs.writeFileSync(profile, vibeProfile({ denied: [path.join(top, '.env')], readable: [], writable: [folder], folder }));
+  const r = spawnSync('/usr/bin/sandbox-exec', ['-f', profile, '/usr/bin/open', '-g', path.join(top, 'Probe.app')], { encoding: 'utf8' });
+  assert.notEqual(r.status, 0);
+  assert.match(r.stderr, /LSOpen/, 'refused by the sandbox, not for a broken app');
+  assert.ok(!fs.existsSync(path.join(top, 'opened')));
 });
 
 test('the tool relay needs the token, gates each call, and sends an unanswered call again to the next Ledung', { ...POSIX, timeout: HANG_MS }, async () => {
