@@ -88,7 +88,7 @@ test('a session whose mode is not confirmed, of another version, or not signed i
     [{ signedOut: true }, /it is not signed in\. Sign in with THIS\./],
   ] as const) {
     const s = await open({ fake });
-    s.prompts.push('DO run touch never');
+    s.prompts.push('DO run echo x > never');
     const ended = await until(() => s.state.ended);
     assert.match(ended.error ?? '', why);
     assert.ok(s.state.stopped, 'the agent was stopped');
@@ -105,9 +105,9 @@ test('a mode that changes by itself ends the session', async () => {
 
 test('a request is asked as the call announced before it, and answered once: never with an "always" option', async () => {
   const s = await open();
-  s.prompts.push(`DO run touch made\nDO run touch refused\nDO write ${path.join(s.home, 'w.txt')}`);
+  s.prompts.push(`DO run echo x > made\nDO run echo x > refused\nDO write ${path.join(s.home, 'w.txt')}`);
   const first = await until(() => s.asked[0]);
-  assert.deepEqual([first.name, first.input], ['Bash', { command: 'touch made' }]);
+  assert.deepEqual([first.name, first.input], ['Bash', { command: 'echo x > made' }]);
   assert.equal(first.context.personOnly, undefined);
   assert.deepEqual(first.context.choices, { session: false, denyEndsTurn: false });
   assert.ok(!fs.existsSync(path.join(s.home, 'made')), 'nothing ran before the answer');
@@ -122,7 +122,7 @@ test('a request is asked as the call announced before it, and answered once: nev
   // ACP's answer has no room for the reason, so the next prompt carries it.
   s.prompts.push('go on');
   await until(() => s.results().length === 2);
-  assert.match(s.texts().at(-1)!, /Ledung declined the command `touch refused`: Use another name\./);
+  assert.match(s.texts().at(-1)!, /Ledung declined the command `echo x > refused`: Use another name\./);
 });
 
 test('acpOutcome picks by kind, and cancels when "once" is not offered', () => {
@@ -166,7 +166,7 @@ test('interrupt: the agent is told, a waiting request is answered as cancelled, 
   const s = await open();
   await s.conn.ready;
   assert.equal(await s.conn.interrupt(), false);
-  s.prompts.push('DO run touch waits');
+  s.prompts.push('DO run echo x > waits');
   const a = await until(() => s.asked[0]);
   assert.equal(await s.conn.interrupt(), true);
   await until(() => s.results().length === 1);
@@ -192,7 +192,7 @@ test('messages wait for the turn to end, one started by the agent itself include
 
 test('after the agent died with a request waiting, its resume asks again, known by what Ledung stored', async () => {
   const first = await open();
-  first.prompts.push('DO run touch held');
+  first.prompts.push('DO run echo x > held');
   const a = await until(() => first.asked[0]);
   const thread = first.said.find((m) => m.subtype === 'init').session_id;
   const stored = first.said.flatMap((m) => m.message?.content ?? []).find((c: any) => c.type === 'tool_use');
@@ -200,7 +200,7 @@ test('after the agent died with a request waiting, its resume asks again, known 
   first.conn.close();
   const again = await open({ home: first.home, resume: thread, extra: { knownCall: (id) => (id === stored.id ? stored : undefined) } });
   const b = await until(() => again.asked[0]);
-  assert.deepEqual([b.name, b.input, b.context.requestId], ['Bash', { command: 'touch held' }, a.context.requestId]);
+  assert.deepEqual([b.name, b.input, b.context.requestId], ['Bash', { command: 'echo x > held' }, a.context.requestId]);
   b.answer({ behavior: 'allow' });
   await until(() => again.texts().includes('WENT ON'));
   assert.ok(fs.existsSync(path.join(first.home, 'held')));
@@ -254,7 +254,7 @@ test('what waited when the agent stopped is said at its resume, not sent by surp
   let kept: AcpSaved | null = null;
   const saved = { read: () => kept, write: (x: AcpSaved) => { kept = structuredClone(x); } };
   const s = await open({ extra: { saved } });
-  s.prompts.push('DO run touch a');
+  s.prompts.push('DO run echo x > a');
   await until(() => s.asked.length === 1);
   s.prompts.push('waits');
   await until(() => kept?.queue.length === 1);
@@ -289,7 +289,7 @@ test('a refused model and a reached limit are said in the maker\'s words, and th
 
 test('a turn that says nothing is pointed out once, but not while a request waits for the person', async () => {
   const s = await open({ extra: { silentMs: 200 } });
-  s.prompts.push('DO run touch asked');
+  s.prompts.push('DO run echo x > asked');
   await until(() => s.asked[0]);
   await new Promise((r) => setTimeout(r, 500));
   assert.deepEqual(s.notes, []);
