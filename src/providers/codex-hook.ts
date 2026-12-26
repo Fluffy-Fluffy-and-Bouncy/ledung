@@ -26,6 +26,8 @@ export interface HookState {
   allowed: { command: string; until: number }[];
   /** The reason the session reads when the hook holds a command. */
   heldMessage: string;
+  /** Where Ledung's data is, for an agent whose HOME isn't the person's (MatchOptions, issue #844). */
+  dataFolder?: { dir: string; home: string };
 }
 
 /** What the hook received (Codex 0.175's PreToolUse input; only what the check reads). */
@@ -59,7 +61,7 @@ export function hookVerdict(state: HookState | null, input: HookInput | null, no
   const command = input.tool_input.command;
   if (!state) return { held: "Ledung could not read its check of this manager's commands, so it holds every command. Tell the person.", command };
   if (state.allowed.some((a) => a.command === command && a.until > now)) return null;
-  return matchSensitive('Bash', { command }, state.rules, [], { unknownShell: true }) ? { held: state.heldMessage, command } : null;
+  return matchSensitive('Bash', { command }, state.rules, [], { unknownShell: true, dataFolder: state.dataFolder }) ? { held: state.heldMessage, command } : null;
 }
 
 /** The state file read, or null when it is missing or not a state. */

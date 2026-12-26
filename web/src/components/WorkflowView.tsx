@@ -260,10 +260,10 @@ function notEditable(view: FlowView): string | null {
   return null;
 }
 
-export function WorkflowView({ project, profiles, projectAgent, container = false, codex, onSettings, shownFlow, onShowFlow, onRenamedFlow, liveRuns, connected = 0, sessions }: {
+export function WorkflowView({ project, profiles, projectAgent, container = false, codex, vibe = false, onSettings, shownFlow, onShowFlow, onRenamedFlow, liveRuns, connected = 0, sessions }: {
   project: string; profiles: string[]; onSettings: () => void;
   /** The project's worker agent (#598, none: Claude Code), whether it runs in a container, and Codex here (#751). */
-  projectAgent?: string | null; container?: boolean; codex?: CodexStatus;
+  projectAgent?: string | null; container?: boolean; codex?: CodexStatus; vibe?: boolean;
   /** The project's runs as the live connection last sent them (part 3c); none yet: those read on opening. */
   liveRuns?: FlowRun[];
   /** The live connection's hellos: a reconnect reads the runs again (review of 3c). */
@@ -277,15 +277,15 @@ export function WorkflowView({ project, profiles, projectAgent, container = fals
   shownFlow: string | null; onShowFlow: (name: string) => void; onRenamedFlow: (name: string) => void;
 }) {
   // #751: what the agent checks, fields and marks know, the same object while it stays so (the builder's live checks
-  // are kept by it). The page knows Codex's switch only; an agent that is always on is on.
+  // are kept by it). The page knows Codex's and Vibe's switches; an agent that is always on is on.
   const codexOn = !!codex?.enabled;
   const codexModels = (codex?.models ?? []).map((m) => m.id).join('\n');
   const agents = useMemo<FlowAgents>(() => ({
     default: projectAgent ?? DEFAULT_AGENT,
-    on: AGENTS.filter((a) => a.on === 'always' || (a.id === 'codex' && codexOn)).map((a) => a.id),
+    on: AGENTS.filter((a) => a.on === 'always' || (a.id === 'codex' && codexOn) || (a.id === 'vibe' && vibe)).map((a) => a.id),
     models: { codex: codexModels ? codexModels.split('\n') : [] },
     container,
-  }), [projectAgent, container, codexOn, codexModels]);
+  }), [projectAgent, container, codexOn, codexModels, vibe]);
   const [view, setView] = useState<FlowView | null>(null);
   const side = usePaneWidth<HTMLElement>('flow-panel');
   const [error, setError] = useState<string | null>(null);

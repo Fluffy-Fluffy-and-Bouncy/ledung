@@ -10,7 +10,7 @@ import { LocalRunner } from '../src/runners/local-runner.ts';
 import { SessionManager } from '../src/sessions/manager.ts';
 import { openDatabase } from '../src/store/database.ts';
 import { Store } from '../src/store/store.ts';
-import { agentCan, AGENTS, NO_CAPABILITIES } from '../src/shared/agents.ts';
+import { agentCan, AGENTS, NO_CAPABILITIES, type AgentDef } from '../src/shared/agents.ts';
 import { CODEX_ACCOUNT, conversationId, type ProviderId } from '../src/shared/protocol.ts';
 import { pageStartProvider } from '../src/server/server.ts';
 import { usageAccount } from '../src/usage/recorder.ts';
@@ -41,7 +41,9 @@ test('Claude Code and Codex keep what they could do; an unknown agent can do not
   assert.deepEqual([agentCan('codex').permissionModes, agentCan('codex').managers, agentCan('codex').docker], [false, true, false]);
   assert.equal(agentCan('otter'), NO_CAPABILITIES);
   assert.ok(Object.values(NO_CAPABILITIES).every((v) => v === false));
-  for (const a of AGENTS) assert.deepEqual(Object.keys(a.can).sort(), Object.keys(NO_CAPABILITIES).sort(), a.id);
+  const named = (AGENTS as readonly AgentDef[]).filter((a) => a.can);
+  assert.deepEqual(named.map((a) => a.id), ['claude', 'codex'], 'the others can do nothing beyond the common core');
+  for (const a of named) assert.deepEqual(Object.keys(a.can!).sort(), Object.keys(NO_CAPABILITIES).sort(), a.id);
 });
 
 test('a session on an unknown agent keeps its id and is never run, nor taken for Claude Code or Codex', async () => {

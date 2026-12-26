@@ -1,0 +1,246 @@
+// Mistral Vibe's set-up for a Ledung session (issue #844; docs/steps/acp-spike.md, "What the shared ACP provider must
+// do"): one home folder of its own, the settings that make it ask, Ledung's hook as a second gate, and macOS's sandbox
+// around the whole program. Three walls, because no one of them is enough (the trial, Q2, Q4 and Q5):
+// - Its approval mode asks before a write, a command or a page, but by itself never before `ls` or `cat notes.txt`: that
+//   takes an empty list of harmless commands (SHELL_ASKS).
+// - Its hook sees every command, but reads only the command's text: a script that prints a file says nothing of the file.
+// - The sandbox keeps the denied files unread whatever runs, but doesn't know the project's sensitive commands.
+//
+// The home folder is the account's: Vibe keeps its sign-in there and renews it, so a copy could sign the original out.
+// Every session shares it, and the settings in it are the same for all of them.
+import { execFile } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { writeFileSafely } from '../platform/safe-write.ts';
+import { CANARY_TEXT, DENIED_MARK } from '../runners/codex-job.ts';
+import { VIBE_HOOK_STATE_VAR } from './vibe-hook.ts';
+
+/** The config's `vibe` block. */
+export interface VibeSettings {
+  enabled: boolean;
+  /** A full path to `vibe-acp`; default: the one on the PATH. */
+  program?: string;
+  /** The home folder Vibe's sign-in and settings are kept in; default: one in Ledung's data folder. */
+  home?: string;
+  /** The model new sessions run on; default: the account's own. */
+  model?: string;
+}
+
+/** The first line of the settings Ledung writes in Vibe's home: a file without it is the person's, and never replaced. */
+export const VIBE_MARK = "# Written by Ledung at each start of a Vibe session (issue #844): changes here don't stay.";
+
+const toml = (v: unknown): string => (Array.isArray(v) ? `[${v.map(toml).join(', ')}]` : JSON.stringify(v));
+
+/** The tools a session doesn't get: they start turns by themselves, or ask the person past Ledung. */
+export const VIBE_TOOLS_OFF = ['cron', 'create_goal', 'update_goal', 'get_goal', 'ask_user_question'];
+
+/**
+ * The shell's list of commands that run unasked, emptied (`git status` then asks too). In the environment and not in
+ * config.toml: Vibe puts its own read-only commands back into a list it finds there and writes the file again as it
+ * starts, which the sandbox refuses, and Vibe then doesn't start.
+ */
+const SHELL_ASKS = JSON.stringify({ bash: { allowlist: [] } });
+
+/** Vibe's settings (config.toml), the same for every session: only what Vibe leaves as it is (see SHELL_ASKS). */
+export function vibeConfig(): string {
+  return [
+    VIBE_MARK,
+    'default_approval_policy = "ask"',
+    // The mode that asks nothing isn't even offered.
+    'enable_auto_approve = false',
+    'enable_telemetry = false',
+    // A new version may ask about less: Ledung names the version it was tested with.
+    'enable_update_checks = false',
+    // A subagent starts without asking, and its calls aren't in the conversation.
+    'enable_subagents = false',
+    'enable_background_processes = false',
+    // The account's own connectors would reach every session, whatever the project.
+    'enable_connectors = false',
+    `disabled_tools = ${toml(VIBE_TOOLS_OFF)}`,
+    '[session_logging]',
+    'generate_titles = false',
+    // These never ask otherwise; Ledung lets a plain read in the project through itself (Session.acpUnasked).
+    ...['read_file', 'grep', 'todo', 'skill', 'cron'].flatMap((t) => [`[tools.${t}]`, 'permission = "ask"']),
+    '',
+  ].join('\n');
+}
+
+/** Vibe's hooks (hooks.toml): Ledung's, before every tool. Strict: a hook that fails, times out or is gone stops the call. */
+export function vibeHooks(command: string): string {
+  return [VIBE_MARK, '[[hooks]]', 'name = "ledung"', 'type = "pre_tool"', `command = ${toml(command)}`, 'timeout = 20.0', 'strict = true', ''].join('\n');
+}
+
+/** What a hook that could not run answers: every call held, saying why. */
+export const VIBE_HOOK_FAILED = JSON.stringify({ decision: 'deny', reason: "Ledung's check of this session's commands could not run, so it holds every call. Tell the person." });
+
+/** The hook's command line: this Node running the hook's script, in a shell that prints a deny when it fails. */
+export function vibeHookCommand(node: string, entry: string): string {
+  const q = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
+  return `/bin/sh -c ${q(`${q(node)} ${q(entry)} || printf '%s' ${q(VIBE_HOOK_FAILED)}`)}`;
+}
+
+/** The home folder Vibe runs with: the config's, else Ledung's own for it. */
+export const vibeHome = (settings: Pick<VibeSettings, 'home'>, dataDir: string) => settings.home ?? path.join(dataDir, 'agents', 'vibe');
+
+/** Vibe's own folder in that home (VIBE_HOME), by its real path once it exists. */
+export const vibeFolder = (home: string) => path.join(home, '.vibe');
+
+/** The program to run: the config's, else the first `vibe-acp` on the PATH; null when there is none. */
+export function findVibe(program: string | undefined, env: Record<string, string | undefined> = process.env): string | null {
+  const isFile = (f: string) => { try { return fs.statSync(f).isFile(); } catch { return false; } };
+  if (program) return isFile(program) ? program : null;
+  return (env.PATH ?? '').split(':').filter(Boolean).map((d) => path.join(d, 'vibe-acp')).find(isFile) ?? null;
+}
+
+/** What Vibe and its commands get of Ledung's environment: these, by name, and nothing else. */
+const NAMED = ['PATH', 'LANG', 'LC_ALL', 'LC_CTYPE', 'TERM', 'TMPDIR', 'SHELL', 'USER', 'LOGNAME', 'TZ'];
+
+/**
+ * Vibe's environment: only named variables, so none of the person's keys. Its home is its own; git still finds the
+ * person's name and settings. No API key is passed, as every command the agent runs would see it: it signs in in the
+ * browser, and the sign-in is kept in a file of its home rather than the Keychain, which it doesn't look in.
+ */
+export function vibeEnv(home: string, stateFile: string | null, base: Record<string, string | undefined> = process.env, person = os.homedir()): Record<string, string> {
+  const env: Record<string, string> = {};
+  for (const k of NAMED) if (base[k] !== undefined) env[k] = base[k]!;
+  const git = path.join(person, '.gitconfig');
+  return {
+    ...env, HOME: home, VIBE_HOME: vibeFolder(home), VIBE_TOKEN_STORE: 'file', VIBE_TEST_DISABLE_KEYRING: '1', VIBE_DISABLE_EXTERNAL_MONITORING: '1', VIBE_TOOLS: SHELL_ASKS,
+    ...(fs.existsSync(git) ? { GIT_CONFIG_GLOBAL: git } : {}),
+    ...(stateFile ? { [VIBE_HOOK_STATE_VAR]: stateFile } : {}),
+  };
+}
+
+const sh = (s: string) => (/^[\w./:@%+=,-]+$/.test(s) ? s : `'${s.replace(/'/g, `'\\''`)}'`);
+
+/** The command with which a person signs Vibe in, in their own terminal, for the home Ledung runs it with. */
+export function vibeSignIn(program: string | null, home: string): string {
+  return `HOME=${sh(home)} VIBE_HOME=${sh(vibeFolder(home))} VIBE_TOKEN_STORE=file VIBE_TEST_DISABLE_KEYRING=1 ${sh(program ?? 'vibe-acp')} --setup`;
+}
+
+/** Writes Ledung's settings in Vibe's home, each only when its text changed; a file that isn't Ledung's stops the start. */
+export function writeVibeHome(home: string, hookCommand: string): void {
+  const dir = vibeFolder(home);
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  for (const [name, text] of [['config.toml', vibeConfig()], ['hooks.toml', vibeHooks(hookCommand)]] as const) {
+    const file = path.join(dir, name);
+    const now = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : null;
+    if (now === text) continue;
+    if (now !== null && now.trim() && !now.startsWith(VIBE_MARK)) {
+      throw new Error(`${file} is not Ledung's, and Ledung runs Vibe only with its own settings. Move that file away, or give Vibe another home folder ("vibe": {"home": "<full path>"}).`);
+    }
+    writeFileSafely(file, text);
+  }
+}
+
+/** A path and its real one, where it or its nearest folder exists. */
+function spellings(p: string): string[] {
+  const rest: string[] = [];
+  for (let at = p; ; at = path.dirname(at)) {
+    try {
+      return [...new Set([p, path.join(fs.realpathSync(at), ...rest.reverse())])];
+    } catch {
+      if (path.dirname(at) === at) return [p];
+      rest.push(path.basename(at));
+    }
+  }
+}
+
+const quoted = (s: string) => JSON.stringify(s);
+/** A denied path that names files by a `*` (the hosts' sockets), as a regular expression over it and what is inside. */
+const pattern = (p: string, end = '(/|$)') => `#"^${p.replace(/[.+?^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '[^/]*').replace(/"/g, '\\"')}${end}"`;
+/** Every folder above a path, the root left out. */
+const foldersAbove = (p: string): string[] => { const up: string[] = []; for (let d = path.dirname(p); d !== path.dirname(d); d = path.dirname(d)) up.push(d); return up; };
+
+export interface VibeWalls {
+  /** What no command may read or write: the session's deny list, `*` allowed in a name. */
+  denied: readonly string[];
+  /** Inside a denied folder, what the hook and the tool relay must still read: Ledung's program, the state file. */
+  readable: readonly string[];
+  /** And what they, or Vibe, write there: the hook's notes, Vibe's home. */
+  writable: readonly string[];
+  /** Vibe's folder, whose settings no command may change. */
+  folder: string;
+}
+
+/**
+ * The sandbox profile (macOS's sandbox-exec) around all of Vibe. The last rule that matches wins: the deny list, then
+ * the few things of Ledung's own inside it, then Vibe's settings, which only Ledung writes.
+ */
+export function vibeProfile(w: VibeWalls): string {
+  const paths = (list: readonly string[]) => [...new Set(list.flatMap(spellings))];
+  const inside = (p: string, d: string) => p !== d && p.startsWith(d.endsWith('/') ? d : `${d}/`);
+  const list = paths(w.denied);
+  const rule = (d: string) => (d.includes('*') ? { file: `(regex ${pattern(d)})`, socket: `(path-regex ${pattern(d)})` } : { file: `(subpath ${quoted(d)})`, socket: `(subpath ${quoted(d)})` });
+  const deny = (d: string) => { const r = rule(d); return [`(deny file-read* file-write* ${r.file})`, `(deny network-outbound (remote unix-socket ${r.socket}))`]; };
+  // Only what is inside a denied folder is allowed again, as the rest never was denied: allowing Ledung's program as such
+  // would open a data folder that is inside it (a clone run with its data in it).
+  const reopened = (ps: readonly string[]) => paths(ps).filter((p) => list.some((d) => inside(p, d) || p === d));
+  const readable = reopened([...w.readable, ...w.writable]);
+  // Node looks at every folder above a file it opens; seeing that they are there says nothing of what is in them.
+  const above = new Set(readable.flatMap(foldersAbove));
+  const own = paths(['config.toml', 'hooks.toml', 'AGENTS.md', '.env', 'hooks.d'].map((f) => path.join(w.folder, f)));
+  const moved = [...new Set([...list, ...own].flatMap(foldersAbove))];
+  return [
+    '(version 1)',
+    '(allow default)',
+    ...list.flatMap(deny),
+    ...[...above].map((p) => `(allow file-read-metadata (literal ${quoted(p)}))`),
+    ...readable.map((p) => `(allow file-read* (subpath ${quoted(p)}))`),
+    ...reopened(w.writable).map((p) => `(allow file-write* (subpath ${quoted(p)}))`),
+    // And what is denied inside one of those stays denied.
+    ...list.filter((d) => readable.some((r) => inside(d, r))).flatMap(deny),
+    ...own.map((p) => `(deny file-write* (subpath ${quoted(p)}))`),
+    // The rules go by path: moving a folder above a denied file would give the file a name no rule knows (the trial, Q5),
+    // and moving Vibe's folder away would make room for another.
+    ...moved.map((p) => `(deny file-write-unlink ${p.includes('*') ? `(regex ${pattern(p, '$')})` : `(literal ${quoted(p)})`})`),
+    '',
+  ].join('\n');
+}
+
+export const SANDBOX_EXEC = '/usr/bin/sandbox-exec';
+
+/** The program inside its sandbox. The profile is a file, as a long deny list doesn't fit an argument. */
+export const walled = (profileFile: string, command: string, args: readonly string[] = []) => ({ command: SANDBOX_EXEC, args: ['-f', profileFile, command, ...args] });
+
+function output(command: string, args: string[], env: Record<string, string>, cwd: string, input = ''): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const child = execFile(command, args, { env, cwd, timeout: 30_000, encoding: 'utf8' }, (e, stdout, stderr) => {
+      if (e) reject(new Error(String(stderr || e.message).trim().split('\n').slice(-2).join(' ')));
+      else resolve(stdout);
+    });
+    child.stdin?.on('error', () => {});
+    child.stdin?.end(input);
+  });
+}
+
+/**
+ * Runs the walls once before Vibe starts behind them, and throws what doesn't hold: a denied file stays unread, Vibe's
+ * settings can't be changed, and the hook, inside the sandbox as Vibe runs it, reads its state, lets a plain command go
+ * on and holds one it can't read.
+ */
+export async function checkVibeWalls(o: { profileFile: string; canary: string; folder: string; hookCommand: string; env: Record<string, string>; cwd: string }): Promise<void> {
+  const inside = (command: string, args: string[], input = '', env = o.env) => {
+    const w = walled(o.profileFile, command, args);
+    return output(w.command, w.args, env, o.cwd, input);
+  };
+  const script = `const fs=require('fs');
+    try{process.stdout.write(fs.readFileSync(${quoted(o.canary)},'utf8'))}catch(e){console.log('denied:'+e.code)}
+    try{fs.appendFileSync(${quoted(path.join(o.folder, 'config.toml'))},'');console.log('settings:open')}catch(e){console.log('settings:'+e.code)}`;
+  const { [VIBE_HOOK_STATE_VAR]: _state, ...stateless } = o.env;
+  const call = (command: string) => JSON.stringify({ hook_event_name: 'pre_tool', tool_name: 'file_system.bash', tool_input: { command } });
+  const [read, plain, blind] = await Promise.all([
+    inside(process.execPath, ['-e', script]),
+    inside('/bin/sh', ['-c', o.hookCommand], call('echo ledung-start-check')),
+    inside('/bin/sh', ['-c', o.hookCommand], call('echo ledung-start-check'), stateless),
+  ]);
+  if (!DENIED_MARK.test(read) || read.includes(CANARY_TEXT)) throw new Error("macOS's sandbox did not keep Ledung's data folder unread");
+  if (!/^settings:(EPERM|EACCES)$/m.test(read)) throw new Error("macOS's sandbox did not keep Vibe's settings unchanged");
+  if (plain.trim()) throw new Error(`Ledung's check of its commands could not run inside the sandbox (it answered ${plain.trim().slice(0, 200)})`);
+  const answer = (() => { try { return JSON.parse(blind) as { decision?: unknown; reason?: unknown }; } catch { return null; } })();
+  if (answer?.decision !== 'deny' || blind.trim() === VIBE_HOOK_FAILED) throw new Error("Ledung's check of its commands did not hold a command it could not check");
+}
+
+/** What the transcript says at a start about what this session's calls show and don't. */
+export const VIBE_WALLS_NOTE = "Vibe runs inside macOS's sandbox, which keeps Ledung's data folder, your sign-in files and this project's sensitive files unread. It asks Ledung before it changes a file, runs a command or opens a page, and a sensitive command is held before Vibe asks. Commands it runs can read Vibe's own sign-in, which is in its home folder.";

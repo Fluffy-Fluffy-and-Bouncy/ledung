@@ -62,6 +62,8 @@ export interface PermissionContext {
   agentID?: string;
   /** What the agent lets the person answer, when it is less than the usual three (Codex, issue #579). */
   choices?: PermissionChoices;
+  /** Why only the person may allow it, whatever the grants and the manager say: the agent didn't say what the call does (#844). */
+  personOnly?: string;
 }
 
 /**

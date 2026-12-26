@@ -460,6 +460,17 @@ export class Store {
     }
   }
 
+  /** A tool call of the session as last shown, by its id (issue #844: a request asked again after a restart names only that). */
+  toolCall(sessionId: string, id: string): { name: string; input: Record<string, unknown> } | undefined {
+    const rows = this.db.prepare(`SELECT data FROM messages WHERE session_id = ? AND kind = 'sdk' AND data LIKE '{"type":"assistant"%' AND instr(data, ?) > 0 ORDER BY id DESC LIMIT 5`)
+      .all(sessionId, JSON.stringify(id)) as { data: string }[];
+    for (const r of rows) {
+      const call = (JSON.parse(r.data).message?.content ?? []).find?.((b: any) => b?.type === 'tool_use' && b.id === id);
+      if (call && typeof call.name === 'string') return { name: call.name, input: call.input ?? {} };
+    }
+    return undefined;
+  }
+
   addMessage(sessionId: string, kind: StoredMessage['kind'], data: unknown, at = this.saveTime()): StoredMessage {
     const r = this.db
       .prepare('INSERT INTO messages (session_id, at, kind, data) VALUES (?, ?, ?, ?) RETURNING *')

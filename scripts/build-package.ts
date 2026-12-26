@@ -27,8 +27,8 @@ import { pathToFileURL } from 'node:url';
 import { build } from 'esbuild';
 import { appDir } from '../src/platform/paths.ts';
 
-/** dist/<name>.js for each entry; src/platform/paths.ts, src/cli.ts and src/platform/node-warnings.ts find the host, main, preload, gh-stand-in, codex-hook and the file helpers by these names; preload sits next to main. */
-export const ENTRIES = { main: 'src/main.ts', host: 'src/host/host.ts', cli: 'src/cli.ts', preload: 'src/preload.ts', 'gh-stand-in': 'src/gh/stand-in.ts', 'codex-hook': 'src/providers/codex-hook-main.ts', 'folder-worker': 'src/platform/folder-worker.ts', 'folder-child': 'src/platform/folder-child.ts' } as const;
+/** dist/<name>.js for each entry; src/platform/paths.ts, src/cli.ts and src/platform/node-warnings.ts find the host, main, preload, gh-stand-in, codex-hook, vibe-hook, acp-tools and the file helpers by these names; preload sits next to main. */
+export const ENTRIES = { main: 'src/main.ts', host: 'src/host/host.ts', cli: 'src/cli.ts', preload: 'src/preload.ts', 'gh-stand-in': 'src/gh/stand-in.ts', 'codex-hook': 'src/providers/codex-hook-main.ts', 'vibe-hook': 'src/providers/vibe-hook-main.ts', 'acp-tools': 'src/providers/acp-tools-main.ts', 'folder-worker': 'src/platform/folder-worker.ts', 'folder-child': 'src/platform/folder-child.ts' } as const;
 
 /** The desktop app's files next to its bundled main.js in dist/desktop/ (#407): what desktop/main.ts loads from its own folder. */
 export const DESKTOP_FILES: Record<string, string> = {

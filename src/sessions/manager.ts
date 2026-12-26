@@ -143,6 +143,8 @@ import { AGENTS, agentById, agentCan, agentName, agentOn, DEFAULT_AGENT, isDefau
 import { codexEnv, findCodex, signedIn as codexSignedIn } from '../runners/codex-job.ts';
 import { codexVersion, codexVersionProblem, readCodexVersion } from '../providers/codex.ts';
 import { codexHomeOf, codexUserConfig, userConfigRefusal } from '../providers/codex-profile.ts';
+import { acpAgent } from '../providers/acp-agents.ts';
+import { vibeHome } from '../providers/vibe.ts';
 import { CODEX_NEWEST } from '../providers/codex-versions.ts';
 import { stepsText } from '../shared/setup-steps.ts';
 import { usageAccount } from '../usage/recorder.ts';
@@ -1131,6 +1133,8 @@ export class SessionManager {
     if (changed.includes('claudeExecutable')) void this.checkClaude().catch(() => undefined);
     this.publish({ type: 'projects', projects: this.projects() });
     this.publish({ type: 'chats', chats: this.chats() });
+    // The agents switched on, which the page's menus offer (issue #844).
+    if (changed.includes('vibe')) this.publishHelper();
   }
 
   configStatus(): ConfigStatus | undefined {
@@ -1748,6 +1752,7 @@ export class SessionManager {
       ended: () => this.outbox.sessionEnded(info.id),
       // Codex jobs (issue #573), read at each call so a config change counts at once; never for the Ledung Helper.
       codex: helper ? null : { settings: () => this.codexSettings(), lockedFolders: () => this.lockedFoldersBesides(project.name) },
+      vibe: helper ? null : { settings: () => this.config.vibe, lockedFolders: () => this.lockedFoldersBesides(project.name) },
       // The browser in the side panel (issue #749): none for the Helper or a locked project (lockdown A or B, design
       // choice 6); a lockdown set since the start is refused at each call.
       browser: helper || !this.desktopBrowser || isLocked(project) ? null : this.browserFor(info.id, project.name, this.desktopBrowser),
@@ -3924,6 +3929,7 @@ export class SessionManager {
       if (!c.account) return 'no Codex account added yet';
       return `Codex account added, ${c.signedIn === true ? 'signed in' : c.signedIn === false ? 'not signed in' : 'sign-in not checked yet'}`;
     }
+    if (id === 'vibe') return `its home folder is ${vibeHome(this.config.vibe, userDataDir())}; whether it is signed in shows when a session starts`;
     return null;
   }
 
@@ -4790,6 +4796,8 @@ export class SessionManager {
     if (!agentById(agent)) throw new UserError(unknownAgent(agent));
     const claude = isDefaultAgent(agent);
     const name = agentName(agent);
+    // Tried as a project's worker only (issue #844).
+    if (acpAgent(agent)) throw new UserError(`A chat can't run on ${name} yet: it runs a project's sessions.`);
     // What a Codex session can't take, refused before anything is made, as a project's Codex session is (start).
     if (!claude && opts.model && (MODEL_CHOICES as readonly string[]).includes(opts.model)) throw new UserError(`"${opts.model}" is a Claude model; a ${name} chat takes one of ${name}'s models, or none for ${name}'s default.`);
     if (!agentCan(agent).permissionModes && opts.permissionMode && opts.permissionMode !== 'default') throw new UserError(`A ${name} chat has no permission modes: every command and file change it makes is asked.`);
@@ -4926,6 +4934,7 @@ export class SessionManager {
     // switched off, not found, not signed in) is the session's own start, which says so in its chat.
     // A manager may run on Codex (#606). The Ledung Helper is not started here (its own start makes it, on Claude Code);
     // a Codex Helper is refused in the session's start (codexPreflight).
+    if (opts.role === 'manager' && !can.managers) throw new UserError(`${agent} can't be a manager yet. It can run a manager's sessions.`);
     if (!can.docker && project.runner === 'docker') throw new UserError(`${agent} sessions do not run in a container project yet.${why}`);
     // Claude Code's model names and permission modes are its own (issue #580). A profile is taken: a Codex session gets
     // its MCP servers, each tool asked (issue #610).
@@ -5973,6 +5982,9 @@ ${firstMessage}`);
     // And only one its model takes (self-check finding 3): the list model/list gave, when the model is in it.
     const codexModel = info.provider === 'codex' ? this.codexAccounts.models().find((m) => m.id === (info.requestedModel ?? info.model)) : undefined;
     if (codexModel && chosen && codexModel.efforts.length && !codexModel.efforts.includes(chosen)) throw new UserError(`${codexModel.name} takes ${codexModel.efforts.join(', ')}.`);
+    // An ACP agent's levels are its own (issue #844): one it lacks would be left out unsaid.
+    const acp = acpAgent(info.provider ?? DEFAULT_AGENT);
+    if (acp && chosen && !acp.efforts[chosen]) throw new UserError(`${acp.name} has no "${chosen}" effort; choose ${Object.keys(acp.efforts).join(', ') || 'none'}.`);
     const live = this.live.get(id);
     if (live && info.status !== 'ended') {
       try {

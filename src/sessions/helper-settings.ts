@@ -616,7 +616,7 @@ type AgentPart = 'on' | 'program' | 'home';
 
 /** The settings an agent has, in the order they are listed. */
 function agentParts(agent: AgentDef): AgentPart[] {
-  return (['on', 'program', 'home'] as const).filter((p) => (p === 'on' ? agent.on !== 'always' : agent[p] !== undefined));
+  return (['on', 'program', 'home'] as const).filter((p) => (p === 'on' ? typeof agent.on === 'object' : agent[p] !== undefined));
 }
 
 /** An agent's value as listed and shown on a card. */
@@ -635,6 +635,7 @@ function agentPlan(ctx: SettingsCtx, agent: AgentDef, part: AgentPart, value: un
   if (part === 'on' && agent.on === 'always') {
     throw new SettingRefused(`${agent.name} is always on: Ledung's managers run on it.`);
   }
+  if (agent.on === 'never') throw new SettingRefused(`Ledung does not run ${agent.name} yet, so it has no settings: ${agent.signIn.how}.`);
   const place = (part === 'on' ? agent.on : agent[part]) as AgentConfigPlace | undefined;
   if (!place) throw new SettingRefused(`${agent.name} has no ${part === 'home' ? 'sign-in folder' : part} setting.`);
   if (part === 'on' && typeof value !== 'boolean') throw new SettingRefused('Give true or false.');
@@ -698,7 +699,7 @@ function agentsList(ctx: SettingsCtx): string[] {
   const c = ctx.config() as unknown as Record<string, unknown>;
   return [
     "Agents Ledung can run (agent.<id>.on / .program / .home; switching one on, or changing its program or sign-in folder, waits for their approval card; sign-in is theirs, on a link card):",
-    ...agents.map((a) => {
+    ...agents.filter((a) => a.on !== 'never').map((a) => {
       const parts = agentParts(a).map((p) => {
         const place = (p === 'on' ? a.on : a[p]) as AgentConfigPlace;
         return `agent.${a.id}.${p}: ${agentShown(p, agentValue(c, place))}${p === 'on' ? ' (give true or false)' : ` (give ${a[p]!.value})`}`;
@@ -728,7 +729,7 @@ export function planSetting(ctx: SettingsCtx, id: string, value: unknown, projec
     if (!agent) throw new SettingRefused(`There is no agent "${agentSetting[1]}". Agents: ${agents.map((a) => a.id).join(', ')}.`);
     return agentPlan(ctx, agent, agentSetting[2] as AgentPart, value);
   }
-  const block = agents.find((a) => [a.on, a.program, a.home].some((p) => p && p !== 'always' && p.field !== undefined && p.key === id));
+  const block = agents.find((a) => [a.on, a.program, a.home].some((p) => typeof p === 'object' && p.field !== undefined && p.key === id));
   if (block) throw new SettingRefused(`${block.name}'s settings go one at a time: ${agentParts(block).map((p) => `agent.${block.id}.${p}`).join(', ')}.`);
   if (CONFIG_SETTINGS.some((d) => d.id === id)) return configPlan(ctx, id as SettingName, value);
   if (PAGE_SETTINGS.some((d) => d.id === id)) return pagePlan(ctx, id, value);

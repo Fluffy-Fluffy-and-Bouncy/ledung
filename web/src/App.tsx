@@ -52,6 +52,7 @@ import { Named, sessionColour } from './components/ProjectName.tsx';
 import { NameEditor } from './components/NameEditor.tsx';
 import { siblingOrder } from './sidebarOrder.ts';
 import { useSidebarDrag } from './sidebarDrag.ts';
+import { agentsOn, otherAgents } from './agentsOn.ts';
 import { EFFORT_LABEL, effortChoices, effortShown, groupActions, isReplacedManager, modelChoices, opensMenu, projectEffort, sessionActions } from './sidebarMenu.ts';
 import { RowMenu, type MenuEntry } from './components/RowMenu.tsx';
 import { copyText } from './components/Markdown.tsx';
@@ -123,7 +124,7 @@ import { suggestSecretName } from '../../src/shared/secrets.ts';
 import { errorText, isStalePageError } from './pageError.ts';
 import { guardFor, heldRecently, noteHeld, setLeaveGuard, workflowFromHash, workflowHash } from './flowNav.ts';
 import { asideCount, badgeTitle, type WaitingFocus } from './waitingFocus.ts';
-import { agentCan, agentName, DEFAULT_AGENT, isDefaultAgent } from '../../src/shared/agents.ts';
+import { agentById, agentCan, agentName, DEFAULT_AGENT, isDefaultAgent } from '../../src/shared/agents.ts';
 import { accountChip, agentChip, assistantName, composerTo } from './sessionAgent.ts';
 import { profileChip } from './profileChip.ts';
 
@@ -523,7 +524,7 @@ export function App() {
       <ChatsSettingsView view={openId!} chats={ledung.chats} run={run} onOpen={open} />
     ) : settingsProject ? () => (
       // Keyed by the project, not the group, so what is typed stays while moving between the tab's groups.
-      <ProjectSettingsView key={settingsProject.name} view={openId!} board={ledung.board} projects={ledung.projects} project={settingsProject} run={run} accounts={ledung.accounts} profiles={settingsProject.profileNames ?? ledung.profiles} lockdownB={ledung.lockdownB} userName={ledung.userName} codex={!!ledung.codex?.enabled} onOpen={open} onRemoved={() => open(null)} onRenamed={reopen} onWorkflow={() => open(`wf:${settingsProject.name}`)} />
+      <ProjectSettingsView key={settingsProject.name} view={openId!} board={ledung.board} projects={ledung.projects} project={settingsProject} run={run} accounts={ledung.accounts} profiles={settingsProject.profileNames ?? ledung.profiles} lockdownB={ledung.lockdownB} userName={ledung.userName} agents={agentsOn(ledung.helper, ledung.codex)} onOpen={open} onRemoved={() => open(null)} onRenamed={reopen} onWorkflow={() => open(`wf:${settingsProject.name}`)} />
     ) : null;
 
   // The limits strip follows the selected project's account and keeps the last one over views with no project.
@@ -798,7 +799,7 @@ export function App() {
               <Suspense fallback={<div className="page-view"><p className="muted page-body">Loading the workflow page…</p></div>}>
                 <WorkflowView
                   project={openId.slice(3)}
-                  projectAgent={ledung.projects.find((p) => p.name === openId.slice(3))?.agent} container={ledung.projects.find((p) => p.name === openId.slice(3))?.runner === 'docker'} codex={ledung.codex ?? undefined}
+                  projectAgent={ledung.projects.find((p) => p.name === openId.slice(3))?.agent} container={ledung.projects.find((p) => p.name === openId.slice(3))?.runner === 'docker'} codex={ledung.codex ?? undefined} vibe={agentsOn(ledung.helper, ledung.codex).includes('vibe')}
                   liveRuns={ledung.runs[openId.slice(3)]}
                   connected={ledung.hellos}
                   sessions={ledung.sessions}
@@ -1078,20 +1079,24 @@ const Sidebar = memo(function Sidebar(props: {
     const project = g.project;
     // The accounts it can run on, as Settings offers them: login folders only on this computer, not in a container.
     const accounts = [{ name: '', label: "This computer's own login" }, ...(project?.runner === 'docker' ? [] : props.accounts.map((a) => ({ name: a.name, label: a.name })))];
-    return groupActions(kind, !!project && !!props.workflows[name], all.every((n) => folded.includes(n)), accounts.length, !!props.codex?.enabled).map((a): MenuEntry => {
-      // New session runs the project's own agent (issue #612), named to the server as always (pageStartProvider); the
-      // other agent is the second entry. A Codex one takes the project's profile for its role, which gives it its MCP
-      // servers (issue #610); no picker for it here.
-      const own = isDefaultAgent(project?.agent ?? undefined) ? null : project!.agent as ProviderId;
+    // New session runs the project's own agent (issue #612), named to the server as always (pageStartProvider); each
+    // other agent that is on is an entry of its own. A Codex one takes the project's profile for its role, which gives it
+    // its MCP servers (issue #610); no picker for it here.
+    const own = isDefaultAgent(project?.agent ?? undefined) ? null : project!.agent as ProviderId;
+    const others = otherAgents(own ?? DEFAULT_AGENT, agentsOn(props.helper, props.codex), project?.runner === 'docker');
+    return groupActions(kind, !!project && !!props.workflows[name], all.every((n) => folded.includes(n)), accounts.length, others).map((a): MenuEntry => {
       const claudeSession = () => newSession(name, project?.profileNames ?? props.profiles);
-      const codexSession = () => props.onStart(name, undefined, 'codex');
       // Its own agent whichever it is: one this Ledung doesn't know is refused by the server, never run as Claude (#844).
       if (a === 'newSession') return own
         ? { kind: 'item', label: 'New session', hint: `Runs ${agentName(own)}, the project's agent`, onPick: () => props.onStart(name, undefined, own) }
         : { kind: 'item', label: 'New session', onPick: claudeSession };
-      if (a === 'newCodexSession') return own === 'codex'
-        ? { kind: 'item', label: 'New Claude Code session', hint: "Runs Anthropic's Claude Code instead of Codex", onPick: claudeSession }
-        : { kind: 'item', label: 'New Codex session', hint: "Runs OpenAI's Codex instead of Claude Code", onPick: codexSession };
+      if (a.startsWith('newSession:')) {
+        const id = a.slice('newSession:'.length) as ProviderId;
+        return {
+          kind: 'item', label: `New ${agentName(id)} session`, hint: `Runs ${agentById(id)?.maker}'s ${agentName(id)} instead of ${agentName(own ?? DEFAULT_AGENT)}`,
+          onPick: isDefaultAgent(id) ? claudeSession : () => props.onStart(name, undefined, id),
+        };
+      }
       if (a === 'account' && project) {
         const current = project.account ?? '';
         return {

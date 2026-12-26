@@ -27,6 +27,7 @@ import type { HostConnection } from '../host/client.ts';
 import type { CodexModelInfo, PermissionChoices, PermissionMode } from '../shared/protocol.ts';
 import type { AgentConnection, AgentProvider, AgentStart, PermissionAnswer, PermissionHandler, PromptInput } from './provider.ts';
 import type { LedungToolSet } from './tools.ts';
+import { Messages } from './messages.ts';
 import { sessionConfig } from './codex-profile.ts';
 import { CODEX_FALLBACK_DOCS } from './agent-instructions.ts';
 import { ledungHook } from './codex-hook.ts';
@@ -516,38 +517,6 @@ export function codexModels(data: any[]): CodexModelInfo[] {
     efforts: (x.supportedReasoningEfforts as any[]).map((e) => String(e?.reasoningEffort ?? '')).filter((e) => CODEX_EFFORTS.has(e)),
     defaultEffort: CODEX_EFFORTS.has(String(x.defaultReasoningEffort)) ? String(x.defaultReasoningEffort) : null,
   }));
-}
-
-/** A message queue the session reads; ends with the connection, or throws its error. */
-class Messages implements AsyncIterable<unknown> {
-  private readonly queue: unknown[] = [];
-  private wake: (() => void) | null = null;
-  private done = false;
-  private error: Error | null = null;
-
-  push(m: unknown): void {
-    this.queue.push(m);
-    this.wake?.();
-  }
-
-  end(error?: Error): void {
-    if (this.done) return;
-    this.done = true;
-    this.error = error ?? null;
-    this.wake?.();
-  }
-
-  async *[Symbol.asyncIterator](): AsyncIterator<unknown> {
-    for (;;) {
-      while (this.queue.length) yield this.queue.shift();
-      if (this.done) {
-        if (this.error) throw this.error;
-        return;
-      }
-      await new Promise<void>((r) => (this.wake = r));
-      this.wake = null;
-    }
-  }
 }
 
 /** Who reviews a thread's approvals (ApprovalsReviewer): the person, through Ledung, never Codex's own reviewer (#603). */

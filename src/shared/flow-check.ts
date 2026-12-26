@@ -9,7 +9,7 @@
 import { z } from 'zod';
 import { NAME_COLOURS } from './name-colours.ts';
 import { EARLIER_MAX, ORIGIN_HASH } from './flow-origin.ts';
-import { AGENTS, agentById, agentName, DEFAULT_AGENT, modelAgents } from './agents.ts';
+import { AGENTS, agentById, agentName, DEFAULT_AGENT, modelAgents, agentCan, type AgentDef } from './agents.ts';
 import { STOPPED_ENDING, BLOCK_KINDS, DEFAULT_FLOW, drawnArrows, endingKey, flowEndings, FLOW_FILE, outcomeName, RUNS, runsSession, SUBSTEP_KINDS, SUBSTEP_TO, SUBSTEP_WHEN, type DrawnArrow, type Flow, type FlowBlock, type FlowProblem } from './flow.ts';
 
 const ID = /^[a-z0-9][a-z0-9-]{0,47}$/;
@@ -718,12 +718,13 @@ export function blockAgentProblems(flow: Flow, b: FlowBlock, agents?: FlowAgents
   const add = (at: string, message: string) => problems.push({ at, message });
   const at = `blocks.${b.id}`;
   const fallback = agents?.default ?? DEFAULT_AGENT;
-  const known = AGENTS.map((a) => `${a.name} ("${a.id}")`).join(', ');
+  const known = (AGENTS as readonly AgentDef[]).filter((a) => a.on !== 'never').map((a) => `${a.name} ("${a.id}")`).join(', ');
   /** What is wrong with running `agent` here, for `title`; null: nothing. `own`: the block or sub-step names it. */
   const usable = (agent: string, title: string, own: boolean): string | null => {
     const def = agentById(agent);
     const whose = own ? `"${title}" names the agent "${agent}"` : `"${title}" runs on the project's worker agent, "${agent}"`;
     if (!def) return `${whose}, which this Ledung doesn't know: it knows ${known}.`;
+    if (def.on === 'never') return `"${title}" runs on ${def.name}, which Ledung does not run yet: give the block another agent.`;
     if (agents?.on && !agents.on.includes(agent)) return `"${title}" runs on ${def.name}, which is switched off on this computer: switch it on, or give the block another agent. Ledung never runs it on another agent instead.`;
     if (agents?.container && !def.containers) return `"${title}" runs on ${def.name}, which doesn't run in a container project yet: give it an agent that does.`;
     return null;
@@ -753,6 +754,11 @@ export function blockAgentProblems(flow: Flow, b: FlowBlock, agents?: FlowAgents
   for (const s of b.substeps ?? []) {
     const sat = `${at}.substeps.${s.id}`;
     const agent = s.agent ?? blockAgent;
+    const starter = blockAgent === undefined ? undefined : agentById(blockAgent);
+    if (starter && !agentCan(starter.id).subagents) {
+      add(sat, `"${s.title}" is a sub-step of "${b.title}", which runs on ${starter.name}, and Ledung keeps ${starter.name} from starting subagents: make it a block of its own, or give "${b.title}" another agent.`);
+      continue;
+    }
     if (s.agent !== undefined) {
       const wrong = usable(s.agent, s.title, true);
       if (wrong) {

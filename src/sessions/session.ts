@@ -20,10 +20,15 @@ import type { AttachedSource, CompactingInfo, McpServerInfo, PermissionDecision,
 import type { McpSdkServerConfigWithInstance } from '@anthropic-ai/claude-agent-sdk';
 import { AllowedNotes, describeRule, exactRule, rulesFromSuggestions, type GrantRule, type SuggestedUpdate } from './grants.ts';
 import { ClaudeConnection, claudeOptions, claudeProvider, type ClaudeExtra } from '../providers/claude.ts';
-import { agentById, agentCan, agentName, DEFAULT_AGENT, isDefaultAgent, unknownAgent, type AgentCapabilities } from '../shared/agents.ts';
+import { agentById, agentCan, agentName, modelAgents, DEFAULT_AGENT, isDefaultAgent, unknownAgent, type AgentCapabilities } from '../shared/agents.ts';
 import { PromptQueue, type AgentConnection, type AgentStart, type PermissionAnswer, type PermissionContext, type ProviderId } from '../providers/provider.ts';
 import { APPROVALS_REVIEWER, CODEX_EFFORTS, codexProvider, codexToolsFingerprint, codexShellCommand, codexVersion, codexVersionProblem, readCodexVersion, type CodexExtra } from '../providers/codex.ts';
 import { CODEX_NEWEST } from '../providers/codex-versions.ts';
+import { acpProvider, type AcpExtra } from '../providers/acp.ts';
+import { acpAgent, type AcpAgent } from '../providers/acp-agents.ts';
+import { ACP_INTERNAL_TYPES, AcpMessages } from '../providers/acp-messages.ts';
+import { AcpToolServer } from '../providers/acp-tools.ts';
+import { checkVibeWalls, findVibe, VIBE_WALLS_NOTE, vibeEnv, vibeFolder, vibeHome, vibeHookCommand, vibeProfile, vibeSignIn, walled, writeVibeHome, type VibeSettings } from '../providers/vibe.ts';
 import type { LedungToolSet } from '../providers/tools.ts';
 import {
   buildDelivery, CLEAR_NOTE_SOURCE, COMPACT_ALERT_MINUTES, compactCommand, compactRequester, isClear, isCompact, isRestart, parseClear, promptContextLine,
@@ -65,7 +70,7 @@ import { installStandIn, updateStandIn, withStandIn } from '../gh/install.ts';
 import type { StandInSession } from '../gh/stand-in.ts';
 import type { BrowserHandlers } from './browser-tools.ts';
 import { airgapEnvironment, airgapSettings, airgapTempFolder, makeAirgapTempFolder, othersSettings, versionProblem, withAirgapSettings, withOthersSettings } from '../projects/lockdown.ts';
-import { codexHookEntry, userDataDir } from '../platform/paths.ts';
+import { acpToolsEntry, appDir, codexHookEntry, userDataDir, vibeHookEntry } from '../platform/paths.ts';
 import { CODEX_INTERNAL_TYPES, CodexConnection, codexMessage } from '../providers/codex.ts';
 import { CODEX_RELOAD_NOTE, codexMcpServers } from '../providers/codex-mcp.ts';
 import { canaryFile, codexDenied, codexEnv, codexHookRuns, codexHookTrust, codexRefusal, ELEVATED_SANDBOX_MISSING, elevatedSandboxHelp, findCodex, runCodexJob, runCodexJudge, sandboxCheck, savedWindowsSandbox, signedIn, signInHelp, windowsShortPath, type CodexResult, type CodexSettings } from '../runners/codex-job.ts';
@@ -74,9 +79,9 @@ import {
   sessionProfileArgs, untrustArgs, untrustNote, userConfigRefusal,
 } from '../providers/codex-profile.ts';
 import { MERGE_PATTERN } from '../shared/sensitive-suggestions.ts';
-import { HOOK_STATE_VAR, hookCommand, hookFlag, hookLauncher, hookTrustFlag, takeHeld, WINDOWS_PLAIN_PATH, writeHookLauncher, writeHookState, type HeldCommand } from '../providers/codex-hook.ts';
+import { heldFile, HOOK_STATE_VAR, hookCommand, hookFlag, hookLauncher, hookTrustFlag, takeHeld, WINDOWS_PLAIN_PATH, writeHookLauncher, writeHookState, type HeldCommand } from '../providers/codex-hook.ts';
 import { judgedCall, judgeInputCut, judgePrompt, JUDGE_INPUT_MAX, JUDGE_SCHEMA, parseVerdict, type Judge, type JudgeRequest, type JudgeVerdict } from './judge.ts';
-import { claudeAgentsAppend, codexDeveloperInstructions, codexInstructionsNote, codexPassedFiles, type PassedFile } from '../providers/agent-instructions.ts';
+import { acpInstructions, acpInstructionsNote, acpPassedFiles, claudeAgentsAppend, codexDeveloperInstructions, codexInstructionsNote, codexPassedFiles, type PassedFile } from '../providers/agent-instructions.ts';
 import { startShell, SHELL_TIMEOUT_MS, type ShellKind, type ShellRun } from '../runners/shell-run.ts';
 import { bashModeText } from './bang.ts';
 import type { SessionSecrets } from '../secrets/live.ts';
@@ -98,6 +103,8 @@ import { folderFs, unanswered } from '../platform/folder-fs.ts';
 
 /** The EXERCISED line of issue #164, once per run. */
 let staleToolsExercised = false;
+/** An ACP session was started or reconnected, logged once per Ledung run (issue #844). */
+let acpExercised = false;
 /** The EXERCISED line of issue #369, once per run. */
 let sourcesExercised = false;
 /** The EXERCISED line of issue #405, once per run. */
@@ -396,6 +403,8 @@ export interface SessionOptions {
    * kept from; both read at each call. None: no codex_job tool (the Ledung Helper).
    */
   codex?: { settings: () => CodexSettings; lockedFolders: () => string[] } | null;
+  /** Mistral Vibe's settings and the locked folders its sessions are kept from (issue #844), as `codex`; none: no such session. */
+  vibe?: { settings: () => VibeSettings; lockedFolders: () => string[] } | null;
   /** The browser in the side panel (issue #749); null or left out: no browser tools (lockdown at launch, the Helper). */
   browser?: Omit<BrowserHandlers, 'session'> | null;
   /**
@@ -651,6 +660,11 @@ export class Session {
   private ghStandIn = false;
   private readonly airgap: NonNullable<SessionOptions['airgap']> | null;
   private readonly codex: NonNullable<SessionOptions['codex']> | null;
+  private readonly vibe: NonNullable<SessionOptions['vibe']> | null;
+  /** What the lines of an ACP agent say so far (issue #844), for the store; the connection reads them on its own. */
+  private acpLines: AcpMessages | null = null;
+  /** Ledung's end of the tools an ACP agent has. */
+  private acpTools: AcpToolServer | null = null;
   private readonly browser: NonNullable<SessionOptions['browser']> | null;
   /** Who decides a Codex manager's ordinary approvals (issue #606). */
   private readonly judge: Judge;
@@ -758,6 +772,7 @@ export class Session {
     this.onEnded = opts.ended ?? null;
     this.airgap = opts.airgap ?? null;
     this.codex = opts.codex ?? null;
+    this.vibe = opts.vibe ?? null;
     this.browser = opts.browser ?? null;
     this.judge = opts.judge ?? ((req, signal) => this.codexJudge(req, signal));
     this.approvedRead = opts.approvedRead ?? { platform: process.platform, proofs: APPROVED_READ };
@@ -957,6 +972,7 @@ export class Session {
           // start's does (code review of PR #698, round 2, finding A).
           await this.readSettingsFile();
         }
+        if (this.acp) await this.acpPreflight(this.acp);
       } catch (e) {
         this.record('event', { text: `Could not start: ${(e as Error).message}` });
         this.update({ status: 'ended', endedAt: Date.now(), endReason: (e as Error).message });
@@ -1014,6 +1030,13 @@ export class Session {
     } else if (this.provider === 'claude') {
       const { start, extra } = await this.claudeStart(handlers);
       this.agent = await claudeProvider.start(start, { ...extra, query: this.openQuery });
+    } else if (this.acp) {
+      const { start, extra } = await this.acpStart(this.acp, handlers);
+      this.agent = await acpProvider(this.acp).start(start, extra);
+      if (!acpExercised) {
+        acpExercised = true;
+        exercisedLine(`EXERCISED #844 a ${this.acp.name} session ${this.attachTo ? 'reconnected' : 'started'} over ACP`);
+      }
     } else {
       throw new Error(unknownAgent(this.provider));
     }
@@ -2030,6 +2053,137 @@ export class Session {
     return { start, extra };
   }
 
+  /** The ACP agent this session runs (issue #844); undefined: Claude Code, Codex or an unknown one. */
+  private get acp(): AcpAgent | undefined {
+    return acpAgent(this.provider);
+  }
+
+  /** Ledung's own files for an ACP session: its hook's state, its sandbox profile, its tools' socket. */
+  private acpFile(name: string): string {
+    return path.join(userDataDir(), 'agents', 'sessions', this.id.replace(/[^A-Za-z0-9_-]/g, '_'), name);
+  }
+
+  /**
+   * Whether an ACP session may start here (issue #844), with how to fix it when not: what the trial (#843) left unsafe or
+   * untried is refused, never run half-way. Then its walls are put up and tried once: Vibe's settings and hook in its
+   * home, and the sandbox with this project's deny list (vibe.ts).
+   */
+  private async acpPreflight(agent: AcpAgent): Promise<void> {
+    if (agent.refused) throw new Error(agent.refused);
+    const settings = this.vibe?.settings();
+    if (!settings?.enabled) throw new Error(`${agent.name} is switched off in Ledung's config ("vibe": {"enabled": true} turns it on).`);
+    if (this.runner.kind === 'docker') throw new Error(`${agent.name} sessions do not run in a container project yet.`);
+    if (this.airgap) throw new Error(`${agent.name} sessions are not available in a project in lockdown level B.`);
+    if (this.helper) throw new Error('The Ledung Helper runs on Claude Code.');
+    if (this.store.getSession(this.id)?.role === 'manager') throw new Error(`${agent.name} can't be a manager yet: it takes no message while it works, and nothing of a manager's work has been tried with it. It can run a manager's sessions.`);
+    // Always, as every session has files it may not read (Ledung's own data, at the least).
+    if (this.codexPlatform !== 'darwin') throw new Error(`${agent.name} sessions run on macOS only for now: Ledung keeps your sensitive files unread with macOS's sandbox around ${agent.name}, and has nothing as tight elsewhere.`);
+    const program = findVibe(settings.program);
+    if (!program) throw new Error(`${agent.name} was not found${settings.program ? ` at ${settings.program}` : ' on the PATH (vibe-acp)'}. Install version ${agent.versions.at(-1)}, for example with \`uv tool install mistral-vibe==${agent.versions.at(-1)}\`, or set "vibe": {"program": "<full path to vibe-acp>"} in Ledung's config.`);
+    const home = vibeHome(settings, userDataDir());
+    const hookCommand = vibeHookCommand(process.execPath, vibeHookEntry());
+    writeVibeHome(home, hookCommand);
+    this.writeHookState();
+    const found = await sensitiveFiles(this.runner.cwd, this.sensitiveRules.pathPatterns ?? []);
+    if (found.cut) this.record('event', { text: codexSearchCutNote(MAX_ENTRIES).replaceAll('Codex', agent.name) });
+    const denied = [...sessionDenied({ dataDir: userDataDir(), lockedFolders: this.vibe?.lockedFolders() ?? [], sensitive: found.paths }), path.join(os.homedir(), '.codex')];
+    this.codexDenied = denied;
+    fs.writeFileSync(this.acpFile('walls.sb'), vibeProfile({
+      denied, folder: vibeFolder(home),
+      readable: [appDir(), process.execPath, this.hookStateFile()], writable: [vibeFolder(home), heldFile(this.hookStateFile())],
+    }), { mode: 0o600 });
+    try {
+      await checkVibeWalls({ profileFile: this.acpFile('walls.sb'), canary: canaryFile(userDataDir()), folder: vibeFolder(home), hookCommand, env: vibeEnv(home, this.hookStateFile()), cwd: this.runner.cwd });
+    } catch (e) {
+      throw new Error(`Ledung could not put up what keeps this ${agent.name} session in bounds (${(e as Error).message}), so the session did not start.`);
+    }
+    if (!this.resume) this.record('event', { text: VIBE_WALLS_NOTE });
+    this.update({ claudeProgram: null, effort: null });
+  }
+
+  /** What an ACP agent is given for this start or reattach (issue #844). */
+  private async acpStart(agent: AcpAgent, handlers: ConnectionHandlers): Promise<{ start: AgentStart; extra: AcpExtra }> {
+    this.startReadingPending = !this.attachTo;
+    const tools = await this.toolHandlers();
+    this.noteInstructionsLaunched(instructions(tools));
+    const set = this.toolSet(tools);
+    // Given again at every start and resume, so only a reattached session's list can be older than Ledung's.
+    this.toolsCurrent = codexToolsFingerprint(set);
+    if (!this.attachTo) this.store.setToolsSchema(this.id, this.toolsCurrent);
+    const info = this.store.getSession(this.id)!;
+    const thread = this.attachTo ? info.threadId ?? undefined : undefined;
+    if (this.attachTo && !thread) throw new Error(`The ${agent.name} conversation this session ran is not known, so it cannot be reconnected.`);
+    const settings = this.vibe?.settings();
+    const home = vibeHome(settings ?? {}, userDataDir());
+    const program = findVibe(settings?.program);
+    this.acpTools = await AcpToolServer.open({
+      file: this.acpFile('tools.json'), entry: acpToolsEntry(), tools: set,
+      gate: (toolName, input, opts) => this.codexGate(toolName, input, opts), note: (toolName) => this.staleToolsNote(toolName),
+    });
+    this.acpLines = new AcpMessages(agent, LEDUNG_SERVER, this.runner.cwd, thread ?? this.resume ?? null);
+    // The state again at a reattach, so a Ledung restart keeps the hook's list current.
+    this.writeHookState();
+    this.hookStateGiven = true;
+    // The project's own model is another agent's name for one: only a model no other agent has is passed.
+    const model = this.model && !modelAgents(this.model).some((a) => a !== agent.id) ? this.model : settings?.model;
+    const start: AgentStart = {
+      cwd: this.runner.cwd, model, effort: this.effort, resume: this.attachTo ? undefined : this.resume ?? undefined,
+      env: vibeEnv(home, this.hookStateFile()),
+      permissionMode: info.permissionMode, prompts: this.input, tools: set,
+      launch: (o) => {
+        this.connection = connectHost(this.id, this.attachTo ? { attachTo: this.attachTo, fromSeq: this.store.hostSeq(this.id) } : { launch: this.runner.launchSpec(o) }, handlers);
+        return this.connection;
+      },
+      onPermission: (toolName, input, opts) => this.codexGate(toolName, input, opts),
+    };
+    const extra: AcpExtra = {
+      agent, program: walled(this.acpFile('walls.sb'), program ?? ''), mcpServers: [this.acpTools.server],
+      ...(thread ? {
+        reattachThread: thread, turnRunning: info.status === 'running' || info.status === 'waiting',
+        instructionsDue: !this.store.listMessages(this.id, { limit: 200 }).some((m) => m.kind === 'sdk' && (m.data as { type?: unknown }).type === 'assistant'),
+      } : {}),
+      promptContext: (text) => this.promptContext(text),
+      instructions: async () => {
+        const passed = await acpPassedFiles(this.runner.cwd, this.codexDenied ?? [userDataDir()]);
+        this.record('event', { text: acpInstructionsNote(agent.name, passed) });
+        return acpInstructions(agent.name, LEDUNG_SERVER, set.instructions, passed);
+      },
+      knownCall: (id) => this.store.toolCall(this.id, id),
+      note: (text) => this.record('event', { text }),
+      checkHeld: () => void this.codexHookHeld(),
+      signInHelp: `Sign in once in your own terminal, on this computer: ${vibeSignIn(program, home)}`,
+    };
+    return { start, extra };
+  }
+
+  /**
+   * What an ACP agent asks that Ledung lets through by itself (issue #844): it is set to ask before every read, and a
+   * read in the project of a file that isn't sensitive asks nobody with any agent of Ledung's. By the file's real path,
+   * so a link out of the project is asked about.
+   */
+  private async acpUnasked(toolName: string, input: Record<string, unknown>): Promise<boolean> {
+    if (toolName === 'TodoWrite') return true;
+    if (toolName !== 'Read' && toolName !== 'Grep') return false;
+    if (matchSensitive(toolName, input, this.sensitiveRules, this.alwaysAsked, this.matchOptions)) return false;
+    const named = input.file_path ?? input.path ?? (toolName === 'Grep' ? '.' : null);
+    if (typeof named !== 'string') return false;
+    const [root, file] = await Promise.all([this.runner.cwd, path.resolve(this.runner.cwd, named)].map((p) => folderFs.promises.realpath(p).catch(() => null)));
+    if (!root || !file) return false;
+    const rel = path.relative(root, file);
+    if (rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) return false;
+    return !matchSensitive(toolName, { ...input, file_path: file }, this.sensitiveRules, this.alwaysAsked, this.matchOptions);
+  }
+
+  /** Ledung's end of an ACP agent's tools closes: for good once the agent has ended, else its relay waits for the next Ledung. */
+  private closeAcpTools(forGood: boolean): void {
+    try {
+      this.acpTools?.close(forGood);
+    } catch (e) {
+      console.error(`Tools of session ${this.id}: ${(e as Error).message}`);
+    }
+    this.acpTools = null;
+  }
+
   /**
    * The other agent's project skills this session lacks (issue #610, project-skills.ts), copied for it at a new process's
    * start into Ledung's folder for it, rebuilt each time; null when none is delivered (a reattached process keeps the
@@ -2349,7 +2503,7 @@ export class Session {
    */
   private async promptContext(prompt: string): Promise<string> {
     // The person's Allow once on a command Ledung's hook held reaches the hook before the manager's retry (issue #631).
-    if (this.provider === 'codex') this.claimHookAnswers();
+    if (this.provider === 'codex' || this.acp) this.claimHookAnswers();
     const attached = this.contextFor.get(prompt);
     if (attached !== undefined) this.contextFor.delete(prompt);
     if (this.firstTask) this.watchFirst({ taken: true });
@@ -2579,8 +2733,35 @@ export class Session {
     return (this.provider === 'codex' ? codexMessage(parsed, LEDUNG_SERVER) : null) ?? { type: 'keep_alive' };
   }
 
+  /**
+   * An ACP agent's line (issue #844): it streams its words in pieces, stored as one message once something else follows.
+   * Until then the pieces are neither stored nor acknowledged (false), so a Ledung that restarts midway reads them again.
+   */
+  private onAcpLine(lines: AcpMessages, seq: number, at: number, json: string): void | false {
+    let all: any[] = [];
+    try {
+      all = lines.take(JSON.parse(json));
+      this.lastActivity = Date.now();
+    } catch {
+      // Not JSON: nothing to store.
+    }
+    for (const m of all) this.recordUsage(m, at);
+    const kept = all.filter((m) => !NOT_STORED_TYPES.has(m.type) && !ACP_INTERNAL_TYPES.has(m.type));
+    if (!kept.length && lines.holding) return false;
+    // What was being said belongs to the lines before this one; this line's own message is stored with its number.
+    const own = lines.holding ? null : kept.pop() ?? null;
+    kept.forEach((m, i) => {
+      const stored = i === 0 ? this.store.addHostLine(this.id, seq - 1, at, m) : this.store.addMessage(this.id, 'sdk', m, at);
+      if (stored) this.publish({ type: 'message', message: stored });
+    });
+    if (lines.holding) return false;
+    const stored = this.store.addHostLine(this.id, seq, at, own);
+    if (stored) this.publish({ type: 'message', message: stored });
+  }
+
   /** Every line from the host is stored (or skipped) together with its number, before the SDK sees it. */
-  private onHostLine(seq: number, at: number, json: string): void {
+  private onHostLine(seq: number, at: number, json: string): void | false {
+    if (this.acpLines) return this.onAcpLine(this.acpLines, seq, at, json);
     let data: any = null;
     try {
       const parsed = JSON.parse(json);
@@ -2622,7 +2803,11 @@ export class Session {
       error = (e as Error).message;
     }
     // Detaching for a restart: the session goes on in its host; leave everything as it is.
-    if (this.detaching || this.stopping) return;
+    if (this.detaching) return;
+    // What an ACP agent was saying when it ended.
+    for (const m of this.acpLines?.flush() ?? []) this.record('sdk', m);
+    this.closeAcpTools(true);
+    if (this.stopping) return;
     this.endTurn();
     void this.secretsEnded();
     this.endPermissions('The session ended.');
@@ -2631,8 +2816,10 @@ export class Session {
     this.pullRequests?.forget(this.id);
     const exit = this.connection?.exitInfo;
     const tail = (exit?.stderr || this.stderrTail.join('\n')).split('\n').slice(-5).join('\n');
-    const reason = exit
+    const reason = exit && !(error && this.acp)
       ? `${agentName(this.provider)} exited${exit.code ? ` with code ${exit.code}` : ''}.${exit.code && tail ? `\n${tail}` : ''}`
+      // An ACP agent refused or stopped by Ledung, or not signed in, ends with why (issue #844).
+      : error && this.acp ? error
       // A host that couldn't listen, or something else answering where it listens, says so in its own words
       // (Fluffy-Fluffy-and-Bouncy/Project-Ledung#502).
       : this.connection?.failure ?? `The session's host stopped unexpectedly${error ? `: ${error}` : '.'}`;
@@ -2675,6 +2862,7 @@ export class Session {
         // At each thread's start (a start, a resume, a clear): the instruction files it has (issue #605).
         this.record('event', { text: codexInstructionsNote((m as { instruction_sources?: string[] }).instruction_sources ?? [], this.codexPassed) });
       }
+      else if (this.acp) this.update({ threadId: m.session_id, model: m.model, cwd: m.cwd });
       else if (this.provider === 'claude') this.update({ claudeSessionId: m.session_id, model: m.model, claudeVersion: m.claude_code_version, cwd: m.cwd });
       // The model Claude Code runs is known now (an alias or none at the start), or was switched: {model} refilled.
       if (this.signature && modelDisplayName(m.model) !== this.signatureModel) void this.refreshSignature();
@@ -2898,6 +3086,9 @@ export class Session {
     // Codex settled it itself, or Ledung let go of it while it waited: no prompt for a request nobody waits on.
     if (opts.signal.aborted) return { behavior: 'deny', message: 'The request was withdrawn.' };
     if (unaskedTool(toolName, this.alwaysAsked)) return { behavior: 'allow', updatedInput: asked };
+    // A call the agent didn't describe: no grant, order or manager's word can be about it (issue #844).
+    if (opts.personOnly) return this.onPermission(toolName, asked, opts);
+    if (this.acp && await this.acpUnasked(toolName, asked)) return { behavior: 'allow', updatedInput: asked };
     const { input, cwd } = this.codexJudged(toolName, asked);
     // A command Ledung allowed after its hook held it (issue #631): its one approval to run outside the sandbox goes on
     // that decision, not asked again; only in the session's own folder, as the hook saw it.
@@ -2948,7 +3139,8 @@ export class Session {
   private codexJudged(toolName: string, asked: Record<string, unknown>): { input: Record<string, unknown>; cwd: string | undefined } {
     if (toolName !== 'Bash' || typeof asked.command !== 'string') return { input: asked, cwd: undefined };
     const cwd = typeof asked.cwd === 'string' ? asked.cwd : undefined;
-    const unwrapped = codexShellCommand(asked.command, this.codexPlatform);
+    // Only Codex wraps every command in a shell; another agent's is judged as it wrote it, as its hook does.
+    const unwrapped = this.provider === 'codex' ? codexShellCommand(asked.command, this.codexPlatform) : null;
     const command = unwrapped ?? asked.command;
     const own = cwd === undefined || path.resolve(cwd) === path.resolve(this.runner.cwd);
     return { input: own ? { command } : { command, cwd }, cwd };
@@ -2974,6 +3166,7 @@ export class Session {
       return Promise.resolve({ behavior: 'deny', message: declinedMessage(toolName, this.userName) });
     }
     let route = routePermission(toolName, input, this.sensitiveRules, this.alwaysAsked, () => this.management.grantFor(this.id, toolName, input), this.matchOptions);
+    if (opts.personOnly && !('sensitive' in route)) route = { sensitive: { rule: opts.personOnly } };
     // A projects' settings change comes here only when the hook asked: the user's alone, never a grant's (issue #306).
     if (SETTINGS_CHANGE_TOOLS.includes(toolName) && !('sensitive' in route)) route = { sensitive: { rule: this.settingsChangeRule(toolName, input) } };
     // The helper's start_run comes here only when its hook asked: the person's alone, never a grant's or a mode's (#600).
@@ -2994,7 +3187,7 @@ export class Session {
     const sensitive = 'sensitive' in route ? route.sensitive : null;
     // Away mode (issue #35): only a manager's sensitive Bash call, only while the user is away, and not
     // a request the host re-sent after a restart (that one is already a prompt on screen).
-    const away = sensitive ? this.away?.current() : null;
+    const away = sensitive && this.can.awayMode ? this.away?.current() : null;
     if (sensitive && away && (toolName === 'Bash' || toolName === 'PowerShell') && typeof input.command === 'string'
       && !(opts.requestId && this.store.pendingPermissionByRequest(this.id, opts.requestId))) {
       const info = this.store.getSession(this.id);
@@ -3145,6 +3338,7 @@ export class Session {
 
   /** The hook's state file (issue #631): in Ledung's data folder, which the session's commands can't read or write. */
   private hookStateFile(): string {
+    if (this.acp) return this.acpFile('hook.json');
     return path.join(userDataDir(), 'codex-hooks', `${this.id.replace(/[^A-Za-z0-9_-]/g, '_')}.json`);
   }
 
@@ -3157,6 +3351,7 @@ export class Session {
       allowed: [...this.hookAllowed].map(([command, until]) => ({ command, until })),
       heldMessage: `Ledung held this command before it ran: it is on the project's sensitive list, so only ${this.userName} can allow it. `
         + `Ledung asks for it and tells you the answer as a message; don't run it another way meanwhile.`,
+      ...(this.acp ? { dataFolder: { dir: userDataDir(), home: os.homedir() } } : {}),
     });
   }
 
@@ -3248,14 +3443,14 @@ export class Session {
       choices: { session: false, denyEndsTurn: false },
     };
     const manager = this.store.getSession(this.id)?.role === 'manager';
-    this.record('event', { text: `Ledung's check held \`${h.command}\` before Codex ran it: it is on the project's sensitive list.` });
-    console.log(`Ledung's hook held a command of Codex ${manager ? 'manager' : 'session'} ${this.id}: ${judgedCall('Bash', input)}`);
+    this.record('event', { text: `Ledung's check held \`${h.command}\` before ${agentName(this.provider)} ran it: it is on the project's sensitive list.` });
+    console.log(`Ledung's hook held a command of ${agentName(this.provider)} ${manager ? 'manager' : 'session'} ${this.id}: ${judgedCall('Bash', input)}`);
     // The person already allowed it once, and the answer waits for the manager's turn to end (issue #655): a retry made
     // before the answer reached it (Codex 0.175 and 0.177 both) is held, but asks no second question and keeps the
     // grant, which the answer's delivery claims (promptContext) as it tells the manager to retry, once.
     const early = onceGrant(this.store.undeliveredAnswers(this.id).filter((q) => refusalOf(q)?.codexHook), this.id, 'Bash', input, Date.now());
     if (early) {
-      this.record('event', { text: `Codex ran \`${h.command}\` again before ${this.userName}'s Allow once (question #${early.id}) reached it; held, and no new question: the answer tells it to retry, and Ledung's check lets that retry run.` });
+      this.record('event', { text: `${agentName(this.provider)} ran \`${h.command}\` again before ${this.userName}'s Allow once (question #${early.id}) reached it; held, and no new question: the answer tells it to retry, and Ledung's check lets that retry run.` });
       return;
     }
     const out = await this.grantChain('Bash', input, opts.toolUseID, {}, true);
@@ -4473,6 +4668,7 @@ export class Session {
     this.connection?.kill();
     this.input.close();
     this.agent?.close();
+    this.closeAcpTools(false);
   }
 }
 

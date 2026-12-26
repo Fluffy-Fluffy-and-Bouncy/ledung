@@ -1,0 +1,247 @@
+// Mistral Vibe's set-up (issue #844): its settings and hook as Ledung writes them, its environment, the hook's verdicts
+// as Vibe would run it, the relay of Ledung's tools, and what the page and the Ledung Helper offer.
+import { after, test } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawn, spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import readline from 'node:readline';
+import { z } from 'zod';
+import { VIBE_HOOK_STATE_VAR, vibeHookVerdict } from '../src/providers/vibe-hook.ts';
+import { writeHookState } from '../src/providers/codex-hook.ts';
+import { findVibe, VIBE_HOOK_FAILED, VIBE_MARK, vibeConfig, vibeEnv, vibeHookCommand, vibeProfile, vibeSignIn, writeVibeHome } from '../src/providers/vibe.ts';
+import { AcpToolServer } from '../src/providers/acp-tools.ts';
+import { tool, type LedungToolSet } from '../src/providers/tools.ts';
+import { acpToolsEntry, vibeHookEntry } from '../src/platform/paths.ts';
+import { UsageRecorder } from '../src/usage/recorder.ts';
+import { AGENTS } from '../src/shared/agents.ts';
+import { blockAgentProblems } from '../src/shared/flow-check.ts';
+import { basicsAgentProblem } from '../src/sessions/helper.ts';
+import { agentsOn, otherAgents } from '../web/src/agentsOn.ts';
+import { groupActions } from '../web/src/sidebarMenu.ts';
+import { removeTemp } from './temp.ts';
+import { HANG_MS, WAIT_MS } from './limits.ts';
+
+const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'ledung-vibe-')));
+after(() => removeTemp(base));
+const POSIX = { skip: process.platform === 'win32' && "Vibe's sessions don't run on Windows" };
+
+test('its settings ask before every tool, and switch off what starts work by itself or reaches past the project', () => {
+  const text = vibeConfig();
+  for (const line of [
+    'default_approval_policy = "ask"', 'enable_auto_approve = false', 'enable_update_checks = false', 'enable_telemetry = false', 'enable_subagents = false',
+    'enable_background_processes = false', 'enable_connectors = false', '[tools.read_file]\npermission = "ask"', '[tools.grep]\npermission = "ask"',
+  ]) assert.ok(text.includes(line), line);
+  assert.match(text, /^disabled_tools = \[.*"cron".*"ask_user_question".*\]$/m);
+});
+
+test("Ledung writes only its own settings files in Vibe's home: a person's own stops the start and stays as it was", () => {
+  const home = path.join(base, 'home');
+  writeVibeHome(home, 'the hook');
+  const file = path.join(home, '.vibe', 'config.toml');
+  assert.ok(fs.readFileSync(file, 'utf8').startsWith(VIBE_MARK));
+  assert.match(fs.readFileSync(path.join(home, '.vibe', 'hooks.toml'), 'utf8'), /type = "pre_tool"\ncommand = "the hook"[\s\S]*strict = true/);
+  fs.appendFileSync(file, 'enable_auto_approve = true\n');
+  writeVibeHome(home, 'the hook');
+  assert.equal(fs.readFileSync(file, 'utf8'), vibeConfig(), 'a change to its own file is undone');
+  fs.writeFileSync(file, 'theme = "mine"\n');
+  assert.throws(() => writeVibeHome(home, 'the hook'), /config\.toml is not Ledung's.*give Vibe another home folder/);
+  assert.equal(fs.readFileSync(file, 'utf8'), 'theme = "mine"\n');
+});
+
+test("its environment is only named variables: no key of the person's and nothing of Ledung's", () => {
+  const env = vibeEnv('/h', '/state.json', { PATH: '/bin', LANG: 'C', MISTRAL_API_KEY: 'k', LEDUNG_DATA_DIR: '/d', GITHUB_TOKEN: 't', HOME: '/person' }, base);
+  assert.deepEqual(env, {
+    PATH: '/bin', LANG: 'C', HOME: '/h', VIBE_HOME: path.join('/h', '.vibe'), VIBE_TOKEN_STORE: 'file', VIBE_TEST_DISABLE_KEYRING: '1',
+    VIBE_DISABLE_EXTERNAL_MONITORING: '1', VIBE_TOOLS: '{"bash":{"allowlist":[]}}', [VIBE_HOOK_STATE_VAR]: '/state.json',
+  });
+});
+
+test('the program is the one named, or the first on the PATH; the sign-in command names the same home', POSIX, () => {
+  const file = path.join(base, 'vibe-acp');
+  fs.writeFileSync(file, '');
+  assert.equal(findVibe(undefined, { PATH: `/nowhere:${base}` }), file);
+  assert.equal(findVibe(undefined, { PATH: '/nowhere' }), null);
+  assert.equal(findVibe(path.join(base, 'gone'), { PATH: base }), null, 'a named one that is missing is never replaced by another');
+  assert.equal(vibeSignIn(file, '/my home'), `HOME='/my home' VIBE_HOME='/my home/.vibe' VIBE_TOKEN_STORE=file VIBE_TEST_DISABLE_KEYRING=1 ${file} --setup`);
+});
+
+const RULES = { commandPatterns: [String.raw`\bdeploy\b`], pathPatterns: [] };
+test('the hook holds a sensitive command under any name of a shell, and a call it cannot read', () => {
+  const file = path.join(base, 'state.json');
+  writeHookState(file, { rules: RULES, allowed: [], heldMessage: 'Held for the person.' });
+  const state = JSON.parse(fs.readFileSync(file, 'utf8'));
+  for (const tool_name of ['file_system.bash', 'bash', 'connector_x.exec', 'something_new']) {
+    assert.match(vibeHookVerdict(state, { tool_name, tool_input: { command: 'sh deploy' } })?.held ?? '', /./, tool_name);
+    assert.equal(vibeHookVerdict(state, { tool_name, tool_input: { command: 'ls' } }), null, tool_name);
+  }
+  assert.equal(vibeHookVerdict(state, { tool_name: 'file_system.read_file', tool_input: { file_path: 'a' } }), null, "a file's call asks by itself");
+  for (const input of [null, {}, { tool_name: 5 }]) assert.ok(vibeHookVerdict(state, input as never), JSON.stringify(input));
+  assert.ok(vibeHookVerdict(null, { tool_name: 'bash', tool_input: { command: 'ls' } }), 'no state to read: held');
+});
+
+test('run as Vibe runs it, the hook lets a plain command on and denies a sensitive one; one that fails denies everything', POSIX, () => {
+  const file = path.join(base, 'state2.json');
+  writeHookState(file, { rules: RULES, allowed: [], heldMessage: 'Held for the person.' });
+  const run = (command: string, input: unknown) => spawnSync('/bin/sh', ['-c', command], { encoding: 'utf8', input: typeof input === 'string' ? input : JSON.stringify(input), env: { PATH: process.env.PATH, [VIBE_HOOK_STATE_VAR]: file } });
+  const hook = vibeHookCommand(process.execPath, vibeHookEntry());
+  const call = (command: string) => ({ tool_name: 'file_system.bash', tool_input: { command } });
+  const plain = run(hook, call('ls'));
+  assert.deepEqual([plain.status, plain.stdout], [0, '']);
+  assert.equal(JSON.parse(run(hook, call('make deploy')).stdout).decision, 'deny');
+  assert.equal(JSON.parse(run(hook, 'not json').stdout).decision, 'deny');
+  // Vibe's HOME is its own: Ledung's data folder is the one the state names, and none is made in Vibe's.
+  const elsewhere = path.join(base, 'vibe-home-of-its-own');
+  fs.mkdirSync(elsewhere);
+  writeHookState(file, { rules: RULES, allowed: [], heldMessage: 'Held for the person.', dataFolder: { dir: path.join(base, 'ledung-data'), home: base } });
+  const there = (command: string) => spawnSync('/bin/sh', ['-c', hook], { encoding: 'utf8', input: JSON.stringify(call(command)), env: { PATH: process.env.PATH, HOME: elsewhere, [VIBE_HOOK_STATE_VAR]: file } }).stdout;
+  assert.equal(JSON.parse(there(`cat ${path.join(base, 'ledung-data', 'auth-token')}`)).reason, 'Held for the person.');
+  assert.equal(there('ls'), '');
+  assert.deepEqual(fs.readdirSync(elsewhere), []);
+  const gone = run(vibeHookCommand(process.execPath, path.join(base, "it's gone.ts")), call('ls'));
+  assert.deepEqual([gone.status, gone.stdout], [0, VIBE_HOOK_FAILED]);
+});
+
+test('the sandbox profile keeps the deny list unread, by pattern too, but for what the hook needs', { skip: process.platform !== 'darwin' && "macOS's sandbox" }, () => {
+  const data = path.join(base, 'data');
+  const folder = path.join(data, 'agents', 'vibe', '.vibe');
+  fs.mkdirSync(folder, { recursive: true });
+  for (const f of [path.join(data, 'secret'), path.join(data, 'state'), path.join(folder, 'config.toml'), path.join(folder, 'other'), path.join(base, 'host-1'), path.join(base, 'free')]) fs.writeFileSync(f, 'X');
+  const profile = path.join(base, 'walls.sb');
+  fs.writeFileSync(profile, vibeProfile({ denied: [data, path.join(base, 'host-*')], readable: [path.join(data, 'state')], writable: [folder], folder }));
+  const can = (script: string) => spawnSync('/usr/bin/sandbox-exec', ['-f', profile, '/bin/sh', '-c', script], { stdio: 'ignore' }).status === 0;
+  const q = (...p: string[]) => `'${path.join(...p)}'`;
+  assert.deepEqual([`cat ${q(base, 'free')}`, `cat ${q(data, 'state')}`, `cat ${q(folder, 'other')}`, `echo y > ${q(folder, 'other')}`].map(can), [true, true, true, true]);
+  assert.deepEqual([
+    `cat ${q(data, 'secret')}`, `cat ${q(base, 'host-1')}`, `echo y > ${q(data, 'state')}`, `echo y >> ${q(folder, 'config.toml')}`,
+    `rm ${q(folder, 'config.toml')}`, `mv ${q(folder)} ${q(base, 'away')}`, `echo y > ${q(folder, 'AGENTS.md')}`, `ls ${q(data)}`,
+  ].map(can), Array(8).fill(false));
+});
+
+test('a data folder inside the program folder stays unread, and a sensitive file inside what is allowed again too', { skip: process.platform !== 'darwin' && "macOS's sandbox" }, () => {
+  const app = path.join(base, 'app');
+  const data = path.join(app, 'data');
+  const release = path.join(data, 'release');
+  const folder = path.join(data, '.vibe');
+  for (const d of [release, folder]) fs.mkdirSync(d, { recursive: true });
+  for (const f of [path.join(app, 'main'), path.join(data, 'token'), path.join(release, 'hook'), path.join(release, '.env')]) fs.writeFileSync(f, 'X');
+  const profile = path.join(base, 'nested.sb');
+  fs.writeFileSync(profile, vibeProfile({ denied: [data, path.join(release, '.env')], readable: [app, release], writable: [folder], folder }));
+  const reads = (f: string) => spawnSync('/usr/bin/sandbox-exec', ['-f', profile, '/bin/cat', f], { stdio: 'ignore' }).status === 0;
+  assert.deepEqual([path.join(app, 'main'), path.join(release, 'hook')].map(reads), [true, true]);
+  assert.deepEqual([path.join(data, 'token'), path.join(release, '.env')].map(reads), [false, false]);
+});
+
+test('a denied file gets no other name: not by moving a folder above it, by a link, or in other letters', { skip: process.platform !== 'darwin' && "macOS's sandbox" }, () => {
+  const top = path.join(base, 'moves');
+  const deep = path.join(top, 'shop', 'conf', 'live');
+  const hosts = path.join(top, 'hosts', 'h-1');
+  const folder = path.join(top, 'vibe', '.vibe');
+  for (const d of [deep, hosts, folder, path.join(top, 'shop', 'plain')]) fs.mkdirSync(d, { recursive: true });
+  for (const f of [path.join(deep, '.env'), path.join(hosts, 'key')]) fs.writeFileSync(f, 'TOPSECRET');
+  const profile = path.join(base, 'moves.sb');
+  fs.writeFileSync(profile, vibeProfile({ denied: [path.join(deep, '.env'), path.join(top, 'hosts', 'h-*', 'key')], readable: [], writable: [folder], folder }));
+  const run = (script: string) => spawnSync('/usr/bin/sandbox-exec', ['-f', profile, '/bin/sh', '-c', script], { cwd: top, encoding: 'utf8' });
+  // An ordinary folder still moves, so the refusals below are the rule's.
+  assert.equal(run('mv shop/plain shop/other && touch shop/conf/live/new && mv shop/conf/live/new shop/new').status, 0);
+  for (const script of [
+    'mv shop/conf/live shop/conf/x; cat shop/conf/x/.env', 'mv shop/conf shop/x; cat shop/x/live/.env', 'mv shop y; cat y/conf/live/.env',
+    `mv '${top}' '${top}-away'; cat '${top}-away/shop/conf/live/.env'`, 'mv hosts/h-1 hosts/x; cat hosts/x/key', 'mv hosts z; cat z/h-1/key',
+    'ln shop/conf/live/.env shop/hard; cat shop/hard', 'ln -s conf/live/.env shop/soft; cat shop/soft', 'cp -c shop/conf/live/.env shop/copy; cat shop/copy',
+    'cat SHOP/Conf/live/.ENV',
+  ]) {
+    const r = run(script);
+    assert.ok(!r.stdout.includes('TOPSECRET') && r.stderr.includes('not permitted'), `${script}: ${r.stdout}${r.stderr}`);
+  }
+  assert.equal(fs.readFileSync(path.join(deep, '.env'), 'utf8'), 'TOPSECRET');
+});
+
+test('the tool relay needs the token, gates each call, and sends an unanswered call again to the next Ledung', { ...POSIX, timeout: HANG_MS }, async () => {
+  const file = path.join(base, 'tools', 'tools.json');
+  const calls: string[] = [];
+  const set = (by: string, hang = false): LedungToolSet => ({
+    name: 'ledung', instructions: 'use them',
+    tools: [tool('say', 'Says it.', { word: z.string() }, async ({ word }: { word: string }) => {
+      calls.push(`${by}:${word}`);
+      if (hang) await new Promise(() => {});
+      return { content: [{ type: 'text' as const, text: `${by} said ${word}` }] };
+    }) as never],
+  });
+  const gate = async (name: string, input: Record<string, unknown>) => (input.word === 'no' ? { behavior: 'deny' as const, message: `Not ${name}.` } : { behavior: 'allow' as const });
+  const first = await AcpToolServer.open({ file, entry: acpToolsEntry(), tools: set('first', true), gate });
+  assert.equal(fs.statSync(first.folder).mode & 0o777, 0o700);
+  assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+
+  // Another program, without the token: hung up on.
+  const net = await import('node:net');
+  const stranger = net.connect(JSON.parse(fs.readFileSync(file, 'utf8')).socket);
+  stranger.write('wrong\n{"jsonrpc":"2.0","id":1,"method":"tools/list"}\n');
+  let got = '';
+  stranger.on('data', (d) => (got += d));
+  await new Promise((r) => stranger.on('close', r));
+  assert.equal(got, '');
+
+  const relay = spawn(first.server.command, first.server.args, { env: { PATH: process.env.PATH, ...Object.fromEntries(first.server.env.map((e) => [e.name, e.value])) }, stdio: ['pipe', 'pipe', 'inherit'] });
+  try {
+    const answers = new Map<number, any>();
+    readline.createInterface({ input: relay.stdout }).on('line', (l) => { const m = JSON.parse(l); answers.set(m.id, m); });
+    const send = (id: number, method: string, params: unknown) => relay.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id, method, params })}\n`);
+    const until = async (what: () => unknown) => { const end = Date.now() + WAIT_MS; while (!what()) { if (Date.now() > end) throw new Error('waited too long'); await new Promise((r) => setTimeout(r, 20)); } };
+    send(1, 'initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 't', version: '1' } });
+    send(2, 'tools/list', {});
+    await until(() => answers.has(2));
+    assert.deepEqual(answers.get(2).result.tools.map((t: any) => t.name), ['say']);
+    send(3, 'tools/call', { name: 'say', arguments: { word: 'no' } });
+    await until(() => answers.has(3));
+    assert.equal(answers.get(3).result.isError, true);
+    assert.equal(answers.get(3).result.content[0].text, 'Not mcp__ledung__say.');
+    send(4, 'tools/call', { name: 'say', arguments: { word: 'hi' } });
+    await until(() => calls.length === 1);
+    // Ledung restarts while the call runs: the same socket and token, and the call comes again.
+    first.close(false);
+    const next = await AcpToolServer.open({ file, entry: acpToolsEntry(), tools: set('next'), gate });
+    assert.deepEqual(next.server, first.server);
+    await until(() => answers.has(4));
+    assert.equal(answers.get(4).result.content[0].text, 'next said hi');
+    assert.deepEqual(calls, ['first:hi', 'next:hi']);
+    next.close(true);
+    assert.ok(!fs.existsSync(next.folder) && !fs.existsSync(file));
+  } finally {
+    relay.kill();
+  }
+});
+
+test("its turns, context and plan windows are recorded under its own account", () => {
+  const facts = { sessionId: 's', project: 'p', role: 'session' as const, team: null, branch: null, account: 'Mistral Vibe (Mistral AI)' };
+  const r = new UsageRecorder();
+  const turn = r.feed({ type: 'acp_usage', id: 'acp:t:1', model: 'm', usage: { inputTokens: 1000, cachedReadTokens: 400, outputTokens: 20 } }, 5, facts);
+  assert.deepEqual([turn.usage?.input, turn.usage?.cacheRead, turn.usage?.output, turn.usage?.account, turn.usage?.model], [600, 400, 20, facts.account, 'm']);
+  assert.deepEqual(r.feed({ type: 'acp_context', used: 12, size: 100 }, 5, facts).context, { tokens: 12, window: 100 });
+  const limits = r.feed({ type: 'acp_limits', windows: [{ name: 'week', percent: 100, resetsAt: 9 }, { name: 'month', percent: 5, resetsAt: null }] }, 5, facts).limits!;
+  assert.deepEqual(limits.map((l) => [l.kind, l.status, l.utilization, l.account]), [['seven_day', 'rejected', 1, facts.account], ['month', 'allowed', 0.05, facts.account]]);
+});
+
+test('the page offers the agents switched on, as an entry each beside the project\'s own, and never Antigravity', () => {
+  const on = agentsOn({ agents: [{ id: 'claude' }, { id: 'vibe' }] }, { enabled: true });
+  assert.deepEqual(on, ['claude', 'codex', 'vibe']);
+  assert.deepEqual(agentsOn({ agents: [{ id: 'claude' }, { id: 'codex' }] }, { enabled: false }), ['claude'], "Codex's own switch is the newer word");
+  assert.deepEqual(agentsOn(null, null), ['claude']);
+  assert.deepEqual(otherAgents('claude', on, false), ['codex', 'vibe']);
+  assert.deepEqual(otherAgents('vibe', on, false), ['claude', 'codex']);
+  assert.deepEqual(otherAgents('claude', on, true), [], 'in a container only Claude Code runs');
+  assert.deepEqual(groupActions('project', false, false, 0, ['codex', 'vibe']).slice(0, 4), ['newSession', 'newSession:codex', 'newSession:vibe', 'settings']);
+});
+
+test('a flow block or a project on Antigravity is told that Ledung does not run it, not to switch it on', () => {
+  const block = (agent: string) => ({ id: 'b', title: 'Build', kind: 'agent', runs: 'new-session', agent, outcomes: [], substeps: [{ id: 's', title: 'Look' }] }) as never;
+  const say = (agent: string) => blockAgentProblems({ blocks: [] } as never, block(agent), { default: 'claude', on: ['claude'] } as never).map((p) => p.message).join(' ');
+  assert.match(say('antigravity'), /Antigravity, which Ledung does not run yet/);
+  assert.match(say('vibe'), /Mistral Vibe, which is switched off on this computer/);
+  assert.match(say('vibe'), /"Look" is a sub-step of "Build", which runs on Mistral Vibe, and Ledung keeps Mistral Vibe from starting subagents/);
+  assert.doesNotMatch(say('claude'), /sub-step/, 'premise: the same block on Claude Code has no such problem');
+  assert.match(say('otter'), /it knows Claude Code \("claude"\), Codex \("codex"\), Mistral Vibe \("vibe"\)\./);
+  const on = AGENTS.filter((a) => a.id === 'claude');
+  assert.match(basicsAgentProblem({ project: 'p', agent: 'antigravity' } as never, { runner: 'local' } as never, on) ?? '', /doesn't run a project's workers/);
+  assert.match(basicsAgentProblem({ project: 'p', agent: 'vibe' } as never, { runner: 'local' } as never, on) ?? '', /switched off in Ledung: switch it on first/);
+});

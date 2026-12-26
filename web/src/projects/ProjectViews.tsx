@@ -5,6 +5,7 @@ import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import {
   EFFORT_LEVELS, PERMISSION_MODES, type AccountInfoView, type BoardStatus, type ContainerInfoView, type FolderListingView, type PermissionMode, type ProfilesView, type ProjectInfo, type ProjectSkillsView, type WorkflowCheckView,
 } from '../../../src/shared/protocol.ts';
+import { AGENTS, DEFAULT_AGENT, type ProviderId } from '../../../src/shared/agents.ts';
 import { FILE_PATH_RULE, SUGGESTIONS, missingSuggestions, suggestionName, withSuggestions } from '../../../src/shared/sensitive-suggestions.ts';
 import { DEFAULT_TIERS } from '../../../src/shared/questions.ts';
 import { api } from '../api.ts';
@@ -148,17 +149,18 @@ function ManagerIdleField(f: FieldProps) {
 
 /**
  * The agent its sessions run on when started without one (issue #612): New session in the sidebar, and its manager's
- * workers; its manager's own is picked when it starts. Offered while Codex sessions are on, or while it names another.
+ * workers; its manager's own is picked when it starts. Offered while another agent is on, or while it names another.
  */
-function AgentField(f: FieldProps & { codex: boolean; container: boolean }) {
-  if ((!f.codex || f.container) && !f.value.agent) return null;
-  const known = f.value.agent === '' || f.value.agent === 'codex';
+function AgentField(f: FieldProps & { agents: readonly ProviderId[]; container: boolean }) {
+  const others = AGENTS.filter((a) => a.id !== DEFAULT_AGENT && (f.agents.includes(a.id) || a.id === f.value.agent));
+  if ((!f.agents.some((id) => id !== DEFAULT_AGENT) || f.container) && !f.value.agent) return null;
+  const known = f.value.agent === '' || others.some((a) => a.id === f.value.agent);
   return (
     <Field name="Its agent" hint="(what New session and its manager's workers run on; its manager's own is picked when it starts)">
       {(id) => (
         <select id={id} value={f.value.agent} onChange={setter(f, 'agent')}>
           <option value="">Claude Code (Anthropic)</option>
-          <option value="codex" disabled={f.container}>Codex (OpenAI){f.container ? ': not in a container project yet' : ''}</option>
+          {others.map((a) => <option key={a.id} value={a.id} disabled={f.container && !a.containers}>{a.name} ({a.maker}){f.container && !a.containers ? ': not in a container project yet' : ''}</option>)}
           {!known && <option value={f.value.agent}>{f.value.agent}</option>}
         </select>
       )}
@@ -861,15 +863,15 @@ export function AddProjectView({ run, onAdded, accounts, defaultAccount, profile
  * What is typed is kept while moving between the tab's groups. "What always goes to you" is a group of its own, and the
  * name colours, moved here from the manager's ⚙, still save at once.
  */
-export function ProjectSettingsView({ view, project, projects, run, onOpen, onRemoved, onRenamed, onWorkflow, accounts, profiles, board, lockdownB, userName, codex = false }: {
+export function ProjectSettingsView({ view, project, projects, run, onOpen, onRemoved, onRenamed, onWorkflow, accounts, profiles, board, lockdownB, userName, agents = [] }: {
   view: string; board: BoardStatus | null; project: ProjectInfo; projects: ProjectInfo[]; run: Run; onOpen: (view: string) => void; onRemoved: () => void;
   /** After a rename: the view to open, the same group under the new name. */
   onRenamed: (view: string) => void;
   /** Opens the project's workflow page, its drawn process (issue #310). */
   onWorkflow: () => void;
   accounts: AccountInfoView[]; profiles: string[]; lockdownB: string | null;
-  /** Codex sessions are on in the config (issue #612): the agent field is offered. */
-  codex?: boolean;
+  /** The agents switched on in the config (issues #612, #844): with more than Claude Code, the agent field is offered. */
+  agents?: readonly ProviderId[];
   /** The person's name, for the signature's preview (issue #513). */
   userName: string;
 }) {
@@ -950,7 +952,7 @@ export function ProjectSettingsView({ view, project, projects, run, onOpen, onRe
           <p className="muted mono tab-where">{project.where}</p>
           <div className="form">
             <NameField {...f} />
-            <AgentField {...f} codex={codex} container={container} />
+            <AgentField {...f} agents={agents} container={container} />
             <AccountField {...f} accounts={accounts} container={container} />
             <ModelFields {...f} />
             <ModeField {...f} />

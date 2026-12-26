@@ -50,6 +50,8 @@ export interface AgentCapabilities {
   readonly pauseHolds: boolean;
   /** A question it asked can be forked into a side chat (#575). */
   readonly sideChat: boolean;
+  /** It starts subagents, which a workflow block's sub-steps are (#844: off for an agent that starts them unasked). */
+  readonly subagents: boolean;
 }
 
 export interface AgentDef {
@@ -57,8 +59,8 @@ export interface AgentDef {
   /** As the person knows it: "Claude Code", "Codex". */
   readonly name: string;
   readonly maker: string;
-  /** Where on/off sits; 'always': it can't be switched off (Claude Code runs every manager). */
-  readonly on: AgentConfigPlace | 'always';
+  /** Where on/off sits; 'always': it can't be switched off (Claude Code runs every manager); 'never': Ledung refuses it. */
+  readonly on: AgentConfigPlace | 'always' | 'never';
   /** Its program: how to give it, and where it sits. */
   readonly program?: AgentConfigPlace & { value: string };
   /** Its sign-in folder for every session of it (Codex's CODEX_HOME); none: its accounts say it. */
@@ -97,7 +99,7 @@ export const AGENTS = [
     workers: true, containers: true,
     can: {
       profiles: true, skills: true, remoteControl: true, mcpStatus: true, awayMode: true, lockdownB: true, docker: true, permissionModes: true,
-      managers: true, changesInput: true, namesShell: true, startHook: true, refusesCalls: true, alwaysRules: true, pauseHolds: true, sideChat: true,
+      managers: true, changesInput: true, namesShell: true, startHook: true, refusesCalls: true, alwaysRules: true, pauseHolds: true, sideChat: true, subagents: true,
     },
     // Its aliases (opus, sonnet, haiku, fable, opusplan, with a [1m] or such after) and its full ids (claude-…).
     models: '^(?:claude-|opus|sonnet|haiku|fable)',
@@ -110,12 +112,30 @@ export const AGENTS = [
     workers: true, containers: false,
     can: {
       profiles: true, skills: false, remoteControl: false, mcpStatus: true, awayMode: true, lockdownB: false, docker: false, permissionModes: false,
-      managers: true, changesInput: false, namesShell: false, startHook: false, refusesCalls: false, alwaysRules: false, pauseHolds: false, sideChat: false,
+      managers: true, changesInput: false, namesShell: false, startHook: false, refusesCalls: false, alwaysRules: false, pauseHolds: false, sideChat: false, subagents: true,
     },
     account: CODEX_ACCOUNT,
     // OpenAI's names: gpt-…, the o-series (o3, o4-mini), codex-….
     models: '^(?:gpt-|o\\d|codex-)',
     job: { tool: 'codex_job', from: ['claude'] },
+  },
+  {
+    // Over the Agent Client Protocol (issue #844), as a worker on macOS only: what the trial (docs/steps/acp-spike.md)
+    // left unsafe or untried is refused, so it has none of the capabilities below.
+    id: 'vibe', name: 'Mistral Vibe', maker: 'Mistral AI', on: { key: 'vibe', field: 'enabled', default: false },
+    program: { key: 'vibe', field: 'program', value: 'a full path to vibe-acp, or null for vibe-acp on the PATH' },
+    home: { key: 'vibe', field: 'home', value: "a full path to the home folder Vibe is signed in with, or null for the one in Ledung's data folder" },
+    signIn: { link: 'accounts', where: "the person's own terminal", how: "Vibe's own browser sign-in, once per computer: a session that isn't signed in ends with the command to run" },
+    workers: true, containers: false,
+    account: 'Mistral Vibe (Mistral AI)',
+    models: '^(?:mistral-|devstral|codestral|magistral)',
+  },
+  {
+    // Prepared and refused (issue #844): see ANTIGRAVITY in src/providers/acp-agents.ts for why.
+    id: 'antigravity', name: 'Antigravity', maker: 'Google', on: 'never',
+    signIn: { link: 'accounts', where: 'nowhere yet', how: 'Ledung does not run it yet' },
+    workers: false, containers: false,
+    account: 'Antigravity (Google)',
   },
 ] as const satisfies readonly AgentDef[];
 
@@ -129,7 +149,7 @@ export const DEFAULT_AGENT: ProviderId = AGENTS.find((a) => a.on === 'always')!.
 /** What an agent this Ledung doesn't know can do: nothing, so no check takes it for Claude Code or Codex (issue #844). */
 export const NO_CAPABILITIES: AgentCapabilities = {
   profiles: false, skills: false, remoteControl: false, mcpStatus: false, awayMode: false, lockdownB: false, docker: false, permissionModes: false,
-  managers: false, changesInput: false, namesShell: false, startHook: false, refusesCalls: false, alwaysRules: false, pauseHolds: false, sideChat: false,
+  managers: false, changesInput: false, namesShell: false, startHook: false, refusesCalls: false, alwaysRules: false, pauseHolds: false, sideChat: false, subagents: false,
 };
 
 /** What a session's agent can do. No id: a session from before agents were recorded, which ran Claude Code. */
@@ -151,7 +171,7 @@ export function agentAccount(id: string | undefined, agents: readonly AgentDef[]
 
 /** Why a session on an agent this Ledung doesn't know is not run, on any agent. */
 export const unknownAgent = (id: string): string =>
-  `This session runs on "${id}", an agent this Ledung doesn't know, so Ledung does not run it. An agent it knows: ${AGENTS.map((a) => `${a.id} (${a.name})`).join(', ')}.`;
+  `This session runs on "${id}", an agent this Ledung doesn't know, so Ledung does not run it. An agent it knows: ${AGENTS.filter((a) => a.on !== 'never').map((a) => `${a.id} (${a.name})`).join(', ')}.`;
 
 /** A value at an agent's place in a config (the parsed one or the file's own object); its default when not there. */
 export function agentValue(config: Record<string, unknown>, place: AgentConfigPlace): unknown {
@@ -162,7 +182,7 @@ export function agentValue(config: Record<string, unknown>, place: AgentConfigPl
 
 /** Whether an agent is switched on in a config. */
 export function agentOn(config: Record<string, unknown>, agent: AgentDef): boolean {
-  return agent.on === 'always' || agentValue(config, agent.on) === true;
+  return agent.on === 'always' || (agent.on !== 'never' && agentValue(config, agent.on) === true);
 }
 
 /** An agent's name by its id; an id this Ledung doesn't know, as it is. */

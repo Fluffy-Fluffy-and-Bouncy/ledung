@@ -2,13 +2,13 @@
 // It offers only what makes sense for that row, each item the action the page already has for it. Shift+right-click
 // keeps the browser's own menu; a long press opens it on a phone, the menu key or Shift+F10 from the keyboard.
 import { conversationId } from '../../src/shared/protocol.ts';
-import { EFFORT_LEVELS, MODEL_CHOICES, type CodexModelInfo, type EffortLevel, type ModelChoice, type ProjectInfo, type SessionInfo } from '../../src/shared/protocol.ts';
+import { EFFORT_LEVELS, MODEL_CHOICES, type CodexModelInfo, type EffortLevel, type ModelChoice, type ProjectInfo, type ProviderId, type SessionInfo } from '../../src/shared/protocol.ts';
 
 /** In the order the menu shows them. */
 export type SessionAction =
   | 'rename' | 'workflow' | 'model' | 'priority' | 'pause' | 'unpause' | 'stop' | 'resume' | 'compact' | 'clear' | 'copyId' | 'archive' | 'stopArchive';
 /** newProject: with the Ledung Helper (docs/steps/ledung-helper.md), on every project's heading. */
-export type GroupAction = 'newSession' | 'newCodexSession' | 'newChat' | 'newProject' | 'account' | 'settings' | 'workflow' | 'collapseAll' | 'expandAll';
+export type GroupAction = 'newSession' | `newSession:${ProviderId}` | 'newChat' | 'newProject' | 'account' | 'settings' | 'workflow' | 'collapseAll' | 'expandAll';
 
 type Shown = Pick<SessionInfo, 'role' | 'status' | 'paused' | 'claudeSessionId' | 'provider' | 'threadId' | 'archivedAt' | 'compacting' | 'clearDue'> & {
   /** A manager its project no longer uses, as another is its manager now (issue #515): it can be archived once ended. */
@@ -60,11 +60,11 @@ export function isReplacedManager(s: Pick<SessionInfo, 'id' | 'role' | 'project'
  * 2026-11-08), Settings and Workflow, Chats' New chat and Settings, and folding every group at once. The heading has
  * no + or ⚙ of its own any more: they are here. No model: the project's default stays in its Settings (2026-11-06).
  */
-export function groupActions(kind: 'project' | 'chats' | 'removed', hasWorkflow: boolean, allFolded: boolean, accountChoices = 0, codex = false): GroupAction[] {
+export function groupActions(kind: 'project' | 'chats' | 'removed', hasWorkflow: boolean, allFolded: boolean, accountChoices = 0, others: readonly ProviderId[] = []): GroupAction[] {
   return [
     ...(kind === 'project'
-      // New Codex session only while Codex sessions are on in the config (issue #580).
-      ? ['newSession' as const, ...(codex ? ['newCodexSession' as const] : []),...(accountChoices > 1 ? ['account' as const] : []), 'settings' as const, ...(hasWorkflow ? ['workflow' as const] : []), 'newProject' as const]
+      // Then one for each other agent switched on in the config (issues #580, #844).
+      ? ['newSession' as const, ...others.map((id) => `newSession:${id}` as const), ...(accountChoices > 1 ? ['account' as const] : []), 'settings' as const, ...(hasWorkflow ? ['workflow' as const] : []), 'newProject' as const]
       : []),
     ...(kind === 'chats' ? ['newChat' as const, 'settings' as const] : []),
     allFolded ? 'expandAll' : 'collapseAll',

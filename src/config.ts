@@ -507,6 +507,20 @@ const Config = z.object({
     /** How long a job may run before it is stopped. */
     timeoutMinutes: z.number().int().min(1).max(60).default(10),
   }).default({ enabled: false, timeoutMinutes: 10 }),
+  /**
+   * Mistral Vibe as a session's agent (issue #844), over the Agent Client Protocol: a worker, on macOS only. Off by
+   * default; read at each start.
+   */
+  vibe: z.object({
+    $comment: z.string().optional(),
+    enabled: z.boolean().default(false),
+    /** The program: a full path to `vibe-acp`; default the one on the PATH. */
+    program: z.string().min(1).refine((v) => path.isAbsolute(v), 'vibe.program is a full path to vibe-acp.').optional(),
+    /** The home folder Vibe's sign-in and Ledung's settings for it are in; default one in Ledung's data folder. */
+    home: z.string().min(1).refine((v) => path.isAbsolute(v), 'vibe.home is a full path to a folder.').optional(),
+    /** The model its sessions run on; default the account's own. */
+    model: z.string().min(1).optional(),
+  }).default({ enabled: false }),
   board: BoardSetting,
   remote: RemoteSetting,
   relayJoin: RelayJoinSetting,
@@ -671,6 +685,7 @@ export const SETTING_RELOAD = {
   windowsShell: 'live',
   githubHosts: 'live',
   codex: 'live',
+  vibe: 'live',
   board: 'restart',
   remote: 'restart',
   relayJoin: 'restart',
