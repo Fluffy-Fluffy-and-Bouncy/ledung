@@ -217,6 +217,7 @@ const OWN_FILES: Record<string, string[]> = {
   ],
   "processes of their own, outside the core": ['gh/install.ts', 'gh/stand-in.ts', 'host/host.ts', 'host/protocol.ts', 'providers/codex-hook-main.ts', 'providers/codex-hook.ts', 'providers/vibe-hook-main.ts'],
   "Vibe's home folder, which is Ledung's, and its sessions' tool sockets": ['providers/acp-tools.ts', 'providers/vibe.ts'],
+  "the links to installed programs, in the PATH's folders and where they are installed": ['providers/vibe-fixed.ts'],
   "Claude Code's and Codex's folders in the home folder; the project's side of each goes through folderFs": [
     'providers/codex-profile.ts', 'runners/codex-job.ts', 'runners/local-runner.ts', 'sessions/conversation-copy.ts',
   ],
