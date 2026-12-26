@@ -43,7 +43,7 @@ async function project(o: { cwd?: string; denied?: string[]; named?: string[] } 
   const plan = path.join(dataDir, 'agents', 'sessions', id, 'walls.plan');
   const exe = await wallsProgram(dataDir);
   const write = async () => writeWindowsPlan(plan, {
-    dataDir, cwd, writes: await vibeWrites({ cwd, named: o.named, home: path.join(base, 'person') }), denied: (o.denied ?? []).map((f) => at(f)), home, commandsHome: own('homes'), temp: own('temp'), stateFile, readable: [process.execPath], fixed: [],
+    dataDir, cwd, writes: await vibeWrites({ cwd, named: o.named, home: path.join(base, 'person') }), denied: (o.denied ?? []).map((f) => path.resolve(cwd, f)), home, commandsHome: own('homes'), temp: own('temp'), stateFile, readable: [process.execPath], fixed: [],
   });
   const made = await write();
   const env = vibeWindowsEnv({ home, commandsHome: own('homes'), temp: own('temp'), stateFile, shell: NODE_ONLY });
@@ -103,6 +103,25 @@ test('a program behind the walls writes in the project alone, its closed files s
   assert.equal(rules(p.at('new.txt')), rules(put(p.at('mine.txt'))));
   assert.equal(rules(p.at('from-temp')), rules(p.at('mine.txt')), 'also one it made in its temporary folder');
   assert.deepEqual(fs.readdirSync(path.join(dataDir, 'agents', 'windows', 'rules')), ['common']);
+});
+
+test('a file that takes no rules from its folder, as a private key, is unread and closed with it, and has its own rules back after', WINDOWS, async () => {
+  const p = await project();
+  const files = [path.join(base, 'keys', 'id_test'), path.join(base, 'keys', 'below', 'other'), p.at('.claude', 'hooks', 'run.cmd'), path.join(dataDir, 'token')];
+  for (const f of files) {
+    put(f, 'AS IT WAS');
+    assert.equal(spawnSync('icacls.exe', [f, '/inheritance:r', '/grant:r', `${process.env.USERDOMAIN}\\${process.env.USERNAME}:F`], { windowsHide: true }).status, 0);
+  }
+  const before = files.slice(0, 3).map(rules);
+  const q = await project({ cwd: p.cwd, denied: [path.join(base, 'keys')] });
+  await applyWalls(q.exe, q.plan, q.id);
+  assert.deepEqual(q.inside(files.map((f, i) => `t('${i}',()=>${i === 2 ? `fs.appendFileSync(${J(f)},'x')` : `fs.readFileSync(${J(f)})`})`).join(';')), { 0: 'EPERM', 1: 'EPERM', 2: 'EPERM', 3: 'EPERM' });
+  assert.equal(fs.readFileSync(files[0]!, 'utf8'), 'AS IT WAS');
+  await releaseWalls(q.exe, q.plan, q.id);
+  assert.deepEqual(files.slice(0, 3).map(rules), before);
+  // Without the rules the same reads work: it is they that held.
+  const open = await project({ cwd: p.cwd });
+  assert.deepEqual(open.inside(`t('key',()=>fs.readFileSync(${J(files[0])}))`), { key: 'open' });
 });
 
 test('after a crash the next start of Ledung puts the rules back, and only those of sessions that are gone; what a session started goes with it', WINDOWS, async () => {

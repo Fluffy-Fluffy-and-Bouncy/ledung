@@ -125,6 +125,32 @@ static class Walls {
   static string Label(string p) { string head; return string.Concat(Aces(Read(p, 0x10), out head).Where(a => !Inherited(a))); }
   static string For(string p, string ace) { return IsFolder(p) ? ace : ace.Replace(";OICI;", ";;"); }
 
+  /**
+   * What in these folders takes no rules from above, as a private key often doesn't: a rule on the folder isn't on it, and
+   * it is opened by its path whatever the folder says. Never through a link; not in the folders of Ledung's own in 'but'.
+   */
+  static List<string> Apart(IEnumerable<string> folders, IEnumerable<string> but) {
+    var l = new List<string>(); var skip = new HashSet<string>(but, StringComparer.OrdinalIgnoreCase); var todo = new Stack<string>(folders.Where(f => IsFolder(f) && !IsLink(f)));
+    while (todo.Count > 0) {
+      var d = todo.Pop(); FIND e; var h = FindFirstFileEx(Long(d.TrimEnd('\\') + "\\*"), 1, out e, 0, IntPtr.Zero, 2);
+      // A folder this user can't list has nothing Vibe can find in it by itself.
+      if (h.ToInt64() == -1) continue;
+      try {
+        do {
+          if (e.Name == "." || e.Name == ".." || (e.Attr & 0x400) != 0) continue;
+          var p = d.TrimEnd('\\') + "\\" + e.Name; if (skip.Contains(p)) continue;
+          if (OnItsOwn(p)) l.Add(p);
+          if ((e.Attr & 0x10) != 0) todo.Push(p);
+        } while (FindNextFile(h, out e));
+      } finally { FindClose(h); }
+    }
+    return l;
+  }
+  static bool OnItsOwn(string p) {
+    IntPtr sd; if (GetNamedSecurityInfo(Long(p), 1, 4, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, out sd) != 0) return false;
+    try { ushort c; int r; return GetSecurityDescriptorControl(sd, out c, out r) && (c & 0x1000) != 0; } finally { LocalFree(sd); }
+  }
+
   /** The rule one entry of the plan asks for. */
   static string RuleOf(string kind, string p, string sid) {
     if (kind == "closed") return For(p, "(D;OICI;" + WRITE + ";;;" + sid + ")");
@@ -231,6 +257,7 @@ static class Walls {
         if (theirs.Count > 0) { r.On(theirs); r.Save(); foreach (var m in theirs) set.Add(m, null, RuleOf("foreign", m, r.Sid)); }
       }
       rec.On(foreign);
+      foreach (var kind in new[] { "closed", "denied" }) foreach (var f in Apart(p.Of(kind).ToList(), new string[0])) p.Ops.Add(new[] { kind, f });
       foreach (var kind in new[] { "closed", "denied", "keep", "sealed" }) rec.On(p.Of(kind));
       rec.Save();
       // What is closed first, so that nothing is open in between; the folders themselves last.
@@ -239,7 +266,8 @@ static class Walls {
       foreach (var o in p.Of("open")) Open(set, o, p.Sid, p.Common, true);
       foreach (var o in p.Of("openhere")) Open(set, o, p.Sid, p.Common, false);
       // Ledung's own folders keep theirs.
-      foreach (var o in p.Of("own-denied")) set.Add(o, null, "(D;OICI;" + ALL + ";;;" + p.Common + ")");
+      var ours = p.Ops.Where(o => o[0].StartsWith("own-") && o[0] != "own-denied").Select(o => o[1]);
+      foreach (var o in p.Of("own-denied").Concat(Apart(p.Of("own-denied"), ours))) set.Add(o, null, For(o, "(D;OICI;" + ALL + ";;;" + p.Common + ")"));
       foreach (var o in p.Of("own-read")) set.Add(o, null, For(o, "(A;OICI;0x1200a9;;;" + p.Common + ")"));
       foreach (var o in p.Of("own-open")) Open(set, o, p.Sid, p.Common, true);
       foreach (var o in p.Of("own-shared")) Open(set, o, p.Common, p.Common, true);
@@ -410,6 +438,11 @@ static class Walls {
   [DllImport("kernel32", CharSet = CharSet.Unicode)] static extern uint GetFileAttributes(string p);
   [DllImport("kernel32", SetLastError = true, CharSet = CharSet.Unicode)] static extern bool MoveFileEx(string a, string b, int f);
   [DllImport("kernel32", SetLastError = true, CharSet = CharSet.Unicode)] static extern IntPtr CreateFile(string n, uint a, uint s, IntPtr sa, uint d, uint f, IntPtr t);
+  [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)] struct FIND { public uint Attr; public uint a, b, c, d, e, f, g, h, i, j; [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)] public string Name; [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 14)] public string Short; }
+  [DllImport("kernel32", CharSet = CharSet.Unicode)] static extern IntPtr FindFirstFileEx(string p, int level, out FIND e, int op, IntPtr f, int flags);
+  [DllImport("kernel32", CharSet = CharSet.Unicode)] static extern bool FindNextFile(IntPtr h, out FIND e);
+  [DllImport("kernel32")] static extern bool FindClose(IntPtr h);
+  [DllImport("advapi32")] static extern bool GetSecurityDescriptorControl(IntPtr sd, out ushort c, out int r);
   [StructLayout(LayoutKind.Sequential)] struct FID { public int Size, Type; public long Id, More; }
   [DllImport("kernel32", SetLastError = true)] static extern bool GetFileInformationByHandle(IntPtr h, [Out] uint[] i);
   [DllImport("kernel32", SetLastError = true)] static extern IntPtr OpenFileById(IntPtr disk, ref FID d, uint a, uint s, IntPtr sa, uint f);
