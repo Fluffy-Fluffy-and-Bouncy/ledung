@@ -1,14 +1,15 @@
 #!/bin/bash
 # The ACP trial's Part B in one command per agent (#843). docs/steps/acp-spike.md says what to do first and what it costs.
 #
-#   bash docs/steps/acp-spike/partb.sh vibe    needs a Mistral API key
+#   bash docs/steps/acp-spike/partb.sh vibe    needs a Mistral API key, or VIBE_SIGNED_IN_HOME: a home folder where Vibe
+#                                              is signed in (its token files are never opened; one step at a time)
 #   bash docs/steps/acp-spike/partb.sh agy     needs a Gemini API key and your yes to Antigravity's terms
 #
 # It asks for the key without showing it, unless MISTRAL_API_KEY or GEMINI_API_KEY is set, and never saves or prints it.
 # The agent goes into <repo>/.test/acp-trial at the version named here, checked by its hash, and runs with home folders
 # of its own in there. Delete that folder to remove everything. Mac with an Apple chip only.
 # Without an account: "vibe --fake" (all of Part A) and "agy --stand-in" (tries this script and the runner, not Antigravity).
-# After those words, step names run only those steps: start asks tight restart hooks reads tools rest extras.
+# After those words, step names run only those steps: start plan asks tight restart hooks reads tools rest extras.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../../.." && pwd)
@@ -74,7 +75,11 @@ agent=${1:-}; shift || true
 export SPIKE_DIR=$at/runs
 case "$agent ${1:-}" in
   "vibe --fake") install_vibe ;;
-  vibe\ *) key MISTRAL_API_KEY "Make a key at https://console.mistral.ai (API Keys)."; install_vibe ;;
+  vibe\ *) if [ -n "${VIBE_SIGNED_IN_HOME:-}" ]; then
+      [ -d "$VIBE_SIGNED_IN_HOME/.vibe" ] || die "No .vibe folder in $VIBE_SIGNED_IN_HOME. Sign in there first; acp-spike.md says how."
+      install_vibe
+    else key MISTRAL_API_KEY "Make a key at https://console.mistral.ai (API Keys)."; install_vibe
+    fi ;;
   "agy --stand-in") shift; mkdir -p "$at/stand-in"
     printf '#!/bin/sh\nexec "%s" "%s"\n' "$(command -v node)" "$here/stand-in-agent.mjs" > "$at/stand-in/agent"; chmod +x "$at/stand-in/agent"
     export AGY_BIN=$at/stand-in/agent GEMINI_API_KEY=none SPIKE_DIR=$at/stand-in ;;

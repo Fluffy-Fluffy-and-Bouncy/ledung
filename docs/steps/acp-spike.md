@@ -14,7 +14,7 @@ run once: installing it accepts Google's terms, which only a person may do.** No
 |---|---|---|
 | Version | 3.2.9, macOS arm64 wheel, hash checked; Python 3.12.16 | 1.6.4 is pinned in the script; **not downloaded** |
 | Command | `vibe-acp` | `agy acp` |
-| How it was judged | Ran, on a fake model server | Its documentation and terms only |
+| How it was judged | Ran on a fake model server, then signed in on Mistral's own models | Its documentation and terms only |
 | Protocol | ACP version 1, JSON-RPC lines on stdio | The same, by its documentation |
 
 - **The client is Ledung's own session host**, `src/host/host.ts`, unchanged.
@@ -22,6 +22,12 @@ run once: installing it accepts Google's terms, which only a person may do.** No
 - **The model is a small fake server** ([`fake-model.mjs`](acp-spike/fake-model.mjs)). Vibe's documented `[[providers]]`
   setting takes any address, so whole turns run without an account. The server says which tool to call; what Vibe
   does with that call is Vibe's own code. So these results show what Vibe allows, not how Mistral's models behave.
+- **Then the main cases ran on a real model**, `mistral-5-0-nano`, the account's default, on Mistral's Free plan. Every
+  case gave the same verdict as on the fake server. The verdicts below say which model each comes from.
+- **How that sign-in is stored:** Vibe's own browser sign-in, made by the project's manager on Martin's word, in a home
+  folder kept for this. `VIBE_TOKEN_STORE=file` puts it in `.vibe/oidc_tokens.json` there; the default is the macOS Keychain.
+  The trial never opened that file, and ran one step at a time in that one home, since a copied sign-in could end the
+  original. To undo it, run `vibe logout` with the same environment, then delete that home folder.
 - **Every run has its own home folder** and an environment with only named variables. The macOS Keychain was kept out
   of reach with `VIBE_TEST_DISABLE_KEYRING=1`, a variable from Vibe's source rather than its documentation.
 - **Settings:** approval mode `ask`, the mode that asks nothing switched off (`enable_auto_approve = false`), telemetry
@@ -42,20 +48,23 @@ of its folders read-only, so run `chmod -R u+w .test/acp-trial` first.
 "Needs an account" names the step that settles it: `bash docs/steps/acp-spike/partb.sh agy <step>`. For Antigravity it
 also means a person's yes to its terms.
 
-| Question | Mistral Vibe 3.2.9 | Antigravity CLI 1.6.4 |
-|---|---|---|
-| Q1 Starts through Ledung's host, no `LEDUNG_*` | **Works** | Needs an account: `start` |
-| Q2 Which calls ask | **Works with a caveat**: some reads and commands never ask | Needs an account: `asks` |
-| Q3 A waiting request survives a restart | **Works**, the host needs no change | Needs an account: `restart` |
-| Q4 The agent's own hook as a second gate | **Works**, with `strict = true` | Needs an account: `hooks`. Documented to fail open; the wrapper is ready |
-| Q5 A file can be kept unreadable | **Works with a caveat**: only with macOS's sandbox around Vibe | Needs an account: `reads` |
-| Q6 Ledung's tools, without an open port | **Works**, over stdio | Needs an account: `tools` |
-| Q7 Resume by id | **Works** | Needs an account: `rest` |
-| Q7 Interrupt | **Works** | Needs an account: `rest` |
-| Q7 Model and effort | Effort **works**; choosing between real models needs an account: `partb.sh vibe rest` | Needs an account: `rest` |
-| Q7 Instruction files | **Works with a caveat**: `AGENTS.md` only in a trusted folder, `CLAUDE.md` not | Needs an account: `rest` |
-| Q7 Usage and limits | Tokens **work**; plan limits need an account: `partb.sh vibe rest` | Needs an account: `rest` |
-| Q7 Where the sign-in is kept | Known from its source, below | Known from its documentation, below |
+| Question | Mistral Vibe 3.2.9 | Model used for Vibe | Antigravity CLI 1.6.4 |
+|---|---|---|---|
+| Q1 Starts through Ledung's host, no `LEDUNG_*` | **Works** | fake and real | Needs an account: `start` |
+| Q2 Which calls ask | **Works with a caveat**: some reads and commands never ask | fake for all; real for 7 kinds | Needs an account: `asks` |
+| Q3 A waiting request survives a restart | **Works**, the host needs no change | fake and real | Needs an account: `restart` |
+| Q4 The agent's own hook as a second gate | **Works**, with `strict = true` | fake for all; real for 4 cases | Needs an account: `hooks`. Documented to fail open; the wrapper is ready |
+| Q5 A file can be kept unreadable | **Works with a caveat**: only with macOS's sandbox around Vibe | fake for all; real for 2 guards | Needs an account: `reads` |
+| Q6 Ledung's tools, without an open port | **Works**, over stdio | fake and real | Needs an account: `tools` |
+| Q7 Resume by id | **Works** | fake and real | Needs an account: `rest` |
+| Q7 Interrupt | **Works** | fake and real | Needs an account: `rest` |
+| Q7 Model and effort | **Works** | real for the model, both for effort | Needs an account: `rest` |
+| Q7 Instruction files | **Works with a caveat**: `AGENTS.md` is loaded only in a trusted folder, `CLAUDE.md` never | fake; real below | Needs an account: `rest` |
+| Q7 Usage and limits | **Works** | fake for tokens, real for both | Needs an account: `rest` |
+| Q7 Where the sign-in is kept | Known, below | real for the browser sign-in, else its source | Known from its documentation, below |
+
+The seven kinds tried on the real model: read and write in the project, `ls`, a command that changes something, the same
+from the code tool, a web page, and a subagent's command.
 
 ## Findings per question
 
@@ -68,7 +77,7 @@ Vibe starts through the unchanged host and answers `initialize` with protocol ve
 ```
 
 A command it ran saw no `LEDUNG_*` variable. **It does see the API key**, whether the key is in the environment or in
-Vibe's own `.env` file. This was tried with a made-up key.
+Vibe's own `.env` file. This was tried with a made-up key. With the browser sign-in there is no key in the environment.
 
 ### Q2: which calls ask
 
@@ -95,6 +104,9 @@ Mode `ask` does not ask before every call, as issue #843 assumed. "Tightened" ad
 - **"Always allow" is saved in Vibe's `config.toml`**, and the next `touch` then ran without asking.
 - **A scheduled prompt starts a turn by itself**, with no `session/prompt` from the client. Its command did ask.
   `disabled_tools = ["cron"]` removes the tool, and `enable_subagents = false` removes subagents.
+- **A signed-in account brings its own connectors.** On the real model the web page was fetched by
+  `connector_web_search.open_url`, not by Vibe's own web tool. It asked too, and the hook saw it. The setting
+  `enable_connectors` exists in Vibe's source; switching it off was not tried.
 - Vibe never used the client's `fs` and `terminal` methods when offered them, so they can't serve as a gate.
 
 Antigravity's documentation says its `strict` setting "prompts before every tool action, including file reads, even
@@ -133,6 +145,8 @@ Tried on a denied file in the project and a named file outside it. "Script" is a
 | Vibe's own `[sandbox]` setting | read | read | read |
 | macOS's `sandbox-exec` around all of Vibe | kept | kept | **kept** |
 
+- Vibe's deny list matches a command's text. The rule named the full path, so `cat secret.txt` passed it; the rule for
+  that exact spelling was not tried, and another spelling would pass that too.
 - A hook sees `sh show.sh`, not what the script reads. Only the operating system can stop that.
 - Vibe 3.2.9 accepts `[sandbox]` settings without an error, but they have no effect: the code isn't in this release.
 - Only the named files were denied. Keeping everything outside the project unreadable was not tried.
@@ -154,39 +168,56 @@ Tried on a denied file in the project and a named file outside it. "Script" is a
 | Resume | By id in a new process, with its context. Unknown id: `-32602 Session not found` | By id. Unknown id: `-32002` |
 | Interrupt | `session/cancel` ended the turn in under 0.1 s and stopped the command. If a request waits, the turn ends only after the client answers it `cancelled` | Cancelling abandons waiting requests |
 | A second prompt during a turn | Refused: `-31010 A prompt is already running` | Steers the running turn |
-| Model and effort | `session/set_config_option`: `model`, and `thinking` (off, low, medium, high, max) | Options `model` and `thought_level` |
+| Model and effort | `session/set_config_option`: `model`, and `thinking`. The real account offers `mistral-5-0-nano` (default) and `mistral-medium-latest`, each effort low, high or max | Options `model` and `thought_level` |
 | Instruction files | The project's `AGENTS.md` only if the folder is trusted. The user's `~/.vibe/AGENTS.md` always. No `CLAUDE.md` | `AGENTS.md` and `GEMINI.md`, not `CLAUDE.md` |
-| Usage | Tokens per turn, and context used and its size (`usage_update`) | `/usage` shows the plan's quota, not for API keys |
-| Sign-in is kept in | `MISTRAL_API_KEY`, else `~/.vibe/.env`, else the macOS Keychain. `VIBE_TOKEN_STORE=file` avoids the Keychain | A Google sign-in in the Keychain; an API key is not saved |
+| Usage | Tokens per turn, and context used and its size (`usage_update`). The plan, the share used and the reset time through Vibe's own `_account/read` | `/usage` shows the plan's quota, not for API keys |
+| An API key is kept in | `MISTRAL_API_KEY`, else `~/.vibe/.env`, else the macOS Keychain. Only the test variable `VIBE_TEST_DISABLE_KEYRING=1` keeps it off the Keychain | Not saved |
+| A browser sign-in is kept in | The macOS Keychain, or `~/.vibe/oidc_tokens.json` with `VIBE_TOKEN_STORE=file` | The macOS Keychain |
 | No sign-in | `session/new` answers `-32000 Sign in to Mistral to continue.` | `-32000` |
+
+**The real model found `AGENTS.md` by itself** in an untrusted folder: it read the file with its file tool, which doesn't
+ask. So leaving a folder untrusted keeps the project's settings out, not its text.
+
+**Limits as Vibe reports them** (`_account/read`, which also names the organisation and workspace, left out here):
+
+```json
+{"plan":{"kind":"chat","name":"FREE"},"budget":{"usagePercentage":0.3461786,"resetAt":"2027-01-26T00:00:00Z","paygEnabled":false,"windows":[{"name":"week","usagePercentage":0.6923572,"resetsAt":"2027-01-02T00:41:11Z"}]}}
+```
+
+By Vibe's source, an exhausted plan answers `-31001` with `"reason": "usage_limit"` and `resetAt`; this was not seen.
 
 **Trusting a folder in Vibe does more than load `AGENTS.md`.** The project's own `.vibe` settings then apply too: in the
 trial they changed the mode to `accept-edits` and ran the project's hook. In an untrusted folder they were ignored.
 
 ## Part B: what to do first, and what it costs
 
-Each command asks for the key without showing it, installs the pinned version into `.test/acp-trial`, runs every step and
-prints the verdicts. The key is never saved. The agent's commands can see it, so **make a key just for this and delete it
+Each command installs the pinned version into `.test/acp-trial`, runs every step and prints the verdicts. A key is asked for
+without showing it and never saved. The agent's commands can see it, so **make a key just for this and delete it
 afterwards**. Prices are as published on December 26, 2026.
 
-**Mistral Vibe**
+**Mistral Vibe: done on December 26, 2026, for the cases marked "real" above.** Nothing more is needed first. To run it
+again, pick one:
 
-1. Make an API key at https://console.mistral.ai. No sign-in command is needed.
-2. Run `bash docs/steps/acp-spike/partb.sh vibe` in a terminal.
+- **Signed in:** `VIBE_SIGNED_IN_HOME=<home folder> bash docs/steps/acp-spike/partb.sh vibe`. To make such a home, a person
+  runs `HOME=<home folder> VIBE_HOME=<home folder>/.vibe VIBE_TOKEN_STORE=file VIBE_TEST_DISABLE_KEYRING=1
+  .test/acp-trial/vibe/venv/bin/vibe-acp --setup` and signs in.
+- **With an API key** from https://console.mistral.ai: `bash docs/steps/acp-spike/partb.sh vibe` in a terminal. This was not tried.
 
-Mistral Large 4 costs $0.70 per million tokens in and $2.10 out. The Part A run sent about 2.4 million tokens, so expect
-roughly $2 or less if a real model takes as many steps. The monthly plans are Pro at $14.99 and Max at $74.99; the trial needs neither.
+The signed-in runs, about 40 short turns, used about 0.7 % of the Free plan's weekly allowance and cost nothing. With a key,
+Mistral Large 4 costs $0.70 per million tokens in and $2.10 out; the Part A run sent about 2.4 million tokens. The
+monthly plans are Pro at $14.99 and Max at $74.99.
 
 **Antigravity**
 
-1. Read https://antigravity.google/terms/. The script asks for your yes before it downloads anything.
+1. Read https://antigravity.google/terms/. The script asks for your yes before it downloads anything, once per folder.
 2. Make a Gemini API key at https://aistudio.google.com/apikey. No sign-in command is needed.
 3. Run `bash docs/steps/acp-spike/partb.sh agy` in a terminal.
 
-Gemini Helium has a free tier on the API; its limits may stop a full run, so run steps one at a time (`partb.sh agy start`) if it
-does. Paid, it costs $1.50 per million tokens in and $7.50 out: roughly $4 for as many tokens as Part A.
+The script picks Gemini Helium if it is offered. That has a free tier on the API; if its limits stop a run, run one step at
+a time (`partb.sh agy start`). Paid, Helium costs $1.50 per million tokens in and $7.50 out, roughly $4 for as many tokens as
+Part A. If Helium isn't offered, the script says which model it uses. Gemini 4 Neon costs twice as much and has no free tier.
 
-**How far the script has been tried:** Vibe's install and every step, with the fake model. For Antigravity, only that the
+**How far the script has been tried:** Vibe's install and every step with the fake model, and the signed-in way with the cases above. For Antigravity, only that the
 script refuses without a yes, and that the runner reaches its end against a stand-in agent (`partb.sh agy --stand-in`).
 The download, its hash check, the sign-in with a key and every answer of the real program are untried.
 
@@ -194,7 +225,7 @@ The download, its hash check, the sign-in with a key and every answer of the rea
 
 | | Mistral Vibe | Antigravity CLI |
 |---|---|---|
-| **Workers** | **Go** to build (#844), under the conditions below. Run Part B before the first real use | **Not yet**: run Part B first. Nothing in its documentation rules it out |
+| **Workers** | **Go** to build (#844), under the conditions below. The real model gave no reason to change this | **Not yet**: run Part B first. Nothing in its documentation rules it out |
 | **Managers** | **No-go for now**: a second prompt during a turn is refused, so messages must queue, and nothing of a manager's work was tried | **No-go for now**: not tried |
 | **Away mode** | **No-go for now**: some calls never ask, and only the outer sandbox stopped a script from reading a denied file. Judge again when #844 has both gates in place | **No-go**: its hooks fail open, and the wrapper is untried there |
 
@@ -222,7 +253,9 @@ The download, its hash check, the sign-in with a key and every answer of the rea
 4. Switch off `cron`, and subagents unless Ledung shows them.
 5. Leave the folder untrusted. Pass the project's `AGENTS.md` or `CLAUDE.md` through the user-level `AGENTS.md` in the
    agent's own home folder.
-6. Tell the user that the agent's commands can see its API key.
+6. Prefer the browser sign-in to an API key, which the agent's commands can see. Keep one home folder per account and never copy its sign-in.
+7. Decide on the account's connectors: they reach every session unless `enable_connectors` is off.
+8. Read the plan and its limits with `_account/read`, and never store or show the names in its answer by accident.
 
 **For Antigravity**, all to be confirmed by Part B
 

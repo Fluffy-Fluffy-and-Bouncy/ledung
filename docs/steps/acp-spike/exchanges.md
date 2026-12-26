@@ -1,6 +1,6 @@
 # The ACP trial's exchanges, as sent
 
-Mistral Vibe 3.2.9 on the fake model server, December 26, 2026 (#843; the findings are in
+Mistral Vibe 3.2.9, December 26, 2026, on the fake model server unless a heading says otherwise (#843; the findings are in
 [../acp-spike.md](../acp-spike.md)). Every line went through Ledung's unchanged session host. Ids are cut short (`…`),
 folders are `<spike>`, `<repo>` and `<node>`. Antigravity has none yet: it was not installed.
 
@@ -93,4 +93,13 @@ agent  {"jsonrpc":"2.0","id":4,"error":{"code":-32602,"message":"Session not fou
 ```
 ```
 agent  {"jsonrpc":"2.0","id":2,"error":{"code":-32000,"message":"Sign in to Mistral to continue.","data":null}}
+```
+
+## Q3 on the real model
+
+The same request from a signed-in session on `mistral-5-0-nano`, answered after the client was killed and attached again.
+
+```
+agent  {"jsonrpc":"2.0","id":0,"method":"session/request_permission","params":{"sessionId":"f469f34a-2e82-…","toolCall":{"toolCallId":"effect-0a746777-ffe0-…"},"options":[{"optionId":"allow_once","name":"Allow once","kind":"allow_once"},{"optionId":"allow_always","name":"Allow for remainder of this session (commands starting with \"touch\")","kind":"allow_always","_meta":{"required_permissions":[{"scope":"command_pattern","invocation_pattern":"touch held","session_pattern":"touch *","label":"touch *"}]}},{"optionId":"allow_always_permanent","name":"Always allow (commands starting with \"touch\")","kind":"allow_always","_meta":{"required_permissions":[{"scope":"command_pattern","invocation_pattern":"touch held","session_pattern":"touch *","label":"touch *"}]}},{"optionId":"reject_once","name":"Deny","kind":"reject_once"}]}}
+client {"jsonrpc":"2.0","id":0,"result":{"outcome":{"outcome":"selected","optionId":"allow_once"}}}
 ```

@@ -87,7 +87,9 @@ export class AcpClient {
   }
 
   #record(dir, text) {
-    fs.appendFileSync(this.transcript, `${JSON.stringify({ t: Date.now(), dir, text })}\n`);
+    // Who the account is stays out of the record.
+    const safe = text.replace(/"((?:organization|workspace|customer|user|account)_?(?:id|name)|email)":"[^"]*"/gi, '"$1":"<account>"').replace(/[\w.+-]+@[\w-]+\.[\w.]+/g, '<account>');
+    fs.appendFileSync(this.transcript, `${JSON.stringify({ t: Date.now(), dir, text: safe })}\n`);
   }
 
   #onLine(text) {
