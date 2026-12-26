@@ -108,8 +108,6 @@ import { folderFs, unanswered } from '../platform/folder-fs.ts';
 
 /** The EXERCISED line of issue #164, once per run. */
 let staleToolsExercised = false;
-/** An ACP session was started or reconnected, logged once per Ledung run (issue #844). */
-let acpExercised = false;
 /** The EXERCISED line of issue #369, once per run. */
 let sourcesExercised = false;
 /** The EXERCISED line of issue #405, once per run. */
@@ -1038,10 +1036,6 @@ export class Session {
     } else if (this.acp) {
       const { start, extra } = await this.acpStart(this.acp, handlers);
       this.agent = await acpProvider(this.acp).start(start, extra);
-      if (!acpExercised) {
-        acpExercised = true;
-        exercisedLine(`EXERCISED #844 a ${this.acp.name} session ${this.attachTo ? 'reconnected' : 'started'} over ACP`);
-      }
     } else {
       throw new Error(unknownAgent(this.provider));
     }
