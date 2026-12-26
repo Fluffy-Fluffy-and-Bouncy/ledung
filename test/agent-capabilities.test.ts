@@ -27,9 +27,12 @@ const prepare = LocalRunner.prototype.prepare;
 let prepared = 0;
 LocalRunner.prototype.prepare = async function () { prepared++; throw new Error('nothing is started in this test'); };
 const made: SessionManager[] = [];
+const databases: ReturnType<typeof openDatabase>[] = [];
 after(() => {
   LocalRunner.prototype.prepare = prepare;
   for (const m of made) m.detachAll();
+  // Windows can't remove a file that is still open.
+  for (const d of databases) d.close();
   removeTemp(base);
 });
 
@@ -49,7 +52,9 @@ test('Claude Code and Codex keep what they could do; an unknown agent can do not
 test('a session on an unknown agent keeps its id and is never run, nor taken for Claude Code or Codex', async () => {
   const project = path.join(base, 'shop');
   fs.mkdirSync(project, { recursive: true });
-  const store = new Store(openDatabase(path.join(base, 'ledung.db')));
+  const db = openDatabase(path.join(base, 'ledung.db'));
+  databases.push(db);
+  const store = new Store(db);
   const manager = refuseRealSignInStores(new SessionManager(parseConfig({ userName: 'Kim', projects: [{ name: 'shop', runner: 'local', path: project }] }), store, () => {}));
   made.push(manager);
   const create = (id: string, provider: ProviderId) => {
