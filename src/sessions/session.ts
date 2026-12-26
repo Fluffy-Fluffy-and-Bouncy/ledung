@@ -2087,9 +2087,9 @@ export class Session {
     if (!program) throw new Error(`${agent.name} was not found${settings.program ? ` at ${settings.program}` : ' on the PATH (vibe-acp)'}. Install version ${agent.versions.at(-1)}, for example with \`uv tool install mistral-vibe==${agent.versions.at(-1)}\`, or set "vibe": {"program": "<full path to vibe-acp>"} in Ledung's config.`);
     const fixed = vibeFixed({ program, node: process.execPath, env: process.env, dataDir: userDataDir(), named: this.vibe?.programs?.() });
     if (!fixed) throw new Error(`${agent.name} at ${program} is not installed in a Python environment of its own, so Ledung can't tell which files to keep its commands from changing. Install it with \`uv tool install mistral-vibe==${agent.versions.at(-1)}\`, and name that one in Ledung's config if the PATH has both ("vibe": {"program": "<full path to vibe-acp>"}).`);
-    const writes = await vibeWrites({ cwd: this.runner.cwd, named: this.vibe?.settingsFiles?.() }).catch((e: Error) => { throw new Error(`Ledung can't keep this ${agent.name} session's writes in bounds here, because ${e.message}, so it did not start.`); });
-    this.acpWrites = { open: writes.open.flatMap(spellings), closed: writes.closed.flatMap(spellings) };
     const home = vibeHome(settings, userDataDir());
+    const writes = await vibeWrites({ cwd: this.runner.cwd, named: this.vibe?.settingsFiles?.(), kept: [vibeFolder(home), this.acpCommandsHome()] }).catch((e: Error) => { throw new Error(`Ledung can't keep this ${agent.name} session's writes in bounds here, because ${e.message}, so it did not start.`); });
+    this.acpWrites = { open: writes.open.flatMap(spellings), closed: writes.closed.flatMap(spellings) };
     const hookCommand = vibeHookCommand(process.execPath, vibeHookEntry());
     writeVibeHome(home, hookCommand);
     fs.mkdirSync(this.acpCommandsHome(), { recursive: true, mode: 0o700 });
@@ -2108,7 +2108,7 @@ export class Session {
       fixed: [...fixed, ...(nativeWithin(appDir(), this.runner.cwd) || nativeWithin(this.runner.cwd, appDir()) ? [] : [appDir()])],
     }), { mode: 0o600 });
     try {
-      await checkVibeWalls({ profileFile: this.acpFile('walls.sb'), canary: canaryFile(userDataDir()), secrets: found.paths.slice(0, 5), folder: vibeFolder(home), programs: [process.execPath, program], outside: os.homedir(), closed: writes.closed, hookCommand, env: vibeEnv(home, this.acpCommandsHome(), this.hookStateFile()), cwd: this.runner.cwd });
+      await checkVibeWalls({ profileFile: this.acpFile('walls.sb'), canary: canaryFile(userDataDir()), secrets: found.paths.slice(0, 5), folder: vibeFolder(home), programs: [process.execPath, program], outside: os.homedir(), closed: [...writes.closed, ...writes.sealed.map((d) => path.join(d, '.ledung-start-check'))], hookCommand, env: vibeEnv(home, this.acpCommandsHome(), this.hookStateFile()), cwd: this.runner.cwd });
     } catch (e) {
       throw new Error(`Ledung could not put up what keeps this ${agent.name} session in bounds (${(e as Error).message}), so the session did not start.`);
     }

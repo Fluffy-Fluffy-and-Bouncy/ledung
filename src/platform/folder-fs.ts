@@ -332,6 +332,8 @@ export const folderFs = {
     const r = call('part', p, 0, length);
     return { size: r.size, bytes: asBuffer(r.bytes) };
   },
+  /** The number the system gives the kind of file system `p` is on: only good to compare with another's. */
+  diskTypeSync: (p: string): number => call('diskType', p),
   /** A file's size and SHA-256. */
   hashSync: (p: string): { size: number; sha: string } => call('hash', p),
   /** The stat of each file listed in `folder`; null for one that isn't there. */

@@ -74,6 +74,7 @@ export const OPS = {
   realpath: (p: string): string => fs.realpathSync(p),
   realpathNative: (p: string): string => fs.realpathSync.native(p),
   exists: (p: string): boolean => fs.existsSync(p),
+  diskType: (p: string): number => fs.statfsSync(p).type,
   stat: (p: string): PlainStat => plain(fs.statSync(p)),
   lstat: (p: string): PlainStat => plain(fs.lstatSync(p)),
   /** The stat of each file listed in `folder`, null where there is none: one call for a whole listing. */

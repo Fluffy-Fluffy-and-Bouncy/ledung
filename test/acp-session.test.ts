@@ -432,7 +432,8 @@ test("the session has Ledung's tools, ask_user among them, and they work again a
 
 test('a waiting approval survives Restart Ledung: the same prompt, answered in the next Ledung, runs the command once', MAC, async () => {
   const l = ledung();
-  const s = await start(l.manager, 'DO run echo x >> count');
+  fs.writeFileSync(path.join(l.shop, 'said'), 'cat: x: Operation not permitted\n');
+  const s = await start(l.manager, 'DO run echo x >> count; cat said');
   const p = await until(() => pending(l.store, s.id)[0], 'the prompt', l.store, s.id);
   l.manager.detachAll();
   const next = l.again();
@@ -443,6 +444,7 @@ test('a waiting approval survives Restart Ledung: the same prompt, answered in t
   next.decide(p.id, { behavior: 'allow' } as never);
   await idle(l.store, s.id);
   assert.equal(fs.readFileSync(path.join(l.shop, 'count'), 'utf8'), 'x\n');
+  assert.match(events(l.store, s.id), /A command printed `cat: x: Operation not permitted`.*may have refused it/, 'a command from before the restart is still known as one');
   assert.equal(texts(l.store, s.id).filter((t) => t.includes('FAKE VIBE HEARD')).length, 1);
   next.send(s.id, 'and on');
   await until(() => texts(l.store, s.id).some((t) => t.includes('and on')), 'the next turn', l.store, s.id);

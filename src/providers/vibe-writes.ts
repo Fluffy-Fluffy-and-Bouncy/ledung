@@ -15,6 +15,8 @@ export interface VibeWrites {
   open: string[];
   /** What in them may not, there or not. */
   closed: string[];
+  /** Folders that are there and take nothing new: git's of its submodules' data, where one could be put in place before git fetches it. */
+  sealed: string[];
   /** The folder git keeps its worktrees' own data in: one can be added, none that is there changed or removed. */
   worktrees: string | null;
 }
@@ -27,14 +29,17 @@ export interface VibeWrites {
  */
 const SELF_RUN = ['.claude/settings.json', '.claude/settings.local.json', '.claude/hooks', '.mcp.json', '.codex', FLOW_FOLDER];
 
-/** Git's settings and hooks in its folder. `commondir` names another folder to take both from. */
-const GIT_OWN = ['config', 'config.worktree', 'hooks', 'commondir'];
+/**
+ * Git's settings and hooks in its folder. `commondir` names another folder to take both from; `remotes` and `branches` are
+ * the old places for a remote's address, still read: a push to a repository on this Mac runs that one's hooks.
+ */
+const GIT_OWN = ['config', 'config.worktree', 'hooks', 'commondir', 'remotes', 'branches'];
 
 /** What a commit and a new branch in a worktree change in the main clone's git folder. */
 const GIT_SHARED = ['worktrees', 'objects', 'refs', 'logs', 'packed-refs', 'packed-refs.lock', 'packed-refs.new'];
 
 /** The names in `closed` that repeat in every folder of a kind: vibeProfile writes them once for all of those folders. */
-export const CLOSED_NAMES: readonly string[] = [...SELF_RUN, 'HEAD', '.git', ...GIT_OWN];
+export const CLOSED_NAMES: readonly string[] = [...SELF_RUN, 'HEAD', '.git', ...GIT_OWN, 'modules'];
 /** And of the folders those are in. */
 export const CLOSED_ABOVE: readonly string[] = [...new Set(SELF_RUN.filter((f) => f.includes('/')).map((f) => f.split('/')[0]!))];
 
@@ -65,14 +70,15 @@ interface Named {
   files: string[];
   /** Those they include, there or not, now or on some branch only. */
   includes: string[];
-  /** The hooks folders they name. */
+  /** The hooks folders they name, and the template a new repository's hooks and settings are copied from. */
   hooks: string[];
 }
 
 /** What git's settings name, as `git config <args>` in `cwd` says it; `failed` when git can't read them. `top`: where the hooks run. */
 async function gitSays(cwd: string, args: readonly string[], top: string, home: string): Promise<Named | { failed: string }> {
   const r = await gitRead(cwd, [...args, '--list', '--show-origin', '-z']);
-  // Nothing said at all is not an answer: git may still obey what it holds.
+  // No git on this Mac obeys nothing; otherwise, nothing said at all is not an answer: git may still obey what it holds.
+  if (r.code === null && /\bENOENT\b/.test(r.stderr)) return { failed: r.stderr };
   if (r.code === null || r.truncated) throw new Error(notSaid(cwd, r.stderr));
   if (r.code !== 0) return { failed: r.stderr };
   const out: Named = { files: [], includes: [], hooks: [] };
@@ -85,7 +91,7 @@ async function gitSays(cwd: string, args: readonly string[], top: string, home: 
     const [key = '', ...value] = parts[i + 1]!.split('\n');
     out.files.push(file);
     if (/^include(if\..*)?\.path$/i.test(key)) out.includes.push(full(path.dirname(file), value.join('\n')));
-    if (key === 'core.hookspath' && value.join('\n')) out.hooks.push(full(top, value.join('\n')));
+    if (/^(core\.hookspath|init\.templatedir)$/.test(key) && value.join('\n')) out.hooks.push(full(top, value.join('\n')));
   }
   return out;
 }
@@ -96,16 +102,17 @@ const notSaid = (cwd: string, why: string) => `git did not say which settings an
  * The files git reads settings from in a repository, those they include, and the hooks folders they name, there or not.
  * Also what a file names that git reads only on another branch. Throws when git doesn't say, for the project's own
  * repository: a hooks folder in the project would then stay open unseen. For another one in it (`git` given) the files
- * are then read one by one: one git can't read is closed as it is, and so names nothing later either.
+ * are then read one by one: one git can't read is closed as it is, and so names nothing later either. With no repository
+ * (null) only the person's own settings count, asked for from outside every one; git that can't read those does nothing.
  */
-async function gitNamed(cwd: string, top: string, home: string, git?: { own: string; shared: string }): Promise<string[]> {
+async function gitNamed(cwd: string, top: string, home: string, git?: { own: string; shared: string } | null): Promise<string[]> {
   const all: Named = { files: [], includes: [], hooks: [] };
   const add = (n: Named) => { for (const k of ['files', 'includes', 'hooks'] as const) all[k].push(...n[k]); };
-  const said = await gitSays(top, [...(git ? ['--git-dir', git.own] : []), 'config'], top, home);
+  const said = await gitSays(git === null ? path.parse(top).root : top, [...(git ? ['--git-dir', git.own] : []), 'config'], top, home);
   const toRead: string[] = [];
   if (!('failed' in said)) add(said);
-  else if (!git) throw new Error(notSaid('this project', said.failed));
-  else toRead.push(path.join(git.shared, 'config'), path.join(git.own, 'config.worktree'));
+  else if (git === undefined) throw new Error(notSaid('this project', said.failed));
+  else if (git) toRead.push(path.join(git.shared, 'config'), path.join(git.own, 'config.worktree'));
   const read = new Set(all.files);
   toRead.push(...all.includes);
   for (let f = toRead.shift(); f !== undefined; f = toRead.shift()) {
@@ -119,7 +126,7 @@ async function gitNamed(cwd: string, top: string, home: string, git?: { own: str
     toRead.push(...more.includes);
   }
   const holds = (d: string) => nativeWithin(d, cwd);
-  for (const h of all.hooks) if (holds(h)) throw new Error(`its git hooks are kept in ${h}, which holds the project itself (git's core.hooksPath)`);
+  for (const h of all.hooks) if (holds(h)) throw new Error(`its git hooks are kept in ${h}, which holds the project itself (git's core.hooksPath or init.templateDir)`);
   return [
     ...all.files, ...all.includes,
     // Husky's folder is `_`, whose hooks run those beside it.
@@ -140,15 +147,19 @@ async function placesIn(cwd: string): Promise<{ tops: string[]; bare: string[]; 
   // Started for that folder, so it would wait for it (issue #840).
   await fs.answers(cwd);
   const names = ['.claude', '.mcp.json', '.codex', '.ledung', 'HEAD'].flatMap((n) => ['-o', '-iname', n]);
-  const r = await runCapped('/usr/bin/find', [`${cwd}/.`, '-iname', 'node_modules', '-prune', '-o', '(', '-iname', '.git', '-prune', ...names, ')', '-print0'], { cwd: '/', env: { LC_ALL: 'C' }, timeoutMs: FIND_MS, maxBytes: FIND_BYTES });
-  if (r.code === null || r.truncated) throw new Error(`Ledung could not search all of ${cwd} for git folders and settings in ${FIND_MS / 60_000} minutes`);
+  const r = await runCapped('/usr/bin/find', [`${cwd}/.`, '-iname', 'node_modules', '-prune', '-o', '(', '-iname', '.git', '-prune', ...names, ')', '-print0'], { cwd: '/', env: { LC_ALL: 'C' }, timeoutMs: FIND_MS, maxBytes: FIND_BYTES, maxErrorBytes: FIND_BYTES });
+  if (r.code === null || r.truncated || r.stderr.length >= FIND_BYTES) throw new Error(`Ledung could not search all of ${cwd} for git folders and settings in ${FIND_MS / 60_000} minutes`);
+  // One that went away meanwhile is no matter; anything else it says is a folder that would stay open unseen.
+  const errors = r.stderr.split('\n').filter((l) => l && !/^find: .+: (No such file or directory|Not a directory)$/.test(l)).map((l) => /^find: (.+): (?:Permission denied|Operation not permitted)$/.exec(l)?.[1] ?? l);
+  const lost = errors.find((l) => !l.startsWith('/'));
+  if (lost !== undefined) throw new Error(`Ledung could not search all of ${cwd} for git folders and settings (${lost.slice(0, 300)})`);
   const found = r.stdout.split('\0').filter(Boolean).map((f) => path.resolve(f));
   const at = (name: RegExp) => [...new Set(found.filter((f) => name.test(path.basename(f))).map((f) => path.dirname(f)))];
   return {
     tops: at(/^\.git$/i), settings: at(/^\.(claude|mcp\.json|codex|ledung)$/i),
     bare: at(/^HEAD$/i).filter((d) => isFolder(path.join(d, 'objects')) && isFolder(path.join(d, 'refs'))),
     // A folder nobody may read now can be opened by a command, with what is in it.
-    unread: [...r.stderr.matchAll(/^find: (.+): (?:Permission denied|Operation not permitted)$/gm)].map((m) => path.resolve(m[1]!)),
+    unread: errors.map((f) => path.resolve(f)),
   };
 }
 
@@ -175,6 +186,41 @@ async function gitFoldersIn(git: string, met = new Set<string>()): Promise<strin
   return out;
 }
 
+/** Where git keeps its submodules' data in this folder of its own: closed as a whole when there is none, else open only in what is there. */
+async function modulesIn(git: string): Promise<Pick<VibeWrites, 'closed' | 'sealed'>> {
+  const modules = path.join(git, 'modules');
+  if (!isFolder(modules)) return { closed: [modules], sealed: [] };
+  const sealed: string[] = [];
+  const look = async (d: string): Promise<void> => {
+    if (sealed.includes(d)) return;
+    sealed.push(d);
+    for (const e of await fs.promises.readdir(d, { withFileTypes: true })) {
+      const f = path.join(d, e.name);
+      // A submodule's name can have folders in it; a submodule's own data ends the search.
+      if (e.isDirectory() && !['HEAD', 'config'].some((n) => fs.existsSync(path.join(f, n)))) await look(f);
+    }
+  };
+  await look(modules);
+  return { closed: [], sealed };
+}
+
+/** What a repository's index may print: a line for each of its files. */
+const INDEX_BYTES = 256 * 1024 * 1024;
+
+/**
+ * The submodules git has in the index of the repository at `top`, checked out or not: each is a folder git works in when
+ * someone runs it at the top. None when git can't read that repository, and so can't work there either; for the project's
+ * own (`must`) it throws then.
+ */
+async function submodulesAt(top: string, must: boolean): Promise<string[]> {
+  const git = gitAt(top);
+  if (!git) return [];
+  const r = await gitRead(top, ['--git-dir', git.own, 'ls-files', '--stage', '-z', '--full-name', '--', ':/'], { maxBytes: INDEX_BYTES, timeoutMs: 60_000 });
+  if (r.code === null || r.truncated || (must && r.code !== 0)) throw new Error(`git did not say which submodules ${top} has${r.stderr.trim() ? ` (${r.stderr.trim().slice(0, 300)})` : ''}`);
+  if (r.code !== 0) return [];
+  return [...new Set(r.stdout.split('\0').filter((l) => l.startsWith('160000 ')).map((l) => path.join(top, l.slice(l.indexOf('\t') + 1))))];
+}
+
 /** Runs `f` on each, a few at a time. */
 async function each<T>(list: readonly T[], f: (x: T) => Promise<void>): Promise<void> {
   const left = [...list];
@@ -187,9 +233,27 @@ async function each<T>(list: readonly T[], f: (x: T) => Promise<void>): Promise<
  * itself, a worktree or a clone, stays open, as git could make none otherwise (Martin, 2026-12-26, Ledung question #3272:
  * "a — Leave new ones open, and say so").
  */
-async function closedElsewhere(cwd: string, git: { own: string; shared: string } | null, home: string): Promise<string[]> {
+async function closedElsewhere(cwd: string, git: { link: string; own: string; shared: string } | null, home: string): Promise<Pick<VibeWrites, 'closed' | 'sealed'>> {
   const { tops, bare, settings, unread } = await placesIn(cwd);
-  const closed = [...unread, ...[...tops, ...settings].flatMap((d) => [...SELF_RUN, 'HEAD'].map((f) => path.join(d, f)))];
+  const empty: string[] = [];
+  const met = new Set(tops);
+  const own = git && path.dirname(git.link);
+  for (let next = [...new Set([...tops, ...(own ? [own] : [])])]; next.length; ) {
+    const more: string[] = [];
+    await each(next, async (top) => {
+      for (const at of await submodulesAt(top, top === own)) {
+        if (met.has(at)) continue;
+        met.add(at);
+        // One the search leaves out, in `node_modules`; one with files and no `.git`; and one that isn't checked out, closed
+        // as a whole: nobody works in it, and what is put in it stays when git checks it out.
+        if (fs.existsSync(path.join(at, '.git'))) { tops.push(at); more.push(at); }
+        else empty.push(isFolder(at) && fs.readdirSync(at).length ? path.join(at, '.git') : at);
+      }
+    });
+    next = more;
+  }
+  const sealed: string[] = [];
+  const closed = [...unread, ...empty, ...[...tops, ...settings].flatMap((d) => [...SELF_RUN, 'HEAD'].map((f) => path.join(d, f)))];
   const repositories: { top: string; own: string }[] = bare.map((d) => ({ top: d, own: d }));
   for (const top of tops) {
     const at = gitAt(top);
@@ -200,12 +264,17 @@ async function closedElsewhere(cwd: string, git: { own: string; shared: string }
   const known = new Set(repositories.map((r) => r.own));
   const inside = new Set<string>();
   for (const g of new Set([...(git ? [git.shared] : []), ...repositories.map((r) => sharedOf(r.own))])) for (const f of await gitFoldersIn(g)) inside.add(f);
+  for (const d of new Set([...(git ? [git.own, git.shared] : []), ...inside, ...repositories.flatMap((r) => [r.own, sharedOf(r.own)])])) {
+    const m = await modulesIn(d);
+    closed.push(...m.closed);
+    sealed.push(...m.sealed);
+  }
   repositories.push(...[...inside].filter((f) => !known.has(f)).map((f) => ({ top: f, own: f })));
   await each(repositories, async ({ top, own }) => {
     const shared = sharedOf(own);
     closed.push(...[own, shared].flatMap((d) => GIT_OWN.map((f) => path.join(d, f))), ...await gitNamed(cwd, top, home, { own, shared }));
   });
-  return closed;
+  return { closed, sealed };
 }
 
 /** The temporary folders a command uses: the one it is told of, and `/tmp`, which zsh and many tools use whatever they are told. */
@@ -213,15 +282,30 @@ export const temporary = (home = os.homedir(), tmp = os.tmpdir()): string[] =>
   [...new Set([tmp, '/tmp'])].filter((d) => path.isAbsolute(d) && !nativeWithin(d, home));
 
 /**
- * Where a session in `cwd` may write. `named`: files of the person's own config that say what other sessions run, which may
+ * Whether the disk this folder is on, there or not yet, has macOS's own format, as the one macOS starts from always has. On
+ * another, a name can be written in ways the sandbox doesn't know for the same: in the older HFS+ one with an invisible
+ * letter in it, which made every closed file there.
+ */
+function onMacDisk(folder: string): boolean {
+  let at = path.resolve(folder);
+  while (!fs.existsSync(at) && path.dirname(at) !== at) at = path.dirname(at);
+  return process.platform !== 'darwin' || fs.diskTypeSync(at) === fs.diskTypeSync('/');
+}
+
+/**
+ * Where a session in `cwd` may write. `kept`: other folders in which a name is closed. `named`: files of the person's own config that say what other sessions run, which may
  * be in the project. Throws, in words that follow "because", when it can't be told or nothing would be left closed.
  */
-export async function vibeWrites(o: { cwd: string; named?: readonly string[]; home?: string; tmp?: string }): Promise<VibeWrites> {
+export async function vibeWrites(o: { cwd: string; named?: readonly string[]; kept?: readonly string[]; home?: string; tmp?: string }): Promise<VibeWrites> {
   const home = o.home ?? os.homedir();
   if (nativeWithin(o.cwd, home)) throw new Error('your whole home folder is in the project, and with it what your Mac starts by itself');
+  await fs.answers(o.cwd);
   const git = gitFolders(o.cwd);
+  const other = [o.cwd, ...(git ? [git.shared] : []), ...o.kept ?? []].find((d) => !onMacDisk(d));
+  if (other !== undefined) throw new Error(`${other} is on a disk that isn't in macOS's own format (APFS), where its sandbox can't keep a file closed by its name`);
   // From where the hooks run, for a hooks folder named from there.
-  const settings = git ? await gitNamed(o.cwd, path.dirname(git.link), home) : [];
+  const settings = await (git ? gitNamed(o.cwd, path.dirname(git.link), home) : gitNamed(o.cwd, path.resolve(o.cwd), home, null));
+  const elsewhere = await closedElsewhere(path.resolve(o.cwd), git, home);
   const closed = [
     ...SELF_RUN.map((f) => path.join(o.cwd, f)),
     // git takes a folder that has this file, `objects` and `refs` for a repository, with the settings in its `config`, once
@@ -232,11 +316,14 @@ export async function vibeWrites(o: { cwd: string; named?: readonly string[]; ho
     // The `.git` that is a file names the folder to take all of it from.
     ...(git && git.link !== git.own ? [git.link] : []),
     ...(git ? [git.own, git.shared].flatMap((d) => GIT_OWN.filter((f) => f !== 'commondir' || d === git.shared).map((f) => path.join(d, f))) : []),
-    ...settings, ...(o.named ?? []), ...await closedElsewhere(path.resolve(o.cwd), git, home),
+    // The person's own, which git takes up once they are there: the folder can be a link into the project.
+    path.join(home, '.gitconfig'), path.join(process.env.XDG_CONFIG_HOME || path.join(home, '.config'), 'git', 'config'),
+    ...settings, ...(o.named ?? []), ...elsewhere.closed,
   ];
   return {
     open: [o.cwd, ...temporary(home, o.tmp), ...(!git ? [] : git.own === git.shared ? [git.own] : GIT_SHARED.map((f) => path.join(git.shared, f)))],
     closed: [...new Set(closed.flatMap(linkedPaths))],
+    sealed: [...new Set(elsewhere.sealed.flatMap(linkedPaths))],
     worktrees: git && path.join(git.shared, 'worktrees'),
   };
 }
@@ -244,6 +331,6 @@ export async function vibeWrites(o: { cwd: string; named?: readonly string[]; ho
 /** What the agent is told of it, with its instructions. */
 export const VIBE_WRITES_TOLD = [
   "macOS's sandbox around this session decides where you and your commands can write: in the project folder, in the parts of its git data that commits and branches need, in `$HOME` (a folder of Ledung's for this project's commands, not the person's) and in the temporary folder.",
-  "- In the project these are closed: `.claude/settings.json`, `.claude/settings.local.json`, `.claude/hooks`, `.mcp.json`, `.codex`, `.ledung/workflow`, git's hooks and git's settings (`git config`, `git remote add`, `git push -u`, `git init`, `git submodule update`). So are the same files in the submodules, worktrees and other repositories that were in the project at the start, and folders that have them can't be moved or deleted. Push with `git push origin <branch>`. A new git worktree can only be inside the project folder, and can't be removed again from here.",
+  "- In the project these are closed: `.claude/settings.json`, `.claude/settings.local.json`, `.claude/hooks`, `.mcp.json`, `.codex`, `.ledung/workflow`, git's hooks and git's settings (`git config`, `git remote add`, `git push -u`, `git init`, `git submodule update`). So are the same files in the submodules, worktrees and other repositories that were in the project at the start, and the whole folder of a submodule that isn't checked out. Folders that have closed files can't be moved or deleted. Push with `git push origin <branch>`. A new git worktree can only be inside the project folder, and can't be removed again from here.",
   '- "Operation not permitted" is that sandbox. An approval doesn\'t change it, so don\'t try again or look for a way around it: say what you wanted to write and where, so the person can do it.',
 ].join('\n');

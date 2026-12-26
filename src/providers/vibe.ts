@@ -181,7 +181,8 @@ function filters(paths: readonly string[], names: readonly string[], whole: bool
   const out: string[] = [];
   const found = new Map<string, string[]>();
   for (const p of paths) {
-    const name = p.includes('*') ? undefined : names.find((n) => p.endsWith(`/${n}`) && p.length > n.length + 1);
+    // All that is in a folder, which has no name of its own.
+    const name = p.endsWith('/*') && !p.slice(0, -1).includes('*') ? '*' : p.includes('*') ? undefined : names.find((n) => p.endsWith(`/${n}`) && p.length > n.length + 1);
     if (name === undefined && (whole || p.includes('*'))) { out.push(one(p)); continue; }
     const folder = name === undefined ? p : p.slice(0, -name.length - 1);
     const its = found.get(folder) ?? [];
@@ -198,7 +199,7 @@ function filters(paths: readonly string[], names: readonly string[], whole: bool
   }
   for (const g of alike.values()) {
     if (g.folders.length === 1) out.push(...g.names.map((n) => one(`${g.folders[0]}${n}`)));
-    else out.push(`(require-all (require-any ${g.folders.map((f) => `(subpath ${quoted(f)})`).join(' ')}) (regex #"^${'/[^/]+'.repeat(g.depth)}(${g.names.map(escaped).join('|')})${whole ? '(/|$)' : '$'}"))`);
+    else out.push(`(require-all (require-any ${g.folders.map((f) => `(subpath ${quoted(f)})`).join(' ')}) (regex #"^${'/[^/]+'.repeat(g.depth)}(${g.names.map((n) => (n === '/*' ? '/[^/]+' : escaped(n))).join('|')})${whole ? '(/|$)' : '$'}"))`);
   }
   return out;
 }
@@ -262,7 +263,8 @@ export function vibeProfile(w: VibeWalls): string {
   const own = paths([w.folder, path.join(path.dirname(w.folder), '.agents')]);
   const fixed = paths([...w.fixed ?? [], ...w.writes.closed]);
   const worktrees = w.writes.worktrees ? paths([w.writes.worktrees]) : [];
-  const moved = [...new Set([...list, ...own, ...fixed].flatMap(foldersAbove))];
+  const sealed = paths(w.writes.sealed).map((d) => `${d}/*`);
+  const moved = [...new Set([...[...list, ...own, ...fixed, ...sealed].flatMap(foldersAbove), ...sealed])];
   return [
     '(version 1)',
     '(allow default)',
@@ -282,7 +284,8 @@ export function vibeProfile(w: VibeWalls): string {
     `(deny file-write* (regex #"${VIBE_TEMP}"))`,
     // The rules go by path: moving a folder above a denied file, or cloning it whole (clonefile), would give the file a
     // name no rule knows (the trial, Q5), and moving Vibe's folder away would make room for another. Nor can one that
-    // isn't there be made: a folder of the PATH that is missing could be put in place with its programs in it.
+    // isn't there be made: a folder of the PATH that is missing could be put in place with its programs in it. In a sealed
+    // folder that goes for every name.
     ...(moved.length ? [`(deny file-write-create file-write-unlink file-clone ${filters(moved, CLOSED_ABOVE, false).join(' ')})`] : []),
     // Git's data of each worktree names the folder its settings and hooks are in. `git worktree add` writes that once; one
     // that is there, which another session may work in, keeps it.
@@ -377,4 +380,4 @@ export async function inGitHistory(o: { profileFile: string; env: Record<string,
 }
 
 /** What the transcript says at a start about what this session's calls show and don't. */
-export const VIBE_WALLS_NOTE = "Vibe runs inside macOS's sandbox, which keeps Ledung's data folder, your sign-in files and this project's sensitive files unread. It writes only in this project, in the parts of its git data a commit needs, in the temporary folder and in folders of its own; in the project, the settings and hooks of Claude Code, Codex and git that are there at the start are closed; a git worktree or clone it makes itself has its own, which are not protected. macOS refuses everything else, also when you press Allow. It asks Ledung before it changes a file, runs a command or opens a page, and a sensitive command is held before Vibe asks. Commands it runs can't open apps, and they can read Vibe's own sign-in, which is in its home folder.";
+export const VIBE_WALLS_NOTE = "Vibe runs inside macOS's sandbox, which keeps Ledung's data folder, your sign-in files and this project's sensitive files unread. It writes only in this project, in the parts of its git data a commit needs, in the temporary folder and in folders of its own; in the project, the settings and hooks of Claude Code, Codex and git that are there at the start are closed. Those of a git repository it makes itself are not protected, whether in a new folder or in one that was already there: look before you use git in it. macOS refuses everything else, also when you press Allow. It asks Ledung before it changes a file, runs a command or opens a page, and a sensitive command is held before Vibe asks. Commands it runs can't open apps, and they can read Vibe's own sign-in, which is in its home folder.";

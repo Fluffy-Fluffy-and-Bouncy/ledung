@@ -32,7 +32,7 @@ import { HANG_MS, WAIT_MS } from './limits.ts';
 const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'ledung-vibe-')));
 after(() => removeTemp(base));
 /** A session that may write in these folders, with nothing in them closed. */
-const to = (...open: string[]): VibeWrites => ({ open, closed: [], worktrees: null });
+const to = (...open: string[]): VibeWrites => ({ open, closed: [], sealed: [], worktrees: null });
 const POSIX = { skip: process.platform === 'win32' && "Vibe's sessions don't run on Windows" };
 
 test('its settings ask before every tool, and switch off what starts work by itself or reaches past the project', () => {
@@ -402,6 +402,13 @@ test("macOS's services don't write for a command: not its preferences, nor a dis
     const profile = m.at('walls.sb');
     fs.writeFileSync(profile, fs.readFileSync(profile, 'utf8').replace('(deny file-mount)', ''));
     assert.equal(run(attach).status, 0, 'premise: without the rule it is attached');
+    // This one has the older format, where a name with an invisible letter in it is the same file: no session there, nor
+    // with its settings there.
+    fs.writeFileSync(path.join(over, '.mc\u200cp.json'), '');
+    assert.ok(fs.existsSync(path.join(over, '.mcp.json')), 'premise');
+    const why = (cwd: string, kept?: string[]) => vibeWrites({ cwd, kept, home: m.at('home'), tmp: m.at('tmp') }).then(() => 'started', (e: Error) => e.message);
+    assert.match(await why(over), /over is on a disk that isn't in macOS's own format/);
+    assert.match(await why(m.at('home/shop'), [path.join(over, 'not', 'yet')]), /not\/yet is on a disk that isn't in macOS's own format/);
   } finally {
     spawnSync('hdiutil', ['detach', '-quiet', '-force', over]);
   }
@@ -451,7 +458,7 @@ test('in the project, what Claude Code, Codex, git or Ledung run by themselves i
   // The same with nothing closed, so none failed for a reason of its own.
   for (const there of [true, false]) {
     const free = make(`free-${there}`, there);
-    const run = await free.session('home/shop', (w) => ({ ...w, closed: [], worktrees: null }), free.named);
+    const run = await free.session('home/shop', (w) => ({ ...w, closed: [], sealed: [], worktrees: null }), free.named);
     const again = keep(free.shop());
     for (const f of files) {
       for (const script of ways(f)) {
@@ -504,7 +511,7 @@ test('commits and branches work from a clone and from a worktree; git takes no s
     assert.equal(added.status, 0, added.stderr);
     assert.match(run('git worktree add -q ../outside -b outside').stderr, /not permitted/i);
     // The same without the rules for them.
-    const open = await m.session(cwd, (w) => ({ open: [...w.open, shared], closed: [], worktrees: null }));
+    const open = await m.session(cwd, (w) => ({ open: [...w.open, shared], closed: [], sealed: [], worktrees: null }));
     const again = keep(shared);
     for (const script of refused.filter((x) => !/--worktree|git g2/.test(x))) {
       const r = open(script);
@@ -522,7 +529,8 @@ function full(name: string) {
     m.git('.', 'clone', '-q', m.at('origin'), m.at(repo));
     if (inside) { add(repo, inside, 'deps/inner'); m.git(repo, 'commit', '-qm', 'a submodule'); }
   }
-  for (const at of ['libs/lib', 'libs/idle']) add('home/shop', 'lib', at);
+  for (const at of ['libs/lib', 'libs/idle', 'libs/never']) add('home/shop', 'lib', at);
+  add('home/shop', 'inner', 'node_modules/dep');
   m.git('home/shop', '-c', 'protocol.file.allow=always', 'submodule', '--quiet', 'update', '--init', '--recursive');
   const shop = (...p: string[]) => path.join('home/shop', ...p);
   const write = (f: string, text: string) => { fs.mkdirSync(path.dirname(m.at(shop(f))), { recursive: true }); fs.writeFileSync(m.at(shop(f)), text); };
@@ -533,11 +541,18 @@ function full(name: string) {
   m.git(shop(), 'worktree', 'add', '-q', m.at(shop('.claude/worktrees/w')), '-b', 'w');
   m.git(shop('.claude/worktrees/w'), '-c', 'protocol.file.allow=always', 'submodule', '--quiet', 'update', '--init', '--recursive');
   // One that git has and that isn't checked out now: nothing in the project's files leads to it.
-  for (const d of ['libs/idle', '.claude/worktrees/w/libs/idle']) { fs.rmSync(m.at(shop(d)), { recursive: true }); fs.mkdirSync(m.at(shop(d))); }
+  for (const d of ['libs/idle', '.claude/worktrees/w/libs/idle', 'libs/never', '.claude/worktrees/w/libs/never', '.claude/worktrees/w/libs/lib/deps/inner']) { fs.rmSync(m.at(shop(d)), { recursive: true }); fs.mkdirSync(m.at(shop(d))); }
+  // One git hasn't fetched yet, as a clone leaves it, in the worktree with a file of the person's in its folder.
+  for (const d of ['.git/modules/libs/never', '.git/worktrees/w/modules/libs/never']) fs.rmSync(m.at(shop(d)), { recursive: true });
+  write('.claude/worktrees/w/libs/never/kept', '');
+  write('node_modules/pkg/.mcp.json', '{}');
   m.git('.', 'clone', '-q', m.at('origin'), m.at(shop('vendor/tool')));
   m.git(shop('vendor/tool'), 'config', 'include.path', '../../tool.gitconfig');
   write('vendor/tool.gitconfig', '[includeIf "onbranch:later"]\n\tpath = later.gitconfig\n');
-  write('vendor/later.gitconfig', '[core]\n\thooksPath = later-hooks\n');
+  write('vendor/later.gitconfig', '[core]\n\thooksPath = later-hooks\n[include]\n\tpath = last.gitconfig\n');
+  write('vendor/last.gitconfig', '[include]\n\tpath = deepest.gitconfig\n');
+  write('vendor/deepest.gitconfig', '[user]\n\tname = x\n');
+  m.git(shop('vendor/tool'), 'worktree', 'add', '-q', m.at('home/tool-tree'), '-b', 'tree');
   m.git('.', 'clone', '-q', '--bare', m.at('origin'), m.at(shop('fixtures/remote.git')));
   // A worktree whose data is gone, and a repository whose settings git can't read, for a file they include.
   write('stale/.git', `gitdir: ${m.at(shop('.git/worktrees/gone'))}\n`);
@@ -557,10 +572,17 @@ test("what git, Claude Code and Codex obey elsewhere in the project is closed as
     ...[modules, `${modules}/modules/deps/inner`, `${own}/modules/libs/lib`].flatMap((d) => ['config', 'config.worktree', 'hooks/post-commit', 'commondir'].map((f) => `${d}/${f}`)),
     ...['.git/modules/libs/idle', '.git/modules/libs/idle/modules/deps/inner', `${own}/modules/libs/idle`].flatMap((d) => [`${d}/config`, `${d}/hooks/post-commit`]),
     'libs/lib/.git', 'libs/lib/deps/inner/.git', `${w}/libs/lib/.git`, 'libs/lib/.claude/settings.json',
+    // Those not checked out: their folders, and where git will look for their data, under any name.
+    'libs/idle/.git', 'libs/idle/deps/inner/.git', 'libs/never/.git', `${w}/libs/idle/.git`, `${w}/libs/never/.git`, `${w}/libs/lib/deps/inner/.git`,
+    ...['.git/modules/libs/never', '.git/modules/other', '.git/modules/libs/lib/modules/other', '.git/modules/libs/lib/modules/deps/inner/modules/other', `${own}/modules/libs/never`, 'vendor/tool/.git/modules/other'].map((d) => `${d}/config`),
+    // One among installed packages, which the search leaves out.
+    'node_modules/dep/.git', '.git/modules/node_modules/dep/config',
+    // The old places for a remote's address.
+    ...['.git', modules, 'vendor/tool/.git'].flatMap((d) => [`${d}/remotes/x`, `${d}/branches/x`]),
     // The worktree's.
     `${w}/.git`, `${own}/config.worktree`, `${w}/.claude/settings.json`, `${w}/.claude/settings.local.json`, `${w}/.claude/hooks/x.sh`, `${w}/.mcp.json`, `${w}/.codex/config.toml`, `${w}/.ledung/workflow/flow.json`, `${w}/.githooks/pre-commit`,
     // Another repository's, with the files its settings lead to, and one without a folder of files.
-    'vendor/tool/.git/config', 'vendor/tool/.git/hooks/post-commit', 'vendor/tool/.git/commondir', 'vendor/tool/.mcp.json', 'vendor/tool.gitconfig', 'vendor/later.gitconfig', 'vendor/tool/later-hooks/x',
+    'vendor/tool/.git/config', 'vendor/tool/.git/hooks/post-commit', 'vendor/tool/.git/commondir', 'vendor/tool/.mcp.json', 'vendor/tool.gitconfig', 'vendor/later.gitconfig', 'vendor/last.gitconfig', 'vendor/deepest.gitconfig', 'vendor/tool/later-hooks/x', 'vendor/tool/HEAD', 'vendor/tool/.git/worktrees/tool-tree/commondir',
     'fixtures/remote.git/config', 'fixtures/remote.git/hooks/post-receive',
     'stale/.git', '.git/worktrees/gone/config', '.git/worktrees/gone/commondir', 'broken/.git/config', 'parts/bad.gitconfig',
     // And a folder with settings of its own.
@@ -586,17 +608,20 @@ test("what git, Claude Code and Codex obey elsewhere in the project is closed as
     'git clone -q fixtures/remote.git cloned && git -C cloned config a.b c', `cd ${w} && git worktree add -q inside -b inside && echo "{}" > inside/.mcp.json`,
     ...['libs/lib', 'libs/lib/deps/inner', w, `${w}/libs/lib`, 'vendor/tool'].map((d) => `cd '${d}' && git switch -q -c work && echo 1 > n && git add n && git commit -qm more`),
     'git push -q fixtures/remote.git HEAD:refs/heads/pushed', 'git add libs/lib && git commit -qm bump', 'mkdir packages/other && echo "{}" > packages/other/.mcp.json', 'echo x > packages/app/other',
+    `echo x > ${w}/libs/never/kept`, 'echo x > node_modules/pkg/.mcp.json && rm -r node_modules/pkg',
   ]) { const r = run(script); assert.equal(r.status, 0, `${script}: ${r.stderr}`); }
   // Git writes a submodule's settings again at each update: the price of closing them.
-  assert.match(run('git submodule --quiet update').stderr, /could not write config file .*Operation not permitted/);
+  assert.match(run('git submodule --quiet update libs/lib').stderr, /could not write config file .*Operation not permitted/);
   // The same with nothing closed, so none was refused for a reason of its own.
   const free = full('elsewhere-free');
-  const open = await free.session('home/shop', (x) => ({ ...x, closed: [], worktrees: null }));
+  const open = await free.session('home/shop', (x) => ({ ...x, closed: [], sealed: [], worktrees: null }));
   const again = keep(free.at('home/shop'));
   for (const f of files) for (const script of ways(f).slice(0, 2)) {
+    if (open(script).status === 0) continue;
+    // One before it can be in its way.
+    again();
     const r = open(script);
     assert.equal(r.status, 0, `${script}, not closed: ${r.stderr}`);
-    again();
   }
 });
 
@@ -607,38 +632,57 @@ test("a plain git status runs nothing a command left in a submodule, a worktree 
   fs.writeFileSync(evil, `#!/bin/sh\necho ran > '${ran}'\n`, { mode: 0o755 });
   const app = 'home/shop/packages/app';
   const fake = "git init -q fake && git -C fake config core.fsmonitor \"$EVIL\"";
-  const ways: [cwd: string, script: string, status: string][] = [
+  const planted = (d: string) => `git init -q ${d} && git -C ${d} config core.fsmonitor "$EVIL" && git -C ${d} commit -q --allow-empty -m x`;
+  const update = (d: string) => ['-c', 'protocol.file.allow=always', 'submodule', 'update', '--init', d];
+  const ways: [cwd: string, script: string, status: string, args?: string[]][] = [
+    // A submodule that isn't checked out is in the index: git goes into its folder from the top.
+    ['home/shop', planted('libs/idle'), 'home/shop'],
+    ['home/shop', planted('.claude/worktrees/w/libs/idle'), 'home/shop/.claude/worktrees/w'],
+    // And takes up data that is there for one it hasn't fetched.
+    ['home/shop', `mkdir -p .git/modules/libs/never && ${planted('data')} && cp -R data/.git/. .git/modules/libs/never`, 'home/shop', update('libs/never')],
+    // A remote's address in its old place: a push to a repository on this Mac runs that one's hooks.
+    ['home/shop', 'mkdir -p .git/remotes && git init -q --bare up.git && cp "$EVIL" up.git/hooks/pre-receive && echo "URL: $PWD/up.git" > .git/remotes/up', 'home/shop', ['push', 'up', 'HEAD:refs/heads/x']],
     [app, 'git init -q && git config core.fsmonitor "$EVIL"', app],
     ['home/shop', 'git config --file .git/modules/libs/lib/config core.fsmonitor "$EVIL"', 'home/shop'],
     ['home/shop', `${fake} && echo "gitdir: $PWD/fake/.git" > .claude/worktrees/w/.git`, 'home/shop/.claude/worktrees/w'],
   ];
-  const status = (cwd: string) => { fs.rmSync(ran, { force: true }); spawnSync('git', ['status'], { cwd: m.at(cwd), encoding: 'utf8', env: { PATH: process.env.PATH, HOME: m.at('home'), ...GIT_ENV } }); return fs.existsSync(ran); };
-  for (const [cwd, script, at] of ways) {
+  const status = (cwd: string, args = ['status']) => { fs.rmSync(ran, { force: true }); spawnSync('git', args, { cwd: m.at(cwd), encoding: 'utf8', env: { PATH: process.env.PATH, HOME: m.at('home'), ...GIT_ENV } }); return fs.existsSync(ran); };
+  for (const [cwd, script, at, args] of ways) {
     assert.match((await m.session(cwd))(`EVIL='${evil}'; ${script}`).stderr, /not permitted|could not lock/i, script);
-    assert.equal(status(at), false, script);
+    assert.equal(status(at, args), false, script);
   }
   const run = await m.session(app);
   const r = run('echo 1 > n && git add n && git commit -qm below');
   assert.equal(r.status, 0, r.stderr);
   assert.equal(m.git('home/shop', 'log', '-1', '--format=%s'), 'below');
   // Without the rules each of them runs the program.
-  for (const [cwd, script, at] of ways) {
-    const open = await m.session(cwd, (x) => ({ ...x, closed: [], worktrees: null }));
-    assert.equal(open(`rm -rf fake; EVIL='${evil}'; ${script}`).status, 0, script);
-    assert.equal(status(at), true, `premise: ${script}`);
+  for (const [cwd, script, at, args] of ways) {
+    const open = await m.session(cwd, (x) => ({ ...x, closed: [], sealed: [], worktrees: null }));
+    assert.equal(open(`rm -rf fake data up.git; EVIL='${evil}'; ${script}`).status, 0, script);
+    assert.equal(status(at, args), true, `premise: ${script}`);
   }
 });
 
 test('hundreds of worktrees fit in what macOS takes as a profile, and each stays closed', DARWIN, async () => {
   const m = mac('many');
+  const LONG = `a-worktree-with-a-long-name${'-as-a-branch-can-have'.repeat(5)}`;
   for (let i = 0; i < 400; i++) {
-    const d = m.at('home/shop/.claude/worktrees', `a-worktree-with-a-long-name-${i}`);
+    const d = m.at('home/shop/.claude/worktrees', `${LONG}-${i}`);
     fs.mkdirSync(d, { recursive: true });
-    fs.writeFileSync(path.join(d, '.git'), `gitdir: ${m.at('home/shop/.git/worktrees', `a-worktree-with-a-long-name-${i}`)}\n`);
+    fs.writeFileSync(path.join(d, '.git'), `gitdir: ${m.at('home/shop/.git/worktrees', `${LONG}-${i}`)}\n`);
   }
   const run = await m.session('home/shop');
   assert.equal(run('echo x > ok').status, 0);
-  for (const i of [0, 399]) assert.match(run(`echo x > .claude/worktrees/a-worktree-with-a-long-name-${i}/.mcp.json`).stderr, /not permitted/);
+  for (const i of [0, 399]) assert.match(run(`echo x > .claude/worktrees/${LONG}-${i}/.mcp.json`).stderr, /not permitted/);
+  // The start check goes over all of them, though together they are longer than an argument may be.
+  const writes = await vibeWrites({ cwd: m.at('home/shop'), home: m.at('home'), tmp: m.at('tmp') });
+  const [folder, commandsHome, data, state] = [m.at('.vibe'), m.at('commands'), m.at('data'), m.at('state.json')];
+  fs.mkdirSync(data);
+  fs.writeFileSync(path.join(folder, 'config.toml'), '');
+  writeHookState(state, { rules: RULES, allowed: [], heldMessage: 'Held for the person.' });
+  fs.writeFileSync(m.at('walls.sb'), vibeProfile({ writes, denied: [data], readable: [], writable: [commandsHome], folder, commandsHome }));
+  await checkVibeWalls({ profileFile: m.at('walls.sb'), canary: canaryFile(data), secrets: [], folder, programs: [], outside: m.at('home'), closed: writes.closed, hookCommand: vibeHookCommand(process.execPath, vibeHookEntry()), env: vibeEnv(m.at('.'), commandsHome, state, { PATH: process.env.PATH }, base), cwd: m.at('home/shop') });
+  assert.ok(JSON.stringify(writes.closed).length > 1024 * 1024, 'premise');
 });
 
 test('where a session would be left open unseen, or could write in all of the home folder, it is refused in words', DARWIN, async () => {
@@ -661,6 +705,19 @@ test('where a session would be left open unseen, or could write in all of the ho
   } finally {
     fs.chmodSync(n.at('home/shop/shut'), 0o755);
   }
+  // However many there are; and one whose name can't be read from what the search says stops the start.
+  const shut = Array.from({ length: 80 }, (_, i) => n.at('home/shop', `${'é long name '.repeat(8)}${i}`));
+  for (const d of shut) fs.mkdirSync(d, { mode: 0 });
+  const odd = n.at('home/shop/two\nlines');
+  try {
+    const { closed } = await vibeWrites({ cwd: n.at('home/shop'), home: n.at('home'), tmp: n.at('tmp') });
+    assert.deepEqual(shut.filter((d) => !closed.includes(d)), []);
+    fs.mkdirSync(odd, { mode: 0 });
+    await assert.rejects(n.session('home/shop'), /could not search all of .*home\/shop for git folders and settings \(/);
+  } finally {
+    for (const d of [...shut, odd]) if (fs.existsSync(d)) fs.chmodSync(d, 0o755);
+  }
+  fs.rmdirSync(odd);
   n.git('home/shop/shut/repo', 'config', 'core.hooksPath', '../..');
   await assert.rejects(n.session('home/shop'), /its git hooks are kept in .*home\/shop, which holds the project itself/);
   // The person's own git settings count where they are a link into the project; and the project's, there or not.
@@ -671,6 +728,16 @@ test('where a session would be left open unseen, or could write in all of the ho
   const was = process.env.HOME;
   process.env.HOME = m.at('home');
   try {
+    // As does the folder a new repository's hooks are copied from, also where the project is no repository.
+    fs.writeFileSync(m.at('home/shop/my.gitconfig'), `[init]\n\ttemplateDir = ${m.at('home/shop/template')}\n[core]\n\thooksPath = ~/plain/hooks\n`);
+    fs.mkdirSync(m.at('home/plain'));
+    const of = async (cwd: string) => (await vibeWrites({ cwd: m.at(cwd), home: m.at('home'), tmp: m.at('tmp') })).closed;
+    assert.ok((await of('home/shop')).includes(m.at('home/shop/template')));
+    assert.ok((await of('home/plain')).includes(m.at('home/plain/hooks')));
+    // And settings git takes up once they are there, in a folder that is a link.
+    fs.mkdirSync(m.at('home/.config'));
+    fs.symlinkSync(m.at('home/shop/dot'), m.at('home/.config/git'));
+    assert.ok((await of('home/shop')).includes(m.at('home/shop/dot/config')));
     const { closed } = await vibeWrites({ cwd: m.at('home/shop'), home: m.at('home'), tmp: m.at('tmp') });
     assert.ok(closed.includes(m.at('home/shop/my.gitconfig')) && closed.includes(m.at('home/shop/.git/config')), closed.join(' '));
   } finally {
