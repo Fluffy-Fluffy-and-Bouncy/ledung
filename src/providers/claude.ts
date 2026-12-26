@@ -110,7 +110,6 @@ export class ClaudeConnection implements AgentConnection {
 
 export const claudeProvider: AgentProvider<ClaudeExtra, ClaudeConnection> = {
   id: 'claude',
-  capabilities: { profiles: true, skills: true, remoteControl: true, mcpStatus: true, awayMode: true, lockdownB: true, docker: true, permissionModes: true },
   async start(start: AgentStart, extra: ClaudeExtra): Promise<ClaudeConnection> {
     const options = await claudeOptions(start, extra);
     return new ClaudeConnection((extra.query ?? query)({ prompt: claudePrompts(start.prompts), options }));

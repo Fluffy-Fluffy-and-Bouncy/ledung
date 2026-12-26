@@ -13,7 +13,7 @@ import { ChatImageError, type ChatImages } from './chat-images.ts';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { boardConfig, DEFAULT_USER_NAME, parseProject, workflowsOf } from '../config.ts';
+import { boardConfig, configPath, DEFAULT_USER_NAME, parseProject, workflowsOf } from '../config.ts';
 import { checkFolder, chosenWorkflow, projectWorkflow, withProfilesWarning, type WorkflowCheck } from './workflow.ts';
 import { backToShared, findFlow, flowInstructions, flowPlaces, readFlows, readFlowView, saveFlowFiles, workflowPlace, type FlowPlace } from './flow-files.ts';
 import { originInfo } from './flow-origin.ts';
@@ -101,7 +101,7 @@ import { standInRoot } from '../gh/install.ts';
 import { Outbox } from './outbox.ts';
 import { validateSensitive } from './sensitive.ts';
 import { idleReason, idleStopBlocker, quiet, type IdleState } from './idle.ts';
-import { chooseProfile, FULL_PROFILE, pluginIdsIn, profileByName, profileNames, type Profile } from './profiles.ts';
+import { chooseProfile, FULL_PROFILE, pluginIdsIn, profileByName, profileNames, settingsFilePath, type Profile } from './profiles.ts';
 import { Boards } from '../board/boards.ts';
 import {
   BOARD_FILE_PREFIX, evidenceKindOrThrow, MAX_IMAGE_BYTES as EVIDENCE_IMAGE_MAX_BYTES, MAX_TEXT_BYTES as EVIDENCE_TEXT_MAX_BYTES, readLinkOutgoing, readQuestionEvidence,
@@ -123,7 +123,7 @@ import { MacroList } from './macro-list.ts';
 import { holdingStop, liftKey, nextReset, stopStates, validStop, windowName, type LiftedStops, type UsageStops } from '../usage/stops.ts';
 import type { AgentsCheckView, ClaudeCheckView, ClaudeCodeView, CodexCheckView, ClaudeUpdateStatus, ConfigStatus, HeldFolder, ProfilesView, ProjectSkillsView, SignInCommands, SkillListView, UsageStopInfo } from '../shared/protocol.ts';
 import { canOpenTerminal } from '../platform/open-terminal.ts';
-import { effectiveProfiles, readWorkflowProfiles, type EffectiveProfiles } from './workflow-profiles.ts';
+import { effectiveProfiles, profilesFilePath, readWorkflowProfiles, type EffectiveProfiles } from './workflow-profiles.ts';
 import { SkillChoicesSetting, skillsFromFiles, type SkillChoices } from './skills.ts';
 import { ProjectSkillSourceSetting, projectSkills, sessionSkillSource, skillSourceSummary, type ProjectSkillSource } from './project-skills.ts';
 import { exercisedLine } from '../platform/exercised.ts';
@@ -139,10 +139,12 @@ import { RunStore } from './run-store.ts';
 import type { FlowRun } from '../shared/flow-run.ts';
 import type { RunBlock, SessionStatus } from '../shared/protocol.ts';
 import { conversationId, type CodexModelInfo, type CodexStatus, type ProviderId } from '../shared/protocol.ts';
-import { AGENTS, agentName, agentOn, DEFAULT_AGENT, PROVIDER_IDS, type AgentDef } from '../shared/agents.ts';
+import { AGENTS, agentById, agentCan, agentName, agentOn, DEFAULT_AGENT, isDefaultAgent, PROVIDER_IDS, unknownAgent, type AgentDef } from '../shared/agents.ts';
 import { codexEnv, findCodex, signedIn as codexSignedIn } from '../runners/codex-job.ts';
 import { codexVersion, codexVersionProblem, readCodexVersion } from '../providers/codex.ts';
 import { codexHomeOf, codexUserConfig, userConfigRefusal } from '../providers/codex-profile.ts';
+import { acpAgent } from '../providers/acp-agents.ts';
+import { vibeHome } from '../providers/vibe.ts';
 import { CODEX_NEWEST } from '../providers/codex-versions.ts';
 import { stepsText } from '../shared/setup-steps.ts';
 import { usageAccount } from '../usage/recorder.ts';
@@ -1131,6 +1133,8 @@ export class SessionManager {
     if (changed.includes('claudeExecutable')) void this.checkClaude().catch(() => undefined);
     this.publish({ type: 'projects', projects: this.projects() });
     this.publish({ type: 'chats', chats: this.chats() });
+    // The agents switched on, which the page's menus offer (issue #844).
+    if (changed.includes('vibe')) this.publishHelper();
   }
 
   configStatus(): ConfigStatus | undefined {
@@ -1748,6 +1752,12 @@ export class SessionManager {
       ended: () => this.outbox.sessionEnded(info.id),
       // Codex jobs (issue #573), read at each call so a config change counts at once; never for the Ledung Helper.
       codex: helper ? null : { settings: () => this.codexSettings(), lockedFolders: () => this.lockedFoldersBesides(project.name) },
+      vibe: helper ? null : {
+        settings: () => this.config.vibe, lockedFolders: () => this.lockedFoldersBesides(project.name),
+        programs: () => [this.config.claudeExecutable, this.codexSettings().program].filter((p): p is string => !!p && path.isAbsolute(p)),
+        // Another project's folder can be inside this one's.
+        settingsFiles: () => [...new Set([project, ...this.projectStore.list().map((p) => p.config)].flatMap((p) => this.settingsFilesOf(p)))],
+      },
       // The browser in the side panel (issue #749): none for the Helper or a locked project (lockdown A or B, design
       // choice 6); a lockdown set since the start is refused at each call.
       browser: helper || !this.desktopBrowser || isLocked(project) ? null : this.browserFor(info.id, project.name, this.desktopBrowser),
@@ -2396,6 +2406,14 @@ export class SessionManager {
       models: { codex: this.codexAccounts.models().map((m) => m.id) },
       container: project.runner === 'docker',
     };
+  }
+
+  /** Files that may be in a project and say what its other sessions run: Ledung's config, its workflow's profiles and the settings files those name. */
+  private settingsFilesOf(project: ProjectConfig): string[] {
+    const workflow = chosenWorkflow(workflowsOf(this.config), project);
+    const at = project.runner === 'local' ? project.path : null;
+    const profiles = Object.values(this.profilesFor(project).profiles).flatMap((p) => (p.settingsFile && at ? [path.join(at, settingsFilePath(p.settingsFile))] : []));
+    return [configPath(), ...(workflow ? [profilesFilePath(workflow)].filter((f): f is string => f !== null) : []), ...profiles];
   }
 
   /**
@@ -3924,6 +3942,7 @@ export class SessionManager {
       if (!c.account) return 'no Codex account added yet';
       return `Codex account added, ${c.signedIn === true ? 'signed in' : c.signedIn === false ? 'not signed in' : 'sign-in not checked yet'}`;
     }
+    if (id === 'vibe') return `its home folder is ${vibeHome(this.config.vibe, userDataDir())}; whether it is signed in shows when a session starts`;
     return null;
   }
 
@@ -4786,14 +4805,19 @@ export class SessionManager {
   /** `provider` 'codex': a chat on Codex (issue #612); left out, Claude Code. */
   async startChat(opts: { folder?: string; model?: string; effort?: unknown; profile?: string; permissionMode?: PermissionMode; account?: unknown; text?: string; provider?: ProviderId } = {}): Promise<SessionInfo> {
     if (opts.permissionMode !== undefined && !PERMISSION_MODES.includes(opts.permissionMode)) throw new UserError(`Unknown permission mode "${opts.permissionMode}".`);
-    const codex = opts.provider === 'codex';
+    const agent = opts.provider ?? DEFAULT_AGENT;
+    if (!agentById(agent)) throw new UserError(unknownAgent(agent));
+    const claude = isDefaultAgent(agent);
+    const name = agentName(agent);
+    // Tried as a project's worker only (issue #844).
+    if (acpAgent(agent)) throw new UserError(`A chat can't run on ${name} yet: it runs a project's sessions.`);
     // What a Codex session can't take, refused before anything is made, as a project's Codex session is (start).
-    if (codex && opts.model && (MODEL_CHOICES as readonly string[]).includes(opts.model)) throw new UserError(`"${opts.model}" is a Claude model; a Codex chat takes one of Codex's models, or none for Codex's default.`);
-    if (codex && opts.permissionMode && opts.permissionMode !== 'default') throw new UserError('A Codex chat has no permission modes: every command and file change it makes is asked.');
-    if (codex && opts.account !== undefined && opts.account !== null && opts.account !== '' && opts.account !== DEFAULT_ACCOUNT) throw new UserError('A Codex chat signs in with the Codex account, not a Claude one.');
+    if (!claude && opts.model && (MODEL_CHOICES as readonly string[]).includes(opts.model)) throw new UserError(`"${opts.model}" is a Claude model; a ${name} chat takes one of ${name}'s models, or none for ${name}'s default.`);
+    if (!agentCan(agent).permissionModes && opts.permissionMode && opts.permissionMode !== 'default') throw new UserError(`A ${name} chat has no permission modes: every command and file change it makes is asked.`);
+    if (!claude && opts.account !== undefined && opts.account !== null && opts.account !== '' && opts.account !== DEFAULT_ACCOUNT) throw new UserError(`A ${name} chat signs in with the ${name} account, not a Claude one.`);
     const effort = chosenEffort(opts.effort);
     // A Claude account is Claude Code's: a Codex chat signs in with the computer's Codex account.
-    const account = codex ? null : this.chatAccount(opts.account);
+    const account = claude ? this.chatAccount(opts.account) : null;
     const workDir = this.chatFolder(opts.folder);
     let profile: string;
     try {
@@ -4813,12 +4837,12 @@ export class SessionManager {
     const info = this.store.createSession({
       id: randomUUID(), project: CHATS, runner: 'local', role: 'session', title: 'New chat', parentId: null,
       // A Codex chat has no permission modes: every command and file change is asked (as a Codex session's, #579).
-      permissionMode: codex ? 'default' : opts.permissionMode ?? project.permissionMode ?? 'auto', requestedModel: opts.model?.trim() || null, requestedEffort: effort, profile, workDir,
-      ...(codex ? { provider: 'codex' as const } : {}),
+      permissionMode: agentCan(agent).permissionModes ? opts.permissionMode ?? project.permissionMode ?? 'auto' : 'default', requestedModel: opts.model?.trim() || null, requestedEffort: effort, profile, workDir,
+      ...(claude ? {} : { provider: agent }),
     });
     if (project.account) this.store.updateSession(info.id, { account: project.account });
     // Picked in New chat, the computer's own login included: it keeps it when Settings' account for chats changes (#395).
-    if (opts.account !== undefined && !codex) this.store.updateSession(info.id, { accountChosen: true });
+    if (opts.account !== undefined && claude) this.store.updateSession(info.id, { accountChosen: true });
     this.publish({ type: 'session', session: info });
     const session = new Session({ info, ...this.sessionOptions(project, info) });
     this.noteLaunch(project, info);
@@ -4913,18 +4937,22 @@ export class SessionManager {
     // workflow block's session on the agent the run gives it, its block's or the project's (#751).
     const projectAgent = opts.role !== 'manager' && !opts.runBlock ? project.agent : undefined;
     if (projectAgent !== undefined && !(PROVIDER_IDS as readonly string[]).includes(projectAgent)) throw new UserError(`The project "${project.name}" runs its workers on "${projectAgent}", an agent this Ledung doesn't know; change it in the Ledung Helper (set_project_basics agent).`);
-    const provider = opts.provider ?? (projectAgent as ProviderId | undefined) ?? 'claude';
+    const provider = opts.provider ?? (projectAgent as ProviderId | undefined) ?? DEFAULT_AGENT;
+    if (!agentById(provider)) throw new UserError(unknownAgent(provider));
+    const can = agentCan(provider);
+    const agent = agentName(provider);
     // A refusal below for a session the project made Codex says so (code review minor 2).
-    const why = opts.provider === undefined && projectAgent !== undefined && provider !== 'claude' ? ` (The project "${project.name}" runs its workers on ${agentName(provider)}; give provider "claude" for a Claude Code session.)` : '';
+    const why = opts.provider === undefined && projectAgent !== undefined && !isDefaultAgent(provider) ? ` (The project "${project.name}" runs its workers on ${agentName(provider)}; give provider "claude" for a Claude Code session.)` : '';
     // What a Codex session can't be in v1 (research for #56 §3.3) is refused here, with nothing made; the rest (Codex
     // switched off, not found, not signed in) is the session's own start, which says so in its chat.
     // A manager may run on Codex (#606). The Ledung Helper is not started here (its own start makes it, on Claude Code);
     // a Codex Helper is refused in the session's start (codexPreflight).
-    if (provider === 'codex' && project.runner === 'docker') throw new UserError(`Codex sessions do not run in a container project yet.${why}`);
+    if (opts.role === 'manager' && !can.managers) throw new UserError(`${agent} can't be a manager yet. It can run a manager's sessions.`);
+    if (!can.docker && project.runner === 'docker') throw new UserError(`${agent} sessions do not run in a container project yet.${why}`);
     // Claude Code's model names and permission modes are its own (issue #580). A profile is taken: a Codex session gets
     // its MCP servers, each tool asked (issue #610).
-    if (provider === 'codex' && opts.model && (MODEL_CHOICES as readonly string[]).includes(opts.model)) throw new UserError(`"${opts.model}" is a Claude model; a Codex session takes one of Codex's models, or none for Codex's default.${why}`);
-    if (provider === 'codex' && opts.permissionMode && opts.permissionMode !== 'default') throw new UserError(`A Codex session has no permission modes: every command and file change it makes is asked.${why}`);
+    if (!isDefaultAgent(provider) && opts.model && (MODEL_CHOICES as readonly string[]).includes(opts.model)) throw new UserError(`"${opts.model}" is a Claude model; a ${agent} session takes one of ${agent}'s models, or none for ${agent}'s default.${why}`);
+    if (!can.permissionModes && opts.permissionMode && opts.permissionMode !== 'default') throw new UserError(`A ${agent} session has no permission modes: every command and file change it makes is asked.${why}`);
     const effort = chosenEffort(opts.effort);
     // Managers work in the project folder, so the project keeps one place for its manager.
     if (opts.cwd !== undefined && opts.role === 'manager') throw new UserError('A manager always works in the project folder.');
@@ -5927,6 +5955,8 @@ ${firstMessage}`);
     if (info?.provider === 'codex') {
       const offered = this.codexAccounts.models().map((m) => m.id);
       if (model !== null && !offered.includes(model as string)) throw new UserError(offered.length ? `Choose one of Codex's models (${offered.join(', ')}) or Codex's default.` : "Codex's models are not known yet: they come with a Codex session's start.");
+    } else if (info && !isDefaultAgent(info.provider)) {
+      throw new UserError(`Ledung doesn't know the models of ${agentName(info.provider!)}, so it can't change this session's.`);
     } else if (model !== null && !MODEL_CHOICES.includes(model as ModelChoice)) throw new UserError(`Choose ${MODEL_CHOICES.join(', ')} or the project's default.`);
     const chosen = model as string | null;
     if (!info) throw new UserError('No such session.');
@@ -5959,11 +5989,15 @@ ${firstMessage}`);
     const info = this.store.getSession(id);
     if (!info) throw new UserError('No such session.');
     if (info.status === 'stopping') throw new UserError('The session is stopping; change its effort once it has ended.');
+    if (!agentById(info.provider ?? DEFAULT_AGENT)) throw new UserError(unknownAgent(info.provider!));
     // Codex has no "max" (CODEX_EFFORTS, issue #580): it would be left out, and the session run on another level unsaid.
     if (info.provider === 'codex' && chosen === 'max') throw new UserError('Codex has no "max" effort; choose low, medium, high or xhigh.');
     // And only one its model takes (self-check finding 3): the list model/list gave, when the model is in it.
     const codexModel = info.provider === 'codex' ? this.codexAccounts.models().find((m) => m.id === (info.requestedModel ?? info.model)) : undefined;
     if (codexModel && chosen && codexModel.efforts.length && !codexModel.efforts.includes(chosen)) throw new UserError(`${codexModel.name} takes ${codexModel.efforts.join(', ')}.`);
+    // An ACP agent's levels are its own (issue #844): one it lacks would be left out unsaid.
+    const acp = acpAgent(info.provider ?? DEFAULT_AGENT);
+    if (acp && chosen && !acp.efforts[chosen]) throw new UserError(`${acp.name} has no "${chosen}" effort; choose ${Object.keys(acp.efforts).join(', ') || 'none'}.`);
     const live = this.live.get(id);
     if (live && info.status !== 'ended') {
       try {
@@ -5987,7 +6021,8 @@ ${firstMessage}`);
     if (this.store.getSession(id)?.project === HELPER) throw new UserError('The Ledung Helper always runs in Ask.');
     // Codex has no permission modes (its provider's permissionModes: false): every approval comes to Ledung, so a
     // mode would be recorded and change nothing (code review of #588, finding 2).
-    if (this.store.getSession(id)?.provider === 'codex') throw new UserError('A Codex session has no permission modes: every command and file change it makes is asked.');
+    const asked = this.store.getSession(id);
+    if (asked && !agentCan(asked.provider).permissionModes) throw new UserError(`A ${agentName(asked.provider!)} session has no permission modes: every command and file change it makes is asked.`);
     try {
       await this.liveSession(id).setPermissionMode(mode as PermissionMode, 'user');
     } catch (e) {
@@ -6247,7 +6282,7 @@ ${firstMessage}`);
     if (q.aboutRequest || q.details?.refusal || q.details?.order || askedOrders(q.details)) return 'Ask about this is for questions a session wrote; Ledung wrote this one.';
     const info = this.store.getSession(asker.sessionId);
     if (!info) return 'The session that asked is gone, so there is nothing to fork.';
-    if (info.provider === 'codex') return 'Ask about this needs Claude Code; this question came from a Codex session.';
+    if (!agentCan(info.provider).sideChat) return `Ask about this needs Claude Code; this question came from a ${agentName(info.provider!)} session.`;
     if (info.project === HELPER) return 'Ask about this is for questions a session wrote; the Ledung Helper asks in its own chat.';
     return null;
   }
@@ -6301,9 +6336,9 @@ ${firstMessage}`);
       facts: {
         sessionId: info.id, project: info.project, role: info.role,
         team: info.role === 'manager' ? info.id : this.management.managerOf(info.id)?.id ?? null,
-        // What runs here is always Claude Code on the project's Claude login, even for a Codex session's prompt
+        // What runs here is always Claude Code on the project's Claude login, even for another agent's session's prompt
         // (issue #730 review 1): its usage is that account's, never Codex's.
-        branch: info.branch, account: info.provider === 'codex' ? project.account ?? 'default' : usageAccount(info),
+        branch: info.branch, account: isDefaultAgent(info.provider) ? usageAccount(info) : project.account ?? 'default',
       },
       contextTokens: info.contextTokens,
     };

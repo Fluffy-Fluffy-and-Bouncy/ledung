@@ -3,7 +3,7 @@
 // Used live by each session and, for sessions from before step 5, over the stored history.
 import os from 'node:os';
 import { callCost } from './pricing.ts';
-import { CODEX_ACCOUNT } from '../shared/protocol.ts';
+import { agentAccount, CODEX_ACCOUNT } from '../shared/agents.ts';
 
 // 'side-chat': a side chat on one of its questions (issue #575), recorded under the session that asked.
 export type Trigger = 'user' | 'answer' | 'manager' | 'ledung' | 'side-chat' | 'unknown';
@@ -66,15 +66,15 @@ export interface LimitRecord {
 
 const MACHINE = os.hostname();
 
-/** The Codex account's name (shared/protocol.ts), kept here for the usage code that imports it. */
+/** The Codex account's name (shared/agents.ts), kept here for the usage code that imports it. */
 export { CODEX_ACCOUNT };
 
 /**
- * The account a session's usage, limits and usage stops are under (issue #580): a Codex session's is the Codex
- * account, whatever Claude account its project has; any other session's is its Claude account.
+ * The account a session's usage, limits and usage stops are under (issue #580): a Claude Code session's is its Claude
+ * account; any other agent's is that agent's own (a Codex session's the Codex account), whatever its project has.
  */
 export function usageAccount(info: { provider?: string; account?: string | null }): string {
-  return info.provider === 'codex' ? CODEX_ACCOUNT : info.account ?? 'default';
+  return agentAccount(info.provider) ?? info.account ?? 'default';
 }
 
 /**
@@ -189,6 +189,25 @@ export class UsageRecorder {
     };
   }
 
+  /**
+   * One turn of an ACP agent's (issue #844): the protocol counts tokens per turn, not per model call. Known by the
+   * request it answers, so a line the host replays is the same record. No price: a plan's turns cost the plan.
+   */
+  private acpTurn(m: any, at: number, facts: SessionFacts): { usage?: UsageRecord } {
+    const n = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : 0);
+    const cacheRead = n(m.usage?.cachedReadTokens);
+    const cacheWrite = n(m.usage?.cachedWriteTokens);
+    const t = { input: Math.max(0, n(m.usage?.inputTokens) - cacheRead - cacheWrite), output: n(m.usage?.outputTokens), cacheRead, cacheWrite };
+    if (!t.input && !t.output && !t.cacheRead && !t.cacheWrite) return {};
+    return {
+      usage: {
+        sessionId: facts.sessionId, messageId: String(m.id), at, model: `${m.model ?? this.initModel ?? 'default'}`, ...t, thinking: n(m.usage?.thoughtTokens) || null, cost: null,
+        project: facts.project, role: facts.role, team: facts.team, subagent: null, branch: facts.branch,
+        account: facts.account ?? 'default', trigger: this.trigger, machine: MACHINE, kind: 'call',
+      },
+    };
+  }
+
   /** What started the current turn. */
   get currentTrigger(): Trigger {
     return this.trigger;
@@ -236,6 +255,16 @@ export class UsageRecorder {
       return limits.length ? { limits } : {};
     }
     if (m?.type === 'codex_usage') return this.codexCall(m, at, facts);
+    // An ACP agent's (issue #844, acp-messages.ts): a turn's tokens, how full its context is, and its plan's windows.
+    if (m?.type === 'acp_usage') return this.acpTurn(m, at, facts);
+    if (m?.type === 'acp_context') return { context: { tokens: m.used, ...(m.size ? { window: m.size } : {}) } };
+    if (m?.type === 'acp_limits') {
+      const limits = (m.windows as { name: string; percent: number; resetsAt: number | null }[]).map((w): LimitRecord => ({
+        account: facts.account ?? 'default', at, kind: w.name === 'week' ? 'seven_day' : w.name, status: w.percent >= 100 ? 'rejected' : 'allowed',
+        utilization: Math.max(0, w.percent) / 100, resetsAt: w.resetsAt, data: w,
+      }));
+      return limits.length ? { limits } : {};
+    }
     if (m?.type === 'result') {
       const window = this.sessionWindow(m.modelUsage);
       return window ? { context: { tokens: -1, window } } : {};

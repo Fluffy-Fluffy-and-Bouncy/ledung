@@ -107,6 +107,11 @@ export interface MatchOptions {
    * PowerShell, whose quotes and heredocs differ. No text in it then counts as only written to a file (issue #813).
    */
   unknownShell?: boolean;
+  /**
+   * Ledung's data folder and the person's home, for a check in a process whose HOME is another (an ACP agent's hook,
+   * issue #844): worked out there, it would be a folder that isn't Ledung's. Left out: this process's own.
+   */
+  dataFolder?: { dir: string; home: string };
 }
 
 /**
@@ -135,7 +140,7 @@ export function matchSensitive(
     : null;
   // Ledung's own data folder is the person's in every project, whatever the lists say (Martin, 2026-11-12,
   // Ledung question #2056; Project-Ledung#473).
-  const own = ownDataFolder();
+  const own = options.dataFolder ? dataFolderPattern(options.dataFolder) : ownDataFolder();
   // The command as written too, heredoc text included: a part-quoted path (`~/Library/"Application Support"/…`) is
   // whole only there, and asking for a note that names the folder costs less than missing a read.
   const texts = [...(read ? [input.command as string, ...read.lines, ...read.paths] : []), ...filePaths(input)];

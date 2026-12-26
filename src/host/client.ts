@@ -114,8 +114,11 @@ export function hostReachable(pipe: string, timeoutMs = 1500): Promise<boolean> 
 }
 
 export interface ConnectionHandlers {
-  /** A numbered line from Claude Code. Return once it is stored; it is then acknowledged to the host. */
-  onLine(seq: number, at: number, json: string): void;
+  /**
+   * A numbered line from the agent. Return once it is stored; it is then acknowledged to the host. false: nothing of it
+   * is stored yet (a piece of a message still being said, issue #844), so the host keeps it.
+   */
+  onLine(seq: number, at: number, json: string): unknown;
   onStderr(text: string): void;
 }
 
@@ -292,9 +295,10 @@ export class HostConnection extends EventEmitter {
     const json = text.slice(tab2 + 1);
     // Lines up to lastSeq are already stored; only re-sent waiting requests arrive like that.
     if (seq > this.lastSeq) {
-      this.handlers.onLine(seq, Number(text.slice(tab1 + 1, tab2)), json);
+      const handled = this.handlers.onLine(seq, Number(text.slice(tab1 + 1, tab2)), json);
       this.lastSeq = seq;
-      this.socket?.write(`#ack ${seq}\n`);
+      // Not acknowledged while nothing is stored of it (issue #844): the host then keeps it for the next Ledung.
+      if (handled !== false) this.socket?.write(`#ack ${seq}\n`);
     }
     this.stdout.write(json + '\n');
   }

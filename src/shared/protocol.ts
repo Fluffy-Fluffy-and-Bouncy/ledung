@@ -133,7 +133,7 @@ export type Priority = 'normal' | 'high' | 'critical';
 export const PRIORITIES: readonly Priority[] = ['normal', 'high', 'critical'];
 
 /** The agents a session can run (issue #578): Claude Code, and OpenAI's Codex (#579); the list is shared/agents.ts (#598). */
-import type { ProviderId } from './agents.ts';
+import { isDefaultAgent, type ProviderId } from './agents.ts';
 export type { ProviderId };
 
 /** A model Codex offers (its model/list, issue #580): the page's model and effort lists for a Codex session. */
@@ -146,12 +146,7 @@ export interface CodexModelInfo {
   defaultEffort: string | null;
 }
 
-/**
- * The account a Codex job's and a Codex session's usage and limits are recorded under (issues #573, #580): never a
- * Claude account's, so no Claude plan counts it; the space and brackets keep it from ever being a Claude account's
- * name (ACCOUNT_NAME).
- */
-export const CODEX_ACCOUNT = 'Codex (OpenAI)';
+export { CODEX_ACCOUNT } from './agents.ts';
 
 /** Codex on this computer, for Settings and the start of a session (issue #580). */
 export interface CodexStatus {
@@ -174,7 +169,8 @@ export interface CodexStatus {
  * has started (issue #579). Null: not started yet.
  */
 export function conversationId(info: Pick<SessionInfo, 'claudeSessionId' | 'provider' | 'threadId'>): string | null {
-  return info.provider === 'codex' ? info.threadId ?? null : info.claudeSessionId;
+  // Only Claude Code's own id is a Claude session id; any other agent's is its thread (issue #844).
+  return isDefaultAgent(info.provider) ? info.claudeSessionId : info.threadId ?? null;
 }
 
 export interface SessionInfo {

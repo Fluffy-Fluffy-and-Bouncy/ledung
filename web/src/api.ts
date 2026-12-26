@@ -307,9 +307,9 @@ export const api = {
     call<StoredMessage[]>('GET', `/api/sessions/${sessionId}/messages?kind=waiting&from=${fromId}`),
   /** Every archived session: the live connection's hello carries only the recent ones (issue #229). */
   archivedSessions: () => call<SessionInfo[]>('GET', '/api/archived-sessions'),
-  /** provider: 'codex' starts a Codex session (issue #580); left out, Claude Code. */
+  /** provider: the agent it runs, 'codex' a Codex session (issue #580); left out, Claude Code. */
   start: (project: string, profile?: string, provider?: ProviderId) =>
-    call<SessionInfo>('POST', '/api/sessions', { project, role: 'session', ...(profile ? { profile } : {}), ...(provider === 'codex' ? { provider } : {}) }),
+    call<SessionInfo>('POST', '/api/sessions', { project, role: 'session', ...(profile ? { profile } : {}), ...(provider ? { provider } : {}) }),
   /** A chat (issue #211): left out, the chats' default folder and mode, Claude Code's model and the full profile. */
   // The first start and the Ledung Helper (docs/steps/ledung-helper.md).
   helper: () => call<HelperInfo>('GET', '/api/helper'),

@@ -2,6 +2,7 @@
 // where a manager's Away control was. What is urgent or tied to a state stays in the header (lead's
 // call on the issue, 2026-10-14): Start now, the clear and compact notices, Resume and
 // Archive/Unarchive. Interrupt left the header for the stop sign above Send (issue #89).
+import { agentCan, isDefaultAgent } from '../../src/shared/agents.ts';
 import { conversationId } from '../../src/shared/protocol.ts';
 import { HELPER, type SessionInfo } from '../../src/shared/protocol.ts';
 
@@ -24,7 +25,7 @@ export function sessionControls(s: Shown): { menu: MenuControl[]; header: Header
   const menu: MenuControl[] = [
     ...(s.role === 'manager' ? ['away' as const] : []),
     // Not on a Codex session: it has no permission modes, every approval comes to Ledung (#579).
-    ...(helper || s.provider === 'codex' ? [] : ['permissions' as const]),
+    ...(helper || !agentCan(s.provider).permissionModes ? [] : ['permissions' as const]),
     ...(s.role === 'session' && !helper ? ['priority' as const] : []),
     'toolCalls',
     'usage',
@@ -47,7 +48,7 @@ export function sessionControls(s: Shown): { menu: MenuControl[]; header: Header
  * what answers. Apart from sessionControls, whose list is pinned by #81's tests. Not on a Codex session: the list is
  * Claude Code's (issue #580).
  */
-export const showsMcp = (s: Pick<SessionInfo, 'status' | 'provider'>): boolean => s.provider !== 'codex' && s.status !== 'ended' && s.status !== 'stopping';
+export const showsMcp = (s: Pick<SessionInfo, 'status' | 'provider'>): boolean => isDefaultAgent(s.provider) && s.status !== 'ended' && s.status !== 'stopping';
 
 /** A server's status in words for the menu; Claude Code's own word for one this page doesn't know. */
 export const MCP_STATUS_LABEL: Record<string, string> = {

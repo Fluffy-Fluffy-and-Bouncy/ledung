@@ -55,6 +55,7 @@ import { relayCapSenderSentence, relayCapSentence } from '../remote/tunnel.ts';
 import { MAX_IMAGE_BYTES } from '../board/attachments.ts';
 import { ManagementError, type SettingsPort } from '../sessions/management.ts';
 import { waitingCount } from '../shared/waiting.ts';
+import { agentById, DEFAULT_AGENT, PROVIDER_IDS } from '../shared/agents.ts';
 import { helloSessions } from '../shared/hello-sessions.ts';
 import { compressible, IMMUTABLE, isHashedAsset, PACK_MIN_BYTES, PackedFiles, packAnswer, pickEncoding } from './static-files.ts';
 import { byteRange } from './range.ts';
@@ -3494,11 +3495,13 @@ function isStringRecord(v: unknown): v is Record<string, string> {
 }
 
 /**
- * The agent of a session started from the page (issue #579): its own choice, "codex" or Claude Code, always named, so a
+ * The agent of a session started from the page (issue #579): its own choice, or Claude Code when it names none, always named, so a
  * project's default for its managers' workers (issue #598) never turns the page's plain New session into another agent.
  */
 export function pageStartProvider(body: Record<string, unknown>): ProviderId {
-  return body.provider === 'codex' ? 'codex' : 'claude';
+  const id = body.provider ?? DEFAULT_AGENT;
+  if (typeof id !== 'string' || !agentById(id)) throw new HttpError(400, `There is no agent ${JSON.stringify(id)} here. Agents: ${PROVIDER_IDS.join(', ')}.`);
+  return id as ProviderId;
 }
 
 /** A project's settings from the page; checked by the project store. */

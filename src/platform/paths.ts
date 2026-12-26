@@ -129,6 +129,14 @@ export function codexHookEntry(packaged = PACKAGED): string {
   return packaged ? path.join(appDir(), 'dist', 'codex-hook.js') : path.join(appDir(), 'src', 'providers', 'codex-hook-main.ts');
 }
 
+/** The hook Mistral Vibe runs before a session's calls (issue #844), and the relay an ACP agent reaches Ledung's tools with. */
+export function vibeHookEntry(packaged = PACKAGED): string {
+  return packaged ? path.join(appDir(), 'dist', 'vibe-hook.js') : path.join(appDir(), 'src', 'providers', 'vibe-hook-main.ts');
+}
+export function acpToolsEntry(packaged = PACKAGED): string {
+  return packaged ? path.join(appDir(), 'dist', 'acp-tools.js') : path.join(appDir(), 'src', 'providers', 'acp-tools-main.ts');
+}
+
 /** The version in the package.json Ledung runs from. */
 export function appVersion(): string {
   try {

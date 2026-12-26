@@ -1081,7 +1081,7 @@ function AgentSelect({ value, agents, none, onChange }: { value?: string; agents
   return (
     <select value={value ?? ''} onChange={(e) => onChange(optional(e.target.value))}>
       <option value="">{none}</option>
-      {AGENTS.map((a) => <option key={a.id} value={a.id}>{a.name}{agents.on && !agents.on.includes(a.id) ? ' (switched off here)' : ''}</option>)}
+      {AGENTS.filter((a) => a.on !== 'never' || a.id === value).map((a) => <option key={a.id} value={a.id}>{a.name}{agents.on && !agents.on.includes(a.id) ? ' (switched off here)' : ''}</option>)}
       {value !== undefined && !agentById(value) && <option value={value}>{value} (not known here)</option>}
     </select>
   );

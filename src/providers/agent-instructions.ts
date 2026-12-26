@@ -153,3 +153,40 @@ export async function claudeAgentsAppend(read: (relative: string) => Promise<str
   if (!text) return null;
   return `Instructions from this project's AGENTS.md (the project has no CLAUDE.md, so Ledung adds it here):\n\n${cutInstructions(text, 'AGENTS.md').text}\n\n(end of AGENTS.md)`;
 }
+
+/**
+ * The instruction files an ACP agent is given by Ledung (issue #844), since it is left not trusting the folder (trusting
+ * it would run the project's own agent settings and hooks too): the user's own CLAUDE.md, then from the repository's top
+ * down to `cwd` each folder's AGENTS.md, else its CLAUDE.md, and its CLAUDE.local.md.
+ */
+export async function acpPassedFiles(cwd: string, denied: readonly string[], userFile = userClaudeMd()): Promise<PassedFile[]> {
+  const folders = codexDocFolders(cwd);
+  const inFolder = async (f: string) => {
+    const at = (name: string) => readPassed(path.join(f, name), denied, folders[0]);
+    return [await at('AGENTS.md') ?? await at('CLAUDE.md'), await at('CLAUDE.local.md')];
+  };
+  return [await readPassed(userFile, denied), ...(await Promise.all(folders.map(inFolder))).flat()].filter((f): f is PassedFile => f !== null);
+}
+
+/** What an ACP agent's conversation starts with: how to read instructions written for Claude Code, what its sandbox refuses, Ledung's own, and the files. */
+export function acpInstructions(agent: string, server: string, ledung: string, passed: readonly PassedFile[], limits = ''): string {
+  const files = passed.filter((p) => p.text !== null).map((p) => `Instructions from ${p.file}:\n\n${p.text}\n\n(end of ${p.file})`);
+  return [
+    [
+      `Ledung runs this session on ${agent}. What follows, up to the line "End of instructions", is not a task: it is Ledung's and the project's standing instructions. They hold for the whole conversation, so keep them when you summarise it.`,
+      `- Instructions written for Claude Code hold here too. A tool named \`mcp__${server}__<tool>\` in them is your tool \`<tool>\` from the MCP server \`${server}\`.`,
+      '- Claude Code\'s own tools don\'t exist here. When instructions name one:',
+      ...CLAUDE_ONLY_TOOLS.map(([name, instead]) => `  - \`${name}\`: ${instead}.`),
+    ].join('\n'),
+    limits, ledung, ...files, 'End of instructions.',
+  ].filter(Boolean).join('\n\n');
+}
+
+/** What the transcript says when an ACP conversation is given its instructions. */
+export function acpInstructionsNote(agent: string, passed: readonly PassedFile[]): string {
+  const sent = passed.filter((p) => p.text !== null);
+  return [
+    sent.length ? `Ledung gave ${agent} these instruction files with this message: ${sent.map((p) => `${p.file}${p.cut ? ` (cut at ${INSTRUCTION_MAX_BYTES} bytes)` : ''}`).join(', ')}.` : `There was no instruction file to give ${agent} with this message.`,
+    ...passed.filter((p) => p.text === null).map((p) => `Not given: ${p.file}, because ${p.refused}.`),
+  ].join(' ');
+}

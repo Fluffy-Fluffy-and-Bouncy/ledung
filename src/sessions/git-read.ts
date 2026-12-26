@@ -56,7 +56,7 @@ export async function gitRead(cwd: string, args: readonly string[], opts: { inpu
  * Runs `command` without a shell, with a time limit and a cap on what it may print: gitRead's way, also for
  * `docker exec` into a container project (issue #122). `stdout` as bytes, for an image.
  */
-export function runCappedBytes(command: string, args: readonly string[], opts: { cwd?: string; env?: NodeJS.ProcessEnv; input?: string; maxBytes?: number; timeoutMs?: number } = {}): Promise<Omit<GitRead, 'stdout'> & { stdout: Buffer; timedOut: boolean }> {
+export function runCappedBytes(command: string, args: readonly string[], opts: { cwd?: string; env?: NodeJS.ProcessEnv; input?: string; maxBytes?: number; maxErrorBytes?: number; timeoutMs?: number } = {}): Promise<Omit<GitRead, 'stdout'> & { stdout: Buffer; timedOut: boolean }> {
   const max = opts.maxBytes ?? GIT_READ_MAX_BYTES;
   return new Promise((resolve) => {
     const child = spawn(command, [...args], {
@@ -84,7 +84,8 @@ export function runCappedBytes(command: string, args: readonly string[], opts: {
       out.push(chunk);
       size += chunk.length;
     });
-    child.stderr.on('data', (c: Buffer) => { if (stderr.length < 4000) stderr += c.toString('utf8'); });
+    // Decoded over the chunks: a letter of several bytes can be cut between two.
+    child.stderr.setEncoding('utf8').on('data', (c: string) => { if (stderr.length < (opts.maxErrorBytes ?? 4000)) stderr += c; });
     child.on('error', (e) => {
       clearTimeout(timer);
       resolve({ code: null, stdout: Buffer.alloc(0), stderr: e.message, truncated: false, timedOut });
