@@ -184,7 +184,9 @@ function filters(paths: readonly string[], names: readonly string[], whole: bool
     const name = p.includes('*') ? undefined : names.find((n) => p.endsWith(`/${n}`) && p.length > n.length + 1);
     if (name === undefined && (whole || p.includes('*'))) { out.push(one(p)); continue; }
     const folder = name === undefined ? p : p.slice(0, -name.length - 1);
-    found.set(folder, [...found.get(folder) ?? [], name === undefined ? '' : `/${name}`]);
+    const its = found.get(folder) ?? [];
+    its.push(name === undefined ? '' : `/${name}`);
+    found.set(folder, its);
   }
   const alike = new Map<string, { folders: string[]; depth: number; names: string[] }>();
   for (const [folder, its] of found) {
