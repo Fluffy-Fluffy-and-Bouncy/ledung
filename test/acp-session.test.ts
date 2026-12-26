@@ -24,11 +24,14 @@ process.env.USERPROFILE = process.env.HOME;
 process.env.LEDUNG_DATA_DIR = path.join(base, 'data');
 for (const d of [process.env.HOME, process.env.LEDUNG_DATA_DIR]) fs.mkdirSync(d, { recursive: true });
 const made: { manager: SessionManager; store: Store }[] = [];
+const databases: ReturnType<typeof openDatabase>[] = [];
 after(async () => {
   // The last Ledung of each test: it has the sessions an earlier one let go of.
   const last = new Map(made.map((m) => [m.store, m.manager]));
   await Promise.all([...last].flatMap(([store, manager]) => store.listSessions().filter((s) => s.status !== 'ended').map((s) => manager.stop(s.id).catch(() => {}))));
   for (const m of made) m.manager.detachAll();
+  // Windows can't remove a file that is still open.
+  for (const d of databases) d.close();
   removeTemp(base);
 });
 
@@ -48,7 +51,9 @@ function ledung(vibe: Record<string, unknown> = { enabled: true, program: FAKE }
     claudeExecutable: path.join(root, 'no-claude-here'), vibe: { home, ...vibe },
     projects: [{ name: 'shop', runner: 'local', path: shop, sensitive: { commandPatterns: [String.raw`\bdeploy\b`], pathPatterns: [String.raw`(^|/)\.env$`] }, ...project }],
   };
-  const store = new Store(openDatabase(path.join(root, 'ledung.db')));
+  const db = openDatabase(path.join(root, 'ledung.db'));
+  databases.push(db);
+  const store = new Store(db);
   const open = () => {
     const manager = refuseRealSignInStores(new SessionManager(parseConfig(config), store, () => {}));
     // A sensitive prompt's explanation (#730) would start a real Claude Code: not this test's subject.

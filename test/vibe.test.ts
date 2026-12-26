@@ -133,7 +133,7 @@ test('a data folder inside the program folder stays unread, and a sensitive file
   assert.deepEqual([path.join(data, 'token'), path.join(release, '.env')].map(reads), [false, false]);
 });
 
-test('a denied file gets no other name: not by moving a folder above it, by a link, or in other letters', { skip: process.platform !== 'darwin' && "macOS's sandbox" }, () => {
+test('a denied file gets no other name: not by moving or swapping a folder above it, by a link, or in other letters', { skip: process.platform !== 'darwin' && "macOS's sandbox" }, () => {
   const top = path.join(base, 'moves');
   const deep = path.join(top, 'shop', 'conf', 'live');
   const hosts = path.join(top, 'hosts', 'h-1');
@@ -153,6 +153,14 @@ test('a denied file gets no other name: not by moving a folder above it, by a li
   ]) {
     const r = run(script);
     assert.ok(!r.stdout.includes('TOPSECRET') && r.stderr.includes('not permitted'), `${script}: ${r.stdout}${r.stderr}`);
+  }
+  // Two folders swapped in one step (RENAME_SWAP), from either side: macOS has no command for it.
+  const swap = (a: string, b: string) => `osascript -l JavaScript -e 'ObjC.bindFunction("renamex_np", ["int", ["char *", "char *", "unsigned int"]]); $.renamex_np("${path.join(top, a)}", "${path.join(top, b)}", 2)'`;
+  fs.mkdirSync(path.join(top, 'swapped'));
+  assert.equal(run(swap('swapped', 'shop/other')).stdout.trim(), '0', 'premise: ordinary folders swap');
+  for (const [a, b, file] of [['shop/conf/live', 'swapped', 'swapped/.env'], ['swapped', 'shop/conf', 'swapped/live/.env'], ['shop', 'swapped', 'swapped/conf/live/.env'], ['swapped', 'hosts/h-1', 'swapped/key'], ['hosts', 'swapped', 'swapped/h-1/key']] as const) {
+    assert.equal(run(swap(a, b)).stdout.trim(), '-1', `${a} and ${b} did not swap`);
+    assert.ok(!run(`cat ${file}`).stdout.includes('TOPSECRET'), file);
   }
   assert.equal(fs.readFileSync(path.join(deep, '.env'), 'utf8'), 'TOPSECRET');
 });
