@@ -106,13 +106,20 @@ test('run as Vibe runs it, the hook lets a plain command on and denies a sensiti
 test('the sandbox profile keeps the deny list unread, by pattern too, but for what the hook needs', { skip: process.platform !== 'darwin' && "macOS's sandbox" }, () => {
   const data = path.join(base, 'data');
   const folder = path.join(data, 'agents', 'vibe', '.vibe');
-  fs.mkdirSync(folder, { recursive: true });
-  for (const f of [path.join(data, 'secret'), path.join(data, 'state'), path.join(folder, 'config.toml'), path.join(folder, 'other'), path.join(base, 'host-1'), path.join(base, 'free')]) fs.writeFileSync(f, 'X');
+  fs.mkdirSync(path.join(folder, 'logs'), { recursive: true });
+  for (const f of [path.join(data, 'secret'), path.join(data, 'state'), path.join(folder, 'config.toml'), path.join(folder, 'logs', 'other'), path.join(base, 'host-1'), path.join(base, 'free')]) fs.writeFileSync(f, 'X');
   const profile = path.join(base, 'walls.sb');
   fs.writeFileSync(profile, vibeProfile({ denied: [data, path.join(base, 'host-*')], readable: [path.join(data, 'state')], writable: [folder], folder }));
   const can = (script: string) => spawnSync('/usr/bin/sandbox-exec', ['-f', profile, '/bin/sh', '-c', script], { stdio: 'ignore' }).status === 0;
   const q = (...p: string[]) => `'${path.join(...p)}'`;
-  assert.deepEqual([`cat ${q(base, 'free')}`, `cat ${q(data, 'state')}`, `cat ${q(folder, 'other')}`, `echo y > ${q(folder, 'other')}`].map(can), [true, true, true, true]);
+  assert.deepEqual([`cat ${q(base, 'free')}`, `cat ${q(data, 'state')}`, `cat ${q(folder, 'logs', 'other')}`, `echo y > ${q(folder, 'logs', 'other')}`,
+    // Its sign-in, as Vibe renews it.
+    `echo y > ${q(folder, '.vibe-0a1b.tmp')} && mv ${q(folder, '.vibe-0a1b.tmp')} ${q(folder, 'oidc_tokens.json')}`].map(can), Array(5).fill(true));
+  // All else in Vibe's folder can change what it asks (the self-check of #844: config.d did).
+  for (const f of ['config.d', 'trusted_folders.toml', 'managed_config_cache.json', 'plugins', 'agents', 'skills', 'tools', 'prompts', 'hooks.d', '.env', 'new', 'config.toml.x', path.join('..', '.agents')]) {
+    assert.equal(can(`mkdir ${q(folder, f)}`), false, f);
+    assert.equal(can(`mv ${q(folder, 'logs', 'other')} ${q(folder, f)}`), false, f);
+  }
   assert.deepEqual([
     `cat ${q(data, 'secret')}`, `cat ${q(base, 'host-1')}`, `echo y > ${q(data, 'state')}`, `echo y >> ${q(folder, 'config.toml')}`,
     `rm ${q(folder, 'config.toml')}`, `mv ${q(folder)} ${q(base, 'away')}`, `echo y > ${q(folder, 'AGENTS.md')}`, `ls ${q(data)}`,

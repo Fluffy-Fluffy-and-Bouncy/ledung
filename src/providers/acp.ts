@@ -29,6 +29,29 @@ export interface AcpMcpServer {
   env: { name: string; value: string }[];
 }
 
+/** A prompt that waits: as the session gave it, or already put together and refused because a turn runs. */
+type Waiting = PromptInput | Built;
+interface Built { kind: 'prompt' | 'compact'; blocks: unknown[] }
+
+/**
+ * What this connection knows and the agent doesn't, saved at each change: these agents take no message during a turn, so
+ * one sent meanwhile is only here, and a Ledung restart must not lose it.
+ */
+export interface AcpSaved {
+  /** The agent confirmed the mode that asks for the session that is open. */
+  confirmed: boolean;
+  /** The instructions go with the next prompt. */
+  instructionsDue: boolean;
+  /** Prompts not sent yet; a /clear stays until it is done. */
+  queue: Waiting[];
+  /** The prompt the agent has, by its request's id: it may still refuse it. */
+  sent: (Built & { id: string }) | null;
+  /** Context-only prompts (a `!` command's output, #212), sent with the next prompt that starts a turn. */
+  context: string[];
+  /** What Ledung declined since the last prompt, and why: the agent's answer has no room for a reason. */
+  told: string[];
+}
+
 export interface AcpExtra {
   agent: AcpAgent;
   /** The program and its arguments, as the host starts it (Vibe: inside macOS's sandbox). */
@@ -43,8 +66,8 @@ export interface AcpExtra {
   promptContext?: (text: string) => Promise<string>;
   /** The instructions sent with the first message of each new conversation, and again after a compact. */
   instructions?: () => Promise<string>;
-  /** The first message of the reattached conversation has not been sent yet, so the instructions are still due. */
-  instructionsDue?: boolean;
+  /** What a restart of either side must not lose, kept by the session (AcpSaved). */
+  saved?: { read: () => AcpSaved | null; write: (s: AcpSaved) => void };
   /** A call Ledung has stored, by its id: what a request names after either side restarted. */
   knownCall?: (id: string) => NamedCall | undefined;
   /** Something for the transcript. */
@@ -115,11 +138,8 @@ export class AcpConnection implements AgentConnection {
   private thread: string | null;
   private model: string | undefined;
   private effort: string | undefined;
-  /** Context-only prompts (a `!` command's output, #212), sent with the next prompt that starts a turn. */
-  private context: string[] = [];
-  /** What Ledung declined since the last prompt, and why: the agent's answer has no room for a reason. */
-  private told: string[] = [];
-  private instructionsDue: boolean;
+  private readonly saved: AcpSaved;
+  private wake: (() => void) | null = null;
   /** A prompt of this connection's is running. */
   private prompting = false;
   /** A turn runs that this connection didn't start: the agent's own, or one from before a restart. */
@@ -140,10 +160,20 @@ export class AcpConnection implements AgentConnection {
     this.model = start.model;
     this.effort = start.effort;
     this.ownTurn = !!extra.reattachThread && !!extra.turnRunning;
-    this.instructionsDue = extra.reattachThread ? !!extra.instructionsDue : !start.resume;
+    const before = extra.saved?.read() ?? null;
+    this.saved = {
+      confirmed: false, instructionsDue: !start.resume, queue: [], sent: null, context: [], told: [],
+      ...(extra.reattachThread ? before : start.resume && before ? { instructionsDue: before.instructionsDue, context: before.context, told: before.told } : {}),
+    };
+    // A new process has no turn to wait for: what an earlier one never got isn't sent by surprise.
+    const lost = extra.reattachThread ? 0 : before?.queue.filter((q) => !('contextOnly' in q && q.contextOnly)).length ?? 0;
+    if (lost) extra.note?.(`${lost === 1 ? 'A message' : `${lost} messages`} sent while ${this.agent.name} worked had not reached it when it stopped. Send ${lost === 1 ? 'it' : 'them'} again if still wanted.`);
     this.lines = new AcpMessages(this.agent, start.tools.name, start.cwd, extra.reattachThread ?? start.resume ?? null);
     readline.createInterface({ input: host.stdout }).on('line', (line) => this.onLine(line)).on('close', () => this.ended());
     host.on('error', (e: Error) => this.ended(e));
+    // A turn that hung before the restart is pointed out too.
+    if (this.ownTurn) this.heard();
+    void this.takePrompts();
     this.ready = this.open();
     this.ready.then(() => {
       // A command held while no Ledung listened (a restart): asked about now.
@@ -180,7 +210,9 @@ export class AcpConnection implements AgentConnection {
   /** initialize, then the agent's session: new, resumed, or (reattached) already open. */
   private async open(): Promise<void> {
     if (this.extra.reattachThread) {
-      this.modeConfirmed = true;
+      this.modeConfirmed = this.saved.confirmed;
+      // Ledung restarted before the agent had confirmed it: asked again.
+      if (!this.modeConfirmed) await this.settle();
       return;
     }
     const r = await this.request('init', 'initialize', { protocolVersion: 1, clientCapabilities: {}, clientInfo: { name: 'ledung', title: 'Ledung', version: '1' } });
@@ -211,12 +243,15 @@ export class AcpConnection implements AgentConnection {
   /** The mode that asks, confirmed by the agent before anything is sent; then the model and effort. */
   private async settle(): Promise<void> {
     this.modeConfirmed = false;
+    this.save({ confirmed: false });
     const r = await this.set(this.agent.modeOption, this.agent.askMode);
     const mode = acpOption(r?.configOptions, this.agent.modeOption);
     if (mode !== this.agent.askMode) {
       throw new Error(`it did not confirm the approval mode "${this.agent.askMode}", in which it asks before it acts (it answered ${JSON.stringify(mode ?? null)}), so Ledung did not use it.`);
     }
     this.modeConfirmed = true;
+    this.save({ confirmed: true });
+    if (this.effort && !this.agent.efforts[this.effort]) this.extra.note?.(`${this.agent.name} has no effort "${this.effort}", so it runs on its own.`);
     if (this.model) await this.setModel(this.model).catch((e: Error) => this.extra.note?.(`${this.agent.name} did not take the model ${this.model}: ${e.message} It runs on its own default.`));
     if (this.effort) await this.setEffort(this.effort).catch((e: Error) => this.extra.note?.(`${this.agent.name} did not take the effort ${this.effort}: ${e.message}`));
   }
@@ -260,9 +295,15 @@ export class AcpConnection implements AgentConnection {
         this.waiting.delete(String(m.id));
         if (m.error) w.reject(new AcpError(acpErrorText(m.error, this.agent), m.error.code));
         else w.resolve(m.result);
-      } else if (/-prompt-\d+$/.test(String(m.id))) {
-        // A prompt sent before a Ledung restart ended: the turn found running is over.
-        this.turnOver();
+      } else if (this.saved.sent?.id === String(m.id)) {
+        // A prompt sent before a Ledung restart: the turn found running is over, or the agent never took it.
+        const { kind, blocks } = this.saved.sent;
+        if (m.error && m.error.code === this.agent.busyCode) this.save({ sent: null, queue: [{ kind, blocks }, ...this.saved.queue] });
+        else {
+          this.save({ sent: null });
+          this.turnOver();
+        }
+        this.wake?.();
       }
       return;
     }
@@ -353,79 +394,91 @@ export class AcpConnection implements AgentConnection {
     });
     if (answer.behavior === 'deny' && answer.message.trim() && !signal.aborted) {
       const what = name === 'Bash' ? `the command \`${String(input.command)}\`` : `the ${name} call${typeof input.file_path === 'string' ? ` on ${input.file_path}` : ''}`;
-      this.told.push(`Ledung declined ${what}: ${answer.message.trim()}`);
+      this.save({ told: [...this.saved.told, `Ledung declined ${what}: ${answer.message.trim()}`] });
     }
     return acpOutcome(answer, p.options);
   }
 
-  /** The session's prompts, one turn after another: a message sent during a turn waits for its end. */
+  private save(change: Partial<AcpSaved>): void {
+    Object.assign(this.saved, change);
+    // Not once it has ended or Ledung let go: what is saved then is the next connection's.
+    if (!this.closed) this.extra.saved?.write(this.saved);
+  }
+
+  /** The session's prompts as they come, saved until the agent has them. */
+  private async takePrompts(): Promise<void> {
+    for await (const p of this.start.prompts) {
+      if (this.closed) return;
+      this.save({ queue: [...this.saved.queue, p] });
+      this.wake?.();
+    }
+  }
+
+  /** The prompts, one turn after another: a message sent during a turn waits for its end. */
   private async readPrompts(): Promise<void> {
     try {
-      for await (const p of this.start.prompts) {
-        if (this.closed) return;
-        if (p.contextOnly) {
-          this.context.push(p.text);
+      while (!this.closed) {
+        const p = this.saved.queue[0];
+        if (!p) {
+          await new Promise<void>((r) => (this.wake = r));
+          this.wake = null;
           continue;
         }
-        if (p.text === '/clear') {
+        const rest = () => this.saved.queue.slice(1);
+        if ('blocks' in p) {
+          await this.turn(p.kind, p.blocks, {});
+        } else if (p.contextOnly) {
+          this.save({ queue: rest(), context: [...this.saved.context, p.text] });
+        } else if (p.text === '/clear') {
           await this.newThread('clear');
           await this.settle();
-          this.context = [];
-          this.told = [];
-          this.instructionsDue = true;
-          continue;
+          this.save({ queue: rest(), context: [], told: [], instructionsDue: true });
+        } else if (/^\/compact(\s|$)/.test(p.text)) {
+          await this.turn('compact', [text(p.text)], { instructionsDue: true });
+        } else {
+          const extra = await this.extra.promptContext?.(p.text).catch(() => '') ?? '';
+          const instructions = this.saved.instructionsDue ? await this.extra.instructions?.() ?? '' : '';
+          await this.turn('prompt', [
+            ...(instructions ? [text(instructions)] : []), ...this.saved.told.map(text), ...imageBlocks(p.images), ...(p.text ? [text(p.text)] : []),
+            ...[...this.saved.context, extra].filter(Boolean).map(text),
+          ], { instructionsDue: false, told: [], context: [] });
         }
-        if (/^\/compact(\s|$)/.test(p.text)) {
-          await this.turn('compact', () => [text(p.text)]);
-          this.instructionsDue = true;
-          continue;
-        }
-        const extra = await this.extra.promptContext?.(p.text).catch(() => '') ?? '';
-        const instructions = this.instructionsDue ? await this.extra.instructions?.() ?? '' : '';
-        this.instructionsDue = false;
-        const context = [...this.context.splice(0), extra].filter(Boolean).map(text);
-        await this.turn('prompt', () => [
-          ...(instructions ? [text(instructions)] : []), ...this.told.splice(0).map(text), ...imageBlocks(p.images), ...(p.text ? [text(p.text)] : []), ...context,
-        ]);
       }
     } catch (e) {
+      // Nothing more is sent, so the agent doesn't run on unseen.
+      if (!this.closed) this.host.stop();
       this.ended(new Error(this.why(e as Error)));
     }
   }
 
-  /** One prompt to its end; refused because a turn runs, it is sent again until it is taken. */
-  private async turn(kind: 'prompt' | 'compact', content: () => unknown[]): Promise<void> {
-    const prompt = content();
-    for (;;) {
-      if (this.closed) return;
-      // A turn left from before a restart: its end is seen, or the agent says so by refusing.
-      this.prompting = !this.ownTurn;
-      this.heard();
-      try {
-        const sent = this.request(kind, 'session/prompt', { sessionId: this.thread, prompt });
-        await sent;
-        this.turnOver();
-        return;
-      } catch (e) {
-        if (e instanceof AcpError && e.code !== undefined) {
-          if (e.code === this.agent.busyCode) {
-            this.ownTurn = true;
-            this.prompting = false;
-            await new Promise((r) => setTimeout(r, BUSY_RETRY_MS));
-            continue;
-          }
-          // Not signed in: no later prompt can work either. Any other error ended only this turn (it is its result).
-          if (e.code === ACP_SIGN_IN_NEEDED) {
-            this.host.stop();
-            throw e;
-          }
-          this.turnOver();
-          return;
-        }
-        throw e;
-      } finally {
+  /** The first waiting prompt, sent, to its turn's end; refused because a turn runs, it waits first in line again. */
+  private async turn(kind: 'prompt' | 'compact', blocks: unknown[], change: Partial<AcpSaved>): Promise<void> {
+    if (this.closed) return;
+    // A turn left from before a restart: its end is seen, or the agent says so by refusing.
+    this.prompting = !this.ownTurn;
+    this.heard();
+    const id = acpRequestId(this.unique, kind, this.nextId);
+    // Saved before it is written: sent twice would be worse than a restart in between.
+    this.save({ ...change, sent: { id, kind, blocks }, queue: this.saved.queue.slice(1) });
+    try {
+      await this.request(kind, 'session/prompt', { sessionId: this.thread, prompt: blocks });
+      this.save({ sent: null });
+      this.turnOver();
+    } catch (e) {
+      if (!(e instanceof AcpError) || e.code === undefined) throw e;
+      if (e.code === this.agent.busyCode) {
+        this.save({ sent: null, queue: [{ kind, blocks }, ...this.saved.queue] });
+        this.ownTurn = true;
         this.prompting = false;
+        await new Promise((r) => setTimeout(r, BUSY_RETRY_MS));
+        return;
       }
+      this.save({ sent: null });
+      // Not signed in: no later prompt can work either. Any other error ended only this turn (it is its result).
+      if (e.code === ACP_SIGN_IN_NEEDED) throw e;
+      this.turnOver();
+    } finally {
+      this.prompting = false;
     }
   }
 
@@ -467,6 +520,7 @@ export class AcpConnection implements AgentConnection {
     this.closed = true;
     if (this.quiet) clearTimeout(this.quiet);
     if (this.silent) clearTimeout(this.silent);
+    this.wake?.();
     for (const m of this.lines.flush()) this.show(m);
     for (const w of this.waiting.values()) w.reject(error ?? new Error('The session has ended.'));
     this.waiting.clear();

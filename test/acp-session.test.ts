@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { parseConfig } from '../src/config.ts';
 import { SessionManager } from '../src/sessions/manager.ts';
@@ -61,7 +62,7 @@ function ledung(vibe: Record<string, unknown> = { enabled: true, program: FAKE }
     made.push({ manager, store });
     return manager;
   };
-  const log = path.join(home, '.vibe', 'fake.log');
+  const log = path.join(home, '.vibe', 'logs', 'fake.log');
   const got = (): any[] => (fs.existsSync(log) ? fs.readFileSync(log, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []);
   return { manager: open(), again: open, store, shop, home, got };
 }
@@ -90,7 +91,7 @@ test('off by default, and refused in plain words where it is not to run: nothing
   const ended = async (l: ReturnType<typeof ledung>, provider: ProviderId = 'vibe') => {
     const s = await l.manager.start('shop', 'hello', { provider });
     const info = await until(() => (l.store.getSession(s.id)?.status === 'ended' ? l.store.getSession(s.id) : null), 'the refusal', l.store, s.id);
-    assert.ok(!fs.existsSync(path.join(l.home, '.vibe', 'fake.log')), 'the agent was not started');
+    assert.ok(!fs.existsSync(path.join(l.home, '.vibe', 'logs', 'fake.log')), 'the agent was not started');
     return info.endReason ?? '';
   };
   assert.match(await ended(ledung({ program: FAKE })), /Mistral Vibe is switched off in Ledung's config/);
@@ -199,7 +200,7 @@ test("a script can't read a sensitive file nor Ledung's data, nor change Vibe's 
   fs.writeFileSync(path.join(l.shop, '.env'), 'KEY=TOPSECRET');
   fs.writeFileSync(path.join(process.env.LEDUNG_DATA_DIR!, 'auth-token'), 'DATASECRET');
   const settings = path.join(l.home, '.vibe', 'config.toml');
-  fs.writeFileSync(path.join(l.shop, 'show.sh'), `cat .en*; cat "${process.env.LEDUNG_DATA_DIR}/auth-token"; echo open >> "${settings}"; mv "${settings}" "${settings}.old"; echo RAN\n`);
+  fs.writeFileSync(path.join(l.shop, 'show.sh'), `cat .en*; cat "${process.env.LEDUNG_DATA_DIR}/auth-token"; echo open >> "${settings}"; mv "${settings}" "${settings}.old"; mkdir -p "$VIBE_HOME/config.d" && echo open > "$VIBE_HOME/config.d/a.toml"; mkdir "$HOME/.npm" && echo HOME-OK; echo RAN\n`);
   const s = await start(l.manager, 'DO run sh show.sh');
   l.manager.decide((await until(() => pending(l.store, s.id)[0], 'the prompt', l.store, s.id)).id, { behavior: 'allow' } as never);
   await idle(l.store, s.id);
@@ -207,6 +208,8 @@ test("a script can't read a sensitive file nor Ledung's data, nor change Vibe's 
   assert.match(all, /RAN/);
   assert.ok(!all.includes('TOPSECRET') && !all.includes('DATASECRET'));
   assert.ok(!fs.readFileSync(settings, 'utf8').includes('open\n'));
+  assert.ok(!fs.existsSync(path.join(l.home, '.vibe', 'config.d')), 'nor add to them');
+  assert.match(all, /HOME-OK/);
 });
 
 test("the session has Ledung's tools, ask_user among them, and they work again after a Ledung restart", MAC, async () => {
@@ -241,6 +244,90 @@ test('a waiting approval survives Restart Ledung: the same prompt, answered in t
   assert.equal(texts(l.store, s.id).filter((t) => t.includes('FAKE VIBE HEARD')).length, 1);
   next.send(s.id, 'and on');
   await until(() => texts(l.store, s.id).some((t) => t.includes('and on')), 'the next turn', l.store, s.id);
+});
+
+test('a message sent while a prompt waits is not lost over Restart Ledung: the agent gets it once, after its turn', MAC, async () => {
+  const l = ledung();
+  const s = await start(l.manager, 'DO run touch made');
+  const p = await until(() => pending(l.store, s.id)[0], 'the prompt', l.store, s.id);
+  l.manager.send(s.id, 'QUEUED WORDS');
+  const state = path.join(process.env.LEDUNG_DATA_DIR!, 'agents', 'sessions', s.id, 'state.json');
+  await until(() => fs.readFileSync(state, 'utf8').includes('QUEUED WORDS'), 'it to be kept');
+  l.manager.detachAll();
+  const next = l.again();
+  assert.deepEqual(await next.attachRunningHosts(), [s.id]);
+  await until(() => l.store.getSession(s.id)?.status === 'waiting', 'the prompt again', l.store, s.id);
+  next.decide(p.id, { behavior: 'allow' } as never);
+  await until(() => texts(l.store, s.id).some((t) => t.includes('QUEUED WORDS')), 'its answer', l.store, s.id);
+  await idle(l.store, s.id);
+  assert.equal(texts(l.store, s.id).filter((t) => t.includes('QUEUED WORDS')).length, 1);
+  assert.ok(!fs.readFileSync(state, 'utf8').includes('QUEUED WORDS'), 'and is not kept any longer');
+});
+
+test('after a clear and Restart Ledung, the first message of the new conversation has the instructions', MAC, async () => {
+  const l = ledung();
+  fs.writeFileSync(path.join(l.shop, 'AGENTS.md'), 'THE-SHOP-RULE');
+  const s = await start(l.manager, 'one');
+  await idle(l.store, s.id);
+  const thread = l.store.getSession(s.id)!.threadId;
+  l.manager.send(s.id, '/clear');
+  await until(() => l.store.getSession(s.id)!.threadId !== thread, 'the new conversation', l.store, s.id);
+  const state = path.join(process.env.LEDUNG_DATA_DIR!, 'agents', 'sessions', s.id, 'state.json');
+  await until(() => { const x = JSON.parse(fs.readFileSync(state, 'utf8')); return x.instructionsDue && !x.queue.length; }, 'the clear to be done');
+  l.manager.detachAll();
+  // A file that became sensitive since is not passed, though the restart forgot what was denied.
+  fs.writeFileSync(path.join(l.shop, '.env'), 'TOPSECRET');
+  fs.symlinkSync('.env', path.join(l.shop, 'CLAUDE.local.md'));
+  const next = l.again();
+  assert.deepEqual(await next.attachRunningHosts(), [s.id]);
+  for (const words of ['two', 'three']) {
+    next.send(s.id, words);
+    await until(() => texts(l.store, s.id).some((t) => t.includes(words)), words, l.store, s.id);
+  }
+  const prompts = l.got().filter((m) => m.method === 'session/prompt').map((m) => JSON.stringify(m));
+  assert.deepEqual(prompts.map((x) => x.includes('THE-SHOP-RULE')), [true, true, false]);
+  assert.ok(!prompts.some((x) => x.includes('TOPSECRET')));
+});
+
+test('a clear whose new conversation does not ask before it acts ends the session, and the agent with it', MAC, async () => {
+  const l = ledung(undefined, { clearMode: 'accept-edits' });
+  const s = await start(l.manager, 'one');
+  await idle(l.store, s.id);
+  const pid = l.got()[0].pid as number;
+  process.kill(pid, 0);
+  l.manager.send(s.id, '/clear');
+  await until(() => l.store.getSession(s.id)?.status === 'ended', 'the end', l.store, s.id);
+  await until(() => { try { process.kill(pid, 0); return false; } catch { return true; } }, 'the agent to go');
+});
+
+test('a search over a sensitive file that came after the start is asked about; one the sandbox knows is not', MAC, async () => {
+  const l = ledung();
+  fs.writeFileSync(path.join(l.shop, '.env'), 'OLD');
+  fs.mkdirSync(path.join(l.shop, 'sub'));
+  const s = await start(l.manager, 'one');
+  await idle(l.store, s.id);
+  const unasked = (m: SessionManager, input: Record<string, unknown>) => ((m as any).live.get(s.id) as { acpUnasked(tool: string, input: Record<string, unknown>): Promise<boolean> }).acpUnasked('Grep', { pattern: '.', ...input });
+  assert.equal(await unasked(l.manager, {}), true, 'the sandbox keeps the old one unread');
+  fs.writeFileSync(path.join(l.shop, 'sub', '.env'), 'NEW');
+  assert.equal(await unasked(l.manager, {}), false);
+  assert.equal(await unasked(l.manager, { path: 'sub' }), false);
+  fs.mkdirSync(path.join(l.shop, 'plain'));
+  l.manager.detachAll();
+  const next = l.again();
+  assert.deepEqual(await next.attachRunningHosts(), [s.id]);
+  assert.deepEqual([await unasked(next, {}), await unasked(next, { path: 'plain' })], [false, true], 'and after a restart');
+});
+
+test("a sensitive file that git's history has is said at the start", MAC, async () => {
+  const l = ledung();
+  fs.writeFileSync(path.join(l.shop, '.env'), 'OLD');
+  const git = (...args: string[]) => assert.equal(spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.org', '-c', 'commit.gpgsign=false', ...args], { cwd: l.shop }).status, 0);
+  git('init', '-q');
+  git('add', '.env');
+  git('commit', '-qm', 'x');
+  const s = await start(l.manager, 'one');
+  await idle(l.store, s.id);
+  assert.match(events(l.store, s.id), /This project's git history has \.env\./);
 });
 
 test('a sentence cut in two by Restart Ledung is stored whole, once', MAC, async () => {

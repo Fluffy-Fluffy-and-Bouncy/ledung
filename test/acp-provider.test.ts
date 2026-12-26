@@ -8,7 +8,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { acpOutcome, acpProvider, type AcpConnection, type AcpExtra } from '../src/providers/acp.ts';
+import { acpOutcome, acpProvider, type AcpConnection, type AcpExtra, type AcpSaved } from '../src/providers/acp.ts';
 import { ANTIGRAVITY, VIBE } from '../src/providers/acp-agents.ts';
 import { accountWindows, AcpMessages, namedCall } from '../src/providers/acp-messages.ts';
 import { PromptQueue, type PermissionAnswer, type PermissionContext } from '../src/providers/provider.ts';
@@ -64,7 +64,7 @@ async function open(o: { fake?: Record<string, unknown>; home?: string; resume?:
       state.ended = { error: (e as Error).message };
     }
   })();
-  const got = () => fs.readFileSync(path.join(home, 'fake.log'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+  const got = () => fs.readFileSync(path.join(home, 'logs', 'fake.log'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
   const results = () => said.filter((m) => m.type === 'result');
   const texts = () => said.filter((m) => m.type === 'assistant').flatMap((m) => m.message.content).filter((c: any) => c.type === 'text').map((c: any) => c.text as string);
   return { conn, home, prompts, asked, said, notes, state, got, results, texts, allow: (i = 0) => asked[i]!.answer({ behavior: 'allow' }) };
@@ -207,6 +207,39 @@ test('after the agent died with a request waiting, its resume asks again, known 
   const parts = again.said.flatMap((m) => m.message?.content ?? []).filter((c: any) => c.type !== 'text');
   assert.deepEqual(parts.map((c: any) => [c.type, c.tool_use_id]), [['tool_result', stored.id]], 'its end is told, not the call once more with nothing in it');
   assert.ok(again.got().some((m) => m.method === 'session/resume' && m.params.sessionId === thread && Array.isArray(m.params.mcpServers)));
+});
+
+test('reattached before the agent had confirmed its mode, it is set again, and nothing is sent until it is', async () => {
+  const s = await open();
+  await s.conn.ready;
+  s.prompts.push('first');
+  await until(() => s.results().length === 1);
+  const thread = s.got().findLast((m) => m.method === 'session/prompt').params.sessionId;
+  s.conn.close();
+  const kept = (confirmed: boolean) => ({ confirmed, instructionsDue: false, queue: [{ text: 'kept', images: [], contextOnly: false }], sent: null, context: [], told: [] });
+  // A fresh process stands in for the running one: with no session open, it stays in the mode it starts in.
+  const again = await open({ home: s.home, fake: { mode: 'accept-edits' }, extra: { reattachThread: thread, saved: { read: () => kept(false), write: () => {} } } });
+  await until(() => again.state.ended);
+  assert.match(again.state.ended!.error ?? '', /did not confirm the approval mode "ask"/);
+  assert.ok(!JSON.stringify(again.got()).includes('kept'));
+  const known = await open({ home: s.home, fake: {}, extra: { reattachThread: thread, saved: { read: () => kept(true), write: () => {} } } });
+  await until(() => known.got().some((m) => m.method === 'session/prompt' && JSON.stringify(m).includes('kept')));
+});
+
+test('what waited when the agent stopped is said at its resume, not sent by surprise', async () => {
+  let kept: AcpSaved | null = null;
+  const saved = { read: () => kept, write: (x: AcpSaved) => { kept = structuredClone(x); } };
+  const s = await open({ extra: { saved } });
+  s.prompts.push('DO run touch a');
+  await until(() => s.asked.length === 1);
+  s.prompts.push('waits');
+  await until(() => kept?.queue.length === 1);
+  s.conn.close();
+  const thread = s.got().findLast((m) => m.method === 'session/prompt').params.sessionId;
+  const again = await open({ home: s.home, resume: thread, extra: { saved } });
+  await again.conn.ready;
+  assert.match(again.notes.join('\n'), /A message sent while Mistral Vibe worked had not reached it when it stopped/);
+  assert.ok(!again.got().some((m) => JSON.stringify(m).includes('waits')));
 });
 
 test('the instructions go with the first message only, and again after a clear and a compact', async () => {

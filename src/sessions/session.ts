@@ -24,11 +24,12 @@ import { agentById, agentCan, agentName, modelAgents, DEFAULT_AGENT, isDefaultAg
 import { PromptQueue, type AgentConnection, type AgentStart, type PermissionAnswer, type PermissionContext, type ProviderId } from '../providers/provider.ts';
 import { APPROVALS_REVIEWER, CODEX_EFFORTS, codexProvider, codexToolsFingerprint, codexShellCommand, codexVersion, codexVersionProblem, readCodexVersion, type CodexExtra } from '../providers/codex.ts';
 import { CODEX_NEWEST } from '../providers/codex-versions.ts';
-import { acpProvider, type AcpExtra } from '../providers/acp.ts';
+import { acpProvider, type AcpExtra, type AcpSaved } from '../providers/acp.ts';
 import { acpAgent, type AcpAgent } from '../providers/acp-agents.ts';
 import { ACP_INTERNAL_TYPES, AcpMessages } from '../providers/acp-messages.ts';
 import { AcpToolServer } from '../providers/acp-tools.ts';
-import { checkVibeWalls, findVibe, VIBE_WALLS_NOTE, vibeEnv, vibeFolder, vibeHome, vibeHookCommand, vibeProfile, vibeSignIn, walled, writeVibeHome, type VibeSettings } from '../providers/vibe.ts';
+import { writeFileSafely } from '../platform/safe-write.ts';
+import { checkVibeWalls, findVibe, inGitHistory, spellings, VIBE_WALLS_NOTE, vibeEnv, vibeFolder, vibeHome, vibeHookCommand, vibeInstall, vibeProfile, vibeSignIn, walled, writeVibeHome, type VibeSettings } from '../providers/vibe.ts';
 import type { LedungToolSet } from '../providers/tools.ts';
 import {
   buildDelivery, CLEAR_NOTE_SOURCE, COMPACT_ALERT_MINUTES, compactCommand, compactRequester, isClear, isCompact, isRestart, parseClear, promptContextLine,
@@ -2086,19 +2087,28 @@ export class Session {
     this.writeHookState();
     const found = await sensitiveFiles(this.runner.cwd, this.sensitiveRules.pathPatterns ?? []);
     if (found.cut) this.record('event', { text: codexSearchCutNote(MAX_ENTRIES).replaceAll('Codex', agent.name) });
-    const denied = [...sessionDenied({ dataDir: userDataDir(), lockedFolders: this.vibe?.lockedFolders() ?? [], sensitive: found.paths }), path.join(os.homedir(), '.codex')];
+    const denied = this.acpDenied(found.paths);
     this.codexDenied = denied;
+    // For the next Ledung: what this process's sandbox keeps unread stays as it was at its start.
+    fs.writeFileSync(this.acpFile('denied.json'), JSON.stringify(denied), { mode: 0o600 });
     fs.writeFileSync(this.acpFile('walls.sb'), vibeProfile({
       denied, folder: vibeFolder(home),
-      readable: [appDir(), process.execPath, this.hookStateFile()], writable: [vibeFolder(home), heldFile(this.hookStateFile())],
+      readable: [appDir(), process.execPath, this.hookStateFile()], writable: [home, heldFile(this.hookStateFile())], fixed: vibeInstall(program),
     }), { mode: 0o600 });
     try {
-      await checkVibeWalls({ profileFile: this.acpFile('walls.sb'), canary: canaryFile(userDataDir()), folder: vibeFolder(home), hookCommand, env: vibeEnv(home, this.hookStateFile()), cwd: this.runner.cwd });
+      await checkVibeWalls({ profileFile: this.acpFile('walls.sb'), canary: canaryFile(userDataDir()), secrets: found.paths.slice(0, 5), folder: vibeFolder(home), hookCommand, env: vibeEnv(home, this.hookStateFile()), cwd: this.runner.cwd });
     } catch (e) {
       throw new Error(`Ledung could not put up what keeps this ${agent.name} session in bounds (${(e as Error).message}), so the session did not start.`);
     }
     if (!this.resume) this.record('event', { text: VIBE_WALLS_NOTE });
+    const kept = await inGitHistory({ profileFile: this.acpFile('walls.sb'), env: vibeEnv(home, null), cwd: this.runner.cwd, files: found.paths });
+    if (kept.length) this.record('event', { text: `This project's git history has ${kept.slice(0, 5).join(', ')}${kept.length > 5 ? ` and ${kept.length - 5} more of its sensitive files` : ''}. The sandbox keeps the file itself unread, but a git command can still show what was committed. ${agent.name} asks before every command.` });
     this.update({ claudeProgram: null, effort: null });
+  }
+
+  /** What an ACP session's sandbox keeps unread, with these sensitive files of the project. */
+  private acpDenied(sensitive: readonly string[]): string[] {
+    return [...sessionDenied({ dataDir: userDataDir(), lockedFolders: this.vibe?.lockedFolders() ?? [], sensitive: [...sensitive] }), path.join(os.homedir(), '.codex')];
   }
 
   /** What an ACP agent is given for this start or reattach (issue #844). */
@@ -2124,6 +2134,13 @@ export class Session {
     // The state again at a reattach, so a Ledung restart keeps the hook's list current.
     this.writeHookState();
     this.hookStateGiven = true;
+    if (this.attachTo) {
+      try {
+        this.codexDenied = JSON.parse(fs.readFileSync(this.acpFile('denied.json'), 'utf8')) as string[];
+      } catch {
+        this.codexDenied = null;
+      }
+    }
     // The project's own model is another agent's name for one: only a model no other agent has is passed.
     const model = this.model && !modelAgents(this.model).some((a) => a !== agent.id) ? this.model : settings?.model;
     const start: AgentStart = {
@@ -2140,11 +2157,16 @@ export class Session {
       agent, program: walled(this.acpFile('walls.sb'), program ?? ''), mcpServers: [this.acpTools.server],
       ...(thread ? {
         reattachThread: thread, turnRunning: info.status === 'running' || info.status === 'waiting',
-        instructionsDue: !this.store.listMessages(this.id, { limit: 200 }).some((m) => m.kind === 'sdk' && (m.data as { type?: unknown }).type === 'assistant'),
       } : {}),
+      saved: {
+        read: () => { try { return JSON.parse(fs.readFileSync(this.acpFile('state.json'), 'utf8')) as AcpSaved; } catch { return null; } },
+        write: (s) => writeFileSafely(this.acpFile('state.json'), JSON.stringify(s), { mode: 0o600 }),
+      },
       promptContext: (text) => this.promptContext(text),
       instructions: async () => {
-        const passed = await acpPassedFiles(this.runner.cwd, this.codexDenied ?? [userDataDir()]);
+        // Searched now: a restart forgets the list, and a file may have become sensitive since the start.
+        const found = await sensitiveFiles(this.runner.cwd, this.sensitiveRules.pathPatterns ?? []);
+        const passed = await acpPassedFiles(this.runner.cwd, this.acpDenied(found.paths));
         this.record('event', { text: acpInstructionsNote(agent.name, passed) });
         return acpInstructions(agent.name, LEDUNG_SERVER, set.instructions, passed);
       },
@@ -2171,7 +2193,22 @@ export class Session {
     if (!root || !file) return false;
     const rel = path.relative(root, file);
     if (rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) return false;
-    return !matchSensitive(toolName, { ...input, file_path: file }, this.sensitiveRules, this.alwaysAsked, this.matchOptions);
+    if (matchSensitive(toolName, { ...input, file_path: file }, this.sensitiveRules, this.alwaysAsked, this.matchOptions)) return false;
+    return toolName === 'Read' || this.acpSearchable(file);
+  }
+
+  /**
+   * Whether a search of this folder can only reach sensitive files the sandbox keeps unread: one that came after the
+   * start, or that the start's own search didn't get to, isn't, and Vibe's search would print it.
+   */
+  private async acpSearchable(folder: string): Promise<boolean> {
+    const kept = new Set((this.codexDenied ?? []).flatMap(spellings));
+    try {
+      const found = await sensitiveFiles(folder, this.sensitiveRules.pathPatterns ?? []);
+      return !found.cut && found.paths.every((p) => spellings(p).some((s) => kept.has(s)));
+    } catch {
+      return false;
+    }
   }
 
   /** Ledung's end of an ACP agent's tools closes: for good once the agent has ended, else its relay waits for the next Ledung. */

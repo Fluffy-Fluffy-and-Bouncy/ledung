@@ -15,8 +15,9 @@
 //   DO own <text>        after this turn, a turn of its own that says so
 //   DO silent            nothing at all until it is cancelled
 //   DO limit             the plan's limit is reached
-// $VIBE_HOME/fake.json changes how it behaves: version, signedOut, mode (the one it stays in), refuseModel.
-// $VIBE_HOME/fake.log has every line it got and its environment.
+// $VIBE_HOME/fake.json changes how it behaves: version, signedOut, mode (the one it stays in), refuseModel,
+// clearMode (the one a second session stays in).
+// $VIBE_HOME/logs, the one folder of it the sandbox lets it write, has fake.log: every line it got and its environment.
 import { spawn, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
@@ -24,9 +25,9 @@ import path from 'node:path';
 import { createInterface } from 'node:readline';
 
 const home = process.env.VIBE_HOME ?? '.';
-fs.mkdirSync(path.join(home, 'fake-sessions'), { recursive: true });
+fs.mkdirSync(path.join(home, 'logs', 'fake-sessions'), { recursive: true });
 const opts = (() => { try { return JSON.parse(fs.readFileSync(path.join(home, 'fake.json'), 'utf8')); } catch { return {}; } })();
-const log = (o) => fs.appendFileSync(path.join(home, 'fake.log'), `${JSON.stringify(o)}\n`);
+const log = (o) => fs.appendFileSync(path.join(home, 'logs', 'fake.log'), `${JSON.stringify(o)}\n`);
 log({ started: process.argv.slice(2), env: process.env, cwd: process.cwd(), pid: process.pid });
 
 const say = (m) => process.stdout.write(`${JSON.stringify({ jsonrpc: '2.0', ...m })}\n`);
@@ -53,7 +54,7 @@ const waiting = new Map();
 let mcp = null;
 
 const update = (u) => say({ method: 'session/update', params: { sessionId: session, update: u } });
-const file = (id) => path.join(home, 'fake-sessions', `${id}.json`);
+const file = (id) => path.join(home, 'logs', 'fake-sessions', `${id}.json`);
 const save = (pending) => fs.writeFileSync(file(session), JSON.stringify({ pending }));
 const words = (kind, text) => {
   const messageId = randomUUID();
@@ -208,6 +209,7 @@ createInterface({ input: process.stdin }).on('line', (line) => {
       return answer({ protocolVersion: 1, agentCapabilities: { loadSession: true }, authMethods: [], agentInfo: { name: '@mistralai/mistral-vibe', title: 'Mistral Vibe', version: opts.version ?? '3.2.9' } });
     case 'session/new':
       if (opts.signedOut) return refuse(-32000, 'Sign in to Mistral to continue.');
+      if (session && opts.clearMode) opts.mode = settings.mode = opts.clearMode;
       session = randomUUID();
       save(null);
       startTools(m.params.mcpServers);
