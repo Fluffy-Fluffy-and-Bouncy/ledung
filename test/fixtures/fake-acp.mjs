@@ -105,7 +105,7 @@ const TITLES = { bash: (i) => `bash: ${i.command}` };
 async function runCall(c) {
   const done = (status, more) => update({ toolCallId: c.id, status, _meta: { tool_name: c.tool }, sessionUpdate: 'tool_call_update', ...more });
   if (c.tool === 'bash') {
-    const r = spawnSync('/bin/sh', ['-c', c.input.command], { encoding: 'utf8', timeout: 20000 });
+    const r = spawnSync(c.input.command, { shell: true, encoding: 'utf8', timeout: 20000 });
     return done(r.status === 0 ? 'completed' : 'failed', { rawOutput: { stdout: r.stdout, stderr: r.stderr, output: r.stdout + r.stderr, truncated: false } });
   }
   if (c.tool.startsWith('mcp_')) {
