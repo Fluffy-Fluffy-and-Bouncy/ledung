@@ -12,7 +12,8 @@ import { z } from 'zod';
 import { VIBE_HOOK_STATE_VAR, vibeHookVerdict } from '../src/providers/vibe-hook.ts';
 import { heldFile, takeHeld, writeHookState } from '../src/providers/codex-hook.ts';
 import { canaryFile, CANARY_TEXT } from '../src/runners/codex-job.ts';
-import { homebrew, linkedPaths, programsByName, vibeFixed, vibeInstall } from '../src/providers/vibe-fixed.ts';
+import { standInRoot, writeStandInFolder } from '../src/gh/install.ts';
+import { BY_NAME, homebrew, linkedPaths, programsByName, vibeFixed, vibeInstall } from '../src/providers/vibe-fixed.ts';
 import { checkVibeWalls, findVibe, VIBE_HOOK_FAILED, VIBE_MARK, vibeConfig, vibeEnv, vibeHookCommand, vibeProfile, vibeSignIn, writeVibeHome } from '../src/providers/vibe.ts';
 import { AcpToolServer } from '../src/providers/acp-tools.ts';
 import { tool, type LedungToolSet } from '../src/providers/tools.ts';
@@ -23,6 +24,7 @@ import { blockAgentProblems } from '../src/shared/flow-check.ts';
 import { basicsAgentProblem } from '../src/sessions/helper.ts';
 import { agentsOn, otherAgents } from '../web/src/agentsOn.ts';
 import { groupActions } from '../web/src/sidebarMenu.ts';
+import { startedBy, startedIn } from './started-programs.ts';
 import { removeTemp } from './temp.ts';
 import { HANG_MS, WAIT_MS } from './limits.ts';
 
@@ -227,8 +229,8 @@ test('a command cannot open an app, which would run outside the sandbox', { skip
 function installed(name: string) {
   const top = path.join(base, name);
   const at = (...p: string[]) => path.join(top, ...p);
-  for (const d of ['bin', 'early', 'tools/vibe/bin', 'python/3.12.9/bin', 'python/3.12.9/lib', 'node/bin', 'node/lib', 'beside', '.vibe']) fs.mkdirSync(at(d), { recursive: true });
-  for (const f of ['tools/vibe/pyvenv.cfg', 'tools/vibe/bin/vibe-acp', 'python/3.12.9/bin/python3.12', 'python/3.12.9/lib/os.py', 'node/bin/node', 'node/lib/libuv.dylib', 'beside/file']) fs.writeFileSync(at(f), 'AS IT WAS');
+  for (const d of ['bin', 'early', 'tools/vibe/bin', 'python/3.12.9/bin', 'python/3.12.9/lib', 'node/bin', 'node/lib', 'beside', 'own', 'home', '.vibe']) fs.mkdirSync(at(d), { recursive: true });
+  for (const f of ['tools/vibe/pyvenv.cfg', 'tools/vibe/bin/vibe-acp', 'python/3.12.9/bin/python3.12', 'python/3.12.9/lib/os.py', 'node/bin/node', 'node/lib/libuv.dylib', 'beside/file', 'own/claude']) fs.writeFileSync(at(f), 'AS IT WAS');
   fs.symlinkSync(at('python/3.12.9'), at('python/3.12'));
   fs.symlinkSync(at('python/3.12/bin/python3.12'), at('tools/vibe/bin/python'));
   fs.symlinkSync('../tools/vibe/bin/vibe-acp', at('bin/vibe-acp'));
@@ -242,7 +244,7 @@ test('what decides how Vibe runs is found through every link; a Vibe with no env
   const install = vibeInstall(at('bin/vibe-acp'))!;
   for (const p of ['bin/vibe-acp', 'tools/vibe', 'python/3.12/bin/python3.12', 'python/3.12.9/lib']) assert.ok(install.includes(at(p)), p);
   assert.equal(vibeInstall(at('beside/file')), null);
-  assert.equal(vibeFixed({ program: at('beside/file'), node: at('bin/node'), PATH }), null);
+  assert.equal(vibeFixed({ program: at('beside/file'), node: at('bin/node'), env: { PATH }, dataDir: at('data') }), null);
   const pkg = at('lib/node_modules/@openai/codex');
   fs.mkdirSync(path.join(pkg, 'bin'), { recursive: true });
   fs.writeFileSync(path.join(pkg, 'bin', 'codex.js'), '');
@@ -250,31 +252,116 @@ test('what decides how Vibe runs is found through every link; a Vibe with no env
   assert.ok(programsByName(`relative:${PATH}`).includes(pkg), "a program of npm's with its package");
   fs.mkdirSync(at('brew/Cellar'), { recursive: true });
   assert.deepEqual(homebrew([at('brew'), at('beside')]), ['Cellar', 'opt', 'lib', 'etc', 'Frameworks'].map((d) => at('brew', d)), "Homebrew's own folders, where it is");
+  const was = process.env.LEDUNG_GH_STAND_IN_DIR;
+  process.env.LEDUNG_GH_STAND_IN_DIR = at('stand-ins');
+  const all = vibeFixed({ program: at('bin/vibe-acp'), node: at('bin/node'), env: { PATH, SHELL: at('shells/fish') }, dataDir: at('data'), named: [at('own/claude'), 'installed'], home: at('home'), brew: [at('brew')] })!;
+  assert.ok(all.includes(standInRoot(at('data'))), 'the stand-in for gh, wherever its folder is set to be');
+  if (was === undefined) delete process.env.LEDUNG_GH_STAND_IN_DIR;
+  else process.env.LEDUNG_GH_STAND_IN_DIR = was;
+  for (const p of ['brew/Cellar', 'shells/fish', 'own/claude', 'home/.local/bin/claude', 'home/.claude/local']) assert.ok(all.includes(at(p)), p);
+  assert.ok(all.every((p) => path.isAbsolute(p)));
   assert.ok(programsByName(`relative:${PATH}`).every((p) => path.isAbsolute(p)));
   assert.equal(vibeEnv('/h', '/c', null, { PATH: `relative::/bin` }, base).PATH, '/bin', 'nor does Vibe look in the project for a program');
 });
 
 test("no command can change Vibe, its Python or Ledung's Node, nor put a shell or a program Ledung starts before the real one", { skip: process.platform !== 'darwin' && "macOS's sandbox" }, () => {
   const { top, at, PATH } = installed('fixed');
+  // Two folders of it are not there yet, one of them inside another that isn't, and one program is not on it.
+  const env = { PATH: `${at('gone/deep/bin')}:${at('gone2')}:${PATH}` };
   const profile = at('walls.sb');
   const run = (script: string) => spawnSync('/usr/bin/sandbox-exec', ['-f', profile, '/bin/sh', '-c', script], { cwd: top, stdio: 'ignore' }).status === 0;
   const walls = { denied: [], readable: [], writable: [], folder: at('.vibe') };
-  fs.writeFileSync(profile, vibeProfile({ ...walls, fixed: vibeFixed({ program: at('bin/vibe-acp'), node: at('bin/node'), PATH })! }));
+  fs.writeFileSync(profile, vibeProfile({ ...walls, fixed: vibeFixed({ program: at('bin/vibe-acp'), node: at('bin/node'), env, dataDir: at('data'), named: [at('own/claude')], home: at('home') })! }));
   const tried = [
     'echo x > tools/vibe/bin/vibe-acp', 'echo x > tools/vibe/bin/added.pth', 'echo x > python/3.12.9/bin/python3.12', 'echo x > python/3.12.9/lib/os.py', 'echo x > node/bin/node', 'echo x > node/lib/libuv.dylib',
     'ln -sfh ../beside/file bin/vibe-acp', 'rm bin/node', 'ln -sfh 3.11 python/3.12', 'ln -s 3.11 new && mv -fh new python/3.12', 'ln node/bin/node beside/second-name',
     'mv bin moved', 'mv tools moved', 'mv python moved', 'mv early moved',
     'echo x > early/zsh', 'echo x > early/ZSH', 'ln -s ../beside/file early/bash', 'mv beside/file early/sh', 'echo x > early/node', 'echo x > early/git', 'echo x > bin/gh', 'echo x > early/vibe-acp',
+    'echo x > early/vm_stat', 'echo x > early/osascript',
+    'mkdir -p gone/deep/bin', 'mkdir -p made/deep/bin && echo x > made/deep/bin/git && mv made gone', 'mkdir made2 && echo x > made2/zsh && ln -s made2 gone2', 'cp -cR beside gone2', 'mkdir GONE2',
+    'echo x > own/claude', 'mv own else', 'mkdir -p home/.local/bin && echo x > home/.local/bin/claude', 'mkdir -p home/.claude/local && echo x > home/.claude/local/claude',
   ];
   for (const script of tried) assert.equal(run(script), false, script);
   assert.equal(fs.readFileSync(at('node/bin/node'), 'utf8'), 'AS IT WAS');
-  for (const script of ['echo x > beside/file', 'echo x > early/of-its-own', 'echo x > python/beside-the-link', 'mv early/of-its-own bin/other', 'cat node/bin/node']) assert.equal(run(script), true, script);
+  for (const script of ['echo x > beside/file', 'echo x > early/of-its-own', 'echo x > python/beside-the-link', 'mkdir -p early beside/new/folder', 'mkdir of-its-own', 'mv early/of-its-own bin/other', 'cat node/bin/node']) assert.equal(run(script), true, script);
   // The same commands without the rule, so none of them failed for a reason of its own.
   for (const [i, script] of tried.entries()) {
     const free = installed(`free${i}`);
     fs.writeFileSync(profile, vibeProfile({ ...walls, folder: free.at('.vibe') }));
     assert.equal(spawnSync('/usr/bin/sandbox-exec', ['-f', profile, '/bin/sh', '-c', script], { cwd: free.top, stdio: 'ignore' }).status, 0, `${script}, not protected`);
   }
+});
+
+test("no command can change what Ledung keeps in the temporary folder for a Claude session, such as its stand-in for gh", { skip: process.platform !== 'darwin' && "macOS's sandbox" }, () => {
+  const { at, PATH } = installed('temp');
+  const root = standInRoot(at('data'));
+  const judge = fs.mkdtempSync(path.join(os.tmpdir(), 'ledung-judge-'));
+  const free = fs.mkdtempSync(path.join(os.tmpdir(), 'ledung-vibe-free-'));
+  try {
+    const gh = path.join(writeStandInFolder({ root, sessionId: 'claude-1', real: '/usr/bin/true', session: { run: null } as never }), 'gh');
+    const was = fs.readFileSync(gh, 'utf8');
+    const profile = at('walls.sb');
+    const run = (script: string) => spawnSync('/usr/bin/sandbox-exec', ['-f', profile, '/bin/sh', '-c', script], { stdio: 'ignore' }).status === 0;
+    const tried = [`echo x > '${path.join(judge, 'schema.json')}'`, `mv '${path.dirname(gh)}' '${root}/moved'`, `mv '${root}/moved' '${path.dirname(gh)}'`, `echo x > '${gh}'`];
+    const walls = (fixed: string[]) => fs.writeFileSync(profile, vibeProfile({ denied: [], readable: [], writable: [], folder: at('.vibe'), fixed }));
+    walls(vibeFixed({ program: at('bin/vibe-acp'), node: at('bin/node'), env: { PATH }, dataDir: at('data') })!);
+    assert.deepEqual(tried.map(run), [false, false, false, false]);
+    assert.equal(fs.readFileSync(gh, 'utf8'), was);
+    assert.ok(run(`echo x > '${path.join(free, 'file')}'`), "a program's own temporary files are its own");
+    walls([]);
+    assert.deepEqual(tried.map(run), [true, true, true, true], 'premise: not protected, each works');
+  } finally {
+    for (const d of [root, judge, free]) fs.rmSync(d, { recursive: true, force: true });
+  }
+});
+
+// What the source starts by something other than a name, and why no name is missing here.
+const NOT_BY_NAME: Record<string, string> = {
+  'src/accounts/signin.ts: command': "Claude Code's program, by its path",
+  'src/cli.ts: process.execPath': 'this Node',
+  'src/gh/stand-in.ts: command!': "the real gh, by its path",
+  'src/host/client.ts: process.execPath': 'this Node',
+  'src/host/host.ts: spec.command': "the agent's own program, or docker",
+  'src/platform/background.ts: process.execPath': 'this Node',
+  'src/platform/desktop-app.ts: file': "macOS's own by full path, or the app's program in Ledung's data folder",
+  'src/platform/desktop-app.ts: paths.exe': "the app's program in Ledung's data folder",
+  'src/platform/open-browser.ts: command': 'named above it in the file',
+  'src/platform/open-folder.ts: command': "openFolderCommand's and terminalWays's, named there",
+  'src/platform/tray.ts: ...helperSpawn(this.opts.kind, this.opts.iconFile)': 'osascript by full path',
+  'src/providers/codex.ts: command': "Codex's program, by its path",
+  'src/providers/vibe.ts: command': "macOS's sandbox-exec by full path",
+  'src/runners/claude-program.ts: command': "Claude Code's program, by its path",
+  'src/runners/codex-job.ts: command': "Codex's program, by its path",
+  'src/runners/codex-job.ts: shell': '/bin/sh, or cmd.exe',
+  'src/runners/docker-runner.ts: file!': "docker, or what a test gives",
+  'src/runners/runner.ts: command': 'named where it is called: security, docker',
+  'src/runners/shell-run.ts: spec.command': "the person's own shell, by its path",
+  'src/sessions/git-read.ts: command': 'git, or docker',
+  'src/sessions/run-worktrees.ts: spec.command': "the person's own shell, by its path",
+  'src/update/launcher.ts: process.execPath': 'this Node',
+  'src/update/updater.ts: command.cmd': 'git, npm and this Node, named in the file',
+  'desktop/main.ts: cmd.command': "Ledung's own command, or this Node",
+  'desktop/start.ts: file': "Ledung's own command, or this Node",
+  "desktop/start.ts: [file, ...cmd.args].map((a) => `\"${a}\"`).join(' ')": 'Windows only',
+};
+
+test('every program Ledung starts by name on a Mac is one no command can put another in the place of', () => {
+  const root = path.join(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1')), '..');
+  // The desktop app's probe is run by hand and is not in the package.
+  const { names, unnamed } = startedBy(root, ['src', 'desktop'], (f) => !f.startsWith('desktop/probe/'));
+  const elsewhere = (n: string) => n.startsWith('/') || /\.(exe|cmd)$/.test(n) || ['reg', 'rundll32', 'taskkill', 'powershell', 'xdg-open', 'secret-tool'].includes(n);
+  // Words in the same shape that start nothing.
+  const words = new Map([['int', 'src/platform/tray-mac.ts'], ['void', 'src/platform/tray-mac.ts'], ['shell', 'src/shared/message-text.ts'], ['tool', 'src/shared/message-text.ts']]);
+  const started = [...names].filter(([n, where]) => !elsewhere(n) && !(where.size === 1 && where.has(words.get(n) ?? ''))).map(([n]) => n);
+  for (const n of ['git', 'gh', 'docker', 'npm', 'ps', 'security', 'open', 'osascript', 'vm_stat', 'ioreg']) assert.ok(started.includes(n), `premise: ${n} is found in the source`);
+  assert.deepEqual(started.filter((n) => !BY_NAME.includes(n)), [], 'started by name, and missing from BY_NAME (src/providers/vibe-fixed.ts)');
+  assert.deepEqual([...unnamed].filter((u) => !(u in NOT_BY_NAME)), [], 'a start whose program this test cannot read: say in NOT_BY_NAME what it is');
+  assert.deepEqual(Object.keys(NOT_BY_NAME).filter((u) => !unnamed.has(u)), [], 'gone from the source');
+  // Each shape a start is written in.
+  const read = (text: string) => { const s = startedIn('f.ts', `import { execFile, spawn as go } from 'node:child_process';\nconst run = promisify(execFile);\n${text}`); return [[...s.names.keys()].sort(), [...s.unnamed].sort()]; };
+  assert.deepEqual(read("run('a'); go(mac ? 'b' : 'c', []); const x = 'd'; execFile(x, []);"), [['a', 'b', 'c', 'd'], []]);
+  assert.deepEqual(read("start('a', ['-x']); const w = { program: 'b', args: [] }; return ['c', [folder]]; // run('not')"), [['a', 'b', 'c'], []]);
+  assert.deepEqual(read('run(found.path, []); await import("node:child_process");'), [[], ['f.ts: child_process, loaded as it runs', 'f.ts: found.path']]);
 });
 
 test('a socket at a denied path takes no connection from inside the sandbox; another one does', { skip: process.platform !== 'darwin' && "macOS's sandbox", timeout: HANG_MS }, async () => {
@@ -307,7 +394,7 @@ test('the start check says which wall is missing, and passes when all of them st
   const state = at('state.json');
   writeHookState(state, { rules: RULES, allowed: [], heldMessage: 'Held for the person.' });
   const program = at('bin/vibe-acp');
-  const fixed = vibeFixed({ program, node: process.execPath, PATH })!;
+  const fixed = vibeFixed({ program, node: process.execPath, env: { PATH }, dataDir: data })!;
   const full = { denied: [data, at('.env')], readable: [], writable: [], folder, commandsHome: home, fixed };
   const hook = vibeHookCommand(process.execPath, vibeHookEntry());
   const check = (walls: Partial<typeof full>, hookCommand = hook) => {
@@ -326,7 +413,7 @@ test('the start check says which wall is missing, and passes when all of them st
   assert.match(await check({}, 'true'), /did not hold a command it could not check/);
 });
 
-test("the hook's notes are read only as an ordinary file of a limited size, whatever a command put there", { ...POSIX, timeout: HANG_MS }, () => {
+test("the hook's notes are read only as an ordinary file of a limited size, whatever a command put there", { ...POSIX, timeout: HANG_MS }, async () => {
   const state = path.join(base, 'notes', 'state.json');
   fs.mkdirSync(path.dirname(state));
   const file = heldFile(state);
@@ -338,13 +425,20 @@ test("the hook's notes are read only as an ordinary file of a limited size, what
   assert.equal(spawnSync('mkfifo', [file]).status, 0);
   assert.match(taken(), /not a file/);
   fs.mkdirSync(path.join(file, 'deep'), { recursive: true });
-  assert.match(taken(), /not a file/);
+  assert.throws(() => takeHeld(state), /not a file/);
+  assert.equal(fs.readdirSync(path.dirname(state)).length, 1, 'a folder, which can hold any number of files, is not removed while Ledung waits');
+  for (const end = Date.now() + WAIT_MS; fs.readdirSync(path.dirname(state)).length && Date.now() < end; ) await new Promise((r) => setTimeout(r, 20));
+  assert.deepEqual(fs.readdirSync(path.dirname(state)), [], 'but soon after');
   const other = path.join(base, 'notes-of-another');
   fs.writeFileSync(other, note('from elsewhere'));
   fs.symlinkSync(other, file);
   assert.throws(() => takeHeld(state), /ELOOP/);
   fs.writeFileSync(file, note('x').repeat(200_000));
   assert.equal(takeHeld(state).length, 50);
+  for (const [before, taken] of [[1000, 1], [1024 * 1024, 0]] as const) {
+    fs.writeFileSync(file, `${'x'.repeat(before)}\n${note('after it')}`);
+    assert.equal(takeHeld(state).length, taken, `a note after ${before} other bytes`);
+  }
   assert.deepEqual(fs.readdirSync(path.dirname(state)), [], 'and nothing is left behind');
   assert.ok(fs.existsSync(other));
 });

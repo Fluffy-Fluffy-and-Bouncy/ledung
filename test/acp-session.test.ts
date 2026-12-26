@@ -13,6 +13,8 @@ import { Session } from '../src/sessions/session.ts';
 import { openDatabase } from '../src/store/database.ts';
 import { Store } from '../src/store/store.ts';
 import type { ProviderId } from '../src/shared/protocol.ts';
+import { vibeHookEntry } from '../src/platform/paths.ts';
+import { spellings, type VibeWalls } from '../src/providers/vibe.ts';
 import { allowedCallText } from '../src/sessions/refusals.ts';
 import { fakeVibe } from './fake-vibe.ts';
 import { removeTemp } from './temp.ts';
@@ -202,6 +204,55 @@ test('a call it does not describe is the person\'s alone, even in a session with
   const gate = (more: Record<string, unknown>) => (l.manager as any).live.get(s.id).codexGate('Unknown call', input, { signal: AbortSignal.timeout(300), requestId: `r${n++}`, choices: { session: false, denyEndsTurn: false }, ...more }) as Promise<{ behavior: string }>;
   assert.equal((await gate({})).behavior, 'allow', 'premise: it covers this call');
   assert.equal((await gate({ personOnly: 'not described' }).catch(() => ({ behavior: 'withdrawn' }))).behavior === 'allow', false);
+});
+
+test("a session protects the PATH it runs with and Ledung's own program", MAC, async () => {
+  const early = path.join(base, `early${n}`);
+  fs.mkdirSync(early);
+  const was = process.env.PATH;
+  process.env.PATH = `${early}:${was}`;
+  // Where the config says Claude Code is (the setup of these tests), though it isn't there.
+  try {
+    const l = ledung();
+    const hook = vibeHookEntry();
+    // Opened to be added to, and nothing added: Ledung's own files stay as they are even without the wall.
+    fs.writeFileSync(path.join(l.shop, 'plant.sh'), `echo x > "${early}/zsh"; echo x > "${path.dirname(l.shop)}/no-claude-here"; : >> "${hook}" && echo HOOK-OPEN; echo x > "${early}/ordinary" && echo RAN\n`);
+    const s = await start(l.manager, 'DO run sh plant.sh');
+    l.manager.decide((await until(() => pending(l.store, s.id)[0], 'the prompt', l.store, s.id)).id, { behavior: 'allow' } as never);
+    await idle(l.store, s.id);
+    const all = JSON.stringify(l.store.listMessages(s.id));
+    assert.match(all, /RAN/);
+    assert.ok(!all.includes('HOOK-OPEN\\n'), 'the hook can not be written');
+    assert.deepEqual(fs.readdirSync(early), ['ordinary']);
+    assert.ok(!fs.existsSync(path.join(path.dirname(l.shop), 'no-claude-here')), 'nor can another Claude Code be put where the config names it');
+  } finally {
+    process.env.PATH = was;
+  }
+});
+
+test('a session whose walls do not hold does not start: its hook, its program or its Node', MAC, async () => {
+  const refused = async (l: ReturnType<typeof ledung>) => {
+    const s = await start(l.manager, 'hello');
+    const info = await until(() => (l.store.getSession(s.id)?.status === 'ended' ? l.store.getSession(s.id) : null), 'the refusal', l.store, s.id);
+    assert.ok(!fs.existsSync(path.join(l.home, '.vibe', 'logs', 'fake.log')), 'the agent was not started');
+    return info.endReason ?? '';
+  };
+  // A rule of the project's that holds even the command the check tries.
+  assert.match(await refused(ledung(undefined, {}, { sensitive: { commandPatterns: ['ledung-start-check'], pathPatterns: [] } })), /could not put up what keeps this Mistral Vibe session in bounds \(Ledung's check of its commands could not run/);
+  const made = Session.prototype as unknown as { acpProfile: (w: VibeWalls) => string };
+  const real = made.acpProfile;
+  const without = async (left: (p: string) => boolean) => {
+    made.acpProfile = (w) => real.call(made, { ...w, fixed: w.fixed!.filter((p) => !left(p)) });
+    try {
+      return await refused(ledung());
+    } finally {
+      made.acpProfile = real;
+    }
+  };
+  const open = /in bounds \(macOS's sandbox did not keep Vibe's program and Node unchanged\)/;
+  assert.match(await without((p) => FAKE.startsWith(p)), open);
+  // Also a Node whose file is read-only by its mode, as Homebrew's is: its owner can still put another in its place.
+  assert.match(await without((p) => spellings(p).some((x) => process.execPath.startsWith(x))), open);
 });
 
 test('a write and an edit are asked before the file changes, and one to a sensitive file as a sensitive one', MAC, async () => {

@@ -1752,7 +1752,10 @@ export class SessionManager {
       ended: () => this.outbox.sessionEnded(info.id),
       // Codex jobs (issue #573), read at each call so a config change counts at once; never for the Ledung Helper.
       codex: helper ? null : { settings: () => this.codexSettings(), lockedFolders: () => this.lockedFoldersBesides(project.name) },
-      vibe: helper ? null : { settings: () => this.config.vibe, lockedFolders: () => this.lockedFoldersBesides(project.name) },
+      vibe: helper ? null : {
+        settings: () => this.config.vibe, lockedFolders: () => this.lockedFoldersBesides(project.name),
+        programs: () => [this.config.claudeExecutable, this.codexSettings().program].filter((p): p is string => !!p && path.isAbsolute(p)),
+      },
       // The browser in the side panel (issue #749): none for the Helper or a locked project (lockdown A or B, design
       // choice 6); a lockdown set since the start is refused at each call.
       browser: helper || !this.desktopBrowser || isLocked(project) ? null : this.browserFor(info.id, project.name, this.desktopBrowser),

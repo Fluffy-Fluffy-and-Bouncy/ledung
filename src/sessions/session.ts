@@ -30,7 +30,7 @@ import { ACP_INTERNAL_TYPES, AcpMessages } from '../providers/acp-messages.ts';
 import { AcpToolServer } from '../providers/acp-tools.ts';
 import { writeFileSafely } from '../platform/safe-write.ts';
 import { nativeWithin } from './save-file.ts';
-import { checkVibeWalls, findVibe, inGitHistory, spellings, VIBE_WALLS_NOTE, vibeEnv, vibeFolder, vibeHome, vibeHookCommand, vibeProfile, vibeSignIn, walled, writeVibeHome, type VibeSettings } from '../providers/vibe.ts';
+import { checkVibeWalls, findVibe, inGitHistory, spellings, VIBE_WALLS_NOTE, vibeEnv, vibeFolder, vibeHome, vibeHookCommand, vibeProfile, vibeSignIn, walled, writeVibeHome, type VibeSettings, type VibeWalls } from '../providers/vibe.ts';
 import { vibeFixed } from '../providers/vibe-fixed.ts';
 import type { LedungToolSet } from '../providers/tools.ts';
 import {
@@ -407,7 +407,7 @@ export interface SessionOptions {
    */
   codex?: { settings: () => CodexSettings; lockedFolders: () => string[] } | null;
   /** Mistral Vibe's settings and the locked folders its sessions are kept from (issue #844), as `codex`; none: no such session. */
-  vibe?: { settings: () => VibeSettings; lockedFolders: () => string[] } | null;
+  vibe?: { settings: () => VibeSettings; lockedFolders: () => string[]; /** The programs the config names by a full path. */ programs?: () => string[] } | null;
   /** The browser in the side panel (issue #749); null or left out: no browser tools (lockdown at launch, the Helper). */
   browser?: Omit<BrowserHandlers, 'session'> | null;
   /**
@@ -2083,7 +2083,7 @@ export class Session {
     if (this.codexPlatform !== 'darwin') throw new Error(`${agent.name} sessions run on macOS only for now: Ledung keeps your sensitive files unread with macOS's sandbox around ${agent.name}, and has nothing as tight elsewhere.`);
     const program = findVibe(settings.program);
     if (!program) throw new Error(`${agent.name} was not found${settings.program ? ` at ${settings.program}` : ' on the PATH (vibe-acp)'}. Install version ${agent.versions.at(-1)}, for example with \`uv tool install mistral-vibe==${agent.versions.at(-1)}\`, or set "vibe": {"program": "<full path to vibe-acp>"} in Ledung's config.`);
-    const fixed = vibeFixed({ program, node: process.execPath, PATH: process.env.PATH });
+    const fixed = vibeFixed({ program, node: process.execPath, env: process.env, dataDir: userDataDir(), named: this.vibe?.programs?.() });
     if (!fixed) throw new Error(`${agent.name} at ${program} is not installed in a Python environment of its own, so Ledung can't tell which files to keep its commands from changing. Install it with \`uv tool install mistral-vibe==${agent.versions.at(-1)}\`, and name that one in Ledung's config if the PATH has both ("vibe": {"program": "<full path to vibe-acp>"}).`);
     const home = vibeHome(settings, userDataDir());
     const hookCommand = vibeHookCommand(process.execPath, vibeHookEntry());
@@ -2096,7 +2096,7 @@ export class Session {
     this.codexDenied = denied;
     // For the next Ledung: what this process's sandbox keeps unread stays as it was at its start.
     fs.writeFileSync(this.acpFile('denied.json'), JSON.stringify(denied), { mode: 0o600 });
-    fs.writeFileSync(this.acpFile('walls.sb'), vibeProfile({
+    fs.writeFileSync(this.acpFile('walls.sb'), this.acpProfile({
       denied, folder: vibeFolder(home),
       readable: [appDir(), process.execPath, this.hookStateFile()], writable: [vibeFolder(home), this.acpCommandsHome(), heldFile(this.hookStateFile())], commandsHome: this.acpCommandsHome(),
       // Ledung's own program too, which has the hook: not when this project is Ledung's own folder.
@@ -2113,6 +2113,11 @@ export class Session {
       if (kept.length && !this.detaching) this.record('event', { text: `This project's git history has ${kept.slice(0, 5).join(', ')}${kept.length > 5 ? ` and ${kept.length - 5} more of its sensitive files` : ''}. The sandbox keeps the file itself unread, but a git command can still show what was committed. ${agent.name} asks before every command.` });
     }).catch((e) => console.error(`Git history for session ${this.id}: ${(e as Error).message}`));
     this.update({ claudeProgram: null, effort: null });
+  }
+
+  /** The sandbox's profile, apart so that a test can leave a wall out and see the start refused. */
+  private acpProfile(walls: VibeWalls): string {
+    return vibeProfile(walls);
   }
 
   /** The `$HOME` of an ACP session's commands: one per project folder, so tools keep their caches there and nothing crosses. */

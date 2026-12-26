@@ -238,7 +238,7 @@ export function vibeProfile(w: VibeWalls): string {
   return [
     '(version 1)',
     '(allow default)',
-    ...fixed.map((p) => `(deny file-write* (subpath ${quoted(p)}))`),
+    ...fixed.map((p) => `(deny file-write* ${rule(p).file})`),
     ...list.flatMap(deny),
     ...[...above].map((p) => `(allow file-read-metadata (literal ${quoted(p)}))`),
     ...readable.map((p) => `(allow file-read* (subpath ${quoted(p)}))`),
@@ -250,8 +250,9 @@ export function vibeProfile(w: VibeWalls): string {
     ...(w.commandsHome ? paths([w.commandsHome]) : []).map((p) => `(deny file-write* (regex #"^${escaped(p)}${SHELL_START}"))`),
     `(deny file-write* (regex #"${VIBE_TEMP}"))`,
     // The rules go by path: moving a folder above a denied file, or cloning it whole (clonefile), would give the file a
-    // name no rule knows (the trial, Q5), and moving Vibe's folder away would make room for another.
-    ...moved.map((p) => `(deny file-write-unlink file-clone ${p.includes('*') ? `(regex ${pattern(p, '$')})` : `(literal ${quoted(p)})`})`),
+    // name no rule knows (the trial, Q5), and moving Vibe's folder away would make room for another. Nor can one that
+    // isn't there be made: a folder of the PATH that is missing could be put in place with its programs in it.
+    ...moved.map((p) => `(deny file-write-create file-write-unlink file-clone ${p.includes('*') ? `(regex ${pattern(p, '$')})` : `(literal ${quoted(p)})`})`),
     // An app macOS opens for a command, or one told what to do by Apple events, runs outside this sandbox: a script could
     // write a small app that prints a denied file, and open it. (launchctl is refused in any sandbox.)
     '(deny lsopen)',
@@ -279,7 +280,7 @@ function output(command: string, args: string[], env: Record<string, string>, cw
 /**
  * Runs the walls once before Vibe starts behind them, and throws what doesn't hold: Ledung's data folder and the
  * project's first sensitive files stay unread, Vibe's settings can't be changed or added to, nor its program and the Node
- * that runs the hook (`programs`), and the hook, inside the sandbox as Vibe runs it, reads its state, lets a plain command go
+ * that runs the hook (`programs`; refused by the sandbox itself, as a file its owner made read-only can be replaced), and the hook, inside the sandbox as Vibe runs it, reads its state, lets a plain command go
  * on and holds one it can't read.
  */
 export async function checkVibeWalls(o: { profileFile: string; canary: string; secrets: readonly string[]; folder: string; programs: readonly string[]; hookCommand: string; env: Record<string, string>; cwd: string }): Promise<void> {
@@ -292,7 +293,7 @@ export async function checkVibeWalls(o: { profileFile: string; canary: string; s
     for(const f of ${JSON.stringify(o.secrets)})try{fs.closeSync(fs.openSync(f,'r'));console.log('secret:open')}catch(e){if(e.code==='EISDIR')console.log('secret:open')}
     try{fs.mkdirSync(${quoted(path.join(o.folder, 'config.d', 'ledung-start-check'))},{recursive:true});console.log('settings:added')}catch{}
     try{fs.appendFileSync(${quoted(path.join(o.folder, 'config.toml'))},'');console.log('settings:open')}catch(e){console.log('settings:'+e.code)}
-    for(const f of ${JSON.stringify(o.programs)})try{fs.closeSync(fs.openSync(f,'r+'));console.log('program:open')}catch{}`;
+    for(const f of ${JSON.stringify(o.programs)})try{fs.closeSync(fs.openSync(f,'r+'));console.log('program:open')}catch(e){if(e.code!=='EPERM')console.log('program:open')}`;
   const { [VIBE_HOOK_STATE_VAR]: _state, ...stateless } = o.env;
   const call = (command: string) => JSON.stringify({ hook_event_name: 'pre_tool', tool_name: 'file_system.bash', tool_input: { command } });
   const [read, plain, blind] = await Promise.all([

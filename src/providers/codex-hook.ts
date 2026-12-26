@@ -104,8 +104,12 @@ export function takeHeld(stateFile: string): HeldCommand[] {
     if (held.length > HELD_MAX) console.error(`Ledung's hook noted ${held.length} held commands at once: only the first ${HELD_MAX} are asked about.`);
     return held.slice(0, HELD_MAX);
   } finally {
-    // Whatever was put there, a folder too.
-    fs.rmSync(taking, { force: true, recursive: true });
+    // Whatever was put there. A folder, which can hold any number of files, is removed without Ledung waiting for it.
+    try {
+      fs.unlinkSync(taking);
+    } catch {
+      fs.promises.rm(taking, { force: true, recursive: true }).catch((e: Error) => console.error(`The hook's notes: ${e.message}`));
+    }
   }
 }
 
