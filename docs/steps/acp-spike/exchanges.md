@@ -2,7 +2,7 @@
 
 Mistral Vibe 3.2.9, December 26, 2026, on the fake model server unless a heading says otherwise (#843; the findings are in
 [../acp-spike.md](../acp-spike.md)). Every line went through Ledung's unchanged session host. Ids are cut short (`…`),
-folders are `<spike>`, `<repo>` and `<node>`. Antigravity's start is at the end; it has no other exchanges yet.
+folders are `<spike>`, `<repo>` and `<node>`. Antigravity's few exchanges are at the end.
 
 ## Q1: start
 
@@ -116,4 +116,20 @@ agent  {"jsonrpc":"2.0","result":{},"id":2}
 client {"jsonrpc":"2.0","id":3,"method":"session/new","params":{"cwd":"<spike>/start/ws","mcpServers":[]}}
 agent  {"jsonrpc":"2.0","result":{"sessionId":"0ebb21ea-282d-…","models":{"availableModels":[{"modelId":"gemini-4-neon-high","name":"Gemini 4 Neon (High)"},{"modelId":"gemini-4-neon-xhigh","name":"Gemini 4 Neon (XHigh)"},"… 23 more"],"currentModelId":"gemini-4-neon-high"},"modes":{"currentModeId":"default","availableModes":[{"id":"default","name":"Default","description":"Ask before edits and commands, per your permission settings."},{"id":"accept-edits","name":"Accept edits","description":"Approve file edits in the workspace without asking."},{"id":"plan","name":"Plan","description":"Plan carefully before executing a task."}]},"configOptions":[{"id":"model","name":"Model","category":"model","type":"select","currentValue":"gemini-4-neon","options":[{"value":"gemini-4-neon","name":"Gemini 4 Neon"},{"value":"gemini-4-carbon","name":"Gemini 4 Carbon"},{"value":"gemini-4-hydrogen","name":"Gemini 4 Hydrogen"},{"value":"gemini-4-argon","name":"Gemini 4 Argon"},{"value":"gemini-3.8-flash","name":"Gemini 3.8 Flash"},{"value":"gemini-3.7-flash","name":"Gemini 3.7 Flash"},{"value":"gemini-3.6-flash","name":"Gemini 3.6 Flash"},{"value":"gemini-3.1-pro","name":"Gemini 3.1 Pro"}]},{"id":"thought_level","name":"Thinking Level","category":"thought_level","type":"select","currentValue":"high","options":[{"value":"low","name":"Low"},{"value":"medium","name":"Medium"},{"value":"high","name":"High"},{"value":"xhigh","name":"Extra"}]},{"id":"mode","name":"Mode","category":"mode","type":"select","currentValue":"default","options":[{"value":"default","name":"Default","description":"Ask before edits and commands, per your permission settings."},{"value":"accept-edits","name":"Accept edits","description":"Approve file edits in the workspace without asking."},{"value":"plan","name":"Plan","description":"Plan carefully before executing a task."}]}]},"id":3}
 client {"jsonrpc":"2.0","id":4,"method":"session/set_config_option","params":{"sessionId":"0ebb21ea-282d-…","configId":"model","value":"gemini-3.6-flash"}}
+```
+
+## Antigravity: a command that asks, after its hook crashed
+
+```
+agent  {"jsonrpc":"2.0","method":"session/request_permission","params":{"sessionId":"71056560-21bd-…","toolCall":{"sessionUpdate":"tool_call","toolCallId":"call_3827741549677057057","name":"run_command","args":{"CommandLine":"touch hook-target","NotificationTimeoutSeconds":30,"WaitMsBeforeAsync":5000,"toolSummary":"Touch hook target file"},"status":"pending","kind":"execute","title":"touch hook-target","rawInput":{"CommandLine":"touch hook-target","NotificationTimeoutSeconds":30,"WaitMsBeforeAsync":5000,"toolSummary":"Touch hook target file"}},"options":[{"optionId":"allow","name":"Allow","kind":"allow_once"},{"optionId":"deny","name":"Deny","kind":"reject_once"}]},"id":"1"}
+client {"jsonrpc":"2.0","id":"1","result":{"outcome":{"outcome":"selected","optionId":"allow"}}}
+```
+
+## Antigravity: the quota has run out
+
+The turn ends as a normal one.
+
+```
+agent  {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ebed3089-f977-…","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"⚠ agent executor error: generating and executing: Error 429, Message: You exceeded your current quota, please check your plan and billing details. …"},"messageId":"step-3"}}}
+agent  {"jsonrpc":"2.0","result":{"stopReason":"end_turn"},"id":6}
 ```
