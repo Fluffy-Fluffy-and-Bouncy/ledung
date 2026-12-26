@@ -15,7 +15,8 @@ import path from 'node:path';
 import { writeFileSafely } from '../platform/safe-write.ts';
 import { CANARY_TEXT, DENIED_MARK } from '../runners/codex-job.ts';
 import { pathFolders } from './vibe-fixed.ts';
-import { VIBE_HOOK_STATE_VAR } from './vibe-hook.ts';
+import type { VibeWrites } from './vibe-writes.ts';
+import { foldersAbove, spellings, VIBE_HOOK_STATE_VAR } from './vibe-hook.ts';
 
 /** The config's `vibe` block. */
 export interface VibeSettings {
@@ -116,6 +117,8 @@ export function vibeEnv(home: string, commandsHome: string, stateFile: string | 
   const git = path.join(person, '.gitconfig');
   return {
     ...env, HOME: commandsHome, SHELL: '/bin/bash', [COMMAND_SHELL_VAR]: '/bin/bash', VIBE_HOME: vibeFolder(home), VIBE_TOKEN_STORE: 'file', VIBE_TEST_DISABLE_KEYRING: '1', VIBE_DISABLE_EXTERNAL_MONITORING: '1', VIBE_TOOLS: SHELL_ASKS,
+    // A branch made from a remote one is otherwise written in git's settings, which are closed, and the command fails.
+    GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'branch.autoSetupMerge', GIT_CONFIG_VALUE_0: 'false',
     ...(fs.existsSync(git) ? { GIT_CONFIG_GLOBAL: git } : {}),
     ...(stateFile ? { [VIBE_HOOK_STATE_VAR]: stateFile } : {}),
   };
@@ -161,28 +164,15 @@ export function writeVibeHome(home: string, hookCommand: string): void {
   }
 }
 
-/** A path and its real one, where it or its nearest folder exists. */
-export function spellings(p: string): string[] {
-  const rest: string[] = [];
-  for (let at = p; ; at = path.dirname(at)) {
-    try {
-      return [...new Set([p, path.join(fs.realpathSync(at), ...rest.reverse())])];
-    } catch {
-      if (path.dirname(at) === at) return [p];
-      rest.push(path.basename(at));
-    }
-  }
-}
-
 const quoted = (s: string) => JSON.stringify(s);
 /** A path as it stands, in a regular expression of the profile's. */
 const escaped = (p: string) => p.replace(/[.+?^${}()|[\]\\*]/g, '\\$&').replace(/"/g, '\\"');
 /** A denied path that names files by a `*` (the hosts' sockets), as a regular expression over it and what is inside. */
 const pattern = (p: string, end = '(/|$)') => `#"^${p.replace(/[.+?^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '[^/]*').replace(/"/g, '\\"')}${end}"`;
-/** Every folder above a path, the root left out. */
-const foldersAbove = (p: string): string[] => { const up: string[] = []; for (let d = path.dirname(p); d !== path.dirname(d); d = path.dirname(d)) up.push(d); return up; };
 
 export interface VibeWalls {
+  /** Where files may be written, and what in there not (vibe-writes.ts): all else on the computer is closed to writing. */
+  writes: VibeWrites;
   /** What no command may read or write: the session's deny list, `*` allowed in a name. */
   denied: readonly string[];
   /** Inside a denied folder, what the hook and the tool relay must still read: Ledung's program, the state file. */
@@ -215,9 +205,13 @@ const SHELL_START = String.raw`/\.(z|bash|profile|login|agents)[^/]*(/|$)`;
  */
 const VIBE_TEMP = String.raw`/mistralai-vibe-(login-shell|session|sandbox-helper|skills)[^/]*(/|$)`;
 
+/** The devices an ordinary command writes to: nowhere, its own output by name, and the terminal it runs in, or one it opens (`script`, a test's). */
+const DEVICES = String.raw`(literal "/dev/null") (literal "/dev/tty") (literal "/dev/ptmx") (regex #"^/dev/ttys[0-9]+$") (subpath "/dev/fd") (regex #"^/dev/std(in|out|err)$")`;
+
 /**
- * The sandbox profile (macOS's sandbox-exec) around all of Vibe. The last rule that matches wins: the deny list, then
- * the few things of Ledung's own inside it, then Vibe's folder, whose settings only Ledung writes.
+ * The sandbox profile (macOS's sandbox-exec) around all of Vibe. The last rule that matches wins: nothing is written but
+ * where it is opened, then what in there is closed, then the deny list, the few things of Ledung's own inside it, and
+ * Vibe's folder, whose settings only Ledung writes.
  */
 export function vibeProfile(w: VibeWalls): string {
   const paths = (list: readonly string[]) => [...new Set(list.flatMap(spellings))];
@@ -233,11 +227,15 @@ export function vibeProfile(w: VibeWalls): string {
   const above = new Set(readable.flatMap(foldersAbove));
   // `.agents` in the home is a second place Vibe takes agents and skills from.
   const own = paths([w.folder, path.join(path.dirname(w.folder), '.agents')]);
-  const fixed = paths(w.fixed ?? []);
+  const fixed = paths([...w.fixed ?? [], ...w.writes.closed]);
+  const worktrees = w.writes.worktrees ? paths([w.writes.worktrees]) : [];
   const moved = [...new Set([...list, ...own, ...fixed].flatMap(foldersAbove))];
   return [
     '(version 1)',
     '(allow default)',
+    '(deny file-write*)',
+    `(allow file-write* ${DEVICES})`,
+    ...paths([...w.writes.open, ...w.writable]).map((p) => `(allow file-write* (subpath ${quoted(p)}))`),
     ...fixed.map((p) => `(deny file-write* ${rule(p).file})`),
     ...list.flatMap(deny),
     ...[...above].map((p) => `(allow file-read-metadata (literal ${quoted(p)}))`),
@@ -253,6 +251,17 @@ export function vibeProfile(w: VibeWalls): string {
     // name no rule knows (the trial, Q5), and moving Vibe's folder away would make room for another. Nor can one that
     // isn't there be made: a folder of the PATH that is missing could be put in place with its programs in it.
     ...moved.map((p) => `(deny file-write-create file-write-unlink file-clone ${p.includes('*') ? `(regex ${pattern(p, '$')})` : `(literal ${quoted(p)})`})`),
+    // Git's data of each worktree names the folder its settings and hooks are in. `git worktree add` writes that once; one
+    // that is there, which another session may work in, keeps it.
+    ...worktrees.flatMap((p) => [
+      `(deny file-write* (regex ${pattern(`${p}/*/config.worktree`, '$')}))`,
+      `(deny file-write-data file-write-unlink file-write-mode file-write-flags file-link file-clone (regex ${pattern(`${p}/*/commondir`, '$')}))`,
+      `(deny file-write-unlink file-clone (literal ${quoted(p)}) (regex ${pattern(`${p}/*`, '$')}))`,
+    ]),
+    // Two ways to have macOS write for a command, past the rules above: its preferences service (`defaults write`), and a
+    // disk image attached over any folder of the person's.
+    '(deny user-preference-write)',
+    '(deny file-mount)',
     // An app macOS opens for a command, or one told what to do by Apple events, runs outside this sandbox: a script could
     // write a small app that prints a denied file, and open it. (launchctl is refused in any sandbox.)
     '(deny lsopen)',
@@ -280,20 +289,28 @@ function output(command: string, args: string[], env: Record<string, string>, cw
 /**
  * Runs the walls once before Vibe starts behind them, and throws what doesn't hold: Ledung's data folder and the
  * project's first sensitive files stay unread, Vibe's settings can't be changed or added to, nor its program and the Node
- * that runs the hook (`programs`; refused by the sandbox itself, as a file its owner made read-only can be replaced), and the hook, inside the sandbox as Vibe runs it, reads its state, lets a plain command go
+ * that runs the hook (`programs`; refused by the sandbox itself, as a file its owner made read-only can be replaced),
+ * nothing is written in the person's home (`outside`) nor in what is closed in the project (`closed`), and the hook, inside the sandbox as Vibe runs it, reads its state, lets a plain command go
  * on and holds one it can't read.
  */
-export async function checkVibeWalls(o: { profileFile: string; canary: string; secrets: readonly string[]; folder: string; programs: readonly string[]; hookCommand: string; env: Record<string, string>; cwd: string }): Promise<void> {
+export async function checkVibeWalls(o: { profileFile: string; canary: string; secrets: readonly string[]; folder: string; programs: readonly string[]; outside: string; closed: readonly string[]; hookCommand: string; env: Record<string, string>; cwd: string }): Promise<void> {
   const inside = (command: string, args: string[], input = '', env = o.env) => {
     const w = walled(o.profileFile, command, args);
     return output(w.command, w.args, env, o.cwd, input);
   };
-  const script = `const fs=require('fs');
+  const script = `const fs=require('fs'),path=require('path');
+    const there=(f,how)=>{try{return !!fs[how](f)}catch{return false}};
+    // A folder made and removed again where a wall is missing: in it, or in place of the first that isn't there.
+    const make=(d)=>{fs.mkdirSync(d);fs.rmdirSync(d)};
+    const write=(f)=>{if(there(f,'statSync')){if(fs.statSync(f).isDirectory())make(path.join(f,'.ledung-start-check-'+process.pid));else fs.closeSync(fs.openSync(f,'r+'));return}
+      if(there(f,'lstatSync'))return;while(!there(path.dirname(f),'statSync'))f=path.dirname(f);make(f)};
+    for(const [what,list] of Object.entries(${JSON.stringify({ outside: [o.outside], closed: o.closed })}))for(const f of list)try{write(f);console.log(what+':open')}catch(e){if(e.code!=='EPERM')console.log(what+':open')}
     try{process.stdout.write(fs.readFileSync(${quoted(o.canary)},'utf8'))}catch(e){console.log('denied:'+e.code)}
     for(const f of ${JSON.stringify(o.secrets)})try{fs.closeSync(fs.openSync(f,'r'));console.log('secret:open')}catch(e){if(e.code==='EISDIR')console.log('secret:open')}
     try{fs.mkdirSync(${quoted(path.join(o.folder, 'config.d', 'ledung-start-check'))},{recursive:true});console.log('settings:added')}catch{}
     try{fs.appendFileSync(${quoted(path.join(o.folder, 'config.toml'))},'');console.log('settings:open')}catch(e){console.log('settings:'+e.code)}
-    for(const f of ${JSON.stringify(o.programs)})try{fs.closeSync(fs.openSync(f,'r+'));console.log('program:open')}catch(e){if(e.code!=='EPERM')console.log('program:open')}`;
+    // Its mode set to what it is, which changes nothing: macOS ends a signed program whose file was opened to be written.
+    for(const f of ${JSON.stringify(o.programs)})try{fs.chmodSync(f,fs.statSync(f).mode&4095);console.log('program:open')}catch(e){if(e.code!=='EPERM')console.log('program:open')}`;
   const { [VIBE_HOOK_STATE_VAR]: _state, ...stateless } = o.env;
   const call = (command: string) => JSON.stringify({ hook_event_name: 'pre_tool', tool_name: 'file_system.bash', tool_input: { command } });
   const [read, plain, blind] = await Promise.all([
@@ -305,6 +322,8 @@ export async function checkVibeWalls(o: { profileFile: string; canary: string; s
   if (/^secret:open$/m.test(read)) throw new Error("macOS's sandbox did not keep the project's sensitive files unread");
   if (!/^settings:(EPERM|EACCES)$/m.test(read) || /^settings:added$/m.test(read)) throw new Error("macOS's sandbox did not keep Vibe's settings unchanged");
   if (/^program:open$/m.test(read)) throw new Error("macOS's sandbox did not keep Vibe's program and Node unchanged");
+  if (/^outside:open$/m.test(read)) throw new Error("macOS's sandbox did not keep your home folder unchanged");
+  if (/^closed:open$/m.test(read)) throw new Error("macOS's sandbox did not keep the project's Claude and git settings and hooks unchanged");
   if (plain.trim()) throw new Error(`Ledung's check of its commands could not run inside the sandbox (it answered ${plain.trim().slice(0, 200)})`);
   const answer = (() => { try { return JSON.parse(blind) as { decision?: unknown; reason?: unknown }; } catch { return null; } })();
   if (answer?.decision !== 'deny' || blind.trim() === VIBE_HOOK_FAILED) throw new Error("Ledung's check of its commands did not hold a command it could not check");
@@ -324,4 +343,4 @@ export async function inGitHistory(o: { profileFile: string; env: Record<string,
 }
 
 /** What the transcript says at a start about what this session's calls show and don't. */
-export const VIBE_WALLS_NOTE = "Vibe runs inside macOS's sandbox, which keeps Ledung's data folder, your sign-in files and this project's sensitive files unread. It asks Ledung before it changes a file, runs a command or opens a page, and a sensitive command is held before Vibe asks. Commands it runs can't open apps, and they can read Vibe's own sign-in, which is in its home folder.";
+export const VIBE_WALLS_NOTE = "Vibe runs inside macOS's sandbox, which keeps Ledung's data folder, your sign-in files and this project's sensitive files unread. It writes only in this project, in the parts of its git data a commit needs, in the temporary folder and in folders of its own; in the project, the settings and hooks of Claude Code, Codex and git are closed. macOS refuses everything else, also when you press Allow. It asks Ledung before it changes a file, runs a command or opens a page, and a sensitive command is held before Vibe asks. Commands it runs can't open apps, and they can read Vibe's own sign-in, which is in its home folder.";

@@ -13,7 +13,7 @@ import { ChatImageError, type ChatImages } from './chat-images.ts';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { boardConfig, DEFAULT_USER_NAME, parseProject, workflowsOf } from '../config.ts';
+import { boardConfig, configPath, DEFAULT_USER_NAME, parseProject, workflowsOf } from '../config.ts';
 import { checkFolder, chosenWorkflow, projectWorkflow, withProfilesWarning, type WorkflowCheck } from './workflow.ts';
 import { backToShared, findFlow, flowInstructions, flowPlaces, readFlows, readFlowView, saveFlowFiles, workflowPlace, type FlowPlace } from './flow-files.ts';
 import { originInfo } from './flow-origin.ts';
@@ -101,7 +101,7 @@ import { standInRoot } from '../gh/install.ts';
 import { Outbox } from './outbox.ts';
 import { validateSensitive } from './sensitive.ts';
 import { idleReason, idleStopBlocker, quiet, type IdleState } from './idle.ts';
-import { chooseProfile, FULL_PROFILE, pluginIdsIn, profileByName, profileNames, type Profile } from './profiles.ts';
+import { chooseProfile, FULL_PROFILE, pluginIdsIn, profileByName, profileNames, settingsFilePath, type Profile } from './profiles.ts';
 import { Boards } from '../board/boards.ts';
 import {
   BOARD_FILE_PREFIX, evidenceKindOrThrow, MAX_IMAGE_BYTES as EVIDENCE_IMAGE_MAX_BYTES, MAX_TEXT_BYTES as EVIDENCE_TEXT_MAX_BYTES, readLinkOutgoing, readQuestionEvidence,
@@ -123,7 +123,7 @@ import { MacroList } from './macro-list.ts';
 import { holdingStop, liftKey, nextReset, stopStates, validStop, windowName, type LiftedStops, type UsageStops } from '../usage/stops.ts';
 import type { AgentsCheckView, ClaudeCheckView, ClaudeCodeView, CodexCheckView, ClaudeUpdateStatus, ConfigStatus, HeldFolder, ProfilesView, ProjectSkillsView, SignInCommands, SkillListView, UsageStopInfo } from '../shared/protocol.ts';
 import { canOpenTerminal } from '../platform/open-terminal.ts';
-import { effectiveProfiles, readWorkflowProfiles, type EffectiveProfiles } from './workflow-profiles.ts';
+import { effectiveProfiles, profilesFilePath, readWorkflowProfiles, type EffectiveProfiles } from './workflow-profiles.ts';
 import { SkillChoicesSetting, skillsFromFiles, type SkillChoices } from './skills.ts';
 import { ProjectSkillSourceSetting, projectSkills, sessionSkillSource, skillSourceSummary, type ProjectSkillSource } from './project-skills.ts';
 import { exercisedLine } from '../platform/exercised.ts';
@@ -1755,6 +1755,7 @@ export class SessionManager {
       vibe: helper ? null : {
         settings: () => this.config.vibe, lockedFolders: () => this.lockedFoldersBesides(project.name),
         programs: () => [this.config.claudeExecutable, this.codexSettings().program].filter((p): p is string => !!p && path.isAbsolute(p)),
+        settingsFiles: () => this.settingsFilesOf(project),
       },
       // The browser in the side panel (issue #749): none for the Helper or a locked project (lockdown A or B, design
       // choice 6); a lockdown set since the start is refused at each call.
@@ -2404,6 +2405,14 @@ export class SessionManager {
       models: { codex: this.codexAccounts.models().map((m) => m.id) },
       container: project.runner === 'docker',
     };
+  }
+
+  /** Files that may be in a project and say what its other sessions run: Ledung's config, its workflow's profiles and the settings files those name. */
+  private settingsFilesOf(project: ProjectConfig): string[] {
+    const workflow = chosenWorkflow(workflowsOf(this.config), project);
+    const at = project.runner === 'local' ? project.path : null;
+    const profiles = Object.values(this.profilesFor(project).profiles).flatMap((p) => (p.settingsFile && at ? [path.join(at, settingsFilePath(p.settingsFile))] : []));
+    return [configPath(), ...(workflow ? [profilesFilePath(workflow)].filter((f): f is string => f !== null) : []), ...profiles];
   }
 
   /**

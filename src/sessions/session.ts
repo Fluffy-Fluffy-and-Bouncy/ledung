@@ -30,8 +30,10 @@ import { ACP_INTERNAL_TYPES, AcpMessages } from '../providers/acp-messages.ts';
 import { AcpToolServer } from '../providers/acp-tools.ts';
 import { writeFileSafely } from '../platform/safe-write.ts';
 import { nativeWithin } from './save-file.ts';
-import { checkVibeWalls, findVibe, inGitHistory, spellings, VIBE_WALLS_NOTE, vibeEnv, vibeFolder, vibeHome, vibeHookCommand, vibeProfile, vibeSignIn, walled, writeVibeHome, type VibeSettings, type VibeWalls } from '../providers/vibe.ts';
+import { checkVibeWalls, findVibe, inGitHistory, VIBE_WALLS_NOTE, vibeEnv, vibeFolder, vibeHome, vibeHookCommand, vibeProfile, vibeSignIn, walled, writeVibeHome, type VibeSettings, type VibeWalls } from '../providers/vibe.ts';
+import { spellings } from '../providers/vibe-hook.ts';
 import { vibeFixed } from '../providers/vibe-fixed.ts';
+import { VIBE_WRITES_TOLD, vibeWrites } from '../providers/vibe-writes.ts';
 import type { LedungToolSet } from '../providers/tools.ts';
 import {
   buildDelivery, CLEAR_NOTE_SOURCE, COMPACT_ALERT_MINUTES, compactCommand, compactRequester, isClear, isCompact, isRestart, parseClear, promptContextLine,
@@ -407,7 +409,7 @@ export interface SessionOptions {
    */
   codex?: { settings: () => CodexSettings; lockedFolders: () => string[] } | null;
   /** Mistral Vibe's settings and the locked folders its sessions are kept from (issue #844), as `codex`; none: no such session. */
-  vibe?: { settings: () => VibeSettings; lockedFolders: () => string[]; /** The programs the config names by a full path. */ programs?: () => string[] } | null;
+  vibe?: { settings: () => VibeSettings; lockedFolders: () => string[]; /** The programs the config names by a full path. */ programs?: () => string[]; /** The files that say what other sessions of the project run. */ settingsFiles?: () => string[] } | null;
   /** The browser in the side panel (issue #749); null or left out: no browser tools (lockdown at launch, the Helper). */
   browser?: Omit<BrowserHandlers, 'session'> | null;
   /**
@@ -2085,6 +2087,8 @@ export class Session {
     if (!program) throw new Error(`${agent.name} was not found${settings.program ? ` at ${settings.program}` : ' on the PATH (vibe-acp)'}. Install version ${agent.versions.at(-1)}, for example with \`uv tool install mistral-vibe==${agent.versions.at(-1)}\`, or set "vibe": {"program": "<full path to vibe-acp>"} in Ledung's config.`);
     const fixed = vibeFixed({ program, node: process.execPath, env: process.env, dataDir: userDataDir(), named: this.vibe?.programs?.() });
     if (!fixed) throw new Error(`${agent.name} at ${program} is not installed in a Python environment of its own, so Ledung can't tell which files to keep its commands from changing. Install it with \`uv tool install mistral-vibe==${agent.versions.at(-1)}\`, and name that one in Ledung's config if the PATH has both ("vibe": {"program": "<full path to vibe-acp>"}).`);
+    const writes = await vibeWrites({ cwd: this.runner.cwd, named: this.vibe?.settingsFiles?.() }).catch((e: Error) => { throw new Error(`Ledung can't keep this ${agent.name} session's writes in bounds here, because ${e.message}, so it did not start.`); });
+    this.acpWrites = { open: writes.open.flatMap(spellings), closed: writes.closed.flatMap(spellings) };
     const home = vibeHome(settings, userDataDir());
     const hookCommand = vibeHookCommand(process.execPath, vibeHookEntry());
     writeVibeHome(home, hookCommand);
@@ -2096,14 +2100,15 @@ export class Session {
     this.codexDenied = denied;
     // For the next Ledung: what this process's sandbox keeps unread stays as it was at its start.
     fs.writeFileSync(this.acpFile('denied.json'), JSON.stringify(denied), { mode: 0o600 });
+    fs.writeFileSync(this.acpFile('writes.json'), JSON.stringify(this.acpWrites), { mode: 0o600 });
     fs.writeFileSync(this.acpFile('walls.sb'), this.acpProfile({
-      denied, folder: vibeFolder(home),
+      writes, denied, folder: vibeFolder(home),
       readable: [appDir(), process.execPath, this.hookStateFile()], writable: [vibeFolder(home), this.acpCommandsHome(), heldFile(this.hookStateFile())], commandsHome: this.acpCommandsHome(),
       // Ledung's own program too, which has the hook: not when this project is Ledung's own folder.
       fixed: [...fixed, ...(nativeWithin(appDir(), this.runner.cwd) || nativeWithin(this.runner.cwd, appDir()) ? [] : [appDir()])],
     }), { mode: 0o600 });
     try {
-      await checkVibeWalls({ profileFile: this.acpFile('walls.sb'), canary: canaryFile(userDataDir()), secrets: found.paths.slice(0, 5), folder: vibeFolder(home), programs: [process.execPath, program], hookCommand, env: vibeEnv(home, this.acpCommandsHome(), this.hookStateFile()), cwd: this.runner.cwd });
+      await checkVibeWalls({ profileFile: this.acpFile('walls.sb'), canary: canaryFile(userDataDir()), secrets: found.paths.slice(0, 5), folder: vibeFolder(home), programs: [process.execPath, program], outside: os.homedir(), closed: writes.closed, hookCommand, env: vibeEnv(home, this.acpCommandsHome(), this.hookStateFile()), cwd: this.runner.cwd });
     } catch (e) {
       throw new Error(`Ledung could not put up what keeps this ${agent.name} session in bounds (${(e as Error).message}), so the session did not start.`);
     }
@@ -2118,6 +2123,19 @@ export class Session {
   /** The sandbox's profile, apart so that a test can leave a wall out and see the start refused. */
   private acpProfile(walls: VibeWalls): string {
     return vibeProfile(walls);
+  }
+
+  /** Where this session's sandbox lets it write, by real path, as at its start; null: not known. */
+  private acpWrites: { open: string[]; closed: string[] } | null = null;
+  /** What the sandbox was already said to have refused. */
+  private readonly acpRefusals = new Set<string>();
+
+  /** Says in the transcript what the sandbox refused a command, which prints only the system's words for it: each once. */
+  private acpRefused(output: string): void {
+    const lines = output.split('\n').filter((l) => /operation not permitted|\bEPERM\b/i.test(l)).map((l) => l.trim().slice(0, 300)).filter((l) => !this.acpRefusals.has(l));
+    if (!lines.length) return;
+    for (const l of lines) this.acpRefusals.add(l);
+    this.record('event', { text: `Refused in this call: \`${lines.slice(0, 3).join('\` \`')}\`${lines.length > 3 ? ` and ${lines.length - 3} more` : ''}. Those are macOS's words for what the sandbox around this session keeps closed, and Allow doesn't change it: the session writes only in the project, its git data and the temporary folder, not in the settings and hooks of Claude Code, Codex and git, and reads no sensitive file. If it is needed, do it yourself.` });
   }
 
   /** The `$HOME` of an ACP session's commands: one per project folder, so tools keep their caches there and nothing crosses. */
@@ -2149,6 +2167,7 @@ export class Session {
       file: this.acpFile('tools.json'), entry: acpToolsEntry(), tools: set,
       gate: (toolName, input, opts) => this.codexGate(toolName, input, opts), note: (toolName) => this.staleToolsNote(toolName),
     });
+    if (this.attachTo) try { this.acpWrites = JSON.parse(fs.readFileSync(this.acpFile('writes.json'), 'utf8')) as typeof this.acpWrites; } catch { /* The sandbox refuses all the same, only in fewer words. */ }
     this.acpLines = new AcpMessages(agent, LEDUNG_SERVER, this.runner.cwd, thread ?? this.resume ?? null);
     // The state again at a reattach, so a Ledung restart keeps the hook's list current.
     this.writeHookState();
@@ -2187,7 +2206,7 @@ export class Session {
         const found = await sensitiveFiles(this.runner.cwd, this.sensitiveRules.pathPatterns ?? []);
         const passed = await acpPassedFiles(this.runner.cwd, this.acpDenied(found.paths));
         this.record('event', { text: acpInstructionsNote(agent.name, passed) });
-        return acpInstructions(agent.name, LEDUNG_SERVER, set.instructions, passed);
+        return acpInstructions(agent.name, LEDUNG_SERVER, set.instructions, passed, VIBE_WRITES_TOLD);
       },
       knownCall: (id) => this.store.toolCall(this.id, id),
       note: (text) => this.record('event', { text }),
@@ -2198,6 +2217,7 @@ export class Session {
         this.beginTurn(this.usage.currentTrigger);
       },
       checkHeld: () => void this.codexHookHeld(),
+      printed: (output) => this.acpRefused(output),
       signInHelp: `Sign in once in your own terminal, on this computer: ${vibeSignIn(program, home)}`,
     };
     return { start, extra };
@@ -3413,7 +3433,7 @@ export class Session {
       allowed: [...this.hookAllowed].map(([command, until]) => ({ command, until })),
       heldMessage: `Ledung held this command before it ran: it is on the project's sensitive list, so only ${this.userName} can allow it. `
         + `Ledung asks for it and tells you the answer as a message; don't run it another way meanwhile.`,
-      ...(this.acp ? { dataFolder: { dir: userDataDir(), home: os.homedir() } } : {}),
+      ...(this.acp ? { dataFolder: { dir: userDataDir(), home: os.homedir() }, ...(this.acpWrites ? { writes: this.acpWrites } : {}) } : {}),
     });
   }
 

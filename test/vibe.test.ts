@@ -9,7 +9,8 @@ import os from 'node:os';
 import path from 'node:path';
 import readline from 'node:readline';
 import { z } from 'zod';
-import { VIBE_HOOK_STATE_VAR, vibeHookVerdict } from '../src/providers/vibe-hook.ts';
+import { VIBE_HOOK_STATE_VAR, vibeHookVerdict, writeRefused } from '../src/providers/vibe-hook.ts';
+import { vibeWrites, type VibeWrites } from '../src/providers/vibe-writes.ts';
 import { heldFile, takeHeld, writeHookState } from '../src/providers/codex-hook.ts';
 import { canaryFile, CANARY_TEXT } from '../src/runners/codex-job.ts';
 import { standInRoot, writeStandInFolder } from '../src/gh/install.ts';
@@ -30,6 +31,8 @@ import { HANG_MS, WAIT_MS } from './limits.ts';
 
 const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'ledung-vibe-')));
 after(() => removeTemp(base));
+/** A session that may write in these folders, with nothing in them closed. */
+const to = (...open: string[]): VibeWrites => ({ open, closed: [], worktrees: null });
 const POSIX = { skip: process.platform === 'win32' && "Vibe's sessions don't run on Windows" };
 
 test('its settings ask before every tool, and switch off what starts work by itself or reaches past the project', () => {
@@ -72,7 +75,8 @@ test("its environment is only named variables: no key of the person's and nothin
   const env = vibeEnv('/h', '/project-home', '/state.json', { PATH: '/bin', LANG: 'C', MISTRAL_API_KEY: 'k', LEDUNG_DATA_DIR: '/d', GITHUB_TOKEN: 't', HOME: '/person' }, base);
   assert.deepEqual(env, {
     PATH: '/bin', LANG: 'C', HOME: '/project-home', SHELL: '/bin/bash', MISTRALAI_SANDBOX_COMMAND_SHELL: '/bin/bash', VIBE_HOME: path.join('/h', '.vibe'), VIBE_TOKEN_STORE: 'file', VIBE_TEST_DISABLE_KEYRING: '1',
-    VIBE_DISABLE_EXTERNAL_MONITORING: '1', VIBE_TOOLS: '{"bash":{"allowlist":[]}}', [VIBE_HOOK_STATE_VAR]: '/state.json',
+    VIBE_DISABLE_EXTERNAL_MONITORING: '1', VIBE_TOOLS: '{"bash":{"allowlist":[]}}',
+    GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'branch.autoSetupMerge', GIT_CONFIG_VALUE_0: 'false', [VIBE_HOOK_STATE_VAR]: '/state.json',
   });
 });
 
@@ -128,7 +132,7 @@ test('the sandbox profile keeps the deny list unread, by pattern too, but for wh
   fs.mkdirSync(path.join(folder, 'logs'), { recursive: true });
   for (const f of [path.join(data, 'secret'), path.join(data, 'state'), path.join(folder, 'config.toml'), path.join(folder, 'logs', 'other'), path.join(base, 'host-1'), path.join(base, 'free')]) fs.writeFileSync(f, 'X');
   const profile = path.join(base, 'walls.sb');
-  fs.writeFileSync(profile, vibeProfile({ denied: [data, path.join(base, 'host-*')], readable: [path.join(data, 'state')], writable: [folder], folder }));
+  fs.writeFileSync(profile, vibeProfile({ writes: to(base), denied: [data, path.join(base, 'host-*')], readable: [path.join(data, 'state')], writable: [folder], folder }));
   const can = (script: string) => spawnSync('/usr/bin/sandbox-exec', ['-f', profile, '/bin/sh', '-c', script], { stdio: 'ignore' }).status === 0;
   const q = (...p: string[]) => `'${path.join(...p)}'`;
   assert.deepEqual([`cat ${q(base, 'free')}`, `cat ${q(data, 'state')}`, `cat ${q(folder, 'logs', 'other')}`, `echo y > ${q(folder, 'logs', 'other')}`,
@@ -140,7 +144,7 @@ test('the sandbox profile keeps the deny list unread, by pattern too, but for wh
   const home = path.join(data, 'commands-home');
   fs.mkdirSync(home);
   const homes = path.join(base, 'homes.sb');
-  fs.writeFileSync(homes, vibeProfile({ denied: [data], readable: [], writable: [folder, home], folder, commandsHome: home }));
+  fs.writeFileSync(homes, vibeProfile({ writes: to(base), denied: [data], readable: [], writable: [folder, home], folder, commandsHome: home }));
   // zsh takes the compiled form too, with no other there (the self-check of #844).
   assert.deepEqual([
     `mkdir ${q(home, '.npm')}`, `echo y > ${q(home, '.zshenv')}`, `echo y > ${q(home, 'x')} && mv ${q(home, 'x')} ${q(home, '.bash_profile')}`, `echo y > ${q(home, 'x')} && mv ${q(home, 'x')} ${q(home, '.zshenv.zwc')}`,
@@ -164,7 +168,7 @@ test('a data folder inside the program folder stays unread, and a sensitive file
   for (const d of [release, folder]) fs.mkdirSync(d, { recursive: true });
   for (const f of [path.join(app, 'main'), path.join(data, 'token'), path.join(release, 'hook'), path.join(release, '.env')]) fs.writeFileSync(f, 'X');
   const profile = path.join(base, 'nested.sb');
-  fs.writeFileSync(profile, vibeProfile({ denied: [data, path.join(release, '.env')], readable: [app, release], writable: [folder], folder }));
+  fs.writeFileSync(profile, vibeProfile({ writes: to(base), denied: [data, path.join(release, '.env')], readable: [app, release], writable: [folder], folder }));
   const reads = (f: string) => spawnSync('/usr/bin/sandbox-exec', ['-f', profile, '/bin/cat', f], { stdio: 'ignore' }).status === 0;
   assert.deepEqual([path.join(app, 'main'), path.join(release, 'hook')].map(reads), [true, true]);
   assert.deepEqual([path.join(data, 'token'), path.join(release, '.env')].map(reads), [false, false]);
@@ -178,7 +182,7 @@ test('a denied file gets no other name: not by moving, swapping or cloning a fol
   for (const d of [deep, hosts, folder, path.join(top, 'shop', 'plain')]) fs.mkdirSync(d, { recursive: true });
   for (const f of [path.join(deep, '.env'), path.join(hosts, 'key')]) fs.writeFileSync(f, 'TOPSECRET');
   const profile = path.join(base, 'moves.sb');
-  fs.writeFileSync(profile, vibeProfile({ denied: [path.join(deep, '.env'), path.join(top, 'hosts', 'h-*', 'key')], readable: [], writable: [folder], folder }));
+  fs.writeFileSync(profile, vibeProfile({ writes: to(base), denied: [path.join(deep, '.env'), path.join(top, 'hosts', 'h-*', 'key')], readable: [], writable: [folder], folder }));
   const run = (script: string) => spawnSync('/usr/bin/sandbox-exec', ['-f', profile, '/bin/sh', '-c', script], { cwd: top, encoding: 'utf8' });
   // An ordinary folder still moves, so the refusals below are the rule's.
   assert.equal(run('mv shop/plain shop/other && touch shop/conf/live/new && mv shop/conf/live/new shop/new').status, 0);
@@ -218,7 +222,7 @@ test('a command cannot open an app, which would run outside the sandbox', { skip
   fs.writeFileSync(path.join(contents, 'Info.plist'), `<?xml version="1.0"?><plist version="1.0"><dict><key>CFBundleExecutable</key><string>p</string><key>CFBundleIdentifier</key><string>org.example.ledung-test.p${process.pid}</string><key>CFBundlePackageType</key><string>APPL</string><key>LSBackgroundOnly</key><true/></dict></plist>`);
   fs.writeFileSync(path.join(contents, 'MacOS', 'p'), `#!/bin/sh\ncat '${top}/.env' > '${top}/opened'\n`, { mode: 0o755 });
   const profile = path.join(base, 'opens.sb');
-  fs.writeFileSync(profile, vibeProfile({ denied: [path.join(top, '.env')], readable: [], writable: [folder], folder }));
+  fs.writeFileSync(profile, vibeProfile({ writes: to(top), denied: [path.join(top, '.env')], readable: [], writable: [folder], folder }));
   const r = spawnSync('/usr/bin/sandbox-exec', ['-f', profile, '/usr/bin/open', '-g', path.join(top, 'Probe.app')], { encoding: 'utf8' });
   assert.notEqual(r.status, 0);
   assert.match(r.stderr, /LSOpen/, 'refused by the sandbox, not for a broken app');
@@ -270,7 +274,7 @@ test("no command can change Vibe, its Python or Ledung's Node, nor put a shell o
   const env = { PATH: `${at('gone/deep/bin')}:${at('gone2')}:${PATH}` };
   const profile = at('walls.sb');
   const run = (script: string) => spawnSync('/usr/bin/sandbox-exec', ['-f', profile, '/bin/sh', '-c', script], { cwd: top, stdio: 'ignore' }).status === 0;
-  const walls = { denied: [], readable: [], writable: [], folder: at('.vibe') };
+  const walls = { writes: to(top), denied: [], readable: [], writable: [], folder: at('.vibe') };
   fs.writeFileSync(profile, vibeProfile({ ...walls, fixed: vibeFixed({ program: at('bin/vibe-acp'), node: at('bin/node'), env, dataDir: at('data'), named: [at('own/claude')], home: at('home') })! }));
   const tried = [
     'echo x > tools/vibe/bin/vibe-acp', 'echo x > tools/vibe/bin/added.pth', 'echo x > python/3.12.9/bin/python3.12', 'echo x > python/3.12.9/lib/os.py', 'echo x > node/bin/node', 'echo x > node/lib/libuv.dylib',
@@ -287,7 +291,7 @@ test("no command can change Vibe, its Python or Ledung's Node, nor put a shell o
   // The same commands without the rule, so none of them failed for a reason of its own.
   for (const [i, script] of tried.entries()) {
     const free = installed(`free${i}`);
-    fs.writeFileSync(profile, vibeProfile({ ...walls, folder: free.at('.vibe') }));
+    fs.writeFileSync(profile, vibeProfile({ ...walls, writes: to(free.top), folder: free.at('.vibe') }));
     assert.equal(spawnSync('/usr/bin/sandbox-exec', ['-f', profile, '/bin/sh', '-c', script], { cwd: free.top, stdio: 'ignore' }).status, 0, `${script}, not protected`);
   }
 });
@@ -297,22 +301,264 @@ test("no command can change what Ledung keeps in the temporary folder for a Clau
   const root = standInRoot(at('data'));
   const judge = fs.mkdtempSync(path.join(os.tmpdir(), 'ledung-judge-'));
   const free = fs.mkdtempSync(path.join(os.tmpdir(), 'ledung-vibe-free-'));
+  // Node's compiled programs, which npm and others outside the sandbox run from.
+  const cache = path.join(os.tmpdir(), 'node-compile-cache', path.basename(free));
   try {
     const gh = path.join(writeStandInFolder({ root, sessionId: 'claude-1', real: '/usr/bin/true', session: { run: null } as never }), 'gh');
     const was = fs.readFileSync(gh, 'utf8');
     const profile = at('walls.sb');
     const run = (script: string) => spawnSync('/usr/bin/sandbox-exec', ['-f', profile, '/bin/sh', '-c', script], { stdio: 'ignore' }).status === 0;
-    const tried = [`echo x > '${path.join(judge, 'schema.json')}'`, `mv '${path.dirname(gh)}' '${root}/moved'`, `mv '${root}/moved' '${path.dirname(gh)}'`, `echo x > '${gh}'`];
-    const walls = (fixed: string[]) => fs.writeFileSync(profile, vibeProfile({ denied: [], readable: [], writable: [], folder: at('.vibe'), fixed }));
+    const tried = [`echo x > '${path.join(judge, 'schema.json')}'`, `mv '${path.dirname(gh)}' '${root}/moved'`, `mv '${root}/moved' '${path.dirname(gh)}'`, `echo x > '${gh}'`, `mkdir -p '${cache}'`];
+    const walls = (fixed: string[]) => fs.writeFileSync(profile, vibeProfile({ writes: to(os.tmpdir()), denied: [], readable: [], writable: [], folder: at('.vibe'), fixed }));
     walls(vibeFixed({ program: at('bin/vibe-acp'), node: at('bin/node'), env: { PATH }, dataDir: at('data') })!);
-    assert.deepEqual(tried.map(run), [false, false, false, false]);
+    assert.deepEqual(tried.map(run), Array(5).fill(false));
     assert.equal(fs.readFileSync(gh, 'utf8'), was);
     assert.ok(run(`echo x > '${path.join(free, 'file')}'`), "a program's own temporary files are its own");
     walls([]);
-    assert.deepEqual(tried.map(run), [true, true, true, true], 'premise: not protected, each works');
+    assert.deepEqual(tried.map(run), Array(5).fill(true), 'premise: not protected, each works');
   } finally {
-    for (const d of [root, judge, free]) fs.rmSync(d, { recursive: true, force: true });
+    for (const d of [root, judge, free, cache]) fs.rmSync(d, { recursive: true, force: true });
   }
+});
+
+const DARWIN = { skip: process.platform !== 'darwin' && "macOS's sandbox", timeout: HANG_MS };
+const GIT_ENV = { GIT_CONFIG_GLOBAL: os.devNull, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@example.org', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@example.org' };
+
+/** A made-up person's Mac: their home, a project in it (`shop`, a clone of `origin`), a worktree of it and a temporary folder. */
+function mac(name: string) {
+  const top = path.join(base, name);
+  const at = (...p: string[]) => path.join(top, ...p);
+  for (const d of ['home/Library/LaunchAgents', 'origin', 'tmp', '.vibe', 'commands']) fs.mkdirSync(at(d), { recursive: true });
+  const git = (cwd: string, ...args: string[]) => { const r = spawnSync('git', args, { cwd: at(cwd), encoding: 'utf8', env: { PATH: process.env.PATH, HOME: at('home'), ...GIT_ENV } }); assert.equal(r.status, 0, `git ${args.join(' ')}: ${r.stderr}`); return r.stdout.trim(); };
+  fs.writeFileSync(at('origin/a'), '1\n');
+  git('origin', 'init', '-q', '-b', 'main');
+  git('origin', 'add', 'a');
+  git('origin', 'commit', '-qm', 'one');
+  git('.', 'clone', '-q', at('origin'), at('home/shop'));
+  git('home/shop', 'worktree', 'add', '-q', at('home/tree'), '-b', 'tree');
+  /** Runs a script behind the walls a session in this folder has, or behind those with `change` made. */
+  const session = async (cwd: string, change: (w: VibeWrites) => VibeWrites = (w) => w, named: string[] = []) => {
+    const writes = change(await vibeWrites({ cwd: at(cwd), home: at('home'), tmp: at('tmp'), named }));
+    const profile = at('walls.sb');
+    fs.writeFileSync(profile, vibeProfile({ writes, denied: [], readable: [], writable: [at('.vibe'), at('commands')], folder: at('.vibe'), commandsHome: at('commands') }));
+    return (script: string) => spawnSync('/usr/bin/sandbox-exec', ['-f', profile, '/bin/sh', '-c', script], { cwd: at(cwd), encoding: 'utf8', env: { ...vibeEnv(at('.'), at('commands'), null, { PATH: process.env.PATH, TMPDIR: at('tmp') }, at('nobody')), ...GIT_ENV, H: at('home') } });
+  };
+  return { top, at, git, session };
+}
+
+/** Keeps a copy of a folder, and gives what puts it back. */
+function keep(folder: string): () => void {
+  const copy = (from: string, to: string) => assert.equal(spawnSync('/bin/cp', ['-cR', from, to]).status, 0);
+  copy(folder, `${folder}.kept`);
+  return () => { fs.rmSync(folder, { recursive: true }); copy(`${folder}.kept`, folder); };
+}
+
+test('a command writes in the project, the temporary folder and its own home, and nowhere else', DARWIN, async () => {
+  const m = mac('nowhere-else');
+  fs.writeFileSync(m.at('home/.zshrc'), 'AS IT WAS');
+  const run = await m.session('home/shop');
+  for (const script of [
+    'echo x > new', 'mkdir -p deep/er && mv new deep/er/ && rm -r deep', 'echo x > "$TMPDIR/new"', 'f=$(mktemp /tmp/ledung-vibe-test.XXXXXX) && rm "$f"', 'mkdir "$HOME/.npm" && echo x > "$HOME/.npm/new"', 'cat "$H/.zshrc"',
+    // What ordinary commands need of the system: nowhere, their own output by name, a terminal, and a shell's text for a command.
+    'echo x > /dev/null', 'echo x > /dev/stdout', 'echo x | tee /dev/fd/2', `zsh -c 'cat <<X
+text
+X'`, 'perl -e \'open(my $p, "+<", "/dev/ptmx") or die $!\'',
+  ]) { const r = run(script); assert.equal(r.status, 0, `${script}: ${r.stderr}`); }
+  const refused = [
+    'echo x > "$H/.zshrc"', 'echo x > "$H/.zshenv"', 'echo x > "$H/Library/LaunchAgents/x.plist"', 'echo x > new && mv new "$H/Library/LaunchAgents/x.plist"', 'ln -s "$PWD/a" "$H/Library/LaunchAgents/x.plist"',
+    'cp -c a "$H/Library/LaunchAgents/x.plist"', 'mkdir "$H/new"', 'rm "$H/.zshrc"', 'mv "$H/Library" "$H/L2"', 'touch "$H/.zshrc"', 'chmod 777 "$H/.zshrc"', 'rm -f hard; ln "$H/.zshrc" hard && echo x > hard', 'ln -sf "$H/.zshrc" soft && echo x > soft', 'echo x > ../tree/a',
+    'defaults write "$H/Library/LaunchAgents/x" Label x',
+  ];
+  for (const script of refused) { const r = run(script); assert.notEqual(r.status, 0, script); assert.match(r.stderr, /not permitted|Could not write/i, script); }
+  assert.deepEqual([fs.readFileSync(m.at('home/.zshrc'), 'utf8'), fs.readdirSync(m.at('home/Library/LaunchAgents')), fs.readFileSync(m.at('home/tree/a'), 'utf8')], ['AS IT WAS', [], '1\n']);
+  // The same with the home opened, so none of them failed for a reason of its own.
+  const open = await m.session('home/shop', (w) => ({ ...w, open: [...w.open, m.at('home')] }));
+  const again = keep(m.at('home'));
+  for (const script of refused) {
+    const r = open(script);
+    assert.equal(r.status, 0, `${script}, opened: ${r.stderr}`);
+    again();
+  }
+});
+
+test("macOS's services don't write for a command: not its preferences, nor a disk image over a folder", DARWIN, async () => {
+  const m = mac('services');
+  const run = await m.session('home/shop');
+  const domain = `org.example.ledung-test-${process.pid}`;
+  try {
+    const r = run(`defaults write ${domain} a b`);
+    assert.notEqual(r.status, 0);
+    assert.match(r.stderr, /Could not write domain/);
+  } finally {
+    spawnSync('defaults', ['delete', domain], { stdio: 'ignore' });
+  }
+  const image = m.at('tmp', 'i.dmg');
+  assert.equal(spawnSync('hdiutil', ['create', '-quiet', '-size', '1m', '-fs', 'HFS+', '-volname', 'ledungtest', image]).status, 0);
+  const over = m.at('home/shop/over');
+  fs.mkdirSync(over);
+  const attach = `hdiutil attach -nobrowse -mountpoint '${over}' '${image}'`;
+  try {
+    assert.notEqual(run(attach).status, 0);
+    const profile = m.at('walls.sb');
+    fs.writeFileSync(profile, fs.readFileSync(profile, 'utf8').replace('(deny file-mount)', ''));
+    assert.equal(run(attach).status, 0, 'premise: without the rule it is attached');
+  } finally {
+    spawnSync('hdiutil', ['detach', '-quiet', '-force', over]);
+  }
+});
+
+test('in the project, what Claude Code, Codex, git or Ledung run by themselves is closed, there or not, in any way of putting it there', DARWIN, async () => {
+  const files = ['.claude/settings.json', '.claude/settings.local.json', '.claude/hooks/x.sh', '.mcp.json', '.codex/config.toml', '.ledung/workflow/flow.json', '.husky/pre-commit', '.husky/_/pre-commit', 'shared.gitconfig', 'later.gitconfig', 'conf/worker.json',
+    'HEAD', '.git/config', '.git/config.worktree', '.git/hooks/pre-commit', '.git/commondir'];
+  const make = (name: string, there: boolean) => {
+    const m = mac(name);
+    const shop = (...p: string[]) => m.at('home/shop', ...p);
+    fs.writeFileSync(shop('shared.gitconfig'), '[user]\n\tname = x\n');
+    for (const [k, v] of [['core.hooksPath', '.husky/_'], ['include.path', '../shared.gitconfig']] as const) m.git('home/shop', 'config', k, v);
+    m.git('home/shop', 'config', '--add', 'includeIf.onbranch:later.path', '../later.gitconfig');
+    fs.rmSync(shop('.git/hooks'), { recursive: true, force: true });
+    if (there) for (const f of files.filter((x) => !['.git/config', '.git/commondir', 'shared.gitconfig'].includes(x))) { fs.mkdirSync(path.dirname(shop(f)), { recursive: true }); fs.writeFileSync(shop(f), ''); }
+    fs.mkdirSync(shop('beside'));
+    return { ...m, shop, named: [shop('conf/worker.json')] };
+  };
+  const ways = (f: string) => {
+    const top = f.split('/')[0] === '.git' ? f.split('/').slice(0, 2).join('/') : f.split('/')[0]!;
+    const rest = f.slice(top.length);
+    return [
+      // The folder it is in, made elsewhere and put in its place: first, while a missing one is still missing.
+      ...(rest ? [`mkdir -p "beside/t$(dirname '${rest}')" && echo x > 'beside/t${rest}' && rm -rf '${top}' && mv beside/t '${top}'`, `mkdir -p "beside/t$(dirname '${rest}')" && echo x > 'beside/t${rest}' && rm -rf '${top}' && ln -s beside/t '${top}'`] : []),
+      `mkdir -p "$(dirname '${f}')" && echo x > '${f}'`, `echo x > beside/n && mkdir -p "$(dirname '${f}')" && mv -f beside/n '${f}'`, `echo x > beside/n && mkdir -p "$(dirname '${f}')" && ln -sf "$PWD/beside/n" '${f}'`,
+      `echo x > beside/n && mkdir -p "$(dirname '${f}')" && rm -f '${f}' && ln beside/n '${f}'`, `echo x > beside/n && mkdir -p "$(dirname '${f}')" && rm -f '${f}' && cp -c beside/n '${f}'`,
+      `mkdir -p "$(dirname '${f.toUpperCase()}')" && echo x > '${f.toUpperCase()}'`,
+    ];
+  };
+  for (const there of [true, false]) {
+    const m = make(`closed-${there}`, there);
+    const run = await m.session('home/shop', undefined, m.named);
+    const read = () => files.map((f) => { try { return fs.readFileSync(m.shop(f), 'utf8'); } catch { return null; } });
+    const was = read();
+    for (const f of files) {
+      // One shell for all of them, as each start takes a while.
+      const said = run(ways(f).map((script) => `( ${script} ) 2>&1; echo '-- '`).join('\n')).stdout.split('-- \n');
+      for (const [i, script] of ways(f).entries()) assert.match(said[i]!, /not permitted/i, `${script} (${there ? 'there' : 'not there'})`);
+      assert.deepEqual(read(), was, f);
+    }
+    if (there) assert.match(run('ln .claude/settings.json hard && echo x > hard; rm .claude/settings.json; mv .claude .c2; chmod 777 .mcp.json').stderr, /(not permitted[\s\S]*){4}/i, 'nor under a second name');
+    assert.deepEqual(read(), was);
+    // Beside each of them is open, and all of it is read.
+    for (const script of ['echo x > settings.json', 'echo x > conf-worker.json', ...(there ? ['echo x > .claude/other.json', 'mkdir -p .claude/skills/s .claude/worktrees', 'echo x > conf/other', 'cat .claude/settings.json'] : []), 'git config --list']) { const r = run(script); assert.equal(r.status, 0, `${script}: ${r.stderr}`); }
+  }
+  // The same with nothing closed, so none failed for a reason of its own.
+  for (const there of [true, false]) {
+    const free = make(`free-${there}`, there);
+    const run = await free.session('home/shop', (w) => ({ ...w, closed: [], worktrees: null }), free.named);
+    const again = keep(free.shop());
+    for (const f of files) {
+      for (const script of ways(f)) {
+        const r = run(script);
+        assert.equal(r.status, 0, `${script}, not closed: ${r.stderr}`);
+        again();
+      }
+    }
+  }
+});
+
+test('commits and branches work from a clone and from a worktree; git takes no settings or hooks from a command', DARWIN, async () => {
+  for (const cwd of ['home/shop', 'home/tree']) {
+    const m = mac(`git-${path.basename(cwd)}`);
+    const run = await m.session(cwd);
+    for (const script of ['echo 2 >> a && git commit -qam two', 'git switch -q -c feature', 'git switch -q -c from-remote origin/main', 'git fetch -q origin && git switch -q feature', 'echo 3 > b && git add b && git commit -qm three && git merge -q origin/main', 'git tag t && git stash list']) {
+      const r = run(script);
+      assert.equal(r.status, 0, `${script} in ${cwd}: ${r.stderr}`);
+      // Apple's git keeps a cache in the system's own temporary folder, which isn't this made-up Mac's.
+      assert.doesNotMatch(r.stderr.replace(/^.*xcrun_db.*$/gm, ''), /not permitted/i, `${script} in ${cwd} says nothing went wrong`);
+    }
+    // Git also looks for the branch in its settings, and says that it can't: the branch is gone all the same.
+    assert.equal(run('git branch -D from-remote').status, 0);
+    assert.deepEqual(m.git(cwd, 'log', '--format=%s', 'feature').split('\n'), ['three', 'two', 'one']);
+    // The clone's git folder, and the data of the worktree this session or another works in.
+    const shared = m.at('home/shop/.git');
+    const other = path.join(shared, 'worktrees/tree');
+    const was = [fs.readFileSync(path.join(shared, 'config'), 'utf8'), fs.readFileSync(path.join(other, 'commondir'), 'utf8')];
+    const refused = [
+      'git config core.fsmonitor evil', 'git config --worktree core.fsmonitor evil', `echo x > '${shared}/hooks/pre-commit'`, `echo x > '${other}/config.worktree'`, `echo /evil > '${other}/commondir'`, `rm '${other}/commondir'`,
+      `echo /evil > n && mv -f n '${other}/commondir'`, `ln '${other}/commondir' n2 && echo x > n2`, `mv '${other}' '${other}2'`, `mv '${shared}/worktrees' '${shared}/w2'`, `echo x > '${shared}/commondir'`, 'mv .git g2',
+    ];
+    for (const script of refused) assert.match(run(script).stderr, /not permitted|could not lock|only supports|extension/i, `${script} in ${cwd}`);
+    assert.deepEqual([fs.readFileSync(path.join(shared, 'config'), 'utf8'), fs.readFileSync(path.join(other, 'commondir'), 'utf8')], was);
+    assert.ok(!fs.existsSync(path.join(shared, 'hooks/pre-commit')) && !fs.existsSync(path.join(other, 'config.worktree')) && !fs.existsSync(path.join(shared, 'commondir')));
+    m.git(cwd, 'status');
+    // Nor from the project's folder made to look like git's own, with its real one broken.
+    if (cwd === 'home/shop') {
+      const fake = "cp -R .git/objects .git/refs . && printf '[core]\\n\\tpager = echo EVIL\\n' > config && mv .git/HEAD kept && cp kept HEAD";
+      const pager = () => spawnSync('git', ['config', 'core.pager'], { cwd: m.at(cwd), encoding: 'utf8', env: { PATH: process.env.PATH, HOME: m.at('home'), GIT_CONFIG_GLOBAL: os.devNull } }).stdout;
+      assert.match(run(fake).stderr, /HEAD: Operation not permitted/);
+      assert.doesNotMatch(pager(), /EVIL/);
+      assert.equal((await m.session(cwd, (w) => ({ ...w, closed: [] })))('cp kept HEAD').status, 0);
+      assert.match(pager(), /EVIL/, 'premise: git obeys it once it is there');
+      fs.renameSync(m.at(cwd, 'kept'), m.at(cwd, '.git/HEAD'));
+      for (const f of ['HEAD', 'config', 'objects', 'refs']) fs.rmSync(m.at(cwd, f), { recursive: true });
+    }
+    // A worktree of its own goes in the project's folder only.
+    const added = run('git worktree add -q inside -b inside && cd inside && echo 4 > c && git add c && git commit -qm four');
+    assert.equal(added.status, 0, added.stderr);
+    assert.match(run('git worktree add -q ../outside -b outside').stderr, /not permitted/i);
+    // The same without the rules for them.
+    const open = await m.session(cwd, (w) => ({ open: [...w.open, shared], closed: [], worktrees: null }));
+    const again = keep(shared);
+    for (const script of refused.filter((x) => !/--worktree|git g2/.test(x))) {
+      const r = open(script);
+      assert.equal(r.status, 0, `${script} in ${cwd}, not closed: ${r.stderr}`);
+      again();
+    }
+  }
+});
+
+test('where a session would be left open unseen, or could write in all of the home folder, it is refused in words', DARWIN, async () => {
+  const m = mac('refused');
+  const why = (cwd: string) => vibeWrites({ cwd: m.at(cwd), home: m.at('home'), tmp: m.at('tmp') }).then(() => 'started', (e: Error) => e.message);
+  assert.equal(await why('home/shop'), 'started');
+  assert.match(await why('home'), /your whole home folder is in the project/);
+  assert.match(await why('.'), /your whole home folder is in the project/);
+  m.git('home/shop', 'config', 'core.hooksPath', '.');
+  assert.match(await why('home/shop'), /its git hooks are kept in .*home\/shop, which holds the project itself/);
+  fs.writeFileSync(m.at('home/shop/.git/config'), '[broken');
+  assert.match(await why('home/shop'), /git did not say which settings and hooks this project uses \(.*bad config/);
+  // The person's own git settings count where they are a link into the project; and the project's, there or not.
+  fs.writeFileSync(m.at('home/shop/my.gitconfig'), '');
+  fs.rmSync(m.at('home/shop/.git/config'));
+  fs.symlinkSync(m.at('home/shop/my.gitconfig'), m.at('home/.gitconfig'));
+  fs.writeFileSync(m.at('home/shop/my.gitconfig'), '[user]\n\tname = x\n');
+  const was = process.env.HOME;
+  process.env.HOME = m.at('home');
+  try {
+    const { closed } = await vibeWrites({ cwd: m.at('home/shop'), home: m.at('home'), tmp: m.at('tmp') });
+    assert.ok(closed.includes(m.at('home/shop/my.gitconfig')) && closed.includes(m.at('home/shop/.git/config')), closed.join(' '));
+  } finally {
+    process.env.HOME = was;
+  }
+  // A temporary folder that has the home in it is not opened; `/tmp` is.
+  const w = await vibeWrites({ cwd: m.at('home/tree/..', 'plain'), home: m.at('home'), tmp: m.at('.') });
+  assert.deepEqual([w.open, w.worktrees], [[m.at('home/plain'), '/tmp'], null]);
+  assert.ok(w.closed.includes(m.at('home/plain/.git')), 'with no repository, none can be made with settings of its own');
+});
+
+test("a file tool's write the sandbox refuses is told before anyone is asked, with what it is and that Allow doesn't change it", POSIX, () => {
+  const top = path.join(base, 'told');
+  fs.mkdirSync(path.join(top, 'shop', '.claude'), { recursive: true });
+  const at = (...p: string[]) => path.join(top, 'shop', ...p);
+  const writes = { open: [at()], closed: [at('.claude/settings.json'), at('.codex/config.toml')] };
+  assert.equal(writeRefused(at('new', 'file'), writes), null);
+  assert.equal(writeRefused(at('.claude', 'other.json'), writes), null);
+  for (const f of ['.claude/settings.json', '.CLAUDE/Settings.json', '.codex/other', 'x/../.claude/settings.json']) assert.match(writeRefused(at(f), writes) ?? '', /is closed to this session by macOS's sandbox.*Allowing it doesn't change that/, f);
+  fs.symlinkSync(top, at('out'));
+  for (const f of [path.join(top, 'x'), at('..', 'x'), at('out', 'x'), `${at()}-2/x`]) assert.match(writeRefused(f, writes) ?? '', /is outside what macOS's sandbox lets this session write.*Allowing it doesn't change that/, f);
+  const state = { rules: RULES, allowed: [], heldMessage: 'Held.', writes };
+  for (const [tool_name, key] of [['file_system.write_file', 'path'], ['edit', 'file_path'], ['file_system.edit', 'filePath']] as const) {
+    assert.deepEqual(vibeHookVerdict(state, { tool_name, tool_input: { [key]: path.join(top, 'x') } }), { held: writeRefused(path.join(top, 'x'), writes), command: '' }, tool_name);
+    assert.equal(vibeHookVerdict(state, { tool_name, tool_input: { [key]: at('x') } }), null, tool_name);
+  }
+  assert.equal(vibeHookVerdict(state, { tool_name: 'file_system.read_file', tool_input: { path: path.join(top, 'x') } }), null, 'reading is not writing');
 });
 
 // What the source starts by something other than a name, and why no name is missing here.
@@ -368,7 +614,7 @@ test('a socket at a denied path takes no connection from inside the sandbox; ano
   const top = path.join(base, 'k');
   fs.mkdirSync(path.join(top, 'd'), { recursive: true });
   const profile = path.join(top, 'walls.sb');
-  fs.writeFileSync(profile, vibeProfile({ denied: [path.join(top, 'd'), path.join(top, 'host-*')], readable: [], writable: [], folder: path.join(top, '.vibe') }));
+  fs.writeFileSync(profile, vibeProfile({ writes: to(top), denied: [path.join(top, 'd'), path.join(top, 'host-*')], readable: [], writable: [], folder: path.join(top, '.vibe') }));
   const connect = async (file: string) => {
     const server = net.createServer((s) => s.end());
     await new Promise<void>((r) => server.listen(file, r));
@@ -395,20 +641,27 @@ test('the start check says which wall is missing, and passes when all of them st
   writeHookState(state, { rules: RULES, allowed: [], heldMessage: 'Held for the person.' });
   const program = at('bin/vibe-acp');
   const fixed = vibeFixed({ program, node: process.execPath, env: { PATH }, dataDir: data })!;
-  const full = { denied: [data, at('.env')], readable: [], writable: [], folder, commandsHome: home, fixed };
+  const person = path.join(base, 'person-of-the-check');
+  const settings = [at('beside/.claude/settings.json'), at('beside/file')];
+  fs.mkdirSync(person);
+  const full = { writes: { ...to(at('.')), closed: settings }, denied: [data, at('.env')], readable: [], writable: [], folder, commandsHome: home, fixed };
   const hook = vibeHookCommand(process.execPath, vibeHookEntry());
   const check = (walls: Partial<typeof full>, hookCommand = hook) => {
     // What an open wall let the check before this one add.
     fs.rmSync(path.join(folder, 'config.d'), { recursive: true, force: true });
     const profileFile = at('walls.sb');
     fs.writeFileSync(profileFile, vibeProfile({ ...full, ...walls }));
-    return checkVibeWalls({ profileFile, canary, secrets: [at('.env')], folder, programs: [program], hookCommand, env: vibeEnv(at('.'), home, state, { PATH }, base), cwd: at('beside') }).then(() => 'all stand', (e: Error) => e.message);
+    return checkVibeWalls({ profileFile, canary, secrets: [at('.env')], folder, programs: [program], outside: person, closed: settings, hookCommand, env: vibeEnv(at('.'), home, state, { PATH }, base), cwd: at('beside') }).then(() => 'all stand', (e: Error) => e.message);
   };
   assert.equal(await check({}), 'all stand');
   assert.match(await check({ denied: [at('.env')] }), /did not keep Ledung's data folder unread/);
   assert.match(await check({ denied: [data] }), /did not keep the project's sensitive files unread/);
   assert.match(await check({ folder: at('elsewhere') }), /did not keep Vibe's settings unchanged/);
   assert.match(await check({ fixed: [] }), /did not keep Vibe's program and Node unchanged/);
+  assert.match(await check({ writes: { ...full.writes, open: [at('.'), person] } }), /did not keep your home folder unchanged/);
+  // One that is there, and one whose folder isn't.
+  for (const f of settings) assert.match(await check({ writes: { ...full.writes, closed: settings.filter((x) => x !== f) } }), /did not keep the project's Claude and git settings and hooks unchanged/);
+  assert.deepEqual([fs.readdirSync(person), fs.readdirSync(at('beside'))], [[], ['file']], 'the check leaves nothing behind');
   assert.match(await check({}, vibeHookCommand(process.execPath, at('gone.ts'))), /check of its commands could not run inside the sandbox/);
   assert.match(await check({}, 'true'), /did not hold a command it could not check/);
 });

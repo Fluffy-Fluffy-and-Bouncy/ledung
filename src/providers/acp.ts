@@ -78,6 +78,8 @@ export interface AcpExtra {
   sending?: () => void;
   /** A tool call ended or a turn did: the hook may have held a command meanwhile. */
   checkHeld?: () => void;
+  /** What a call other than one of Ledung's own printed, as it ended. */
+  printed?: (output: string) => void;
   /** How to sign in, for a session that finds it isn't. */
   signInHelp: string;
   /** How long an agent's own turn must be quiet after its last usage report to count as ended; for tests. */
@@ -328,6 +330,11 @@ export class AcpConnection implements AgentConnection {
   private show(m: Record<string, unknown>): void {
     // Usage and limits are read at the host's line, not in the session's stream.
     if (!ACP_INTERNAL_TYPES.has(String(m.type))) this.stream.push(m);
+    if (m.type !== 'user') return;
+    for (const c of (m as { message: { content: { type?: string; tool_use_id?: string; content?: unknown }[] } }).message.content) {
+      const tool = this.lines.call(c.tool_use_id ?? '')?.tool;
+      if (c.type === 'tool_result' && typeof c.content === 'string' && !(tool && this.agent.ownTool(tool) !== null)) this.extra.printed?.(c.content);
+    }
   }
 
   private onUpdate(u: any): void {

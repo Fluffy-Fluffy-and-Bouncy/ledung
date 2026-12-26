@@ -168,8 +168,8 @@ export async function acpPassedFiles(cwd: string, denied: readonly string[], use
   return [await readPassed(userFile, denied), ...(await Promise.all(folders.map(inFolder))).flat()].filter((f): f is PassedFile => f !== null);
 }
 
-/** What an ACP agent's conversation starts with: how to read instructions written for Claude Code, Ledung's own, and the files. */
-export function acpInstructions(agent: string, server: string, ledung: string, passed: readonly PassedFile[]): string {
+/** What an ACP agent's conversation starts with: how to read instructions written for Claude Code, what its sandbox refuses, Ledung's own, and the files. */
+export function acpInstructions(agent: string, server: string, ledung: string, passed: readonly PassedFile[], limits = ''): string {
   const files = passed.filter((p) => p.text !== null).map((p) => `Instructions from ${p.file}:\n\n${p.text}\n\n(end of ${p.file})`);
   return [
     [
@@ -178,7 +178,7 @@ export function acpInstructions(agent: string, server: string, ledung: string, p
       '- Claude Code\'s own tools don\'t exist here. When instructions name one:',
       ...CLAUDE_ONLY_TOOLS.map(([name, instead]) => `  - \`${name}\`: ${instead}.`),
     ].join('\n'),
-    ledung, ...files, 'End of instructions.',
+    limits, ledung, ...files, 'End of instructions.',
   ].filter(Boolean).join('\n\n');
 }
 

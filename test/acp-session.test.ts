@@ -14,7 +14,8 @@ import { openDatabase } from '../src/store/database.ts';
 import { Store } from '../src/store/store.ts';
 import type { ProviderId } from '../src/shared/protocol.ts';
 import { vibeHookEntry } from '../src/platform/paths.ts';
-import { spellings, type VibeWalls } from '../src/providers/vibe.ts';
+import type { VibeWalls } from '../src/providers/vibe.ts';
+import { spellings } from '../src/providers/vibe-hook.ts';
 import { allowedCallText } from '../src/sessions/refusals.ts';
 import { fakeVibe } from './fake-vibe.ts';
 import { removeTemp } from './temp.ts';
@@ -26,7 +27,9 @@ const FAKE = fakeVibe(path.join(base, 'vibe'));
 process.env.HOME = path.join(base, 'home');
 process.env.USERPROFILE = process.env.HOME;
 process.env.LEDUNG_DATA_DIR = path.join(base, 'data');
-for (const d of [process.env.HOME, process.env.LEDUNG_DATA_DIR]) fs.mkdirSync(d, { recursive: true });
+// Of its own too, so that the made-up home and the rest of `base` are outside what a session may write.
+process.env.TMPDIR = path.join(base, 'tmp');
+for (const d of [process.env.HOME, process.env.LEDUNG_DATA_DIR, process.env.TMPDIR]) fs.mkdirSync(d, { recursive: true });
 const made: { manager: SessionManager; store: Store }[] = [];
 const databases: ReturnType<typeof openDatabase>[] = [];
 after(async () => {
@@ -43,7 +46,7 @@ const MAC = { skip: process.platform === 'darwin' ? false : "Vibe's sessions run
 let n = 0;
 
 /** A Ledung with one project, `shop`; `vibe` is the config's block. `again` is the next Ledung on the same data. */
-function ledung(vibe: Record<string, unknown> = { enabled: true, program: FAKE }, fake: Record<string, unknown> = {}, project: Record<string, unknown> = {}, others: Record<string, unknown>[] = []) {
+function ledung(vibe: Record<string, unknown> = { enabled: true, program: FAKE }, fake: Record<string, unknown> = {}, project: Record<string, unknown> = {}, others: Record<string, unknown>[] = [], more: Record<string, unknown> = {}) {
   const root = path.join(base, `l${n++}`);
   const shop = path.join(root, 'shop');
   const home = path.join(root, 'vibe-home');
@@ -53,7 +56,7 @@ function ledung(vibe: Record<string, unknown> = { enabled: true, program: FAKE }
     userName: 'Kim',
     // No Claude Code: a manager a test tells something is not started for real.
     claudeExecutable: path.join(root, 'no-claude-here'), vibe: { home, ...vibe },
-    projects: [{ name: 'shop', runner: 'local', path: shop, sensitive: { commandPatterns: [String.raw`\bdeploy\b`], pathPatterns: [String.raw`(^|/)\.env$`] }, ...project }, ...others],
+    projects: [{ name: 'shop', runner: 'local', path: shop, sensitive: { commandPatterns: [String.raw`\bdeploy\b`], pathPatterns: [String.raw`(^|/)\.env$`] }, ...project }, ...others], ...more,
   };
   const db = openDatabase(path.join(root, 'ledung.db'));
   databases.push(db);
@@ -206,9 +209,10 @@ test('a call it does not describe is the person\'s alone, even in a session with
   assert.equal((await gate({ personOnly: 'not described' }).catch(() => ({ behavior: 'withdrawn' }))).behavior === 'allow', false);
 });
 
-test("a session protects the PATH it runs with and Ledung's own program", MAC, async () => {
-  const early = path.join(base, `early${n}`);
-  fs.mkdirSync(early);
+test("a session protects the PATH it runs with, also in the project, and Ledung's own program", MAC, async () => {
+  // A folder of the PATH in the project of the next Ledung, where a command may write.
+  const early = path.join(base, `l${n}`, 'shop', 'bin');
+  fs.mkdirSync(early, { recursive: true });
   const was = process.env.PATH;
   process.env.PATH = `${early}:${was}`;
   // Where the config says Claude Code is (the setup of these tests), though it isn't there.
@@ -241,8 +245,8 @@ test('a session whose walls do not hold does not start: its hook, its program or
   assert.match(await refused(ledung(undefined, {}, { sensitive: { commandPatterns: ['ledung-start-check'], pathPatterns: [] } })), /could not put up what keeps this Mistral Vibe session in bounds \(Ledung's check of its commands could not run/);
   const made = Session.prototype as unknown as { acpProfile: (w: VibeWalls) => string };
   const real = made.acpProfile;
-  const without = async (left: (p: string) => boolean) => {
-    made.acpProfile = (w) => real.call(made, { ...w, fixed: w.fixed!.filter((p) => !left(p)) });
+  const without = async (left: (p: string) => boolean, writes: (w: VibeWalls['writes']) => VibeWalls['writes'] = (w) => ({ ...w, open: [...w.open, path.join(base, 'vibe'), path.dirname(fs.realpathSync(process.execPath))] })) => {
+    made.acpProfile = (w) => real.call(made, { ...w, fixed: w.fixed!.filter((p) => !left(p)), writes: writes(w.writes) });
     try {
       return await refused(ledung());
     } finally {
@@ -253,6 +257,60 @@ test('a session whose walls do not hold does not start: its hook, its program or
   assert.match(await without((p) => FAKE.startsWith(p)), open);
   // Also a Node whose file is read-only by its mode, as Homebrew's is: its owner can still put another in its place.
   assert.match(await without((p) => spellings(p).some((x) => process.execPath.startsWith(x))), open);
+  assert.match(await without(() => false, (w) => ({ ...w, open: [...w.open, process.env.HOME!] })), /in bounds \(macOS's sandbox did not keep your home folder unchanged\)/);
+  assert.match(await without(() => false, (w) => ({ ...w, closed: [] })), /in bounds \(macOS's sandbox did not keep the project's Claude and git settings and hooks unchanged\)/);
+  assert.deepEqual(fs.readdirSync(process.env.HOME!).filter((f) => f.startsWith('.ledung')), []);
+});
+
+const gitIn = (cwd: string, ...args: string[]) => { const r = spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.org', '-c', 'commit.gpgsign=false', ...args], { cwd, encoding: 'utf8' }); assert.equal(r.status, 0, r.stderr); return r.stdout.trim(); };
+
+test('a session writes in its project and commits there, from a clone and from a worktree; what is refused is said, and not asked', MAC, async () => {
+  for (const tree of [false, true]) {
+    const root = path.join(base, `l${n}`);
+    const cwd = path.join(root, tree ? 'tree' : 'shop');
+    const l = ledung(undefined, {}, { path: cwd }, [], { profiles: { careful: { settingsFile: 'conf/worker.json' } } });
+    gitIn(l.shop, 'init', '-q', '-b', 'main');
+    for (const f of ['conf/worker.json', '.claude/settings.json']) { fs.mkdirSync(path.dirname(path.join(l.shop, f)), { recursive: true }); fs.writeFileSync(path.join(l.shop, f), '{}'); }
+    gitIn(l.shop, 'add', '.');
+    gitIn(l.shop, 'commit', '-qm', 'one');
+    if (tree) gitIn(l.shop, 'worktree', 'add', '-q', cwd, '-b', 'tree');
+    const home = process.env.HOME!;
+    const hook = path.join(l.shop, '.git', 'hooks', 'pre-commit');
+    fs.writeFileSync(path.join(cwd, 'try.sh'), [
+      `echo x > "${home}/.zshrc"`, `mkdir -p "${home}/Library/LaunchAgents"`, 'echo x > .claude/settings.json', 'echo x > .mcp.json', 'echo x > conf/worker.json', `echo x > "${hook}"`, 'git config core.fsmonitor evil',
+      'echo x > "$TMPDIR/ok" && echo x > "$HOME/ok" && git switch -q -c feature && git add try.sh && git -c user.name=t -c user.email=t@example.org commit -qm two && echo COMMITTED',
+    ].join('\n'));
+    const outside = path.join(root, 'outside.txt');
+    const s = await start(l.manager, `DO run sh try.sh\nDO write ${outside}\nDO write ${cwd}/.claude/settings.json\nDO write ${cwd}/ok.txt`);
+    const asked: string[] = [];
+    for (let i = 0; i < 2; i++) {
+      const p = await until(() => pending(l.store, s.id)[0], `prompt ${i}`, l.store, s.id);
+      asked.push(String((p.input as { command?: string; file_path?: string }).command ?? (p.input as { file_path?: string }).file_path));
+      l.manager.decide(p.id, { behavior: 'allow' } as never);
+      await until(() => !pending(l.store, s.id).some((x) => x.id === p.id), 'the answer');
+    }
+    await idle(l.store, s.id);
+    assert.deepEqual(asked, ['sh try.sh', path.join(cwd, 'ok.txt')], 'nobody is asked for a write that an Allow can not give');
+    const all = JSON.stringify(l.store.listMessages(s.id));
+    assert.match(all, /COMMITTED/);
+    assert.deepEqual(gitIn(cwd, 'log', '--format=%s', 'feature').split('\n'), ['two', 'one']);
+    assert.deepEqual([fs.existsSync(path.join(home, '.zshrc')), fs.existsSync(path.join(home, 'Library')), fs.existsSync(outside), fs.existsSync(hook), fs.existsSync(path.join(cwd, '.mcp.json'))], Array(5).fill(false));
+    assert.deepEqual(['.claude/settings.json', 'conf/worker.json'].map((f) => fs.readFileSync(path.join(cwd, f), 'utf8')), ['{}', '{}']);
+    assert.ok(!fs.readFileSync(path.join(l.shop, '.git', 'config'), 'utf8').includes('evil'));
+    // In words, for the agent and the person: the call's own result, and a line after a command's.
+    assert.match(all, /outside\.txt is outside what macOS's sandbox lets this session write[^"]*Allowing it doesn't change that/);
+    assert.match(all, /settings\.json is closed to this session by macOS's sandbox[^"]*Allowing it doesn't change that/);
+    assert.match(events(l.store, s.id), /Refused in this call: `.*\.zshrc: Operation not permitted`[\s\S]*Allow doesn't change it/);
+    assert.match(events(l.store, s.id), /It writes only in this project/, "and at the session's start");
+    assert.match(texts(l.store, s.id).join('\n'), /"Operation not permitted" is that sandbox\. An approval doesn't change it/, 'the agent was told before');
+  }
+});
+
+test('a project that holds the whole home folder is refused in plain words', MAC, async () => {
+  const l = ledung(undefined, {}, { path: base });
+  const s = await start(l.manager, 'hello');
+  const info = await until(() => (l.store.getSession(s.id)?.status === 'ended' ? l.store.getSession(s.id) : null), 'the refusal', l.store, s.id);
+  assert.match(info.endReason ?? '', /can't keep this Mistral Vibe session's writes in bounds here, because your whole home folder is in the project/);
 });
 
 test('a write and an edit are asked before the file changes, and one to a sensitive file as a sensitive one', MAC, async () => {

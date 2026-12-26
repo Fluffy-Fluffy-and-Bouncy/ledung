@@ -28,6 +28,8 @@ export interface HookState {
   heldMessage: string;
   /** Where Ledung's data is, for an agent whose HOME isn't the person's (MatchOptions, issue #844). */
   dataFolder?: { dir: string; home: string };
+  /** Where a Vibe session may write and what in there not, by real path (vibe-writes.ts, issue #844). */
+  writes?: { open: string[]; closed: string[] };
 }
 
 /** What the hook received (Codex 0.175's PreToolUse input; only what the check reads). */

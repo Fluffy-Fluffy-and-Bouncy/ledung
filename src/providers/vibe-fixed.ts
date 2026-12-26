@@ -93,10 +93,11 @@ export function programsByPath(named: readonly string[], env: Record<string, str
 /**
  * What Ledung keeps in the temporary folder, where every command can write, for programs outside this sandbox: the
  * stand-in for `gh`, first on the PATH of Claude sessions (gh/install.ts), what it asks Codex to answer by, and the
- * sockets of ACP sessions' tools. `*` is any part of a name.
+ * sockets of ACP sessions' tools. And Node's own cache of compiled programs there, which npm and others run from. `*` is
+ * any part of a name.
  */
 export function ledungsTemporary(dataDir: string, tmp = os.tmpdir()): string[] {
-  return [standInRoot(dataDir), ...['ledung-gh-*', 'ledung-codex-*', 'ledung-judge-*'].map((n) => path.join(tmp, n)), '/tmp/ledung-tools-*'];
+  return [standInRoot(dataDir), ...['ledung-gh-*', 'ledung-codex-*', 'ledung-judge-*', 'node-compile-cache'].map((n) => path.join(tmp, n)), '/tmp/ledung-tools-*'];
 }
 
 /** Homebrew's programs load each other's libraries (its Node some twenty packages'), so those are protected together. */
