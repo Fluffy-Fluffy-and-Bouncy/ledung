@@ -34,8 +34,8 @@ async function prompt({ sessionId, prompt: [{ text }] }) {
   return say(`output (${model}): ${out}`), { stopReason: 'end_turn' };
 }
 
-let model = 'neon';
-const options = () => [{ id: 'model', name: 'Model', category: 'model', type: 'select', currentValue: model, options: [{ value: 'neon', name: 'Neon' }, { value: 'helium', name: 'Helium' }] }];
+let model = 'gemini-4-neon';
+const options = () => [{ id: 'model', name: 'Model', category: 'model', type: 'select', currentValue: model, options: [{ value: 'gemini-4-neon', name: 'Neon' }, { value: 'gemini-4-hydrogen', name: 'Hydrogen' }] }];
 const methods = {
   'session/set_config_option': ({ value }) => ((model = value), { configOptions: options() }),
   initialize: () => ({ protocolVersion: 1, agentCapabilities: { loadSession: true, sessionCapabilities: { resume: {} } }, authMethods: [], agentInfo: { name: 'stand-in', version: '0' } }),

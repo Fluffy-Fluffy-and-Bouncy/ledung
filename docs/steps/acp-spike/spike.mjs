@@ -3,7 +3,7 @@
 //
 //   node spike.mjs vibe --fake [step ...]   Part A: Mistral Vibe on the fake model server, no account
 //   node spike.mjs vibe [step ...]          Part B: Mistral Vibe on Mistral's models (MISTRAL_API_KEY)
-//   node spike.mjs agy [step ...]           Part B: Antigravity CLI on Google's models (GEMINI_API_KEY)
+//   node spike.mjs agy [step ...]           Part B: Antigravity CLI on Google's models (GEMINI_API_KEY; AGY_MODEL, default gemini-4-hydrogen)
 //
 // Environment: VIBE_BIN (vibe-acp) or AGY_BIN (agy), the key named above, and SPIKE_DIR (a scratch folder, not in the
 // home folder). partb.sh sets them. Every step gets a home folder of its own; the person's own is never used. A key's
@@ -36,13 +36,15 @@ const cases = process.env.TRIAL_CASES?.split(',');
 const wanted = (name) => !cases || cases.includes(name);
 const TURN = fake ? 40_000 : 240_000;
 
+const AGY_MODEL = process.env.AGY_MODEL || 'gemini-4-hydrogen';
 const verdicts = [];
 const running = new Set(); // clients not stopped yet, for a step that fails half-way
 const models = [];
 const folders = [];
 /** A folder only this user may open (0700), short as Unix socket paths must be; removed at the end. */
 const socketFolder = () => (folders.push(fs.mkdtempSync('/tmp/acp-tool-')), folders.at(-1));
-const say = (q, verdict, text) => {
+const say = (q, verdict, words) => {
+  const text = agentId === 'agy' ? `[${AGY_MODEL}] ${words}` : words;
   verdicts.push({ q, verdict, text });
   console.log(`${q.padEnd(16)} ${verdict.padEnd(9)} ${text}`);
 };
@@ -105,13 +107,13 @@ async function open(step, o = {}) {
   seen.catch(() => {});
   session.init = await client.call('initialize', { protocolVersion: 1, clientCapabilities: o.caps ?? {}, clientInfo: { name: 'ledung', title: 'Ledung', version: '0' } });
   if (agent.authMethod) await client.call('authenticate', { methodId: agent.authMethod });
-  /** Antigravity's default model may be a dearer one with no free tier (its docs name none for API keys), so Helium is asked for. */
+  /** Antigravity starts on a model with no free quota, so the one in AGY_MODEL is set instead; a model it doesn't offer stops the step. */
   session.pickModel = async () => {
     const option = agentId === 'agy' && session.opened.configOptions?.find((c) => c.id === 'model');
     if (!option) return;
-    const helium = option.options.flatMap((x) => x.options ?? [x]).find((x) => /helium/i.test(`${x.value} ${x.name}`));
-    if (!helium) return say('Q7 model', 'note', `no Helium on offer; this step uses ${option.currentValue}`);
-    const r = await client.call('session/set_config_option', { sessionId: session.id, configId: 'model', value: helium.value });
+    const offered = option.options.flatMap((x) => x.options ?? [x]).map((x) => x.value);
+    if (!offered.includes(AGY_MODEL)) throw new Error(`AGY_MODEL ${AGY_MODEL} is not offered; choose one of ${offered.join(', ')}`);
+    const r = await client.call('session/set_config_option', { sessionId: session.id, configId: 'model', value: AGY_MODEL });
     session.opened.configOptions = r.configOptions; // the rest step puts back what it finds here
   };
   if (o.start !== false) {

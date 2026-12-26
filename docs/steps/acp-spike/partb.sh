@@ -4,6 +4,7 @@
 #   bash docs/steps/acp-spike/partb.sh vibe    needs a Mistral API key, or VIBE_SIGNED_IN_HOME: a home folder where Vibe
 #                                              is signed in (its token files are never opened; one step at a time)
 #   bash docs/steps/acp-spike/partb.sh agy     needs a Gemini API key and your yes to Antigravity's terms
+#                                              AGY_MODEL names the model (default gemini-4-hydrogen, which has a free quota)
 #
 # It asks for the key without showing it, unless MISTRAL_API_KEY or GEMINI_API_KEY is set, and never saves or prints it.
 # The agent goes into <repo>/.test/acp-trial at the version named here, checked by its hash, and runs with home folders

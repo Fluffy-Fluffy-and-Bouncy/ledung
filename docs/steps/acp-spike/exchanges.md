@@ -2,7 +2,7 @@
 
 Mistral Vibe 3.2.9, December 26, 2026, on the fake model server unless a heading says otherwise (#843; the findings are in
 [../acp-spike.md](../acp-spike.md)). Every line went through Ledung's unchanged session host. Ids are cut short (`…`),
-folders are `<spike>`, `<repo>` and `<node>`. Antigravity has none yet: it was not installed.
+folders are `<spike>`, `<repo>` and `<node>`. Antigravity's start is at the end; it has no other exchanges yet.
 
 ## Q1: start
 
@@ -102,4 +102,18 @@ The same request from a signed-in session on `mistral-5-0-nano`, answered after 
 ```
 agent  {"jsonrpc":"2.0","id":0,"method":"session/request_permission","params":{"sessionId":"f469f34a-2e82-…","toolCall":{"toolCallId":"effect-0a746777-ffe0-…"},"options":[{"optionId":"allow_once","name":"Allow once","kind":"allow_once"},{"optionId":"allow_always","name":"Allow for remainder of this session (commands starting with \"touch\")","kind":"allow_always","_meta":{"required_permissions":[{"scope":"command_pattern","invocation_pattern":"touch held","session_pattern":"touch *","label":"touch *"}]}},{"optionId":"allow_always_permanent","name":"Always allow (commands starting with \"touch\")","kind":"allow_always","_meta":{"required_permissions":[{"scope":"command_pattern","invocation_pattern":"touch held","session_pattern":"touch *","label":"touch *"}]}},{"optionId":"reject_once","name":"Deny","kind":"reject_once"}]}}
 client {"jsonrpc":"2.0","id":0,"result":{"outcome":{"outcome":"selected","optionId":"allow_once"}}}
+```
+
+## Q1: Antigravity CLI 1.6.4
+
+Start, sign-in with an API key, a new session and the choice of model. The list of models with their efforts is shortened.
+
+```
+client {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1,"clientCapabilities":{},"clientInfo":{"name":"ledung","title":"Ledung","version":"0"}}}
+agent  {"jsonrpc":"2.0","result":{"protocolVersion":1,"agentCapabilities":{"loadSession":true,"load_session":true,"promptCapabilities":{"image":true,"audio":true,"embeddedContext":true},"sessionCapabilities":{"resume":{},"close":{},"load":{},"list":{},"additionalDirectories":{},"fork":{}},"session_capabilities":{"resume":{},"close":{},"load":{},"list":{},"additionalDirectories":{},"fork":{}},"mcpCapabilities":{"http":true},"mcp_capabilities":{"http":true},"auth":{"logout":{}},"_meta":{"antigravity":{"tier":true,"systemPrompt":{"append":true},"autoReview":true,"turnUsage":true}}},"agentInfo":{"name":"Antigravity ACP Server","version":"1.6.4"},"authMethods":[{"id":"oauth-personal","name":"Continue with Google","description":"Log in with your Google account"},{"id":"gemini-api-key","name":"Gemini API key","description":"Use an API key with Gemini Developer API"},{"id":"agent-platform","name":"Gemini Enterprise Agent Platform","description":"Use Gemini Enterprise Agent Platform (formerly Vertex AI) with Application Default Credentials"}]},"id":1}
+client {"jsonrpc":"2.0","id":2,"method":"authenticate","params":{"methodId":"gemini-api-key"}}
+agent  {"jsonrpc":"2.0","result":{},"id":2}
+client {"jsonrpc":"2.0","id":3,"method":"session/new","params":{"cwd":"<spike>/start/ws","mcpServers":[]}}
+agent  {"jsonrpc":"2.0","result":{"sessionId":"0ebb21ea-282d-…","models":{"availableModels":[{"modelId":"gemini-4-neon-high","name":"Gemini 4 Neon (High)"},{"modelId":"gemini-4-neon-xhigh","name":"Gemini 4 Neon (XHigh)"},"… 23 more"],"currentModelId":"gemini-4-neon-high"},"modes":{"currentModeId":"default","availableModes":[{"id":"default","name":"Default","description":"Ask before edits and commands, per your permission settings."},{"id":"accept-edits","name":"Accept edits","description":"Approve file edits in the workspace without asking."},{"id":"plan","name":"Plan","description":"Plan carefully before executing a task."}]},"configOptions":[{"id":"model","name":"Model","category":"model","type":"select","currentValue":"gemini-4-neon","options":[{"value":"gemini-4-neon","name":"Gemini 4 Neon"},{"value":"gemini-4-carbon","name":"Gemini 4 Carbon"},{"value":"gemini-4-hydrogen","name":"Gemini 4 Hydrogen"},{"value":"gemini-4-argon","name":"Gemini 4 Argon"},{"value":"gemini-3.8-flash","name":"Gemini 3.8 Flash"},{"value":"gemini-3.7-flash","name":"Gemini 3.7 Flash"},{"value":"gemini-3.6-flash","name":"Gemini 3.6 Flash"},{"value":"gemini-3.1-pro","name":"Gemini 3.1 Pro"}]},{"id":"thought_level","name":"Thinking Level","category":"thought_level","type":"select","currentValue":"high","options":[{"value":"low","name":"Low"},{"value":"medium","name":"Medium"},{"value":"high","name":"High"},{"value":"xhigh","name":"Extra"}]},{"id":"mode","name":"Mode","category":"mode","type":"select","currentValue":"default","options":[{"value":"default","name":"Default","description":"Ask before edits and commands, per your permission settings."},{"value":"accept-edits","name":"Accept edits","description":"Approve file edits in the workspace without asking."},{"value":"plan","name":"Plan","description":"Plan carefully before executing a task."}]}]},"id":3}
+client {"jsonrpc":"2.0","id":4,"method":"session/set_config_option","params":{"sessionId":"0ebb21ea-282d-…","configId":"model","value":"gemini-3.6-flash"}}
 ```

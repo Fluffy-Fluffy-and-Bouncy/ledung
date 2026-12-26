@@ -1,8 +1,8 @@
 # ACP trial: can Mistral Vibe and Google's Antigravity CLI become Ledung sessions?
 
 December 26, 2026, on a Mac with an Apple chip. Issue #843; the findings feed #844 (one shared ACP connection).
-**Result: go for Mistral Vibe as a worker, with the conditions at the end. Antigravity stays undecided until it has
-run once.** Martin accepted Google's terms on December 26, 2026, but the session that wrote this had no Gemini API key. Nothing in Ledung changed.
+**Result: go for Mistral Vibe as a worker, with the conditions at the end. Antigravity stays undecided: it starts
+and signs in, but no turn has finished yet, as Google's free tier was overloaded.** Nothing in Ledung changed.
 
 - [Set-up](#set-up) · [Verdicts](#verdicts) · [Findings per question](#findings-per-question)
 - [Part B: what to do first, and what it costs](#part-b-what-to-do-first-and-what-it-costs)
@@ -12,9 +12,9 @@ run once.** Martin accepted Google's terms on December 26, 2026, but the session
 
 | | Mistral Vibe | Antigravity CLI |
 |---|---|---|
-| Version | 3.2.9, macOS arm64 wheel, hash checked; Python 3.12.16 | 1.6.4 is pinned in the script; **not downloaded** |
+| Version | 3.2.9, macOS arm64 wheel, hash checked; Python 3.12.16 | 1.6.4, download hash checked |
 | Command | `vibe-acp` | `agy acp` |
-| How it was judged | Ran on a fake model server, then signed in on Mistral's own models | Its documentation and terms only |
+| How it was judged | Ran on a fake model server, then signed in on Mistral's own models | Started and signed in with an API key; the rest from its documentation and terms |
 | Protocol | ACP version 1, JSON-RPC lines on stdio | The same, by its documentation |
 
 - **The client is Ledung's own session host**, `src/host/host.ts`, unchanged.
@@ -45,22 +45,22 @@ of its folders read-only, so run `chmod -R u+w .test/acp-trial` first.
 
 ## Verdicts
 
-"Needs an account" names the step that settles it: `bash docs/steps/acp-spike/partb.sh agy <step>`. For Antigravity
-that is a Gemini API key; its terms are accepted.
+"Not run yet" names the step that settles it: `bash docs/steps/acp-spike/partb.sh agy <step>`. **Google's free tier was
+overloaded at 03:00 on December 26**, so Antigravity started and signed in, but no turn finished.
 
 | Question | Mistral Vibe 3.2.9 | Model used for Vibe | Antigravity CLI 1.6.4 |
 |---|---|---|---|
-| Q1 Starts through Ledung's host, no `LEDUNG_*` | **Works** | fake and real | Needs an account: `start` |
-| Q2 Which calls ask | **Works with a caveat**: some reads and commands never ask | fake for all; real for 7 kinds | Needs an account: `asks` |
-| Q3 A waiting request survives a restart | **Works**, the host needs no change | fake and real | Needs an account: `restart` |
-| Q4 The agent's own hook as a second gate | **Works**, with `strict = true` | fake for all; real for 4 cases | Needs an account: `hooks`. Documented to fail open; the wrapper is ready |
-| Q5 A file can be kept unreadable | **Works with a caveat**: only with macOS's sandbox around Vibe | fake for all; real for 2 guards | Needs an account: `reads` |
-| Q6 Ledung's tools, without an open port | **Works**, over stdio | fake and real | Needs an account: `tools` |
-| Q7 Resume by id | **Works** | fake and real | Needs an account: `rest` |
-| Q7 Interrupt | **Works** | fake and real | Needs an account: `rest` |
-| Q7 Model and effort | **Works** | real for the model, both for effort | Needs an account: `rest` |
-| Q7 Instruction files | **Works with a caveat**: `AGENTS.md` is loaded only in a trusted folder, `CLAUDE.md` never | fake; real below | Needs an account: `rest` |
-| Q7 Usage and limits | **Works** | fake for tokens, real for both | Needs an account: `rest` |
+| Q1 Starts through Ledung's host, no `LEDUNG_*` | **Works** | fake and real | **Works**; the check that a command sees no `LEDUNG_*` has not run |
+| Q2 Which calls ask | **Works with a caveat**: some reads and commands never ask | fake for all; real for 7 kinds | Not run yet: `asks` |
+| Q3 A waiting request survives a restart | **Works**, the host needs no change | fake and real | Not run yet: `restart` |
+| Q4 The agent's own hook as a second gate | **Works**, with `strict = true` | fake for all; real for 4 cases | Not run yet: `hooks`. Documented to fail open; the wrapper is ready |
+| Q5 A file can be kept unreadable | **Works with a caveat**: only with macOS's sandbox around Vibe | fake for all; real for 2 guards | Not run yet: `reads` |
+| Q6 Ledung's tools, without an open port | **Works**, over stdio | fake and real | Not run yet: `tools` |
+| Q7 Resume by id | **Works** | fake and real | Not run yet: `rest` |
+| Q7 Interrupt | **Works** | fake and real | Not run yet: `rest` |
+| Q7 Model and effort | **Works** | real for the model, both for effort | Not run yet: `rest` |
+| Q7 Instruction files | **Works with a caveat**: `AGENTS.md` is loaded only in a trusted folder, `CLAUDE.md` never | fake; real below | Not run yet: `rest` |
+| Q7 Usage and limits | **Works** | fake for tokens, real for both | Not run yet: `rest` |
 | Q7 Where the sign-in is kept | Known, below | real for the browser sign-in, else its source | Known from its documentation, below |
 
 The seven kinds tried on the real model: read and write in the project, `ls`, a command that changes something, the same
@@ -80,6 +80,18 @@ A command it ran saw no `LEDUNG_*` variable. **It does see the API key**, whethe
 Vibe's own `.env` file. This was tried with a made-up key. With the browser sign-in there is no key in the
 environment, but the sign-in is a file in the agent's home (with `VIBE_TOKEN_STORE=file`), and its commands run as the same
 user. By Q5 a script could read it. That was not tried, and nothing here protects it.
+
+**Antigravity starts through the unchanged host too**, and the sign-in with an API key worked. It names itself "Antigravity ACP
+Server" 1.6.4, protocol version 1, with sign-in methods `oauth-personal`, `gemini-api-key` and `agent-platform`. The exact
+answers are in [`exchanges.md`](acp-spike/exchanges.md).
+
+- **Modes offered:** default, accept-edits and plan. Auto was not offered with this key.
+- **Models offered:** `gemini-4-neon` (the default), `gemini-4-carbon`, `gemini-4-hydrogen`, `gemini-4-argon`, `gemini-3.8-flash`,
+  `gemini-3.7-flash`, `gemini-3.6-flash` and `gemini-3.1-pro`. Helium was not.
+- **Being on that list doesn't mean a model works.** With this free key, Google's API refused Neon and Carbon with `429` (Neon's free
+  limit is 0) and Argon with `404`, "no longer available to new users". Hydrogen and 3.6 Flash answered once at 02:59; from about 03:01 the
+  free models answered `503`, "high demand", or not at all.
+- **A turn can hang without an error.** One on Hydrogen gave the client no answer and no error for over two minutes.
 
 ### Q2: which calls ask
 
@@ -216,19 +228,21 @@ monthly plans are Pro at $14.99 and Max at $74.99.
 2. Make a Gemini API key at https://aistudio.google.com/apikey. No sign-in command is needed.
 3. Run `bash docs/steps/acp-spike/partb.sh agy` in a terminal.
 
-The script picks Gemini Helium if it is offered. That has a free tier on the API; if its limits stop a run, run one step at
-a time (`partb.sh agy start`). Paid, Helium costs $1.50 per million tokens in and $7.50 out, roughly $4 for as many tokens as
-Part A. If Helium isn't offered, the script says which model it uses. Gemini 4 Neon costs twice as much and has no free tier.
+The script uses `gemini-4-hydrogen`, or the model named in `AGY_MODEL`. Hydrogen is free of charge on the API's free tier. Paid,
+it costs $1.50 per million tokens in and $7.50 out, roughly $4 for as many tokens as Part A. On the free tier Google uses what
+is sent to improve its products, by its pricing page, so only throwaway files should go there.
 
-**How far the script has been tried:** Vibe's install and every step with the fake model, and the signed-in way with the cases above. For Antigravity, only that the
-script refuses without a yes, and that the runner reaches its end against a stand-in agent (`partb.sh agy --stand-in`).
-The download, its hash check, the sign-in with a key and every answer of the real program are untried.
+**How far the script has been tried**
+
+- **Vibe:** the install and every step with the fake model, and the signed-in way with the cases above.
+- **Antigravity:** the download, the hash check, the start and the sign-in with a key. Without a yes to the terms the script
+  stops. Its other steps have only run against a stand-in agent (`partb.sh agy --stand-in`).
 
 ## Go or no-go
 
 | | Mistral Vibe | Antigravity CLI |
 |---|---|---|
-| **Workers** | **Go** to build (#844), under the conditions below. The real model gave no reason to change this | **Not yet**: run Part B first. Nothing in its documentation rules it out |
+| **Workers** | **Go** to build (#844), under the conditions below. The real model gave no reason to change this | **Not yet**: its safety steps (asks, hooks, reads) have not run. Nothing so far rules it out |
 | **Managers** | **No-go for now**: a second prompt during a turn is refused, so messages must queue, and nothing of a manager's work was tried | **No-go for now**: not tried |
 | **Away mode** | **No-go for now**: some calls never ask, and only the outer sandbox stopped a script from reading a denied file. Judge again when #844 has both gates in place | **No-go**: its hooks fail open, and the wrapper is untried there |
 
@@ -247,6 +261,8 @@ The download, its hash check, the sign-in with a key and every answer of the rea
 7. Give Ledung's tools as a stdio relay to a socket in a folder only the user can open. Pass them again on every resume.
 8. Give each agent a home folder of its own, an environment with only named variables, and a pinned version with updates off.
 9. Treat `-32000` as "sign in needed", and expect turns the client did not start.
+10. Put a time limit of its own on a turn that sends nothing, tell the user, and let them stop it.
+11. Don't trust the list of models: show the maker's error when a listed one is refused.
 
 **For Vibe**
 
@@ -263,7 +279,7 @@ The download, its hash check, the sign-in with a key and every answer of the rea
 
 **For Antigravity**, all to be confirmed by Part B
 
-1. Set mode `default` and `toolPermission: "strict"`; never start in Auto.
+1. Set mode `default` and `toolPermission: "strict"`; never start in Auto. Set the model too: its default has no free quota.
 2. Wrap the hook so that any failure denies, and check at start that the hook runs.
 3. Use its own `--sandbox` for the deny list, and `AGY_CLI_DISABLE_AUTO_UPDATE=true`.
 4. Never use its sign-in in other software, and have the user accept its terms themselves before Ledung installs it.
