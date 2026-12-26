@@ -186,22 +186,25 @@ async function gitFoldersIn(git: string, met = new Set<string>()): Promise<strin
   return out;
 }
 
-/** Where git keeps its submodules' data in this folder of its own: closed as a whole when there is none, else open only in what is there. */
-async function modulesIn(git: string): Promise<Pick<VibeWrites, 'closed' | 'sealed'>> {
+/** Where git keeps its submodules' data in this folder of its own: closed as a whole when there is none, else open only in what is there. `data`: each one's. */
+async function modulesIn(git: string): Promise<Pick<VibeWrites, 'closed' | 'sealed'> & { data: string[] }> {
   const modules = path.join(git, 'modules');
-  if (!isFolder(modules)) return { closed: [modules], sealed: [] };
+  if (!isFolder(modules)) return { closed: [modules], sealed: [], data: [] };
   const sealed: string[] = [];
+  const data: string[] = [];
   const look = async (d: string): Promise<void> => {
     if (sealed.includes(d)) return;
     sealed.push(d);
     for (const e of await fs.promises.readdir(d, { withFileTypes: true })) {
       const f = path.join(d, e.name);
       // A submodule's name can have folders in it; a submodule's own data ends the search.
-      if (e.isDirectory() && !['HEAD', 'config'].some((n) => fs.existsSync(path.join(f, n)))) await look(f);
+      if (!e.isDirectory()) continue;
+      if (['HEAD', 'config'].some((n) => fs.existsSync(path.join(f, n)))) data.push(f);
+      else await look(f);
     }
   };
   await look(modules);
-  return { closed: [], sealed };
+  return { closed: [], sealed, data };
 }
 
 /** What a repository's index may print: a line for each of its files. */
@@ -264,9 +267,12 @@ async function closedElsewhere(cwd: string, git: { link: string; own: string; sh
   const known = new Set(repositories.map((r) => r.own));
   const inside = new Set<string>();
   for (const g of new Set([...(git ? [git.shared] : []), ...repositories.map((r) => sharedOf(r.own))])) for (const f of await gitFoldersIn(g)) inside.add(f);
+  const used = repositories.filter((r) => r.top !== r.own).flatMap((r) => [r.own, sharedOf(r.own)]);
   for (const d of new Set([...(git ? [git.own, git.shared] : []), ...inside, ...repositories.flatMap((r) => [r.own, sharedOf(r.own)])])) {
     const m = await modulesIn(d);
-    closed.push(...m.closed);
+    // One that isn't checked out is closed as a whole: nobody commits in it, and git would take up a repository put inside it
+    // for another submodule. In one that is, a commit writes, so that stays open and the README says so.
+    closed.push(...m.closed, ...m.data.filter((f) => !used.some((u) => nativeWithin(f, u))));
     sealed.push(...m.sealed);
   }
   repositories.push(...[...inside].filter((f) => !known.has(f)).map((f) => ({ top: f, own: f })));

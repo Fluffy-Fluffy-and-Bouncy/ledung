@@ -262,6 +262,23 @@ test('a session whose walls do not hold does not start: its hook, its program or
   assert.match(await without((p) => spellings(p).some((x) => process.execPath.startsWith(x))), open);
   assert.match(await without(() => false, (w) => ({ ...w, open: [...w.open, process.env.HOME!] })), /in bounds \(macOS's sandbox did not keep your home folder unchanged\)/);
   assert.match(await without(() => false, (w) => ({ ...w, closed: [] })), /in bounds \(macOS's sandbox did not keep the project's Claude and git settings and hooks unchanged\)/);
+  // Git's place for submodules' data, which takes nothing new.
+  const shop = path.join(base, `l${n}`, 'shop');
+  fs.mkdirSync(shop, { recursive: true });
+  gitIn(shop, 'init', '-q');
+  fs.mkdirSync(path.join(shop, '.git', 'modules'));
+  assert.match(await without(() => false, (w) => ({ ...w, sealed: [] })), /in bounds \(macOS's sandbox did not keep the project's Claude and git settings and hooks unchanged\)/);
+  // Vibe's home on a disk where a closed name can be written in another way.
+  const image = path.join(base, 'older.dmg');
+  const disk = path.join(base, 'older');
+  fs.mkdirSync(disk);
+  assert.equal(spawnSync('hdiutil', ['create', '-quiet', '-size', '1m', '-fs', 'HFS+', '-volname', 'ledungtest', image], { timeout: WAIT_MS }).status, 0);
+  try {
+    assert.equal(spawnSync('hdiutil', ['attach', '-quiet', '-nobrowse', '-mountpoint', disk, image], { timeout: WAIT_MS }).status, 0);
+    assert.match(await refused(ledung({ enabled: true, program: FAKE, home: path.join(disk, 'home') })), /older\/home\/\.vibe is on a disk that isn't in macOS's own format/);
+  } finally {
+    spawnSync('hdiutil', ['detach', '-quiet', '-force', disk], { timeout: WAIT_MS });
+  }
   assert.deepEqual(fs.readdirSync(process.env.HOME!).filter((f) => f.startsWith('.ledung')), []);
 });
 

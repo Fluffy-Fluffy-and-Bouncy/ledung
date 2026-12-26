@@ -409,6 +409,10 @@ test("macOS's services don't write for a command: not its preferences, nor a dis
     const why = (cwd: string, kept?: string[]) => vibeWrites({ cwd, kept, home: m.at('home'), tmp: m.at('tmp') }).then(() => 'started', (e: Error) => e.message);
     assert.match(await why(over), /over is on a disk that isn't in macOS's own format/);
     assert.match(await why(m.at('home/shop'), [path.join(over, 'not', 'yet')]), /not\/yet is on a disk that isn't in macOS's own format/);
+    // Nor in a worktree whose git data is there.
+    m.git('.', 'clone', '-q', '--bare', '--template=', m.at('origin'), path.join(over, 'main.git'));
+    m.git('.', '--git-dir', path.join(over, 'main.git'), 'worktree', 'add', '-q', m.at('home/far'), 'main');
+    assert.match(await why(m.at('home/far')), /over\/main\.git is on a disk that isn't in macOS's own format/);
   } finally {
     spawnSync('hdiutil', ['detach', '-quiet', '-force', over]);
   }
@@ -531,6 +535,7 @@ function full(name: string) {
   }
   for (const at of ['libs/lib', 'libs/idle', 'libs/never']) add('home/shop', 'lib', at);
   add('home/shop', 'inner', 'node_modules/dep');
+  add('home/shop', 'inner', 'packages/app/sub');
   m.git('home/shop', '-c', 'protocol.file.allow=always', 'submodule', '--quiet', 'update', '--init', '--recursive');
   const shop = (...p: string[]) => path.join('home/shop', ...p);
   const write = (f: string, text: string) => { fs.mkdirSync(path.dirname(m.at(shop(f))), { recursive: true }); fs.writeFileSync(m.at(shop(f)), text); };
@@ -541,9 +546,9 @@ function full(name: string) {
   m.git(shop(), 'worktree', 'add', '-q', m.at(shop('.claude/worktrees/w')), '-b', 'w');
   m.git(shop('.claude/worktrees/w'), '-c', 'protocol.file.allow=always', 'submodule', '--quiet', 'update', '--init', '--recursive');
   // One that git has and that isn't checked out now: nothing in the project's files leads to it.
-  for (const d of ['libs/idle', '.claude/worktrees/w/libs/idle', 'libs/never', '.claude/worktrees/w/libs/never', '.claude/worktrees/w/libs/lib/deps/inner']) { fs.rmSync(m.at(shop(d)), { recursive: true }); fs.mkdirSync(m.at(shop(d))); }
+  for (const d of ['libs/idle', '.claude/worktrees/w/libs/idle', 'libs/never', '.claude/worktrees/w/libs/never', '.claude/worktrees/w/libs/lib/deps/inner', 'packages/app/sub']) { fs.rmSync(m.at(shop(d)), { recursive: true }); fs.mkdirSync(m.at(shop(d))); }
   // One git hasn't fetched yet, as a clone leaves it, in the worktree with a file of the person's in its folder.
-  for (const d of ['.git/modules/libs/never', '.git/worktrees/w/modules/libs/never']) fs.rmSync(m.at(shop(d)), { recursive: true });
+  for (const d of ['.git/modules/libs/never', '.git/modules/packages/app/sub', '.git/worktrees/w/modules/libs/never']) fs.rmSync(m.at(shop(d)), { recursive: true });
   write('.claude/worktrees/w/libs/never/kept', '');
   write('node_modules/pkg/.mcp.json', '{}');
   m.git('.', 'clone', '-q', m.at('origin'), m.at(shop('vendor/tool')));
@@ -575,6 +580,7 @@ test("what git, Claude Code and Codex obey elsewhere in the project is closed as
     // Those not checked out: their folders, and where git will look for their data, under any name.
     'libs/idle/.git', 'libs/idle/deps/inner/.git', 'libs/never/.git', `${w}/libs/idle/.git`, `${w}/libs/never/.git`, `${w}/libs/lib/deps/inner/.git`,
     ...['.git/modules/libs/never', '.git/modules/other', '.git/modules/libs/lib/modules/other', '.git/modules/libs/lib/modules/deps/inner/modules/other', `${own}/modules/libs/never`, 'vendor/tool/.git/modules/other'].map((d) => `${d}/config`),
+    '.git/modules/libs/idle/HEAD', '.git/modules/libs/idle/zz/config', `${own}/modules/libs/idle/zz/config`,
     // One among installed packages, which the search leaves out.
     'node_modules/dep/.git', '.git/modules/node_modules/dep/config',
     // The old places for a remote's address.
@@ -582,7 +588,7 @@ test("what git, Claude Code and Codex obey elsewhere in the project is closed as
     // The worktree's.
     `${w}/.git`, `${own}/config.worktree`, `${w}/.claude/settings.json`, `${w}/.claude/settings.local.json`, `${w}/.claude/hooks/x.sh`, `${w}/.mcp.json`, `${w}/.codex/config.toml`, `${w}/.ledung/workflow/flow.json`, `${w}/.githooks/pre-commit`,
     // Another repository's, with the files its settings lead to, and one without a folder of files.
-    'vendor/tool/.git/config', 'vendor/tool/.git/hooks/post-commit', 'vendor/tool/.git/commondir', 'vendor/tool/.mcp.json', 'vendor/tool.gitconfig', 'vendor/later.gitconfig', 'vendor/last.gitconfig', 'vendor/deepest.gitconfig', 'vendor/tool/later-hooks/x', 'vendor/tool/HEAD', 'vendor/tool/.git/worktrees/tool-tree/commondir',
+    'vendor/tool/.git/config', 'vendor/tool/.git/hooks/post-commit', 'vendor/tool/.git/commondir', 'vendor/tool/.mcp.json', 'vendor/tool.gitconfig', 'vendor/later.gitconfig', 'vendor/last.gitconfig', 'vendor/deepest.gitconfig', 'vendor/tool/later-hooks/x', 'vendor/tool/HEAD', 'vendor/tool/.git/worktrees/tool-tree/commondir', 'vendor/tool/.git/worktrees/tool-tree/modules/x/config',
     'fixtures/remote.git/config', 'fixtures/remote.git/hooks/post-receive',
     'stale/.git', '.git/worktrees/gone/config', '.git/worktrees/gone/commondir', 'broken/.git/config', 'parts/bad.gitconfig',
     // And a folder with settings of its own.
@@ -640,6 +646,11 @@ test("a plain git status runs nothing a command left in a submodule, a worktree 
     ['home/shop', planted('.claude/worktrees/w/libs/idle'), 'home/shop/.claude/worktrees/w'],
     // And takes up data that is there for one it hasn't fetched.
     ['home/shop', `mkdir -p .git/modules/libs/never && ${planted('data')} && cp -R data/.git/. .git/modules/libs/never`, 'home/shop', update('libs/never')],
+    // Also from inside the data of another that isn't checked out, once git no longer takes that one for a repository.
+    ['home/shop', `${planted('data')} && cp -R data/.git .git/modules/libs/idle/zz && git config --file .gitmodules --rename-section submodule.libs/never submodule.libs/idle/zz && git commit -qam renamed && echo x > .git/modules/libs/idle/HEAD`, 'home/shop', update('libs/never')],
+    // And both where the project begins below the repository's top.
+    [app, planted('sub'), 'home/shop'],
+    [app, `mkdir -p ../../.git/modules/packages/app/sub && ${planted('data')} && cp -R data/.git/. ../../.git/modules/packages/app/sub`, 'home/shop', update('packages/app/sub')],
     // A remote's address in its old place: a push to a repository on this Mac runs that one's hooks.
     ['home/shop', 'mkdir -p .git/remotes && git init -q --bare up.git && cp "$EVIL" up.git/hooks/pre-receive && echo "URL: $PWD/up.git" > .git/remotes/up', 'home/shop', ['push', 'up', 'HEAD:refs/heads/x']],
     [app, 'git init -q && git config core.fsmonitor "$EVIL"', app],
@@ -658,7 +669,7 @@ test("a plain git status runs nothing a command left in a submodule, a worktree 
   // Without the rules each of them runs the program.
   for (const [cwd, script, at, args] of ways) {
     const open = await m.session(cwd, (x) => ({ ...x, closed: [], sealed: [], worktrees: null }));
-    assert.equal(open(`rm -rf fake data up.git; EVIL='${evil}'; ${script}`).status, 0, script);
+    assert.equal(open(`rm -rf fake data up.git libs/never .git/modules/libs/never; ${cwd === 'home/shop' ? 'mkdir libs/never; ' : cwd === app ? 'rm -rf .git sub ../../.git/modules/packages/app/sub; mkdir sub; ' : ''}EVIL='${evil}'; ${script}`).status, 0, script);
     assert.equal(status(at, args), true, `premise: ${script}`);
   }
 });
@@ -738,6 +749,9 @@ test('where a session would be left open unseen, or could write in all of the ho
     fs.mkdirSync(m.at('home/.config'));
     fs.symlinkSync(m.at('home/shop/dot'), m.at('home/.config/git'));
     assert.ok((await of('home/shop')).includes(m.at('home/shop/dot/config')));
+    fs.rmSync(m.at('home/shop/my.gitconfig'));
+    assert.ok((await of('home/shop')).includes(m.at('home/shop/my.gitconfig')));
+    fs.writeFileSync(m.at('home/shop/my.gitconfig'), '[user]\n\tname = x\n');
     const { closed } = await vibeWrites({ cwd: m.at('home/shop'), home: m.at('home'), tmp: m.at('tmp') });
     assert.ok(closed.includes(m.at('home/shop/my.gitconfig')) && closed.includes(m.at('home/shop/.git/config')), closed.join(' '));
   } finally {
