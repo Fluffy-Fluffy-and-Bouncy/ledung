@@ -93,16 +93,39 @@ export function takeHeld(stateFile: string): HeldCommand[] {
     return [];
   }
   try {
-    return fs.readFileSync(taking, 'utf8').split('\n').flatMap((l) => {
+    const held = readPlain(taking, HELD_BYTES).split('\n').flatMap((l) => {
       try {
         const h = JSON.parse(l);
-        return typeof h?.command === 'string' ? [{ command: h.command, toolUseId: String(h.toolUseId ?? ''), at: Number(h.at) || 0 }] : [];
+        return typeof h?.command === 'string' ? [{ command: h.command, toolUseId: String(h.toolUseId ?? '').slice(0, 200), at: Number(h.at) || 0 }] : [];
       } catch {
         return [];
       }
     });
+    if (held.length > HELD_MAX) console.error(`Ledung's hook noted ${held.length} held commands at once: only the first ${HELD_MAX} are asked about.`);
+    return held.slice(0, HELD_MAX);
   } finally {
-    fs.rmSync(taking, { force: true });
+    // Whatever was put there, a folder too.
+    fs.rmSync(taking, { force: true, recursive: true });
+  }
+}
+
+/** The most that is taken of the notes at a time: a command writes them no faster than an agent makes calls. */
+const HELD_BYTES = 1024 * 1024;
+const HELD_MAX = 50;
+
+/**
+ * The start of an ordinary file, or a throw. An ACP agent's hook runs in the agent's own sandbox (issue #844), so the
+ * agent's commands can write the notes too: a pipe there would hold up all of Ledung as it is opened, a link would have
+ * Ledung read another file, and what the notes say is the agent's word, never more than a command to ask about.
+ */
+function readPlain(file: string, max: number): string {
+  const fd = fs.openSync(file, fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK ?? 0) | (fs.constants.O_NOFOLLOW ?? 0));
+  try {
+    if (!fs.fstatSync(fd).isFile()) throw new Error('the notes of the held commands are not a file');
+    const buf = Buffer.alloc(Math.min(fs.fstatSync(fd).size, max));
+    return buf.toString('utf8', 0, fs.readSync(fd, buf, 0, buf.length, 0));
+  } finally {
+    fs.closeSync(fd);
   }
 }
 

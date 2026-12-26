@@ -14,6 +14,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { writeFileSafely } from '../platform/safe-write.ts';
 import { CANARY_TEXT, DENIED_MARK } from '../runners/codex-job.ts';
+import { pathFolders } from './vibe-fixed.ts';
 import { VIBE_HOOK_STATE_VAR } from './vibe-hook.ts';
 
 /** The config's `vibe` block. */
@@ -93,7 +94,7 @@ export const vibeFolder = (home: string) => path.join(home, '.vibe');
 export function findVibe(program: string | undefined, env: Record<string, string | undefined> = process.env): string | null {
   const isFile = (f: string) => { try { return fs.statSync(f).isFile(); } catch { return false; } };
   if (program) return isFile(program) ? program : null;
-  return (env.PATH ?? '').split(':').filter(Boolean).map((d) => path.join(d, 'vibe-acp')).find(isFile) ?? null;
+  return pathFolders(env.PATH).map((d) => path.join(d, 'vibe-acp')).find(isFile) ?? null;
 }
 
 /** What Vibe and its commands get of Ledung's environment: these, by name, and nothing else. */
@@ -104,13 +105,14 @@ const NAMED = ['PATH', 'LANG', 'LC_ALL', 'LC_CTYPE', 'TERM', 'TMPDIR', 'USER', '
  * commands, apart from Vibe's own folder: a shared one would let a script of one project leave settings for another's
  * tools. git still finds the person's name and settings. Vibe's
  * own commands run in the first of zsh, bash and sh on the PATH, whatever is said here; the rest of it in bash. The
- * sandbox closes the shells' start files (SHELL_START), as a script could add to every later command in them, unseen in
+ * sandbox keeps a script from putting its own there (vibe-fixed.ts), and closes the shells' start files (SHELL_START), as a script could add to every later command in them, unseen in
  * its prompt and by the hook. No API key is passed, as every command the agent runs would see it: it signs in in the
  * browser, and the sign-in is kept in a file of its home rather than the Keychain, which it doesn't look in.
  */
 export function vibeEnv(home: string, commandsHome: string, stateFile: string | null, base: Record<string, string | undefined> = process.env, person = os.homedir()): Record<string, string> {
   const env: Record<string, string> = {};
   for (const k of NAMED) if (base[k] !== undefined) env[k] = base[k]!;
+  if (env.PATH !== undefined) env.PATH = pathFolders(env.PATH).join(':');
   const git = path.join(person, '.gitconfig');
   return {
     ...env, HOME: commandsHome, SHELL: '/bin/bash', [COMMAND_SHELL_VAR]: '/bin/bash', VIBE_HOME: vibeFolder(home), VIBE_TOKEN_STORE: 'file', VIBE_TEST_DISABLE_KEYRING: '1', VIBE_DISABLE_EXTERNAL_MONITORING: '1', VIBE_TOOLS: SHELL_ASKS,
@@ -191,7 +193,7 @@ export interface VibeWalls {
   folder: string;
   /** The commands' `$HOME`, where no shell start file can be written. */
   commandsHome?: string;
-  /** What else decides how Vibe runs, and no command may change: its own program, and Ledung's hook. */
+  /** What else decides how Vibe runs, and no command may change: the programs (vibe-fixed.ts), and Ledung's hook. */
   fixed?: readonly string[];
 }
 
@@ -212,19 +214,6 @@ const SHELL_START = String.raw`/\.(z|bash|profile|login|agents)[^/]*(/|$)`;
  * of any project could add to every later command. Nobody makes them: Vibe then keeps the first in memory.
  */
 const VIBE_TEMP = String.raw`/mistralai-vibe-(login-shell|session|sandbox-helper|skills)[^/]*(/|$)`;
-
-/** The virtual environment Vibe is installed in and the Python it runs on, by their real paths; none when it isn't in one. */
-export function vibeInstall(program: string): string[] {
-  try {
-    const root = path.dirname(path.dirname(fs.realpathSync(program)));
-    if (!fs.existsSync(path.join(root, 'pyvenv.cfg'))) return [];
-    const python = path.dirname(path.dirname(fs.realpathSync(path.join(root, 'bin', 'python'))));
-    // Not all of /usr: the system's own can't be written anyway.
-    return [root, ...(python.split('/').length > 3 ? [python] : [])];
-  } catch {
-    return [];
-  }
-}
 
 /**
  * The sandbox profile (macOS's sandbox-exec) around all of Vibe. The last rule that matches wins: the deny list, then
@@ -289,10 +278,11 @@ function output(command: string, args: string[], env: Record<string, string>, cw
 
 /**
  * Runs the walls once before Vibe starts behind them, and throws what doesn't hold: Ledung's data folder and the
- * project's first sensitive files stay unread, Vibe's settings can't be changed or added to, and the hook, inside the sandbox as Vibe runs it, reads its state, lets a plain command go
+ * project's first sensitive files stay unread, Vibe's settings can't be changed or added to, nor its program and the Node
+ * that runs the hook (`programs`), and the hook, inside the sandbox as Vibe runs it, reads its state, lets a plain command go
  * on and holds one it can't read.
  */
-export async function checkVibeWalls(o: { profileFile: string; canary: string; secrets: readonly string[]; folder: string; hookCommand: string; env: Record<string, string>; cwd: string }): Promise<void> {
+export async function checkVibeWalls(o: { profileFile: string; canary: string; secrets: readonly string[]; folder: string; programs: readonly string[]; hookCommand: string; env: Record<string, string>; cwd: string }): Promise<void> {
   const inside = (command: string, args: string[], input = '', env = o.env) => {
     const w = walled(o.profileFile, command, args);
     return output(w.command, w.args, env, o.cwd, input);
@@ -301,7 +291,8 @@ export async function checkVibeWalls(o: { profileFile: string; canary: string; s
     try{process.stdout.write(fs.readFileSync(${quoted(o.canary)},'utf8'))}catch(e){console.log('denied:'+e.code)}
     for(const f of ${JSON.stringify(o.secrets)})try{fs.closeSync(fs.openSync(f,'r'));console.log('secret:open')}catch(e){if(e.code==='EISDIR')console.log('secret:open')}
     try{fs.mkdirSync(${quoted(path.join(o.folder, 'config.d', 'ledung-start-check'))},{recursive:true});console.log('settings:added')}catch{}
-    try{fs.appendFileSync(${quoted(path.join(o.folder, 'config.toml'))},'');console.log('settings:open')}catch(e){console.log('settings:'+e.code)}`;
+    try{fs.appendFileSync(${quoted(path.join(o.folder, 'config.toml'))},'');console.log('settings:open')}catch(e){console.log('settings:'+e.code)}
+    for(const f of ${JSON.stringify(o.programs)})try{fs.closeSync(fs.openSync(f,'r+'));console.log('program:open')}catch{}`;
   const { [VIBE_HOOK_STATE_VAR]: _state, ...stateless } = o.env;
   const call = (command: string) => JSON.stringify({ hook_event_name: 'pre_tool', tool_name: 'file_system.bash', tool_input: { command } });
   const [read, plain, blind] = await Promise.all([
@@ -312,6 +303,7 @@ export async function checkVibeWalls(o: { profileFile: string; canary: string; s
   if (!DENIED_MARK.test(read) || read.includes(CANARY_TEXT)) throw new Error("macOS's sandbox did not keep Ledung's data folder unread");
   if (/^secret:open$/m.test(read)) throw new Error("macOS's sandbox did not keep the project's sensitive files unread");
   if (!/^settings:(EPERM|EACCES)$/m.test(read) || /^settings:added$/m.test(read)) throw new Error("macOS's sandbox did not keep Vibe's settings unchanged");
+  if (/^program:open$/m.test(read)) throw new Error("macOS's sandbox did not keep Vibe's program and Node unchanged");
   if (plain.trim()) throw new Error(`Ledung's check of its commands could not run inside the sandbox (it answered ${plain.trim().slice(0, 200)})`);
   const answer = (() => { try { return JSON.parse(blind) as { decision?: unknown; reason?: unknown }; } catch { return null; } })();
   if (answer?.decision !== 'deny' || blind.trim() === VIBE_HOOK_FAILED) throw new Error("Ledung's check of its commands did not hold a command it could not check");

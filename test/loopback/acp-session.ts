@@ -6,6 +6,7 @@
 // Vibe is the stand-in of test/fixtures/fake-acp.mjs, or a real `vibe-acp` with VIBE=<path> VIBE_HOME_DIR=<signed-in
 // home>, when PROMPT must make it run `touch made-by-vibe`. A session is started from the project's menu, its command
 // waits for Allow once across a restart of Ledung, then runs. Exit code 1 on any FAIL.
+import { fakeVibe } from '../fake-vibe.ts';
 import { type ChildProcess, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -28,7 +29,7 @@ fs.writeFileSync(path.join(shop, 'AGENTS.md'), 'Keep the shop tidy.\n');
 fs.writeFileSync(path.join(shop, 'notes.txt'), 'Three carts, one till.\n');
 fs.writeFileSync(path.join(work, 'config.json'), JSON.stringify({
   port: PORT, userName: 'Kim', remoteControl: false, claudeExecutable: path.join(real, 'no-claude'), browseRoots: [real],
-  vibe: { enabled: true, program: process.env.VIBE ?? path.join(repo, 'test', 'fixtures', 'fake-acp.mjs'), ...(process.env.VIBE_HOME_DIR ? { home: process.env.VIBE_HOME_DIR } : {}) },
+  vibe: { enabled: true, program: process.env.VIBE ?? fakeVibe(path.join(real, 'vibe')), ...(process.env.VIBE_HOME_DIR ? { home: process.env.VIBE_HOME_DIR } : {}) },
   projects: [{ name: 'shop', runner: 'local', path: shop }],
 }, null, 2));
 const PROMPT = process.env.PROMPT ?? `Please look around the shop.\nDO think The notes first, then a file.\nDO read ${path.join(shop, 'notes.txt')}\nDO run touch made-by-vibe`;

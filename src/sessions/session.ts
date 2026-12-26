@@ -30,7 +30,8 @@ import { ACP_INTERNAL_TYPES, AcpMessages } from '../providers/acp-messages.ts';
 import { AcpToolServer } from '../providers/acp-tools.ts';
 import { writeFileSafely } from '../platform/safe-write.ts';
 import { nativeWithin } from './save-file.ts';
-import { checkVibeWalls, findVibe, inGitHistory, spellings, VIBE_WALLS_NOTE, vibeEnv, vibeFolder, vibeHome, vibeHookCommand, vibeInstall, vibeProfile, vibeSignIn, walled, writeVibeHome, type VibeSettings } from '../providers/vibe.ts';
+import { checkVibeWalls, findVibe, inGitHistory, spellings, VIBE_WALLS_NOTE, vibeEnv, vibeFolder, vibeHome, vibeHookCommand, vibeProfile, vibeSignIn, walled, writeVibeHome, type VibeSettings } from '../providers/vibe.ts';
+import { vibeFixed } from '../providers/vibe-fixed.ts';
 import type { LedungToolSet } from '../providers/tools.ts';
 import {
   buildDelivery, CLEAR_NOTE_SOURCE, COMPACT_ALERT_MINUTES, compactCommand, compactRequester, isClear, isCompact, isRestart, parseClear, promptContextLine,
@@ -2082,6 +2083,8 @@ export class Session {
     if (this.codexPlatform !== 'darwin') throw new Error(`${agent.name} sessions run on macOS only for now: Ledung keeps your sensitive files unread with macOS's sandbox around ${agent.name}, and has nothing as tight elsewhere.`);
     const program = findVibe(settings.program);
     if (!program) throw new Error(`${agent.name} was not found${settings.program ? ` at ${settings.program}` : ' on the PATH (vibe-acp)'}. Install version ${agent.versions.at(-1)}, for example with \`uv tool install mistral-vibe==${agent.versions.at(-1)}\`, or set "vibe": {"program": "<full path to vibe-acp>"} in Ledung's config.`);
+    const fixed = vibeFixed({ program, node: process.execPath, PATH: process.env.PATH });
+    if (!fixed) throw new Error(`${agent.name} at ${program} is not installed in a Python environment of its own, so Ledung can't tell which files to keep its commands from changing. Install it with \`uv tool install mistral-vibe==${agent.versions.at(-1)}\`, and name that one in Ledung's config if the PATH has both ("vibe": {"program": "<full path to vibe-acp>"}).`);
     const home = vibeHome(settings, userDataDir());
     const hookCommand = vibeHookCommand(process.execPath, vibeHookEntry());
     writeVibeHome(home, hookCommand);
@@ -2097,10 +2100,10 @@ export class Session {
       denied, folder: vibeFolder(home),
       readable: [appDir(), process.execPath, this.hookStateFile()], writable: [vibeFolder(home), this.acpCommandsHome(), heldFile(this.hookStateFile())], commandsHome: this.acpCommandsHome(),
       // Ledung's own program too, which has the hook: not when this project is Ledung's own folder.
-      fixed: [...vibeInstall(program), ...(nativeWithin(appDir(), this.runner.cwd) || nativeWithin(this.runner.cwd, appDir()) ? [] : [appDir()])],
+      fixed: [...fixed, ...(nativeWithin(appDir(), this.runner.cwd) || nativeWithin(this.runner.cwd, appDir()) ? [] : [appDir()])],
     }), { mode: 0o600 });
     try {
-      await checkVibeWalls({ profileFile: this.acpFile('walls.sb'), canary: canaryFile(userDataDir()), secrets: found.paths.slice(0, 5), folder: vibeFolder(home), hookCommand, env: vibeEnv(home, this.acpCommandsHome(), this.hookStateFile()), cwd: this.runner.cwd });
+      await checkVibeWalls({ profileFile: this.acpFile('walls.sb'), canary: canaryFile(userDataDir()), secrets: found.paths.slice(0, 5), folder: vibeFolder(home), programs: [process.execPath, program], hookCommand, env: vibeEnv(home, this.acpCommandsHome(), this.hookStateFile()), cwd: this.runner.cwd });
     } catch (e) {
       throw new Error(`Ledung could not put up what keeps this ${agent.name} session in bounds (${(e as Error).message}), so the session did not start.`);
     }

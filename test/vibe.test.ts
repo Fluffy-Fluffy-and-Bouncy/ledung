@@ -2,15 +2,18 @@
 // as Vibe would run it, the relay of Ledung's tools, and what the page and the Ledung Helper offer.
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawn, spawnSync } from 'node:child_process';
+import { execFile, spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
+import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import readline from 'node:readline';
 import { z } from 'zod';
 import { VIBE_HOOK_STATE_VAR, vibeHookVerdict } from '../src/providers/vibe-hook.ts';
-import { writeHookState } from '../src/providers/codex-hook.ts';
-import { findVibe, VIBE_HOOK_FAILED, VIBE_MARK, vibeConfig, vibeEnv, vibeHookCommand, vibeProfile, vibeSignIn, writeVibeHome } from '../src/providers/vibe.ts';
+import { heldFile, takeHeld, writeHookState } from '../src/providers/codex-hook.ts';
+import { canaryFile, CANARY_TEXT } from '../src/runners/codex-job.ts';
+import { homebrew, linkedPaths, programsByName, vibeFixed, vibeInstall } from '../src/providers/vibe-fixed.ts';
+import { checkVibeWalls, findVibe, VIBE_HOOK_FAILED, VIBE_MARK, vibeConfig, vibeEnv, vibeHookCommand, vibeProfile, vibeSignIn, writeVibeHome } from '../src/providers/vibe.ts';
 import { AcpToolServer } from '../src/providers/acp-tools.ts';
 import { tool, type LedungToolSet } from '../src/providers/tools.ts';
 import { acpToolsEntry, vibeHookEntry } from '../src/platform/paths.ts';
@@ -76,6 +79,7 @@ test('the program is the one named, or the first on the PATH; the sign-in comman
   fs.writeFileSync(file, '');
   assert.equal(findVibe(undefined, { PATH: `/nowhere:${base}` }), file);
   assert.equal(findVibe(undefined, { PATH: '/nowhere' }), null);
+  assert.equal(findVibe(undefined, { PATH: path.relative(process.cwd(), base) }), null, 'nor one a folder of the PATH has only from where Ledung runs');
   assert.equal(findVibe(path.join(base, 'gone'), { PATH: base }), null, 'a named one that is missing is never replaced by another');
   assert.equal(vibeSignIn(file, '/my home'), `HOME='/my home' VIBE_HOME='/my home/.vibe' VIBE_TOKEN_STORE=file VIBE_TEST_DISABLE_KEYRING=1 ${file} --setup`);
 });
@@ -217,6 +221,132 @@ test('a command cannot open an app, which would run outside the sandbox', { skip
   assert.notEqual(r.status, 0);
   assert.match(r.stderr, /LSOpen/, 'refused by the sandbox, not for a broken app');
   assert.ok(!fs.existsSync(path.join(top, 'opened')));
+});
+
+/** A Vibe in a virtual environment, as `uv tool install` leaves it: links on the PATH to it, and to its Python by version. */
+function installed(name: string) {
+  const top = path.join(base, name);
+  const at = (...p: string[]) => path.join(top, ...p);
+  for (const d of ['bin', 'early', 'tools/vibe/bin', 'python/3.12.9/bin', 'python/3.12.9/lib', 'node/bin', 'node/lib', 'beside', '.vibe']) fs.mkdirSync(at(d), { recursive: true });
+  for (const f of ['tools/vibe/pyvenv.cfg', 'tools/vibe/bin/vibe-acp', 'python/3.12.9/bin/python3.12', 'python/3.12.9/lib/os.py', 'node/bin/node', 'node/lib/libuv.dylib', 'beside/file']) fs.writeFileSync(at(f), 'AS IT WAS');
+  fs.symlinkSync(at('python/3.12.9'), at('python/3.12'));
+  fs.symlinkSync(at('python/3.12/bin/python3.12'), at('tools/vibe/bin/python'));
+  fs.symlinkSync('../tools/vibe/bin/vibe-acp', at('bin/vibe-acp'));
+  fs.symlinkSync('../node/bin/node', at('bin/node'));
+  return { top, at, PATH: `${at('early')}:${at('bin')}:/usr/bin:/bin` };
+}
+
+test('what decides how Vibe runs is found through every link; a Vibe with no environment of its own has none', POSIX, () => {
+  const { at, PATH } = installed('found');
+  assert.deepEqual(linkedPaths(at('tools/vibe/bin/python')), [at('tools/vibe/bin/python'), at('python/3.12/bin/python3.12'), at('python/3.12.9/bin/python3.12')]);
+  const install = vibeInstall(at('bin/vibe-acp'))!;
+  for (const p of ['bin/vibe-acp', 'tools/vibe', 'python/3.12/bin/python3.12', 'python/3.12.9/lib']) assert.ok(install.includes(at(p)), p);
+  assert.equal(vibeInstall(at('beside/file')), null);
+  assert.equal(vibeFixed({ program: at('beside/file'), node: at('bin/node'), PATH }), null);
+  const pkg = at('lib/node_modules/@openai/codex');
+  fs.mkdirSync(path.join(pkg, 'bin'), { recursive: true });
+  fs.writeFileSync(path.join(pkg, 'bin', 'codex.js'), '');
+  fs.symlinkSync(path.join(pkg, 'bin', 'codex.js'), at('bin/codex'));
+  assert.ok(programsByName(`relative:${PATH}`).includes(pkg), "a program of npm's with its package");
+  fs.mkdirSync(at('brew/Cellar'), { recursive: true });
+  assert.deepEqual(homebrew([at('brew'), at('beside')]), ['Cellar', 'opt', 'lib', 'etc', 'Frameworks'].map((d) => at('brew', d)), "Homebrew's own folders, where it is");
+  assert.ok(programsByName(`relative:${PATH}`).every((p) => path.isAbsolute(p)));
+  assert.equal(vibeEnv('/h', '/c', null, { PATH: `relative::/bin` }, base).PATH, '/bin', 'nor does Vibe look in the project for a program');
+});
+
+test("no command can change Vibe, its Python or Ledung's Node, nor put a shell or a program Ledung starts before the real one", { skip: process.platform !== 'darwin' && "macOS's sandbox" }, () => {
+  const { top, at, PATH } = installed('fixed');
+  const profile = at('walls.sb');
+  const run = (script: string) => spawnSync('/usr/bin/sandbox-exec', ['-f', profile, '/bin/sh', '-c', script], { cwd: top, stdio: 'ignore' }).status === 0;
+  const walls = { denied: [], readable: [], writable: [], folder: at('.vibe') };
+  fs.writeFileSync(profile, vibeProfile({ ...walls, fixed: vibeFixed({ program: at('bin/vibe-acp'), node: at('bin/node'), PATH })! }));
+  const tried = [
+    'echo x > tools/vibe/bin/vibe-acp', 'echo x > tools/vibe/bin/added.pth', 'echo x > python/3.12.9/bin/python3.12', 'echo x > python/3.12.9/lib/os.py', 'echo x > node/bin/node', 'echo x > node/lib/libuv.dylib',
+    'ln -sfh ../beside/file bin/vibe-acp', 'rm bin/node', 'ln -sfh 3.11 python/3.12', 'ln -s 3.11 new && mv -fh new python/3.12', 'ln node/bin/node beside/second-name',
+    'mv bin moved', 'mv tools moved', 'mv python moved', 'mv early moved',
+    'echo x > early/zsh', 'echo x > early/ZSH', 'ln -s ../beside/file early/bash', 'mv beside/file early/sh', 'echo x > early/node', 'echo x > early/git', 'echo x > bin/gh', 'echo x > early/vibe-acp',
+  ];
+  for (const script of tried) assert.equal(run(script), false, script);
+  assert.equal(fs.readFileSync(at('node/bin/node'), 'utf8'), 'AS IT WAS');
+  for (const script of ['echo x > beside/file', 'echo x > early/of-its-own', 'echo x > python/beside-the-link', 'mv early/of-its-own bin/other', 'cat node/bin/node']) assert.equal(run(script), true, script);
+  // The same commands without the rule, so none of them failed for a reason of its own.
+  for (const [i, script] of tried.entries()) {
+    const free = installed(`free${i}`);
+    fs.writeFileSync(profile, vibeProfile({ ...walls, folder: free.at('.vibe') }));
+    assert.equal(spawnSync('/usr/bin/sandbox-exec', ['-f', profile, '/bin/sh', '-c', script], { cwd: free.top, stdio: 'ignore' }).status, 0, `${script}, not protected`);
+  }
+});
+
+test('a socket at a denied path takes no connection from inside the sandbox; another one does', { skip: process.platform !== 'darwin' && "macOS's sandbox", timeout: HANG_MS }, async () => {
+  const top = path.join(base, 'k');
+  fs.mkdirSync(path.join(top, 'd'), { recursive: true });
+  const profile = path.join(top, 'walls.sb');
+  fs.writeFileSync(profile, vibeProfile({ denied: [path.join(top, 'd'), path.join(top, 'host-*')], readable: [], writable: [], folder: path.join(top, '.vibe') }));
+  const connect = async (file: string) => {
+    const server = net.createServer((s) => s.end());
+    await new Promise<void>((r) => server.listen(file, r));
+    try {
+      return await new Promise<string>((r) => execFile('/usr/bin/sandbox-exec', ['-f', profile, process.execPath, '-e', "require('net').connect(process.argv[1]).on('connect',()=>{console.log('connected');process.exit()}).on('error',(e)=>{console.log(e.code);process.exit()})", file], (_e, out) => r(out.trim())));
+    } finally {
+      server.close();
+    }
+  };
+  assert.deepEqual([await connect(path.join(top, 'd', 's')), await connect(path.join(top, 'host-1')), await connect(path.join(top, 'free'))], ['EPERM', 'EPERM', 'connected']);
+});
+
+test('the start check says which wall is missing, and passes when all of them stand', { skip: process.platform !== 'darwin' && "macOS's sandbox", timeout: HANG_MS }, async () => {
+  const { at, PATH } = installed('checked');
+  const data = at('data');
+  const folder = at('.vibe');
+  const home = at('commands');
+  for (const d of [data, home]) fs.mkdirSync(d);
+  const canary = canaryFile(data);
+  assert.ok(fs.readFileSync(canary, 'utf8').includes(CANARY_TEXT));
+  fs.writeFileSync(at('.env'), 'KEY');
+  fs.writeFileSync(path.join(folder, 'config.toml'), '');
+  const state = at('state.json');
+  writeHookState(state, { rules: RULES, allowed: [], heldMessage: 'Held for the person.' });
+  const program = at('bin/vibe-acp');
+  const fixed = vibeFixed({ program, node: process.execPath, PATH })!;
+  const full = { denied: [data, at('.env')], readable: [], writable: [], folder, commandsHome: home, fixed };
+  const hook = vibeHookCommand(process.execPath, vibeHookEntry());
+  const check = (walls: Partial<typeof full>, hookCommand = hook) => {
+    // What an open wall let the check before this one add.
+    fs.rmSync(path.join(folder, 'config.d'), { recursive: true, force: true });
+    const profileFile = at('walls.sb');
+    fs.writeFileSync(profileFile, vibeProfile({ ...full, ...walls }));
+    return checkVibeWalls({ profileFile, canary, secrets: [at('.env')], folder, programs: [program], hookCommand, env: vibeEnv(at('.'), home, state, { PATH }, base), cwd: at('beside') }).then(() => 'all stand', (e: Error) => e.message);
+  };
+  assert.equal(await check({}), 'all stand');
+  assert.match(await check({ denied: [at('.env')] }), /did not keep Ledung's data folder unread/);
+  assert.match(await check({ denied: [data] }), /did not keep the project's sensitive files unread/);
+  assert.match(await check({ folder: at('elsewhere') }), /did not keep Vibe's settings unchanged/);
+  assert.match(await check({ fixed: [] }), /did not keep Vibe's program and Node unchanged/);
+  assert.match(await check({}, vibeHookCommand(process.execPath, at('gone.ts'))), /check of its commands could not run inside the sandbox/);
+  assert.match(await check({}, 'true'), /did not hold a command it could not check/);
+});
+
+test("the hook's notes are read only as an ordinary file of a limited size, whatever a command put there", { ...POSIX, timeout: HANG_MS }, () => {
+  const state = path.join(base, 'notes', 'state.json');
+  fs.mkdirSync(path.dirname(state));
+  const file = heldFile(state);
+  const note = (command: string) => `${JSON.stringify({ command, toolUseId: 'a', at: 1 })}\n`;
+  fs.writeFileSync(file, note('make deploy'));
+  assert.deepEqual(takeHeld(state).map((h) => h.command), ['make deploy']);
+  // In a process of its own, as a read that waits would hold up this one for good.
+  const taken = () => spawnSync(process.execPath, ['-e', `import(${JSON.stringify(new URL('../src/providers/codex-hook.ts', import.meta.url).href)}).then((m) => { try { console.log(m.takeHeld(${JSON.stringify(state)}).length) } catch (e) { console.log(e.message) } })`], { encoding: 'utf8', timeout: WAIT_MS / 2 }).stdout.trim();
+  assert.equal(spawnSync('mkfifo', [file]).status, 0);
+  assert.match(taken(), /not a file/);
+  fs.mkdirSync(path.join(file, 'deep'), { recursive: true });
+  assert.match(taken(), /not a file/);
+  const other = path.join(base, 'notes-of-another');
+  fs.writeFileSync(other, note('from elsewhere'));
+  fs.symlinkSync(other, file);
+  assert.throws(() => takeHeld(state), /ELOOP/);
+  fs.writeFileSync(file, note('x').repeat(200_000));
+  assert.equal(takeHeld(state).length, 50);
+  assert.deepEqual(fs.readdirSync(path.dirname(state)), [], 'and nothing is left behind');
+  assert.ok(fs.existsSync(other));
 });
 
 test('the tool relay needs the token, gates each call, and sends an unanswered call again to the next Ledung', { ...POSIX, timeout: HANG_MS }, async () => {

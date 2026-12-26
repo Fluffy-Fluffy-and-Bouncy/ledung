@@ -7,19 +7,20 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
 import { parseConfig } from '../src/config.ts';
 import { SessionManager } from '../src/sessions/manager.ts';
 import { Session } from '../src/sessions/session.ts';
 import { openDatabase } from '../src/store/database.ts';
 import { Store } from '../src/store/store.ts';
 import type { ProviderId } from '../src/shared/protocol.ts';
+import { allowedCallText } from '../src/sessions/refusals.ts';
+import { fakeVibe } from './fake-vibe.ts';
 import { removeTemp } from './temp.ts';
 import { refuseRealSignInStores } from './signin-stores.ts';
 import { HANG_MS, WAIT_MS } from './limits.ts';
 
-const FAKE = path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtures', 'fake-acp.mjs');
 const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'ledung-acp-session-')));
+const FAKE = fakeVibe(path.join(base, 'vibe'));
 process.env.HOME = path.join(base, 'home');
 process.env.USERPROFILE = process.env.HOME;
 process.env.LEDUNG_DATA_DIR = path.join(base, 'data');
@@ -40,7 +41,7 @@ const MAC = { skip: process.platform === 'darwin' ? false : "Vibe's sessions run
 let n = 0;
 
 /** A Ledung with one project, `shop`; `vibe` is the config's block. `again` is the next Ledung on the same data. */
-function ledung(vibe: Record<string, unknown> = { enabled: true, program: FAKE }, fake: Record<string, unknown> = {}, project: Record<string, unknown> = {}) {
+function ledung(vibe: Record<string, unknown> = { enabled: true, program: FAKE }, fake: Record<string, unknown> = {}, project: Record<string, unknown> = {}, others: Record<string, unknown>[] = []) {
   const root = path.join(base, `l${n++}`);
   const shop = path.join(root, 'shop');
   const home = path.join(root, 'vibe-home');
@@ -50,7 +51,7 @@ function ledung(vibe: Record<string, unknown> = { enabled: true, program: FAKE }
     userName: 'Kim',
     // No Claude Code: a manager a test tells something is not started for real.
     claudeExecutable: path.join(root, 'no-claude-here'), vibe: { home, ...vibe },
-    projects: [{ name: 'shop', runner: 'local', path: shop, sensitive: { commandPatterns: [String.raw`\bdeploy\b`], pathPatterns: [String.raw`(^|/)\.env$`] }, ...project }],
+    projects: [{ name: 'shop', runner: 'local', path: shop, sensitive: { commandPatterns: [String.raw`\bdeploy\b`], pathPatterns: [String.raw`(^|/)\.env$`] }, ...project }, ...others],
   };
   const db = openDatabase(path.join(root, 'ledung.db'));
   databases.push(db);
@@ -104,6 +105,9 @@ test('off by default, and refused in plain words where it is not to run: nothing
   await assert.rejects(ledung({ enabled: true, program: FAKE }, {}, { runner: 'docker', path: undefined, container: 'c', pathInContainer: '/w' }).manager.start('shop', 'hi', { provider: 'vibe' }), /do not run in a container project yet/);
   if (process.platform !== 'darwin') assert.match(await ended(ledung()), /run on macOS only for now/);
   else assert.match(await ended(ledung({ enabled: true, program: path.join(base, 'no-vibe-here') })), /was not found at .*Install version 3\.2\.9/);
+  const loose = path.join(base, 'vibe-of-its-own');
+  fs.writeFileSync(loose, '', { mode: 0o755 });
+  if (process.platform === 'darwin') assert.match(await ended(ledung({ enabled: true, program: loose })), /not installed in a Python environment of its own, .*uv tool install mistral-vibe==3\.2\.9/);
 });
 
 test('a role, a lockdown or another system is refused in the start itself too', async () => {
@@ -179,6 +183,58 @@ test('a plain read in the project asks nobody; a sensitive file, one outside it 
   const all = JSON.stringify(l.store.listMessages(s.id));
   assert.ok(all.includes('NOTES') && all.includes('OUTSIDE'), 'premise: an allowed read is in the transcript');
   assert.ok(!all.includes('TOPSECRET'), "even allowed, macOS's sandbox keeps the sensitive file unread");
+});
+
+test('a call it does not describe is the person\'s alone, even in a session with a manager; an ordinary command is not', MAC, async () => {
+  const l = ledung();
+  const mgr = l.store.createSession({ id: 'mgr', project: 'shop', runner: 'local', title: 'Manager: shop', parentId: null, permissionMode: 'default', role: 'manager' });
+  const s = await start(l.manager, 'DO run touch plain\nDO unknown', { parentId: mgr.id });
+  const plain = await until(() => pending(l.store, s.id)[0], 'the plain command', l.store, s.id);
+  assert.ok(!plain.sensitive);
+  l.manager.decide(plain.id, { behavior: 'allow' } as never);
+  const p = await until(() => pending(l.store, s.id).find((x) => x.id !== plain.id), 'the unknown call', l.store, s.id);
+  assert.equal(p.toolName, 'Unknown call');
+  assert.match(JSON.stringify(p.sensitive), /did not describe, so only you can allow it/);
+  assert.ok(!fs.existsSync(path.join(l.shop, 'never-described')));
+  // Nor does an Allow always the person once gave cover one, whatever name and input the request has.
+  const input = { call: 'c', title: 'not said' };
+  l.store.addAllowedCall({ project: 'shop', toolName: 'Unknown call', command: allowedCallText('Unknown call', input)!, sensitive: true, allowedBy: 'Kim', questionId: 1 });
+  const gate = (more: Record<string, unknown>) => (l.manager as any).live.get(s.id).codexGate('Unknown call', input, { signal: AbortSignal.timeout(300), requestId: `r${n++}`, choices: { session: false, denyEndsTurn: false }, ...more }) as Promise<{ behavior: string }>;
+  assert.equal((await gate({})).behavior, 'allow', 'premise: it covers this call');
+  assert.equal((await gate({ personOnly: 'not described' }).catch(() => ({ behavior: 'withdrawn' }))).behavior === 'allow', false);
+});
+
+test('a write and an edit are asked before the file changes, and one to a sensitive file as a sensitive one', MAC, async () => {
+  const l = ledung();
+  const files = ['new.txt', 'old.txt', '.env'].map((f) => path.join(l.shop, f));
+  for (const f of files.slice(1)) fs.writeFileSync(f, 'AS IT WAS');
+  const s = await start(l.manager, `DO write ${files[0]}\nDO edit ${files[1]}\nDO write ${files[2]}`);
+  for (const [i, tool] of ['Write', 'Edit', 'Write'].entries()) {
+    const p = await until(() => pending(l.store, s.id)[0], `${tool} of ${files[i]}`, l.store, s.id);
+    assert.deepEqual([p.toolName, (p.input as { file_path: string }).file_path, !!p.sensitive], [tool, files[i], i === 2]);
+    assert.equal(fs.existsSync(files[i]!) ? fs.readFileSync(files[i]!, 'utf8') : null, i ? 'AS IT WAS' : null, 'nothing changed yet');
+    l.manager.decide(p.id, { behavior: 'allow' } as never);
+    await until(() => !pending(l.store, s.id).some((x) => x.id === p.id), 'the answer');
+  }
+  await idle(l.store, s.id);
+  assert.deepEqual(files.map((f) => fs.readFileSync(f, 'utf8')), ['written', 'changed', 'AS IT WAS'], "the sensitive one is closed by macOS's sandbox even when allowed");
+});
+
+test("an allowed script can't read the person's sign-in files nor another project's locked folder", MAC, async () => {
+  const vault = path.join(base, `vault${n}`);
+  fs.mkdirSync(vault);
+  fs.writeFileSync(path.join(vault, 'plans.txt'), 'LOCKED-PLANS');
+  const l = ledung(undefined, {}, {}, [{ name: 'vault', runner: 'local', path: vault, lockdown: { level: 'A' } }]);
+  const at = (...p: string[]) => path.join(process.env.HOME!, ...p);
+  for (const d of ['.ssh', '.codex']) fs.mkdirSync(at(d), { recursive: true });
+  for (const [f, text] of [['.ssh/id', 'SSH-KEY'], ['.npmrc', 'NPM-KEY'], ['.codex/auth.json', 'CODEX-KEY'], ['.codex/history', 'CODEX-WORDS'], ['notes', 'ORDINARY-NOTES']] as const) fs.writeFileSync(at(f), text);
+  fs.writeFileSync(path.join(l.shop, 'show.sh'), `cat "${at('.ssh/id')}"; cat "${at('.npmrc')}"; cat "${at('.codex/auth.json')}"; cat "${at('.codex/history')}"; cat "${vault}/plans.txt"; cat "${at('notes')}"\n`);
+  const s = await start(l.manager, 'DO run sh show.sh');
+  l.manager.decide((await until(() => pending(l.store, s.id)[0], 'the prompt', l.store, s.id)).id, { behavior: 'allow' } as never);
+  await idle(l.store, s.id);
+  const all = JSON.stringify(l.store.listMessages(s.id));
+  assert.match(all, /ORDINARY-NOTES/, 'premise: the script ran, and other files there are read');
+  assert.deepEqual(['SSH-KEY', 'NPM-KEY', 'CODEX-KEY', 'CODEX-WORDS', 'LOCKED-PLANS'].filter((x) => all.includes(x)), []);
 });
 
 test('a sensitive command is held by the hook before Vibe asks, whether it would ask or not, and becomes a question to the person', MAC, async () => {
