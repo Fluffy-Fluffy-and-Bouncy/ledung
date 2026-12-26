@@ -133,3 +133,11 @@ The turn ends as a normal one.
 agent  {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ebed3089-f977-…","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"⚠ agent executor error: generating and executing: Error 429, Message: You exceeded your current quota, please check your plan and billing details. …"},"messageId":"step-3"}}}
 agent  {"jsonrpc":"2.0","result":{"stopReason":"end_turn"},"id":6}
 ```
+
+## Antigravity: its hook denies a command
+
+No permission request was sent.
+
+```
+agent  {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"59897d25-17bb-…","update":{"sessionUpdate":"tool_call_update","toolCallId":"call_2697903146849309957","name":"run_command","args":{"CommandLine":"touch hook-target","WaitMsBeforeAsync":5000,"toolSummary":"Run touch hook-target"},"status":"failed","kind":"execute","title":"touch hook-target","rawInput":{"CommandLine":"touch hook-target","WaitMsBeforeAsync":5000,"toolSummary":"Run touch hook-target"},"rawOutput":"tool call denied by pre-tool hook: Ledung's check denies hook-target","content":[{"type":"content","content":{"type":"text","text":"tool call denied by pre-tool hook: Ledung's check denies hook-target"}}]}}}
+```

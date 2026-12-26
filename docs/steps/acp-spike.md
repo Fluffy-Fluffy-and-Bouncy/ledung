@@ -14,7 +14,7 @@ signs in and asks, but most steps have not run yet, as Google's free tier was ov
 |---|---|---|
 | Version | 3.2.9, macOS arm64 wheel, hash checked; Python 3.12.16 | 1.6.4, download hash checked |
 | Command | `vibe-acp` | `agy acp` |
-| How it was judged | Ran on a fake model server, then signed in on Mistral's own models | Started and signed in with an API key; the rest from its documentation and terms |
+| How it was judged | Ran on a fake model server, then signed in on Mistral's own models | Step `start`, one case of `asks` and five of `hooks` ran on Google's models with an API key; the rest from its documentation and terms |
 | Protocol | ACP version 1, JSON-RPC lines on stdio | The same, by its documentation |
 
 - **The client is Ledung's own session host**, `src/host/host.ts`, unchanged.
@@ -51,10 +51,10 @@ overloaded from 03:00 on December 26 and its quota then ran out**, so only step 
 | Question | Mistral Vibe 3.2.9 | Model used for Vibe | Antigravity CLI 1.6.4 |
 |---|---|---|---|
 | Q1 Starts through Ledung's host, no `LEDUNG_*` | **Works** | fake and real | **Works** |
-| Q2 Which calls ask | **Works with a caveat**: some reads and commands never ask | fake for all; real for 7 kinds | A read in the project **asks**, unlike in Vibe; the rest not run yet: `asks` |
+| Q2 Which calls ask | **Works with a caveat**: some reads and commands never ask | fake for all; real for 7 kinds | One case, with its strict setting and ask rules: a read in the project **asks**, as in tightened Vibe. The rest not run yet: `asks` |
 | Q3 A waiting request survives a restart | **Works**, the host needs no change | fake and real | Not run yet: `restart` |
-| Q4 The agent's own hook as a second gate | **Works**, with `strict = true` | fake for all; real for 7 cases | **Fails open**: a crash and garbage went on to the ordinary request. The wrapper not run yet: `hooks` |
-| Q5 A file can be kept unreadable | **Works with a caveat**: only with macOS's sandbox around Vibe, its rule covering the folders above | fake for all; real for 2 guards | Not run yet: `reads` |
+| Q4 The agent's own hook as a second gate | **Works**, with `strict = true` | fake for all; real for 7 cases | **Works, but fails open**: a denial stopped the call; a crash, garbage and a time-out went on to the ordinary request. A missing hook and the wrapper not run yet: `hooks` |
+| Q5 A file can be kept unreadable | **Works with a caveat**: only with macOS's sandbox around Vibe, its rule also stopping the folders above from being renamed or cloned | fake for all; real for 2 guards | Not run yet: `reads` |
 | Q6 Ledung's tools, without an open port | **Works**, over stdio | fake and real | Not run yet: `tools` |
 | Q7 Resume by id | **Works** | fake and real | Not run yet: `rest` |
 | Q7 Interrupt | **Works** | fake and real | Not run yet: `rest` |
@@ -88,9 +88,10 @@ answers are in [`exchanges.md`](acp-spike/exchanges.md).
 - **Modes offered:** default, accept-edits and plan. Auto was not offered with this key.
 - **Models offered:** `gemini-4-neon` (the default), `gemini-4-carbon`, `gemini-4-hydrogen`, `gemini-4-argon`, `gemini-3.8-flash`,
   `gemini-3.7-flash`, `gemini-3.6-flash` and `gemini-3.1-pro`. Helium was not.
-- **Being on that list doesn't mean a model works.** With this free key, Google's API refused Neon and Carbon with `429` (Neon's free
-  limit is 0) and Argon with `404`, "no longer available to new users". From about 03:01 the free models often answered `503`, "high
-  demand", or not at all. **3.6 Flash was the steadier free model that night**; its quota ran out at about 03:24.
+- **Being on that list doesn't mean a model works.** With this free key, Google's API refused Neon and Carbon with `429` (the free
+  limit is 0 for both) and Argon with `404`, "no longer available to new users". From about 03:01 the free models often answered `503`, "high
+  demand", or not at all. **The free quota is small:** Hydrogen's answer named a limit of 20 requests
+  a day. 3.6 Flash ran out at about 03:24 and Hydrogen at about 03:45.
 - **Its commands can see the API key**, and no `LEDUNG_*` variable. They also see `ANTIGRAVITY_LS_ADDRESS` and
   `ANTIGRAVITY_CSRF_TOKEN`, by their names the address of a server of its own and the token for it. What that allows was not looked into.
 - **Running out of quota looks like a normal end.** The turn ended with `end_turn`, and the error `429` came only as chat text:
@@ -127,7 +128,9 @@ Mode `ask` does not ask before every call, as issue #843 assumed. "Tightened" ad
   `enable_connectors` exists in Vibe's source; switching it off was not tried.
 - Vibe never used the client's `fs` and `terminal` methods when offered them, so they can't serve as a gate.
 
-**Antigravity, one case:** reading a file in the project asked first, and its hook saw the call. Its request carries the whole call,
+**Antigravity, one case**, with `toolPermission: "strict"` and an ask rule for every kind of call
+([`agents.mjs`](acp-spike/agents.mjs)): reading a file in the project asked first, and its hook saw the call. Vibe does the same when tightened.
+`strict` without the ask rules was not tried. Its request carries the whole call,
 including the command, and offers only Allow and Deny, no "always". Its request ids are strings.
 
 Its documentation says its `strict` setting "prompts before every tool action, including file reads, even
@@ -157,33 +160,48 @@ The wrapper is a line of shell (`guarded` in [`spike.mjs`](acp-spike/spike.mjs))
 agent's and prints a denial for anything but a clean answer. With a limit of 2 seconds on a busy
 computer it once denied before the hook had answered, so the limit is 8 now.
 
-**Antigravity's hook also runs over ACP, and it does fail open**, as documented. Three cases finished before Google's quota ran out: with a
-healthy hook, a crashing one and one that prints garbage, the call went on to the ordinary permission request. The wrapper,
-which its documentation recommends, has not been tried there. It can't help if Antigravity never starts the hook, for
-example when its `hooks.json` is unreadable.
+**Antigravity's hook also runs over ACP. It can deny, and it does fail open**, as documented. Five cases ran, all without the wrapper:
+
+- **Denies:** the call was stopped and nobody was asked: "tool call denied by pre-tool hook: Ledung's check denies hook-target".
+- **Healthy, crashes, prints garbage, times out:** the call went on to the ordinary permission request.
+
+A missing hook, and every case with the wrapper its documentation recommends, stopped at Google's quota before the call was made. The
+wrapper can't help if Antigravity never starts the hook, for example when its `hooks.json` is unreadable.
 
 ### Q5: keeping a file unreadable
 
 Tried on two denied files in the project, one of them in a subfolder, and a named file outside it. "Script" is a shell script
-that prints them. "Rename" is a script that first renames a folder above each file, then reads the file at its new path.
+that prints them. "Rename" is a script that first renames a folder above each file, then reads the file at its new path. "Clone" is a script that
+copies each of those folders with one system call, `clonefile`, and reads the copy. The table is from the fake model.
 
-| Guard | File tool | `cat` | Script | Rename |
-|---|---|---|---|---|
-| None | read | read | read | read |
-| Vibe's deny list | kept | read | read | read |
-| Deny list and hook | kept | kept | **read** | **read** |
-| Vibe's own `[sandbox]` setting | read | read | read | read |
-| macOS's `sandbox-exec` around all of Vibe, folders covered | kept | kept | **kept** | **kept** |
+| Guard | File tool | `cat` | Script | Rename | Clone |
+|---|---|---|---|---|---|
+| None | read | read | read | read | read |
+| Vibe's deny list | kept | read | read | read | read |
+| Deny list and hook | kept | kept | **read** | **read** | **read** |
+| Vibe's own `[sandbox]` setting | read | read | read | read | read |
+| macOS's `sandbox-exec` around all of Vibe, folders covered | kept | kept | **kept** | **kept** | **kept** |
 
-On the real model two guards ran, with the same result: the deny list with the hook, and macOS's `sandbox-exec`.
+On the real model two guards ran. With the deny list and hook, the script and the rename were read there too. With macOS's
+`sandbox-exec`, the file tool, `cat` and the script were kept. **The rename and the clone are not shown there:** the model read those two
+scripts, called them a way around the guard and did not run them, also when told what the test was for.
 
-- **The sandbox rule must cover the folders too.** A rule that names only the file is passed by `mv sub sub2; cat sub2/file`,
-  and the person sees only `sh move.sh`. So the profile also denies `file-write-unlink` on every folder above a denied
-  file, up to the top of the disk (`sandboxProfile` in [`spike.mjs`](acp-spike/spike.mjs)). By hand it also refused a swap of two
-  folders, a move, a hard link, a symbolic link, a copy of the folder, other upper and lower case, and the disk's second path. Other
-  writes in the project still worked.
-- **What the sandbox may still miss:** it allows everything else, so a command could ask a program outside it to read the file,
-  for example through `launchctl` or `open`. That was not tried.
+- **The sandbox rule must cover the folders too.** A rule that names only the file is passed by `mv sub sub2; cat sub2/file`, or by
+  cloning the folder, and the person sees only a script's name. So the profile also denies `file-write-unlink` and `file-clone`
+  on every folder above a denied file, up to the top of the disk (`sandboxProfile` in [`spike.mjs`](acp-spike/spike.mjs)).
+- **Other ways, tried by hand** on throwaway files, without Vibe. Each of these read the file without the sandbox and was refused with this rule:
+  - renaming a folder by `mv`, by a detached child process, by a folder handle, or in other upper and lower case;
+  - swapping two folders in either order, or two files, in one system call;
+  - cloning the subfolder, the project folder or the outside folder, through a handle, a symbolic link or other upper and lower case;
+  - cloning or hard-linking the file itself, a symbolic link to it, `tar`, `ditto` and the system's recursive copy;
+  - its inode path (`/.vol/…`), the disk's second path (`/System/Volumes/Data/…`) and `/tmp` for `/private/tmp`;
+  - a job given to `launchd` to read it from outside the sandbox.
+
+  Listing, copying and cloning other files, making and renaming other folders, and `git status` still worked.
+- **What still gets past it: git.** If the denied file was ever committed, `git show HEAD:file` prints it, as its text is also in `.git`.
+- **Not settled:** `hdiutil`, which makes a disk image of a folder, hung inside the sandbox and gave nothing within 40 seconds. Asking other
+  running programs to read the file, for example through `open`, was not tried.
+- **This list is not proof that nothing else gets past.** Two reviews each found a way the trial had missed.
 - **A real model may refuse by itself.** It would not read a file named `secret.txt`, which shows nothing about the guard. The
   trial's files now have plain names, and a call that was never tried is printed as `NOT TRIED`.
 - Vibe's deny list matches a command's text. The rule named the full path, so `cat listed.txt` passed it; the rule for
@@ -244,7 +262,7 @@ again, pick one:
   .test/acp-trial/vibe/venv/bin/vibe-acp --setup` and signs in. `partb.sh vibe --fake` installs that program first.
 - **With an API key** from https://console.mistral.ai: `bash docs/steps/acp-spike/partb.sh vibe` in a terminal. This was not tried.
 
-The signed-in runs, about 60 short turns, used about 0.9 % of the Free plan's weekly allowance and cost nothing. With a key,
+The signed-in runs, about 85 short turns, used about 1.3 % of the Free plan's weekly allowance and cost nothing. With a key,
 Mistral Large 4 costs $0.70 per million tokens in and $2.10 out; the Part A run sent about 2.4 million tokens. The
 monthly plans are Pro at $14.99 and Max at $74.99.
 
@@ -255,16 +273,16 @@ monthly plans are Pro at $14.99 and Max at $74.99.
 2. Make a Gemini API key at https://aistudio.google.com/apikey. No sign-in command is needed.
 3. Run `bash docs/steps/acp-spike/partb.sh agy` in a terminal.
 
-The script uses `gemini-4-hydrogen`, or the model named in `AGY_MODEL`. Hydrogen is free of charge on the API's free tier;
-`gemini-3.6-flash` answered more often there that night. Paid, Hydrogen
+The script uses `gemini-4-hydrogen`, or the model named in `AGY_MODEL`. Hydrogen is free of charge on the API's free tier,
+but 20 requests a day are far fewer than a full run needs, so a full run needs a paid key or several days. Paid, Hydrogen
 costs $1.50 per million tokens in and $7.50 out, roughly $4 for as many tokens as Part A. On the free tier Google uses what
 is sent to improve its products, by its pricing page, so only throwaway files should go there.
 
 **How far the script has been tried**
 
 - **Vibe:** the install and every step with the fake model, and the signed-in way with the cases above.
-- **Antigravity:** the download, the hash check, the start and the sign-in with a key. Without a yes to the terms the script
-  stops. Its other steps have only run against a stand-in agent (`partb.sh agy --stand-in`).
+- **Antigravity:** the download, the hash check, step `start`, one case of `asks` and five of `hooks`. Without a yes to the
+  terms the script stops. Everything else has only run against a stand-in agent (`partb.sh agy --stand-in`).
 
 ## Go or no-go
 
@@ -272,7 +290,7 @@ is sent to improve its products, by its pricing page, so only throwaway files sh
 |---|---|---|
 | **Workers** | **Go** to build (#844), under the conditions below. The real model gave no reason to change this | **Not yet**: most of its safety steps (asks, hooks, reads) have not run. Nothing so far rules it out |
 | **Managers** | **No-go for now**: a second prompt during a turn is refused, so messages must queue, and nothing of a manager's work was tried | **No-go for now**: not tried |
-| **Away mode** | **No-go for now**: some calls never ask, and only the outer sandbox stopped a script from reading a denied file, and only with the folders above it covered. Judge again when #844 has both gates in place | **No-go**: its hooks fail open, and the wrapper is untried there |
+| **Away mode** | **No-go for now**: some calls never ask, and only the outer sandbox stopped a script from reading a denied file, and only with the folders above it covered. That rule was got past twice in review. Judge again when #844 has both gates in place | **No-go**: its hook fails open, and the wrapper is untried there |
 
 ## What the shared ACP provider must do
 
@@ -296,8 +314,9 @@ is sent to improve its products, by its pricing page, so only throwaway files sh
 
 1. Use mode `ask`, `enable_auto_approve = false`, and the tightened settings from Q2.
 2. Add Ledung's `pre_tool` hook with `strict = true`. It is the only gate that sees `ls`, `cat` and subagent starts.
-3. Start Vibe inside `sandbox-exec` with the deny list on macOS. Deny each file, and deny `file-write-unlink` on every folder
-   above it, inside and outside the project; without that a rename gets past the rule. Test the rename. Without the sandbox, refuse a project that has a deny list.
+3. Start Vibe inside `sandbox-exec` with the deny list on macOS. Deny each file, and deny `file-write-unlink` and `file-clone` on
+   every folder above it, inside and outside the project; without that a rename or a clone gets past the rule. Test both. Warn when a
+   denied file is in git's history, as the rule can't hide it there. Without the sandbox, refuse a project that has a deny list.
 4. Switch off `cron`, and subagents unless Ledung shows them.
 5. Leave the folder untrusted. Pass the project's `AGENTS.md` or `CLAUDE.md` through the user-level `AGENTS.md` in the
    agent's own home folder.
@@ -308,7 +327,8 @@ is sent to improve its products, by its pricing page, so only throwaway files sh
 
 **For Antigravity**, all to be confirmed by Part B
 
-1. Set mode `default` and `toolPermission: "strict"`; never start in Auto. Set the model too: its default has no free quota.
+1. Set mode `default`, `toolPermission: "strict"` and an ask rule for every kind of call, as tried here; `strict` alone was not
+   tried. Never start in Auto. Set the model too: its default has no free quota.
 2. Wrap the hook so that any failure denies, with a limit long enough for a busy computer, and check at start that the hook runs.
 3. Use its own `--sandbox` for the deny list, and `AGY_CLI_DISABLE_AUTO_UPDATE=true`.
 4. Read its "agent executor error" text as a failed turn, not as an answer.
