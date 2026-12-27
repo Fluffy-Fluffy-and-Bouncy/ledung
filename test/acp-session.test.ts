@@ -34,6 +34,8 @@ process.env.TMPDIR = path.join(base, 'tmp');
 for (const d of [process.env.HOME, process.env.LEDUNG_DATA_DIR, process.env.TMPDIR]) fs.mkdirSync(d, { recursive: true });
 // A session closes folders of the home folder on Windows: only ever of the made-up one.
 if (process.platform === 'win32') onlyOwnHome(base);
+// What is made in it then says which of its rules are its folder's, whatever set those of the temporary folder.
+if (process.platform === 'win32') assert.equal(spawnSync('icacls.exe', [base, '/reset'], { windowsHide: true }).status, 0);
 const made: { manager: SessionManager; store: Store }[] = [];
 const homes: string[] = [];
 const databases: ReturnType<typeof openDatabase>[] = [];

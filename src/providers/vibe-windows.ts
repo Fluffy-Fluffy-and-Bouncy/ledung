@@ -32,11 +32,19 @@ export const VIBE_PROJECT_MAX = 240;
 const own = (dataDir: string, ...more: string[]) => path.join(dataDir, 'agents', 'windows', ...more);
 const short = (s: string, n = 16) => crypto.createHash('sha256').update(s.toLowerCase()).digest('hex').slice(0, n);
 
+/** What a program's exit code means when Windows itself ended it, as a rule before it could say a word. */
+function notRun(code: unknown): string | null {
+  if (typeof code !== 'number' || code < 0xc0000000) return null;
+  // 0xC0000142: a part of the program could not start, for want of a desktop it may use (Desktop in the launcher).
+  const why = code === 0xc0000142 ? ', as happens where Ledung runs without a desktop of a signed-in person; start Ledung from your own desktop' : '';
+  return `Windows starts no program with so few rights here (its code 0x${code.toString(16).toUpperCase()}${why})`;
+}
+
 /** Runs a program of ours and gives what it printed; throws what it said when it failed. */
 function output(command: string, args: string[], o: { env?: NodeJS.ProcessEnv; cwd?: string; input?: string; timeoutMs?: number } = {}): Promise<string> {
   return new Promise((resolve, reject) => {
     const child = execFile(command, args, { env: o.env, cwd: o.cwd, timeout: o.timeoutMs ?? 60_000, windowsHide: true, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 }, (e, stdout, stderr) => {
-      if (e) reject(new Error(String(stderr || stdout || e.message).trim().split('\n').slice(-2).join(' ').slice(0, 600)));
+      if (e) reject(new Error(notRun(e.code) ?? String(stderr || stdout || (e.killed ? `it gave no answer in ${Math.round((o.timeoutMs ?? 60_000) / 1000)} seconds` : e.message)).trim().split('\n').slice(-2).join(' ').slice(0, 600)));
       else resolve(stdout);
     });
     child.stdin?.on('error', () => {});

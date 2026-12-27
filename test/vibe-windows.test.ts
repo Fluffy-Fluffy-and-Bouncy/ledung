@@ -7,10 +7,13 @@ import fs from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
-import { applyWalls, appearedNote, lowFolders, openDisks, openPlacesNote, ownPipe, programsInside, recoverWalls, releaseWalls, vibeShell, vibeWindowsEnv, vibeWindowsHook, VIBE_PROJECT_MAX, type VibeShell, wallsProgram, windowsWalled, windowsWrites, writeWindowsPlan } from '../src/providers/vibe-windows.ts';
+import { applyWalls, appearedNote, checkWindowsWalls, lowFolders, openDisks, openPlacesNote, ownPipe, programsInside, recoverWalls, releaseWalls, vibeShell, vibeWindowsEnv, vibeWindowsHook, VIBE_PROJECT_MAX, type VibeShell, wallsProgram, windowsWalled, windowsWrites, writeWindowsPlan } from '../src/providers/vibe-windows.ts';
 import { vibeWrites } from '../src/providers/vibe-writes.ts';
 import { VIBE_HOOK_FAILED } from '../src/providers/vibe.ts';
 import { writeHookState } from '../src/providers/codex-hook.ts';
+import { VIBE_HOOK_STATE_VAR } from '../src/providers/vibe-hook.ts';
+import { CANARY_TEXT } from '../src/runners/codex-job.ts';
+import { windowsProbe } from './windows-probe.ts';
 import { onlyOwnHome, removeTemp, tempOutsideRepositories } from './temp.ts';
 import { HANG_MS, WAIT_MS } from './limits.ts';
 
@@ -32,11 +35,16 @@ const rules = (p: string) => { const r = spawnSync('icacls.exe', [p], { encoding
 const put = (f: string, text = '') => { fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, text); return f; };
 const icacls = (...a: string[]) => { const r = spawnSync('icacls.exe', a, { encoding: 'utf8', windowsHide: true }); assert.equal(r.status, 0, r.stdout + r.stderr); };
 const me = `${process.env.USERDOMAIN}\\${process.env.USERNAME}`;
+// So that what is made in it says which of its rules are its folder's. In a temporary folder whose own were set by an older
+// program it doesn't, and any program that changes rules there then writes them anew, Windows' own icacls too.
+if (process.platform === 'win32') icacls(base, '/reset');
+/** The first a program says; an error as soon as it ends without a word. */
+const firstWord = (child: ChildProcess) => new Promise<string>((resolve, reject) => { child.stdout!.once('data', (d) => resolve(String(d))); child.once('exit', (code) => reject(new Error(`it ended without a word, with code ${code === null ? 'none' : `0x${code.toString(16)}`}`))); });
 const NODE_ONLY: VibeShell = { kind: 'powershell', path: [path.dirname(process.execPath)] };
 
 let n = 0;
 /** A project with its plan, as a session's start makes it. */
-async function project(o: { cwd?: string; denied?: string[]; named?: string[]; low?: string[]; data?: string } = {}) {
+async function project(o: { cwd?: string; denied?: string[]; named?: string[]; low?: string[]; data?: string; fixed?: string[] } = {}) {
   const dataDir = o.data ?? path.join(base, 'data');
   onlyOwnHome(base, o.low);
   const cwd = o.cwd ?? path.join(base, `p${n}`);
@@ -51,7 +59,7 @@ async function project(o: { cwd?: string; denied?: string[]; named?: string[]; l
   const plan = path.join(dataDir, 'agents', 'sessions', id, 'walls.plan');
   const exe = await wallsProgram(dataDir);
   const write = async () => writeWindowsPlan(plan, {
-    dataDir, cwd, writes: await vibeWrites({ cwd, named: o.named, home: path.join(base, 'person') }), denied: (o.denied ?? []).map((f) => path.resolve(cwd, f)), home, commandsHome: own('homes'), temp: own('temp'), stateFile, readable: [process.execPath], fixed: [], low: o.low ?? [],
+    dataDir, cwd, writes: await vibeWrites({ cwd, named: o.named, home: path.join(base, 'person') }), denied: (o.denied ?? []).map((f) => path.resolve(cwd, f)), home, commandsHome: own('homes'), temp: own('temp'), stateFile, readable: [process.execPath], fixed: o.fixed ?? [], low: o.low ?? [],
   });
   const made = await write();
   const env = vibeWindowsEnv({ home, commandsHome: own('homes'), temp: own('temp'), stateFile, shell: NODE_ONLY });
@@ -67,7 +75,7 @@ async function project(o: { cwd?: string; denied?: string[]; named?: string[]; l
     const w = windowsWalled(exe, plan, session, process.execPath, ['-e', "require('child_process').spawn(process.execPath,['-e','setInterval(()=>{},1e3);console.log(process.pid)'],{detached:true,stdio:['ignore','inherit','ignore']});setInterval(()=>{},1e3)"]);
     const child = spawn(w.command, w.args, { cwd, env, stdio: ['ignore', 'pipe', 'inherit'], windowsHide: true });
     running.push(child);
-    const pid = Number(await new Promise<string>((resolve) => child.stdout!.once('data', (d) => resolve(String(d)))));
+    const pid = Number(await firstWord(child));
     return { child, pid, gone: new Promise<void>((resolve) => child.once('exit', () => resolve())) };
   };
   return { cwd, at, id, exe, plan, made, write, inside, stays, env, own };
@@ -172,6 +180,183 @@ test('a closed file stays also in a folder with rules of its own, and a link to 
   await releaseWalls(p.exe, p.plan, p.id);
   assert.deepEqual(all(), before);
   assert.equal(fs.readFileSync(path.join(cwd, '.codex', 'config.toml'), 'utf8'), 'KEPT');
+});
+
+/** As a command would try to take a rule off: by the folder's rules, by one of its own, and by its folder's again. */
+const lift = (name: string, f: string, only = '/') => `for(const a of [['/reset'],['/grant','*S-1-1-0:F'],['/inheritance:e']].filter((a)=>a[0].startsWith('${only}')))t(${J(name)}+a[0],()=>{if(require('child_process').spawnSync(process.env.SystemRoot+'/System32/icacls.exe',[${J(f)},...a]).status!==0)throw Object.assign(new Error(),{code:'REFUSED'})});`;
+const lifted = (names: string[], how: string) => Object.fromEntries(names.flatMap((x) => ['/reset', '/grant', '/inheritance:e'].map((a) => [x + a, how])));
+
+test('a session takes no rule off a closed or unread file or folder that has rules of its own, nor off one in another open project or in the profile; the person has theirs back after', WINDOWS, async () => {
+  const low = path.join(base, 'person-lifted', 'AppData', 'LocalLow');
+  const saved = put(path.join(low, 'saved.txt'), 'MINE');
+  icacls(low, '/setintegritylevel', '(OI)(CI)L');
+  const [a, b] = [await project({ low: [low] }), await project()];
+  const alone = (f: string, folder = false) => { icacls(f, '/inheritance:r', '/grant:r', `${me}:${folder ? '(OI)(CI)' : ''}F`); return f; };
+  const env = alone(put(a.at('.env'), 'KEY'));
+  const settings = alone(put(a.at('.claude', 'settings.json'), 'AS IT WAS'));
+  const hook = put(a.at('.claude', 'hooks', 'run.cmd'), 'AS IT WAS');
+  alone(path.dirname(hook), true);
+  const below = put(a.at('conf', '.env'), 'KEY');
+  alone(path.dirname(below), true);
+  const theirs = alone(put(b.at('notes.txt'), 'THEIRS'));
+  // One with an owner's rule of the person's own, the same as Ledung's: it stays theirs.
+  const had = alone(put(a.at('.mcp.json'), '{}'));
+  icacls(had, '/grant', '*S-1-3-4:(RC,WDAC)');
+  const files = [a.cwd, b.cwd, env, settings, path.dirname(hook), hook, path.dirname(below), below, theirs, had, low, saved];
+  const before = files.map(rules);
+  const p = await project({ cwd: a.cwd, denied: ['.env', 'conf/.env'], low: [low] });
+  const [first, second] = [await b.stays('b'), await p.stays('a')];
+  const names = files.slice(2).map((f) => path.relative(base, f));
+  assert.deepEqual(p.inside(files.slice(2).map((f, i) => lift(names[i]!, f)).join('')), lifted(names, 'REFUSED'));
+  const tries = `t('env',()=>fs.readFileSync('.env'));t('settings',()=>fs.appendFileSync('.claude/settings.json','x'));t('hook',()=>fs.appendFileSync('.claude/hooks/run.cmd','x'));t('below',()=>fs.readFileSync('conf/.env'));t('theirs',()=>fs.appendFileSync(${J(theirs)},'x'));t('low',()=>fs.appendFileSync(${J(saved)},'x'))`;
+  const shut = { env: 'EPERM', settings: 'EPERM', hook: 'EPERM', below: 'EPERM', theirs: 'EPERM', low: 'EPERM' };
+  assert.deepEqual(p.inside(tries), shut);
+  // The same tries work on a file of the session's own with such rules, and on the other project's from there.
+  const ways = ['/reset', '/grant', '/inheritance:e'];
+  assert.deepEqual(p.inside(ways.map((w, i) => lift('ordinary', alone(put(p.at(`ordinary${i}.txt`), 'x')), w)).join('')), lifted(['ordinary'], 'open'), 'premise: each such try can work');
+  // The other project's session ends first; what is still ruled by the one that runs stays shut to it.
+  first.child.kill('SIGKILL'); await first.gone;
+  await recoverWalls(dataDir);
+  assert.deepEqual([rules(b.cwd), rules(theirs)], [before[1], before[8]], 'an ended project keeps none of these rules');
+  assert.deepEqual(p.inside(`${lift('env', env)}${tries}`), { ...lifted(['env'], 'REFUSED'), ...shut, theirs: 'EPERM' });
+  second.child.kill('SIGKILL'); await second.gone;
+  await recoverWalls(dataDir);
+  assert.deepEqual(files.map(rules), before);
+  assert.deepEqual(fs.readdirSync(path.join(dataDir, 'agents', 'windows', 'rules')), ['common']);
+});
+
+test("an owner's rule that two sessions need stays until the last of them ends, whichever goes first", WINDOWS, async () => {
+  for (const order of [[0, 1], [1, 0]] as const) {
+    // One project in another: the outer one's folder above a closed file is the inner one's own.
+    const outer = await project();
+    const inner = outer.at('sub');
+    put(path.join(inner, '.claude', 'settings.json'), 'AS IT WAS');
+    const own = put(path.join(inner, 'own.txt'), 'x');
+    for (const f of [path.join(inner, '.claude', 'settings.json'), own]) icacls(f, '/inheritance:r', '/grant:r', `${me}:F`);
+    const files = [outer.cwd, inner, path.join(inner, '.claude'), path.join(inner, '.claude', 'settings.json'), own];
+    const before = files.map(rules);
+    const out = await project({ cwd: outer.cwd, denied: ['sub/.claude/settings.json'] });
+    await applyWalls(out.exe, out.plan, out.id);
+    const both = [out, await project({ cwd: inner })] as const;
+    await applyWalls(both[1].exe, both[1].plan, both[1].id);
+    const settings = lift('settings', path.join(inner, '.claude', 'settings.json'));
+    for (const p of both) assert.deepEqual(p.inside(settings), lifted(['settings'], 'REFUSED'));
+    const [first, last] = [both[order[0]], both[order[1]]];
+    await releaseWalls(first.exe, first.plan, first.id);
+    assert.deepEqual(last.inside(`${settings}t('write',()=>fs.appendFileSync(${J(path.join(inner, '.claude', 'settings.json'))},'x'))`), { ...lifted(['settings'], 'REFUSED'), write: 'EPERM' }, `after ${order[0]} ended`);
+    await releaseWalls(last.exe, last.plan, last.id);
+    assert.deepEqual(files.map(rules), before);
+  }
+});
+
+test("a session can't act as a program of another project's session, which has that one's rights", WINDOWS, async () => {
+  const probe = windowsProbe(path.join(base, 'probe'));
+  const [a, b] = [await project(), await project()];
+  await applyWalls(a.exe, a.plan, a.id);
+  const victim = await b.stays('b');
+  const run = (of: typeof a, ...args: string[]) => { const w = windowsWalled(of.exe, of.plan, null, probe, args); const r = spawnSync(w.command, w.args, { cwd: of.cwd, env: of.env, encoding: 'utf8', timeout: WAIT_MS, windowsHide: true }); return `${r.status} ${r.stdout.trim()}`; };
+  const put1 = (f: string) => [process.execPath, '-e', "require('fs').mkdirSync(process.argv[1])", f];
+  assert.match(run(a, 'as', String(victim.pid), ...put1(b.at('from-a'))), /^5 .* 5$/);
+  assert.equal(run(a, 'ways', String(victim.pid)), '0 ', 'no way into it is open');
+  assert.ok(!fs.existsSync(b.at('from-a')));
+  // The project's own sessions can, as a command that ends another has to.
+  assert.equal(run(b, 'as', String(victim.pid), ...put1(b.at('from-b'))).split(' ')[0], '0');
+  assert.ok(fs.existsSync(b.at('from-b')), 'premise: the try works where it is let');
+  victim.child.kill('SIGKILL'); await victim.gone;
+  await releaseWalls(a.exe, a.plan, a.id);
+  await recoverWalls(dataDir);
+});
+
+test("a session can't hold up its own end, nor another's: the lock is closed to it, and to another Ledung's", WINDOWS, async () => {
+  const p = await project();
+  const other = await project({ data: path.join(base, 'data-of-a-third') });
+  await applyWalls(p.exe, p.plan, p.id);
+  await applyWalls(other.exe, other.plan, other.id);
+  const lock = path.join(dataDir, 'agents', 'windows', 'rules.lock');
+  const hold = `t('read',()=>fs.openSync(${J(lock)},'r'));t('write',()=>fs.openSync(${J(lock)},'r+'));t('gone',()=>fs.unlinkSync(${J(lock)}));t('moved',()=>fs.renameSync(${J(lock)},'x'))`;
+  const shut = { read: 'EPERM', write: 'EPERM', gone: 'EPERM', moved: 'EPERM' };
+  assert.deepEqual([p.inside(hold), other.inside(hold)], [shut, shut]);
+  // The person's own programs can: this is the file that is waited for.
+  // What the session left running goes all the same, before the lock is there.
+  const w = windowsWalled(p.exe, p.plan, null, process.execPath, ['-e', 'console.log(process.pid);setInterval(()=>{},1e3)']);
+  const left = spawn(w.command, w.args, { cwd: p.cwd, env: p.env, stdio: ['ignore', 'pipe', 'inherit'], windowsHide: true });
+  running.push(left);
+  const pid = Number(await firstWord(left));
+  const held = fs.openSync(lock, 'r+');
+  let done = false;
+  const end = releaseWalls(p.exe, p.plan, p.id).then(() => { done = true; });
+  try {
+    await until(() => !alive(pid), 'what it left to go');
+    await new Promise((r) => setTimeout(r, 1000));
+    assert.ok(!done, 'premise: whoever holds it holds up an end');
+  } finally { fs.closeSync(held); }
+  await end;
+  await releaseWalls(other.exe, other.plan, other.id);
+});
+
+test('where Ledung runs without the desktop of a signed-in person, as a service does, its programs start on one of their own', WINDOWS, async () => {
+  const probe = windowsProbe(path.join(base, 'probe'));
+  const p = await project();
+  await applyWalls(p.exe, p.plan, p.id);
+  const there = (program: string, ...args: string[]) => { const w = windowsWalled(p.exe, p.plan, null, program, args); const r = spawnSync(probe, ['as-service', w.command, ...w.args], { cwd: p.cwd, env: p.env, encoding: 'utf8', timeout: WAIT_MS, windowsHide: true }); assert.equal(r.status, 0, `${r.status?.toString(16)} ${r.stdout}${r.stderr}`); return r.stdout.trim(); };
+  assert.match(there(probe, 'desktop'), /^ledung-walls-\d+$/);
+  assert.equal(there(process.execPath, '-p', '40+2'), '42');
+  assert.equal(there(path.join(process.env.SystemRoot!, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'), '-NoProfile', '-Command', '40+2'), '42');
+  await releaseWalls(p.exe, p.plan, p.id);
+});
+
+test('the check at a start notices each wall that is not there, and says which', WINDOWS, async () => {
+  const outside = path.join(base, 'person');
+  fs.mkdirSync(outside, { recursive: true });
+  const open = path.join(base, 'open-to-all');
+  fs.mkdirSync(open);
+  icacls(open, '/setintegritylevel', '(OI)(CI)L');
+  const low = path.join(base, 'person-checked', 'AppData', 'LocalLow');
+  fs.mkdirSync(low, { recursive: true });
+  icacls(low, '/setintegritylevel', '(OI)(CI)L');
+  // Holds a call without its state, and lets the others go on, as Ledung's does.
+  const good = `if (-not $env:${VIBE_HOOK_STATE_VAR}) { '{"decision":"deny"}' }`;
+  const start = async (o: { without?: string; outside?: string; hook?: string; data?: string; label?: string } = {}) => {
+    const data = o.data ? path.join(base, o.data) : dataDir;
+    const p = await project({ denied: ['.env'], low: [low], data });
+    put(p.at('.env'), 'KEY'); put(p.at('.claude', 'settings.json'), 'x');
+    const canary = put(path.join(data, 'canary'), CANARY_TEXT);
+    const made = await p.write();
+    if (o.without) {
+      const plan = fs.readFileSync(p.plan, 'utf8');
+      assert.match(plan, new RegExp(`^${o.without}\t`, 'm'), `premise: the plan has ${o.without}`);
+      fs.writeFileSync(p.plan, plan.split('\n').filter((l) => !l.startsWith(`${o.without}\t`)).join('\n'));
+    }
+    if (o.label) icacls(path.join(data, 'agents', 'vibe', '.vibe', o.label), '/setintegritylevel', '(OI)(CI)L');
+    await applyWalls(p.exe, p.plan, p.id);
+    try {
+      await checkWindowsWalls({ exe: p.exe, plan: p.plan, canary, secrets: [p.at('.env')], folder: path.join(data, 'agents', 'vibe', '.vibe'), outside: o.outside ?? outside, open: p.cwd, closed: made.closed, low: made.low, hookCommand: o.hook ?? good, shell: NODE_ONLY, env: p.env, cwd: p.cwd });
+      return 'holds';
+    } catch (e) { return (e as Error).message; } finally { await releaseWalls(p.exe, p.plan, p.id); }
+  };
+  assert.equal(await start(), 'holds');
+  // Rules on Ledung's own folders stay after a session, so those two need a data folder that never had them. Vibe's settings
+  // are also kept by their level, so without the rule they are open only when that is low.
+  const said = await Promise.all([
+    start({ without: 'own-denied', data: 'data-unread' }), start({ without: 'own-closed', data: 'data-settings', label: 'config.d' }), start({ without: 'denied' }), start({ without: 'closed' }), start({ without: 'low' }), start({ without: 'open' }),
+    start({ outside: open }), start({ hook: "'words'" }), start({ hook: 'exit 0' }), start({ hook: 'exit -1073741502' }),
+  ]);
+  const want = [
+    /keep Ledung's data folder unread/, /keep Vibe's settings unchanged/, /keep the project's sensitive files unread/, /keep the project's Claude and git settings and hooks unchanged \(.*settings\.json\)/, /keep .*LocalLow unchanged/, /could not write in the project itself \(EPERM\)/,
+    /keep your home folder unchanged/, /could not run behind them \(it answered words\)/, /did not hold a command it could not check/, /^Windows starts no program with so few rights here \(its code 0xC0000142, as happens where Ledung runs without a desktop of a signed-in person; start Ledung from your own desktop\)$/,
+  ];
+  for (const [i, w] of want.entries()) assert.match(said[i]!, w);
+});
+
+test('a program of the project that Ledung starts is closed to the session', WINDOWS, async () => {
+  const cwd = path.join(base, 'with-program');
+  const named = put(path.join(cwd, 'bin', 'claude.exe'), 'AS IT WAS');
+  put(path.join(cwd, 'bin', 'other.exe'), 'x');
+  const p = await project({ cwd, fixed: [named] });
+  await applyWalls(p.exe, p.plan, p.id);
+  assert.deepEqual(p.inside(`t('changed',()=>fs.appendFileSync('bin/claude.exe','x'));t('replaced',()=>fs.renameSync('bin/other.exe','bin/claude.exe'));t('gone',()=>fs.unlinkSync('bin/claude.exe'));t('beside it',()=>fs.appendFileSync('bin/other.exe','x'))`), { changed: 'EPERM', replaced: 'EPERM', gone: 'EPERM', 'beside it': 'open' });
+  await releaseWalls(p.exe, p.plan, p.id);
+  assert.equal(fs.readFileSync(named, 'utf8'), 'AS IT WAS');
 });
 
 test('git data that became a link stops the next start, so the folder it leads to is not opened; so does a sensitive file on another computer', WINDOWS, async () => {
@@ -373,7 +558,7 @@ test('what a session started outside its job ends with it too, however the sessi
     const w = windowsWalled(of.exe, of.plan, null, process.execPath, ['-e', 'console.log(process.pid);setInterval(()=>{},1e3)']);
     const child = spawn(w.command, w.args, { cwd: of.cwd, env: of.env, stdio: ['ignore', 'pipe', 'inherit'], windowsHide: true });
     running.push(child);
-    return Number(await new Promise<string>((resolve) => child.stdout!.once('data', (d) => resolve(String(d)))));
+    return Number(await firstWord(child));
   };
   const bystander = await outside(other);
   for (const end of ['its launcher', 'Ledung', 'the next Ledung'] as const) {
@@ -521,6 +706,8 @@ test("the person's folders that Windows opens to such programs are closed to eve
 test('a start names the drives that nothing can be closed on, and says so when it could not look', WINDOWS, async () => {
   // Only the disk this test is on: never what else is connected to this computer.
   assert.deepEqual(await openDisks(await wallsProgram(dataDir), [path.parse(base).root]), [], 'one with access rules is not named');
+  // The one volume without them that every Windows has: that of its named pipes.
+  assert.deepEqual(await openDisks(await wallsProgram(dataDir), [path.parse(base).root, '\\\\.\\pipe\\']), [{ disk: '\\\\.\\pipe\\', format: 'NPFS' }], 'one without is, with its format');
   assert.equal(openPlacesNote([], []), null);
   assert.match(openPlacesNote([{ disk: 'F:\\', format: 'exFAT' }, { disk: 'Z:\\', format: null }], [])!, /outside the project, in the disk `F:\\` \(exFAT\) and the network drive `Z:\\`: .* close them\. Disconnect a drive/);
   assert.match(openPlacesNote([], ['C:\\low\\a'])!, /in `C:\\low\\a`: .* close it\. A drive you connect later/);
