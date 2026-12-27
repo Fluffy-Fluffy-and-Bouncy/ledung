@@ -435,7 +435,8 @@ test('when the core ends in the middle of a large read, the starter and the help
   fs.writeFileSync(core, `import { folderFs, startFolderHelpers } from ${JSON.stringify(module)};
 // The helpers alone keep no process running.
 setInterval(() => {}, 1000);
-await startFolderHelpers({ roots: () => [${JSON.stringify(folder)}] });
+// No read counts as slow: on a busy computer a large one takes seconds, and its folder could be reported held.
+await startFolderHelpers({ roots: () => [${JSON.stringify(folder)}], times: { slowMs: ${HANG_MS} } });
 await folderFs.promises.readFile(${JSON.stringify(large)});
 setTimeout(() => process.exit(0), Number(process.argv[2]));
 for (;;) await folderFs.promises.readFile(${JSON.stringify(large)});
