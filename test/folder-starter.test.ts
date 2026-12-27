@@ -122,17 +122,30 @@ syncBuiltinESMExports();
   }
 });
 
-/** Runs `run` with one more module loaded in the starter and the helpers: `inStarter` and `inHelper` are its lines there. */
+/** While this file is there, a helper has SHORT_START_MS to get ready, and the starter to say something (see withModule). */
+const shortStart = path.join(base, 'short-start');
+const SHORT_START_MS = 1000;
+
+/**
+ * Runs `run` with one more module loaded in the starter and the helpers: `inStarter` and `inHelper` are its lines there.
+ * In the core's worker thread it makes `startMs` a limit the test shortens itself, once the helpers run: set from the
+ * start, a short one would also be all the time a busy computer has to start the starter and the first helper.
+ */
 async function withModule(name: string, inStarter: string, inHelper: string, run: () => Promise<void>): Promise<void> {
   const file = path.join(base, `${name}.mjs`);
   fs.writeFileSync(file, `import cp from 'node:child_process';
 import fs from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import path from 'node:path';
+import { isMainThread, workerData } from 'node:worker_threads';
 const who = path.parse(process.argv[1] ?? '').name;
 const lock = new Int32Array(new SharedArrayBuffer(4));
 const holdWhile = (ok) => { while (ok()) Atomics.wait(lock, 0, 0, 20); };
-if (who === 'folder-starter') {
+if (!isMainThread) {
+  const { times } = workerData;
+  const { startMs } = times;
+  Object.defineProperty(times, 'startMs', { get: () => (fs.existsSync(${JSON.stringify(shortStart)}) ? ${SHORT_START_MS} : startMs) });
+} else if (who === 'folder-starter') {
 ${inStarter}
 } else if (who === 'folder-child') {
 ${inHelper}
@@ -144,6 +157,7 @@ syncBuiltinESMExports();
   try {
     await run();
   } finally {
+    fs.rmSync(shortStart, { force: true });
     process.env.NODE_OPTIONS = options;
   }
 }
@@ -154,16 +168,16 @@ test('a helper that gets ready after its call was given up does not leave the fo
   const late = path.join(base, 'late');
   const file = path.join(folder, 'slow.txt');
   fs.writeFileSync(file, 'slow');
-  // The second helper, the spare, gets ready only once its call was given up; the word to end it takes 1.5 s, as when
-  // the starter is busy. The read of slow.txt lasts until the test says so: the folder itself answers all the time.
+  // The second helper, the spare, gets ready only once its call was given up; the word to end it arrives 2 s after that,
+  // as when the starter is busy: longer than a look may take. The read of slow.txt lasts until the test says so: the folder itself answers all the time.
   await withModule('late-helper', `
   const fork = cp.fork;
   let n = 0;
   cp.fork = (entry, args, o) => fork(entry, args, { ...o, env: { ...process.env, HELPER: String(++n) } });
   const kill = cp.ChildProcess.prototype.kill;
   cp.ChildProcess.prototype.kill = function (s) {
+    this.once('message', () => setTimeout(() => kill.call(this, s), 2000));
     fs.writeFileSync(${JSON.stringify(givenUp)}, '');
-    setTimeout(() => kill.call(this, s), 1500);
     return true;
   };`, `
   if (process.env.HELPER === '2') holdWhile(() => !fs.existsSync(${JSON.stringify(late)}));
@@ -173,7 +187,9 @@ test('a helper that gets ready after its call was given up does not leave the fo
     return read(p, ...a);
   };`, async () => {
     const told: string[][] = [];
-    assert.equal(await startFolderHelpers({ roots: () => [folder], onChange: (h) => told.push(h.map((x) => x.folder)), times: { slowMs: 200, probeMs: 300, startMs: 1000 } }), true);
+    assert.equal(await startFolderHelpers({ roots: () => [folder], onChange: (h) => told.push(h.map((x) => x.folder)), times: { slowMs: 200 } }), true);
+    await until('the spare helper starting', () => helpers().length === 2);
+    fs.writeFileSync(shortStart, '');
     const read = folderFs.promises.readFile(file, 'utf8').catch((e: Error) => e.message);
     try {
       await until('the look at the folder being given up', () => fs.existsSync(givenUp));
@@ -232,7 +248,8 @@ test('a call ends although the starter says nothing', { timeout: HANG_MS }, asyn
     fs.writeFileSync(${JSON.stringify(silent)}, '');
     holdWhile(() => fs.existsSync(${JSON.stringify(silence)}));
   }, 10).unref();`, '', async () => {
-    assert.equal(await startFolderHelpers({ roots: () => [folder], times: { slowMs: 200, readMs: 400, startMs: 1000 } }), true);
+    assert.equal(await startFolderHelpers({ roots: () => [folder], times: { slowMs: 200, readMs: 400 } }), true);
+    fs.writeFileSync(shortStart, '');
     fs.writeFileSync(silence, '');
     try {
       await until('the starter falling silent', () => fs.existsSync(silent));
@@ -242,7 +259,7 @@ test('a call ends although the starter says nothing', { timeout: HANG_MS }, asyn
         new Promise((r) => setTimeout(r, WAIT_MS, 'no end')),
       ]);
       assert.equal(code, 'ETIMEDOUT');
-      assert.ok(Date.now() - asked >= 1300, 'the starter was given its time first, then the call its own');
+      assert.ok(Date.now() - asked >= SHORT_START_MS + 300, 'the starter was given its time first, then the call its own');
     } finally {
       fs.rmSync(silence);
     }
@@ -250,11 +267,11 @@ test('a call ends although the starter says nothing', { timeout: HANG_MS }, asyn
   });
 });
 
-/** Well under the 10 s after which a call gives up on a helper and the core reads the file itself (FOLDER_TIMES.startMs). */
-const FALLBACK_MS = 6000;
+/** When a call gives up on a helper, and the core reads the file itself: long after any start, also on a busy computer. */
+const GIVE_UP_MS = 2 * WAIT_MS;
 
 test('a starter that ends is started again, by the next call, whether the core waits for it or not', { timeout: HANG_MS }, async () => {
-  assert.equal(await startFolderHelpers({ roots: () => [folder] }), true);
+  assert.equal(await startFolderHelpers({ roots: () => [folder], times: { startMs: GIVE_UP_MS } }), true);
   const calls: [string, () => string | Promise<string>][] = [
     ['one the core waits for', () => folderFs.readFileSync(path.join(folder, 'a.txt'), 'utf8')],
     ['one it does not', () => folderFs.promises.readFile(path.join(folder, 'a.txt'), 'utf8')],
@@ -268,7 +285,7 @@ test('a starter that ends is started again, by the next call, whether the core w
     await until(`a new starter for ${what}, with helpers`, async () => {
       const asked = Date.now();
       assert.equal(await call(), 'hello');
-      assert.ok(Date.now() - asked < FALLBACK_MS, `${what} took ${Date.now() - asked} ms: it gave up on a helper instead of starting the starter`);
+      assert.ok(Date.now() - asked < WAIT_MS, `${what} took ${Date.now() - asked} ms: it gave up on a helper instead of starting the starter`);
       const now = starters()[i + 1];
       return !!now && now.parent === process.pid && helpers().some((h) => h.parent === now.pid);
     });
