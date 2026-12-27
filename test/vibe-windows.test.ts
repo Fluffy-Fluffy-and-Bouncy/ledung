@@ -252,6 +252,29 @@ test('after a crash the next start of Ledung puts the rules back, and only those
   assert.deepEqual(files.map(rules), before);
 });
 
+test('a start that is cut off while the rules go on leaves none on the files in a large project', WINDOWS, async () => {
+  const p = await project();
+  const file = (i: number) => p.at(`a${i % 10}`, `b${Math.floor(i / 10) % 10}`, `f${i}`);
+  for (let i = 0; i < 3000; i++) put(file(i));
+  // A few of all, first and last as Windows takes them.
+  const some = [0, 9, 90, 99, 1555, 2999].map(file);
+  const before = [p.cwd, ...some].map(rules);
+  let cut = false;
+  for (let round = 0; round < 5 && !cut; round++) {
+    const start = spawn(p.exe, ['apply', p.plan, p.id, String(process.pid)], { stdio: 'ignore', windowsHide: true });
+    running.push(start);
+    const gone = new Promise<void>((resolve) => start.once('exit', () => resolve()));
+    await until(() => start.exitCode !== null || rules(some[0]!) !== before[1], 'the first file to have its rule');
+    start.kill('SIGKILL'); await gone;
+    // Windows changes the folder last: the case this is about.
+    cut = rules(p.cwd) === before[0];
+    if (cut) assert.notEqual(rules(some[0]!), before[1], 'premise: a file has the rule, the folder does not');
+    await releaseWalls(p.exe, p.plan, p.id);
+    assert.deepEqual([p.cwd, ...some].map(rules), before);
+  }
+  assert.ok(cut, 'premise: one was cut off in the middle');
+});
+
 test('what a session started outside its job ends with it too, however the session ends, and nothing else does', WINDOWS, async () => {
   const p = await project();
   const other = await project();

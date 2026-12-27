@@ -242,8 +242,12 @@ static class Walls {
         // Git's data that a session in another worktree writes in too stays open; the last of them puts it back.
         if (o != null && others.Any(r => r.Roots().Contains(o[4], StringComparer.OrdinalIgnoreCase))) o = null;
         var here = o != null && IsFolder(p) && Label(p) == LOW_HERE;
+        var clean = !Aces(Read(p, 4), out head).Any(a => !Inherited(a) && (SidOf(a) == Sid || SidOf(a) == common));
         // Without the low label no other session can write here, so the rules that kept them out go as well.
         Change(p, new string[0], a => SidOf(a) == Sid || o != null && (SidOf(a) == common || others.Any(r => SidOf(a) == r.Sid && Same(a, RuleOf("foreign", p, r.Sid))) || o[2] == "-" && IsOwners(a)), o == null ? null : o[1] == "-" ? "" : o[1]);
+        // Windows changes what is in a folder before the folder itself: one without our rules can still have files with them,
+        // from a start that was cut off. Written again as it is, it gives them its own.
+        if (clean && IsFolder(p) && !IsLink(p)) Write(p, Read(p, 4), Label(p));
         if (o == null) continue;
         // Also those on files in here that have rules of their own; not in a folder the other session writes in itself.
         foreach (var r in others.Where(r => !r.Roots().Any(m => Within(p, m)))) foreach (var x in r.Paths.Select(x => x.Split('\t')).Where(x => Within(x[1], p) && !r.Roots().Any(m => Within(x[1], m))))
@@ -291,6 +295,8 @@ static class Walls {
         if (o[1] != ':' || !GetVolumeInformation(disk, null, 0, out a, out b, out flags, null, 0) || (flags & 8) == 0) throw new Exception(o + " is on a disk without access rules (it is not NTFS), so nothing can be closed there");
       }
       Directory.CreateDirectory(p.Rules);
+      // The launcher takes over from the check before it, moments ago: the person's own folders are not searched twice.
+      var searched = File.Exists(Path.Combine(p.Rules, user + ".user"));
       File.WriteAllText(Path.Combine(p.Rules, user + ".user"), pid + "\t" + Started(pid) + "\t" + p.Session);
       var rec = new Record(p.Rules); rec.Sid = p.Sid;
       // Written down first: a crash in the middle leaves nothing that isn't known.
@@ -313,7 +319,7 @@ static class Walls {
       }
       foreign.AddRange(Apart(foreign.Distinct().ToList(), new string[0]).Where(f => !mine.Any(m => Within(f, m))));
       rec.On(foreign);
-      foreach (var kind in new[] { "closed", "denied", "low" }) foreach (var f in Apart(p.Of(kind).ToList(), new string[0])) p.Ops.Add(new[] { kind, f });
+      foreach (var kind in searched ? new[] { "closed", "denied" } : new[] { "closed", "denied", "low" }) foreach (var f in Apart(p.Of(kind).ToList(), new string[0])) p.Ops.Add(new[] { kind, f });
       foreach (var kind in new[] { "closed", "denied", "keep", "sealed", "link", "low" }) rec.On(p.Of(kind));
       rec.Save();
       // What is closed first, so that nothing is open in between; the folders themselves last.
