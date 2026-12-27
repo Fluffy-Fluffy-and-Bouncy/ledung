@@ -114,8 +114,8 @@ export function hostEntry(packaged = PACKAGED): string {
   return packaged ? path.join(appDir(), 'dist', 'host.js') : path.join(appDir(), 'src', 'host', 'host.ts');
 }
 
-/** The file helpers' worker and process (issue #840, folder-fs.ts): the bundled ones in the npm package, the source otherwise. */
-export function folderEntry(which: 'worker' | 'child', packaged = PACKAGED): string {
+/** The file helpers' worker, the process that starts them (issue #854) and their own (issue #840, folder-fs.ts): the bundled ones in the npm package, the source otherwise. */
+export function folderEntry(which: 'worker' | 'starter' | 'child', packaged = PACKAGED): string {
   return packaged ? path.join(appDir(), 'dist', `folder-${which}.js`) : path.join(appDir(), 'src', 'platform', `folder-${which}.ts`);
 }
 

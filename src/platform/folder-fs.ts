@@ -15,6 +15,7 @@ import path from 'node:path';
 import { Readable } from 'node:stream';
 import { MessageChannel, receiveMessageOnPort, Worker, type MessagePort } from 'node:worker_threads';
 import { runOp, type Op, type OpAnswer, type OpArgs, type OpResult, type PlainKind, type PlainStat } from './folder-ops.ts';
+import { exercisedLine } from './exercised.ts';
 import { folderEntry } from './paths.ts';
 import type { HeldFolder } from '../shared/protocol.ts';
 
@@ -22,7 +23,9 @@ import type { HeldFolder } from '../shared/protocol.ts';
 export interface Place { key: string; folder: string }
 export interface FolderCall { id: number; op: Op; args: unknown[]; places: Place[]; sync: boolean }
 export type FolderReply = { answer: OpAnswer } | { held: { key: string; since: number } } | { noHelper: true };
-export type WorkerEvent = { ready: boolean } | { held: { key: string; since: number } } | { released: string } | { id: number; r: FolderReply };
+/** `go`: the main thread waits now, until the process that starts the helpers is started (issue #854). */
+export type WorkerCall = FolderCall | { go: true };
+export type WorkerEvent = { ready: boolean } | { fork: true } | { held: { key: string; since: number } } | { released: string } | { id: number; r: FolderReply };
 
 export interface FolderTimes {
   /** A call without an answer after this long has its folder looked at. */
@@ -36,10 +39,14 @@ export interface FolderTimes {
   writeMs: number;
   /** The same for a call nothing waits for on the main thread. */
   asyncMs: number;
+  /** A helper that has not started by now can't be: the call is made in the core instead. */
+  startMs: number;
 }
-export const FOLDER_TIMES: FolderTimes = { slowMs: 1000, probeMs: 1000, retryMs: 5000, readMs: 10_000, writeMs: 120_000, asyncMs: 10 * 60_000 };
+export const FOLDER_TIMES: FolderTimes = { slowMs: 1000, probeMs: 1000, retryMs: 5000, readMs: 10_000, writeMs: 120_000, asyncMs: 10 * 60_000, startMs: 10_000 };
 /** Past the worker's own limits: only when the worker itself is gone. */
 const WORKER_GONE_MS = 10_000;
+/** The longest the main thread waits for the helpers' starter to be started; it takes some tens of milliseconds. */
+const FORK_MS = 5000;
 
 /** Why nothing can be read or written there now. Its message is for a person. */
 export class FolderHeldError extends Error {
@@ -354,6 +361,19 @@ export const folderFs = {
   },
 };
 
+let exercised = false;
+/**
+ * Lets the worker start the process that starts the helpers, while this thread waits and so starts no program: on
+ * Windows two threads that each start one can give one program the other's output pipe (issue #854).
+ */
+function letItFork(worker: Worker, forked: Int32Array): void {
+  Atomics.store(forked, 0, 0);
+  worker.postMessage({ go: true } satisfies WorkerCall);
+  if (Atomics.wait(forked, 0, 0, FORK_MS) === 'timed-out' || exercised) return;
+  exercised = true;
+  exercisedLine('EXERCISED #854 the file helpers are started by a process of their own');
+}
+
 /**
  * Starts the helpers; from then on every folderFs call goes through them. Main calls it before anything reads a project
  * folder. False when they can't be started: the calls are then made on the main thread, as they were before #840.
@@ -368,11 +388,17 @@ export async function startFolderHelpers(o: {
   if (guard) throw new Error('The file helpers already run.');
   const { port1, port2 } = new MessageChannel();
   const signal = new Int32Array(new SharedArrayBuffer(4));
+  const forked = new Int32Array(new SharedArrayBuffer(4));
   const times = { ...FOLDER_TIMES, ...o.times };
-  const worker = new Worker(folderEntry('worker'), { workerData: { entry: folderEntry('child'), sync: port2, signal, times }, transferList: [port2], execArgv: [] });
+  const worker = new Worker(folderEntry('worker'), { workerData: { entry: folderEntry('child'), starterEntry: folderEntry('starter'), sync: port2, signal, forked, times }, transferList: [port2], execArgv: [] });
+  let starting = true;
   const ready = await new Promise<boolean>((resolve) => {
     worker.on('message', (m: WorkerEvent) => {
       if ('ready' in m) resolve(m.ready);
+      else if ('fork' in m) {
+        // One that was stopped meanwhile would leave this thread waiting for nothing.
+        if (starting || guard?.worker === worker) letItFork(worker, forked);
+      }
       // One already on its way when the helpers were stopped says nothing about those started since.
       else if (guard?.worker !== worker) return;
       else if ('held' in m) noteHeld(m.held.key, m.held.since);
@@ -385,10 +411,12 @@ export async function startFolderHelpers(o: {
     });
     worker.on('error', (e) => {
       console.error(`Ledung's file helpers stopped: ${(e as Error).message}`);
+      starting = false;
       resolve(false);
       stopFolderHelpers();
     });
   });
+  starting = false;
   if (!ready) {
     void worker.terminate();
     port1.close();
