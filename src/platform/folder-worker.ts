@@ -25,8 +25,6 @@ const SPARE = 2;
 const TRIM_MS = 30_000;
 /** At most this many at work on ordinary calls; a call the core waits for never queues. */
 const MAX_BUSY = 4;
-/** A helper that has not started by now can't be: the call is made in the core instead. */
-const START_MS = 10_000;
 
 interface Helper { id: number; alive: boolean; ready: boolean; sent: (() => void) | null; answer: ((a: OpAnswer | null) => void) | null; onReady: (() => void)[] }
 interface Job { call: FolderCall; reply: (r: FolderReply) => void; at: number; done: boolean; helper: Helper | null }
@@ -120,37 +118,49 @@ function putBack(h: Helper): void {
 // a hundred times as long as a call.
 setInterval(() => { while (idle.length > SPARE) tell({ id: idle.shift()!.id, do: 'end' }); }, TRIM_MS).unref();
 
-/** One call in one helper; `started` once the helper has it: the starter may be busy starting another. Null: the helper could not start, or ended. */
+/** Told to end: it takes no other call, not even when its answer crosses this. */
+function kill(h: Helper): void {
+  h.alive = false;
+  tell({ id: h.id, do: 'kill' });
+}
+
+/**
+ * One call in one helper; `started` once the helper has it: the starter may be busy starting another. Null: the helper
+ * could not start, or ended. After `done` nothing more is heard of the call, whatever still arrives for it.
+ */
 function ask(h: Helper, op: Op, args: unknown[], started: () => void, done: (a: OpAnswer | null) => void): void {
   let over = false;
-  let unsent: NodeJS.Timeout | undefined;
+  let timer: NodeJS.Timeout | undefined;
   const finish = (a: OpAnswer | null) => {
     if (over) return;
     over = true;
     h.sent = null;
-    clearTimeout(unsent);
+    clearTimeout(timer);
     done(a);
   };
   h.answer = finish;
   const send = () => {
+    // Given up before the helper was ready: its "ready" can cross the word to end it.
+    if (over) return;
     const sent = () => {
       h.sent = null;
-      clearTimeout(unsent);
+      clearTimeout(timer);
       started();
     };
     h.sent = sent;
+    clearTimeout(timer);
     // A starter that says nothing for so long doesn't answer itself: the call's own limits must still end it.
-    unsent = setTimeout(sent, START_MS);
+    timer = setTimeout(sent, times.startMs);
     tell({ id: h.id, do: 'send', m: { op, args } });
   };
   if (h.ready) return send();
-  const late = setTimeout(() => {
+  h.onReady.push(send);
+  timer = setTimeout(() => {
     // Never asked for yet: forgotten, or the next starter would start it for nobody.
     if (!starter) gone(h);
-    else tell({ id: h.id, do: 'kill' });
+    else kill(h);
     finish(null);
-  }, START_MS);
-  h.onReady.push(() => { clearTimeout(late); send(); });
+  }, times.startMs);
 }
 
 function settle(job: Job, r: FolderReply): void {
@@ -194,7 +204,7 @@ function run(job: Job): void {
     const most = !job.call.sync && (WRITES.has(job.call.op) || WHOLE_FILE.has(job.call.op)) ? times.asyncMs : WRITES.has(job.call.op) ? times.writeMs : times.readMs;
     if (waited >= most) {
       // A read that never ends (a pipe, say) is given up; a write is left to finish, never cut in the middle.
-      if (!WRITES.has(job.call.op)) tell({ id: h.id, do: 'kill' });
+      if (!WRITES.has(job.call.op)) kill(h);
       settle(job, { answer: { ok: false, error: { code: 'ETIMEDOUT', message: `ETIMEDOUT: no answer after ${Math.round(waited / 1000)} s, ${job.call.op} '${String(job.call.args[0])}'` } } });
       return;
     }

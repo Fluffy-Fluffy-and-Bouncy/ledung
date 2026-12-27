@@ -39,8 +39,10 @@ export interface FolderTimes {
   writeMs: number;
   /** The same for a call nothing waits for on the main thread. */
   asyncMs: number;
+  /** A helper that has not started by now can't be: the call is made in the core instead. */
+  startMs: number;
 }
-export const FOLDER_TIMES: FolderTimes = { slowMs: 1000, probeMs: 1000, retryMs: 5000, readMs: 10_000, writeMs: 120_000, asyncMs: 10 * 60_000 };
+export const FOLDER_TIMES: FolderTimes = { slowMs: 1000, probeMs: 1000, retryMs: 5000, readMs: 10_000, writeMs: 120_000, asyncMs: 10 * 60_000, startMs: 10_000 };
 /** Past the worker's own limits: only when the worker itself is gone. */
 const WORKER_GONE_MS = 10_000;
 /** The longest the main thread waits for the helpers' starter to be started; it takes some tens of milliseconds. */

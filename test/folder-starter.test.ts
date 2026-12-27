@@ -122,7 +122,135 @@ syncBuiltinESMExports();
   }
 });
 
-/** Well under the 10 s after which a call gives up on a helper and the core reads the file itself (START_MS, folder-worker.ts). */
+/** Runs `run` with one more module loaded in the starter and the helpers: `inStarter` and `inHelper` are its lines there. */
+async function withModule(name: string, inStarter: string, inHelper: string, run: () => Promise<void>): Promise<void> {
+  const file = path.join(base, `${name}.mjs`);
+  fs.writeFileSync(file, `import cp from 'node:child_process';
+import fs from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
+import path from 'node:path';
+const who = path.parse(process.argv[1] ?? '').name;
+const lock = new Int32Array(new SharedArrayBuffer(4));
+const holdWhile = (ok) => { while (ok()) Atomics.wait(lock, 0, 0, 20); };
+if (who === 'folder-starter') {
+${inStarter}
+} else if (who === 'folder-child') {
+${inHelper}
+}
+syncBuiltinESMExports();
+`);
+  const options = process.env.NODE_OPTIONS;
+  process.env.NODE_OPTIONS = `${options} --import=${pathToFileURL(file).href}`;
+  try {
+    await run();
+  } finally {
+    process.env.NODE_OPTIONS = options;
+  }
+}
+
+test('a helper that gets ready after its call was given up does not leave the folder held', { timeout: HANG_MS }, async () => {
+  const free = path.join(base, 'free');
+  const givenUp = path.join(base, 'given-up');
+  const late = path.join(base, 'late');
+  const file = path.join(folder, 'slow.txt');
+  fs.writeFileSync(file, 'slow');
+  // The second helper, the spare, gets ready only once its call was given up; the word to end it takes 1.5 s, as when
+  // the starter is busy. The read of slow.txt lasts until the test says so: the folder itself answers all the time.
+  await withModule('late-helper', `
+  const fork = cp.fork;
+  let n = 0;
+  cp.fork = (entry, args, o) => fork(entry, args, { ...o, env: { ...process.env, HELPER: String(++n) } });
+  const kill = cp.ChildProcess.prototype.kill;
+  cp.ChildProcess.prototype.kill = function (s) {
+    fs.writeFileSync(${JSON.stringify(givenUp)}, '');
+    setTimeout(() => kill.call(this, s), 1500);
+    return true;
+  };`, `
+  if (process.env.HELPER === '2') holdWhile(() => !fs.existsSync(${JSON.stringify(late)}));
+  const read = fs.readFileSync;
+  fs.readFileSync = (p, ...a) => {
+    if (p === ${JSON.stringify(file)}) holdWhile(() => !fs.existsSync(${JSON.stringify(free)}));
+    return read(p, ...a);
+  };`, async () => {
+    const told: string[][] = [];
+    assert.equal(await startFolderHelpers({ roots: () => [folder], onChange: (h) => told.push(h.map((x) => x.folder)), times: { slowMs: 200, probeMs: 300, startMs: 1000 } }), true);
+    const read = folderFs.promises.readFile(file, 'utf8').catch((e: Error) => e.message);
+    try {
+      await until('the look at the folder being given up', () => fs.existsSync(givenUp));
+      const spare = helpers()[1]!;
+      fs.writeFileSync(late, '');
+      await until('the late helper ending', () => !alive(spare.pid));
+      assert.deepEqual(told, [], 'the folder was never held');
+      assert.equal(await folderFs.promises.readFile(path.join(folder, 'a.txt'), 'utf8'), 'hello');
+    } finally {
+      fs.writeFileSync(free, '');
+    }
+    assert.equal(await read, 'slow');
+  });
+});
+
+test('a helper told to end gets no other call, also when its answer comes first', { timeout: HANG_MS }, async () => {
+  const file = path.join(folder, 'late.txt');
+  fs.writeFileSync(file, 'late');
+  const free = path.join(base, 'free-late');
+  const used = path.join(base, 'used.txt');
+  fs.writeFileSync(used, '');
+  // The word to end it never arrives: as long as the test runs, it is only on its way.
+  await withModule('slow-end', '  cp.ChildProcess.prototype.kill = () => true;', `
+  const read = fs.readFileSync;
+  fs.readFileSync = (p, ...a) => {
+    if (p !== ${JSON.stringify(file)}) return read(p, ...a);
+    holdWhile(() => !fs.existsSync(${JSON.stringify(free)}));
+    fs.appendFileSync(${JSON.stringify(used)}, 'given up ' + process.pid + '\\n');
+    return read(p, ...a);
+  };
+  const stat = fs.statSync;
+  fs.statSync = (p, ...a) => {
+    if (p === ${JSON.stringify(folder)}) fs.appendFileSync(${JSON.stringify(used)}, 'stat ' + process.pid + '\\n');
+    return stat(p, ...a);
+  };`, async () => {
+    assert.equal(await startFolderHelpers({ roots: () => [folder], times: { slowMs: 200, readMs: 400 } }), true);
+    assert.throws(() => folderFs.readFileSync(file), { code: 'ETIMEDOUT' });
+    fs.writeFileSync(free, '');
+    const by = (what: string) => fs.readFileSync(used, 'utf8').split('\n').filter((l) => l.startsWith(`${what} `)).map((l) => l.slice(what.length + 1));
+    await until('its answer', () => by('given up').length === 1);
+    await new Promise((r) => setTimeout(r, 300));
+    // Four at once, more than once: every helper that is free gets one.
+    for (let i = 0; i < 5; i++) await Promise.all(Array.from({ length: 4 }, () => folderFs.promises.stat(folder)));
+    assert.equal(by('stat').length, 20);
+    assert.ok(!by('stat').includes(by('given up')[0]!), 'the one told to end made none of them');
+  });
+});
+
+test('a call ends although the starter says nothing', { timeout: HANG_MS }, async () => {
+  const silence = path.join(base, 'silence');
+  const silent = path.join(base, 'silent');
+  // Held in place by a module of the test, not by a signal: Windows has none that stops a process for a while.
+  await withModule('silent-starter', `
+  setInterval(() => {
+    if (!fs.existsSync(${JSON.stringify(silence)})) return;
+    fs.writeFileSync(${JSON.stringify(silent)}, '');
+    holdWhile(() => fs.existsSync(${JSON.stringify(silence)}));
+  }, 10).unref();`, '', async () => {
+    assert.equal(await startFolderHelpers({ roots: () => [folder], times: { slowMs: 200, readMs: 400, startMs: 1000 } }), true);
+    fs.writeFileSync(silence, '');
+    try {
+      await until('the starter falling silent', () => fs.existsSync(silent));
+      const asked = Date.now();
+      const code = await Promise.race([
+        folderFs.promises.stat(folder).then(() => 'an answer', (e: NodeJS.ErrnoException) => e.code),
+        new Promise((r) => setTimeout(r, WAIT_MS, 'no end')),
+      ]);
+      assert.equal(code, 'ETIMEDOUT');
+      assert.ok(Date.now() - asked >= 1300, 'the starter was given its time first, then the call its own');
+    } finally {
+      fs.rmSync(silence);
+    }
+    await until('calls being answered again', () => folderFs.promises.stat(folder).then((s) => s.isDirectory(), () => false));
+  });
+});
+
+/** Well under the 10 s after which a call gives up on a helper and the core reads the file itself (FOLDER_TIMES.startMs). */
 const FALLBACK_MS = 6000;
 
 test('a starter that ends is started again, by the next call, whether the core waits for it or not', { timeout: HANG_MS }, async () => {
