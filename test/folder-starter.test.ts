@@ -46,6 +46,15 @@ async function until(what: string, ok: () => boolean | Promise<boolean>): Promis
   }
 }
 
+const alive = (pid: number) => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
 /** Several calls at once: more than the two helpers kept waiting can take, so new ones start. */
 const burst = () => Promise.all(Array.from({ length: 4 }, () => folderFs.promises.readFile(path.join(folder, 'a.txt'), 'utf8')));
 
@@ -61,6 +70,9 @@ test('the core starts one process, and that one every helper, at the start and l
   assert.deepEqual([...new Set(helpers().map((h) => h.parent))], [starter.pid], 'every helper is the starter\'s');
 });
 
+/** Well under the 10 s after which a call gives up on a helper and the core reads the file itself (START_MS, folder-worker.ts). */
+const FALLBACK_MS = 6000;
+
 test('a starter that ends is started again, by the next call, whether the core waits for it or not', { timeout: HANG_MS }, async () => {
   assert.equal(await startFolderHelpers({ roots: () => [folder] }), true);
   const calls: [string, () => string | Promise<string>][] = [
@@ -70,8 +82,13 @@ test('a starter that ends is started again, by the next call, whether the core w
   for (const [i, [what, call]] of calls.entries()) {
     const ended = starters()[i]!;
     process.kill(ended.pid, 'SIGKILL');
+    // Once it and its helpers are gone and the worker has seen it: the next call is the one that needs a new starter.
+    await until('the starter ending with its helpers', () => ![ended, ...helpers().filter((h) => h.parent === ended.pid)].some((p) => alive(p.pid)));
+    await new Promise((r) => setTimeout(r, 100));
     await until(`a new starter for ${what}, with helpers`, async () => {
+      const asked = Date.now();
       assert.equal(await call(), 'hello');
+      assert.ok(Date.now() - asked < FALLBACK_MS, `${what} took ${Date.now() - asked} ms: it gave up on a helper instead of starting the starter`);
       const now = starters()[i + 1];
       return !!now && now.parent === process.pid && helpers().some((h) => h.parent === now.pid);
     });
@@ -80,60 +97,138 @@ test('a starter that ends is started again, by the next call, whether the core w
   assert.equal(starters().length, 3);
 });
 
+test('the main thread waits whenever its worker thread starts a process: at the start, and when the starter ended', { timeout: HANG_MS }, async () => {
+  const waits = path.join(base, 'main-thread-waits');
+  const forks = path.join(base, 'forks.txt');
+  fs.writeFileSync(forks, '');
+  // Loaded in both threads of a core of its own: the main one shows while it waits, the worker writes down for each
+  // process it starts whether the main one waited from before the start until after it.
+  const watch = path.join(base, 'watch.mjs');
+  fs.writeFileSync(watch, `import cp from 'node:child_process';
+import fs from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
+import path from 'node:path';
+import { isMainThread } from 'node:worker_threads';
+const waits = ${JSON.stringify(waits)};
+const wait = Atomics.wait;
+if (!isMainThread) {
+  const fork = cp.fork;
+  cp.fork = (...a) => {
+    // The main thread asks for the start and then waits: it may be a moment behind. Less than the 5 s it waits at most.
+    const lock = new Int32Array(new SharedArrayBuffer(4));
+    for (const since = Date.now(); !fs.existsSync(waits) && Date.now() - since < 3000;) wait(lock, 0, 0, 5);
+    const before = fs.existsSync(waits);
+    const child = fork(...a);
+    fs.appendFileSync(${JSON.stringify(forks)}, path.parse(a[0]).name + (before && fs.existsSync(waits) ? ' while the main thread waited' : ' while the main thread ran') + '\\n');
+    return child;
+  };
+  syncBuiltinESMExports();
+} else if (path.basename(process.argv[1] ?? '') === 'waiting-core.ts') {
+  Atomics.wait = (...a) => {
+    fs.writeFileSync(waits, '');
+    try {
+      return wait(...a);
+    } finally {
+      fs.rmSync(waits, { force: true });
+    }
+  };
+}
+`);
+  const core = path.join(base, 'waiting-core.ts');
+  const module = pathToFileURL(path.join(import.meta.dirname, '..', 'src', 'platform', 'folder-fs.ts')).href;
+  const file = JSON.stringify(path.join(folder, 'a.txt'));
+  fs.writeFileSync(core, `import fs from 'node:fs';
+import { folderFs, startFolderHelpers } from ${JSON.stringify(module)};
+// The helpers alone keep no process running.
+setInterval(() => {}, 1000);
+const starters = () => fs.readFileSync(${JSON.stringify(record)}, 'utf8').split('\\n').filter((l) => l.startsWith('folder-starter ')).map((l) => Number(l.split(' ')[1]));
+const pause = () => new Promise((r) => setTimeout(r, 20));
+await startFolderHelpers({ roots: () => [${JSON.stringify(folder)}] });
+for (const call of [() => folderFs.promises.readFile(${file}), () => folderFs.readFileSync(${file})]) {
+  const before = starters();
+  process.kill(before.at(-1)!, 'SIGKILL');
+  while (starters().length === before.length) {
+    await call();
+    await pause();
+  }
+}
+process.exit(0);
+`);
+  const child = spawn(process.execPath, [core], { env: { ...process.env, NODE_OPTIONS: `${process.env.NODE_OPTIONS} --import=${pathToFileURL(watch).href}` }, stdio: ['ignore', 'ignore', 'inherit'], windowsHide: true, timeout: HANG_MS });
+  const code = await new Promise((resolve, reject) => { child.on('error', reject).on('exit', resolve); });
+  // The start, a restart for a call the main thread does not wait for, and one for a call it does.
+  assert.deepEqual(fs.readFileSync(forks, 'utf8').trim().split('\n'), Array(3).fill('folder-starter while the main thread waited'));
+  assert.equal(code, 0);
+});
+
 /** How long a program's output may stay open after the program ended. Held by a helper, it stays open for seconds. */
 const OPEN_MS = 2000;
 const ROUNDS = 10;
 
+interface Program { out: string; ended: number; closed: number }
+function program(command: string, args: string[]): Program {
+  const p: Program = { out: '', ended: 0, closed: 0 };
+  const child = spawn(command, args, { env: { ...process.env, NODE_OPTIONS: '' }, windowsHide: true });
+  child.stdout.on('data', (d: Buffer) => { p.out += d.toString(); });
+  child.on('exit', () => { p.ended = Date.now(); });
+  child.on('close', () => { p.closed = Date.now(); });
+  return p;
+}
+
+/** How many of these programs have output that stays open after they ended; at once when every output is closed. */
+async function stayOpen(programs: Program[]): Promise<number> {
+  await until('every program ending', () => programs.every((p) => p.ended));
+  const open = () => programs.filter((p) => (p.closed || Date.now()) - p.ended > OPEN_MS).length;
+  await until('every output closing, or one staying open', () => open() > 0 || programs.every((p) => p.closed));
+  return open();
+}
+
+test('an output that another process keeps open is counted, and only that one', { timeout: HANG_MS }, async () => {
+  // What a helper did to git: the program ends, and a process that lives on has its output. Detached, or Windows ends it too.
+  const keeps = program(process.execPath, ['-e', `const c = require('node:child_process').spawn(process.execPath, ['-e', 'setTimeout(() => {}, ${HANG_MS})'], { stdio: ['ignore', 'inherit', 'ignore'], detached: true, windowsHide: true });
+require('node:fs').writeSync(1, String(c.pid));
+process.exit(0);`]);
+  try {
+    assert.equal(await stayOpen([keeps, program('git', ['--version'])]), 1);
+    assert.equal(keeps.closed, 0);
+  } finally {
+    await until('the pid of the process that keeps it', () => keeps.out !== '');
+    process.kill(Number(keeps.out), 'SIGKILL');
+  }
+  await until('the output closing with that process', () => keeps.closed > 0);
+});
+
 test('programs started while helpers start end as soon as they have finished', { timeout: HANG_MS }, async () => {
-  const env = { ...process.env, NODE_OPTIONS: '' };
   let ran = 0;
   for (let round = 1; round <= ROUNDS; round++) {
-    const programs: { out: string; ended: number; closed: number }[] = [];
-    const program = () => {
-      const p = { out: '', ended: 0, closed: 0 };
-      programs.push(p);
-      const child = spawn('git', ['--version'], { env, windowsHide: true });
-      child.stdout.on('data', (d: Buffer) => { p.out += d.toString(); });
-      child.on('exit', () => { p.ended = Date.now(); });
-      child.on('close', () => { p.closed = Date.now(); });
-    };
+    const programs: Program[] = [];
+    const git = () => programs.push(program('git', ['--version']));
     fs.writeFileSync(record, '');
     // At Ledung's start: one program after another until the helpers are there.
     let up = false;
     const starting = startFolderHelpers({ roots: () => [folder] }).then((ok) => { up = true; return ok; });
     while (!up && programs.length < 40) {
-      program();
+      git();
       await new Promise((r) => setTimeout(r, 5));
     }
     assert.equal(await starting, true);
     // Later in a run: with the calls that need new helpers.
     const calls = burst();
     for (let i = 0; i < 10; i++) {
-      program();
+      git();
       await new Promise((r) => setTimeout(r, 2));
     }
     await calls;
     await until('a helper started later', () => helpers().length > 2);
-    await until('every program ending', () => programs.every((p) => p.ended));
     // The helpers still run: one that holds a program's output keeps it open now.
-    const open = () => programs.filter((p) => (p.closed || Date.now()) - p.ended > OPEN_MS).length;
-    await until('every output closing, or one staying open', () => open() > 0 || programs.every((p) => p.closed));
-    assert.equal(open(), 0, `round ${round}: the output of ${open()} of ${programs.length} programs stayed open after they ended`);
+    const open = await stayOpen(programs);
+    assert.equal(open, 0, `round ${round}: the output of ${open} of ${programs.length} programs stayed open after they ended`);
     assert.ok(programs.every((p) => p.out.startsWith('git version')));
     ran += programs.length;
     stopFolderHelpers();
   }
   assert.ok(ran >= ROUNDS * 11, `${ran} programs ran`);
 });
-
-const alive = (pid: number) => {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch {
-    return false;
-  }
-};
 
 test('when the core ends in the middle of a large read, the starter and the helpers end too', { timeout: HANG_MS }, async () => {
   const large = path.join(folder, 'large.bin');
