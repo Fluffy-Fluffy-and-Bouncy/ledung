@@ -11,8 +11,8 @@ import { fork, type ChildProcess, type ForkOptions } from 'node:child_process';
 
 /** What the core's worker thread asks for, of the helper with this number. */
 export type StarterCall = { id: number; do: 'start' } | { id: number; do: 'end' } | { id: number; do: 'kill' } | { id: number; do: 'send'; m: unknown };
-/** What it is told: something the helper said, or that it is gone. */
-export type StarterEvent = { id: number; m: unknown } | { id: number; gone: true };
+/** What it is told: that a call was passed on, something the helper said, or that it is gone. */
+export type StarterEvent = { id: number; m: unknown } | { id: number; sent: true } | { id: number; gone: true };
 
 const entry = process.argv[2]!;
 const helpers = new Map<number, ChildProcess>();
@@ -48,7 +48,10 @@ process.on('message', (c: StarterCall) => {
   if (c.do === 'start') return start(c.id);
   const child = helpers.get(c.id);
   if (!child) return tell({ id: c.id, gone: true });
-  if (c.do === 'send') child.send(c.m as object, (e) => { if (e) tell({ id: c.id, gone: true }); });
-  else if (c.do === 'kill') child.kill('SIGKILL');
+  if (c.do === 'send') {
+    child.send(c.m as object, (e) => { if (e) tell({ id: c.id, gone: true }); });
+    // It may have waited here while another helper was started: only from now on is it the folder that takes long.
+    tell({ id: c.id, sent: true });
+  } else if (c.do === 'kill') child.kill('SIGKILL');
   else stop(child);
 });

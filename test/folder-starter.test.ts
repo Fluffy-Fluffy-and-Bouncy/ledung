@@ -9,7 +9,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { folderFs, startFolderHelpers, stopFolderHelpers } from '../src/platform/folder-fs.ts';
+import { FOLDER_TIMES, folderFs, startFolderHelpers, stopFolderHelpers } from '../src/platform/folder-fs.ts';
 import { HANG_MS, WAIT_MS } from './limits.ts';
 import { removeTemp } from './temp.ts';
 
@@ -68,6 +68,58 @@ test('the core starts one process, and that one every helper, at the start and l
   assert.deepEqual(others, []);
   assert.equal(starter.parent, process.pid);
   assert.deepEqual([...new Set(helpers().map((h) => h.parent))], [starter.pid], 'every helper is the starter\'s');
+});
+
+test('a call that waits while the starter starts another helper is not slow: its folder is not looked at', { timeout: HANG_MS }, async () => {
+  const asked = path.join(base, 'asked');
+  const looks = path.join(base, 'looks.txt');
+  fs.writeFileSync(looks, '');
+  // In the starter: the second helper, the spare one, takes 2.5 s to start from when the call below is made. In a
+  // helper: each look at the folder is written down.
+  const slow = path.join(base, 'slow-start.mjs');
+  fs.writeFileSync(slow, `import cp from 'node:child_process';
+import fs from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
+import path from 'node:path';
+const name = path.parse(process.argv[1] ?? '').name;
+const since = (from, ms) => Date.now() - from >= ms;
+if (name === 'folder-starter') {
+  const fork = cp.fork;
+  let n = 0;
+  cp.fork = (...a) => {
+    if (++n === 2) {
+      for (const from = Date.now(); !fs.existsSync(${JSON.stringify(asked)}) && !since(from, ${WAIT_MS}););
+      for (const from = Date.now(); !since(from, 2500););
+    }
+    return fork(...a);
+  };
+} else if (name === 'folder-child') {
+  const open = fs.opendirSync;
+  fs.opendirSync = (p, ...a) => {
+    fs.appendFileSync(${JSON.stringify(looks)}, 'look\\n');
+    return open(p, ...a);
+  };
+}
+syncBuiltinESMExports();
+`);
+  const options = process.env.NODE_OPTIONS;
+  process.env.NODE_OPTIONS = `${options} --import=${pathToFileURL(slow).href}`;
+  try {
+    // With the times Ledung itself uses: a call is slow after a second.
+    assert.equal(await startFolderHelpers({ roots: () => [folder] }), true);
+    fs.writeFileSync(asked, '');
+    const from = Date.now();
+    assert.equal(folderFs.readFileSync(path.join(folder, 'a.txt'), 'utf8'), 'hello');
+    assert.ok(Date.now() - from > FOLDER_TIMES.slowMs, 'the call waited longer than a slow one takes');
+    // A look would be made by the spare helper, as soon as it is there.
+    await until('the spare helper', () => helpers().length === 2);
+    await new Promise((r) => setTimeout(r, 1000));
+    assert.equal(fs.readFileSync(looks, 'utf8'), '');
+    await folderFs.answers(folder);
+    assert.equal(fs.readFileSync(looks, 'utf8'), 'look\n', 'a look is seen when there is one');
+  } finally {
+    process.env.NODE_OPTIONS = options;
+  }
 });
 
 /** Well under the 10 s after which a call gives up on a helper and the core reads the file itself (START_MS, folder-worker.ts). */

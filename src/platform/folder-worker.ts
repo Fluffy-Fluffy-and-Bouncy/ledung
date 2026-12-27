@@ -28,7 +28,7 @@ const MAX_BUSY = 4;
 /** A helper that has not started by now can't be: the call is made in the core instead. */
 const START_MS = 10_000;
 
-interface Helper { id: number; alive: boolean; ready: boolean; answer: ((a: OpAnswer | null) => void) | null; onReady: (() => void)[] }
+interface Helper { id: number; alive: boolean; ready: boolean; sent: (() => void) | null; answer: ((a: OpAnswer | null) => void) | null; onReady: (() => void)[] }
 interface Job { call: FolderCall; reply: (r: FolderReply) => void; at: number; done: boolean; helper: Helper | null }
 
 const idle: Helper[] = [];
@@ -67,6 +67,7 @@ function forkStarter(): void {
     const h = helpers.get(e.id);
     if (!h) return;
     if ('gone' in e) return gone(h);
+    if ('sent' in e) return h.sent?.();
     if (e.m === 'ready') {
       h.ready = true;
       for (const f of h.onReady.splice(0)) f();
@@ -95,7 +96,7 @@ function gone(h: Helper): void {
 }
 
 function startHelper(): Helper {
-  const h: Helper = { id: nextHelper++, alive: true, ready: false, answer: null, onReady: [] };
+  const h: Helper = { id: nextHelper++, alive: true, ready: false, sent: null, answer: null, onReady: [] };
   helpers.set(h.id, h);
   if (starter) tell({ id: h.id, do: 'start' });
   else if (!asking) {
@@ -119,17 +120,27 @@ function putBack(h: Helper): void {
 // a hundred times as long as a call.
 setInterval(() => { while (idle.length > SPARE) tell({ id: idle.shift()!.id, do: 'end' }); }, TRIM_MS).unref();
 
-/** One call in one helper; `started` once it is really asked. Null: the helper could not start, or ended. */
+/** One call in one helper; `started` once the helper has it: the starter may be busy starting another. Null: the helper could not start, or ended. */
 function ask(h: Helper, op: Op, args: unknown[], started: () => void, done: (a: OpAnswer | null) => void): void {
   let over = false;
+  let unsent: NodeJS.Timeout | undefined;
   const finish = (a: OpAnswer | null) => {
     if (over) return;
     over = true;
+    h.sent = null;
+    clearTimeout(unsent);
     done(a);
   };
   h.answer = finish;
   const send = () => {
-    started();
+    const sent = () => {
+      h.sent = null;
+      clearTimeout(unsent);
+      started();
+    };
+    h.sent = sent;
+    // A starter that says nothing for so long doesn't answer itself: the call's own limits must still end it.
+    unsent = setTimeout(sent, START_MS);
     tell({ id: h.id, do: 'send', m: { op, args } });
   };
   if (h.ready) return send();
