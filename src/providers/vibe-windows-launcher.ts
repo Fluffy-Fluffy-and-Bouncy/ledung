@@ -198,18 +198,18 @@ static class Walls {
   // ---- The rules of one project folder, in a folder of their own under rules: "paths" says what they are on, and there
   // is a file for each session that uses them, with its process.
   class Record {
-    public string Dir, Sid; public List<string> Opened = new List<string>(), Paths = new List<string>();
+    public string Dir, Sid; /** Whether the last start got all of its rules set. */ public bool Whole; public List<string> Opened = new List<string>(), Paths = new List<string>();
     public Record(string dir) {
       Dir = dir; var f = Path.Combine(dir, "paths"); if (!File.Exists(f)) return;
       foreach (var l in File.ReadAllLines(f, Encoding.UTF8)) {
         var i = l.IndexOf('\t'); if (i < 0) continue; string k = l.Substring(0, i), v = l.Substring(i + 1);
-        if (k == "sid") Sid = v; else if (k == "open") Opened.Add(v); else if (k == "path") Paths.Add(v);
+        if (k == "sid") Sid = v; else if (k == "open") Opened.Add(v); else if (k == "path") Paths.Add(v); else if (k == "whole") Whole = true;
       }
     }
     public void Save() {
       Directory.CreateDirectory(Dir); var f = Path.Combine(Dir, "paths"); var t = f + ".new";
       using (var s = new FileStream(t, FileMode.Create)) {
-        var b = Encoding.UTF8.GetBytes("sid\t" + Sid + "\n" + string.Concat(Opened.Select(o => "open\t" + o + "\n")) + string.Concat(Paths.Distinct().Select(o => "path\t" + o + "\n")));
+        var b = Encoding.UTF8.GetBytes("sid\t" + Sid + "\n" + (Whole ? "whole\t\n" : "") + string.Concat(Opened.Select(o => "open\t" + o + "\n")) + string.Concat(Paths.Distinct().Select(o => "path\t" + o + "\n")));
         s.Write(b, 0, b.Length); s.Flush(true);
       }
       if (!MoveFileEx(t, f, 9)) throw new Win32Exception();
@@ -246,8 +246,8 @@ static class Walls {
         // Without the low label no other session can write here, so the rules that kept them out go as well.
         Change(p, new string[0], a => SidOf(a) == Sid || o != null && (SidOf(a) == common || others.Any(r => SidOf(a) == r.Sid && Same(a, RuleOf("foreign", p, r.Sid))) || o[2] == "-" && IsOwners(a)), o == null ? null : o[1] == "-" ? "" : o[1]);
         // Windows changes what is in a folder before the folder itself: one without our rules can still have files with them,
-        // from a start that was cut off. Written again as it is, it gives them its own.
-        if (clean && IsFolder(p) && !IsLink(p)) Write(p, Read(p, 4), Label(p));
+        // from a start that was cut off. Written again as it is, it gives them its own; one this user can't write never gave them any.
+        if (!Whole && clean && IsFolder(p) && !IsLink(p)) try { Write(p, Read(p, 4), Label(p)); } catch (Win32Exception e) { if (e.NativeErrorCode != 5) throw; }
         if (o == null) continue;
         // Also those on files in here that have rules of their own; not in a folder the other session writes in itself.
         foreach (var r in others.Where(r => !r.Roots().Any(m => Within(p, m)))) foreach (var x in r.Paths.Select(x => x.Split('\t')).Where(x => Within(x[1], p) && !r.Roots().Any(m => Within(x[1], m))))
@@ -301,7 +301,7 @@ static class Walls {
         if (o[1] != ':' || !TakesRules(o)) throw new Exception(o + " is on a disk without access rules (it is not NTFS), so nothing can be closed there");
         // Taken for how the person had it, another Ledung's rules would be put back here for good once both have ended.
         if (There(o) && !known.Contains(o, StringComparer.OrdinalIgnoreCase) && (Label(o) == LOW || Label(o) == LOW_HERE) && (Has(o, OWNER) || Has(o, OWNER_HERE)))
-          throw new Exception("another Ledung on this PC, with a data folder of its own, runs a session of this kind in " + o + ", or left its access rules there. End that session, or start that Ledung once, which puts them back");
+          throw new Exception("another Ledung on this PC, with a data folder of its own, runs a session of this kind in " + o + ", or left its access rules there. End that session, or start that Ledung once, which puts them back. If that Ledung is gone, this lets a session start here again: icacls \"" + o + "\" /setintegritylevel \"(OI)(CI)M\"");
       }
       foreach (var o in p.Of("denied")) if (There(o) && !TakesRules(o)) throw new Exception(o + " is to stay unread and is on a disk without access rules (it is not NTFS), where nothing here can keep it so");
       Directory.CreateDirectory(p.Rules);
@@ -331,7 +331,7 @@ static class Walls {
       rec.On(foreign);
       foreach (var kind in searched ? new[] { "closed", "denied" } : new[] { "closed", "denied", "low" }) foreach (var f in Apart(p.Of(kind).ToList(), new string[0])) p.Ops.Add(new[] { kind, f });
       foreach (var kind in new[] { "closed", "denied", "keep", "sealed", "link", "low" }) rec.On(p.Of(kind));
-      rec.Save();
+      rec.Whole = false; rec.Save();
       // What is closed first, so that nothing is open in between; the folders themselves last.
       foreach (var kind in new[] { "denied", "closed", "keep", "sealed", "link" }) foreach (var f in p.Of(kind)) set.Add(f, null, RuleOf(kind, f, p.Sid));
       foreach (var f in foreign) set.Add(f, null, RuleOf("foreign", f, p.Sid));
@@ -352,7 +352,8 @@ static class Walls {
       var left = new List<string>();
       foreach (var f in p.Of("low").Distinct(StringComparer.OrdinalIgnoreCase)) try { if (There(f)) Change(f, new[] { RuleOf("low", f, p.Sid) }, null, null); } catch { left.Add(f); }
       // One without its rule has nothing to be put back either.
-      if (left.Count > 0) { rec.Paths.RemoveAll(l => left.Contains(l.Split('\t')[1], StringComparer.OrdinalIgnoreCase) && !HasRule(l.Split('\t')[1], p.Sid)); rec.Save(); }
+      if (left.Count > 0) rec.Paths.RemoveAll(l => left.Contains(l.Split('\t')[1], StringComparer.OrdinalIgnoreCase) && !HasRule(l.Split('\t')[1], p.Sid));
+      rec.Whole = true; rec.Save();
       return left;
     });
   }

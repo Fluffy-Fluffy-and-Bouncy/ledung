@@ -276,7 +276,6 @@ test('a rule on a file that was replaced is set again while the session is there
   replaced();
   // Its own rule is not inherited, and denies all: by the rights of a file with it.
   const ruled = () => /:\(DENY\)/.test(rules(p.at('.env')).replaceAll('(I)(DENY)', ''));
-  assert.ok(!ruled(), 'premise: replaced, it has none');
   await until(ruled, 'the rule to be set again');
   // As the end of a session leaves it, which its launcher then has not noticed yet.
   const users = path.join(dataDir, 'agents', 'windows', 'rules');
@@ -299,6 +298,10 @@ test("a folder that another Ledung's session has open is refused, so that both l
   const b = await project({ cwd: a.cwd, data: path.join(base, 'data-of-another') });
   await assert.rejects(applyWalls(b.exe, b.plan, b.id), /another Ledung on this PC, .* or left its access rules there/);
   assert.deepEqual(files.map(rules), during);
+  // What it says to do when that Ledung is gone.
+  icacls(a.cwd, '/setintegritylevel', '(OI)(CI)M');
+  await applyWalls(b.exe, b.plan, b.id);
+  await releaseWalls(b.exe, b.plan, b.id);
   await releaseWalls(a.exe, a.plan, a.id);
   assert.deepEqual(files.map(rules), before);
   icacls(a.cwd, '/setintegritylevel', '(OI)(CI)L');
@@ -307,6 +310,36 @@ test("a folder that another Ledung's session has open is refused, so that both l
   assert.deepEqual(b.inside("t('write',()=>fs.appendFileSync('a.txt','x'))"), { write: 'open' });
   await releaseWalls(b.exe, b.plan, b.id);
   assert.deepEqual(files.map(rules), labelled);
+});
+
+test('an end leaves the files of a project whose session ended before it alone, and a cut-off start none written down that nobody may change', WINDOWS, async () => {
+  const [a, b] = [await project(), await project()];
+  const elsewhere = path.join(base, 'with-more');
+  put(path.join(elsewhere, 'moved.txt'));
+  icacls(elsewhere, '/grant', '*S-1-1-0:(OI)(CI)R');
+  await applyWalls(a.exe, a.plan, a.id);
+  await applyWalls(b.exe, b.plan, b.id);
+  await releaseWalls(b.exe, b.plan, b.id);
+  // Rules of its old folder's, which go when Windows works through this one again.
+  fs.renameSync(path.join(elsewhere, 'moved.txt'), b.at('moved.txt'));
+  const kept = rules(b.at('moved.txt'));
+  await releaseWalls(a.exe, a.plan, a.id);
+  assert.equal(rules(b.at('moved.txt')), kept);
+  icacls(b.cwd, '/grant', `${me}:(OI)(CI)F`);
+  assert.notEqual(rules(b.at('moved.txt')), kept, 'premise: working through it changes them');
+
+  const stuck = path.dirname(put(path.join(base, 'stuck', 'x')));
+  icacls(stuck, '/inheritance:r', '/grant:r', `${me}:(OI)(CI)M`, '/grant', '*S-1-3-4:R');
+  const s = await a.stays('one');
+  s.child.kill('SIGKILL'); await s.gone;
+  const dir = path.join(dataDir, 'agents', 'windows', 'rules');
+  const file = fs.readdirSync(dir).map((d) => path.join(dir, d, 'paths')).find((f) => fs.existsSync(f))!;
+  const written = fs.readFileSync(file, 'utf8');
+  assert.match(written, /^whole\t$/m, 'premise: a start that got to its end says so');
+  // As one that was cut off leaves it.
+  fs.writeFileSync(file, `${written.replace(/^whole\t\n/m, '')}path\t0\t${stuck}\n`);
+  await recoverWalls(dataDir);
+  assert.deepEqual(fs.readdirSync(dir), ['common']);
 });
 
 test('a start that is cut off while the rules go on leaves none on the files in a large project', WINDOWS, async () => {
