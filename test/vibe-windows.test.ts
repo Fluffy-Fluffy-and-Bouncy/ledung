@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
-import { applyWalls, appearedNote, checkWindowsWalls, lowFolders, openDisks, openPlacesNote, ownPipe, programsInside, recoverWalls, releaseWalls, vibeShell, vibeWindowsEnv, vibeWindowsHook, VIBE_PROJECT_MAX, type VibeShell, wallsProgram, windowsWalled, windowsWrites, writeWindowsPlan } from '../src/providers/vibe-windows.ts';
+import { applyWalls, appearedNote, checkWindowsWalls, lowFolders, openDisks, openPlacesNote, OtherProjectRuns, ownPipe, programsInside, recoverWalls, releaseWalls, vibeShell, vibeWindowsEnv, vibeWindowsHook, VIBE_PROJECT_MAX, type VibeShell, wallsProgram, windowsWalled, windowsWrites, writeWindowsPlan } from '../src/providers/vibe-windows.ts';
 import { vibeWrites } from '../src/providers/vibe-writes.ts';
 import { VIBE_HOOK_FAILED } from '../src/providers/vibe.ts';
 import { writeHookState } from '../src/providers/codex-hook.ts';
@@ -44,7 +44,7 @@ const NODE_ONLY: VibeShell = { kind: 'powershell', path: [path.dirname(process.e
 
 let n = 0;
 /** A project with its plan, as a session's start makes it. */
-async function project(o: { cwd?: string; denied?: string[]; named?: string[]; low?: string[]; data?: string; fixed?: string[] } = {}) {
+async function project(o: { cwd?: string; denied?: string[]; named?: string[]; low?: string[]; data?: string; fixed?: string[]; alone?: 'pc' | 'data' } = {}) {
   const dataDir = o.data ?? path.join(base, 'data');
   onlyOwnHome(base, o.low);
   const cwd = o.cwd ?? path.join(base, `p${n}`);
@@ -59,7 +59,7 @@ async function project(o: { cwd?: string; denied?: string[]; named?: string[]; l
   const plan = path.join(dataDir, 'agents', 'sessions', id, 'walls.plan');
   const exe = await wallsProgram(dataDir);
   const write = async () => writeWindowsPlan(plan, {
-    dataDir, cwd, writes: await vibeWrites({ cwd, named: o.named, home: path.join(base, 'person') }), denied: (o.denied ?? []).map((f) => path.resolve(cwd, f)), home, commandsHome: own('homes'), temp: own('temp'), stateFile, readable: [process.execPath], fixed: o.fixed ?? [], low: o.low ?? [],
+    dataDir, cwd, writes: await vibeWrites({ cwd, named: o.named, home: path.join(base, 'person') }), denied: (o.denied ?? []).map((f) => path.resolve(cwd, f)), home, commandsHome: own('homes'), temp: own('temp'), stateFile, readable: [process.execPath], fixed: o.fixed ?? [], low: o.low ?? [], alone: o.alone,
   });
   const made = await write();
   const env = vibeWindowsEnv({ home, commandsHome: own('homes'), temp: own('temp'), stateFile, shell: NODE_ONLY });
@@ -265,6 +265,25 @@ test("a session can't act as a program of another project's session, which has t
   victim.child.kill('SIGKILL'); await victim.gone;
   await releaseWalls(a.exe, a.plan, a.id);
   await recoverWalls(dataDir);
+});
+
+test('one project at a time: a session in a second one is refused while one runs in another, also of another Ledung; the same project takes more', WINDOWS, async () => {
+  const [a, b] = [await project({ alone: 'data' }), await project({ alone: 'data' })];
+  const before = rules(b.cwd);
+  const [first, more] = [await a.stays('one'), await (await project({ cwd: a.cwd, alone: 'data' })).stays('two')];
+  assert.ok(alive(first.pid) && alive(more.pid), 'two in one project');
+  const refused = async (p: typeof a) => { const e = await applyWalls(p.exe, p.plan, p.id).then(() => null, (x: Error) => x); assert.ok(e instanceof OtherProjectRuns, String(e)); return e.message; };
+  assert.ok((await refused(b)).includes(`in another project, in ${a.cwd}. On Windows only one project at a time`));
+  assert.equal(rules(b.cwd), before, 'and has set no rule');
+  // Of another Ledung, by what its programs carry: this one's rules folder says nothing of them.
+  const c = await project({ data: path.join(base, 'data-of-a-fourth'), alone: 'pc' });
+  assert.match(await refused(c), /of another Ledung on this PC/);
+  for (const s of [first, more]) { s.child.kill('SIGKILL'); await s.gone; }
+  // No end put anything back yet: a session that is gone does not count.
+  await applyWalls(b.exe, b.plan, b.id);
+  assert.deepEqual(b.inside("t('write',()=>fs.writeFileSync('x','x'))"), { write: 'open' });
+  await releaseWalls(b.exe, b.plan, b.id);
+  assert.equal(rules(b.cwd), before);
 });
 
 test("a session can't hold up its own end, nor another's: the lock is closed to it, and to another Ledung's", WINDOWS, async () => {

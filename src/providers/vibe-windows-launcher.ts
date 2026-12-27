@@ -29,14 +29,19 @@ static class Walls {
   const string OWNER = "(A;OICI;RCWD;;;OW)", OWNER_HERE = "(A;;RCWD;;;OW)";
   static bool IsOwners(string ace) { return Same(ace, OWNER) || Same(ace, OWNER_HERE); }
 
+  /** Carried by every session's programs, of every Ledung on this computer, beside their own identities. */
+  const string MARK = "S-1-5-21-848848848-848848848-848848848-848";
+  /** Another project's session runs: in this folder, "" when it is another Ledung's. */
+  class Busy : Exception { public Busy(string folder) : base(folder) { } }
+
   // ---- The plan: one "key<tab>value" per line, written by Ledung.
   class Plan {
-    public string Sid, Common, Session, Rules;
+    public string Sid, Common, Session, Rules, /** "pc" or "data": refuse while another project has a session, on this computer or of this data folder. */ Alone;
     public List<string[]> Ops = new List<string[]>();
     public Plan(string file) {
       foreach (var l in File.ReadAllLines(file, Encoding.UTF8)) {
         var i = l.IndexOf('\t'); if (i < 0) continue; string k = l.Substring(0, i), v = l.Substring(i + 1);
-        if (k == "sid") Sid = v; else if (k == "common") Common = v; else if (k == "session") Session = v; else if (k == "rules") Rules = v; else Ops.Add(new[] { k, v });
+        if (k == "sid") Sid = v; else if (k == "common") Common = v; else if (k == "session") Session = v; else if (k == "rules") Rules = v; else if (k == "alone") Alone = v; else Ops.Add(new[] { k, v });
       }
       if (Sid == null || Common == null || Session == null || Rules == null) throw new Exception("the plan is not complete");
     }
@@ -332,6 +337,15 @@ static class Walls {
     return Locked(rules, () => {
       File.WriteAllText(Path.Combine(rules, "common"), p.Common);
       foreach (var other in Records(rules)) if (!other.Used()) other.Undo();
+      // A Git Bash program gives itself rules that let in all of the user's programs, whatever its token says, so a session of
+      // another project could act with its rights. Hence one project at a time.
+      if (p.Alone != null) {
+        var busy = Records(rules).FirstOrDefault(r => r.Sid != p.Sid && r.Used()); if (busy != null) throw new Busy(busy.Roots().FirstOrDefault() ?? "");
+        if (p.Alone == "pc") foreach (var q in Process.GetProcesses()) using (q) {
+          var h = OpenProcess(0x1000, false, q.Id); if (h == IntPtr.Zero) continue;
+          try { var s = Held(h); if (s.Contains(MARK) && !s.Contains(p.Sid) && WaitForSingleObject(h, 0) != 0) throw new Busy(""); } finally { CloseHandle(h); }
+        }
+      }
       foreach (var o in p.Of("open").Concat(p.Of("openhere")).Concat(p.Of("denied"))) if (GetDriveType(o.Substring(0, 3)) == 4) throw new Exception(o + " is on another computer, where rules set here stop nothing");
       var known = Records(rules).SelectMany(r => r.Roots()).ToList();
       foreach (var o in p.Of("open").Concat(p.Of("openhere"))) {
@@ -456,7 +470,7 @@ static class Walls {
       list.Add(new SA { Sid = g.Sid });
     }
     var me = WindowsIdentity.GetCurrent().User.Value;
-    foreach (var s in new[] { me, p.Sid, p.Common, p.Session, "S-1-5-12" }) list.Add(new SA { Sid = SidPtr(s) });
+    foreach (var s in new[] { me, p.Sid, p.Common, p.Session, MARK, "S-1-5-12" }) list.Add(new SA { Sid = SidPtr(s) });
     var admins = new[] { new SA { Sid = SidPtr("S-1-5-32-544") } };
     Ok(CreateRestrictedToken(own, 1, 1, admins, 0, IntPtr.Zero, list.Count, list.ToArray(), out made), "restricting its rights");
     var low = new SA { Sid = SidPtr("S-1-16-4096"), Attr = 0x20 }; Ok(SetTokenInformation(made, 25, ref low, Marshal.SizeOf(low)), "lowering its level");
@@ -511,20 +525,20 @@ static class Walls {
       found = 0;
       foreach (var q in Process.GetProcesses()) using (q) {
         var h = OpenProcess(0x101001, false, q.Id); if (h == IntPtr.Zero) continue;
-        try { if (Carries(h, session) && WaitForSingleObject(h, 0) == 0x102) { found++; TerminateProcess(h, 1); WaitForSingleObject(h, 2000); } } finally { CloseHandle(h); }
+        try { if (Held(h).Contains(session) && WaitForSingleObject(h, 0) == 0x102) { found++; TerminateProcess(h, 1); WaitForSingleObject(h, 2000); } } finally { CloseHandle(h); }
       }
     }
   }
-  static bool Carries(IntPtr process, string sid) {
-    IntPtr t; int n; if (!OpenProcessToken(process, 8, out t)) return false;
+  /** The identities a program's restricted token is held to; none for every other program. */
+  static List<string> Held(IntPtr process) {
+    var l = new List<string>(); IntPtr t; int n; if (!OpenProcessToken(process, 8, out t)) return l;
     try {
-      // The identities a restricted token is held to; none for every other program.
-      GetTokenInformation(t, 11, IntPtr.Zero, 0, out n); if (n < 8) return false;
+      GetTokenInformation(t, 11, IntPtr.Zero, 0, out n); if (n < 8) return l;
       var b = Marshal.AllocHGlobal(n);
       try {
-        if (!GetTokenInformation(t, 11, b, n, out n)) return false;
-        for (int i = 0, c = Marshal.ReadInt32(b), size = Marshal.SizeOf(typeof(SA)); i < c; i++) if (new SecurityIdentifier(Marshal.ReadIntPtr(b, IntPtr.Size + i * size)).Value == sid) return true;
-        return false;
+        if (!GetTokenInformation(t, 11, b, n, out n)) return l;
+        for (int i = 0, c = Marshal.ReadInt32(b), size = Marshal.SizeOf(typeof(SA)); i < c; i++) l.Add(new SecurityIdentifier(Marshal.ReadIntPtr(b, IntPtr.Size + i * size)).Value);
+        return l;
       } finally { Marshal.FreeHGlobal(b); }
     } finally { CloseHandle(t); }
   }
@@ -547,7 +561,8 @@ static class Walls {
       int at = Array.IndexOf(a, "--"); var command = at < 0 ? new string[0] : a.Skip(at + 1).ToArray();
       switch (a[0]) {
         // Only here: what "run" prints is the agent's.
-        case "apply": foreach (var f in Apply(new Plan(a[1]), a[2], int.Parse(a[3]))) Say(f); return 0;
+        // One that is just ending is waited for.
+        case "apply": for (int round = 0; ; round++) try { foreach (var f in Apply(new Plan(a[1]), a[2], int.Parse(a[3]))) Say(f); return 0; } catch (Busy) { if (round == 10) throw; Thread.Sleep(500); }
         case "disks": foreach (var d in OpenDisks(a.Length > 1 ? a.Skip(1).ToArray() : Environment.GetLogicalDrives())) Say(d); return 0;
         case "release": Release(new Plan(a[1]), a[2]); return 0;
         case "recover": Recover(a[1]); return 0;
@@ -558,6 +573,7 @@ static class Walls {
           try { return Run(p, command, () => Again(p, a[2])); } finally { Release(p, a[2]); }
       }
       throw new Exception("unknown: " + a[0]);
+    } catch (Busy e) { Console.Error.WriteLine("BUSY\t" + e.Message); return 96;
     } catch (Exception e) { Console.Error.WriteLine("Ledung's walls for this session: " + e.Message); return 97; }
   }
 

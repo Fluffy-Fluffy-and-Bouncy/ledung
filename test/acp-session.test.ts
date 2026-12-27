@@ -1,7 +1,7 @@
 // A Mistral Vibe session from end to end (issue #844): the real manager, session, store, session host, hook, tool relay
 // and, on macOS, the real sandbox; only Vibe itself is the stand-in of test/fixtures/fake-acp.mjs. What is refused is
 // tried on every system; a session that runs is macOS's and Windows' (issue #848), each with its own walls.
-import { after, test } from 'node:test';
+import { after, afterEach, test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -60,6 +60,13 @@ if (WINDOWS) process.env.CLAUDE_CODE_GIT_BASH_PATH = smallGit(path.join(base, 'g
 // What is connected to this computer is not looked at: a start is told of these instead.
 const connected: { disk: string; format: string | null }[] = [];
 (Session.prototype as unknown as { acpOpenDisks: () => Promise<typeof connected> }).acpOpenDisks = async () => connected;
+// Tests of the walls run beside this file, with sessions of their own: only those of this one's data folder count.
+(Session.prototype as unknown as { acpAlone: () => string }).acpAlone = () => 'data';
+// One project at a time has sessions on Windows, and each test has a project of its own.
+if (process.platform === 'win32') afterEach(async () => {
+  const last = new Map(made.map((m) => [m.store, m.manager]));
+  await Promise.all([...last].flatMap(([store, manager]) => store.listSessions().filter((s) => s.status !== 'ended').map((s) => manager.stop(s.id).catch(() => {}))));
+});
 let n = 0;
 
 /** A Ledung with one project, `shop`; `vibe` is the config's block. `again` is the next Ledung on the same data. */
@@ -733,6 +740,19 @@ test('on Windows, a Ledung that starts after a crash puts back the rules, and an
   assert.deepEqual(await l.again().attachRunningHosts(), []);
   assert.match(events(l.store, s.id), /appeared in this project while this session ran: `\.codex`/);
   await until(() => rules().join() === before.join(), 'the next Ledung to put them back');
+});
+
+test('on Windows, a session in a second project is refused in plain words while one runs in another, and starts once that has ended', ONLY_WINDOWS, async () => {
+  const [one, two] = [ledung(), ledung()];
+  const s = await start(one.manager, 'hello');
+  await idle(one.store, s.id);
+  const other = await start(two.manager, 'hello');
+  const info = await until(() => (two.store.getSession(other.id)?.status === 'ended' ? two.store.getSession(other.id) : null), 'the refusal', two.store, other.id);
+  assert.match(info.endReason ?? '', /A Mistral Vibe session is running in another project, in .*shop\. On Windows only one project at a time .* End it there, then start a new one here\./);
+  assert.equal(one.store.getSession(s.id)?.status, 'idle', 'the one that runs is left alone');
+  await one.manager.stop(s.id);
+  const next = await start(two.manager, 'AND NOW');
+  await until(() => texts(two.store, next.id).some((t) => t.includes('AND NOW')), 'the answer', two.store, next.id);
 });
 
 test('on Windows, a start is refused in plain words when its walls do not hold or its home is too deep, and leaves no rule', ONLY_WINDOWS, async () => {

@@ -34,7 +34,7 @@ import { checkVibeWalls, findVibe, inGitHistory, VIBE_WALLS_NOTE, vibeEnv, vibeF
 import { spellings } from '../providers/vibe-hook.ts';
 import { vibeFixed } from '../providers/vibe-fixed.ts';
 import { VIBE_WRITES_TOLD, vibeWrites } from '../providers/vibe-writes.ts';
-import { appearedNote, applyWalls, checkWindowsWalls, lowFolders, openDisks, openPlacesNote, ownPipe, programsInside, releaseWalls, VIBE_HOME_MAX, VIBE_WINDOWS_NOTE, VIBE_WINDOWS_TOLD, type VibeShell, vibeShell, vibeWindowsEnv, vibeWindowsHook, vibeWindowsSignIn, wallsProgram, windowsWalled, writeWindowsPlan } from '../providers/vibe-windows.ts';
+import { appearedNote, applyWalls, checkWindowsWalls, lowFolders, openDisks, openPlacesNote, OtherProjectRuns, ownPipe, programsInside, releaseWalls, VIBE_HOME_MAX, VIBE_WINDOWS_NOTE, VIBE_WINDOWS_TOLD, type VibeShell, vibeShell, vibeWindowsEnv, vibeWindowsHook, vibeWindowsSignIn, wallsProgram, windowsWalled, writeWindowsPlan } from '../providers/vibe-windows.ts';
 import type { LedungToolSet } from '../providers/tools.ts';
 import {
   buildDelivery, CLEAR_NOTE_SOURCE, COMPACT_ALERT_MINUTES, compactCommand, compactRequester, isClear, isCompact, isRestart, parseClear, promptContextLine,
@@ -2156,7 +2156,7 @@ export class Session {
     try {
       plan = writeWindowsPlan(this.acpFile('walls.plan'), {
         dataDir, cwd: this.runner.cwd, writes, denied, home, commandsHome: this.acpCommandsHome(), temp: this.acpTemp(), stateFile: this.hookStateFile(),
-        readable: [appDir(), process.execPath], low: lowFolders(os.homedir()),
+        readable: [appDir(), process.execPath], low: lowFolders(os.homedir()), alone: this.acpAlone(),
         fixed: [program, ...(fs.existsSync(path.join(install, 'pyvenv.cfg')) ? [install] : []), process.execPath, ...programsInside(this.runner.cwd, this.vibe?.programs?.() ?? []), ...(nativeWithin(appDir(), this.runner.cwd) ? [] : [appDir()])],
       });
     } catch (e) {
@@ -2175,6 +2175,7 @@ export class Session {
       await checkWindowsWalls({ exe, plan: this.acpFile('walls.plan'), canary: canaryFile(dataDir), secrets: found.paths.slice(0, 5), folder: vibeFolder(home), outside: os.homedir(), open: this.runner.cwd, closed: plan.closed, low: plan.low.filter((d) => !left.includes(d)), hookCommand, shell, env, cwd: this.runner.cwd });
     } catch (e) {
       await this.acpEnded();
+      if (e instanceof OtherProjectRuns) throw e;
       throw new Error(`Ledung could not put up what keeps this ${agent.name} session in bounds (${(e as Error).message}), so the session did not start.`);
     }
     if (!this.resume) this.record('event', { text: VIBE_WINDOWS_NOTE });
@@ -2183,6 +2184,11 @@ export class Session {
     const git = shell.path.map((d) => path.join(d, 'git.exe')).find((f) => fs.existsSync(f));
     if (git) this.acpGitHistory(agent, { wall: (c, a) => windowsWalled(exe, this.acpFile('walls.plan'), null, c, a), git, env, files: found.paths });
     this.update({ claudeProgram: null, effort: null });
+  }
+
+  /** Where another project may have no session at the same time; apart as tests run beside others that have one. */
+  private acpAlone(): 'pc' | 'data' {
+    return 'pc';
   }
 
   /** The connected disks nothing can be closed on; apart so that a test never looks at this computer's own. */

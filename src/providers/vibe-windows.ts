@@ -272,6 +272,8 @@ export interface WindowsWalls {
   fixed: readonly string[];
   /** Folders outside the project that Windows opens to such programs (lowFolders). */
   low: readonly string[];
+  /** Refused while another project has a session: anywhere on this computer, or one of this data folder. Left out by tests of the rules alone. */
+  alone?: 'pc' | 'data';
 }
 
 const within = (outer: string, inner: string) => nativeWithin(outer, inner);
@@ -363,7 +365,7 @@ export function writeWindowsPlan(file: string, w: WindowsWalls): { missing: stri
   // As a folder above a closed file: in one with rules of its own, an unread file could else be replaced or moved away.
   const above = denied.filter((p) => folderFs.existsSync(p)).flatMap((p) => foldersAbove(p).filter((d) => writes.open.some((o) => within(o, d))));
   const plan: Record<string, readonly string[]> = {
-    sid: [ids.sid], common: [ids.common], session: [ids.session], rules: [own(w.dataDir, 'rules', short(root))],
+    sid: [ids.sid], common: [ids.common], session: [ids.session], rules: [own(w.dataDir, 'rules', short(root))], alone: w.alone ? [w.alone] : [],
     open: writes.open, openhere: writes.here, closed: writes.closed, sealed: writes.sealed, keep: [...new Set([...writes.keep, ...above])], link: writes.links, denied, low,
     // Ledung's data folder can't be read, but for what the hook and the tools' relay need. These rules stay: they are on
     // Ledung's own folders, and stop nobody but Vibe.
@@ -384,9 +386,24 @@ export const windowsWalled = (exe: string, plan: string, session: string | null,
 
 const lines = (s: string) => s.split('\n').map((l) => l.trimEnd()).filter(Boolean);
 
+/**
+ * Another project has a Vibe session. One at a time (docs/decisions.md, 2026-12-27): the programs of Git Bash let in all of
+ * the same user's, so a session of one project could act with the rights of another's.
+ */
+export class OtherProjectRuns extends Error {
+  constructor(folder: string) {
+    super(`A Mistral Vibe session is running ${folder ? `in another project, in ${folder}` : 'in another project, of another Ledung on this PC'}. On Windows only one project at a time can have Vibe sessions, because one could otherwise act with the rights of the other. End it there, then start a new one here.`);
+  }
+}
+
 /** Sets the plan's rules, for this Ledung until the session itself takes them over. Gives what in the low folders stays open. */
 export async function applyWalls(exe: string, plan: string, session: string): Promise<string[]> {
-  return lines(await output(exe, ['apply', plan, session, String(process.pid)], { timeoutMs: 10 * 60_000 }));
+  try {
+    return lines(await output(exe, ['apply', plan, session, String(process.pid)], { timeoutMs: 10 * 60_000 }));
+  } catch (e) {
+    const busy = /^BUSY(?:\t(.*))?$/.exec((e as Error).message);
+    throw busy ? new OtherProjectRuns(busy[1] ?? '') : e;
+  }
 }
 
 /** The disks where no access rule can close anything, of those given or of all that have a letter now. */
@@ -456,7 +473,7 @@ export function shellCommand(shell: VibeShell, env: Record<string, string>, comm
 }
 
 /** What the transcript says at a start on Windows. */
-export const VIBE_WINDOWS_NOTE = "Vibe runs in a program of Ledung's that Windows gives fewer rights, which keeps Ledung's data folder, your sign-in files and this project's sensitive files unread. It writes only in this project, in the parts of its git data a commit needs and in folders of its own, also when you press Allow. Windows opens a few folders in your home folder to every such program (`AppData\\LocalLow`, `Favorites` and Internet Explorer's `Low` folders): Ledung closes those while the session runs. Still open outside the project are `HKEY_CURRENT_USER\\Software\\AppDataLow` and Internet Explorer's `LowRegistry` in the registry, folders that another program opened that way, disks without access rules (most USB sticks and memory cards) and shared folders on other computers. Ledung names the drives of that kind that are connected at a start. In the project, the settings and hooks of Claude Code, Codex and git that are there at the start are closed. Those that are not there yet are not: a command can make them, and Claude Code, Codex or git then obeys them. Ledung names those that appeared when the session ends; look at them before you work in the project meanwhile. Those of a git repository it makes itself are not protected either, whether in a new folder or in one that was already there: look before you use git in it. Nor is one it puts inside the git data of a submodule that is checked out: before `git fetch`, `git pull` or `git submodule update`, open `.gitmodules` and look for a submodule you don't know; `git status`, `git diff` and the session's commits may show nothing of it. While the session runs, Ledung has rules of its own on the project's files and those folders, and puts them back when it ends. It asks Ledung before it changes a file, runs a command or opens a page, and a sensitive command is held before Vibe asks. Commands it runs can read Vibe's own sign-in, which is in its home folder.";
+export const VIBE_WINDOWS_NOTE = "Vibe runs in a program of Ledung's that Windows gives fewer rights, which keeps Ledung's data folder, your sign-in files and this project's sensitive files unread. It writes only in this project, in the parts of its git data a commit needs and in folders of its own, also when you press Allow. Windows opens a few folders in your home folder to every such program (`AppData\\LocalLow`, `Favorites` and Internet Explorer's `Low` folders): Ledung closes those while the session runs. Still open outside the project are `HKEY_CURRENT_USER\\Software\\AppDataLow` and Internet Explorer's `LowRegistry` in the registry, folders that another program opened that way, disks without access rules (most USB sticks and memory cards) and shared folders on other computers. Ledung names the drives of that kind that are connected at a start. In the project, the settings and hooks of Claude Code, Codex and git that are there at the start are closed. Those that are not there yet are not: a command can make them, and Claude Code, Codex or git then obeys them. Ledung names those that appeared when the session ends; look at them before you work in the project meanwhile. Those of a git repository it makes itself are not protected either, whether in a new folder or in one that was already there: look before you use git in it. Nor is one it puts inside the git data of a submodule that is checked out: before `git fetch`, `git pull` or `git submodule update`, open `.gitmodules` and look for a submodule you don't know; `git status`, `git diff` and the session's commits may show nothing of it. While the session runs, Ledung has rules of its own on the project's files and those folders, and puts them back when it ends. It asks Ledung before it changes a file, runs a command or opens a page, and a sensitive command is held before Vibe asks. Commands it runs can read Vibe's own sign-in, which is in its home folder. While it runs, no other project on this PC can have a Vibe session.";
 
 /** What the agent is told of it, with its instructions. */
 export const VIBE_WINDOWS_TOLD = [
