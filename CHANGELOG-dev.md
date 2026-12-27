@@ -9,6 +9,9 @@ together, are in [CHANGELOG.md](CHANGELOG.md). Online: https://projectledung.com
 ([docs/changes/README.md](docs/changes/README.md)); `npm run publish:dev` and `npm run publish:public` fold them in
 here under the version they publish, and push the result to main.
 
+## v8.11 — 2026-12-27 19:20 CET
+- Windows: a program Ledung starts, such as git, no longer seems to hang after it has finished because a file helper started at the same moment holds its output open (#854)
+
 ## v8.10 — 2026-12-26 19:04 CET
 - The warning about submodules in a Mistral Vibe session says to open `.gitmodules` and look for a submodule you don't know before `git fetch`, `git pull` or `git submodule update`; `git status`, `git diff` and the session's commits may show nothing of it (#850)
 
