@@ -141,11 +141,11 @@ test('when the core ends in the middle of a large read, the starter and the help
   const core = path.join(base, 'core.ts');
   const module = pathToFileURL(path.join(import.meta.dirname, '..', 'src', 'platform', 'folder-fs.ts')).href;
   fs.writeFileSync(core, `import { folderFs, startFolderHelpers } from ${JSON.stringify(module)};
+// The helpers alone keep no process running.
+setInterval(() => {}, 1000);
 await startFolderHelpers({ roots: () => [${JSON.stringify(folder)}] });
 await folderFs.promises.readFile(${JSON.stringify(large)});
 setTimeout(() => process.exit(0), Number(process.argv[2]));
-// The helpers alone keep no process running.
-setInterval(() => {}, 1000);
 for (;;) await folderFs.promises.readFile(${JSON.stringify(large)});
 `);
   // Where in a read it ends is chance, so several times.
