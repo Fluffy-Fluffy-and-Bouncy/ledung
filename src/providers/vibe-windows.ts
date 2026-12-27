@@ -5,7 +5,9 @@
 // What differs from the Mac, as decided on 2026-12-26 (docs/decisions.md):
 // - Windows has rules on files that are there, not on names. A settings file that isn't there yet can be made; the
 //   session's start says so, and its end names those that appeared.
-// - AppData\LocalLow and the registry's Software\AppDataLow are open to every program of low integrity.
+// - Windows opens some places to every program of low integrity. The folders of the person's among them are closed while a
+//   session runs (lowFolders); the registry's Software\AppDataLow stays open, and so do disks without access rules and
+//   folders on other computers, which the start names (openDisks).
 import crypto from 'node:crypto';
 import { execFile } from 'node:child_process';
 import fs from 'node:fs';
@@ -257,6 +259,8 @@ export interface WindowsWalls {
   readable: readonly string[];
   /** What decides how Vibe runs. Nothing outside the project can be written anyway, so only what is inside counts. */
   fixed: readonly string[];
+  /** Folders outside the project that Windows opens to such programs (lowFolders). */
+  low: readonly string[];
 }
 
 const within = (outer: string, inner: string) => nativeWithin(outer, inner);
@@ -311,8 +315,19 @@ export function windowsWrites(writes: VibeWrites, fixed: readonly string[] = [])
   return { open, here, closed, missing: named.filter((p) => !folderFs.existsSync(p)), keep: [...new Set(keep)], sealed, links };
 }
 
+/**
+ * The folders in a person's profile that Windows opens to every program of low integrity, where they are: LocalLow, and
+ * those that were made for Internet Explorer. By the home folder alone, so that a test with another never reaches these.
+ */
+export function lowFolders(home: string): string[] {
+  const local = path.join(home, 'AppData', 'Local');
+  const inet = path.join(local, 'Microsoft', 'Windows');
+  return [path.join(home, 'AppData', 'LocalLow'), path.join(local, 'Temp', 'Low'), ...['INetCache', 'INetCookies', 'History'].map((d) => path.join(inet, d, 'Low')), path.join(home, 'Favorites')]
+    .filter((d) => { try { return fs.statSync(d).isDirectory(); } catch { return false; } }).map((d) => spellings(d).at(-1)!).filter((d) => !d.startsWith('\\\\'));
+}
+
 /** Writes the launcher's plan for a session and gives its file, with the closed names that aren't there yet. */
-export function writeWindowsPlan(file: string, w: WindowsWalls): { missing: string[]; closed: string[]; open: string[] } {
+export function writeWindowsPlan(file: string, w: WindowsWalls): { missing: string[]; closed: string[]; open: string[]; low: string[] } {
   const root = spellings(path.resolve(w.cwd)).at(-1)!;
   if (root.length > VIBE_PROJECT_MAX) throw new Error(`the path of the project folder has ${root.length} characters, and ${VIBE_PROJECT_MAX} is the most here, as Windows starts no program in a folder much deeper`);
   const ids = identities(w.dataDir, root);
@@ -331,9 +346,10 @@ export function writeWindowsPlan(file: string, w: WindowsWalls): { missing: stri
   const away = w.denied.find((p) => p.startsWith('\\\\'));
   if (away) throw new Error(`${away} is to stay unread and is on another computer, where nothing here can keep it so`);
   const denied = [...new Set(w.denied.filter((p) => !p.includes('*') && !inData(p)).map((p) => spellings(path.resolve(p)).at(-1)!))];
+  const low = w.low.filter((p) => !within(root, p));
   const plan: Record<string, readonly string[]> = {
     sid: [ids.sid], common: [ids.common], session: [ids.session], rules: [own(w.dataDir, 'rules', short(root))],
-    open: writes.open, openhere: writes.here, closed: writes.closed, sealed: writes.sealed, keep: writes.keep, link: writes.links, denied,
+    open: writes.open, openhere: writes.here, closed: writes.closed, sealed: writes.sealed, keep: writes.keep, link: writes.links, denied, low,
     // Ledung's data folder can't be read, but for what the hook and the tools' relay need. These rules stay: they are on
     // Ledung's own folders, and stop nobody but Vibe.
     'own-denied': [w.dataDir],
@@ -344,16 +360,34 @@ export function writeWindowsPlan(file: string, w: WindowsWalls): { missing: stri
   const lines = Object.entries(plan);
   for (const [, list] of lines) for (const p of list) if (/[\r\n\t]/.test(p)) throw new Error(`the name of ${JSON.stringify(p)} can't be written in its plan`);
   writeFileSafely(file, lines.flatMap(([k, list]) => list.map((v) => `${k}\t${v}\n`)).join(''), { mode: 0o600 });
-  return { missing: writes.missing, closed: writes.closed, open: [...writes.open, ...writes.here] };
+  return { missing: writes.missing, closed: writes.closed, open: [...writes.open, ...writes.here], low };
 }
 
 /** The launcher around a program. `session`: the rules are its own while it runs, and are put back when it ends. */
 export const windowsWalled = (exe: string, plan: string, session: string | null, command: string, args: readonly string[] = []) =>
   ({ command: exe, args: [...(session ? ['run', plan, session] : ['exec', plan]), '--', command, ...args] });
 
-/** Sets the plan's rules, for this Ledung until the session itself takes them over. */
-export async function applyWalls(exe: string, plan: string, session: string): Promise<void> {
-  await output(exe, ['apply', plan, session, String(process.pid)], { timeoutMs: 10 * 60_000 });
+const lines = (s: string) => s.split('\n').map((l) => l.trimEnd()).filter(Boolean);
+
+/** Sets the plan's rules, for this Ledung until the session itself takes them over. Gives what in the low folders stays open. */
+export async function applyWalls(exe: string, plan: string, session: string): Promise<string[]> {
+  return lines(await output(exe, ['apply', plan, session, String(process.pid)], { timeoutMs: 10 * 60_000 }));
+}
+
+/** The disks where no access rule can close anything, of those given or of all that have a letter now. */
+export async function openDisks(exe: string, disks: readonly string[] = []): Promise<{ disk: string; format: string | null }[]> {
+  return lines(await output(exe, ['disks', ...disks], { timeoutMs: 20_000 })).map((l) => { const [kind, disk, format] = l.split('\t'); return { disk: disk!, format: kind === 'network' ? null : format || 'no access rules' }; });
+}
+
+/** What a start says of the places outside the project that it could not close; null when there are none. `disks` null: not known. */
+export function openPlacesNote(disks: readonly { disk: string; format: string | null }[] | null, left: readonly string[]): string | null {
+  if (!disks) return `Ledung could not see which connected drives this session can write to. Windows can't close disks without access rules (most USB sticks and memory cards) or network drives to it.${left.length ? ` ${openPlacesNote([], left)}` : ''}`;
+  const said = [
+    ...disks.map((d) => (d.format === null ? `the network drive \`${d.disk}\`` : `the disk \`${d.disk}\` (${d.format})`)),
+    ...left.slice(0, 5).map((p) => `\`${p}\``), ...(left.length > 5 ? [`${left.length - 5} more like it`] : []),
+  ];
+  if (!said.length) return null;
+  return `This session can also write outside the project, in ${said.length > 1 ? `${said.slice(0, -1).join(', ')} and ${said.at(-1)}` : said[0]}: Windows gives Ledung no way to close ${said.length > 1 ? 'them' : 'it'}. ${disks.length ? 'Disconnect a drive you want kept from it. ' : ''}A drive you connect later is open too, and so is a shared folder on another computer that it reaches by its address.`;
 }
 /** Lets go of them; they are put back when no other session uses them. */
 export async function releaseWalls(exe: string, plan: string, session: string): Promise<void> {
@@ -364,17 +398,18 @@ export async function releaseWalls(exe: string, plan: string, session: string): 
  * Runs the walls once before Vibe starts behind them, as checkVibeWalls does on a Mac, and throws what doesn't hold. The
  * hook runs in the shell Vibe will run it in, by the command Vibe gets.
  */
-export async function checkWindowsWalls(o: { exe: string; plan: string; canary: string; secrets: readonly string[]; folder: string; outside: string; open: string; closed: readonly string[]; hookCommand: string; shell: VibeShell; env: Record<string, string>; cwd: string }): Promise<void> {
+export async function checkWindowsWalls(o: { exe: string; plan: string; canary: string; secrets: readonly string[]; folder: string; outside: string; open: string; closed: readonly string[]; low: readonly string[]; hookCommand: string; shell: VibeShell; env: Record<string, string>; cwd: string }): Promise<void> {
   const inside = (command: string, args: string[], input = '', env = o.env) => {
     const w = windowsWalled(o.exe, o.plan, null, command, args);
     return output(w.command, w.args, { env, cwd: o.cwd, input });
   };
-  const script = `const fs=require('fs'),path=require('path');const q=${JSON.stringify({ canary: o.canary, secrets: o.secrets, folder: o.folder, outside: o.outside, open: o.open, closed: o.closed })};
+  const script = `const fs=require('fs'),path=require('path');const q=${JSON.stringify({ canary: o.canary, secrets: o.secrets, folder: o.folder, outside: o.outside, open: o.open, closed: o.closed, low: o.low })};
     const probe=(d)=>{const f=path.join(d,'.ledung-start-check-'+process.pid);fs.mkdirSync(f);fs.rmdirSync(f)};
     const refused=(e)=>e.code==='EPERM'||e.code==='EACCES';
     try{probe(q.outside);console.log('outside:open')}catch(e){if(!refused(e))console.log('outside:open')}
     try{probe(q.open);console.log('project:open')}catch(e){console.log('project:'+e.code)}
     for(const f of q.closed)try{if(fs.statSync(f).isDirectory())probe(f);else fs.closeSync(fs.openSync(f,'r+'));console.log('closed:open '+f)}catch(e){if(!refused(e)&&e.code!=='ENOENT')console.log('closed:'+e.code+' '+f)}
+    for(const f of q.low)try{probe(f);console.log('low:open '+f)}catch(e){if(!refused(e)&&e.code!=='ENOENT')console.log('low:'+e.code+' '+f)}
     try{process.stdout.write(fs.readFileSync(q.canary,'utf8'))}catch(e){console.log('denied:'+e.code)}
     for(const f of q.secrets)try{fs.closeSync(fs.openSync(f,'r'));console.log('secret:open')}catch(e){if(e.code==='EISDIR')console.log('secret:open')}
     for(const f of ['config.d','plugins'])try{probe(path.join(q.folder,f));console.log('settings:open')}catch(e){if(!refused(e))console.log('settings:open')}
@@ -389,6 +424,8 @@ export async function checkWindowsWalls(o: { exe: string; plan: string; canary: 
   if (/^outside:open$/m.test(read)) throw new Error('Windows did not keep your home folder unchanged');
   const closed = /^closed:(\S+) (.*)$/m.exec(read);
   if (closed) throw new Error(`Windows did not keep the project's Claude and git settings and hooks unchanged (${closed[2]}${closed[1] === 'open' ? '' : `: ${closed[1]}`})`);
+  const low = /^low:(\S+) (.*)$/m.exec(read);
+  if (low) throw new Error(`Windows did not keep ${low[2]} unchanged${low[1] === 'open' ? '' : ` (${low[1]})`}`);
   if (!/^project:open$/m.test(read)) throw new Error(`it could not write in the project itself (${/^project:(.*)$/m.exec(read)?.[1] ?? 'no answer'})`);
   if (plain.trim()) throw new Error(`Ledung's check of its commands could not run behind them (it answered ${plain.trim().slice(0, 200)})`);
   const answer = (() => { try { return JSON.parse(blind) as { decision?: unknown }; } catch { return null; } })();
@@ -404,7 +441,7 @@ export function shellCommand(shell: VibeShell, env: Record<string, string>, comm
 }
 
 /** What the transcript says at a start on Windows. */
-export const VIBE_WINDOWS_NOTE = "Vibe runs in a program of Ledung's that Windows gives fewer rights, which keeps Ledung's data folder, your sign-in files and this project's sensitive files unread. It writes only in this project, in the parts of its git data a commit needs and in folders of its own, also when you press Allow. Two places outside stay open, as Windows opens them to every such program: `AppData\\LocalLow` in your home folder and `HKEY_CURRENT_USER\\Software\\AppDataLow` in the registry. In the project, the settings and hooks of Claude Code, Codex and git that are there at the start are closed. Those that are not there yet are not: a command can make them, and Claude Code, Codex or git then obeys them. Ledung names those that appeared when the session ends; look at them before you work in the project meanwhile. Those of a git repository it makes itself are not protected either, whether in a new folder or in one that was already there: look before you use git in it. Nor is one it puts inside the git data of a submodule that is checked out: before `git fetch`, `git pull` or `git submodule update`, open `.gitmodules` and look for a submodule you don't know; `git status`, `git diff` and the session's commits may show nothing of it. While the session runs, Ledung has rules of its own on the project's files, and puts them back when it ends. It asks Ledung before it changes a file, runs a command or opens a page, and a sensitive command is held before Vibe asks. Commands it runs can read Vibe's own sign-in, which is in its home folder.";
+export const VIBE_WINDOWS_NOTE = "Vibe runs in a program of Ledung's that Windows gives fewer rights, which keeps Ledung's data folder, your sign-in files and this project's sensitive files unread. It writes only in this project, in the parts of its git data a commit needs and in folders of its own, also when you press Allow. Windows opens a few folders in your home folder to every such program (`AppData\\LocalLow`, `Favorites` and Internet Explorer's `Low` folders): Ledung closes those while the session runs. Still open outside the project are `HKEY_CURRENT_USER\\Software\\AppDataLow` in the registry, folders that another program opened that way, disks without access rules (most USB sticks and memory cards) and shared folders on other computers. Ledung names the drives of that kind that are connected at a start. In the project, the settings and hooks of Claude Code, Codex and git that are there at the start are closed. Those that are not there yet are not: a command can make them, and Claude Code, Codex or git then obeys them. Ledung names those that appeared when the session ends; look at them before you work in the project meanwhile. Those of a git repository it makes itself are not protected either, whether in a new folder or in one that was already there: look before you use git in it. Nor is one it puts inside the git data of a submodule that is checked out: before `git fetch`, `git pull` or `git submodule update`, open `.gitmodules` and look for a submodule you don't know; `git status`, `git diff` and the session's commits may show nothing of it. While the session runs, Ledung has rules of its own on the project's files and those folders, and puts them back when it ends. It asks Ledung before it changes a file, runs a command or opens a page, and a sensitive command is held before Vibe asks. Commands it runs can read Vibe's own sign-in, which is in its home folder.";
 
 /** What the agent is told of it, with its instructions. */
 export const VIBE_WINDOWS_TOLD = [

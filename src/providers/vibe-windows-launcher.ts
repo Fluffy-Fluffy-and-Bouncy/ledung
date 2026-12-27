@@ -184,7 +184,7 @@ static class Walls {
 
   /** The rule one entry of the plan asks for. */
   static string RuleOf(string kind, string p, string sid) {
-    if (kind == "closed") return For(p, "(D;OICI;" + WRITE + ";;;" + sid + ")");
+    if (kind == "closed" || kind == "low") return For(p, "(D;OICI;" + WRITE + ";;;" + sid + ")");
     if (kind == "denied") return For(p, "(D;OICI;" + ALL + ";;;" + sid + ")");
     // Nor may what is closed in it be deleted through it, where it doesn't have that from the project's folder.
     if (kind == "keep") return "(D;;0xd0040;;;" + sid + ")";
@@ -278,9 +278,10 @@ static class Walls {
     Locked(rules, () => { foreach (var r in Records(rules)) if (!r.Used()) r.Undo(); return 0; });
   }
 
-  static void Apply(Plan p, string user, int pid) {
+  /** Gives what of the "low" folders could not be closed: those are the person's own, outside the project, and no reason to refuse a start. */
+  static List<string> Apply(Plan p, string user, int pid) {
     var rules = Path.GetDirectoryName(p.Rules);
-    Locked(rules, () => {
+    return Locked(rules, () => {
       File.WriteAllText(Path.Combine(rules, "common"), p.Common);
       foreach (var other in Records(rules)) if (!other.Used()) other.Undo();
       foreach (var o in p.Of("open").Concat(p.Of("openhere")).Concat(p.Of("denied"))) if (GetDriveType(o.Substring(0, 3)) == 4) throw new Exception(o + " is on another computer, where rules set here stop nothing");
@@ -312,8 +313,8 @@ static class Walls {
       }
       foreign.AddRange(Apart(foreign.Distinct().ToList(), new string[0]).Where(f => !mine.Any(m => Within(f, m))));
       rec.On(foreign);
-      foreach (var kind in new[] { "closed", "denied" }) foreach (var f in Apart(p.Of(kind).ToList(), new string[0])) p.Ops.Add(new[] { kind, f });
-      foreach (var kind in new[] { "closed", "denied", "keep", "sealed", "link" }) rec.On(p.Of(kind));
+      foreach (var kind in new[] { "closed", "denied", "low" }) foreach (var f in Apart(p.Of(kind).ToList(), new string[0])) p.Ops.Add(new[] { kind, f });
+      foreach (var kind in new[] { "closed", "denied", "keep", "sealed", "link", "low" }) rec.On(p.Of(kind));
       rec.Save();
       // What is closed first, so that nothing is open in between; the folders themselves last.
       foreach (var kind in new[] { "denied", "closed", "keep", "sealed", "link" }) foreach (var f in p.Of(kind)) set.Add(f, null, RuleOf(kind, f, p.Sid));
@@ -332,8 +333,24 @@ static class Walls {
       foreach (var o in p.Of("own-notes")) set.Add(o, LOW_HERE, "(D;OICI;" + CHANGE + ";;;" + p.Common + ")", "(A;OICI;0x12019f;;;" + p.Sid + ")", OWNER);
       foreach (var o in p.Of("own-closed")) set.Add(o, For(o, "(ML;OICI;NW;;;ME)"), For(o, "(D;OICI;" + WRITE + ";;;" + p.Common + ")"));
       set.Do();
-      return 0;
+      var left = new List<string>();
+      foreach (var f in p.Of("low").Distinct(StringComparer.OrdinalIgnoreCase)) try { if (There(f)) Change(f, new[] { RuleOf("low", f, p.Sid) }, null, null); } catch { left.Add(f); }
+      // One without its rule has nothing to be put back either.
+      if (left.Count > 0) { rec.Paths.RemoveAll(l => left.Contains(l.Split('\t')[1], StringComparer.OrdinalIgnoreCase) && !HasRule(l.Split('\t')[1], p.Sid)); rec.Save(); }
+      return left;
     });
+  }
+  static bool HasRule(string p, string sid) { try { return Has(p, RuleOf("low", p, sid)); } catch { return false; } }
+  /** The disks nothing can be closed on: another computer's, and those without access rules. "kind<tab>disk<tab>its format" for each. */
+  static IEnumerable<string> OpenDisks(string[] disks) {
+    // No window that asks for a card in an empty reader.
+    SetErrorMode(1);
+    foreach (var d in disks) {
+      uint a, b, flags, type = GetDriveType(d); var format = new StringBuilder(64);
+      // Not asked anything more: one that is away would take long to say so.
+      if (type == 4) yield return "network\t" + d + "\t";
+      else if (GetVolumeInformation(d, null, 0, out a, out b, out flags, format, 64) && (flags & 0x80008) == 0) yield return "disk\t" + d + "\t" + format;
+    }
   }
   /** What is to change, by path. The folders that get a label go last. */
   class Changes {
@@ -439,11 +456,16 @@ static class Walls {
     if (r != 0) throw new Win32Exception(r);
   }
 
+  /** In UTF-8, whatever the console's own letters are. */
+  static void Say(string line) { var b = Encoding.UTF8.GetBytes(line + "\n"); using (var o = Console.OpenStandardOutput()) o.Write(b, 0, b.Length); }
+
   static int Main(string[] a) {
     try {
       int at = Array.IndexOf(a, "--"); var command = at < 0 ? new string[0] : a.Skip(at + 1).ToArray();
       switch (a[0]) {
-        case "apply": Apply(new Plan(a[1]), a[2], int.Parse(a[3])); return 0;
+        // Only here: what "run" prints is the agent's.
+        case "apply": foreach (var f in Apply(new Plan(a[1]), a[2], int.Parse(a[3]))) Say(f); return 0;
+        case "disks": foreach (var d in OpenDisks(a.Length > 1 ? a.Skip(1).ToArray() : Environment.GetLogicalDrives())) Say(d); return 0;
         case "release": Release(new Plan(a[1]), a[2]); return 0;
         case "recover": Recover(a[1]); return 0;
         case "pipe": Pipe(a[1]); return 0;
@@ -493,6 +515,7 @@ static class Walls {
   [DllImport("kernel32", SetLastError = true)] static extern bool InitializeProcThreadAttributeList(IntPtr l, int n, int f, ref IntPtr s);
   [DllImport("kernel32", SetLastError = true)] static extern bool UpdateProcThreadAttribute(IntPtr l, uint f, IntPtr a, IntPtr v, IntPtr s, IntPtr p, IntPtr r);
   [DllImport("kernel32", CharSet = CharSet.Unicode)] static extern uint GetDriveType(string disk);
+  [DllImport("kernel32")] static extern uint SetErrorMode(uint m);
   [DllImport("kernel32", CharSet = CharSet.Unicode)] static extern uint GetFileAttributes(string p);
   [DllImport("kernel32", SetLastError = true, CharSet = CharSet.Unicode)] static extern bool MoveFileEx(string a, string b, int f);
   [DllImport("kernel32", SetLastError = true, CharSet = CharSet.Unicode)] static extern IntPtr CreateFile(string n, uint a, uint s, IntPtr sa, uint d, uint f, IntPtr t);

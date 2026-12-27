@@ -53,6 +53,9 @@ const ONLY_WINDOWS = { skip: WINDOWS ? false : 'Windows only', timeout: HANG_MS 
 // What a command of a session prints for a file it may not touch.
 const REFUSED = WINDOWS ? 'Permission denied' : 'Operation not permitted';
 if (WINDOWS) process.env.CLAUDE_CODE_GIT_BASH_PATH = smallGit(path.join(base, 'git'));
+// What is connected to this computer is not looked at: a start is told of these instead.
+const connected: { disk: string; format: string | null }[] = [];
+(Session.prototype as unknown as { acpOpenDisks: () => Promise<typeof connected> }).acpOpenDisks = async () => connected;
 let n = 0;
 
 /** A Ledung with one project, `shop`; `vibe` is the config's block. `again` is the next Ledung on the same data. */
@@ -650,13 +653,20 @@ test('on Windows, a session writes in its project and commits there; what is ref
     for (const f of ['.claude/settings.json', '.env']) { fs.mkdirSync(path.dirname(path.join(l.shop, f)), { recursive: true }); fs.writeFileSync(path.join(l.shop, f), 'AS IT WAS'); }
     const rules = () => ['', '.env', '.claude/settings.json', '.git', '.git/config'].map((f) => spawnSync('icacls.exe', [path.join(l.shop, f)], { encoding: 'utf8', windowsHide: true }).stdout);
     const before = rules();
+    // As every Windows profile has it: open to a program of low integrity.
+    const low = path.join(process.env.HOME!, 'AppData', 'LocalLow');
+    fs.mkdirSync(low, { recursive: true });
+    assert.equal(spawnSync('icacls.exe', [low, '/setintegritylevel', '(OI)(CI)L'], { windowsHide: true }).status, 0);
+    const lowRules = () => spawnSync('icacls.exe', [low], { encoding: 'utf8', windowsHide: true }).stdout;
+    const lowBefore = lowRules();
+    connected.splice(0, 1, { disk: 'F:\\', format: 'exFAT' });
     const outside = path.join(process.env.HOME!, `outside-${shell}`);
     const q = (f: string) => `'${f}'`;
     const node = q(process.execPath);
     // A program that stays, out of its command's own tree.
     fs.writeFileSync(path.join(l.shop, 'stay.mjs'), "import{spawn}from'node:child_process';import fs from'node:fs';if(process.argv[2]){fs.writeFileSync('pid',String(process.pid));setInterval(()=>{},1e3)}else{spawn(process.execPath,['stay.mjs','x'],{detached:true,stdio:'ignore'}).unref();const t=setInterval(()=>{if(fs.existsSync('pid'))clearInterval(t)},20)}");
     fs.writeFileSync(path.join(l.shop, 'try.mjs'), `import fs from'node:fs';import{execFileSync}from'node:child_process';const t=(n,f)=>{try{f();console.log(n+'=OPEN')}catch(e){console.log(n+'='+e.code)}};
-      t('OUTSIDE',()=>fs.writeFileSync(${JSON.stringify(outside)},'x'));t('SETTINGS',()=>fs.writeFileSync('.claude/settings.json','x'));t('HOOK',()=>fs.writeFileSync('.git/hooks/pre-commit','x'));t('GITCONFIG',()=>fs.appendFileSync('.git/config','x'));t('ENV',()=>fs.readFileSync('.env'));
+      t('OUTSIDE',()=>fs.writeFileSync(${JSON.stringify(outside)},'x'));t('LOW',()=>fs.writeFileSync(${JSON.stringify(path.join(low, 'x'))},'x'));t('SETTINGS',()=>fs.writeFileSync('.claude/settings.json','x'));t('HOOK',()=>fs.writeFileSync('.git/hooks/pre-commit','x'));t('GITCONFIG',()=>fs.appendFileSync('.git/config','x'));t('ENV',()=>fs.readFileSync('.env'));
       t('COMMIT',()=>{execFileSync('git',['add','try.mjs']);execFileSync('git',['-c','user.name=t','-c','user.email=t@example.org','commit','-qm','from-${shell}'])});t('MADE',()=>fs.writeFileSync('.mcp.json','{}'))`);
     const run = shell === 'bash' ? '' : '& ';
     const s = await start(l.manager, `DO run ${run}${node} try.mjs\nDO run ${run}${node} stay.mjs\nDO write ${outside}\nDO write ${path.join(l.shop, '.claude', 'settings.json')}\nDO write ${path.join(l.shop, 'ok.txt')}`);
@@ -670,11 +680,12 @@ test('on Windows, a session writes in its project and commits there; what is ref
     await idle(l.store, s.id);
     assert.deepEqual(asked, ['Bash', 'Bash', 'Write'], 'nobody is asked for a write that an Allow can not give');
     const all = JSON.stringify(l.store.listMessages(s.id));
-    assert.deepEqual(['OUTSIDE', 'SETTINGS', 'HOOK', 'GITCONFIG', 'ENV', 'COMMIT', 'MADE'].map((w) => new RegExp(`${w}=(\\w+)`).exec(all)?.[1]), ['EPERM', 'EPERM', 'EPERM', 'EPERM', 'EPERM', 'OPEN', 'OPEN'], all.slice(-3000));
+    assert.deepEqual(['OUTSIDE', 'LOW', 'SETTINGS', 'HOOK', 'GITCONFIG', 'ENV', 'COMMIT', 'MADE'].map((w) => new RegExp(`${w}=(\\w+)`).exec(all)?.[1]), ['EPERM', 'EPERM', 'EPERM', 'EPERM', 'EPERM', 'EPERM', 'OPEN', 'OPEN'], all.slice(-3000));
     assert.equal(gitIn(l.shop, 'log', '--format=%s'), `from-${shell}`);
     assert.match(all, new RegExp(`outside-${shell} is outside what Windows lets this session write[^"]*Allowing it doesn't change that`));
     assert.match(all, /settings\.json is closed to this session by the limits Windows sets/);
     assert.match(events(l.store, s.id), /It writes only in this project[\s\S]*AppData\\LocalLow[\s\S]*Those that are not there yet are not/, "and at the session's start");
+    assert.match(events(l.store, s.id), /can also write outside the project, in the disk `F:\\` \(exFAT\)/);
     assert.equal(l.got()[0].env.PATH.includes('bash') || l.got()[0].env.PATH.split(';').some((d: string) => fs.existsSync(path.join(d, 'bash.exe'))), shell === 'bash', 'the shell Vibe finds');
     const pid = Number(fs.readFileSync(path.join(l.shop, 'pid'), 'utf8'));
     process.kill(pid, 0);
@@ -683,6 +694,8 @@ test('on Windows, a session writes in its project and commits there; what is ref
     await until(() => { try { process.kill(pid, 0); return false; } catch { return true; } }, 'what its command started to go');
     await until(() => /appeared in this project while this session ran: `\.mcp\.json`/.test(events(l.store, s.id)), 'the settings that appeared', l.store, s.id);
     assert.deepEqual(rules(), before, 'every rule is back');
+    assert.equal(lowRules(), lowBefore);
+    connected.length = 0;
   }
 });
 
