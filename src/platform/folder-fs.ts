@@ -15,7 +15,6 @@ import path from 'node:path';
 import { Readable } from 'node:stream';
 import { MessageChannel, receiveMessageOnPort, Worker, type MessagePort } from 'node:worker_threads';
 import { runOp, type Op, type OpAnswer, type OpArgs, type OpResult, type PlainKind, type PlainStat } from './folder-ops.ts';
-import { exercisedLine } from './exercised.ts';
 import { folderEntry } from './paths.ts';
 import type { HeldFolder } from '../shared/protocol.ts';
 
@@ -361,7 +360,6 @@ export const folderFs = {
   },
 };
 
-let exercised = false;
 /**
  * Lets the worker start the process that starts the helpers, while this thread waits and so starts no program: on
  * Windows two threads that each start one can give one program the other's output pipe (issue #854).
@@ -369,9 +367,7 @@ let exercised = false;
 function letItFork(worker: Worker, forked: Int32Array): void {
   Atomics.store(forked, 0, 0);
   worker.postMessage({ go: true } satisfies WorkerCall);
-  if (Atomics.wait(forked, 0, 0, FORK_MS) === 'timed-out' || exercised) return;
-  exercised = true;
-  exercisedLine('EXERCISED #854 the file helpers are started by a process of their own');
+  Atomics.wait(forked, 0, 0, FORK_MS);
 }
 
 /**
