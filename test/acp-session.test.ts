@@ -19,7 +19,7 @@ import { spellings } from '../src/providers/vibe-hook.ts';
 import { allowedCallText } from '../src/sessions/refusals.ts';
 import { listHostRecords } from '../src/host/client.ts';
 import { fakeVibe, smallGit } from './fake-vibe.ts';
-import { removeTemp, tempOutsideRepositories } from './temp.ts';
+import { onlyOwnHome, removeTemp, tempOutsideRepositories } from './temp.ts';
 import { refuseRealSignInStores } from './signin-stores.ts';
 import { HANG_MS, WAIT_MS } from './limits.ts';
 
@@ -32,6 +32,8 @@ process.env.LEDUNG_DATA_DIR = path.join(base, 'data');
 // Of its own too, so that the made-up home and the rest of `base` are outside what a session may write.
 process.env.TMPDIR = path.join(base, 'tmp');
 for (const d of [process.env.HOME, process.env.LEDUNG_DATA_DIR, process.env.TMPDIR]) fs.mkdirSync(d, { recursive: true });
+// A session closes folders of the home folder on Windows: only ever of the made-up one.
+if (process.platform === 'win32') onlyOwnHome(base);
 const made: { manager: SessionManager; store: Store }[] = [];
 const homes: string[] = [];
 const databases: ReturnType<typeof openDatabase>[] = [];

@@ -19,6 +19,18 @@ export function tempOutsideRepositories(temp = os.tmpdir()): string {
   return real;
 }
 
+/**
+ * Refuses to go on when the home folder, or one of `folders`, is not in this test's own `base`: a Vibe session on Windows
+ * sets access rules on folders of the home folder (issue #848), and never may a test's be on the person's.
+ */
+export function onlyOwnHome(base: string, folders: readonly string[] = [], home = os.homedir()): void {
+  const real = (p: string): string => { try { return fs.realpathSync.native(p); } catch { return path.dirname(p) === p ? p : path.join(real(path.dirname(p)), path.basename(p)); } };
+  for (const p of [home, ...folders]) {
+    const rel = path.relative(real(base), real(path.resolve(p)));
+    if (!rel || rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) throw new Error(`These tests set access rules, and ${p} is not in the test's own folder ${base}. Nothing was run.`);
+  }
+}
+
 /** Errors Windows gives while something still holds a file or folder for a moment. */
 const HELD = new Set(['EPERM', 'EBUSY', 'ENOTEMPTY', 'EACCES', 'EMFILE', 'ENFILE']);
 const TRIES = 25;

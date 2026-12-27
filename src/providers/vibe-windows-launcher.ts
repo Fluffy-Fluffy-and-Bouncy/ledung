@@ -259,6 +259,12 @@ static class Walls {
       Paths = left.Where(l => l.StartsWith("path\t")).Select(l => l.Substring(5)).ToList(); Opened = left.Where(l => l.StartsWith("open\t")).Select(l => l.Substring(5)).ToList(); Save(); return false;
     }
   }
+  /** Whether the disk a path is on, also one that is mounted in a folder, keeps access rules. */
+  static bool TakesRules(string p) {
+    uint a, b, flags; var h = CreateFile(Long(p), 0, 7, IntPtr.Zero, 3, 0x02000000, IntPtr.Zero);
+    if (h.ToInt64() == -1) return GetVolumeInformation(p.Substring(0, 3), null, 0, out a, out b, out flags, null, 0) && (flags & 8) != 0;
+    try { return GetVolumeInformationByHandleW(h, null, 0, out a, out b, out flags, null, 0) && (flags & 8) != 0; } finally { CloseHandle(h); }
+  }
   static bool DiskThere(string p) { return There(p.Substring(0, Math.Min(3, p.Length))); }
   static string Common(string dir) { return File.ReadAllText(Path.Combine(Path.GetDirectoryName(dir), "common")).Trim(); }
   static long Started(int pid) {
@@ -289,11 +295,15 @@ static class Walls {
       File.WriteAllText(Path.Combine(rules, "common"), p.Common);
       foreach (var other in Records(rules)) if (!other.Used()) other.Undo();
       foreach (var o in p.Of("open").Concat(p.Of("openhere")).Concat(p.Of("denied"))) if (GetDriveType(o.Substring(0, 3)) == 4) throw new Exception(o + " is on another computer, where rules set here stop nothing");
+      var known = Records(rules).SelectMany(r => r.Roots()).ToList();
       foreach (var o in p.Of("open").Concat(p.Of("openhere"))) {
-        var disk = o.Substring(0, 3); uint a, b, flags;
         if (IsLink(o)) throw new Exception(o + " is a link to another place, which would be opened with it");
-        if (o[1] != ':' || !GetVolumeInformation(disk, null, 0, out a, out b, out flags, null, 0) || (flags & 8) == 0) throw new Exception(o + " is on a disk without access rules (it is not NTFS), so nothing can be closed there");
+        if (o[1] != ':' || !TakesRules(o)) throw new Exception(o + " is on a disk without access rules (it is not NTFS), so nothing can be closed there");
+        // Taken for how the person had it, another Ledung's rules would be put back here for good once both have ended.
+        if (There(o) && !known.Contains(o, StringComparer.OrdinalIgnoreCase) && (Label(o) == LOW || Label(o) == LOW_HERE) && (Has(o, OWNER) || Has(o, OWNER_HERE)))
+          throw new Exception("another Ledung on this PC, with a data folder of its own, runs a session of this kind in " + o + ", or left its access rules there. End that session, or start that Ledung once, which puts them back");
       }
+      foreach (var o in p.Of("denied")) if (There(o) && !TakesRules(o)) throw new Exception(o + " is to stay unread and is on a disk without access rules (it is not NTFS), where nothing here can keep it so");
       Directory.CreateDirectory(p.Rules);
       // The launcher takes over from the check before it, moments ago: the person's own folders are not searched twice.
       var searched = File.Exists(Path.Combine(p.Rules, user + ".user"));
@@ -377,11 +387,14 @@ static class Walls {
     });
   }
   /** A program that saves by putting a new file in the place of the old takes the rule away with it: it is set again. */
-  static void Again(Plan p) {
+  static void Again(Plan p, string user) {
     foreach (var kind in new[] { "denied", "closed" }) foreach (var f in p.Of(kind)) try {
       if (!There(f)) continue; var rule = RuleOf(kind, f, p.Sid); if (Has(f, rule)) continue;
-      Locked(Path.GetDirectoryName(p.Rules), () => { var r = new Record(p.Rules); r.On(new[] { f }); r.Save(); return 0; }, 1000);
-      Change(f, new[] { rule }, null, null);
+      Locked(Path.GetDirectoryName(p.Rules), () => {
+        // Its end may have put them back while this waited: nobody would undo one that is set now.
+        if (!File.Exists(Path.Combine(p.Rules, user + ".user"))) return 0;
+        var r = new Record(p.Rules); r.On(new[] { f }); r.Save(); Change(f, new[] { rule }, null, null); return 0;
+      }, 1000);
     } catch { /* Gone again, or in use: the next round. */ }
   }
 
@@ -478,7 +491,7 @@ static class Walls {
         case "exec": return Run(new Plan(a[1]), command, null);
         case "run":
           var p = new Plan(a[1]); Apply(p, a[2], Process.GetCurrentProcess().Id);
-          try { return Run(p, command, () => Again(p)); } finally { Release(p, a[2]); }
+          try { return Run(p, command, () => Again(p, a[2])); } finally { Release(p, a[2]); }
       }
       throw new Exception("unknown: " + a[0]);
     } catch (Exception e) { Console.Error.WriteLine("Ledung's walls for this session: " + e.Message); return 97; }
@@ -537,6 +550,7 @@ static class Walls {
   [DllImport("kernel32", SetLastError = true)] static extern bool GetFileInformationByHandle(IntPtr h, [Out] uint[] i);
   [DllImport("kernel32", SetLastError = true)] static extern IntPtr OpenFileById(IntPtr disk, ref FID d, uint a, uint s, IntPtr sa, uint f);
   [DllImport("kernel32", SetLastError = true, CharSet = CharSet.Unicode)] static extern uint GetFinalPathNameByHandle(IntPtr h, StringBuilder p, uint n, uint f);
+  [DllImport("kernel32", SetLastError = true, CharSet = CharSet.Unicode)] static extern bool GetVolumeInformationByHandleW(IntPtr h, StringBuilder n, int nn, out uint serial, out uint max, out uint flags, StringBuilder f, int fn);
   [DllImport("kernel32", SetLastError = true, CharSet = CharSet.Unicode)] static extern bool GetVolumeInformation(string r, StringBuilder n, int nn, out uint serial, out uint max, out uint flags, StringBuilder f, int fn);
 }
 `;
