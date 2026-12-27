@@ -34,7 +34,7 @@ import { checkVibeWalls, findVibe, inGitHistory, VIBE_WALLS_NOTE, vibeEnv, vibeF
 import { spellings } from '../providers/vibe-hook.ts';
 import { vibeFixed } from '../providers/vibe-fixed.ts';
 import { VIBE_WRITES_TOLD, vibeWrites } from '../providers/vibe-writes.ts';
-import { appearedNote, applyWalls, checkWindowsWalls, ownPipe, releaseWalls, VIBE_HOME_MAX, VIBE_WINDOWS_NOTE, VIBE_WINDOWS_TOLD, type VibeShell, vibeShell, vibeWindowsEnv, vibeWindowsHook, vibeWindowsSignIn, wallsProgram, windowsWalled, writeWindowsPlan } from '../providers/vibe-windows.ts';
+import { appearedNote, applyWalls, checkWindowsWalls, ownPipe, programsInside, releaseWalls, VIBE_HOME_MAX, VIBE_WINDOWS_NOTE, VIBE_WINDOWS_TOLD, type VibeShell, vibeShell, vibeWindowsEnv, vibeWindowsHook, vibeWindowsSignIn, wallsProgram, windowsWalled, writeWindowsPlan } from '../providers/vibe-windows.ts';
 import type { LedungToolSet } from '../providers/tools.ts';
 import {
   buildDelivery, CLEAR_NOTE_SOURCE, COMPACT_ALERT_MINUTES, compactCommand, compactRequester, isClear, isCompact, isRestart, parseClear, promptContextLine,
@@ -2157,7 +2157,7 @@ export class Session {
       plan = writeWindowsPlan(this.acpFile('walls.plan'), {
         dataDir, cwd: this.runner.cwd, writes, denied, home, commandsHome: this.acpCommandsHome(), temp: this.acpTemp(), stateFile: this.hookStateFile(),
         readable: [appDir(), process.execPath],
-        fixed: [program, ...(fs.existsSync(path.join(install, 'pyvenv.cfg')) ? [install] : []), process.execPath, ...(nativeWithin(appDir(), this.runner.cwd) ? [] : [appDir()])],
+        fixed: [program, ...(fs.existsSync(path.join(install, 'pyvenv.cfg')) ? [install] : []), process.execPath, ...programsInside(this.runner.cwd, this.vibe?.programs?.() ?? []), ...(nativeWithin(appDir(), this.runner.cwd) ? [] : [appDir()])],
       });
     } catch (e) {
       throw bounds(e as Error);
@@ -3526,7 +3526,7 @@ export class Session {
       heldMessage: `Ledung held this command before it ran: it is on the project's sensitive list, so only ${this.userName} can allow it. `
         + `Ledung asks for it and tells you the answer as a message; don't run it another way meanwhile.`,
       ...(this.acp ? { dataFolder: { dir: userDataDir(), home: os.homedir() }, ...(this.acpWrites ? { writes: { open: this.acpWrites.open, closed: this.acpWrites.closed } } : {}) } : {}),
-    });
+    }, !!this.acp && this.codexPlatform === 'win32');
   }
 
   /**

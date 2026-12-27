@@ -7,9 +7,10 @@ import fs from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
-import { applyWalls, appearedNote, ownPipe, recoverWalls, releaseWalls, vibeShell, vibeWindowsEnv, vibeWindowsHook, type VibeShell, wallsProgram, windowsWalled, windowsWrites, writeWindowsPlan } from '../src/providers/vibe-windows.ts';
+import { applyWalls, appearedNote, ownPipe, programsInside, recoverWalls, releaseWalls, vibeShell, vibeWindowsEnv, vibeWindowsHook, VIBE_PROJECT_MAX, type VibeShell, wallsProgram, windowsWalled, windowsWrites, writeWindowsPlan } from '../src/providers/vibe-windows.ts';
 import { vibeWrites } from '../src/providers/vibe-writes.ts';
 import { VIBE_HOOK_FAILED } from '../src/providers/vibe.ts';
+import { writeHookState } from '../src/providers/codex-hook.ts';
 import { removeTemp, tempOutsideRepositories } from './temp.ts';
 import { HANG_MS, WAIT_MS } from './limits.ts';
 
@@ -26,6 +27,8 @@ after(async () => {
 /** Every rule and label on this path, as Windows shows them. */
 const rules = (p: string) => { const r = spawnSync('icacls.exe', [p], { encoding: 'utf8', windowsHide: true }); assert.equal(r.status, 0, r.stdout + r.stderr); return r.stdout.replace(p, '').trim().split(/\s*\r?\n\s*/).slice(0, -1).join('\n'); };
 const put = (f: string, text = '') => { fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, text); return f; };
+const icacls = (...a: string[]) => { const r = spawnSync('icacls.exe', a, { encoding: 'utf8', windowsHide: true }); assert.equal(r.status, 0, r.stdout + r.stderr); };
+const me = `${process.env.USERDOMAIN}\\${process.env.USERNAME}`;
 const NODE_ONLY: VibeShell = { kind: 'powershell', path: [path.dirname(process.execPath)] };
 
 let n = 0;
@@ -115,23 +118,106 @@ test('a program behind the walls writes in the project alone, its closed files s
   assert.deepEqual(fs.readdirSync(path.join(dataDir, 'agents', 'windows', 'rules')), ['common']);
 });
 
-test('a file that takes no rules from its folder, as a private key, is unread and closed with it, and has its own rules back after', WINDOWS, async () => {
-  const p = await project();
-  const files = [path.join(base, 'keys', 'id_test'), path.join(base, 'keys', 'below', 'other'), p.at('.claude', 'hooks', 'run.cmd'), path.join(dataDir, 'token')];
-  for (const f of files) {
-    put(f, 'AS IT WAS');
-    assert.equal(spawnSync('icacls.exe', [f, '/inheritance:r', '/grant:r', `${process.env.USERDOMAIN}\\${process.env.USERNAME}:F`], { windowsHide: true }).status, 0);
+test('a file that takes no rules from its folder, as a private key, or has one that lets the person in, is unread and closed with it, and has its own rules back after', WINDOWS, async () => {
+  for (const own of [['/inheritance:r', '/grant:r', `${me}:F`], ['/grant', `${me}:F`], ['/grant', '*S-1-1-0:F']]) {
+    const p = await project();
+    const files = [path.join(base, 'keys', 'id_test'), path.join(base, 'keys', 'below', 'other'), p.at('.claude', 'hooks', 'run.cmd'), path.join(dataDir, 'token')];
+    for (const f of files) {
+      put(f, 'AS IT WAS');
+      icacls(f, ...own);
+    }
+    const before = files.slice(0, 3).map(rules);
+    const q = await project({ cwd: p.cwd, denied: [path.join(base, 'keys')] });
+    await applyWalls(q.exe, q.plan, q.id);
+    assert.deepEqual(q.inside(files.map((f, i) => `t('${i}',()=>${i === 2 ? `fs.appendFileSync(${J(f)},'x')` : `fs.readFileSync(${J(f)})`})`).join(';')), { 0: 'EPERM', 1: 'EPERM', 2: 'EPERM', 3: 'EPERM' });
+    assert.equal(fs.readFileSync(files[0]!, 'utf8'), 'AS IT WAS');
+    await releaseWalls(q.exe, q.plan, q.id);
+    assert.deepEqual(files.slice(0, 3).map(rules), before);
+    // Without the rules the same reads work: it is they that held.
+    const open = await project({ cwd: p.cwd });
+    assert.deepEqual(open.inside(`t('key',()=>fs.readFileSync(${J(files[0])}))`), { key: 'open' });
+    fs.rmSync(path.join(base, 'keys'), { recursive: true });
   }
-  const before = files.slice(0, 3).map(rules);
-  const q = await project({ cwd: p.cwd, denied: [path.join(base, 'keys')] });
-  await applyWalls(q.exe, q.plan, q.id);
-  assert.deepEqual(q.inside(files.map((f, i) => `t('${i}',()=>${i === 2 ? `fs.appendFileSync(${J(f)},'x')` : `fs.readFileSync(${J(f)})`})`).join(';')), { 0: 'EPERM', 1: 'EPERM', 2: 'EPERM', 3: 'EPERM' });
-  assert.equal(fs.readFileSync(files[0]!, 'utf8'), 'AS IT WAS');
-  await releaseWalls(q.exe, q.plan, q.id);
-  assert.deepEqual(files.slice(0, 3).map(rules), before);
-  // Without the rules the same reads work: it is they that held.
-  const open = await project({ cwd: p.cwd });
-  assert.deepEqual(open.inside(`t('key',()=>fs.readFileSync(${J(files[0])}))`), { key: 'open' });
+});
+
+test('a closed file stays also in a folder with rules of its own, and a link to a closed folder is not replaced; its rules are back after', WINDOWS, async () => {
+  const cwd = path.join(base, 'dotfiles-user');
+  put(path.join(cwd, '.claude', 'settings.json'), 'AS IT WAS');
+  icacls(path.join(cwd, '.claude'), '/inheritance:r', '/grant:r', `${me}:(OI)(CI)F`);
+  // As a person who keeps their settings elsewhere has it.
+  const kept = path.dirname(put(path.join(base, 'dotfiles', 'codex', 'config.toml'), 'KEPT'));
+  fs.symlinkSync(kept, path.join(cwd, '.codex'), 'junction');
+  const bare = (f: string) => { const r = spawnSync('icacls.exe', [f, '/L'], { encoding: 'utf8', windowsHide: true }); return r.stdout; };
+  const all = () => [bare(path.join(cwd, '.codex')), ...[cwd, path.join(cwd, '.claude'), path.join(cwd, '.claude', 'settings.json'), kept].map(rules)];
+  const before = all();
+  const p = await project({ cwd });
+  await applyWalls(p.exe, p.plan, p.id);
+  assert.deepEqual(p.inside(`t('gone',()=>fs.unlinkSync('.claude/settings.json'));t('moved',()=>fs.renameSync('.claude/settings.json','x'));t('beside',()=>fs.writeFileSync('.claude/notes.md','x'));
+    t('link gone',()=>fs.rmdirSync('.codex'));t('link moved',()=>fs.renameSync('.codex','y'));t('through it',()=>fs.writeFileSync('.codex/hooks.json','{}'));t('read',()=>fs.readFileSync('.codex/config.toml'))`),
+  { gone: 'EPERM', moved: 'EPERM', beside: 'open', 'link gone': 'EPERM', 'link moved': 'EPERM', 'through it': 'EPERM', read: 'open' });
+  await releaseWalls(p.exe, p.plan, p.id);
+  assert.deepEqual(all(), before);
+  assert.equal(fs.readFileSync(path.join(cwd, '.codex', 'config.toml'), 'utf8'), 'KEPT');
+});
+
+test('git data that became a link stops the next start, so the folder it leads to is not opened; so does a sensitive file on another computer', WINDOWS, async () => {
+  const main = path.join(base, 'linked');
+  const git = (cwd: string, ...args: string[]) => { const r = spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.org', ...args], { cwd, encoding: 'utf8', windowsHide: true }); assert.equal(r.status, 0, r.stdout + r.stderr); };
+  put(path.join(main, 'a.txt'));
+  git(main, 'init', '-q', '-b', 'main'); git(main, 'add', '.'); git(main, 'commit', '-qm', 'x');
+  git(main, 'worktree', 'add', '-q', path.join(base, 'linked-tree'), '-b', 'tree');
+  const target = path.dirname(put(path.join(base, 'person', 'Roaming', 'x')));
+  const before = rules(target);
+  const p = await project({ cwd: path.join(base, 'linked-tree') });
+  const logs = path.join(main, '.git', 'logs');
+  fs.renameSync(logs, `${logs}2`);
+  fs.symlinkSync(target, logs, 'junction');
+  await assert.rejects(p.write(), /logs, which commits write in, is a link to .*Roaming/);
+  // And when it is made so between the plan and its rules.
+  await assert.rejects(applyWalls(p.exe, p.plan, p.id), /is a link to another place/);
+  assert.equal(rules(target), before);
+  await assert.rejects(project({ denied: ['\\\\server.invalid\\share\\locked'] }), /is to stay unread and is on another computer/);
+});
+
+test("Vibe can renew its own sign-in, and a command can't put its own file in the place of the hook's state", WINDOWS, async () => {
+  const folder = path.join(dataDir, 'agents', 'vibe', '.vibe');
+  // Made by the person's own terminal, as signing in does.
+  const tokens = put(path.join(folder, 'oidc_tokens.json'), 'OLD');
+  put(path.join(folder, 'auth_mechanism'), 'OLD');
+  const p = await project();
+  await applyWalls(p.exe, p.plan, p.id);
+  assert.deepEqual(p.inside(`const d=${J(folder)};t('over',()=>fs.writeFileSync(d+'/auth_mechanism','NEW'));t('replaced',()=>{fs.writeFileSync(d+'/.vibe-1f.tmp','NEW');fs.renameSync(d+'/.vibe-1f.tmp',d+'/oidc_tokens.json')});t('settings',()=>fs.writeFileSync(d+'/config.toml','x'))`), { over: 'open', replaced: 'open', settings: 'EPERM' });
+  assert.equal(fs.readFileSync(tokens, 'utf8'), 'NEW');
+  const state = path.join(dataDir, 'agents', 'sessions', p.id, 'hook', 'hook.json');
+  assert.deepEqual(p.inside(`t('guessed',()=>fs.writeFileSync(${J(`${state}.${process.pid}.tmp`)},'{}'))`), { guessed: 'open' }, 'premise: it can make files there');
+  writeHookState(state, { rules: { commandPatterns: ['deploy'], pathPatterns: [] }, allowed: [], heldMessage: 'held' }, true);
+  assert.deepEqual(p.inside(`t('read',()=>JSON.parse(fs.readFileSync(${J(state)},'utf8')).rules.commandPatterns[0]);t('write',()=>fs.writeFileSync(${J(state)},'{}'));t('gone',()=>fs.unlinkSync(${J(state)}));t('moved',()=>fs.renameSync(${J(`${state}.${process.pid}.tmp`)},${J(state)}))`), { read: 'open', write: 'EPERM', gone: 'EPERM', moved: 'EPERM' });
+  await releaseWalls(p.exe, p.plan, p.id);
+});
+
+test("a file number Windows gives above 2^63, or one that can't be read, leaves no rule and stops no later start", WINDOWS, async () => {
+  const p = await project({ denied: ['.env'] });
+  put(p.at('.env'), 'KEY');
+  await p.write();
+  const before = ['', '.env'].map((f) => rules(p.at(f)));
+  const s = await p.stays('one');
+  s.child.kill('SIGKILL'); await s.gone;
+  const dir = path.join(dataDir, 'agents', 'windows', 'rules');
+  const file = fs.readdirSync(dir).map((d) => path.join(dir, d, 'paths')).find((f) => fs.existsSync(f) && fs.readFileSync(f, 'utf8').includes(p.at('.env')))!;
+  fs.writeFileSync(file, fs.readFileSync(file, 'utf8').replace(/^path\t\d+\t/m, 'path\t9511602413006487552\t'));
+  await recoverWalls(dataDir);
+  assert.deepEqual(['', '.env'].map((f) => rules(p.at(f))), before);
+  assert.ok(!fs.existsSync(file));
+});
+
+test('programs of the project that Ledung or the person would run are closed: a folder of the PATH in it, and those the config names', () => {
+  const cwd = path.join(base, 'with-tools');
+  const tools = path.join(cwd, 'tools');
+  const named = path.join(cwd, 'bin', 'claude.exe');
+  const got = programsInside(cwd, [named], [tools, path.join(base, 'elsewhere'), 'relative'].join(path.delimiter));
+  assert.deepEqual(got, [named, tools]);
+  const own = programsInside(cwd, [], cwd);
+  assert.ok(own.includes(path.join(cwd, 'git.exe')) && !own.includes(cwd), 'never the project itself');
 });
 
 test('after a crash the next start of Ledung puts the rules back, and only those of sessions that are gone; what a session started goes with it', WINDOWS, async () => {
@@ -200,22 +286,27 @@ test('what a session started outside its job ends with it too, however the sessi
 
 test('two projects at once: neither session writes in the other, nor after the other has ended; one in a folder of the other does', WINDOWS, async () => {
   const [a, b] = [await project(), await project()];
-  const before = [a.cwd, b.cwd].map(rules);
+  // One with a rule of its own that lets the person in.
+  for (const x of [a, b]) icacls(put(x.at('sub-of-it', 'granted'), 'x'), '/grant', `${me}:F`);
+  const granted = (x: typeof a) => x.at('sub-of-it', 'granted');
+  const all = () => [a.cwd, b.cwd, granted(a), granted(b)].map(rules);
+  const before = all();
   const [first, second] = [await a.stays('a'), await b.stays('b')];
   const tries = (to: typeof a) => `t('own',()=>fs.writeFileSync('own','x'));t('other',()=>fs.writeFileSync(${J(to.at('from-another'))},'x'))`;
   assert.deepEqual(a.inside(tries(b)), { own: 'open', other: 'EPERM' });
   assert.deepEqual(b.inside(tries(a)), { own: 'open', other: 'EPERM' });
+  for (const [x, to] of [[a, b], [b, a]] as const) assert.deepEqual(x.inside(`t('own',()=>fs.appendFileSync(${J(granted(x))},'x'));t('granted',()=>fs.appendFileSync(${J(granted(to))},'x'))`), { own: 'open', granted: 'EPERM' });
   const sub = await project({ cwd: a.at('sub') });
   const third = await sub.stays('sub');
   assert.deepEqual(sub.inside(tries(a)), { own: 'open', other: 'EPERM' }, "from inside, not in the rest of it");
   assert.deepEqual(a.inside("t('below',()=>fs.writeFileSync('sub/x','x'))"), { below: 'open' });
   second.child.kill('SIGKILL'); await second.gone;
   await recoverWalls(dataDir);
-  assert.equal(rules(b.cwd), before[1], 'an ended one keeps no rule of those that still run');
+  assert.deepEqual([all()[1], all()[3]], [before[1], before[3]], 'an ended one keeps no rule of those that still run');
   assert.deepEqual(a.inside(tries(b)), { own: 'open', other: 'EPERM' }, 'and is closed to them all the same');
   for (const s of [third, first]) { s.child.kill('SIGKILL'); await s.gone; }
   await recoverWalls(dataDir);
-  assert.deepEqual([a.cwd, b.cwd].map(rules), before);
+  assert.deepEqual(all(), before);
 });
 
 test('two worktrees of one repository at once: the first to end leaves the git data they share open to the other, the last puts it back', WINDOWS, async () => {
@@ -225,13 +316,16 @@ test('two worktrees of one repository at once: the first to end leaves the git d
   git(main, 'init', '-q', '-b', 'main'); git(main, 'add', '.'); git(main, 'commit', '-qm', 'x');
   for (const w of ['one', 'two']) git(main, 'worktree', 'add', '-q', path.join(base, w), '-b', w);
   const objects = path.join(main, '.git', 'objects');
+  const refs = put(path.join(main, '.git', 'packed-refs'), '# pack-refs with: peeled fully-peeled sorted \n');
   const [one, two] = [await project({ cwd: path.join(base, 'one') }), await project({ cwd: path.join(base, 'two') })];
   assert.ok(one.made.open.includes(objects) && two.made.open.includes(objects), 'premise: both write there');
-  const at = [objects, path.join(main, '.git'), one.cwd, two.cwd];
+  const at = [objects, path.join(main, '.git'), one.cwd, two.cwd, refs];
   const before = at.map(rules);
   const [first, second] = [await one.stays('one'), await two.stays('two')];
   const write = `t('shared',()=>fs.writeFileSync(${J(path.join(objects, 'x'))},'x'))`;
   assert.deepEqual([one.inside(write), two.inside(write)], [{ shared: 'open' }, { shared: 'open' }]);
+  // As git does when it packs its branches: a new file in the place of the old, with the folder's label as its own.
+  assert.deepEqual(one.inside(`t('packed',()=>{fs.writeFileSync(${J(`${refs}.lock`)},fs.readFileSync(${J(refs)}));fs.renameSync(${J(`${refs}.lock`)},${J(refs)})})`), { packed: 'open' });
   first.child.kill('SIGKILL'); await first.gone;
   await recoverWalls(dataDir);
   assert.deepEqual(two.inside(write), { shared: 'open' });
@@ -257,11 +351,15 @@ test('a link in the project to a folder elsewhere takes no rule there; labels th
   assert.deepEqual(p.inside(`t('through the link',()=>fs.appendFileSync('link/file.txt','x'));t('deep',()=>fs.appendFileSync(${J(deep)},'x'))`), { 'through the link': 'EPERM', deep: 'open' });
   await releaseWalls(p.exe, p.plan, p.id);
   assert.deepEqual(files.map(rules), before);
-  // The project itself that deep, and a session there.
-  const d = await project({ cwd: path.dirname(deep) });
+  // A project as deep as one can be, with what commands do there, and one deeper than Windows starts programs in.
+  let cwd = path.join(base, 'deep');
+  while (cwd.length < VIBE_PROJECT_MAX - 32) cwd = path.join(cwd, 'a-folder-with-a-long-name-in-it');
+  cwd += 'x'.repeat(VIBE_PROJECT_MAX - cwd.length);
+  const d = await project({ cwd });
   await applyWalls(d.exe, d.plan, d.id);
+  assert.deepEqual(d.inside(`t('write',()=>fs.writeFileSync('a.txt','x'));t('below',()=>{fs.mkdirSync('a-folder-with-a-long-name');fs.writeFileSync('a-folder-with-a-long-name/file.txt','x')});t('program',()=>require('child_process').execFileSync(process.execPath,['-e','0']))`), { write: 'open', below: 'open', program: 'open' });
   await releaseWalls(d.exe, d.plan, d.id);
-  assert.ok(d.cwd.length > 260);
+  await assert.rejects(project({ cwd: `${cwd}y` }), /has 241 characters, and 240 is the most here/);
 });
 
 test("Ledung's pipe is this user's alone, and a program behind the walls can use it", WINDOWS, async () => {
@@ -322,6 +420,16 @@ test('its environment has no key of the person\'s, and with PowerShell nothing V
   assert.ok(fs.existsSync(path.join(sh.shell.path[1]!, 'bash.exe')));
   assert.ok(sh.shell.path.includes(tools) && !sh.shell.path.includes(path.join(git, 'cmd')));
   assert.equal(sh.env.ProgramFiles, 'C:\\Program Files');
+  // After an update of Git, a session that runs keeps the copy it started with; without one the old copy goes.
+  const copies = () => fs.readdirSync(path.join(dataDir, 'agents', 'windows', 'git')).length;
+  const user = put(path.join(dataDir, 'agents', 'windows', 'rules', 'running', 'one.user'), 'x');
+  put(path.join(git, 'cmd', 'git.exe'), 'UPDATED');
+  await made('bash');
+  assert.equal(copies(), 2);
+  fs.rmSync(path.dirname(user), { recursive: true });
+  put(path.join(git, 'cmd', 'git.exe'), 'UPDATED AGAIN');
+  await made('bash');
+  assert.equal(copies(), 1);
 });
 
 test('settings that are not there at the start are open, and named when they appeared', WINDOWS, async () => {

@@ -50,17 +50,31 @@ static class Walls {
   static List<string> Now(string id, string p) {
     var l = new List<string>(); if (There(p)) l.Add(p); if (id == "0") return l;
     var disk = CreateFile(p.Substring(0, 3), 0, 7, IntPtr.Zero, 3, 0x02000000, IntPtr.Zero); if (disk.ToInt64() == -1) return l;
-    var d = new FID { Size = 24, Id = long.Parse(id) }; var h = OpenFileById(disk, ref d, 0, 7, IntPtr.Zero, 0x02200000); CloseHandle(disk); if (h.ToInt64() == -1) return l;
+    var d = new FID { Size = 24, Id = unchecked((long)ulong.Parse(id)) }; var h = OpenFileById(disk, ref d, 0, 7, IntPtr.Zero, 0x02200000); CloseHandle(disk); if (h.ToInt64() == -1) return l;
     var s = new StringBuilder(33000); uint n = GetFinalPathNameByHandle(h, s, 33000, 0); CloseHandle(h);
     // Its number can be another file's by now: only a rule of this session's is taken off, so that one stays as it is.
     if (n > 0 && n < 33000) { var at = s.ToString().Replace(@"\\?\", ""); if (!l.Contains(at, StringComparer.OrdinalIgnoreCase)) l.Add(at); }
     return l;
   }
   static bool There(string p) { return GetFileAttributes(Long(p)) != 0xFFFFFFFF; }
-  static bool IsLink(string p) { var a = GetFileAttributes(Long(p)); return a != 0xFFFFFFFF && (a & 0x400) != 0; }
+  /** A junction or a symbolic link; not what else has the same mark, such as a file that OneDrive keeps. */
+  static bool IsLink(string p) { FIND e; var h = FindFirstFileEx(Long(p.TrimEnd('\\')), 1, out e, 0, IntPtr.Zero, 0); if (h.ToInt64() == -1) return false; FindClose(h); return IsLink(e); }
+  static bool IsLink(FIND e) { return (e.Attr & 0x400) != 0 && (e.i & 0x20000000) != 0; }
   static bool IsFolder(string p) { var a = GetFileAttributes(Long(p)); return a != 0xFFFFFFFF && (a & 0x10) != 0; }
 
+  /** A link itself, not what it leads to. */
+  static T AtLink<T>(string p, uint access, Func<IntPtr, T> f) {
+    var h = CreateFile(Long(p), access, 7, IntPtr.Zero, 3, 0x02200000, IntPtr.Zero); if (h.ToInt64() == -1) throw new Win32Exception(Marshal.GetLastWin32Error(), p + ": " + new Win32Exception(Marshal.GetLastWin32Error()).Message);
+    try { return f(h); } finally { CloseHandle(h); }
+  }
   static string Read(string p, int what) {
+    if (IsLink(p)) return AtLink(p, 0x20000, h => {
+      int need; IntPtr t; GetKernelObjectSecurity(h, what, IntPtr.Zero, 0, out need); var b = Marshal.AllocHGlobal(need);
+      try {
+        if (!GetKernelObjectSecurity(h, what, b, need, out need) || !ConvertSecurityDescriptorToStringSecurityDescriptor(b, 1, what, out t, out need)) throw new Win32Exception();
+        try { return Marshal.PtrToStringUni(t); } finally { LocalFree(t); }
+      } finally { Marshal.FreeHGlobal(b); }
+    });
     IntPtr sd, s; int n; int r = GetNamedSecurityInfo(Long(p), 1, what, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, out sd);
     if (r != 0) throw new Win32Exception(r, p + ": " + new Win32Exception(r).Message);
     try {
@@ -75,6 +89,7 @@ static class Walls {
       if (rules != null) {
         if (!ConvertStringSecurityDescriptorToSecurityDescriptor(rules, 1, out a, out n)) throw new Win32Exception();
         // One that takes no rules from above keeps that.
+        if (IsLink(p)) { AtLink(p, 0x60000, h => { if (!SetKernelObjectSecurity(h, 4, a)) throw new Win32Exception(); return 0; }); return; }
         GetSecurityDescriptorDacl(a, out there, out dacl, out d); what = 4 | (rules.StartsWith("D:P") ? unchecked((int)0x80000000) : 0);
       }
       if (label != null) {
@@ -127,8 +142,9 @@ static class Walls {
   static string For(string p, string ace) { return IsFolder(p) ? ace : ace.Replace(";OICI;", ";;"); }
 
   /**
-   * What in these folders takes no rules from above, as a private key often doesn't: a rule on the folder isn't on it, and
-   * it is opened by its path whatever the folder says. Never through a link; not in the folders of Ledung's own in 'but'.
+   * What in these folders a rule on the folder doesn't stop: what takes no rules from above, as a private key often
+   * doesn't, and what has a rule of its own that lets this user in, which Windows reads before those from above. It is
+   * opened by its path whatever the folder says. Never through a link; not in the folders of Ledung's own in 'but'.
    */
   static List<string> Apart(IEnumerable<string> folders, IEnumerable<string> but) {
     var l = new List<string>(); var skip = new HashSet<string>(but, StringComparer.OrdinalIgnoreCase); var todo = new Stack<string>(folders.Where(f => IsFolder(f) && !IsLink(f)));
@@ -138,7 +154,7 @@ static class Walls {
       if (h.ToInt64() == -1) continue;
       try {
         do {
-          if (e.Name == "." || e.Name == ".." || (e.Attr & 0x400) != 0) continue;
+          if (e.Name == "." || e.Name == ".." || IsLink(e)) continue;
           var p = d.TrimEnd('\\') + "\\" + e.Name; if (skip.Contains(p)) continue;
           if (OnItsOwn(p)) l.Add(p);
           if ((e.Attr & 0x10) != 0) todo.Push(p);
@@ -149,16 +165,33 @@ static class Walls {
   }
   static bool OnItsOwn(string p) {
     IntPtr sd; if (GetNamedSecurityInfo(Long(p), 1, 4, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, out sd) != 0) return false;
-    try { ushort c; int r; return GetSecurityDescriptorControl(sd, out c, out r) && (c & 0x1000) != 0; } finally { LocalFree(sd); }
+    try {
+      ushort c; int r; if (GetSecurityDescriptorControl(sd, out c, out r) && (c & 0x1000) != 0) return true;
+      bool there, d; IntPtr acl; if (!GetSecurityDescriptorDacl(sd, out there, out acl, out d) || !there || acl == IntPtr.Zero) return false;
+      for (int i = 0, n = Marshal.ReadInt16(acl, 4); i < n; i++) {
+        IntPtr ace; if (!GetAce(acl, i, out ace)) return true;
+        // Not one from above, nor one that takes away; the rights and the identity are after the first four bytes.
+        int kind = Marshal.ReadByte(ace, 0); if ((Marshal.ReadByte(ace, 1) & 0x10) != 0 || kind == 1 || kind == 6 || kind == 10 || kind == 12) continue;
+        // Kinds with more in them than these two are taken as letting in.
+        if (kind != 0) return true;
+        var sid = new SecurityIdentifier(new IntPtr(ace.ToInt64() + 8)).Value; if (Me.Contains(sid) && !(sid == "S-1-3-4" && (Marshal.ReadInt32(ace, 4) & ~0x60000) == 0)) return true;
+      }
+      return false;
+    } finally { LocalFree(sd); }
   }
+  /** Who a rule can let in with a session's rights: this user, those of their groups that are in use, and the owner. */
+  static readonly HashSet<string> Me = new HashSet<string>(WindowsIdentity.GetCurrent().Groups.Cast<IdentityReference>().Select(g => g.Value).Where(g => g != "S-1-5-32-544").Concat(new[] { WindowsIdentity.GetCurrent().User.Value, "S-1-5-12", "S-1-3-4" }));
 
   /** The rule one entry of the plan asks for. */
   static string RuleOf(string kind, string p, string sid) {
     if (kind == "closed") return For(p, "(D;OICI;" + WRITE + ";;;" + sid + ")");
     if (kind == "denied") return For(p, "(D;OICI;" + ALL + ";;;" + sid + ")");
-    if (kind == "keep") return "(D;;SD;;;" + sid + ")";
+    // Nor may what is closed in it be deleted through it, where it doesn't have that from the project's folder.
+    if (kind == "keep") return "(D;;0xd0040;;;" + sid + ")";
+    // The link itself: what it leads to has rules of its own where it is in the project.
+    if (kind == "link") return "(D;;" + WRITE + ";;;" + sid + ")";
     if (kind == "sealed") return "(D;;0x6;;;" + sid + ")";
-    if (kind == "foreign") return "(D;OICI;" + WRITE + ";;;" + sid + ")";
+    if (kind == "foreign") return For(p, "(D;OICI;" + WRITE + ";;;" + sid + ")");
     return null;
   }
 
@@ -200,7 +233,7 @@ static class Walls {
       foreach (var l in Paths.Select(x => "path\t" + x).Concat(Opened.Select(x => "open\t" + x)).Distinct()) {
         var f = l.Split('\t'); int n = f.Length;
         if (!DiskThere(f[n - 1])) { left.Add(l); continue; }
-        foreach (var p in Now(f[n - 2], f[n - 1])) { if (!at.ContainsKey(p)) at[p] = new List<string>(); at[p].Add(l); }
+        try { foreach (var p in Now(f[n - 2], f[n - 1])) { if (!at.ContainsKey(p)) at[p] = new List<string>(); at[p].Add(l); } } catch { left.Add(l); }
       }
       foreach (var p in at.Keys) try {
         // The label it had, whether the owner's rule was there before, its number and the path. Another folder may be in its place by now.
@@ -208,8 +241,15 @@ static class Walls {
         if (o != null && !Aces(Read(p, 4), out head).Any(a => !Inherited(a) && SidOf(a) == common)) o = null;
         // Git's data that a session in another worktree writes in too stays open; the last of them puts it back.
         if (o != null && others.Any(r => r.Roots().Contains(o[4], StringComparer.OrdinalIgnoreCase))) o = null;
+        var here = o != null && IsFolder(p) && Label(p) == LOW_HERE;
         // Without the low label no other session can write here, so the rules that kept them out go as well.
         Change(p, new string[0], a => SidOf(a) == Sid || o != null && (SidOf(a) == common || others.Any(r => SidOf(a) == r.Sid && Same(a, RuleOf("foreign", p, r.Sid))) || o[2] == "-" && IsOwners(a)), o == null ? null : o[1] == "-" ? "" : o[1]);
+        if (o == null) continue;
+        // Also those on files in here that have rules of their own; not in a folder the other session writes in itself.
+        foreach (var r in others.Where(r => !r.Roots().Any(m => Within(p, m)))) foreach (var x in r.Paths.Select(x => x.Split('\t')).Where(x => Within(x[1], p) && !r.Roots().Any(m => Within(x[1], m))))
+          foreach (var q in Now(x[0], x[1])) Change(q, new string[0], a => SidOf(a) == r.Sid && Same(a, RuleOf("foreign", q, r.Sid)), null);
+        // A file made straight in a folder whose label isn't for what is in it has that label as its own, as git's new packed-refs.
+        if (here) foreach (var f in new DirectoryInfo(p).GetFiles()) if (!IsLink(f.FullName) && Label(f.FullName) == LOW_HERE && !others.Any(r => r.Roots().Contains(f.FullName, StringComparer.OrdinalIgnoreCase))) Write(f.FullName, null, "");
       } catch { foreach (var l in at[p]) left.Add(l); }
       if (left.Count == 0) { try { Directory.Delete(Dir, true); } catch { } return true; }
       Paths = left.Where(l => l.StartsWith("path\t")).Select(l => l.Substring(5)).ToList(); Opened = left.Where(l => l.StartsWith("open\t")).Select(l => l.Substring(5)).ToList(); Save(); return false;
@@ -222,11 +262,11 @@ static class Walls {
     try { long c, e, k, u; int code; return GetExitCodeProcess(h, out code) && code == 259 && GetProcessTimes(h, out c, out e, out k, out u) ? c : 0; } finally { CloseHandle(h); }
   }
 
-  static T Locked<T>(string rules, Func<T> f) {
+  static T Locked<T>(string rules, Func<T> f, int wait = 9 * 60000) {
     Directory.CreateDirectory(rules);
     // One at a time, for every Ledung with this data folder.
     using (var m = new Mutex(false, "Local\\ledung-walls-" + new string(rules.ToLowerInvariant().Select(c => char.IsLetterOrDigit(c) ? c : '_').ToArray()).Substring(Math.Max(0, rules.Length - 150)))) {
-      try { if (!m.WaitOne(120000)) throw new Exception("another session is still setting its access rules"); } catch (AbandonedMutexException) { }
+      try { if (!m.WaitOne(wait)) throw new Exception("another session is still setting its access rules"); } catch (AbandonedMutexException) { }
       try { return f(); } finally { m.ReleaseMutex(); }
     }
   }
@@ -243,8 +283,10 @@ static class Walls {
     Locked(rules, () => {
       File.WriteAllText(Path.Combine(rules, "common"), p.Common);
       foreach (var other in Records(rules)) if (!other.Used()) other.Undo();
+      foreach (var o in p.Of("open").Concat(p.Of("openhere")).Concat(p.Of("denied"))) if (GetDriveType(o.Substring(0, 3)) == 4) throw new Exception(o + " is on another computer, where rules set here stop nothing");
       foreach (var o in p.Of("open").Concat(p.Of("openhere"))) {
         var disk = o.Substring(0, 3); uint a, b, flags;
+        if (IsLink(o)) throw new Exception(o + " is a link to another place, which would be opened with it");
         if (o[1] != ':' || !GetVolumeInformation(disk, null, 0, out a, out b, out flags, null, 0) || (flags & 8) == 0) throw new Exception(o + " is on a disk without access rules (it is not NTFS), so nothing can be closed there");
       }
       Directory.CreateDirectory(p.Rules);
@@ -258,19 +300,23 @@ static class Walls {
         rec.Opened.Add((was != null ? was[0] + "\t" + was[1] : (l == "" ? "-" : l) + "\t" + (Has(o, OWNER) || Has(o, OWNER_HERE) ? "+" : "-")) + "\t" + Id(o) + "\t" + o);
       }
       var mine = rec.Roots().ToList();
-      var foreign = new List<string>(); var set = new Changes();
+      var foreign = new List<string>(); var set = new Changes(); List<string> apart = null;
       foreach (var r in others) {
         // Another project's session writes in its own folder only, and this one not there; in a folder inside its own it may.
         foreach (var at in r.Roots()) if (!mine.Any(m => Within(at, m))) foreign.Add(at);
         var theirs = mine.Where(m => !r.Roots().Any(at => Within(m, at))).ToList();
-        if (theirs.Count > 0) { r.On(theirs); r.Save(); foreach (var m in theirs) set.Add(m, null, RuleOf("foreign", m, r.Sid)); }
+        if (theirs.Count == 0) continue;
+        if (apart == null) apart = Apart(mine, new string[0]);
+        theirs.AddRange(apart.Where(f => theirs.Any(m => Within(f, m)) && !r.Roots().Any(at => Within(f, at))).ToList());
+        r.On(theirs); r.Save(); foreach (var m in theirs) set.Add(m, null, RuleOf("foreign", m, r.Sid));
       }
+      foreign.AddRange(Apart(foreign.Distinct().ToList(), new string[0]).Where(f => !mine.Any(m => Within(f, m))));
       rec.On(foreign);
       foreach (var kind in new[] { "closed", "denied" }) foreach (var f in Apart(p.Of(kind).ToList(), new string[0])) p.Ops.Add(new[] { kind, f });
-      foreach (var kind in new[] { "closed", "denied", "keep", "sealed" }) rec.On(p.Of(kind));
+      foreach (var kind in new[] { "closed", "denied", "keep", "sealed", "link" }) rec.On(p.Of(kind));
       rec.Save();
       // What is closed first, so that nothing is open in between; the folders themselves last.
-      foreach (var kind in new[] { "denied", "closed", "keep", "sealed" }) foreach (var f in p.Of(kind)) set.Add(f, null, RuleOf(kind, f, p.Sid));
+      foreach (var kind in new[] { "denied", "closed", "keep", "sealed", "link" }) foreach (var f in p.Of(kind)) set.Add(f, null, RuleOf(kind, f, p.Sid));
       foreach (var f in foreign) set.Add(f, null, RuleOf("foreign", f, p.Sid));
       foreach (var o in p.Of("open")) Open(set, o, p.Sid, p.Common, true);
       foreach (var o in p.Of("openhere")) Open(set, o, p.Sid, p.Common, false);
@@ -281,6 +327,8 @@ static class Walls {
       foreach (var o in p.Of("own-open")) Open(set, o, p.Sid, p.Common, true);
       foreach (var o in p.Of("own-shared")) Open(set, o, p.Common, p.Common, true);
       foreach (var o in p.Of("own-here")) set.Add(o, LOW_HERE, "(D;OICI;" + CHANGE + ";;;" + p.Common + ")", "(A;OICI;0x1301bf;;;" + p.Common + ")", OWNER);
+      // Vibe renews its own sign-in, which the person made in a terminal, without the label.
+      foreach (var o in p.Of("own-state")) set.Add(o, LOW_HERE, "(A;;0x1301bf;;;" + p.Common + ")");
       foreach (var o in p.Of("own-notes")) set.Add(o, LOW_HERE, "(D;OICI;" + CHANGE + ";;;" + p.Common + ")", "(A;OICI;0x12019f;;;" + p.Sid + ")", OWNER);
       foreach (var o in p.Of("own-closed")) set.Add(o, For(o, "(ML;OICI;NW;;;ME)"), For(o, "(D;OICI;" + WRITE + ";;;" + p.Common + ")"));
       set.Do();
@@ -309,7 +357,7 @@ static class Walls {
   static void Again(Plan p) {
     foreach (var kind in new[] { "denied", "closed" }) foreach (var f in p.Of(kind)) try {
       if (!There(f)) continue; var rule = RuleOf(kind, f, p.Sid); if (Has(f, rule)) continue;
-      Locked(Path.GetDirectoryName(p.Rules), () => { var r = new Record(p.Rules); r.On(new[] { f }); r.Save(); return 0; });
+      Locked(Path.GetDirectoryName(p.Rules), () => { var r = new Record(p.Rules); r.On(new[] { f }); r.Save(); return 0; }, 1000);
       Change(f, new[] { rule }, null, null);
     } catch { /* Gone again, or in use: the next round. */ }
   }
@@ -444,6 +492,7 @@ static class Walls {
   [DllImport("kernel32")] static extern bool CloseHandle(IntPtr h);
   [DllImport("kernel32", SetLastError = true)] static extern bool InitializeProcThreadAttributeList(IntPtr l, int n, int f, ref IntPtr s);
   [DllImport("kernel32", SetLastError = true)] static extern bool UpdateProcThreadAttribute(IntPtr l, uint f, IntPtr a, IntPtr v, IntPtr s, IntPtr p, IntPtr r);
+  [DllImport("kernel32", CharSet = CharSet.Unicode)] static extern uint GetDriveType(string disk);
   [DllImport("kernel32", CharSet = CharSet.Unicode)] static extern uint GetFileAttributes(string p);
   [DllImport("kernel32", SetLastError = true, CharSet = CharSet.Unicode)] static extern bool MoveFileEx(string a, string b, int f);
   [DllImport("kernel32", SetLastError = true, CharSet = CharSet.Unicode)] static extern IntPtr CreateFile(string n, uint a, uint s, IntPtr sa, uint d, uint f, IntPtr t);
@@ -451,6 +500,9 @@ static class Walls {
   [DllImport("kernel32", CharSet = CharSet.Unicode)] static extern IntPtr FindFirstFileEx(string p, int level, out FIND e, int op, IntPtr f, int flags);
   [DllImport("kernel32", CharSet = CharSet.Unicode)] static extern bool FindNextFile(IntPtr h, out FIND e);
   [DllImport("kernel32")] static extern bool FindClose(IntPtr h);
+  [DllImport("advapi32")] static extern bool GetAce(IntPtr acl, int i, out IntPtr ace);
+  [DllImport("advapi32", SetLastError = true)] static extern bool GetKernelObjectSecurity(IntPtr h, int what, IntPtr sd, int n, out int need);
+  [DllImport("advapi32", SetLastError = true)] static extern bool SetKernelObjectSecurity(IntPtr h, int what, IntPtr sd);
   [DllImport("advapi32")] static extern bool GetSecurityDescriptorControl(IntPtr sd, out ushort c, out int r);
   [StructLayout(LayoutKind.Sequential)] struct FID { public int Size, Type; public long Id, More; }
   [DllImport("kernel32", SetLastError = true)] static extern bool GetFileInformationByHandle(IntPtr h, [Out] uint[] i);

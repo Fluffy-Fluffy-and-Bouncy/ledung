@@ -2,7 +2,7 @@
 // paths to. A launcher of Ledung's (vibe-windows-launcher.ts) holds all of Vibe instead, and this file says what it is to
 // do: the plan with the folders that are open, closed and unread, the shell Vibe is to use, and the check that it holds.
 //
-// What differs from the Mac, on Martin's answers of 2026-12-26 (docs/decisions.md):
+// What differs from the Mac, as decided on 2026-12-26 (docs/decisions.md):
 // - Windows has rules on files that are there, not on names. A settings file that isn't there yet can be made; the
 //   session's start says so, and its end names those that appeared.
 // - AppData\LocalLow and the registry's Software\AppDataLow are open to every program of low integrity.
@@ -16,6 +16,7 @@ import { writeFileSafely } from '../platform/safe-write.ts';
 import { CANARY_TEXT, DENIED_MARK } from '../runners/codex-job.ts';
 import { gitBashPath } from '../runners/shell-run.ts';
 import { nativeWithin } from '../sessions/save-file.ts';
+import { BY_NAME, pathFolders } from './vibe-fixed.ts';
 import { foldersAbove, spellings, VIBE_HOOK_STATE_VAR } from './vibe-hook.ts';
 import { LAUNCHER_SOURCE } from './vibe-windows-launcher.ts';
 import { VIBE_HOOK_FAILED, vibeFolder, vibeHookCommand, vibeSettingsEnv } from './vibe.ts';
@@ -23,6 +24,8 @@ import type { VibeWrites } from './vibe-writes.ts';
 
 /** The longest VIBE_HOME that works: Vibe adds about 155 characters to it, and Windows takes 260 (the trial, Q1). */
 export const VIBE_HOME_MAX = 100;
+/** The longest project path. Windows starts no program in a folder of more than 257 characters, whatever its rights (tried), and a project has folders of its own. */
+export const VIBE_PROJECT_MAX = 240;
 
 const own = (dataDir: string, ...more: string[]) => path.join(dataDir, 'agents', 'windows', ...more);
 const short = (s: string, n = 16) => crypto.createHash('sha256').update(s.toLowerCase()).digest('hex').slice(0, n);
@@ -160,13 +163,32 @@ function gitCopy(dataDir: string, root: string): Promise<string> {
         });
       });
       try { fs.renameSync(making, at); } catch (e) { if (!fs.existsSync(at)) throw e; }
-      // Those of an older Git; one a session still runs from can't be removed and goes the next time.
-      for (const d of fs.readdirSync(path.dirname(at))) if (d !== path.basename(at) && !d.endsWith('.new')) try { fs.rmSync(path.join(path.dirname(at), d), { recursive: true, force: true }); } catch { /* In use. */ }
+      if (!sessionsRun(dataDir)) removeOldCopies(at);
       return at;
     })().finally(() => copying.delete(at));
     copying.set(at, c);
   }
   return c;
+}
+
+/** Whether a session has its rules set: its commands run from a copy of Git, which nothing holds between two of them. */
+function sessionsRun(dataDir: string): boolean {
+  try { return (fs.readdirSync(own(dataDir, 'rules'), { recursive: true }) as string[]).some((f) => f.endsWith('.user')); } catch { return false; }
+}
+
+/** Those of an older Git, and what a crash left half made. Renamed first, so that a half removed one is never taken for a whole. */
+function removeOldCopies(at: string): void {
+  const dir = path.dirname(at);
+  for (const d of fs.readdirSync(dir)) {
+    if (d === path.basename(at)) continue;
+    const full = path.join(dir, d);
+    try {
+      if (d.endsWith('.new')) { if (Date.now() - fs.statSync(full).ctimeMs > 24 * 3600_000) fs.rmSync(full, { recursive: true, force: true }); continue; }
+      const gone = `${full}.${process.pid}.new`;
+      fs.renameSync(full, gone);
+      fs.rmSync(gone, { recursive: true, force: true });
+    } catch { /* In use: the next time. */ }
+  }
 }
 
 /** The hook's command line for that shell. In both, a hook that can't run holds the call. */
@@ -210,6 +232,8 @@ export function vibeWindowsSignIn(program: string | null, home: string): string 
 const VIBE_CLOSED_FOLDERS = ['config.d', 'hooks.d', 'plugins', 'remote-plugins', 'plugin-staging', 'agents', 'skills', 'tools', 'prompts'];
 const VIBE_CLOSED_FILES = ['.env', 'AGENTS.md', 'trusted_folders.toml', 'managed_config_cache.json'];
 const VIBE_SHARED = ['logs', 'locks'];
+/** Vibe's sign-in, which it renews itself (VIBE_STATE in vibe.ts). */
+const VIBE_SIGN_IN = /^\.?(oidc_tokens|auth_mechanism)/;
 
 /** What Git Bash reads in `$HOME` before a command or as it opens, the same way. */
 const SHELL_START = ['.bashrc', '.bash_profile', '.bash_login', '.bash_logout', '.profile', '.bash_aliases', '.inputrc'];
@@ -239,8 +263,37 @@ const within = (outer: string, inner: string) => nativeWithin(outer, inner);
 /** Without those inside another of them. */
 const outermost = (list: readonly string[]) => { const l = [...new Set(list)]; return l.filter((p) => !l.some((o) => o !== p && within(o, p) && !(within(p, o) && l.indexOf(o) > l.indexOf(p)))); };
 
+/** The links on the way to a path, each by its own real place: a rule on what one leads to doesn't keep it from being replaced. */
+function linksTo(p: string): string[] {
+  const links: string[] = [];
+  let at = path.parse(p).root;
+  for (const name of p.slice(at.length).split(path.sep).filter(Boolean)) {
+    at = path.join(at, name);
+    try { if (!folderFs.lstatSync(at).isSymbolicLink()) continue; } catch { break; }
+    links.push(at);
+    at = spellings(at).at(-1)!;
+  }
+  return links;
+}
+
+/**
+ * The programs Ledung starts that are in the project: those the config names, and each folder of the PATH that is in it,
+ * whole, as a program that is missing there could be put in place. In the project's own folder only the names.
+ */
+export function programsInside(cwd: string, named: readonly string[], PATH = get(process.env, 'PATH') ?? ''): string[] {
+  const ends = (process.env.PATHEXT ?? '.COM;.EXE;.BAT;.CMD').split(';').concat('', '.ps1');
+  return [...named, ...pathFolders(PATH).filter((d) => within(cwd, d)).flatMap((d) => (within(d, cwd) ? BY_NAME.flatMap((n) => ends.map((e) => path.join(d, n + e.toLowerCase()))) : [d]))];
+}
+
 /** Where a session may write by the plan, what in there is closed, and which closed names aren't there yet. */
-export function windowsWrites(writes: VibeWrites, fixed: readonly string[] = []): { open: string[]; here: string[]; closed: string[]; missing: string[]; keep: string[]; sealed: string[] } {
+export function windowsWrites(writes: VibeWrites, fixed: readonly string[] = []): { open: string[]; here: string[]; closed: string[]; missing: string[]; keep: string[]; sealed: string[]; links: string[] } {
+  // Only the project itself may be reached by a link, which is the person's. One that a command put in the place of git's
+  // data would open the folder it leads to, to the next session.
+  for (const p of writes.open.slice(1).map((o) => path.resolve(o))) {
+    let link = false;
+    try { link = folderFs.lstatSync(p).isSymbolicLink(); } catch { /* Not there. */ }
+    if (link) throw new Error(`${p}, which commits write in, is a link to ${spellings(p).at(-1)!}`);
+  }
   // Long before short names, so that every spelling of a path is one.
   const real = (l: readonly string[]) => [...new Set(l.map((p) => spellings(path.resolve(p)).at(-1)!))];
   const open = outermost(real(writes.open).filter((p) => folderFs.existsSync(p)));
@@ -251,13 +304,17 @@ export function windowsWrites(writes: VibeWrites, fixed: readonly string[] = [])
   const closed = named.filter((p) => folderFs.existsSync(p));
   const sealed = real(writes.sealed).filter((p) => inside(p) && folderFs.existsSync(p));
   // A folder above a closed file can't be moved away with it, the open one itself included.
-  const keep = [...new Set([...closed, ...sealed].flatMap((p) => foldersAbove(p).filter((d) => open.some((o) => within(o, d)))))].concat(sealed);
-  return { open, here, closed, missing: named.filter((p) => !folderFs.existsSync(p)), keep: [...new Set(keep)], sealed };
+  const links = [...new Set([...writes.closed, ...fixed].flatMap((p) => linksTo(path.resolve(p))))]
+    // By the folder it is in: within() would follow it.
+    .filter((l) => open.some((o) => within(o, path.dirname(l))) || here.some((h) => path.dirname(l).toLowerCase() === h.toLowerCase()));
+  const keep = [...new Set([...closed, ...sealed, ...links].flatMap((p) => foldersAbove(p).filter((d) => open.some((o) => within(o, d)))))].concat(sealed);
+  return { open, here, closed, missing: named.filter((p) => !folderFs.existsSync(p)), keep: [...new Set(keep)], sealed, links };
 }
 
 /** Writes the launcher's plan for a session and gives its file, with the closed names that aren't there yet. */
 export function writeWindowsPlan(file: string, w: WindowsWalls): { missing: string[]; closed: string[]; open: string[] } {
   const root = spellings(path.resolve(w.cwd)).at(-1)!;
+  if (root.length > VIBE_PROJECT_MAX) throw new Error(`the path of the project folder has ${root.length} characters, and ${VIBE_PROJECT_MAX} is the most here, as Windows starts no program in a folder much deeper`);
   const ids = identities(w.dataDir, root);
   const folder = vibeFolder(w.home);
   const writes = windowsWrites(w.writes, w.fixed);
@@ -271,15 +328,17 @@ export function writeWindowsPlan(file: string, w: WindowsWalls): { missing: stri
     ...SHELL_START.map((f) => empty(path.join(w.commandsHome, f), false)),
   ];
   const inData = (p: string) => within(w.dataDir, p);
-  const denied = [...new Set(w.denied.filter((p) => !p.includes('*') && !p.startsWith('\\\\') && !inData(p)).map((p) => spellings(path.resolve(p)).at(-1)!))];
+  const away = w.denied.find((p) => p.startsWith('\\\\'));
+  if (away) throw new Error(`${away} is to stay unread and is on another computer, where nothing here can keep it so`);
+  const denied = [...new Set(w.denied.filter((p) => !p.includes('*') && !inData(p)).map((p) => spellings(path.resolve(p)).at(-1)!))];
   const plan: Record<string, readonly string[]> = {
     sid: [ids.sid], common: [ids.common], session: [ids.session], rules: [own(w.dataDir, 'rules', short(root))],
-    open: writes.open, openhere: writes.here, closed: writes.closed, sealed: writes.sealed, keep: writes.keep, denied,
+    open: writes.open, openhere: writes.here, closed: writes.closed, sealed: writes.sealed, keep: writes.keep, link: writes.links, denied,
     // Ledung's data folder can't be read, but for what the hook and the tools' relay need. These rules stay: they are on
     // Ledung's own folders, and stop nobody but Vibe.
     'own-denied': [w.dataDir],
     'own-read': [own(w.dataDir, 'git'), ...w.readable.filter((p) => inData(p) || w.denied.some((d) => !d.includes('*') && within(d, p)))],
-    'own-here': [folder], 'own-shared': VIBE_SHARED.map((f) => empty(path.join(folder, f), true)),
+    'own-here': [folder], 'own-state': fs.readdirSync(folder).filter((f) => VIBE_SIGN_IN.test(f)).map((f) => path.join(folder, f)), 'own-shared': VIBE_SHARED.map((f) => empty(path.join(folder, f), true)),
     'own-open': [w.commandsHome, w.temp], 'own-notes': [notes], 'own-closed': closedOwn,
   };
   const lines = Object.entries(plan);
