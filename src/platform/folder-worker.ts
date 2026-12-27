@@ -200,6 +200,7 @@ parentPort!.on('message', (call: FolderCall) => submit(call, (r) => parentPort!.
 const first = startHelper();
 ask(first, 'exists', [entry], () => {}, (a) => {
   if (a) putBack(first);
-  parentPort!.postMessage(a ? { ready: true } : { ready: false } satisfies WorkerEvent);
+  // The spare one first: on Windows a helper started while the core starts git can hold git's output open (issue #854).
   if (a) while (idle.length < SPARE) idle.push(startHelper());
+  parentPort!.postMessage(a ? { ready: true } : { ready: false } satisfies WorkerEvent);
 });
