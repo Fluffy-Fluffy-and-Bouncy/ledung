@@ -133,7 +133,12 @@ function ask(h: Helper, op: Op, args: unknown[], started: () => void, done: (a: 
     tell({ id: h.id, do: 'send', m: { op, args } });
   };
   if (h.ready) return send();
-  const late = setTimeout(() => { tell({ id: h.id, do: 'kill' }); finish(null); }, START_MS);
+  const late = setTimeout(() => {
+    // Never asked for yet: forgotten, or the next starter would start it for nobody.
+    if (!starter) gone(h);
+    else tell({ id: h.id, do: 'kill' });
+    finish(null);
+  }, START_MS);
   h.onReady.push(() => { clearTimeout(late); send(); });
 }
 

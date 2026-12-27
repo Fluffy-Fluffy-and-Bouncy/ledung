@@ -125,3 +125,42 @@ test('programs started while helpers start end as soon as they have finished', {
   }
   assert.ok(ran >= ROUNDS * 11, `${ran} programs ran`);
 });
+
+const alive = (pid: number) => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+test('when the core ends in the middle of a large read, the starter and the helpers end too', { timeout: HANG_MS }, async () => {
+  const large = path.join(folder, 'large.bin');
+  fs.writeFileSync(large, Buffer.alloc(20 * 1024 * 1024, 1));
+  const core = path.join(base, 'core.ts');
+  const module = pathToFileURL(path.join(import.meta.dirname, '..', 'src', 'platform', 'folder-fs.ts')).href;
+  fs.writeFileSync(core, `import { folderFs, startFolderHelpers } from ${JSON.stringify(module)};
+await startFolderHelpers({ roots: () => [${JSON.stringify(folder)}] });
+await folderFs.promises.readFile(${JSON.stringify(large)});
+setTimeout(() => process.exit(0), Number(process.argv[2]));
+// The helpers alone keep no process running.
+setInterval(() => {}, 1000);
+for (;;) await folderFs.promises.readFile(${JSON.stringify(large)});
+`);
+  // Where in a read it ends is chance, so several times.
+  for (let round = 0; round < 3; round++) {
+    await Promise.all(Array.from({ length: 4 }, (_, i) => new Promise<void>((resolve, reject) => {
+      spawn(process.execPath, [core, String(20 + 7 * i + 3 * round)], { stdio: ['ignore', 'ignore', 'inherit'], windowsHide: true })
+        .on('error', reject).on('exit', (code) => (code === 0 ? resolve() : reject(new Error(`the core ended with ${code}`))));
+    })));
+  }
+  assert.equal(starters().length, 12);
+  assert.ok(helpers().length >= 12);
+  const left = () => [...starters(), ...helpers()].filter((p) => alive(p.pid));
+  try {
+    await until('every one of them ending', () => left().length === 0);
+  } finally {
+    for (const p of left()) process.kill(p.pid, 'SIGKILL');
+  }
+});

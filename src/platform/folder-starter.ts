@@ -19,6 +19,14 @@ const helpers = new Map<number, ChildProcess>();
 
 const tell = (e: StarterEvent) => { if (process.connected) process.send!(e, () => {}); };
 
+/**
+ * Asked, not disconnected: Node never closes the channel of a child disconnected while a large answer of it is half
+ * read, and both processes would stay for good. The helper finishes the write it is at before it reads this.
+ */
+function stop(child: ChildProcess): void {
+  if (child.connected) child.send('stop', () => {});
+}
+
 function start(id: number): void {
   // The call's data as it is, buffers included.
   const child = fork(entry, [], { execArgv: [], serialization: 'advanced', stdio: ['ignore', 'ignore', 'ignore', 'ipc'], windowsHide: true } as ForkOptions);
@@ -28,19 +36,19 @@ function start(id: number): void {
   child.on('exit', gone);
   child.on('message', (m) => tell({ id, m }));
   // Ledung ended between asking for it and now.
-  if (!process.connected) child.disconnect();
+  if (!process.connected) stop(child);
 }
 
 // Ctrl+C reaches every process of a terminal; Ledung still needs its files while it stops, and then goes itself.
 for (const signal of ['SIGINT', 'SIGHUP', 'SIGTERM'] as const) process.on(signal, () => {});
 // No exit here: a helper finishes the write it is at, and on Windows it would be ended with this process. Nothing keeps
 // this one once they are all gone.
-process.on('disconnect', () => { for (const child of helpers.values()) if (child.connected) child.disconnect(); });
+process.on('disconnect', () => { for (const child of helpers.values()) stop(child); });
 process.on('message', (c: StarterCall) => {
   if (c.do === 'start') return start(c.id);
   const child = helpers.get(c.id);
   if (!child) return tell({ id: c.id, gone: true });
   if (c.do === 'send') child.send(c.m as object, (e) => { if (e) tell({ id: c.id, gone: true }); });
   else if (c.do === 'kill') child.kill('SIGKILL');
-  else if (child.connected) child.disconnect();
+  else stop(child);
 });
