@@ -110,12 +110,19 @@ test('calls in a row are made by the same helpers: none is started for each', { 
 
 test('a held folder costs one short wait, says what it is, leaves the others alone, and comes back by itself', { timeout: HANG_MS }, async () => {
   const told: HeldFolder[][] = [];
-  assert.equal(await startFolderHelpers({ roots: () => [held, well], onChange: (h) => told.push(h), times: { slowMs: 200, probeMs: 300, retryMs: 100 } }), true);
+  const start = async () => assert.equal(await startFolderHelpers({ roots: () => [held, well], onChange: (h) => told.push(h), times: { slowMs: 200, probeMs: 300, retryMs: 100 } }), true);
+  await start();
   // Read while it answers, so what is known of it can be told from what is not there.
   const nudges = path.join(held, 'nudges.json');
   fs.writeFileSync(nudges, JSON.stringify({ version: 1, nudges: [{ role: 'manager', contextAtLeast: 1, text: 'Clear yourself.' }] }));
   assert.equal(readWorkflowNudges(nudges).problem, null);
   assert.equal(checkFolder({ projectConfig: 'a.txt' } as never, held, undefined, () => true).exists, true);
+  // New helpers: on a busy computer one of those reads may have been slow, and a look at the folder begun for it could
+  // still be waiting. It would find the folder held in what is left of its own time, not after the read below.
+  stopFolderHelpers();
+  await start();
+  // Two calls at once, elsewhere: both helpers are there afterwards, so the read below waits for the folder alone.
+  await Promise.all([folderFs.answers(well), folderFs.answers(well)]);
 
   fs.writeFileSync(blocked, '');
   const from = Date.now();
