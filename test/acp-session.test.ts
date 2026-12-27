@@ -19,11 +19,12 @@ import { spellings } from '../src/providers/vibe-hook.ts';
 import { allowedCallText } from '../src/sessions/refusals.ts';
 import { listHostRecords } from '../src/host/client.ts';
 import { fakeVibe, smallGit } from './fake-vibe.ts';
-import { removeTemp } from './temp.ts';
+import { removeTemp, tempOutsideRepositories } from './temp.ts';
 import { refuseRealSignInStores } from './signin-stores.ts';
 import { HANG_MS, WAIT_MS } from './limits.ts';
 
-const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'ledung-acp-session-')));
+// On Windows a session sets real access rules, so nothing starts where they could reach the person's own repository.
+const base = fs.realpathSync(fs.mkdtempSync(path.join(process.platform === 'win32' ? tempOutsideRepositories() : os.tmpdir(), 'ledung-acp-session-')));
 const FAKE = fakeVibe(path.join(base, 'vibe'));
 process.env.HOME = path.join(base, 'home');
 process.env.USERPROFILE = process.env.HOME;

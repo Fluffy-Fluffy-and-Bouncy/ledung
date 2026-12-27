@@ -10,11 +10,11 @@ import path from 'node:path';
 import { applyWalls, appearedNote, ownPipe, recoverWalls, releaseWalls, vibeShell, vibeWindowsEnv, vibeWindowsHook, type VibeShell, wallsProgram, windowsWalled, windowsWrites, writeWindowsPlan } from '../src/providers/vibe-windows.ts';
 import { vibeWrites } from '../src/providers/vibe-writes.ts';
 import { VIBE_HOOK_FAILED } from '../src/providers/vibe.ts';
-import { removeTemp } from './temp.ts';
+import { removeTemp, tempOutsideRepositories } from './temp.ts';
 import { HANG_MS, WAIT_MS } from './limits.ts';
 
 const WINDOWS = { skip: process.platform === 'win32' ? false : 'Windows only', timeout: HANG_MS };
-const base = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'ledung-walls-')));
+const base = fs.realpathSync.native(fs.mkdtempSync(path.join(process.platform === 'win32' ? tempOutsideRepositories() : os.tmpdir(), 'ledung-walls-')));
 const dataDir = path.join(base, 'data');
 const running: ChildProcess[] = [];
 after(async () => {
@@ -67,6 +67,16 @@ async function project(o: { cwd?: string; denied?: string[]; named?: string[] } 
 const J = JSON.stringify;
 const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
 const until = async (what: () => boolean, said: string) => { for (const end = Date.now() + WAIT_MS; !what();) { if (Date.now() > end) throw new Error(`waited too long for ${said}`); await new Promise((r) => setTimeout(r, 50)); } };
+
+test('these tests refuse to start in a temporary folder that is inside a repository, also through a link', WINDOWS, () => {
+  const clone = path.join(base, 'clone');
+  put(path.join(clone, '.git', 'HEAD'));
+  const inside = path.join(clone, 'a', 'temp');
+  fs.mkdirSync(inside, { recursive: true });
+  fs.symlinkSync(inside, path.join(base, 'to-it'), 'junction');
+  for (const f of [inside, clone, path.join(base, 'to-it'), path.join(clone, '.git')]) assert.throws(() => tempOutsideRepositories(f), /is inside the git repository at .*Nothing was run/, f);
+  assert.equal(tempOutsideRepositories(base), base);
+});
 
 test('a program behind the walls writes in the project alone, its closed files stay, and the denied ones are unread; the person is not held', WINDOWS, async () => {
   const cwd = path.join(base, 'main');
