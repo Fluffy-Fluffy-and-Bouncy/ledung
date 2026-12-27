@@ -608,6 +608,8 @@ test("a sensitive file that git's history has is said at the start", RUNS, async
   git('commit', '-qm', 'x');
   const s = await start(l.manager, 'one');
   await until(() => /This project's git history has \.env\./.test(events(l.store, s.id)), 'the warning', l.store, s.id);
+  // One project at a time has sessions on Windows.
+  if (WINDOWS) await l.manager.stop(s.id);
   // A project in a folder of a repository, too.
   const sub = ledung(undefined, {}, { path: path.join(l.shop, 'sub') });
   fs.mkdirSync(path.join(l.shop, 'sub'));
