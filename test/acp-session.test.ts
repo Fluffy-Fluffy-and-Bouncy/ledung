@@ -648,8 +648,8 @@ test('not signed in: the session ends with the command that signs in', RUNS, asy
   assert.match(info.endReason ?? '', /it is not signed in\. Sign in once in your own terminal, on this computer: (HOME=\S+ |\$env:)VIBE_HOME=\S+ .*--setup/);
 });
 
-test('on Windows, a session writes in its project and commits there; what is refused is said and not asked; its rules go when it stops, with what its commands started', ONLY_WINDOWS, async () => {
-  for (const shell of ['bash', 'powershell']) {
+for (const shell of ['bash', 'powershell']) {
+  test(`on Windows, a session writes in its project and commits there; what is refused is said and not asked; its rules go when it stops, with what its commands started (${shell})`, ONLY_WINDOWS, async () => {
     const l = ledung(undefined, {}, {}, [], { windowsShell: shell });
     gitIn(l.shop, 'init', '-q', '-b', 'main');
     for (const f of ['.claude/settings.json', '.env']) { fs.mkdirSync(path.dirname(path.join(l.shop, f)), { recursive: true }); fs.writeFileSync(path.join(l.shop, f), 'AS IT WAS'); }
@@ -698,8 +698,8 @@ test('on Windows, a session writes in its project and commits there; what is ref
     assert.deepEqual(rules(), before, 'every rule is back');
     assert.equal(lowRules(), lowBefore);
     connected.length = 0;
-  }
-});
+  });
+}
 
 test('on Windows, a Ledung that starts after a crash puts back the rules, and an ended session keeps none after a restart in between', ONLY_WINDOWS, async () => {
   const l = ledung();
