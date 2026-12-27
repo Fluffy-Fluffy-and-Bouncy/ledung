@@ -5,15 +5,19 @@
 // A call without an answer after slowMs is slow or held. A second helper then opens the same folder: if that comes back,
 // the file is only slow and the call goes on; if it doesn't within probeMs either, the folder is held. Every call there
 // fails at once from then on, and one helper stays on it, whose answer is how Ledung learns that the folder is back.
+//
+// The helpers are started by a process of their own (folder-starter.ts), never by this thread: on Windows a helper
+// started while the main thread starts another program can hold that program's output open (issue #854).
 import { fork, type ChildProcess, type ForkOptions } from 'node:child_process';
 import { parentPort, workerData, type MessagePort } from 'node:worker_threads';
 import { WRITES, type Op, type OpAnswer } from './folder-ops.ts';
 
 /** Reads that take as long as the file is large; any other read is quick or never answers. */
 const WHOLE_FILE: ReadonlySet<Op> = new Set<Op>(['readFile', 'hash', 'part']);
-import type { FolderCall, FolderReply, FolderTimes, Place, WorkerEvent } from './folder-fs.ts';
+import type { FolderCall, FolderReply, FolderTimes, Place, WorkerCall, WorkerEvent } from './folder-fs.ts';
+import type { StarterCall, StarterEvent } from './folder-starter.ts';
 
-const { entry, sync, signal, times } = workerData as { entry: string; sync: MessagePort; signal: Int32Array; times: FolderTimes };
+const { entry, starterEntry, sync, signal, forked, times } = workerData as { entry: string; starterEntry: string; sync: MessagePort; signal: Int32Array; forked: Int32Array; times: FolderTimes };
 
 /** Helpers kept waiting for work: one for the next call, one to look at a folder that seems held. */
 const SPARE = 2;
@@ -24,7 +28,7 @@ const MAX_BUSY = 4;
 /** A helper that has not started by now can't be: the call is made in the core instead. */
 const START_MS = 10_000;
 
-interface Helper { child: ChildProcess; ready: boolean; answer: ((a: OpAnswer | null) => void) | null; onReady: (() => void)[] }
+interface Helper { id: number; alive: boolean; ready: boolean; answer: ((a: OpAnswer | null) => void) | null; onReady: (() => void)[] }
 interface Job { call: FolderCall; reply: (r: FolderReply) => void; at: number; done: boolean; helper: Helper | null }
 
 const idle: Helper[] = [];
@@ -35,29 +39,69 @@ const held = new Map<string, number>();
 /** Folders a second helper is looking at now. */
 const probing = new Set<string>();
 
-function startHelper(): Helper {
-  // Never the core's own Node arguments (its preload); the call's data as it is, buffers included.
-  const child = fork(entry, [], { execArgv: [], serialization: 'advanced', stdio: ['ignore', 'ignore', 'ignore', 'ipc'], windowsHide: true } as ForkOptions);
-  const h: Helper = { child, ready: false, answer: null, onReady: [] };
-  const gone = () => {
-    const i = idle.indexOf(h);
-    if (i >= 0) idle.splice(i, 1);
-    const answer = h.answer;
-    h.answer = null;
-    answer?.(null);
+let starter: ChildProcess | null = null;
+/** The main thread has been asked to wait while the starter is started. */
+let asking = false;
+const helpers = new Map<number, Helper>();
+let nextHelper = 1;
+
+/** Only while the main thread waits: it starts no program then, so the starter can't get one's output pipe. */
+function forkStarter(): void {
+  if (starter) return;
+  // Never the core's own Node arguments (its preload); the calls' data as it is, buffers included.
+  const child = fork(starterEntry, [entry], { execArgv: [], serialization: 'advanced', stdio: ['ignore', 'ignore', 'ignore', 'ipc'], windowsHide: true } as ForkOptions);
+  starter = child;
+  const ended = () => {
+    if (starter !== child) return;
+    starter = null;
+    const all = [...helpers.values()];
+    // Forgotten before any of them is answered for: the next call, started by that answer, must not get one of these.
+    idle.length = 0;
+    helpers.clear();
+    for (const h of all) gone(h);
   };
-  child.on('error', gone);
-  child.on('exit', gone);
-  child.on('message', (m) => {
-    if (m === 'ready') {
+  child.on('error', ended);
+  child.on('exit', ended);
+  child.on('disconnect', ended);
+  child.on('message', (e: StarterEvent) => {
+    const h = helpers.get(e.id);
+    if (!h) return;
+    if ('gone' in e) return gone(h);
+    if (e.m === 'ready') {
       h.ready = true;
       for (const f of h.onReady.splice(0)) f();
       return;
     }
     const answer = h.answer;
     h.answer = null;
-    answer?.(m as OpAnswer);
+    answer?.(e.m as OpAnswer);
   });
+  for (const id of helpers.keys()) tell({ id, do: 'start' });
+}
+
+/** To the starter; one that is gone has ended every helper already, or is about to say so. */
+function tell(c: StarterCall): void {
+  if (starter?.connected) starter.send(c, () => {});
+}
+
+function gone(h: Helper): void {
+  h.alive = false;
+  helpers.delete(h.id);
+  const i = idle.indexOf(h);
+  if (i >= 0) idle.splice(i, 1);
+  const answer = h.answer;
+  h.answer = null;
+  answer?.(null);
+}
+
+function startHelper(): Helper {
+  const h: Helper = { id: nextHelper++, alive: true, ready: false, answer: null, onReady: [] };
+  helpers.set(h.id, h);
+  if (starter) tell({ id: h.id, do: 'start' });
+  else if (!asking) {
+    asking = true;
+    parentPort!.postMessage({ fork: true } satisfies WorkerEvent);
+  }
   return h;
 }
 
@@ -68,12 +112,12 @@ const takeHelper = (): Helper => {
 
 /** Back to waiting for work. */
 function putBack(h: Helper): void {
-  if (h.child.connected) idle.push(h);
+  if (h.alive) idle.push(h);
 }
 
 // More than the spare ones only while there is work for them: ended here, never between two calls, since a start takes
 // a hundred times as long as a call.
-setInterval(() => { while (idle.length > SPARE) idle.shift()!.child.disconnect(); }, TRIM_MS).unref();
+setInterval(() => { while (idle.length > SPARE) tell({ id: idle.shift()!.id, do: 'end' }); }, TRIM_MS).unref();
 
 /** One call in one helper; `started` once it is really asked. Null: the helper could not start, or ended. */
 function ask(h: Helper, op: Op, args: unknown[], started: () => void, done: (a: OpAnswer | null) => void): void {
@@ -86,10 +130,10 @@ function ask(h: Helper, op: Op, args: unknown[], started: () => void, done: (a: 
   h.answer = finish;
   const send = () => {
     started();
-    h.child.send({ op, args }, (e) => { if (e) finish(null); });
+    tell({ id: h.id, do: 'send', m: { op, args } });
   };
   if (h.ready) return send();
-  const late = setTimeout(() => { h.child.kill('SIGKILL'); finish(null); }, START_MS);
+  const late = setTimeout(() => { tell({ id: h.id, do: 'kill' }); finish(null); }, START_MS);
   h.onReady.push(() => { clearTimeout(late); send(); });
 }
 
@@ -120,6 +164,8 @@ function run(job: Job): void {
     job.reply({ held: { key: at.key, since: held.get(at.key)! } });
     return;
   }
+  // The main thread waits for this call, so the starter, if it ended, can be started again here.
+  if (job.call.sync) forkStarter();
   running.add(job);
   const h = takeHelper();
   job.helper = h;
@@ -132,7 +178,7 @@ function run(job: Job): void {
     const most = !job.call.sync && (WRITES.has(job.call.op) || WHOLE_FILE.has(job.call.op)) ? times.asyncMs : WRITES.has(job.call.op) ? times.writeMs : times.readMs;
     if (waited >= most) {
       // A read that never ends (a pipe, say) is given up; a write is left to finish, never cut in the middle.
-      if (!WRITES.has(job.call.op)) h.child.kill('SIGKILL');
+      if (!WRITES.has(job.call.op)) tell({ id: h.id, do: 'kill' });
       settle(job, { answer: { ok: false, error: { code: 'ETIMEDOUT', message: `ETIMEDOUT: no answer after ${Math.round(waited / 1000)} s, ${job.call.op} '${String(job.call.args[0])}'` } } });
       return;
     }
@@ -194,7 +240,16 @@ sync.on('message', (call: FolderCall) => submit(call, (r) => {
   Atomics.add(signal, 0, 1);
   Atomics.notify(signal, 0);
 }));
-parentPort!.on('message', (call: FolderCall) => submit(call, (r) => parentPort!.postMessage({ id: call.id, r } satisfies WorkerEvent)));
+parentPort!.on('message', (m: WorkerCall) => {
+  if (!('go' in m)) return submit(m, (r) => parentPort!.postMessage({ id: m.id, r } satisfies WorkerEvent));
+  asking = false;
+  try {
+    forkStarter();
+  } finally {
+    Atomics.store(forked, 0, 1);
+    Atomics.notify(forked, 0);
+  }
+});
 
 // The core waits for this at its start; without it, it makes its file calls itself, as before.
 const first = startHelper();
