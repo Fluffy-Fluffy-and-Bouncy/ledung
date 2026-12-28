@@ -12,6 +12,7 @@ import { onMac } from '../components/MacroChips.tsx';
 import { stepsText } from '../../../src/shared/setup-steps.ts';
 import { usePlainTyping } from '../usePlainTyping.ts';
 import { signedInWith } from './signedInWith.ts';
+import { ChatsModel } from './ChatsModel.tsx';
 
 type Run = (action: () => Promise<unknown>) => Promise<void>;
 export type DefaultIdentity = DefaultAccountView | null;
@@ -89,7 +90,7 @@ function containerSteps(name: string, containerDir: string | null | undefined): 
   ]);
 }
 
-export function AccountsSettings(props: { accounts: AccountInfoView[]; choices: AccountChoices; defaultIdentity: DefaultIdentity; configFileProblems: string[]; projects: ProjectInfo[]; run: Run; remote?: boolean; signInCommands?: SignInCommands | null; onThisComputer?: boolean; codex?: CodexStatus | null }) {
+export function AccountsSettings(props: { accounts: AccountInfoView[]; choices: AccountChoices; chatsModel: string | null; defaultIdentity: DefaultIdentity; configFileProblems: string[]; projects: ProjectInfo[]; run: Run; remote?: boolean; signInCommands?: SignInCommands | null; onThisComputer?: boolean; codex?: CodexStatus | null }) {
   const typing = usePlainTyping();
   const [name, setName] = useState('');
   const [containerDir, setContainerDir] = useState('');
@@ -169,6 +170,7 @@ export function AccountsSettings(props: { accounts: AccountInfoView[]; choices: 
           <label>Account for chats <span className="muted">(New chat starts on it unless you choose another there; running chats on it switch to a new one when their turn ends)</span>
             {choice('chats')}
           </label>
+          <ChatsModel model={props.chatsModel} run={props.run} />
           <label>Account for new projects <span className="muted">(chosen for you in Add project)</span>
             {choice('newProjects')}
           </label>

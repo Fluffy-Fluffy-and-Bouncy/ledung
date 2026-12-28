@@ -55,7 +55,7 @@ function standInCtx(fileConfig: Record<string, unknown>): { ctx: SettingsCtx; fi
   const ctx = {
     config: () => ({ ...parseConfig(JSON.parse(fs.readFileSync(file, 'utf8'))), ...JSON.parse(fs.readFileSync(file, 'utf8')) }),
     configFile: file, reloadConfig: () => {}, agents: WITH_STAND_IN, agentStatus: () => null,
-    usageStops: () => [], accountChoices: () => ({ chats: null, newProjects: null }), helperModel: () => 'sonnet', server: null, relayAddress: () => null,
+    usageStops: () => [], accountChoices: () => ({ chats: null, newProjects: null }), helperModel: () => 'sonnet', chats: () => ({ model: null }), server: null, relayAddress: () => null,
   } as unknown as SettingsCtx;
   return { ctx, file };
 }

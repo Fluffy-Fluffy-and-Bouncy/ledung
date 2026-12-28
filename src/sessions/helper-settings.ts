@@ -28,10 +28,11 @@ export interface SettingsCtx {
   setSkillDefaults(body: unknown): void;
   accountChoices(): { chats: string | null; newProjects: string | null };
   setAccountChoices(body: unknown): void;
-  chats(): { sensitive: unknown; colour: unknown; permissionMode: PermissionMode };
+  chats(): { sensitive: unknown; colour: unknown; permissionMode: PermissionMode; model: string | null };
   updateChats(body: Record<string, unknown>): void;
   chatsLoosen(body: Record<string, unknown>): boolean;
   setChatsColour(colour: unknown): void;
+  setChatsModel(model: unknown): void;
   helperModel(): string;
   setHelperModel(model: unknown): void;
   /** This computer's update channel and check-in, from the server's own parts; null where they aren't. */
@@ -87,6 +88,7 @@ const PAGE_SETTINGS: SettingDef[] = [
   { id: 'macros', label: 'Macros', kind: 'page', where: 'Settings → Macros', value: 'the whole list, as Settings keeps it' },
   { id: 'skillDefaults', label: 'Skills managers and sessions get', kind: 'page', where: 'Settings → Sessions', value: 'the whole choice, as Settings keeps it' },
   { id: 'accountChoices', label: 'Account for chats and new projects', kind: 'page', where: 'Settings → Claude & usage → Accounts', value: '{ chats, newProjects }: an account name, or "" for this computer\'s login' },
+  { id: 'chatsModel', label: 'Model for chats', kind: 'page', where: 'Settings → Claude & usage → Accounts', value: '"opus", "sonnet", "haiku", a full model name, or "" for Claude Code\'s own default' },
   { id: 'chatsSensitive', label: "Chats' own sensitive list", kind: 'page', where: 'Settings → Chats', value: '{ commandPatterns, pathPatterns, mcpTools }, each the whole list' },
   { id: 'chatsColour', label: "Chats' name colour", kind: 'page', where: 'Settings → Chats', value: 'a palette colour or null' },
   { id: 'helperModel', label: "The Ledung Helper's model", kind: 'page', where: 'Settings → Ledung Helper', value: '"sonnet", "haiku" or "opus"' },
@@ -535,6 +537,8 @@ function pagePlan(ctx: SettingsCtx, id: string, value: unknown): SettingPlan {
     }
     case 'chatsColour':
       return plan(ctx.chats().colour, [], () => ctx.setChatsColour(value));
+    case 'chatsModel':
+      return plan(ctx.chats().model, [], () => ctx.setChatsModel(value));
     case 'helperModel':
       return plan(ctx.helperModel(), [], () => ctx.setHelperModel(value));
     case 'updateChannel': {
@@ -757,7 +761,7 @@ export function settingsList(ctx: SettingsCtx): string {
     ...CONFIG_SETTINGS.map((d) => `- ${d.id} (${d.label}${SETTING_RELOAD[d.id as SettingName] === 'restart' ? ', restart' : ''}): ${show(d.id === 'browseRoots' ? defaultRoots(ctx.config().browseRoots) : d.id === 'projectsFolder' ? defaultProjectsFolder(ctx.config().projectsFolder) : c[d.id])} · give ${d.value}`),
     ...agentsList(ctx),
     'In the page:',
-    `- usageStop: ${show(ctx.usageStops())} · accountChoices: ${show(ctx.accountChoices())} · helperModel: ${ctx.helperModel()}`,
+    `- usageStop: ${show(ctx.usageStops())} · accountChoices: ${show(ctx.accountChoices())} · helperModel: ${ctx.helperModel()} · chatsModel: ${show(ctx.chats().model)}`,
     `- updateChannel: ${ctx.server?.channel() ?? 'not here'} · checkIn: ${ctx.server ? ctx.server.checkIn() : 'not here'} · relayAddress: ${show(ctx.relayAddress())}`,
     `- macros, skillDefaults, chatsSensitive, chatsColour: as Settings shows them`,
     ...PAGE_SETTINGS.map((d) => `  ${d.id}: give ${d.value}`),

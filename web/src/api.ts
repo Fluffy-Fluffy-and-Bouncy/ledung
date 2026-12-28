@@ -310,7 +310,7 @@ export const api = {
   /** provider: the agent it runs, 'codex' a Codex session (issue #580); left out, Claude Code. */
   start: (project: string, profile?: string, provider?: ProviderId) =>
     call<SessionInfo>('POST', '/api/sessions', { project, role: 'session', ...(profile ? { profile } : {}), ...(provider ? { provider } : {}) }),
-  /** A chat (issue #211): left out, the chats' default folder and mode, Claude Code's model and the full profile. */
+  /** A chat (issue #211): left out, the chats' default folder and mode, Settings' model for chats and the full profile. */
   // The first start and the Ledung Helper (docs/steps/ledung-helper.md).
   helper: () => call<HelperInfo>('GET', '/api/helper'),
   setup: (action: 'welcome' | 'claude' | 'forms' | 'codex-on' | 'again' | 'finish' | 'leave') => call<HelperInfo>('POST', '/api/setup', { action }),
@@ -326,6 +326,7 @@ export const api = {
   /** provider 'codex': a chat on Codex (issue #612); left out, Claude Code. */
   startChat: (opts: { folder?: string; model?: string; effort?: EffortLevel; profile?: string; permissionMode?: PermissionMode; account?: string; provider?: ProviderId }) => call<SessionInfo>('POST', '/api/chats-new', opts),
   updateChats: (sensitive: ChatsInfo['sensitive']) => call<ChatsInfo>('POST', '/api/chats', { sensitive }),
+  setChatsModel: (model: string | null) => call<ChatsInfo>('POST', '/api/chats-model', { model }),
   setChatsColour: (colour: ChatsInfo['colour']) => call<ChatsInfo>('POST', '/api/chats-colour', { colour }),
   /** A computer tab's name or colour (issue #240); null: the config's again. */
   editComputer: (id: string, edit: { name?: string | null; colour?: ComputerColour | null }) => call<ComputerInfo[]>('POST', '/api/computers', { id, ...edit }),

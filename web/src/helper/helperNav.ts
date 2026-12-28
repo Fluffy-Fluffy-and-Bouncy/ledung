@@ -89,7 +89,7 @@ const SETTING_WORDS: Record<string, string> = {
   profiles: 'the session profiles', defaultProfiles: 'the default session profiles', workflow: 'the workflow', workflows: 'the workflows',
   remoteControl: 'Remote Control', claudeExecutable: 'the Claude Code sessions run', chats: "the chats' settings", board: 'the message board',
   computers: 'the computer tabs', usageStop: 'a usage stop', macros: 'the macros',
-  skillDefaults: 'the skills sessions get', accountChoices: 'the account for chats and new projects', chatsSensitive: "the chats' sensitive list",
+  skillDefaults: 'the skills sessions get', accountChoices: 'the account for chats and new projects', chatsModel: 'the model for chats', chatsSensitive: "the chats' sensitive list",
   chatsColour: "the chats' colour", helperModel: "the helper's model", updateChannel: 'the update channel', checkIn: 'the usage count',
   relayAddress: 'the relay address', 'project.extraFolders': 'its extra folders', 'project.projectToolsUnasked': "its manager's project tools",
   'project.projectSettingsTools': "its manager's settings tools", 'project.lockdown': 'its lockdown', 'project.worktreeSetup': 'its worktree command', 'project.flowChecks': 'its outcome check commands',
