@@ -3478,8 +3478,8 @@ export class SessionManager {
     if (config?.runner === 'local' && config.agent === undefined && this.codexOnly()) {
       config = { ...config, agent: 'codex' };
     }
-    // Every way to make a project ends here, so its mode is stored from the start (issue #859): one with none stored is
-    // from before that and keeps starting in Ask.
+    // The page, managers and the Ledung Helper all make a project here, so its mode is stored from the start (issue
+    // #859): one with none stored is from before that, or copied from the config file, and starts in Ask.
     if (config && config.permissionMode === undefined) {
       config = { ...config, permissionMode: NEW_PROJECT_MODE };
       if (!exercised859) {
