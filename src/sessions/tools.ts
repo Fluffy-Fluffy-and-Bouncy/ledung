@@ -20,6 +20,7 @@ import { CONFIRM, CONFIRM_KEY, MAX_ORDER_COMMANDS } from '../shared/orders.ts';
 import { SETTINGS_ACTIONS } from './word.ts';
 import { colourInstructions, questionRefInstruction } from '../shared/chat-colours.ts';
 import { SETTINGS_PATCH, type SettingsPatch } from '../projects/settings-tools.ts';
+import { BOARD_PROPOSAL, BOARD_PROPOSAL_INPUT } from '../projects/board-proposal.ts';
 import { toolDescriptions, type DescribeTools } from './tool-descriptions.ts';
 import { BROWSER_TOOLS, browserTools, type BrowserHandlers } from './browser-tools.ts';
 
@@ -76,7 +77,9 @@ export const SETTINGS_TOOLS = fullNames([...SETTINGS_ACTIONS]);
  * set_project_settings (issue #306): never unasked by the tool list; the PreToolUse hook lets a change run, asks the
  * user for one that loosens what reaches them (Martin's a on question #687), or refuses it (Management.settingsChange).
  */
-export const SETTINGS_CHANGE_TOOLS = fullNames(['set_project_settings', 'usage_publish', 'set_project_basics', 'change_ledung_setting']);
+export const SETTINGS_CHANGE_TOOLS = fullNames(['set_project_settings', 'usage_publish', 'set_project_basics', 'change_ledung_setting', BOARD_PROPOSAL]);
+/** propose_project_board (issue #873): the same hook, which asks the person for every one or refuses it, never lets it through. */
+export const BOARD_PROPOSAL_TOOLS = fullNames([BOARD_PROPOSAL]);
 /** change_ledung_setting (the Ledung Helper's, every setting): the same hook; asked when the change opens anything up. */
 export const LEDUNG_SETTING_TOOLS = fullNames(['change_ledung_setting']);
 /** set_project_basics (the Ledung Helper's): the same hook; asked when it loosens the mode or changes the account. */
@@ -190,6 +193,8 @@ export interface ManagerHandlers {
   /** Projects' workflow settings (issue #306); project omitted: every project. */
   projectSettings(project?: string): string;
   setProjectSettings(patch: SettingsPatch): string;
+  /** A project's message board setting, saved only as the person approved it (issue #873). */
+  proposeProjectBoard(proposal: unknown): string;
   /** Away mode's decisions on this manager's sensitive calls (issue #35); since: an ISO time. */
   awayLog(since?: string): string;
   /** MCP servers (issue #118); id omitted: the manager itself. */
@@ -1218,11 +1223,13 @@ export function ledungTools(h: ToolHandlers, describe?: DescribeTools): LedungTo
       tool('stop_manager', `Stop another project's manager. ${who} approves it in Ledung first. The next message to it, message_manager too, resumes it.`, {
         project: z.string().min(1).describe('The project name, as list_projects shows it.'),
       }, async (a) => safely(() => m.stopManager(a.project))) as never,
-      tool('project_settings', `Read the workflow settings, models and permission mode of a project that isn't locked, your own too, or of every project, as JSON: the fields set_project_settings changes, and the workflow it follows. Only if ${who} switched these tools on for your project.`, {
+      tool('project_settings', `Read the workflow settings, models and permission mode of a project that isn't locked, your own too, or of every project, as JSON: the fields set_project_settings changes, the workflow it follows, and its message boards (repo, on or off, allowlist, channels, front desk), which propose_project_board changes. Only if ${who} switched these tools on for your project.`, {
         project: z.string().min(1).optional().describe('The project name, as list_projects shows it; leave out for every project.'),
       }, async (a) => safely(() => m.projectSettings(a.project))) as never,
       tool('set_project_settings', `Change the workflow settings, models and permission mode of a project that isn't locked, your own too, as its settings in the page would: give only the fields to change, as project_settings shows them. A change that loosens what reaches ${who} (a new grant, a new dev ship command, a sensitive pattern removed, a looser permission mode: Plan < Ask < Accept edits < Auto) waits for ${who}'s approval in Ledung; any other, a model too, runs at once. A session or manager that is running keeps its model until it is restarted, and its permission mode, which ${who} changes in its ⚙ menu, and one started with a model of its own keeps that one. Only if ${who} switched these tools on for your project.`,
         SETTINGS_PATCH, async (a) => safely(() => m.setProjectSettings(a as SettingsPatch))) as never,
+      tool(BOARD_PROPOSAL, `Propose a message board setting for a project that isn't locked, your own too: add a board, change one, or switch one off (enabled: false). ${who} always approves it in Ledung first, seeing the board before and after and who could write to that project's manager; project_settings shows the boards now. The project's other boards stay as they are. It can't create a repository or give anyone access to one. Only if ${who} switched the project settings tools on for your project.`,
+        BOARD_PROPOSAL_INPUT, async (a) => safely(() => m.proposeProjectBoard(a))) as never,
     );
   }
 

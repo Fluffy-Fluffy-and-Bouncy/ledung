@@ -31,7 +31,7 @@ import type { CheckIn } from '../update/checkin.ts';
 import type { TraySwitch } from '../platform/tray.ts';
 import { capTurnCores, typicalCosts } from '../resources/typical.ts';
 import { BoardError } from '../board/types.ts';
-import type { ProjectBoardInput } from '../board/boards.ts';
+import { MAX_PROJECT_BOARDS, type ProjectBoardInput } from '../board/boards.ts';
 import type { ProjectConfig } from '../config.ts';
 import type { DesktopAppInfo, Overview, Priority, ProviderId, UsageFilter, UsagePeriod } from '../shared/protocol.ts';
 import { isRequest, type AnswerParts } from '../shared/requests.ts';
@@ -2611,9 +2611,9 @@ export class LedungServer {
         const shape = 'enabled (true or false), repo (owner/name or null), allow (a list of logins), channels (a list of #names) and frontDesk (true or false)';
         // Several boards (issue #755): boards, a list of up to ten, each as one board was sent before.
         if (body.boards !== undefined) {
-          const list = Array.isArray(body.boards) && body.boards.length <= 10
+          const list = Array.isArray(body.boards) && body.boards.length <= MAX_PROJECT_BOARDS
             ? body.boards.map((b) => (b && typeof b === 'object' ? board(b as Record<string, unknown>) : null)) : null;
-          if (!list || list.some((b) => !b)) throw new HttpError(400, `Send boards: a list of at most 10 boards, each with ${shape}.`);
+          if (!list || list.some((b) => !b)) throw new HttpError(400, `Send boards: a list of at most ${MAX_PROJECT_BOARDS} boards, each with ${shape}.`);
           return boardCall(async () => manager.requireBoards().setProjectBoards(decodeURIComponent(id), list as ProjectBoardInput[]));
         }
         const one = board(body);

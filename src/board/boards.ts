@@ -34,6 +34,23 @@ export interface ProjectBoardInput {
   frontDesk: boolean;
 }
 
+/** One board of a project, its whole setting, as a manager's proposal reads and shows it (issue #873). */
+export interface PlannedBoard extends ProjectBoardInput {
+  repo: string;
+}
+
+/** What a proposal would do to a project's boards: the one it changes, before (null: added) and after, and the rest. */
+export interface BoardPlan {
+  before: PlannedBoard | null;
+  after: PlannedBoard;
+  others: PlannedBoard[];
+  /** Every board as setProjectBoards takes them, in the project's order. */
+  inputs: ProjectBoardInput[];
+}
+
+/** A project has at most this many boards, from the page (server.ts) and from a proposal alike. */
+export const MAX_PROJECT_BOARDS = 10;
+
 /** Done once per old repo, so a later change in the page is never overwritten. */
 const LEGACY_MOVED = 'board-legacy-moved:';
 /** The Board view lists this many threads, and shows this many posts of one. */
@@ -205,11 +222,8 @@ export class Boards {
    */
   setProjectBoards(project: string, inputs: ProjectBoardInput[]): ProjectBoardView {
     if (!this.ctx.projectNames().includes(project)) throw new BoardError('access', `There is no project named "${project}".`);
-    const checked = inputs.map((input) => ({ input, setting: this.checkBoard(input) }));
+    const checked = this.checkBoards(inputs);
     const repos = checked.map((c) => c.setting.repo);
-    if (repos.length > 1 && repos.includes(null)) throw new BoardError('access', 'Name the repo (owner/name) of every board, or remove the one without.');
-    const dup = repos.find((r, i) => r && repos.findIndex((x) => x?.toLowerCase() === r.toLowerCase()) !== i);
-    if (dup) throw new BoardError('access', `"${dup}" is listed twice: a project uses each board repo once.`);
     const before = this.settings.projectBoards(project).map((b) => b.repo);
     this.settings.setProjectBoards(project, checked.map((c) => c.setting));
     // The front desk follows the project: leaving a repo gives up its desk there; asking for it moves it here.
@@ -223,6 +237,79 @@ export class Boards {
     this.refresh();
     this.publish();
     return this.projectView(project);
+  }
+
+  /** All of a project's boards, checked: each one, and each repo once. */
+  private checkBoards(inputs: ProjectBoardInput[]): { input: ProjectBoardInput; setting: ProjectBoardSetting }[] {
+    const checked = inputs.map((input) => ({ input, setting: this.checkBoard(input) }));
+    const repos = checked.map((c) => c.setting.repo);
+    if (repos.length > 1 && repos.includes(null)) throw new BoardError('access', 'Name the repo (owner/name) of every board, or remove the one without.');
+    const dup = repos.find((r, i) => r && repos.findIndex((x) => x?.toLowerCase() === r.toLowerCase()) !== i);
+    if (dup) throw new BoardError('access', `"${dup}" is listed twice: a project uses each board repo once.`);
+    return checked;
+  }
+
+  // --- a manager's proposal (issue #873; projects/board-proposal.ts) --------------------------------
+
+  /** A project's boards with everything that is set for each, in its order. */
+  projectBoards(project: string): PlannedBoard[] {
+    return this.settings.projectBoards(project).map((b) => ({
+      enabled: b.enabled, repo: b.repo, allow: b.allow, channels: b.channels, frontDesk: this.settings.frontDesk(b.repo) === project,
+    }));
+  }
+
+  /**
+   * What a proposed change would make of a project's boards, with the page's checks, saving nothing; throws with the
+   * reason. The board is found by its repo: one the project has is changed, any other added. A front desk another
+   * project holds is refused, not moved as the page's form does: that would change a project the request isn't about.
+   */
+  planProjectBoard(project: string, change: {
+    repo: string; newRepo?: string; enabled?: boolean; allow?: string[]; channels?: string[]; frontDesk?: boolean; copyFrom?: string;
+  }): BoardPlan {
+    const { projectNames } = this.ctx;
+    if (!projectNames().includes(project)) throw new BoardError('access', `There is no project named "${project}".`);
+    const boards = this.projectBoards(project);
+    // As the projects here already write it: GitHub's names have no case, but a board and its front desk are found by it.
+    const spelled = (raw: string): string => {
+      const repo = raw.trim();
+      const known = [project, ...projectNames()].flatMap((n) => this.settings.projectBoards(n).map((b) => b.repo));
+      return known.find((r) => r.toLowerCase() === repo.toLowerCase()) ?? repo;
+    };
+    const repo = spelled(change.repo);
+    const at = boards.findIndex((b) => b.repo === repo);
+    const before = boards[at] ?? null;
+    if (change.newRepo !== undefined && !before) throw new BoardError('access', `"${project}" has no board ${repo} to move to another repo.`);
+    let { allow, channels } = change;
+    if (change.copyFrom !== undefined) {
+      if (allow || channels || change.newRepo !== undefined) throw new BoardError('access', 'Give copyFrom alone, or allow, channels and newRepo without it.');
+      const source = this.settings.projectBoard(change.copyFrom, repo);
+      if (!source) throw new BoardError('access', `"${change.copyFrom}" has no board ${repo} to copy.`);
+      ({ allow, channels } = source);
+    }
+    const wanted: ProjectBoardInput = {
+      enabled: change.enabled ?? before?.enabled ?? true,
+      repo: change.newRepo !== undefined ? spelled(change.newRepo) : repo,
+      allow: allow ?? before?.allow ?? [],
+      channels: channels ?? before?.channels ?? [],
+      frontDesk: change.frontDesk ?? before?.frontDesk ?? false,
+    };
+    const inputs: ProjectBoardInput[] = before ? boards.map((b, i) => (i === at ? wanted : b)) : [...boards, wanted];
+    if (inputs.length > MAX_PROJECT_BOARDS) throw new BoardError('access', `"${project}" has ${MAX_PROJECT_BOARDS} boards already, the most a project can have.`);
+    const { setting } = this.checkBoards(inputs)[before ? at : boards.length]!;
+    const after: PlannedBoard = { ...setting, repo: setting.repo!, frontDesk: wanted.frontDesk };
+    const desk = this.settings.frontDesk(after.repo);
+    if (after.frontDesk && desk && desk !== project && projectNames().includes(desk)) {
+      throw new BoardError('access', `"${desk}" is the front desk on ${after.repo}, and a board has one. ${this.ctx.userName} moves it in the project's settings, or leave frontDesk false.`);
+    }
+    const same = (b: PlannedBoard) => JSON.stringify([b.enabled, b.repo, b.allow.map((l) => l.toLowerCase()).sort(), [...b.channels].sort(), b.frontDesk]);
+    if (before && same(before) === same(after)) throw new BoardError('access', `Nothing to change: the board ${after.repo} of "${project}" is set like this already.`);
+    return { before, after, others: boards.filter((_, i) => i !== at), inputs: inputs.map((b) => (b === wanted ? after : b)) };
+  }
+
+  /** Whether this computer's login can read a repo as a board, asked of the service now; throws with the reason. */
+  async checkReadable(repo: string): Promise<void> {
+    // identity() reads the repo too (github.ts), so a wrong name shows here as it does at a board's first check.
+    await this.ctx.backendFor(repo).identity();
   }
 
   /** One board of a project's setting, checked: the repo, each login and each channel. */
