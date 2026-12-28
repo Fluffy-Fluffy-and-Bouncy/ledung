@@ -9,6 +9,9 @@ together, are in [CHANGELOG.md](CHANGELOG.md). Online: https://projectledung.com
 ([docs/changes/README.md](docs/changes/README.md)); `npm run publish:dev` and `npm run publish:public` fold them in
 here under the version they publish, and push the result to main.
 
+## v8.13 — 2026-12-28 22:25 CET
+- Settings has **Model for chats** beside Account for chats: new Claude chats start on the model you choose there, and New chat shows it; chats you already have keep theirs (#868)
+
 ## v8.12 — 2026-12-28 20:14 CET
 - New projects now start in Auto instead of Ask, from Add project, a manager or the Ledung Helper; pick another mode when you add one, or change it in its settings. Projects you already have keep their mode (#859)
 - The approval for a new project a manager or the Ledung Helper makes says which permission mode it starts in, and managers see every project's mode in their project list (#859)
