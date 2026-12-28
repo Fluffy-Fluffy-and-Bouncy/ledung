@@ -738,12 +738,15 @@ test("Ledung's pipe is this user's alone, and a program behind the walls can use
   const server = net.createServer((c) => { c.on('error', () => {}); c.end('HEARD'); });
   await new Promise<void>((resolve) => server.listen(pipe, resolve));
   try {
-    const who = () => spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', `$p=New-Object IO.Pipes.NamedPipeClientStream('.','${pipe.slice(9)}','InOut');$p.Connect(5000);$p.GetAccessControl().GetSecurityDescriptorSddlForm('Access')`], { encoding: 'utf8', windowsHide: true });
+    const who = () => spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', `$p=New-Object IO.Pipes.NamedPipeClientStream('.','${pipe.slice(9)}','InOut');$p.Connect(5000);$a=$p.GetAccessControl();$a.GetSecurityDescriptorSddlForm('Access');$a.GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier])|%{"$($_.AccessControlType) $($_.IdentityReference)"};"me $([Security.Principal.WindowsIdentity]::GetCurrent().User.Value)"`], { encoding: 'utf8', windowsHide: true });
     const first = who();
     assert.match(first.stdout, /;;;WD\)/, `premise: Node lets everyone read a pipe (${first.stderr})`);
     await ownPipe(dataDir, pipe);
-    const then = who().stdout.trim();
-    assert.match(then, /^D:P\(A;;FA;;;S-1-5-21-[\d-]+\)$/, 'one rule, for one user');
+    // By the identity itself: the text has some users by two letters, as Windows' built-in administrator.
+    const [text, ...allowed] = who().stdout.trim().split(/\r?\n/);
+    assert.match(text!, /^D:P\(A;;FA;;;[^()]+\)$/, 'one rule');
+    assert.equal(allowed.length, 2);
+    assert.equal(allowed[0], allowed[1]!.replace(/^me /, 'Allow '), 'for this user');
     const p = await project();
     const w = windowsWalled(p.exe, p.plan, p.id, process.execPath, ['-e', `require('net').connect(${J(pipe)}).on('data',(d)=>{console.log(String(d));process.exit()}).on('error',(e)=>console.log(e.code))`]);
     const child = spawn(w.command, w.args, { cwd: p.cwd, env: p.env, stdio: ['ignore', 'pipe', 'inherit'], windowsHide: true });
