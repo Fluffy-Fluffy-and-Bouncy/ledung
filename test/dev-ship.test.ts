@@ -64,6 +64,7 @@ function ledung(t: { after(f: () => void): void }) {
   fs.mkdirSync(path.join(home, 'docs'), { recursive: true });
   const config = (command: string) => fs.writeFileSync(path.join(home, 'docs', 'CONFIG.md'), row(command));
   config('`npm run ship:dev`');
+  const removeConfig = () => fs.rmSync(path.join(home, 'docs', 'CONFIG.md'));
   const store = new Store(openDatabase(':memory:'));
   const events: ServerEvent[] = [];
   const manager = refuseRealSignInStores(new SessionManager(parseConfig({
@@ -91,7 +92,7 @@ function ledung(t: { after(f: () => void): void }) {
     return JSON.parse(r.content[0]!.text);
   };
   const project = (name: string) => manager.projects().find((p) => p.name === name)!;
-  return { manager, store, events, start, live, told, read, project, config };
+  return { manager, store, events, start, live, told, read, project, config, removeConfig };
 }
 
 test("#311: with the settings tools off, a manager reads its own list and pattern only; a locked project's too", async (t) => {
@@ -120,10 +121,26 @@ test("#263: a manager's start with a stale pattern warns in its prompt and on th
   assert.ok(sent?.type === 'projects' && sent.projects.find((p) => p.name === 'home')!.devShipMismatch, 'an open page hears of it');
   // A session of the project is not told: it isn't its to report.
   assert.doesNotMatch(await l.told(await l.start('home', 'session')), /documents the dev ship command/);
-  // The config corrected: gone at the next start.
+  // The config corrected: a running manager's instructions stay as they are (the refresh check would restart it, #546);
+  // gone at the next start.
   l.config('`npm run old`');
+  assert.equal(await l.live(id).currentInstructions(), text);
+  assert.ok(l.project('home').devShipMismatch);
   assert.doesNotMatch(await l.told(id), /documents the dev ship command/);
   assert.equal(l.project('home').devShipMismatch, null);
+  // Marked again, then the config gone: a start with nothing to check takes the mark away too.
+  l.config('`npm run ship:dev`');
+  await l.told(id);
+  assert.ok(l.project('home').devShipMismatch);
+  l.config('none');
+  await l.told(id);
+  assert.equal(l.project('home').devShipMismatch, null, 'no command documented');
+  l.config('`npm run ship:dev`');
+  await l.told(id);
+  assert.ok(l.project('home').devShipMismatch);
+  l.removeConfig();
+  assert.doesNotMatch(await l.told(id), /documents the dev ship command/);
+  assert.equal(l.project('home').devShipMismatch, null, 'no config');
 });
 
 test('#263: a pattern changed since the check takes the warning off the project page', async (t) => {
