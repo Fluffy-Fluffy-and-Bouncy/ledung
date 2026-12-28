@@ -4,6 +4,7 @@
 // the list to trust a computer's screen from there with its passkey, and nothing else (issue #313).
 import { useEffect, useState } from 'react';
 import { api, type LinkBytes, type LinkedComputerInfo } from '../api.ts';
+import { CopyButton } from './Markdown.tsx';
 import { usePlainTyping } from '../usePlainTyping.ts';
 
 type Run = (action: () => Promise<unknown>) => Promise<void>;
@@ -69,7 +70,7 @@ export function LinkedSettings({ run }: { run: Run }) {
             <div className="pairing">
               <p className="muted">Paste this in Settings → Linked computers on the other computer. It works once, for {Math.max(0, Math.ceil((live.expiresAt - now) / 60000))} more minute(s).</p>
               <code className="pair-link">{live.code}</code>
-              <button className="small" onClick={() => void navigator.clipboard?.writeText(live.code)}>Copy</button>
+              <CopyButton text={live.code} />
             </div>
           ) : (
             <button onClick={() => void run(async () => {

@@ -1,5 +1,5 @@
 // Claude's replies as Markdown. Every code block gets a copy button that copies its plain text (want 12).
-import { createContext, memo, useContext, useMemo, useState, type ReactNode } from 'react';
+import { createContext, memo, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import ReactMarkdown, { type Components } from 'react-markdown';
 import { MARKDOWN_PLUGINS } from './markdownPlugins.ts';
 import { isImagePath, ProjectImage } from './ProjectImage.tsx';
@@ -8,7 +8,8 @@ import { QuestionRef, QuestionRefWriter } from '../questionRef.ts';
 import { QUESTION_REF_TAG } from '../colours.ts';
 
 /** Copies plain text. Browsers only allow the clipboard API on secure pages, which a page opened from
- *  another computer over plain HTTP is not, so there is a fallback for that case. */
+ *  another computer over plain HTTP is not, so there is a fallback for that case. Throws when the copy is refused, as
+ *  in another computer's tab the page around it gives no clipboard (issue #872). */
 export async function copyText(text: string): Promise<void> {
   if (window.isSecureContext && navigator.clipboard) return navigator.clipboard.writeText(text);
   const area = document.createElement('textarea');
@@ -18,23 +19,30 @@ export async function copyText(text: string): Promise<void> {
   area.style.opacity = '0';
   document.body.appendChild(area);
   area.select();
-  document.execCommand('copy');
+  const copied = document.execCommand('copy');
   area.remove();
+  if (!copied) throw new Error('The browser refused to copy.');
 }
 
 export function CopyButton({ text, label = 'Copy' }: { text: string; label?: string }) {
-  const [copied, setCopied] = useState(false);
+  const [result, setResult] = useState<'copied' | 'refused' | null>(null);
+  const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  useEffect(() => () => clearTimeout(timer.current), []);
   return (
     <button
       type="button"
       className="copy-button"
+      data-refused={result === 'refused' || undefined}
+      title={result === 'refused' ? 'The copy was refused. Select the text and copy it by hand.' : undefined}
       onClick={async () => {
-        await copyText(text);
-        setCopied(true);
-        setTimeout(() => setCopied(false), 1500);
+        const next = await copyText(text).then(() => 'copied' as const, () => 'refused' as const);
+        setResult(next);
+        clearTimeout(timer.current);
+        // A refusal stays longer: it is the one to read.
+        timer.current = setTimeout(() => setResult(null), next === 'copied' ? 1500 : 4000);
       }}
     >
-      {copied ? 'Copied' : label}
+      {result === 'copied' ? 'Copied' : result === 'refused' ? "Couldn't copy" : label}
     </button>
   );
 }

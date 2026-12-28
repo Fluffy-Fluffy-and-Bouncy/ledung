@@ -25,6 +25,7 @@ import { FindSession, type FindRequest } from './find.ts';
 import { findKey, zoomed, zoomKey, type FindKey } from './keys.ts';
 import { APP_ID, installedVersion, readMadeConfig, readStartUpdate, reloadRestarts, restartBrings, START_HIDDEN_FILE, START_UPDATE_FILE, updateAtStart, WRITE_SHORTCUT_ARG } from './made.ts';
 import { menuTemplate, type PageCommand } from './menu.ts';
+import { mayUse, pageOwner } from './permissions.ts';
 import { restartCommand, runStart, startCommand, startEnv } from './start.ts';
 import { WindowList } from './windows.ts';
 
@@ -121,7 +122,7 @@ const browsers = new Browsers({ port: DEFAULT_PORT, lanNames: [], publicName: nu
   for (const w of openWindows()) if (ownOrigin !== null && sameOrigin(w.webContents.getURL())) w.webContents.send(BROWSER_STATE_MESSAGE, state);
 });
 /** The browser's connection to the attached Ledung (#749). */
-const browserLink = new BrowserLink(browsers);
+const browserLink = new BrowserLink(browsers, (origins) => { linkedPages = origins; });
 /** The windows still open: one being destroyed is in the list until its `closed`. */
 const openWindows = (): BrowserWindow[] => windows.all().filter((w) => !w.isDestroyed());
 /** The app's window that is `w`, if `w` is one: the menu hands its items the focused window as a BaseWindow. */
@@ -329,17 +330,19 @@ async function startIfStopped(): Promise<void> {
   await start();
 }
 
-/**
- * What the page may use without asking: notifications (and push, which Electron asks as notifications), writing to
- * the clipboard and full screen, for the video player's button (issue #520; a browser allows that without asking
- * too), the three the page uses, and only for Ledung's own address. Everything else (camera, microphone,
- * screen, location, reading the clipboard …) is refused: Electron would grant it silently where a browser asks the
- * person (code review of PR #366, Minor 2; Electron's checklist, "Handle session permission requests").
- */
-const ALLOWED_PERMISSIONS = new Set(['notifications', 'clipboard-sanitized-write', 'fullscreen']);
+/** The linked computers' pages (https origins), as the attached Ledung last told (#872); none until it has. */
+let linkedPages: string[] = [];
+let exercised872 = false;
 
-function allowed(permission: string, origin: string | undefined): boolean {
-  return ALLOWED_PERMISSIONS.has(permission) && origin !== undefined && sameOrigin(origin);
+/** What a page may use without asking: desktop/permissions.ts. */
+function allowed(permission: string, url: string | undefined): boolean {
+  const origins = { own: ownOrigin, linked: linkedPages };
+  const ok = mayUse(permission, url, origins);
+  if (ok && !exercised872 && pageOwner(url, origins) === 'linked') {
+    exercised872 = true;
+    exercised("EXERCISED #872 a linked computer's tab may write to the clipboard");
+  }
+  return ok;
 }
 
 function limitPermissions(ses: Session): void {

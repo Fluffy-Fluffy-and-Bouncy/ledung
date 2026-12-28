@@ -1064,7 +1064,7 @@ const Sidebar = memo(function Sidebar(props: {
       // As if typed in its message box, as the page has always run them.
       else if (a === 'compact') act('Compact', () => void props.run(() => api.send(s.id, '/compact')), { hint: 'As if you typed /compact: the conversation so far becomes a summary' });
       else if (a === 'clear') act('Clear context', () => void props.run(() => api.send(s.id, '/clear')), { hint: 'As if you typed /clear', ask: { question: `Clear the conversation of "${s.title}"? It goes on with an empty context.`, yes: 'Clear context' } });
-      else if (a === 'copyId') act('Copy session ID', () => void copyText(s.id), { hint: s.id });
+      else if (a === 'copyId') act('Copy session ID', () => void props.run(() => copyText(s.id)), { hint: s.id });
       else if (a === 'archive') act('Archive', () => void props.run(() => api.archive(s.id)), { hint: "Out of the sidebar, listed under the project's Archived; nothing is deleted" });
       else if (a === 'stopArchive') act('Stop and archive', () => void props.run(async () => { await api.stop(s.id); await api.archive(s.id); }), { ask: { question: `Stop "${s.title}" and archive it? Nothing is deleted.`, yes: 'Stop and archive' } });
     }

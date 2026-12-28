@@ -101,6 +101,15 @@ export function framePaired(msg: { data: unknown; origin: string; fromFrame: boo
   return msg.fromFrame && msg.origin === origin && msg.data === FRAME_PAIRED;
 }
 
+/**
+ * What a computer's frame may use (its `allow`): its own passkey, and for a linked computer writing to the clipboard, so
+ * its Copy buttons work (issue #872). Named without an address, each goes to the frame's own `src` address only, not to
+ * a page it moves on to elsewhere.
+ */
+export function frameAllow(c: Pick<ComputerInfo, 'linked'>): string {
+  return `publickey-credentials-get; publickey-credentials-create${c.linked ? '; clipboard-write' : ''}`;
+}
+
 /** The other computer whose page shows, while it still has a tab; null: this computer's page. */
 export function shownComputerOf(computers: ComputerInfo[], shown: string | null): string | null {
   return shown !== null && computers.some((c) => c.id === shown && !c.here) ? shown : null;
