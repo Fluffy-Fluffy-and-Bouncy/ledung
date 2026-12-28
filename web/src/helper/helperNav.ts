@@ -1,6 +1,6 @@
 // Where the Ledung Helper's links and the step bar's "Do it myself instead" lead (docs/steps/ledung-helper.md):
 // pages of Ledung's own, by the page's view ids (App.tsx). Pure, so it can be tested.
-import type { ProjectInfo } from '../../../src/shared/protocol.ts';
+import { NEW_PROJECT_MODE, type ProjectInfo } from '../../../src/shared/protocol.ts';
 import type { CardLink } from '../../../src/shared/helper-cards.ts';
 import type { SetupStepId } from '../../../src/shared/setup.ts';
 import { agentName } from '../../../src/shared/agents.ts';
@@ -166,7 +166,8 @@ export function helperApprovalText(toolName: string, input: Record<string, unkno
   const settings = [
     str(input.model) && `Model: ${str(input.model)}`,
     str(input.effort) && `Effort: ${str(input.effort)}`,
-    str(input.permission_mode) && `Permission mode: ${MODE[str(input.permission_mode)!] ?? str(input.permission_mode)}`,
+    // Named when left out too (issue #859): only add_project and create_project show these lines.
+    `Permission mode: ${MODE[str(input.permission_mode) ?? NEW_PROJECT_MODE] ?? str(input.permission_mode)}`,
     str(input.manager_grant) && `Its manager may decide: ${str(input.manager_grant)}`,
     str(input.account) && `Claude account: ${str(input.account)}`,
     str(input.lockdown) && input.lockdown !== 'off' && `Lockdown: ${str(input.lockdown)}`,

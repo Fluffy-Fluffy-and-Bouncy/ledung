@@ -60,6 +60,7 @@ import {
   effortLevel,
   unknownEffort,
   type EffortLevel,
+  NEW_PROJECT_MODE,
   PRIORITIES,
   type MachineInfo,
   type McpServerInfo,
@@ -250,6 +251,7 @@ export function resumedState(info: SessionInfo): {
 let exercised425 = false;
 let exercised96 = false;
 let exercised160 = false;
+let exercised859 = false;
 
 /** How long the sidebar's read of which projects have a flow waits for one project (a container's docker exec). */
 const WORKFLOWS_READ_MS = 5000;
@@ -3476,6 +3478,15 @@ export class SessionManager {
     if (config?.runner === 'local' && config.agent === undefined && this.codexOnly()) {
       config = { ...config, agent: 'codex' };
     }
+    // Every way to make a project ends here, so its mode is stored from the start (issue #859): one with none stored is
+    // from before that and keeps starting in Ask.
+    if (config && config.permissionMode === undefined) {
+      config = { ...config, permissionMode: NEW_PROJECT_MODE };
+      if (!exercised859) {
+        exercised859 = true;
+        exercisedLine('EXERCISED #859 a new project given no permission mode stored in Auto');
+      }
+    }
     this.checkAccount(config);
     this.checkProfiles(config);
     this.checkWorkflow(config, undefined);
@@ -4986,7 +4997,9 @@ export class SessionManager {
     const info = this.store.createSession({
       id: randomUUID(), project: project.name, runner: project.runner, role,
       title: opts.title?.trim() || managerName || (role === 'manager' ? `Manager: ${project.name}` : 'New session'),
-      parentId: opts.parentId ?? null, permissionMode: opts.permissionMode ?? project.permissionMode ?? 'default',
+      parentId: opts.parentId ?? null,
+      // An agent without permission modes asks everything, whatever its project's mode (as a chat's; issue #859).
+      permissionMode: can.permissionModes ? opts.permissionMode ?? project.permissionMode ?? 'default' : 'default',
       requestedModel: opts.model?.trim() || null, requestedEffort: effort, profile, workDir, provider,
     });
     if (project.account) this.store.updateSession(info.id, { account: project.account });

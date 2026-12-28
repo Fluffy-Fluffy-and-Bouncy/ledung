@@ -65,6 +65,8 @@ const fullNames = (tools: string[]) => tools.map((t) => `mcp__${LEDUNG_SERVER}__
 /** Ledung's tools never need a permission prompt of their own, except the ones the user approves. */
 export const LEDUNG_TOOLS = fullNames([...SESSION_TOOLS, ...MANAGER_TOOLS, ...HELPER_TOOLS]);
 export const USER_APPROVED_TOOLS = fullNames(USER_APPROVED);
+/** Those that make a project: their approval names the mode it starts in (issue #859). */
+export const NEW_PROJECT_TOOLS = fullNames(['add_project', 'create_project']);
 /**
  * Settings' page-only actions (issue #263): always sensitive, in every mode and project, whatever
  * projectToolsUnasked says; the user's own words on this computer can name one instead (Session.settingsOnWord).
@@ -632,7 +634,7 @@ const projectSettings = {
   name: z.string().min(1).describe('The project name: letters, digits, spaces, ".", "_" or "-".'),
   model: z.string().min(1).optional().describe('Default model for its sessions: opus, sonnet, haiku or a full name.'),
   effort: z.string().min(1).optional().describe(`Default effort for its sessions: ${EFFORT_LEVELS.join(', ')}. Left out: Claude Code's own default.`),
-  permission_mode: z.enum(PERMISSION_MODES as [PermissionMode, ...PermissionMode[]]).optional().describe('Default permission mode for its sessions.'),
+  permission_mode: z.enum(PERMISSION_MODES as [PermissionMode, ...PermissionMode[]]).optional().describe('The permission mode its manager and sessions start in: plan, default (Ask), acceptEdits or auto. Left out: auto.'),
   manager_grant: z.string().min(1).optional().describe('What its manager may decide on its own.'),
   account: z.string().min(1).optional().describe("The Claude account for its manager and sessions, as added in Ledung; default: whatever Claude Code is logged in as."),
   sensitive: z.object({

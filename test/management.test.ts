@@ -392,8 +392,8 @@ test('list_projects shows every project, its manager and which one is yours', ()
   const { m, projects } = setup();
   projects.push({ ...projectInfo('q'), model: 'haiku' });
   const out = m.listProjects('mgr');
-  assert.match(out, /- "p" \(yours\): \/home\/p; manager "title-mgr" \(mgr\)/);
-  assert.match(out, /- "q": \/home\/q; model haiku; no manager yet/);
+  assert.match(out, /- "p" \(yours\): \/home\/p; mode default \(Ask\); manager "title-mgr" \(mgr\)/);
+  assert.match(out, /- "q": \/home\/q; model haiku, mode default \(Ask\); no manager yet/);
 });
 
 test("start_manager starts another project's manager and gives it the message, marked as the sender's", async () => {
