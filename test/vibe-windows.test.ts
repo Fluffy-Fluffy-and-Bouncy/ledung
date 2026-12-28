@@ -1203,6 +1203,8 @@ test('its environment has no key of the person\'s, and with PowerShell nothing V
   put(path.join(git, 'cmd', 'git.exe'), 'UPDATED');
   await made('bash');
   assert.equal(copies(), 2);
+  await made('bash');
+  assert.equal(copies(), 2, 'also at the next start, which finds the new copy there');
   fs.rmSync(path.dirname(user), { recursive: true });
   // One with a file that a program has open stays, and goes at a later start.
   const held = fs.openSync(path.join(sh.shell.path[1]!, 'bash.exe'), 'r');
