@@ -2827,6 +2827,9 @@ export class LedungServer {
         const body = await readJson(req);
         return manager.setChatsColour(body.colour);
       }
+      // The model new chats start on (issue #868): cookie and origin like every change.
+      case 'POST chats-model':
+        return manager.setChatsModel((await readJson(req)).model);
       // A computer tab's name and colour (issue #240): cookie and origin like every change; only computer colours.
       case 'POST computers':
         return this.editComputer(await readJson(req));
