@@ -220,6 +220,12 @@ const SKILL_DEFAULTS_KEY = 'skill-defaults';
 const MACROS_KEY = 'macros';
 /** The account chats run on and the one Add project preselects (issue #283), from Settings → Accounts; in meta, so no migration. */
 const ACCOUNT_CHOICE_KEYS = { chats: 'chats-account', newProjects: 'new-project-account' } as const;
+/** The model new chats start on (issue #868); empty: Claude Code's own default. */
+const CHATS_MODEL_KEY = 'chats-model';
+/** Claude Code's own default, chosen by name, as DEFAULT_ACCOUNT is for the account. */
+const DEFAULT_MODEL = 'default';
+/** The EXERCISED line of issue #868, once per run. */
+let chatsModelTraced = false;
 /** A name the user gives a session (issue #223): as long as a title from a first message may be. */
 const MAX_SESSION_NAME = 80;
 /** Tell a session's manager when it has waited this long for a free place. */
@@ -4356,6 +4362,7 @@ export class SessionManager {
       updateChats: (body) => void this.updateChats(body),
       chatsLoosen: (body) => this.chatsLoosen(body),
       setChatsColour: (colour) => void this.setChatsColour(colour),
+      setChatsModel: (model) => void this.setChatsModel(model),
       helperModel: () => this.helperModel(),
       setHelperModel: (model) => void this.setHelperModel(model),
       server: this.serverSettings,
@@ -4701,8 +4708,23 @@ export class SessionManager {
     return {
       folder: path.resolve(c.folder ?? os.homedir()), permissionMode: c.permissionMode, sensitive: this.chatsSensitive(),
       fromConfig: { commandPatterns: c.sensitive.commandPatterns, pathPatterns: c.sensitive.pathPatterns, mcpTools: c.sensitive.mcpTools },
-      colour: this.chatsColour(),
+      colour: this.chatsColour(), model: this.store.getMeta(CHATS_MODEL_KEY) || null,
     };
+  }
+
+  /**
+   * Settings' "Model for chats" (issue #868): opus, sonnet, haiku or a full model name; "", "default" or null sets it
+   * back to Claude Code's own default. Read only when a chat starts, so the chats there are keep their model.
+   */
+  setChatsModel(model: unknown): ChatsInfo {
+    if (model !== null && typeof model !== 'string') throw new UserError('A model is chosen by its name.');
+    const name = model?.trim() ?? '';
+    // Only its shape is checked: which full names there are is Claude Code's to know. No leading dash: it is an argument there.
+    if (name && !/^[a-z0-9][\w.:/@[\]-]{0,199}$/i.test(name)) throw new UserError(`"${name}" is not a model name. Give ${MODEL_CHOICES.join(', ')} or a full model name.`);
+    this.store.setMeta(CHATS_MODEL_KEY, name === DEFAULT_MODEL ? '' : name);
+    const info = this.chats();
+    this.publish({ type: 'chats', chats: info });
+    return info;
   }
 
   /** A colour a later version may not know reads as none, as for a project's (readColours). */
@@ -4807,7 +4829,7 @@ export class SessionManager {
    * choosing; its questions and prompts go to the user. Defaults (Martin 18:19, question #297): Auto, the
    * computer's own login, Claude Code's own model, the full profile; Remote Control is for managers only.
    * The account is New chat's choice (issue #119): a name, or "default" for the computer's own login; left
-   * out, the one chosen for chats in Settings.
+   * out, the one chosen for chats in Settings. The model likewise (issue #868).
    */
   /** `provider` 'codex': a chat on Codex (issue #612); left out, Claude Code. */
   async startChat(opts: { folder?: string; model?: string; effort?: unknown; profile?: string; permissionMode?: PermissionMode; account?: unknown; text?: string; provider?: ProviderId } = {}): Promise<SessionInfo> {
@@ -4825,6 +4847,8 @@ export class SessionManager {
     const effort = chosenEffort(opts.effort);
     // A Claude account is Claude Code's: a Codex chat signs in with the computer's Codex account.
     const account = claude ? this.chatAccount(opts.account) : null;
+    // Settings' model for chats is a Claude model: a chat on another agent never gets it (issue #868).
+    const model = claude ? this.chatModel(opts.model) : opts.model?.trim() || null;
     const workDir = this.chatFolder(opts.folder);
     let profile: string;
     try {
@@ -4844,7 +4868,7 @@ export class SessionManager {
     const info = this.store.createSession({
       id: randomUUID(), project: CHATS, runner: 'local', role: 'session', title: 'New chat', parentId: null,
       // A Codex chat has no permission modes: every command and file change is asked (as a Codex session's, #579).
-      permissionMode: agentCan(agent).permissionModes ? opts.permissionMode ?? project.permissionMode ?? 'auto' : 'default', requestedModel: opts.model?.trim() || null, requestedEffort: effort, profile, workDir,
+      permissionMode: agentCan(agent).permissionModes ? opts.permissionMode ?? project.permissionMode ?? 'auto' : 'default', requestedModel: model, requestedEffort: effort, profile, workDir,
       ...(claude ? {} : { provider: agent }),
     });
     if (project.account) this.store.updateSession(info.id, { account: project.account });
@@ -4876,6 +4900,18 @@ export class SessionManager {
     if (!name || name === DEFAULT_ACCOUNT) return null;
     if (!this.accounts.get(name)) throw new UserError(`There is no account named "${name}".`);
     return name;
+  }
+
+  /** New chat's model (issue #868): the one given, "default" for Claude Code's own (null), left out or empty for Settings' choice. */
+  private chatModel(wanted: string | undefined): string | null {
+    const name = wanted?.trim();
+    if (name) return name === DEFAULT_MODEL ? null : name;
+    const chosen = this.chats().model;
+    if (chosen && !chatsModelTraced) {
+      chatsModelTraced = true;
+      exercisedLine(`EXERCISED #868 a new chat took Settings' model for chats (${chosen})`);
+    }
+    return chosen;
   }
 
   private runnerFor(project: ProjectConfig, info: SessionInfo): Runner {
