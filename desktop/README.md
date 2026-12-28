@@ -97,8 +97,10 @@ One window opens with your running Ledung's page, signed in. Nothing opens in th
   a clone) in System Settings → Notifications.
 - **A hidden window keeps its pace.** Its timers run at full speed, so notifications come on time. The page also counts
   as shown then, so it keeps polling (the usage panels refresh while hidden).
-- **Permissions.** Ledung's page may show notifications and copy to the clipboard, the two things it uses. Everything
-  else a page can ask for (camera, microphone, screen, location, reading the clipboard) is refused: Electron would
+- **Permissions** (`permissions.ts`). Ledung's page may show notifications, copy to the clipboard and go full screen,
+  the three things it uses. A linked computer's page, in its tab, may copy to the clipboard and nothing else (#872);
+  Ledung tells the app which computers those are, and again when one is linked or unlinked. Everything else a page can
+  ask for (camera, microphone, screen, location, reading the clipboard) is refused: Electron would
   otherwise grant it without asking, where a browser asks you.
 - **No Touch ID on the Mac** (#427). A change on another computer's tab that needs your passkey can't be made in the app
   on a Mac: Electron offers Touch ID only to an app signed with Apple's keychain entitlement, and this one is signed ad

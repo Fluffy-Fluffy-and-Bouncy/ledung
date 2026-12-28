@@ -56,6 +56,8 @@ export class DesktopBrowser implements BrowserBackend {
   private nextId = 1;
   private readonly pending = new Map<number, Pending>();
   private own: OwnAddresses;
+  /** The linked computers' pages, https origins (#872). */
+  private linked: string[] = [];
   private readonly timeouts: Partial<typeof TIMEOUTS>;
   /** This Ledung's browser id (BROWSER_ID_PATTERN): the app names each project's partition with it. */
   private readonly ledung: string;
@@ -74,7 +76,18 @@ export class DesktopBrowser implements BrowserBackend {
   /** Ledung's own addresses changed (a relay joined or left): the app refuses the new ones too. */
   setOwn(own: OwnAddresses): void {
     this.own = own;
-    this.sendRaw({ type: 'own', own, ledung: this.ledung });
+    this.sendOwn();
+  }
+
+  /** Computers were linked or unlinked (#872): the app lets exactly these pages write to the clipboard in their tabs. */
+  setLinked(origins: string[]): void {
+    if (origins.join() === this.linked.join()) return;
+    this.linked = origins;
+    this.sendOwn();
+  }
+
+  private sendOwn(): void {
+    this.sendRaw({ type: 'own', own: this.own, ledung: this.ledung, ...(this.linked.length ? { linked: this.linked } : {}) });
   }
 
   ownAddresses(): OwnAddresses {
@@ -97,7 +110,7 @@ export class DesktopBrowser implements BrowserBackend {
       this.socket = null;
       this.failAll(APP_NOT_RUNNING);
     });
-    this.sendRaw({ type: 'own', own: this.own, ledung: this.ledung });
+    this.sendOwn();
   }
 
   open(caller: BrowserCaller, url: string): Promise<BrowserPage> {

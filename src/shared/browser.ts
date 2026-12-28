@@ -147,11 +147,14 @@ export type DesktopAnswer =
 /**
  * What the core says to the app outside answers: Ledung's own addresses, sent at once and when they change, and this
  * Ledung's browser id (BROWSER_ID_PATTERN), which keeps one Ledung's sign-ins apart from another's (#749 fix F1).
+ * `linked`: the linked computers' pages, https origins, which may write to the clipboard in their tabs (#872); left
+ * out: none.
  */
 export interface DesktopOwn {
   type: 'own';
   own: OwnAddresses;
   ledung: string;
+  linked?: string[];
 }
 
 /** A Ledung's browser id: random, made once per data folder (src/main.ts), so a test Ledung's is never the real one's. */

@@ -505,6 +505,7 @@ export class LedungServer {
     this.frames = computerFrames(this.knownComputers(), publicName ?? undefined);
     // The browser refuses the new public name too (issue #749).
     if (changed) this.opts.desktopBrowser?.setOwn(this.ownAddresses());
+    this.opts.desktopBrowser?.setLinked(this.linkedPages());
     if (changed) {
       this.passkeys = publicName ? new Passkeys(this.devices, publicName, this.opts.now, this.frames.ancestors) : null;
       this.guard.setRemote(publicName ? { publicName, device: (cookie) => this.devices.byCookie(cookie) } : null);
@@ -549,6 +550,7 @@ export class LedungServer {
   private computersChanged(): void {
     this.frames = computerFrames(this.knownComputers(), this.publicName ?? undefined);
     this.passkeys?.setFramers(this.frames.ancestors);
+    this.opts.desktopBrowser?.setLinked(this.linkedPages());
     this.devices.closeCodeUnlessLinked(new Set((this.linked?.list() ?? []).map((l) => l.id)));
     // A removed link takes its pairing cards with it (issue #412), on either side's unlinking.
     this.pruneLinkPairings();
@@ -627,6 +629,11 @@ export class LedungServer {
   /** Ledung's own addresses, which the browser never opens (issue #749). */
   private ownAddresses(): OwnAddresses {
     return { port: this.opts.port, lanNames: this.opts.lanNames ?? [], publicName: this.publicName ?? null };
+  }
+
+  /** The linked computers' pages, which may copy in their tabs in the app (issue #872); one only in the config may not. */
+  private linkedPages(): string[] {
+    return (this.linked?.list() ?? []).map((l) => `https://${l.publicName.toLowerCase()}`);
   }
 
   /** Listens on 127.0.0.1, and on the local network address if Ledung is opened to it. */
