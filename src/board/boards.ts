@@ -44,6 +44,8 @@ export interface BoardPlan {
   before: PlannedBoard | null;
   after: PlannedBoard;
   others: PlannedBoard[];
+  /** What the page saved for a board with no repo chosen yet, which the added one takes the place of; null: nothing. */
+  replaced: ProjectBoardSetting | null;
   /** Every board as setProjectBoards takes them, in the project's order. */
   inputs: ProjectBoardInput[];
 }
@@ -299,11 +301,14 @@ export class Boards {
     const after: PlannedBoard = { ...setting, repo: setting.repo!, frontDesk: wanted.frontDesk };
     const desk = this.settings.frontDesk(after.repo);
     if (after.frontDesk && desk && desk !== project && projectNames().includes(desk)) {
-      throw new BoardError('access', `"${desk}" is the front desk on ${after.repo}, and a board has one. ${this.ctx.userName} moves it in the project's settings, or leave frontDesk false.`);
+      // Not named: it may be a locked project, whose boards no manager is shown.
+      throw new BoardError('access', `Another project is the front desk on ${after.repo}, and a board has one. ${this.ctx.userName} moves it in the project's settings, or leave frontDesk false.`);
     }
     const same = (b: PlannedBoard) => JSON.stringify([b.enabled, b.repo, b.allow.map((l) => l.toLowerCase()).sort(), [...b.channels].sort(), b.frontDesk]);
     if (before && same(before) === same(after)) throw new BoardError('access', `Nothing to change: the board ${after.repo} of "${project}" is set like this already.`);
-    return { before, after, others: boards.filter((_, i) => i !== at), inputs: inputs.map((b) => (b === wanted ? after : b)) };
+    const first = this.settings.projectSetting(project);
+    const replaced = !first.repo && (first.allow.length || first.channels.length) ? first : null;
+    return { before, after, replaced, others: boards.filter((_, i) => i !== at), inputs: inputs.map((b) => (b === wanted ? after : b)) };
   }
 
   /** Whether this computer's login can read a repo as a board, asked of the service now; throws with the reason. */

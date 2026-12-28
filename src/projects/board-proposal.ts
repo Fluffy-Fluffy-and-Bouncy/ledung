@@ -44,7 +44,7 @@ function settingText(b: PlannedBoard): string {
 }
 
 /** What the person is asked, whole: the project, the board, before and after, who could write and read, the other boards. */
-export function boardProposalText(project: string, { before, after, others }: BoardPlan): string {
+export function boardProposalText(project: string, { before, after, others, replaced }: BoardPlan): string {
   const had = before?.enabled ? before.allow : [];
   const added = after.allow.filter((l) => !had.some((x) => x.toLowerCase() === l.toLowerCase()));
   const writers = !after.enabled ? 'nobody, as it is off'
@@ -57,6 +57,7 @@ export function boardProposalText(project: string, { before, after, others }: Bo
     `- **Board:** ${board}`,
     `- **Before:** ${before ? settingText(before) : 'the project does not use this board'}`,
     `- **After:** ${settingText(after)}`,
+    ...(replaced ? [`- **Replaced by it:** the setting saved with no repository chosen yet (allowlist: ${people(replaced.allow) || 'nobody'}; channels: ${replaced.channels.join(', ') || 'none'})`] : []),
     `- **Who could then write to the manager of "${project}" on this board:** ${writers}`,
     `- **Who can read the posts:** everyone with access to \`${after.repo}\` on GitHub`,
     `- **The project's other boards, left as they are:** ${others.map((b) => `\`${b.repo}\` (${settingText(b)})`).join(', ') || 'none'}`,

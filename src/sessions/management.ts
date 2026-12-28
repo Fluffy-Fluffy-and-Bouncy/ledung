@@ -2125,7 +2125,7 @@ ${note}`);
 
   /** What the manager is told when an approval no longer fits what the change would do. */
   boardsChanged(project: string): string {
-    return `The board settings of "${project}" changed after ${this.ctx.userName} was asked, so this is no longer what they allowed; nothing was saved. Call it again to ask ${this.ctx.userName} with the settings as they are now.`;
+    return `What this would do to the boards of "${project}" changed after ${this.ctx.userName} was asked, so this is no longer what they allowed; nothing was saved. Call it again to ask ${this.ctx.userName} with the settings as they are now.`;
   }
 
   // --- The Ledung Helper's set_project_basics (docs/steps/ledung-helper.md) ------------------------------

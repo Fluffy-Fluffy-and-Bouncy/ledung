@@ -259,7 +259,7 @@ test('#873: boards that changed after the request was shown: nothing is saved, t
   t.answer(q.id, 'Allow once');
   const late = await t.retry(id, input);
   assert.equal(late.decision, 'deny');
-  assert.match(late.reason, /board settings of "other" changed after Simon was asked.*nothing was saved\. Call it again/);
+  assert.match(late.reason, /boards of "other" changed after Simon was asked.*nothing was saved\. Call it again/);
   assert.deepEqual(t.saved('other').map((b) => b.allow), [['alice'], ['bob', 'erin']]);
   // Changed between the hook's allow and the save.
   const second = await t.ask(id, input);
@@ -294,8 +294,8 @@ test('#873: what the page would refuse is refused with the reason, and the perso
     [{ project: 'home', repo: 'org/gone', enabled: false }, /org\/gone is missing/],
     [{ project: 'other', repo: TEAM, newRepo: 'org/gone' }, /org\/gone is missing/],
     [{ project: 'other', repo: TEAM, newRepo: 'Org/Second' }, /"org\/second" is listed twice: a project uses each board repo once/],
-    [{ project: 'other', repo: TEAM, frontDesk: true }, /"third" is the front desk on org\/team, and a board has one/],
-    [{ project: 'other', repo: 'ORG/TEAM', frontDesk: true }, /"third" is the front desk/],
+    [{ project: 'other', repo: TEAM, frontDesk: true }, /^Another project is the front desk on org\/team, and a board has one/],
+    [{ project: 'other', repo: 'ORG/TEAM', frontDesk: true }, /^Another project is the front desk/],
     [{ project: 'home', repo: 'not a repo' }, /"not a repo" is not a repo/],
     [{ project: 'home', repo: TEAM, allow: ['not a login'] }, /"not a login" is not a login/],
     [{ project: 'home', repo: TEAM, channels: ['no spaces here'] }, /not a channel name/],
@@ -334,4 +334,19 @@ test('#873: a project locked, or the toggle switched off, after the approval: re
   const h = await off.hook(offId, input);
   assert.equal(h.decision, 'deny');
   assert.match(h.reason, /off for your project/);
+});
+
+test('#873: a setting the page saved with no repository yet is shown as replaced, and a change to it voids the approval', async () => {
+  const draft = (allow: string[]): ProjectBoardInput => ({ enabled: false, repo: null, allow, channels: ['#ops'], frontDesk: false });
+  const t = ledung({ boards: { other: [draft(['bob'])] } });
+  const id = await t.start();
+  const input = { project: 'other', repo: TEAM, allow: ['alice'] };
+  const q = await t.ask(id, input);
+  assert.ok(q.question.includes('- **Replaced by it:** the setting saved with no repository chosen yet (allowlist: @bob; channels: #ops)'), q.question);
+  t.boards.setProjectBoards('other', [draft(['bob', 'erin'])]);
+  t.answer(q.id, 'Allow once');
+  assert.equal((await t.retry(id, input)).decision, 'deny');
+  assert.deepEqual(t.saved('other'), []);
+  // A project with nothing saved shows no such line.
+  assert.doesNotMatch((await t.ask(id, { ...input, project: 'third' })).question, /Replaced by it/);
 });
