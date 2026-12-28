@@ -54,6 +54,8 @@ export function SettingsView(props: {
   update: UpdateState;
   accounts: AccountInfoView[];
   accountChoices: AccountChoices;
+  /** The model new chats start on (issue #868); null: Claude Code's own default. */
+  chatsModel: string | null;
   defaultIdentity: DefaultIdentity;
   /** Accounts in the config file that could not be added or changed (issue #425). */
   accountProblems: string[];
@@ -131,7 +133,7 @@ function GroupContent(props: GroupProps) {
     case 'claude':
       return (
         <>
-          <AccountsSettings accounts={props.accounts} choices={props.accountChoices} defaultIdentity={props.defaultIdentity} configFileProblems={props.accountProblems} projects={props.projects} run={props.run} remote={props.throughPublicName}
+          <AccountsSettings accounts={props.accounts} choices={props.accountChoices} chatsModel={props.chatsModel} defaultIdentity={props.defaultIdentity} configFileProblems={props.accountProblems} projects={props.projects} run={props.run} remote={props.throughPublicName}
             signInCommands={props.signInCommands ?? null} onThisComputer={props.onThisComputer} codex={props.codex ?? null} />
           <UsageStopsSettings accounts={props.accounts} usageStops={props.usageStops} run={props.run} codex={props.codex} limits={props.limits} />
           <ClaudeCodeSettings sessions={props.sessions} update={props.claudeUpdate} />

@@ -111,6 +111,8 @@ export interface ChatsInfo {
   fromConfig: { commandPatterns: string[]; pathPatterns: string[]; mcpTools: string[] };
   /** The chats' name colour (issue #222), one for all of them, from the Chats ⚙; null: none. */
   colour: NameColour | null;
+  /** The Claude model new chats start on, from Settings (issue #868); null: Claude Code's own default. */
+  model: string | null;
 }
 
 /** The models the sidebar menu's Change model offers, besides the project's default (Simon, 2026-11-06). */

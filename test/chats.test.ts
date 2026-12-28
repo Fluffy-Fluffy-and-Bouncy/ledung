@@ -127,6 +127,42 @@ test("the chats' name colour (#222): one for all chats, only from the palette, a
   assert.equal(ledung(undefined, store).manager.chats().colour, null);
 });
 
+test('the model for chats (issue #868): chosen in Settings, kept over a restart, for new Claude chats only, and set back', async () => {
+  const { manager, store } = ledung();
+  assert.equal(manager.chats().model, null, 'none until one is chosen');
+  const old = await manager.startChat({});
+  assert.equal(old.requestedModel, null, "Claude Code's own default, as before the setting");
+  for (const bad of ['--resume', 'opus 5', '$(x)', 'x'.repeat(300), 42, {}]) assert.throws(() => manager.setChatsModel(bad), /model name|chosen by its name/);
+  assert.equal(manager.chats().model, null, 'a refused name changes nothing');
+  assert.equal(manager.setChatsModel(' claude-opus-5-6 ').model, 'claude-opus-5-6');
+  // Restart Ledung: a new manager on the same database.
+  const { manager: again, live } = ledung(undefined, store);
+  assert.equal(again.chats().model, 'claude-opus-5-6');
+  const chat = await again.startChat({});
+  assert.equal(chat.requestedModel, 'claude-opus-5-6', "left out: Settings' model");
+  assert.equal((await live(chat.id).claudeOptions({ onLine: () => {}, onStderr: () => {} }) as { model?: string }).model, 'claude-opus-5-6', 'Claude Code is started on it');
+  assert.equal((await again.startChat({ model: 'haiku' })).requestedModel, 'haiku', "New chat's own model wins");
+  assert.equal((await again.startChat({ model: 'default' })).requestedModel, null, "Claude Code's own default, picked for one chat");
+  // Another agent's chat: none of a Claude model, whichever form the name has; its own model is still passed on.
+  assert.equal((await again.startChat({ provider: 'codex' })).requestedModel, null);
+  assert.equal((await again.startChat({ provider: 'codex', model: 'gpt-5' })).requestedModel, 'gpt-5');
+  // Changed since: the chats there are keep theirs, resumed too.
+  again.setChatsModel('sonnet');
+  for (const c of [old, chat]) {
+    store.updateSession(c.id, { claudeSessionId: `id-${c.id}`, status: 'ended' });
+    await again.resume(c.id);
+  }
+  assert.equal(store.getSession(old.id)!.requestedModel, null);
+  assert.equal(store.getSession(chat.id)!.requestedModel, 'claude-opus-5-6');
+  assert.equal((await again.startChat({})).requestedModel, 'sonnet');
+  for (const none of ['', 'default', null]) {
+    again.setChatsModel('opus');
+    assert.equal(again.chats().model, 'opus');
+    assert.equal(again.setChatsModel(none).model, null);
+  }
+  assert.equal((await again.startChat({})).requestedModel, null, 'as before again');
+});
+
 test('with no default folder in the config, a chat starts in the home folder', async () => {
   const { manager } = ledung({});
   assert.equal(manager.chats().folder, path.resolve(os.homedir()));

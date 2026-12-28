@@ -131,7 +131,7 @@ test('every setting that opens or loosens something is asked; the rest runs at o
     assert.match(h.reason, /opens up: /, setting);
     assert.equal((await run('change_ledung_setting', input)).error, true, `${setting} never runs unasked`);
   }
-  for (const [setting, value, project] of [['keepToolResultsDays', 60], ['idleStopMinutes', 0], ['windowsShell', 'powershell'], ['updateChannel', 'public'], ['checkIn', false], ['helperModel', 'haiku'], ['project.followFlow', true, 'shop'], ['project.lockdown', 'A', 'shop']] as [string, unknown, string?][]) {
+  for (const [setting, value, project] of [['keepToolResultsDays', 60], ['idleStopMinutes', 0], ['windowsShell', 'powershell'], ['updateChannel', 'public'], ['checkIn', false], ['helperModel', 'haiku'], ['chatsModel', 'opus'], ['project.followFlow', true, 'shop'], ['project.lockdown', 'A', 'shop']] as [string, unknown, string?][]) {
     const h = await hook({ setting, value, ...(project ? { project } : {}) });
     assert.equal(h.decision, 'allow', `${setting}: ${h.reason}`);
   }
