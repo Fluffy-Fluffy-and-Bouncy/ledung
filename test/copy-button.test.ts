@@ -118,6 +118,27 @@ test("a linked computer's frame may write to the clipboard; one only listed in t
   });
 });
 
+test("a computer's open tab is loaded anew when it is linked or unlinked, as a browser fixes a frame's permissions at its load", () => {
+  const frames = (linked: boolean) => page.createElement(page.ComputerFrames, {
+    computers: [{ id: 'both.test', name: 'both', colour: 'green', url: 'https://both.test/', here: false, linked, config: { name: 'both', colour: 'green' } }], opened: ['both.test'], shown: 'both.test',
+  });
+  const container = document.createElement('div');
+  document.body.appendChild(container);
+  const reactRoot = page.createRoot(container);
+  const draw = (linked: boolean) => { page.act(() => reactRoot.render(frames(linked))); return container.querySelector('iframe')!; };
+  try {
+    const linked = draw(true);
+    assert.ok(draw(true) === linked, 'a redraw keeps the frame');
+    const unlinked = draw(false);
+    assert.ok(unlinked !== linked, 'unlinked: a new frame');
+    assert.doesNotMatch(unlinked.getAttribute('allow')!, /clipboard/);
+    assert.ok(draw(true) !== unlinked, 'linked again: a new frame');
+  } finally {
+    page.act(() => reactRoot.unmount());
+    container.remove();
+  }
+});
+
 test("the app lets a linked computer's page write to the clipboard and nothing else, and other pages nothing", () => {
   const origins = { own: 'http://127.0.0.1:4317', linked: ['https://pc.example.test'] };
   const asked = ['clipboard-sanitized-write', 'notifications', 'fullscreen', 'clipboard-read', 'media', 'geolocation', 'display-capture', 'hid', 'openExternal'];
