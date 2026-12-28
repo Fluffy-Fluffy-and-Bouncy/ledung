@@ -16,7 +16,7 @@ import { removeTemp } from './temp.ts';
 const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'ledung-folder-starter-')));
 const folder = path.join(base, 'project');
 const record = path.join(base, 'started.txt');
-/** A helper that reads this one is busy until a third helper has started (see burst). */
+/** A helper that reads this one is busy until its starter has started a third helper (see burst). */
 const busy = path.join(folder, 'busy.txt');
 const saved = process.env.NODE_OPTIONS;
 
@@ -34,7 +34,7 @@ fs.appendFileSync(${JSON.stringify(record)}, [name, process.pid, process.ppid].j
 if (name === 'folder-child') {
   const read = fs.readFileSync;
   const lock = new Int32Array(new SharedArrayBuffer(4));
-  const third = () => read(${JSON.stringify(record)}, 'utf8').split('\\n').filter((l) => l.startsWith('folder-child ')).length > 2;
+  const third = () => read(${JSON.stringify(record)}, 'utf8').split('\\n').filter((l) => l.startsWith('folder-child ') && l.endsWith(' ' + process.ppid)).length > 2;
   fs.readFileSync = (p, ...a) => {
     if (p === ${JSON.stringify(busy)}) while (!third()) Atomics.wait(lock, 0, 0, 20);
     return read(p, ...a);
@@ -148,7 +148,7 @@ syncBuiltinESMExports();
 /** While this file is there, a helper has SHORT_START_MS to get ready, and the starter to say something (see withModule). */
 const shortStart = path.join(base, 'short-start');
 const SHORT_START_MS = 1000;
-/** While this file is there, a read is slow after 200 ms and given up after SHORT_READ_MS (see withModule). */
+/** While this file is there, a call is slow after 200 ms, and a read the core waits for given up after SHORT_READ_MS (see withModule). */
 const shortRead = path.join(base, 'short-read');
 const SHORT_READ_MS = 400;
 
@@ -200,15 +200,18 @@ test('a helper that gets ready after its call was given up does not leave the fo
   const late = path.join(base, 'late');
   const file = path.join(folder, 'slow.txt');
   fs.writeFileSync(file, 'slow');
-  // The second helper, the spare, gets ready only once its call was given up; the word to end it arrives 2 s after that,
-  // as when the starter is busy: longer than a look may take. The read of slow.txt lasts until then: the folder itself answers all the time.
+  // The second helper, the spare, gets ready only once its call was given up; the word to end it arrives END_MS after
+  // that, as when the starter is busy: longer than a look may take. The read of slow.txt lasts until the spare's call was
+  // given up: the folder itself answers all the time.
+  const PROBE_MS = 3000;
+  const END_MS = 2 * PROBE_MS;
   await withModule('late-helper', `
   const fork = cp.fork;
   let n = 0;
   cp.fork = (entry, args, o) => fork(entry, args, { ...o, env: { ...process.env, HELPER: String(++n) } });
   const kill = cp.ChildProcess.prototype.kill;
   cp.ChildProcess.prototype.kill = function (s) {
-    this.once('message', () => setTimeout(() => kill.call(this, s), 2000));
+    this.once('message', () => setTimeout(() => kill.call(this, s), ${END_MS}));
     fs.writeFileSync(${JSON.stringify(givenUp)}, '');
     return true;
   };`, `
@@ -219,9 +222,11 @@ test('a helper that gets ready after its call was given up does not leave the fo
     return read(p, ...a);
   };`, async () => {
     const told: string[][] = [];
-    assert.equal(await startFolderHelpers({ roots: () => [folder], onChange: (h) => told.push(h.map((x) => x.folder)), times: { slowMs: 200 } }), true);
+    assert.equal(await startFolderHelpers({ roots: () => [folder], onChange: (h) => told.push(h.map((x) => x.folder)), times: { slowMs: HANG_MS, probeMs: PROBE_MS } }), true);
     await until('the spare helper starting', () => helpers().length === 2);
     fs.writeFileSync(shortStart, '');
+    // Only for this read: no later call has its folder looked at because the computer is busy.
+    fs.writeFileSync(shortRead, '');
     const read = folderFs.promises.readFile(file, 'utf8').catch((e: Error) => e.message);
     try {
       await until('the look at the folder being given up', () => fs.existsSync(givenUp));
@@ -229,6 +234,7 @@ test('a helper that gets ready after its call was given up does not leave the fo
       // than that to start a helper is asked for the next one before it is done, again and again, and gets to the spare's
       // end too late (issue #862).
       fs.writeFileSync(free, '');
+      fs.rmSync(shortRead);
       fs.rmSync(shortStart);
       const spare = helpers()[1]!;
       fs.writeFileSync(late, '');
@@ -467,7 +473,8 @@ test('programs started while helpers start end as soon as they have finished', {
       await new Promise((r) => setTimeout(r, 2));
     }
     await calls;
-    await until('a helper started later', () => helpers().length > 2);
+    // Not one of the round before that wrote itself down late.
+    await until('a helper started later', () => helpers().filter((h) => h.parent === starters()[0]?.pid).length > 2);
     // The helpers still run: one that holds a program's output keeps it open now.
     const open = await stayOpen(programs);
     assert.equal(open, 0, `round ${round}: the output of ${open} of ${programs.length} programs stayed open after they ended`);
