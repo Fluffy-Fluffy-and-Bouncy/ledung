@@ -517,6 +517,7 @@ export class SessionManager {
         workflows: () => workflowsOf(this.config),
         check: (name, config) => this.checkSettings(name, config),
         update: (name, config) => this.updateProject(name, config),
+        boards: () => this.boards,
       },
       linked: () => this.linked,
       settings: () => this.settings,

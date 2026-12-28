@@ -18,6 +18,7 @@
 import type { QuestionInfo, RefusedCallInfo, ServerEvent } from '../shared/protocol.ts';
 import type { QuestionDetails, RefusalDetails } from '../shared/questions.ts';
 import type { Store, StoredRefusedCall } from '../store/store.ts';
+import { BOARD_PROPOSAL_TOOL } from '../projects/board-proposal.ts';
 import { callLine, inputLines, isShell, keyInput, oneLineDescription, toolLabel } from '../shared/tool-call.ts';
 
 /** What Claude Code puts in the tool result when the classifier refuses a call (its own text, Claude Code 2.1.x). */
@@ -330,7 +331,9 @@ export function refusalQuestion(
   }
   const held = r.held === 'away' || r.held === 'prompt';
   const came = askedLine(r, session.title);
-  const title = r.held === 'away' ? `Away mode held ${named} in "${session.title}"`
+  // A proposed board setting (issue #873): what changes heads the request, not the name of a tool.
+  const board = r.toolName === BOARD_PROPOSAL_TOOL && r.held === 'prompt';
+  const title = board ? `"${session.title}" proposes a message board setting for "${String(r.input.project)}"` : r.held === 'away' ? `Away mode held ${named} in "${session.title}"`
     : r.held === 'prompt' ? `${named[0]!.toUpperCase()}${named.slice(1)} in "${session.title}" needs your allow`
     : `Auto mode refused ${named} in "${session.title}"`;
   const always = r.always === 'sensitive' ? ALLOW_ALWAYS_SENSITIVE : r.always === 'plain' ? ALLOW_ALWAYS : null;
@@ -341,8 +344,9 @@ export function refusalQuestion(
       ? `The ${who} "${session.title}" (project ${session.project}) made this ${what}, which only you allow. Ledung asks you here instead of a prompt that would stop the ${who} until you answer: the call did not run, and the ${who} was told at once and goes on with other work.`
       : `The auto mode classifier refused this ${what} in the session "${session.title}" (project ${session.project}).`,
     ...(came ? [came] : []),
+    ...(board ? [`**What you allow:** ${r.reason}`] : []),
     call,
-    r.held === 'away' ? `**Away mode's reason:** ${r.reason}` : r.held === 'prompt' ? `**Why it comes to you:** ${r.reason}` : reason,
+    board ? '' : r.held === 'away' ? `**Away mode's reason:** ${r.reason}` : r.held === 'prompt' ? `**Why it comes to you:** ${r.reason}` : reason,
     (held
       ? `**${ALLOW_ONCE}** lets exactly this call run one time: Ledung tells the ${who} to retry it if it is still needed, and lets that retry through. `
       : `**${ALLOW_ONCE}** lets exactly this call run one time: Ledung tells the session to retry it, and lets the retry through. `) +
@@ -355,7 +359,7 @@ export function refusalQuestion(
     ...(r.always === 'sensitive'
       ? [`**This command is on the project's sensitive list** (${r.sensitiveRule ?? 'a sensitive rule'}). **${ALLOW_ALWAYS_SENSITIVE}** lets it past that list too, so it will no longer come to you.`]
       : []),
-  ].join('\n\n');
+  ].filter(Boolean).join('\n\n');
   const details: QuestionDetails = { title, issue, ...(tier ? { tier } : {}), rank: 0, refusal: r };
   return { question: `**${title}**\n\n${issue}`, options: always ? [ALLOW_ONCE, always, DENY] : [ALLOW_ONCE, DENY], details };
 }
