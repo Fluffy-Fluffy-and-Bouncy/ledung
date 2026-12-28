@@ -335,7 +335,8 @@ static class Walls {
       } catch { /* Its own end tries again. */ }
       // A folder that was moved right then has its rules still: written down for the next time.
       foreach (var x in Opened) try { var f = x.Split('\t'); string first; if (DiskThere(f[3]) && Now(f[2], f[3]).Any(q => Aces(Read(q, 4), out first).Any(a => !Inherited(a) && (SidOf(a) == Sid || SidOf(a) == common && !others.Any(r => r.Roots().Contains(q, StringComparer.OrdinalIgnoreCase)))))) left.Add("open\t" + x); } catch { left.Add("open\t" + x); }
-      if (left.Count == 0) { try { Directory.Delete(Dir, true); } catch { } return true; }
+      // A virus scanner can hold a file in it for a moment. One that stays does no harm: the next clean-up finds nothing to undo.
+      if (left.Count == 0) { for (int i = 0; i < 20 && Directory.Exists(Dir); i++) try { Directory.Delete(Dir, true); } catch { Thread.Sleep(100); } return true; }
       Paths = left.Where(l => l.StartsWith("path\t")).Select(l => l.Substring(5)).ToList(); Opened = left.Where(l => l.StartsWith("open\t")).Select(l => l.Substring(5)).ToList(); Owned = left.Where(l => l.StartsWith("owner\t")).Select(l => l.Substring(6)).ToList(); Shared = left.Where(l => l.StartsWith("shared\t")).Select(l => l.Substring(7)).ToList(); Save(); return false;
     }
     /** Whose rule is on a path still. */

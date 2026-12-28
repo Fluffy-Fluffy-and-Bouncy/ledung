@@ -811,6 +811,28 @@ test("on Windows, what an earlier session could have put in a project's folders 
   await idle(l.store, (await start(l.manager, 'hello')).id);
 });
 
+test("on Windows, a session in a subfolder is refused when git's data names it only by a link elsewhere in the project", ONLY_WINDOWS, async () => {
+  const at = path.join(base, `l${n}`);
+  const [sub, other] = [path.join(at, 'shop', 'sub'), path.join(at, 'elsewhere')];
+  const l = ledung();
+  for (const d of [sub, other]) fs.mkdirSync(d);
+  const git = (...args: string[]) => assert.equal(spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.org', '-c', 'commit.gpgsign=false', ...args], { cwd: other, windowsHide: true }).status, 0);
+  git('init', '-q');
+  git('commit', '-qm', 'x', '--allow-empty');
+  // What the other repository still has of a worktree that is gone, and a link in its place, beside the session's folder.
+  const gone = path.join(l.shop, 'w');
+  git('worktree', 'add', '-q', gone, '-b', 'w');
+  const file = fs.readFileSync(path.join(gone, '.git'), 'utf8');
+  fs.rmSync(gone, { recursive: true });
+  fs.symlinkSync(sub, gone, 'junction');
+  fs.writeFileSync(path.join(sub, '.git'), file);
+  const s = await start(l.manager, 'hello', { cwd: sub });
+  const info = await until(() => (['ended', 'idle'].includes(l.store.getSession(s.id)?.status ?? '') ? l.store.getSession(s.id) : null), 'the refusal', l.store, s.id);
+  assert.match(info.endReason ?? '', /because .*sub[\\/]\.git says that git's data of this folder is in .*elsewhere[\\/]\.git[\\/]worktrees[\\/]w, and that does not name this folder\./);
+  fs.unlinkSync(path.join(sub, '.git'));
+  await idle(l.store, (await start(l.manager, 'hello', { cwd: sub })).id);
+});
+
 test('on Windows, a start is refused in plain words when its walls do not hold or its home is too deep, and leaves no rule', ONLY_WINDOWS, async () => {
   const refused = async (l: ReturnType<typeof ledung>) => {
     const s = await start(l.manager, 'hello');

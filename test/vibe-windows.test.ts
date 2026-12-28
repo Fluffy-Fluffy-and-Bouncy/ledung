@@ -907,6 +907,53 @@ test("what a running session puts in the place of a folder while the next start 
   assert.deepEqual(v.now(), before);
 });
 
+test("a folder above the project's that is swapped for a link while the rules go on is not followed: the start is refused, and the folder it leads to keeps its rules", WINDOWS, async () => {
+  const outer = path.join(base, 'swapped-late');
+  const [mid, inner] = [path.join(outer, 'mid'), path.join(outer, 'mid', 'inner')];
+  // Many rules that go on before the folder is opened, last of all.
+  const unread = Array.from({ length: 1500 }, (_, i) => put(path.join(inner, 'keys', `${i}.key`)));
+  const theirs = path.dirname(put(path.join(base, 'late-target', 'inner', 'file')));
+  const before = rules(theirs);
+  fs.symlinkSync(path.dirname(theirs), path.join(outer, 'other'), 'junction');
+  const all = path.join(dataDir, 'agents', 'windows', 'rules');
+  fs.mkdirSync(all, { recursive: true });
+  const p = await project({ cwd: inner, denied: unread });
+  // A swap in the very moment one of those files gets its rule stops the start as well, at that file: once more then.
+  for (let said = ''; !said || /\.key: /.test(said);) {
+    const known = new Set(fs.readdirSync(all));
+    let ended = false;
+    const start = applyWalls(p.exe, p.plan, p.id).then(() => 'let in', (e: Error) => e.message).finally(() => { ended = true; });
+    // As soon as the launcher has written down what it will open; it holds the way there for each file's moment.
+    await until(() => ended || fs.readdirSync(all).some((d) => !known.has(d) && fs.existsSync(path.join(all, d, 'paths'))), 'what it will open');
+    await until(() => { try { fs.renameSync(mid, path.join(outer, 'was')); return true; } catch { return ended; } }, 'the folder to move');
+    assert.ok(!ended, 'premise: its rules are still going on');
+    fs.renameSync(path.join(outer, 'other'), mid);
+    said = await start;
+    if (!/\.key: /.test(said)) assert.match(said, /mid[\\/]inner leads to .*late-target[\\/]inner by now, which would be opened in its place/);
+    assert.equal(rules(theirs), before);
+    fs.renameSync(mid, path.join(outer, 'other'));
+    fs.renameSync(path.join(outer, 'was'), mid);
+    await releaseWalls(p.exe, p.plan, p.id);
+    assert.equal(rules(theirs), before);
+  }
+});
+
+test("a link in another project's folder makes no worktree of the project: a start's plan counts it apart", WINDOWS, async () => {
+  const { main } = clone('counted');
+  const [there, at] = [path.join(base, 'counted-other'), path.join(base, 'counted-claims')];
+  for (const d of [there, at]) fs.mkdirSync(d);
+  gitIn(main, 'worktree', 'add', '-q', path.join(there, 'w'), '-b', 'counted-w');
+  const file = fs.readFileSync(path.join(there, 'w', '.git'), 'utf8');
+  fs.rmSync(path.join(there, 'w'), { recursive: true });
+  put(path.join(at, '.git'), file);
+  fs.symlinkSync(at, path.join(there, 'w'), 'junction');
+  const counted = async (all: string[]) => {
+    const p = await project({ cwd: at, project: main, folders: { own: [main, at], all: [main, at, ...all] } });
+    return /^project\t(.*)$/m.exec(fs.readFileSync(p.plan, 'utf8'))![1];
+  };
+  assert.notEqual(await counted([there]), await counted([]), 'where no session works in that folder, the link is the person\'s and counts');
+});
+
 test("in a project that holds the person's home a link is taken for a session's where one can work, and for the person's beside the home", WINDOWS, async () => {
   const elsewhere = path.dirname(put(path.join(base, 'beyond', 'file')));
   const before = rules(elsewhere);
@@ -1066,7 +1113,10 @@ test("the person's folders that Windows opens to such programs are closed to eve
   assert.deepEqual(c.inside(tries), shut);
   await releaseWalls(c.exe, c.plan, c.id);
   assert.deepEqual([...files, stuck].map(rules), [...before, was]);
-  assert.deepEqual(fs.readdirSync(path.join(dataDir, 'agents', 'windows', 'rules')), ['common'], 'nothing is left to put back');
+  // A file that another program holds for a moment stays until the next clean-up.
+  const notes = path.join(dataDir, 'agents', 'windows', 'rules');
+  for (const end = Date.now() + WAIT_MS; fs.readdirSync(notes).length > 1 && Date.now() < end;) { await new Promise((r) => setTimeout(r, 200)); await recoverWalls(dataDir); }
+  assert.deepEqual(fs.readdirSync(notes), ['common'], 'nothing is left to put back');
   // A project in such a folder is written in all the same.
   const d = await project({ cwd: path.join(low, 'project'), low: lowFolders(home) });
   await applyWalls(d.exe, d.plan, d.id);
@@ -1148,15 +1198,21 @@ test('its environment has no key of the person\'s, and with PowerShell nothing V
   assert.ok(sh.shell.path.includes(tools) && !sh.shell.path.includes(path.join(git, 'cmd')));
   assert.equal(sh.env.ProgramFiles, 'C:\\Program Files');
   // After an update of Git, a session that runs keeps the copy it started with; without one the old copy goes.
-  const copies = () => fs.readdirSync(path.join(dataDir, 'agents', 'windows', 'git')).length;
+  const copies = () => fs.readdirSync(path.join(dataDir, 'agents', 'windows', 'git')).filter((d) => !d.endsWith('.new')).length;
   const user = put(path.join(dataDir, 'agents', 'windows', 'rules', 'running', 'one.user'), 'x');
   put(path.join(git, 'cmd', 'git.exe'), 'UPDATED');
   await made('bash');
   assert.equal(copies(), 2);
   fs.rmSync(path.dirname(user), { recursive: true });
+  // One with a file that a program has open stays, and goes at a later start.
+  const held = fs.openSync(path.join(sh.shell.path[1]!, 'bash.exe'), 'r');
   put(path.join(git, 'cmd', 'git.exe'), 'UPDATED AGAIN');
-  await made('bash');
+  const last = await made('bash');
+  assert.ok(fs.existsSync(sh.shell.path[1]!), 'premise: it could not go yet');
+  fs.closeSync(held);
+  for (const end = Date.now() + WAIT_MS; copies() > 1 && Date.now() < end;) { await new Promise((r) => setTimeout(r, 200)); await made('bash'); }
   assert.equal(copies(), 1);
+  assert.ok(fs.existsSync(last.shell.path[1]!), 'the one in use');
 });
 
 test('settings that are not there at the start are open, and named when they appeared', WINDOWS, async () => {

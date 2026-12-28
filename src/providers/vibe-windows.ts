@@ -158,7 +158,11 @@ const copying = new Map<string, Promise<string>>();
 function gitCopy(dataDir: string, root: string): Promise<string> {
   const mark = ['usr/bin/msys-2.0.dll', 'usr/bin/bash.exe', 'cmd/git.exe'].map((f) => { try { const s = fs.statSync(path.join(root, f)); return `${s.size}:${s.mtimeMs}`; } catch { return ''; } });
   const at = own(dataDir, 'git', short([root, ...mark].join('|'), 12));
-  if (fs.existsSync(at)) return Promise.resolve(at);
+  if (fs.existsSync(at)) {
+    // One of an older Git was in use when this copy was made.
+    if (!copying.has(at) && !sessionsRun(dataDir)) removeOldCopies(at);
+    return Promise.resolve(at);
+  }
   let c = copying.get(at);
   if (!c) {
     c = (async () => {
