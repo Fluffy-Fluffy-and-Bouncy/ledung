@@ -22,7 +22,7 @@ import { BY_NAME, pathFolders } from './vibe-fixed.ts';
 import { foldersAbove, spellings, VIBE_HOOK_STATE_VAR } from './vibe-hook.ts';
 import { LAUNCHER_SOURCE } from './vibe-windows-launcher.ts';
 import { VIBE_HOOK_FAILED, vibeFolder, vibeHookCommand, vibeSettingsEnv } from './vibe.ts';
-import type { VibeWrites } from './vibe-writes.ts';
+import { gitFolders, type VibeWrites } from './vibe-writes.ts';
 
 /** The longest VIBE_HOME that works: Vibe adds about 155 characters to it, and Windows takes 260 (the trial, Q1). */
 export const VIBE_HOME_MAX = 100;
@@ -104,11 +104,11 @@ export async function ownPipe(dataDir: string, pipe: string): Promise<void> {
 }
 
 /**
- * The made-up identities: one of all Vibe sessions, one of each project folder, the same every time, and one of this start
- * alone, by which what it started is found. From a random
+ * The made-up identities: one of all Vibe sessions, one of each folder they work in and one of its project (projectOf), the
+ * same every time, and one of this start alone, by which what it started is found. From a random
  * seed of this data folder, so nobody can guess one, in the form of an account's that no computer has.
  */
-function identities(dataDir: string, folder: string): { sid: string; common: string; session: string } {
+function identities(dataDir: string, folder: string, project: string): { sid: string; project: string; common: string; session: string } {
   const file = own(dataDir, 'seed');
   if (!fs.existsSync(file)) writeFileSafely(path.join(ensured(path.dirname(file)), 'seed'), crypto.randomBytes(32).toString('hex'), { mode: 0o600 });
   const seed = fs.readFileSync(file, 'utf8').trim();
@@ -116,7 +116,7 @@ function identities(dataDir: string, folder: string): { sid: string; common: str
     const h = crypto.createHmac('sha256', seed).update(what.toLowerCase()).digest();
     return `S-1-5-21-${[0, 4, 8, 12].map((i) => h.readUInt32BE(i)).join('-')}`;
   };
-  return { sid: sid(`project ${folder}`), common: sid('all'), session: sid(`session ${crypto.randomUUID()}`) };
+  return { sid: sid(`project ${folder}`), project: sid(`all of ${project}`), common: sid('all'), session: sid(`session ${crypto.randomUUID()}`) };
 }
 
 /** The shell Vibe runs commands and its hook in: it takes Git Bash wherever it finds one, else PowerShell. */
@@ -259,6 +259,8 @@ function empty(at: string, folder: boolean): string {
 export interface WindowsWalls {
   dataDir: string;
   cwd: string;
+  /** The folder Ledung has for the session's project, which can be another than the session's (projectOf). */
+  project?: string | null;
   writes: VibeWrites;
   denied: readonly string[];
   /** Vibe's home, the commands' and their temporary folder. */
@@ -339,11 +341,42 @@ export function lowFolders(home: string): string[] {
     .filter((d) => { try { return fs.statSync(d).isDirectory(); } catch { return false; } }).map((d) => spellings(d).at(-1)!).filter((d) => !d.startsWith('\\\\'));
 }
 
+const realOf = (p: string) => spellings(path.resolve(p)).at(-1)!;
+const same = (a: string, b: string) => realOf(a).toLowerCase() === realOf(b).toLowerCase();
+
+/**
+ * Which project a session in `cwd` counts to, by a name that is equal for two sessions of one project: those may run at the
+ * same time (Martin, 2026-12-28, docs/decisions.md). `project` is the folder Ledung has for it, which no session can
+ * change; what git says in a folder can be forged there, so it can only take a folder out of that project, never put one
+ * in another's. A folder counts to it in the project's own worktree, or in another one of the same repository when git's
+ * two sides name each other. Any other folder, a repository of its own inside the project included, counts for itself.
+ */
+export function projectOf(cwd: string, project: string | null | undefined): string {
+  const [root, top] = [realOf(cwd), realOf(project ?? cwd)];
+  return ofProject(root, top) ? `project ${top}` : `folder ${root}`;
+}
+
+function ofProject(root: string, top: string): boolean {
+  if (same(root, top)) return true;
+  const [here, there] = [gitFolders(root), gitFolders(top)];
+  if (!here || !there) return !here && !there && within(top, root);
+  if (same(path.dirname(here.link), path.dirname(there.link))) return true;
+  if (!same(here.shared, there.shared)) return false;
+  const link = folderFs.lstatSync(here.link);
+  // The clone itself, when the project is one of its worktrees. A link or a file could name any clone.
+  if (link.isDirectory()) return true;
+  if (!link.isFile() || !same(path.dirname(here.own), path.join(there.shared, 'worktrees'))) return false;
+  // A worktree has a file that names git's data of it, and that names the file.
+  let back = '';
+  try { back = folderFs.readFileSync(path.join(here.own, 'gitdir'), 'utf8').trim(); } catch { /* Not said, so not sure. */ }
+  return back !== '' && same(path.resolve(here.own, back), here.link);
+}
+
 /** Writes the launcher's plan for a session and gives its file, with the closed names that aren't there yet. */
 export function writeWindowsPlan(file: string, w: WindowsWalls): { missing: string[]; closed: string[]; open: string[]; low: string[] } {
   const root = spellings(path.resolve(w.cwd)).at(-1)!;
   if (root.length > VIBE_PROJECT_MAX) throw new Error(`the path of the project folder has ${root.length} characters, and ${VIBE_PROJECT_MAX} is the most here, as Windows starts no program in a folder much deeper`);
-  const ids = identities(w.dataDir, root);
+  const ids = identities(w.dataDir, root, projectOf(root, w.project));
   const folder = vibeFolder(w.home);
   const writes = windowsWrites(w.writes, w.fixed);
   // In a folder that stopped answering meanwhile, a closed file that is there would read as missing.
@@ -365,7 +398,7 @@ export function writeWindowsPlan(file: string, w: WindowsWalls): { missing: stri
   // As a folder above a closed file: in one with rules of its own, an unread file could else be replaced or moved away.
   const above = denied.filter((p) => folderFs.existsSync(p)).flatMap((p) => foldersAbove(p).filter((d) => writes.open.some((o) => within(o, d))));
   const plan: Record<string, readonly string[]> = {
-    sid: [ids.sid], common: [ids.common], session: [ids.session], rules: [own(w.dataDir, 'rules', short(root))], alone: w.alone ? [w.alone] : [],
+    sid: [ids.sid], project: [ids.project], common: [ids.common], session: [ids.session], rules: [own(w.dataDir, 'rules', short(root))], alone: w.alone ? [w.alone] : [],
     open: writes.open, openhere: writes.here, closed: writes.closed, sealed: writes.sealed, keep: [...new Set([...writes.keep, ...above])], link: writes.links, denied, low,
     // Ledung's data folder can't be read, but for what the hook and the tools' relay need. These rules stay: they are on
     // Ledung's own folders, and stop nobody but Vibe.
@@ -387,12 +420,12 @@ export const windowsWalled = (exe: string, plan: string, session: string | null,
 const lines = (s: string) => s.split('\n').map((l) => l.trimEnd()).filter(Boolean);
 
 /**
- * Another project has a Vibe session. One at a time (docs/decisions.md, 2026-12-27): the programs of Git Bash let in all of
- * the same user's, so a session of one project could act with the rights of another's.
+ * Another project has a Vibe session. One at a time (docs/decisions.md, 2026-12-27 and 28): the programs of Git Bash let in
+ * all of the same user's, so a session of one project could act with the rights of another's.
  */
 export class OtherProjectRuns extends Error {
   constructor(folder: string) {
-    super(`A Mistral Vibe session is running ${folder ? `in another project, in ${folder}` : 'in another project, of another Ledung on this PC'}. On Windows only one project at a time can have Vibe sessions, because one could otherwise act with the rights of the other. End it there, then start a new one here.`);
+    super(`A Mistral Vibe session is running ${folder ? `in another project, in ${folder}` : 'in another project, of another Ledung on this PC'}. On Windows only one project at a time can have Vibe sessions, because one could otherwise act with the rights of the other. A project is its folder in Ledung with the git worktrees of its repository; a folder with a repository of its own counts as another project. End it there, then start a new one here.`);
   }
 }
 
@@ -473,7 +506,7 @@ export function shellCommand(shell: VibeShell, env: Record<string, string>, comm
 }
 
 /** What the transcript says at a start on Windows. */
-export const VIBE_WINDOWS_NOTE = "Vibe runs in a program of Ledung's that Windows gives fewer rights, which keeps Ledung's data folder, your sign-in files and this project's sensitive files unread. It writes only in this project, in the parts of its git data a commit needs and in folders of its own, also when you press Allow. Windows opens a few folders in your home folder to every such program (`AppData\\LocalLow`, `Favorites` and Internet Explorer's `Low` folders): Ledung closes those while the session runs. Still open outside the project are `HKEY_CURRENT_USER\\Software\\AppDataLow` and Internet Explorer's `LowRegistry` in the registry, folders that another program opened that way, disks without access rules (most USB sticks and memory cards) and shared folders on other computers. Ledung names the drives of that kind that are connected at a start. In the project, the settings and hooks of Claude Code, Codex and git that are there at the start are closed. Those that are not there yet are not: a command can make them, and Claude Code, Codex or git then obeys them. Ledung names those that appeared when the session ends; look at them before you work in the project meanwhile. Those of a git repository it makes itself are not protected either, whether in a new folder or in one that was already there: look before you use git in it. Nor is one it puts inside the git data of a submodule that is checked out: before `git fetch`, `git pull` or `git submodule update`, open `.gitmodules` and look for a submodule you don't know; `git status`, `git diff` and the session's commits may show nothing of it. While the session runs, Ledung has rules of its own on the project's files and those folders, and puts them back when it ends. It asks Ledung before it changes a file, runs a command or opens a page, and a sensitive command is held before Vibe asks. Commands it runs can read Vibe's own sign-in, which is in its home folder. While it runs, no other project on this PC can have a Vibe session.";
+export const VIBE_WINDOWS_NOTE = "Vibe runs in a program of Ledung's that Windows gives fewer rights, which keeps Ledung's data folder, your sign-in files and this project's sensitive files unread. It writes only in this project, in the parts of its git data a commit needs and in folders of its own, also when you press Allow. Windows opens a few folders in your home folder to every such program (`AppData\\LocalLow`, `Favorites` and Internet Explorer's `Low` folders): Ledung closes those while the session runs. Still open outside the project are `HKEY_CURRENT_USER\\Software\\AppDataLow` and Internet Explorer's `LowRegistry` in the registry, folders that another program opened that way, disks without access rules (most USB sticks and memory cards) and shared folders on other computers. Ledung names the drives of that kind that are connected at a start. In the project, the settings and hooks of Claude Code, Codex and git that are there at the start are closed. Those that are not there yet are not: a command can make them, and Claude Code, Codex or git then obeys them. Ledung names those that appeared when the session ends; look at them before you work in the project meanwhile. Those of a git repository it makes itself are not protected either, whether in a new folder or in one that was already there: look before you use git in it. Nor is one it puts inside the git data of a submodule that is checked out: before `git fetch`, `git pull` or `git submodule update`, open `.gitmodules` and look for a submodule you don't know; `git status`, `git diff` and the session's commits may show nothing of it. While the session runs, Ledung has rules of its own on the project's files and those folders, and puts them back when it ends. It asks Ledung before it changes a file, runs a command or opens a page, and a sensitive command is held before Vibe asks. Commands it runs can read Vibe's own sign-in, which is in its home folder. While it runs, no other project on this PC can have a Vibe session. This project can have more, also in its git worktrees: a misled one could then write in another worktree of the project where Vibe runs at the same time, with that session's rights.";
 
 /** What the agent is told of it, with its instructions. */
 export const VIBE_WINDOWS_TOLD = [

@@ -60,7 +60,9 @@ if (WINDOWS) process.env.CLAUDE_CODE_GIT_BASH_PATH = smallGit(path.join(base, 'g
 // What is connected to this computer is not looked at: a start is told of these instead.
 const connected: { disk: string; format: string | null }[] = [];
 (Session.prototype as unknown as { acpOpenDisks: () => Promise<typeof connected> }).acpOpenDisks = async () => connected;
-// Tests of the walls run beside this file, with sessions of their own: only those of this one's data folder count.
+// Tests of the walls run beside this file, with sessions of their own: only those of this one's data folder count. What a
+// real session looks at is kept for its own test.
+const reallyAlone = (Session.prototype as unknown as { acpAlone: () => string }).acpAlone;
 (Session.prototype as unknown as { acpAlone: () => string }).acpAlone = () => 'data';
 // One project at a time has sessions on Windows, and each test has a project of its own.
 if (process.platform === 'win32') afterEach(async () => {
@@ -755,6 +757,32 @@ test('on Windows, a session in a second project is refused in plain words while 
   await one.manager.stop(s.id);
   const next = await start(two.manager, 'AND NOW');
   await until(() => texts(two.store, next.id).some((t) => t.includes('AND NOW')), 'the answer', two.store, next.id);
+});
+
+test("on Windows, a session looks at the whole PC for another project's, not only at its own Ledung's sessions", () => {
+  assert.equal(reallyAlone.call(Session.prototype), 'pc');
+});
+
+test('on Windows, sessions in two worktrees of a project run together, and a worktree that Ledung has as another project is refused', ONLY_WINDOWS, async () => {
+  const at = path.join(base, `l${n}`);
+  const [shop, beside] = [path.join(at, 'shop'), path.join(at, 'beside')];
+  const l = ledung(undefined, {}, {}, [{ name: 'other', runner: 'local', path: beside }]);
+  const git = (...args: string[]) => assert.equal(spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.org', '-c', 'commit.gpgsign=false', ...args], { cwd: shop, windowsHide: true }).status, 0);
+  git('init', '-q');
+  git('commit', '-qm', 'x', '--allow-empty');
+  const runs = ['run-1', 'run-2'].map((r) => path.join(shop, '.ledung', 'worktrees', r));
+  for (const w of [...runs, beside]) git('worktree', 'add', '-q', w, '-b', path.basename(w));
+  const both: { id: string }[] = [];
+  for (const cwd of runs) both.push(await start(l.manager, 'hello', { cwd }));
+  for (const s of both) await idle(l.store, s.id);
+  const other = await l.manager.start('other', 'hello', { provider: 'vibe' });
+  const info = await until(() => (l.store.getSession(other.id)?.status === 'ended' ? l.store.getSession(other.id) : null), 'the refusal', l.store, other.id);
+  assert.match(info.endReason ?? '', /running in another project, in .*run-\d\. .* A project is its folder in Ledung with the git worktrees of its repository/);
+  assert.deepEqual(both.map((s) => l.store.getSession(s.id)?.status), ['idle', 'idle']);
+  // One ends, and the other goes on.
+  await l.manager.stop(both[0]!.id);
+  l.manager.send(both[1]!.id, 'STILL HERE');
+  await until(() => texts(l.store, both[1]!.id).some((x) => x.includes('STILL HERE')), 'the answer', l.store, both[1]!.id);
 });
 
 test('on Windows, a start is refused in plain words when its walls do not hold or its home is too deep, and leaves no rule', ONLY_WINDOWS, async () => {

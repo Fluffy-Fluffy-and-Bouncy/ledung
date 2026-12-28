@@ -1756,7 +1756,7 @@ export class SessionManager {
       // Codex jobs (issue #573), read at each call so a config change counts at once; never for the Ledung Helper.
       codex: helper ? null : { settings: () => this.codexSettings(), lockedFolders: () => this.lockedFoldersBesides(project.name) },
       vibe: helper ? null : {
-        settings: () => this.config.vibe, lockedFolders: () => this.lockedFoldersBesides(project.name), shell: () => this.config.windowsShell,
+        settings: () => this.config.vibe, lockedFolders: () => this.lockedFoldersBesides(project.name), projectFolder: () => (project.runner === 'local' ? project.path : null), shell: () => this.config.windowsShell,
         programs: () => [this.config.claudeExecutable, this.codexSettings().program].filter((p): p is string => !!p && path.isAbsolute(p)),
         // Another project's folder can be inside this one's.
         settingsFiles: () => [...new Set([project, ...this.projectStore.list().map((p) => p.config)].flatMap((p) => this.settingsFilesOf(p)))],

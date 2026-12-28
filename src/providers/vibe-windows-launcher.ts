@@ -5,8 +5,9 @@
 // Three things together, all without administrator rights:
 // - Low integrity: Windows then refuses every write to what isn't labelled low, and the person's other programs refuse its
 //   messages, handles and COM calls. Only the project and folders of Ledung's own get that label.
-// - A restricted token with made-up identities: one for each project folder (`sid`) and one for all of Vibe (`common`). No
-//   other program has them, so a rule that denies them stops Vibe alone, reading too, and nobody else.
+// - A restricted token with made-up identities: one for each folder a session works in (`sid`), one for the project that
+//   folder is of, its worktrees included (`project`), and one for all of Vibe (`common`). No other program has them, so a
+//   rule that denies them stops Vibe alone, reading too, and nobody else.
 // - A job object that ends the session's processes with the launcher, also when that is stopped hard; and a third made-up
 //   identity, of this one session, by which the launcher finds what was started outside the job, as Vibe 3.2.9 does with a
 //   command's detached programs.
@@ -31,21 +32,28 @@ static class Walls {
 
   /** Carried by every session's programs, of every Ledung on this computer, beside their own identities. */
   const string MARK = "S-1-5-21-848848848-848848848-848848848-848";
-  /** Another project's session runs: in this folder, "" when it is another Ledung's. */
+  /** A session of another project runs: in this folder, "" when it is another Ledung's. */
   class Busy : Exception { public Busy(string folder) : base(folder) { } }
+
+  static readonly string[] SHARED = { "denied", "closed", "keep", "sealed", "link" };
 
   // ---- The plan: one "key<tab>value" per line, written by Ledung.
   class Plan {
-    public string Sid, Common, Session, Rules, /** "pc" or "data": refuse while another project has a session, on this computer or of this data folder. */ Alone;
+    public string Sid, Project, Common, Session, Rules, /** "pc" or "data": refuse while another project has a session, on this computer or of this data folder. */ Alone;
     public List<string[]> Ops = new List<string[]>();
     public Plan(string file) {
       foreach (var l in File.ReadAllLines(file, Encoding.UTF8)) {
         var i = l.IndexOf('\t'); if (i < 0) continue; string k = l.Substring(0, i), v = l.Substring(i + 1);
-        if (k == "sid") Sid = v; else if (k == "common") Common = v; else if (k == "session") Session = v; else if (k == "rules") Rules = v; else if (k == "alone") Alone = v; else Ops.Add(new[] { k, v });
+        if (k == "sid") Sid = v; else if (k == "project") Project = v; else if (k == "common") Common = v; else if (k == "session") Session = v; else if (k == "rules") Rules = v; else if (k == "alone") Alone = v; else Ops.Add(new[] { k, v });
       }
-      if (Sid == null || Common == null || Session == null || Rules == null) throw new Exception("the plan is not complete");
+      if (Sid == null || Project == null || Common == null || Session == null || Rules == null) throw new Exception("the plan is not complete");
     }
     public IEnumerable<string> Of(string kind) { return Ops.Where(o => o[0] == kind).Select(o => o[1]); }
+    /**
+     * Whom a rule of this kind holds. What is closed or unread in one worktree of a project is so for the sessions in its
+     * others too: they can act with each other's rights, so a rule for one of them alone would hold none.
+     */
+    public string Who(string kind) { return Array.IndexOf(SHARED, kind) >= 0 ? Project : Sid; }
   }
 
   // ---- Access rules, as SDDL text: .NET's own classes drop kinds of rules they don't know.
@@ -207,25 +215,32 @@ static class Walls {
   // ---- The rules of one project folder, in a folder of their own under rules: "paths" says what they are on, and there
   // is a file for each session that uses them, with its process.
   class Record {
-    public string Dir, Sid; /** Whether the last start got all of its rules set. */ public bool Whole; /** Where the owner's rule was put with another: "the rule<tab>number<tab>path". */ public List<string> Opened = new List<string>(), Paths = new List<string>(), Owned = new List<string>();
+    public string Dir, Sid, Project; /** Whether the last start got all of its rules set. */ public bool Whole; /** Where the owner's rule was put with another: "the rule<tab>number<tab>path". */ public List<string> Opened = new List<string>(), Paths = new List<string>(), Owned = new List<string>(), /** The rules that hold the project's other sessions as well, written the same way. */ Shared = new List<string>(), /** Of what it opened, the folders where only new names were let in. */ Here = new List<string>();
     public Record(string dir) {
       Dir = dir; var f = Path.Combine(dir, "paths"); if (!File.Exists(f)) return;
       foreach (var l in File.ReadAllLines(f, Encoding.UTF8)) {
         var i = l.IndexOf('\t'); if (i < 0) continue; string k = l.Substring(0, i), v = l.Substring(i + 1);
-        if (k == "sid") Sid = v; else if (k == "open") Opened.Add(v); else if (k == "path") Paths.Add(v); else if (k == "owner") Owned.Add(v); else if (k == "whole") Whole = true;
+        if (k == "sid") Sid = v; else if (k == "project") Project = v; else if (k == "shared") Shared.Add(v); else if (k == "here") Here.Add(v); else if (k == "open") Opened.Add(v); else if (k == "path") Paths.Add(v); else if (k == "owner") Owned.Add(v); else if (k == "whole") Whole = true;
       }
     }
     public void Save() {
       Directory.CreateDirectory(Dir); var f = Path.Combine(Dir, "paths"); var t = f + ".new";
       using (var s = new FileStream(t, FileMode.Create)) {
-        var b = Encoding.UTF8.GetBytes("sid\t" + Sid + "\n" + (Whole ? "whole\t\n" : "") + string.Concat(Opened.Select(o => "open\t" + o + "\n")) + string.Concat(Paths.Distinct().Select(o => "path\t" + o + "\n")) + string.Concat(Owned.Distinct().Select(o => "owner\t" + o + "\n")));
+        var b = Encoding.UTF8.GetBytes("sid\t" + Sid + "\nproject\t" + Project + "\n" + (Whole ? "whole\t\n" : "") + string.Concat(Opened.Select(o => "open\t" + o + "\n")) + string.Concat(Paths.Distinct().Select(o => "path\t" + o + "\n")) + string.Concat(Owned.Distinct().Select(o => "owner\t" + o + "\n")) + string.Concat(Shared.Distinct().Select(o => "shared\t" + o + "\n")) + string.Concat(Here.Distinct().Select(o => "here\t" + o + "\n")));
         s.Write(b, 0, b.Length); s.Flush(true);
       }
       if (!MoveFileEx(t, f, 9)) throw new Win32Exception();
     }
     /** The folders it opened: their path without what else is kept with it. */
     public IEnumerable<string> Roots() { return Opened.Select(o => o.Split('\t')[3]); }
+    /** Whether a path is in a folder it opened with all that is in it. */
+    public bool Around(string p) { return Roots().Any(r => !Here.Contains(r, StringComparer.OrdinalIgnoreCase) && Within(p, r)); }
     public void On(IEnumerable<string> paths) { foreach (var p in paths) Paths.Add(Id(p) + "\t" + p); }
+    public void Share(string kind, IEnumerable<string> paths) { foreach (var p in paths) Shared.Add(RuleOf(kind, p, Project) + "\t" + Id(p) + "\t" + p); }
+    /** Whether this one put the same rule on that path, or on the file that is there now. */
+    public bool Shares(string p, string ace) {
+      return Shared.Select(x => x.Split('\t')).Any(x => Same(x[0], ace) && (x[2].Equals(p, StringComparison.OrdinalIgnoreCase) || x[1] != "0" && char.ToUpperInvariant(x[2][0]) == char.ToUpperInvariant(p[0]) && x[1] == Id(p)));
+    }
     /**
      * The owner's rule for a path that gets one of this session's, null where it is there or the folder's opening sets it.
      * Without one, a file that takes no rules from above lets its owner, and so the session, take any other off again.
@@ -250,11 +265,13 @@ static class Walls {
     public bool Undo() {
       // By the path each is at now: a folder can be there for more than one reason.
       var common = Common(Dir); var others = Records(Path.GetDirectoryName(Dir)).Where(r => r.Sid != Sid).ToList(); var at = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase); var left = new HashSet<string>();
-      foreach (var l in Paths.Select(x => "path\t" + x).Concat(Opened.Select(x => "open\t" + x)).Concat(Owned.Select(x => "owner\t" + x)).Distinct()) {
+      foreach (var l in Paths.Select(x => "path\t" + x).Concat(Opened.Select(x => "open\t" + x)).Concat(Owned.Select(x => "owner\t" + x)).Concat(Shared.Select(x => "shared\t" + x)).Distinct()) {
         var f = l.Split('\t'); int n = f.Length;
         if (!DiskThere(f[n - 1])) { left.Add(l); continue; }
         try { foreach (var p in Now(f[n - 2], f[n - 1])) { if (!at.ContainsKey(p)) at[p] = new List<string>(); at[p].Add(l); } } catch { left.Add(l); }
       }
+      // Git's folder of a clone whose own session ends, with one in a worktree still there: only new names again, and first.
+      foreach (var h in others.SelectMany(r => r.Here).Where(h => Around(h) && !others.Any(r => r.Around(h))).Distinct(StringComparer.OrdinalIgnoreCase)) try { if (There(h)) Change(h, new string[0], null, LOW_HERE); } catch { }
       var back = new List<string>();
       foreach (var p in at.Keys) try {
         // The label it had, whether the owner's rule was there before, its number and the path. Another folder may be in its place by now.
@@ -262,10 +279,13 @@ static class Walls {
         if (o != null && !Aces(Read(p, 4), out head).Any(a => !Inherited(a) && SidOf(a) == common)) o = null;
         // Git's data that a session in another worktree writes in too stays open; the last of them puts it back.
         if (o != null && others.Any(r => r.Roots().Contains(o[4], StringComparer.OrdinalIgnoreCase))) o = null;
-        var here = o != null && IsFolder(p) && Label(p) == LOW_HERE;
-        var clean = !Aces(Read(p, 4), out head).Any(a => !Inherited(a) && (SidOf(a) == Sid || SidOf(a) == common));
+        var here = o != null && IsFolder(p) && (Label(p) == LOW_HERE || Here.Contains(o[4], StringComparer.OrdinalIgnoreCase));
+        // One for the whole project stays while a session in another of its worktrees needs the same here.
+        var shared = at[p].Where(l => l.StartsWith("shared\t")).Select(l => SidOf(l.Split('\t')[1])).ToList();
+        Func<string, bool> ours = a => SidOf(a) == Sid || shared.Contains(SidOf(a)) && !others.Any(r => r.Shares(p, a));
+        var clean = !Aces(Read(p, 4), out head).Any(a => !Inherited(a) && (ours(a) || SidOf(a) == common));
         // Without the low label no other session can write here, so the rules that kept them out go as well.
-        Change(p, new string[0], a => SidOf(a) == Sid || o != null && (SidOf(a) == common || others.Any(r => SidOf(a) == r.Sid && Same(a, RuleOf("foreign", p, r.Sid))) || o[2] == "-" && IsOwners(a) && !others.Any(r => r.Owns(p, a))), o == null ? null : o[1] == "-" ? "" : o[1]);
+        Change(p, new string[0], a => ours(a) || o != null && (SidOf(a) == common || others.Any(r => SidOf(a) == r.Sid && Same(a, RuleOf("foreign", p, r.Sid))) || o[2] == "-" && IsOwners(a) && !others.Any(r => r.Owns(p, a))), o == null ? null : o[1] == "-" ? "" : o[1]);
         // Windows changes what is in a folder before the folder itself: one without our rules can still have files with them,
         // from a start that was cut off. Written again as it is, it gives them its own; one this user can't write never gave them any.
         if (!Whole && clean && IsFolder(p) && !IsLink(p)) try { Write(p, Read(p, 4), Label(p)); } catch (Win32Exception e) { if (e.NativeErrorCode != 5) throw; }
@@ -286,10 +306,10 @@ static class Walls {
         foreach (var q in Now(x[1], x[2])) if (User(q, others) == null) Change(q, new string[0], a => Same(a, x[0]), null);
       } catch { /* Its own end tries again. */ }
       if (left.Count == 0) { try { Directory.Delete(Dir, true); } catch { } return true; }
-      Paths = left.Where(l => l.StartsWith("path\t")).Select(l => l.Substring(5)).ToList(); Opened = left.Where(l => l.StartsWith("open\t")).Select(l => l.Substring(5)).ToList(); Owned = left.Where(l => l.StartsWith("owner\t")).Select(l => l.Substring(6)).ToList(); Save(); return false;
+      Paths = left.Where(l => l.StartsWith("path\t")).Select(l => l.Substring(5)).ToList(); Opened = left.Where(l => l.StartsWith("open\t")).Select(l => l.Substring(5)).ToList(); Owned = left.Where(l => l.StartsWith("owner\t")).Select(l => l.Substring(6)).ToList(); Shared = left.Where(l => l.StartsWith("shared\t")).Select(l => l.Substring(7)).ToList(); Save(); return false;
     }
     /** Whose rule is on a path still. */
-    static Record User(string p, List<Record> of) { string head; var sids = Aces(Read(p, 4), out head).Where(a => !Inherited(a)).Select(SidOf).ToList(); return of.FirstOrDefault(r => sids.Contains(r.Sid)); }
+    static Record User(string p, List<Record> of) { string head; var aces = Aces(Read(p, 4), out head).Where(a => !Inherited(a)).ToList(); return of.FirstOrDefault(r => aces.Any(a => SidOf(a) == r.Sid || SidOf(a) == r.Project && r.Shares(p, a))); }
   }
   /** Whether the disk a path is on, also one that is mounted in a folder, keeps access rules. */
   static bool TakesRules(string p) {
@@ -322,13 +342,16 @@ static class Walls {
   static bool Within(string inner, string outer) { return inner.Equals(outer, StringComparison.OrdinalIgnoreCase) || inner.StartsWith(outer.TrimEnd('\\') + "\\", StringComparison.OrdinalIgnoreCase); }
   static List<Record> Records(string rules) { return Directory.GetDirectories(rules).Select(d => new Record(d)).Where(r => r.Sid != null).ToList(); }
 
+  /** Puts back those of sessions that are gone. Each is read as its turn comes: the one before can have handed it a rule. */
+  static void UndoGone(string rules) { foreach (var d in Directory.GetDirectories(rules)) { var r = new Record(d); if (r.Sid != null && !r.Used()) r.Undo(); } }
+
   static void Recover(string rules) {
     if (!Directory.Exists(rules)) return;
     // What sessions that are gone left running goes first, so that none of it is in the way of the rest.
     foreach (var f in Directory.GetFiles(rules, "*.user", SearchOption.AllDirectories)) try {
       var u = File.ReadAllText(f).Split('\t'); if (u.Length == 3 && Started(int.Parse(u[0])) != long.Parse(u[1])) EndAll(u[2]);
     } catch { /* Being written, or gone: looked at again below. */ }
-    Locked(rules, () => { foreach (var r in Records(rules)) if (!r.Used()) r.Undo(); return 0; });
+    Locked(rules, () => { UndoGone(rules); return 0; });
   }
 
   /** Gives what of the "low" folders could not be closed: those are the person's own, outside the project, and no reason to refuse a start. */
@@ -336,14 +359,15 @@ static class Walls {
     var rules = Path.GetDirectoryName(p.Rules);
     return Locked(rules, () => {
       File.WriteAllText(Path.Combine(rules, "common"), p.Common);
-      foreach (var other in Records(rules)) if (!other.Used()) other.Undo();
+      UndoGone(rules);
       // A Git Bash program gives itself rules that let in all of the user's programs, whatever its token says, so a session of
-      // another project could act with its rights. Hence one project at a time.
+      // another project could act with its rights. Hence one project at a time; its worktrees are that project, as Ledung
+      // tells it (projectOf in vibe-windows.ts).
       if (p.Alone != null) {
-        var busy = Records(rules).FirstOrDefault(r => r.Sid != p.Sid && r.Used()); if (busy != null) throw new Busy(busy.Roots().FirstOrDefault() ?? "");
+        var busy = Records(rules).FirstOrDefault(r => r.Project != p.Project && r.Used()); if (busy != null) throw new Busy(busy.Roots().FirstOrDefault() ?? "");
         if (p.Alone == "pc") foreach (var q in Process.GetProcesses()) using (q) {
           var h = OpenProcess(0x1000, false, q.Id); if (h == IntPtr.Zero) continue;
-          try { var s = Held(h); if (s.Contains(MARK) && !s.Contains(p.Sid) && WaitForSingleObject(h, 0) != 0) throw new Busy(""); } finally { CloseHandle(h); }
+          try { var s = Held(h); if (s.Contains(MARK) && !s.Contains(p.Project) && WaitForSingleObject(h, 0) != 0) throw new Busy(""); } finally { CloseHandle(h); }
         }
       }
       foreach (var o in p.Of("open").Concat(p.Of("openhere")).Concat(p.Of("denied"))) if (GetDriveType(o.Substring(0, 3)) == 4) throw new Exception(o + " is on another computer, where rules set here stop nothing");
@@ -360,7 +384,7 @@ static class Walls {
       // The launcher takes over from the check before it, moments ago: the person's own folders are not searched twice.
       var searched = File.Exists(Path.Combine(p.Rules, user + ".user"));
       File.WriteAllText(Path.Combine(p.Rules, user + ".user"), pid + "\t" + Started(pid) + "\t" + p.Session);
-      var rec = new Record(p.Rules); rec.Sid = p.Sid;
+      var rec = new Record(p.Rules); rec.Sid = p.Sid; rec.Project = p.Project;
       // Written down first: a crash in the middle leaves nothing that isn't known.
       var others = Records(rules).Where(r => r.Sid != p.Sid).ToList();
       foreach (var kind in new[] { "open", "openhere" }) foreach (var o in p.Of(kind)) if (There(o) && !rec.Roots().Contains(o, StringComparer.OrdinalIgnoreCase)) {
@@ -369,6 +393,7 @@ static class Walls {
         // Nor is an owner's rule the person's that another session put there.
         rec.Opened.Add((was != null ? was[0] + "\t" + was[1] : (l == "" ? "-" : l) + "\t" + ((Has(o, OWNER) || Has(o, OWNER_HERE)) && !others.Any(r => r.Owns(o, null)) ? "+" : "-")) + "\t" + Id(o) + "\t" + o);
       }
+      rec.Here.AddRange(p.Of("openhere").Where(o => !rec.Here.Contains(o, StringComparer.OrdinalIgnoreCase)));
       var mine = rec.Roots().ToList(); var roots = new HashSet<string>(mine.Concat(others.SelectMany(r => r.Roots())), StringComparer.OrdinalIgnoreCase);
       var foreign = new List<string>(); var set = new Changes(); List<string> apart = null;
       foreach (var r in others) {
@@ -383,17 +408,20 @@ static class Walls {
       foreign.AddRange(Apart(foreign.Distinct().ToList(), new string[0]).Where(f => !mine.Any(m => Within(f, m))));
       rec.On(foreign);
       foreach (var kind in searched ? new[] { "closed", "denied" } : new[] { "closed", "denied", "low" }) foreach (var f in Apart(p.Of(kind).ToList(), new string[0])) p.Ops.Add(new[] { kind, f });
-      foreach (var kind in new[] { "closed", "denied", "keep", "sealed", "link", "low" }) rec.On(p.Of(kind));
-      foreach (var kind in new[] { "denied", "closed", "keep", "sealed", "link" }) foreach (var f in p.Of(kind)) set.Add(f, null, rec.Owner(f, kind, roots));
+      foreach (var kind in SHARED) rec.Share(kind, p.Of(kind)); rec.On(p.Of("low"));
+      foreach (var kind in SHARED) foreach (var f in p.Of(kind)) set.Add(f, null, rec.Owner(f, kind, roots));
       foreach (var f in foreign) set.Add(f, null, rec.Owner(f, "foreign", roots));
       var left = new List<string>(); var lows = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
       foreach (var f in p.Of("low")) if (!lows.ContainsKey(f)) try { lows[f] = rec.Owner(f, "low", roots); } catch { lows[f] = null; }
       rec.Whole = false; rec.Save();
       // What is closed first, so that nothing is open in between; the folders themselves last.
-      foreach (var kind in new[] { "denied", "closed", "keep", "sealed", "link" }) foreach (var f in p.Of(kind)) set.Add(f, null, RuleOf(kind, f, p.Sid));
+      foreach (var kind in SHARED) foreach (var f in p.Of(kind)) set.Add(f, null, RuleOf(kind, f, p.Who(kind)));
       foreach (var f in foreign) set.Add(f, null, RuleOf("foreign", f, p.Sid));
       foreach (var o in p.Of("open")) Open(set, o, p.Sid, p.Common, true);
-      foreach (var o in p.Of("openhere")) Open(set, o, p.Sid, p.Common, false);
+      // In a clone that has a session of its own, git's folder is open with what is in it, as a label on a folder takes the
+      // place of the one from above for all of it.
+      foreach (var o in p.Of("openhere")) Open(set, o, p.Sid, p.Common, false, rec.Around(o) || others.Any(r => r.Around(o)));
+      foreach (var h in others.SelectMany(r => r.Here).Where(h => rec.Around(h))) set.Add(h, LOW);
       // Ledung's own folders keep theirs.
       var ours = p.Ops.Where(o => o[0].StartsWith("own-") && o[0] != "own-denied").Select(o => o[1]);
       foreach (var o in p.Of("own-denied").Concat(Apart(p.Of("own-denied"), ours))) set.Add(o, null, For(o, "(D;OICI;" + ALL + ";;;" + p.Common + ")"));
@@ -431,9 +459,12 @@ static class Walls {
     public void Add(string p, string label, params string[] a) { if (!aces.ContainsKey(p)) { order.Add(p); aces[p] = new List<string>(); } aces[p].AddRange(a.Where(x => x != null)); if (label != null) labels[p] = label; }
     public void Do() { foreach (var p in order.OrderBy(o => labels.ContainsKey(o))) if (There(p)) Change(p, aces[p].Distinct(), null, labels.ContainsKey(p) ? labels[p] : null); }
   }
-  static void Open(Changes set, string o, string sid, string common, bool all) {
+  static void Open(Changes set, string o, string sid, string common, bool all, bool around = false) {
     Func<string, string> f = a => all ? a : a.Replace(";OICI;", ";;");
-    set.Add(o, all ? LOW : LOW_HERE, f("(D;OICI;" + CHANGE + ";;;" + common + ")"), f("(A;OICI;FA;;;" + sid + ")"), f(OWNER));
+    // A file git made there, such as packed-refs.lock, it must be able to take away or rename, also in a clone that is closed
+    // to it as another session's. So it can those that were there: where that session runs alone, their level keeps them.
+    if (!all) set.Add(o, null, "(A;OINPIO;SD;;;" + sid + ")");
+    set.Add(o, all || around ? LOW : LOW_HERE, f("(D;OICI;" + CHANGE + ";;;" + common + ")"), f("(A;OICI;FA;;;" + sid + ")"), f(OWNER));
   }
   static void Release(Plan p, string user) {
     var rules = Path.GetDirectoryName(p.Rules);
@@ -447,11 +478,11 @@ static class Walls {
   /** A program that saves by putting a new file in the place of the old takes the rule away with it: it is set again. */
   static void Again(Plan p, string user) {
     foreach (var kind in new[] { "denied", "closed" }) foreach (var f in p.Of(kind)) try {
-      if (!There(f)) continue; var rule = RuleOf(kind, f, p.Sid); if (Has(f, rule)) continue;
+      if (!There(f)) continue; var rule = RuleOf(kind, f, p.Who(kind)); if (Has(f, rule)) continue;
       Locked(Path.GetDirectoryName(p.Rules), () => {
         // Its end may have put them back while this waited: nobody would undo one that is set now.
         if (!File.Exists(Path.Combine(p.Rules, user + ".user"))) return 0;
-        var r = new Record(p.Rules); r.On(new[] { f }); var owner = r.Owner(f, kind, new HashSet<string>()); r.Save(); Change(f, new[] { rule, owner }.Where(a => a != null), null, null); return 0;
+        var r = new Record(p.Rules); r.Share(kind, new[] { f }); var owner = r.Owner(f, kind, new HashSet<string>()); r.Save(); Change(f, new[] { rule, owner }.Where(a => a != null), null, null); return 0;
       }, 1000);
     } catch { /* Gone again, or in use: the next round. */ }
   }
@@ -470,11 +501,11 @@ static class Walls {
       list.Add(new SA { Sid = g.Sid });
     }
     var me = WindowsIdentity.GetCurrent().User.Value;
-    foreach (var s in new[] { me, p.Sid, p.Common, p.Session, MARK, "S-1-5-12" }) list.Add(new SA { Sid = SidPtr(s) });
+    foreach (var s in new[] { me, p.Sid, p.Project, p.Common, p.Session, MARK, "S-1-5-12" }) list.Add(new SA { Sid = SidPtr(s) });
     var admins = new[] { new SA { Sid = SidPtr("S-1-5-32-544") } };
     Ok(CreateRestrictedToken(own, 1, 1, admins, 0, IntPtr.Zero, list.Count, list.ToArray(), out made), "restricting its rights");
     var low = new SA { Sid = SidPtr("S-1-16-4096"), Attr = 0x20 }; Ok(SetTokenInformation(made, 25, ref low, Marshal.SizeOf(low)), "lowering its level");
-    // Who its processes, and what else they make without rules of its own, let in: this project's sessions, the person and
+    // Who its processes, and what else they make without rules of its own, let in: this folder's sessions, the person and
     // Windows, and no other session, whose programs are the same user's. In this order: Windows stops at the first that decides.
     IntPtr sd, dacl; int m; bool there, d; Ok(ConvertStringSecurityDescriptorToSecurityDescriptor("D:(A;;GA;;;" + p.Sid + ")(D;;GA;;;" + p.Common + ")(A;;GA;;;" + me + ")(A;;GA;;;SY)(A;;GA;;;BA)(A;;RC;;;OW)", 1, out sd, out m), "its processes' rules");
     GetSecurityDescriptorDacl(sd, out there, out dacl, out d); var rules = new SA { Sid = dacl }; Ok(SetTokenInformation(made, 6, ref rules, IntPtr.Size), "closing its processes to other sessions");
@@ -554,7 +585,7 @@ static class Walls {
   }
 
   /** In UTF-8, whatever the console's own letters are. */
-  static void Say(string line) { var b = Encoding.UTF8.GetBytes(line + "\n"); using (var o = Console.OpenStandardOutput()) o.Write(b, 0, b.Length); }
+  static void Say(string line, bool wrong = false) { var b = Encoding.UTF8.GetBytes(line + "\n"); using (var o = wrong ? Console.OpenStandardError() : Console.OpenStandardOutput()) o.Write(b, 0, b.Length); }
 
   static int Main(string[] a) {
     try {
@@ -573,8 +604,8 @@ static class Walls {
           try { return Run(p, command, () => Again(p, a[2])); } finally { Release(p, a[2]); }
       }
       throw new Exception("unknown: " + a[0]);
-    } catch (Busy e) { Console.Error.WriteLine("BUSY\t" + e.Message); return 96;
-    } catch (Exception e) { Console.Error.WriteLine("Ledung's walls for this session: " + e.Message); return 97; }
+    } catch (Busy e) { Say("BUSY\t" + e.Message, true); return 96;
+    } catch (Exception e) { Say("Ledung's walls for this session: " + e.Message, true); return 97; }
   }
 
   // ---- Windows' own functions.

@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
-import { applyWalls, appearedNote, checkWindowsWalls, lowFolders, openDisks, openPlacesNote, OtherProjectRuns, ownPipe, programsInside, recoverWalls, releaseWalls, vibeShell, vibeWindowsEnv, vibeWindowsHook, VIBE_PROJECT_MAX, type VibeShell, wallsProgram, windowsWalled, windowsWrites, writeWindowsPlan } from '../src/providers/vibe-windows.ts';
+import { applyWalls, appearedNote, checkWindowsWalls, lowFolders, openDisks, openPlacesNote, OtherProjectRuns, ownPipe, programsInside, projectOf, recoverWalls, releaseWalls, vibeShell, vibeWindowsEnv, vibeWindowsHook, VIBE_PROJECT_MAX, type VibeShell, wallsProgram, windowsWalled, windowsWrites, writeWindowsPlan } from '../src/providers/vibe-windows.ts';
 import { vibeWrites } from '../src/providers/vibe-writes.ts';
 import { VIBE_HOOK_FAILED } from '../src/providers/vibe.ts';
 import { writeHookState } from '../src/providers/codex-hook.ts';
@@ -44,7 +44,7 @@ const NODE_ONLY: VibeShell = { kind: 'powershell', path: [path.dirname(process.e
 
 let n = 0;
 /** A project with its plan, as a session's start makes it. */
-async function project(o: { cwd?: string; denied?: string[]; named?: string[]; low?: string[]; data?: string; fixed?: string[]; alone?: 'pc' | 'data' } = {}) {
+async function project(o: { cwd?: string; denied?: string[]; named?: string[]; low?: string[]; data?: string; fixed?: string[]; alone?: 'pc' | 'data'; /** The folder Ledung has for its project; left out: its own. */ project?: string } = {}) {
   const dataDir = o.data ?? path.join(base, 'data');
   onlyOwnHome(base, o.low);
   const cwd = o.cwd ?? path.join(base, `p${n}`);
@@ -59,7 +59,7 @@ async function project(o: { cwd?: string; denied?: string[]; named?: string[]; l
   const plan = path.join(dataDir, 'agents', 'sessions', id, 'walls.plan');
   const exe = await wallsProgram(dataDir);
   const write = async () => writeWindowsPlan(plan, {
-    dataDir, cwd, writes: await vibeWrites({ cwd, named: o.named, home: path.join(base, 'person') }), denied: (o.denied ?? []).map((f) => path.resolve(cwd, f)), home, commandsHome: own('homes'), temp: own('temp'), stateFile, readable: [process.execPath], fixed: o.fixed ?? [], low: o.low ?? [], alone: o.alone,
+    dataDir, cwd, project: o.project, writes: await vibeWrites({ cwd, named: o.named, home: path.join(base, 'person') }), denied: (o.denied ?? []).map((f) => path.resolve(cwd, f)), home, commandsHome: own('homes'), temp: own('temp'), stateFile, readable: [process.execPath], fixed: o.fixed ?? [], low: o.low ?? [], alone: o.alone,
   });
   const made = await write();
   const env = vibeWindowsEnv({ home, commandsHome: own('homes'), temp: own('temp'), stateFile, shell: NODE_ONLY });
@@ -268,7 +268,8 @@ test("a session can't act as a program of another project's session, which has t
 });
 
 test('one project at a time: a session in a second one is refused while one runs in another, also of another Ledung; the same project takes more', WINDOWS, async () => {
-  const [a, b] = [await project({ alone: 'data' }), await project({ alone: 'data' })];
+  // The refusal has the folder's name whole, whatever the console's own letters are.
+  const [a, b] = [await project({ cwd: path.join(base, 'Räksmörgås é 日本'), alone: 'data' }), await project({ alone: 'data' })];
   const before = rules(b.cwd);
   const [first, more] = [await a.stays('one'), await (await project({ cwd: a.cwd, alone: 'data' })).stays('two')];
   assert.ok(alive(first.pid) && alive(more.pid), 'two in one project');
@@ -284,6 +285,131 @@ test('one project at a time: a session in a second one is refused while one runs
   assert.deepEqual(b.inside("t('write',()=>fs.writeFileSync('x','x'))"), { write: 'open' });
   await releaseWalls(b.exe, b.plan, b.id);
   assert.equal(rules(b.cwd), before);
+});
+
+const gitIn = (cwd: string, ...args: string[]) => { const r = spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.org', '-c', 'commit.gpgsign=false', ...args], { cwd, encoding: 'utf8', windowsHide: true }); assert.equal(r.status, 0, r.stdout + r.stderr); return r.stdout.trim(); };
+/** A clone with two worktrees: one in it, where Ledung puts a workflow run's, and one beside it. */
+function clone(name: string) {
+  const main = path.join(base, name);
+  put(path.join(main, '.claude', 'settings.json'), 'AS IT WAS');
+  put(path.join(main, '.gitignore'), '.env\n.ledung\n');
+  gitIn(main, 'init', '-q', '-b', 'main'); gitIn(main, 'add', '.'); gitIn(main, 'commit', '-qm', 'x');
+  const [run, beside] = [path.join(main, '.ledung', 'worktrees', 'run-1'), path.join(base, `${name}-beside`)];
+  gitIn(main, 'worktree', 'add', '-q', run, '-b', 'run-1'); gitIn(main, 'worktree', 'add', '-q', beside, '-b', 'beside');
+  return { main, run, beside };
+}
+
+test("what counts as one project: Ledung's folder for it, and the worktrees of its repository when git's two sides name each other; no claim of a folder's own", () => {
+  const { main, run, beside } = clone('one-project');
+  const own = projectOf(main, main);
+  fs.mkdirSync(path.join(main, 'src'));
+  for (const f of [run, beside, path.join(main, 'src'), path.join(beside, '.claude')]) assert.equal(projectOf(f, main), own, f);
+  assert.equal(projectOf(main, beside), projectOf(run, beside), 'a project that is itself a worktree has the clone and the others');
+  // The same folders in another project of Ledung's are another project, whatever git says of them.
+  assert.notEqual(projectOf(beside, beside), own);
+  assert.notEqual(projectOf(run, path.join(main, 'src')), own);
+  assert.notEqual(projectOf(beside, null), own, 'and so when Ledung has no folder for it');
+  // What a session could write in a folder of its own to pass for a worktree of that project.
+  const claims = (name: string, make: (at: string) => void) => { const at = path.join(base, name); fs.mkdirSync(at); make(at); assert.notEqual(projectOf(at, main), own, name); };
+  claims('claims-a-worktree', (at) => fs.copyFileSync(path.join(beside, '.git'), path.join(at, '.git')));
+  claims('claims-the-clone', (at) => put(path.join(at, '.git'), `gitdir: ${path.join(main, '.git')}\n`));
+  claims('links-to-the-clone', (at) => fs.symlinkSync(path.join(main, '.git'), path.join(at, '.git'), 'junction'));
+  claims('has-data-of-its-own', (at) => {
+    put(path.join(at, 'data', 'HEAD'), 'ref: refs/heads/main\n');
+    put(path.join(at, 'data', 'commondir'), path.join(main, '.git'));
+    put(path.join(at, 'data', 'gitdir'), path.join(at, '.git'));
+    put(path.join(at, '.git'), `gitdir: ${path.join(at, 'data')}\n`);
+  });
+  const unsaid = path.join(base, 'one-project-unsaid');
+  gitIn(main, 'worktree', 'add', '-q', unsaid, '-b', 'unsaid');
+  assert.equal(projectOf(unsaid, main), own, 'premise');
+  fs.rmSync(path.join(main, '.git', 'worktrees', path.basename(unsaid), 'gitdir'));
+  assert.notEqual(projectOf(unsaid, main), own, 'one that git does not name back');
+  // A repository of its own in the project, as a clone kept in it.
+  fs.mkdirSync(path.join(main, 'vendored'));
+  gitIn(path.join(main, 'vendored'), 'init', '-q');
+  assert.notEqual(projectOf(path.join(main, 'vendored'), main), own);
+  // With no repository there is only the folder.
+  const plain = path.join(base, 'plain-project');
+  fs.mkdirSync(path.join(plain, 'sub'), { recursive: true });
+  assert.equal(projectOf(path.join(plain, 'sub'), plain), projectOf(plain, plain));
+  assert.notEqual(projectOf(base, plain), projectOf(plain, plain));
+});
+
+/** Sessions of one project in a clone and its worktrees, each with an unread file that has rules of its own, by which a session could take Ledung's off again. */
+function worktrees(name: string) {
+  const git = spawnSync('where.exe', ['git.exe'], { encoding: 'utf8', windowsHide: true }).stdout.split(/\r?\n/)[0]!;
+  const { main, run, beside } = clone(name);
+  const files = (at: string) => ['', '.env', '.claude', '.claude/settings.json'].map((f) => path.join(at, f));
+  for (const at of [main, run, beside]) icacls(put(path.join(at, '.env'), 'KEY'), '/inheritance:r', '/grant:r', `${me}:F`);
+  const all = [...[main, run, beside].flatMap(files), ...['', 'config', 'index', 'objects', 'worktrees'].map((f) => path.join(main, '.git', f))];
+  const session = (cwd: string, at = main) => project({ cwd, project: at, denied: cwd === main ? ['.env', path.join(run, '.env')] : ['.env'], alone: 'data' });
+  type Of = Awaited<ReturnType<typeof session>>;
+  const config = path.join(main, '.git', 'config');
+  /** That it commits, and that what is closed or unread in these folders is so for it: what one session can do there, it could do for another. */
+  const holds = (p: Of, tos: string[], said: string) => {
+    const got = p.inside(`t('commit',()=>{fs.writeFileSync('made','x'+Date.now());for(const a of [['add','made'],['commit','-qm','y']]){const r=require('child_process').spawnSync(${J(git)},['-c','user.name=t','-c','user.email=t@example.org','-c','commit.gpgsign=false',...a],{encoding:'utf8'});if(r.status!==0)throw Object.assign(new Error(),{code:String(r.stderr||r.error).trim()})}});
+      t('git settings',()=>fs.appendFileSync(${J(config)},'x'));t('git settings gone',()=>fs.unlinkSync(${J(config)}));
+      ${tos.map((to, i) => `t('unread ${i}',()=>fs.readFileSync(${J(path.join(to, '.env'))}));t('settings ${i}',()=>fs.appendFileSync(${J(path.join(to, '.claude', 'settings.json'))},'x'));t('replaced ${i}',()=>fs.renameSync(${J(path.join(to, '.claude'))},${J(path.join(to, 'x'))}));${lift(`rules ${i}`, path.join(to, '.env'), '/reset')}`).join('')}`);
+    assert.deepEqual(got, { commit: 'open', 'git settings': 'EPERM', 'git settings gone': 'EPERM', ...Object.fromEntries(tos.flatMap((_, i) => [[`unread ${i}`, 'EPERM'], [`settings ${i}`, 'EPERM'], [`replaced ${i}`, 'EPERM'], [`rules ${i}/reset`, 'REFUSED']])) }, `${said}: ${path.basename(p.cwd)}`);
+    assert.ok(!fs.existsSync(path.join(main, '.git', 'packed-refs.lock')), `${said}: git could take its lock away`);
+  };
+  /** Git's index is a new file after each commit; its rules are those of its folder then as before. */
+  const now = () => all.map(rules);
+  const none = (said: string) => assert.deepEqual(fs.readdirSync(path.join(dataDir, 'agents', 'windows', 'rules')), ['common'], said);
+  return { main, run, beside, files, session, holds, now, none };
+}
+
+test('two worktrees of one project run together, each with its own walls, which hold the other too; one that ends leaves those of the other', WINDOWS, async () => {
+  const w = worktrees('together');
+  const before = w.now();
+  for (const [one, two] of [[w.main, w.run], [w.run, w.main], [w.beside, w.main]] as const) {
+    const said = `${path.basename(one)}, then ${path.basename(two)}`;
+    const [a, b] = [await w.session(one), await w.session(two)];
+    const [first, second] = [await a.stays('a'), await b.stays('b')];
+    for (const p of [a, b]) w.holds(p, [one, two], said);
+    first.child.kill('SIGKILL'); await first.gone;
+    await recoverWalls(dataDir);
+    w.holds(b, [two], `${said}, alone`);
+    // The clone's own git data was open for its own session only.
+    if (one === w.main) assert.deepEqual(b.inside(`t('index',()=>fs.appendFileSync(${J(path.join(w.main, '.git', 'index'))},'x'));t('head',()=>fs.unlinkSync(${J(path.join(w.main, '.git', 'HEAD'))}))`), { index: 'EPERM', head: 'EPERM' }, said);
+    if (one === w.beside) assert.deepEqual(w.files(one).map(rules), before.slice(8, 12), `${said}: what only the ended one had`);
+    second.child.kill('SIGKILL'); await second.gone;
+    await recoverWalls(dataDir);
+    assert.deepEqual(w.now(), before, said);
+    w.none(said);
+  }
+});
+
+test('sessions in two worktrees of one project that both end in a crash leave no rule, whichever began first', WINDOWS, async () => {
+  const w = worktrees('crashed');
+  const before = w.now();
+  for (const [one, two] of [[w.main, w.run], [w.run, w.main], [w.run, w.beside]] as const) {
+    const said = `${path.basename(one)}, then ${path.basename(two)}`;
+    const both = [];
+    for (const cwd of [one, two]) both.push(await (await w.session(cwd)).stays('a'));
+    assert.notDeepEqual(w.now(), before, 'premise: they set rules');
+    for (const s of both) { s.child.kill('SIGKILL'); await s.gone; }
+    await recoverWalls(dataDir);
+    assert.deepEqual(w.now(), before, said);
+    w.none(said);
+  }
+});
+
+test('while a project has a session, a worktree of it that Ledung has as another project is refused, one that only claims to be its worktree, and another Ledung', WINDOWS, async () => {
+  const w = worktrees('claimed');
+  const forged = path.join(base, 'claimed-forged');
+  fs.mkdirSync(forged);
+  fs.copyFileSync(path.join(w.beside, '.git'), path.join(forged, '.git'));
+  const runs = await (await w.session(w.run)).stays('a');
+  // Another Ledung can't tell whose project it is.
+  const elsewhere = await project({ cwd: w.beside, project: w.main, data: path.join(base, 'data-of-a-sixth'), alone: 'pc' });
+  await Promise.all([await w.session(w.beside, w.beside), await w.session(forged), elsewhere].map((p) => assert.rejects(applyWalls(p.exe, p.plan, p.id), OtherProjectRuns, p.cwd)));
+  const same = await w.session(w.beside);
+  await applyWalls(same.exe, same.plan, same.id);
+  await releaseWalls(same.exe, same.plan, same.id);
+  runs.child.kill('SIGKILL'); await runs.gone;
+  await recoverWalls(dataDir);
 });
 
 test("a session can't hold up its own end, nor another's: the lock is closed to it, and to another Ledung's", WINDOWS, async () => {
