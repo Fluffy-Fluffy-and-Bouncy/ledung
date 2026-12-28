@@ -143,7 +143,7 @@ test('the model for chats (issue #868): chosen in Settings, kept over a restart,
   assert.equal((await live(chat.id).claudeOptions({ onLine: () => {}, onStderr: () => {} }) as { model?: string }).model, 'claude-opus-5-6', 'Claude Code is started on it');
   assert.equal((await again.startChat({ model: 'haiku' })).requestedModel, 'haiku', "New chat's own model wins");
   assert.equal((await again.startChat({ model: 'default' })).requestedModel, null, "Claude Code's own default, picked for one chat");
-  // Another agent's chat: none of a Claude model, whichever form the name has; its own model is still passed on.
+  // Another agent's chat: never Settings' Claude model; its own model is still passed on.
   assert.equal((await again.startChat({ provider: 'codex' })).requestedModel, null);
   assert.equal((await again.startChat({ provider: 'codex', model: 'gpt-5' })).requestedModel, 'gpt-5');
   // Changed since: the chats there are keep theirs, resumed too.

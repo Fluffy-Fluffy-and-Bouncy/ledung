@@ -81,6 +81,9 @@ test('the helper reads every setting, never a secret', async () => {
   for (const id of ['browseRoots', 'projectsFolder', 'port', 'lan', 'lanSignIn', 'sensitive', 'profiles', 'board', 'usageStop', 'macros', 'updateChannel', 'checkIn', 'relayAddress', 'project.extraFolders', 'project.lockdown']) {
     assert.match(list, new RegExp(`\\b${id.replace('.', '\\.')}\\b`), id);
   }
+  assert.match(list, /chatsModel: none/);
+  await run('change_ledung_setting', { setting: 'chatsModel', value: 'opus' });
+  assert.match((await run('ledung_settings', {})).text, /chatsModel: opus/, 'the model new chats start on (issue #868)');
   assert.match(list, /Secrets, never through you/);
 });
 

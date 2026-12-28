@@ -39,6 +39,7 @@ before(async () => {
     stdin: {
       contents: [
         "export { NewChatView } from './web/src/chats/ChatViews.tsx';",
+        "export { AccountsSettings } from './web/src/projects/AccountsView.tsx';",
         "export { ChatsModel } from './web/src/projects/ChatsModel.tsx';",
         "export { connectionHello } from './web/src/api.ts';",
         "export { createElement, act } from 'react';",
@@ -120,6 +121,15 @@ test('Model for chats: a short name and the default are saved when picked, a ful
   await v.redraw({ model: 'claude-opus-5-6' });
   assert.equal(labelled(v.el, 'Full model name'), undefined);
   assert.equal(select().value, 'claude-opus-5-6', 'a full name is shown as the choice');
+  await v.gone();
+});
+
+test('Settings → Accounts has Model for chats right after Account for chats, showing the choice', async () => {
+  const v = await draw(page.AccountsSettings, { accounts: [], choices: { chats: null, newProjects: null }, chatsModel: 'opus', defaultIdentity: null, configFileProblems: [], projects: [], run });
+  const account = labelled(v.el, 'Account for chats');
+  assert.ok(account);
+  assert.equal(account.nextElementSibling, labelled(v.el, 'Model for chats'));
+  assert.equal(labelled(v.el, 'Model for chats').querySelector('select').value, 'opus');
   await v.gone();
 });
 

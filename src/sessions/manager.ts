@@ -219,13 +219,13 @@ const SKILL_DEFAULTS_KEY = 'skill-defaults';
 /** The macros from Settings (#410), in their order; in meta, so no migration. */
 const MACROS_KEY = 'macros';
 /** The account chats run on and the one Add project preselects (issue #283), from Settings → Accounts; in meta, so no migration. */
+const ACCOUNT_CHOICE_KEYS = { chats: 'chats-account', newProjects: 'new-project-account' } as const;
 /** The model new chats start on (issue #868); empty: Claude Code's own default. */
 const CHATS_MODEL_KEY = 'chats-model';
 /** Claude Code's own default, chosen by name, as DEFAULT_ACCOUNT is for the account. */
 const DEFAULT_MODEL = 'default';
 /** The EXERCISED line of issue #868, once per run. */
 let chatsModelTraced = false;
-const ACCOUNT_CHOICE_KEYS = { chats: 'chats-account', newProjects: 'new-project-account' } as const;
 /** A name the user gives a session (issue #223): as long as a title from a first message may be. */
 const MAX_SESSION_NAME = 80;
 /** Tell a session's manager when it has waited this long for a free place. */
