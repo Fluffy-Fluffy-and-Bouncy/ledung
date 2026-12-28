@@ -77,7 +77,8 @@ export function ComputerTabs({ frame, shown = null, onShow, waiting: hereWaiting
 /**
  * The other computers' pages, each in a frame of its own (issue #241): made on its tab's first click and then kept,
  * so switching back and forth is instant and each keeps its live connection. A frame may use its own passkey
- * (publickey-credentials-*) and, linked, copy to the clipboard (frameAllow), and nothing else this page could grant. Its computer's colour goes round it.
+ * (publickey-credentials-*) and, linked, copy to the clipboard (frameAllow), and nothing else this page could grant.
+ * Its computer's colour goes round it.
  */
 export function ComputerFrames({ computers, opened, shown, throughPublicName = false, framed: inAFrame = false }: {
   computers: ComputerInfo[]; opened: string[]; shown: string | null; throughPublicName?: boolean; framed?: boolean;

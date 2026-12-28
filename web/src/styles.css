@@ -682,7 +682,7 @@ a.file-link { text-decoration-style: dotted; }
 /* A long call in a question (a refused call's input, issue #399) folds into its own scroll, so the answers stay near. */
 .question-text .code-block pre, .issue .code-block pre { max-height: 20rem; overflow: auto; }
 .copy-button { position: absolute; top: 0.3rem; right: 0.3rem; font-size: 0.75em; padding: 0.1rem 0.5rem; opacity: 0.8; }
-.copy-button.refused { color: var(--danger); border-color: var(--danger); opacity: 1; }
+.copy-button[data-refused] { color: var(--danger); border-color: var(--danger); opacity: 1; }
 
 /* Cards */
 .card { max-width: 920px; width: 100%; background: var(--warn-bg); border: 1px solid var(--warn-border); border-radius: 8px; padding: 0.7rem 0.9rem; }

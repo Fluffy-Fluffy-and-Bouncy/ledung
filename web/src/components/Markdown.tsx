@@ -31,7 +31,8 @@ export function CopyButton({ text, label = 'Copy' }: { text: string; label?: str
   return (
     <button
       type="button"
-      className={result === 'refused' ? 'copy-button refused' : 'copy-button'}
+      className="copy-button"
+      data-refused={result === 'refused' || undefined}
       title={result === 'refused' ? 'The copy was refused. Select the text and copy it by hand.' : undefined}
       onClick={async () => {
         const next = await copyText(text).then(() => 'copied' as const, () => 'refused' as const);
