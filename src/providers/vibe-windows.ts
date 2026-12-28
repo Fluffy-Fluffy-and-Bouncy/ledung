@@ -22,7 +22,7 @@ import { BY_NAME, pathFolders } from './vibe-fixed.ts';
 import { foldersAbove, spellings, VIBE_HOOK_STATE_VAR } from './vibe-hook.ts';
 import { LAUNCHER_SOURCE } from './vibe-windows-launcher.ts';
 import { VIBE_HOOK_FAILED, vibeFolder, vibeHookCommand, vibeSettingsEnv } from './vibe.ts';
-import { gitFolders, type VibeWrites } from './vibe-writes.ts';
+import { gitAbove, gitNamesBack, type VibeWrites } from './vibe-writes.ts';
 
 /** The longest VIBE_HOME that works: Vibe adds about 155 characters to it, and Windows takes 260 (the trial, Q1). */
 export const VIBE_HOME_MAX = 100;
@@ -268,6 +268,8 @@ export interface WindowsWalls {
   commandsHome: string;
   temp: string;
   stateFile: string;
+  /** The project's folders as Ledung has them, and those of all its projects: a link in one of the second may have been put there by a session. */
+  folders?: { own: readonly string[]; all: readonly string[] };
   /** What a session must still read of Ledung's: its program with the hook, and Node. */
   readable: readonly string[];
   /** What decides how Vibe runs. Nothing outside the project can be written anyway, so only what is inside counts. */
@@ -358,31 +360,43 @@ export function projectOf(cwd: string, project: string | null | undefined): stri
 
 function ofProject(root: string, top: string): boolean {
   if (same(root, top)) return true;
-  const [here, there] = [gitFolders(root), gitFolders(top)];
-  if (!here || !there) return !here && !there && within(top, root);
-  if (same(path.dirname(here.link), path.dirname(there.link))) return true;
-  if (!same(here.shared, there.shared)) return false;
-  const link = folderFs.lstatSync(here.link);
-  // The clone itself, when the project is one of its worktrees. A link or a file could name any clone.
-  if (link.isDirectory()) return true;
-  if (!link.isFile() || !same(path.dirname(here.own), path.join(there.shared, 'worktrees'))) return false;
-  // A worktree has a file that names git's data of it, and that names the file.
-  let back = '';
-  try { back = folderFs.readFileSync(path.join(here.own, 'gitdir'), 'utf8').trim(); } catch { /* Not said, so not sure. */ }
-  return back !== '' && same(path.resolve(here.own, back), here.link);
+  const [here, there] = [gitAbove(root), gitAbove(top)];
+  // A repository of its own that lost its HEAD, as a session can make it, is not the one above it.
+  if (here.passed !== there.passed && !(here.passed && there.passed && same(here.passed, there.passed))) return false;
+  if (!here.git || !there.git) return !here.git && !there.git && within(top, root);
+  if (same(path.dirname(here.git.link), path.dirname(there.git.link))) return true;
+  // Both sides: the project's own `.git` can be a session's as well, where it had none.
+  return same(here.git.shared, there.git.shared) && gitNamesBack(here.git) && gitNamesBack(there.git);
+}
+
+/**
+ * A link on the way to one of these folders that is in a folder sessions work in: it would open what it leads to. A session
+ * can't make one to where it can't write, as Windows refuses that, but can move one of the project's in a folder's place. Not where the person's whole home is in that folder, as no Vibe session works there.
+ */
+export function plantedLink(ways: readonly string[], projects: readonly string[], home = os.homedir()): string | null {
+  const open = projects.filter((p) => !within(p, home));
+  return ways.flatMap((w) => linksTo(path.resolve(w))).find((l) => open.some((p) => within(p, path.dirname(l)))) ?? null;
 }
 
 /** Writes the launcher's plan for a session and gives its file, with the closed names that aren't there yet. */
 export function writeWindowsPlan(file: string, w: WindowsWalls): { missing: string[]; closed: string[]; open: string[]; low: string[] } {
   const root = spellings(path.resolve(w.cwd)).at(-1)!;
   if (root.length > VIBE_PROJECT_MAX) throw new Error(`the path of the project folder has ${root.length} characters, and ${VIBE_PROJECT_MAX} is the most here, as Windows starts no program in a folder much deeper`);
+  // The project's folder may be a link, but one the person made. The first is that folder, by which the project is named.
+  const link = plantedLink([w.cwd, ...(w.folders?.own ?? []).filter((f, i) => i === 0 || within(f, root))], w.folders?.all ?? []);
+  if (link) throw new Error(`${link} is a link to ${realOf(link)}, in a folder where sessions can write. A session could have put it there, to be let in where it leads. If it is yours, give Ledung the folder it leads to instead`);
   const ids = identities(w.dataDir, root, projectOf(root, w.project));
   const folder = vibeFolder(w.home);
   const writes = windowsWrites(w.writes, w.fixed);
   // In a folder that stopped answering meanwhile, a closed file that is there would read as missing.
   if (!folderFs.existsSync(root)) throw new Error(`${root} is not there, or does not answer`);
   const notes = path.dirname(w.stateFile);
-  for (const d of [w.commandsHome, w.temp, notes, path.join(w.commandsHome, 'AppData', 'Roaming'), path.join(w.commandsHome, 'AppData', 'Local'), own(w.dataDir, 'git')]) fs.mkdirSync(d, { recursive: true });
+  const appData = ['', 'Roaming', 'Local'].map((f) => path.join(w.commandsHome, 'AppData', f));
+  for (const d of [w.commandsHome, w.temp, notes, ...appData, own(w.dataDir, 'git')]) {
+    // Commands write in that home: Ledung would make its folders where a link they moved there leads. This takes the link away alone.
+    if (appData.includes(d) && fs.lstatSync(d, { throwIfNoEntry: false })?.isSymbolicLink()) fs.unlinkSync(d);
+    fs.mkdirSync(d, { recursive: true });
+  }
   const closedOwn = [
     ...VIBE_CLOSED_FOLDERS.map((f) => empty(path.join(folder, f), true)), ...VIBE_CLOSED_FILES.map((f) => empty(path.join(folder, f), false)),
     path.join(folder, 'config.toml'), path.join(folder, 'hooks.toml'), empty(path.join(w.home, '.agents'), true),

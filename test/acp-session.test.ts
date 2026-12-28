@@ -785,6 +785,32 @@ test('on Windows, sessions in two worktrees of a project run together, and a wor
   await until(() => texts(l.store, both[1]!.id).some((x) => x.includes('STILL HERE')), 'the answer', l.store, both[1]!.id);
 });
 
+test("on Windows, what an earlier session could have put in a project's folders opens nothing at a later start or resume, and is said", ONLY_WINDOWS, async () => {
+  const at = path.join(base, `l${n}`);
+  const [sub, elsewhere] = [path.join(at, 'shop', 'sub'), path.join(at, 'elsewhere')];
+  // A project of its own in the folder of another.
+  const l = ledung(undefined, {}, {}, [{ name: 'inner', runner: 'local', path: sub }]);
+  for (const d of [sub, elsewhere]) fs.mkdirSync(d);
+  const git = (cwd: string, ...args: string[]) => assert.equal(spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.org', '-c', 'commit.gpgsign=false', ...args], { cwd, windowsHide: true }).status, 0);
+  git(elsewhere, 'init', '-q');
+  const ended = (id: string) => until(() => (l.store.getSession(id)?.status === 'ended' ? l.store.getSession(id) : null), 'its end', l.store, id);
+  const s = await start(l.manager, 'hello', { cwd: sub });
+  await idle(l.store, s.id);
+  await l.manager.stop(s.id);
+  // The folder it worked in is a link by the time it goes on, and so is the inner project's.
+  fs.rmdirSync(sub);
+  fs.symlinkSync(elsewhere, sub, 'junction');
+  await assert.rejects(l.manager.resume(s.id), /sub is outside the project/);
+  const inner = await l.manager.start('inner', 'hello', { provider: 'vibe' });
+  assert.match((await ended(inner.id)).endReason ?? '', /can't keep this Mistral Vibe session in bounds here, because .*sub is a link to .*elsewhere, in a folder where sessions can write\. .*, so it did not start\./);
+  fs.unlinkSync(sub);
+  fs.writeFileSync(path.join(l.shop, '.git'), `gitdir: ${path.join(elsewhere, '.git')}\n`);
+  const next = await start(l.manager, 'hello');
+  assert.match((await ended(next.id)).endReason ?? '', /because .*shop[\\/]\.git says that git's data of this folder is in .*elsewhere[\\/]\.git, and that does not name this folder\. A session could have made it so.*README, so it did not start\./);
+  fs.unlinkSync(path.join(l.shop, '.git'));
+  await idle(l.store, (await start(l.manager, 'hello')).id);
+});
+
 test('on Windows, a start is refused in plain words when its walls do not hold or its home is too deep, and leaves no rule', ONLY_WINDOWS, async () => {
   const refused = async (l: ReturnType<typeof ledung>) => {
     const s = await start(l.manager, 'hello');

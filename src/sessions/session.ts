@@ -410,7 +410,7 @@ export interface SessionOptions {
    */
   codex?: { settings: () => CodexSettings; lockedFolders: () => string[] } | null;
   /** Mistral Vibe's settings and the locked folders its sessions are kept from (issue #844), as `codex`; none: no such session. */
-  vibe?: { settings: () => VibeSettings; lockedFolders: () => string[]; /** The project's folder as Ledung has it; the session's own can be another. */ projectFolder?: () => string | null; /** The programs the config names by a full path. */ programs?: () => string[]; /** The files that say what other sessions of the project run. */ settingsFiles?: () => string[]; /** The shell for commands on Windows ("windowsShell"). */ shell?: () => 'bash' | 'powershell' } | null;
+  vibe?: { settings: () => VibeSettings; lockedFolders: () => string[]; /** The project's folder as Ledung has it; the session's own can be another. */ projectFolder?: () => string | null; /** The project's folders and those of all projects (plantedLink in vibe-windows.ts). */ folders?: () => { own: string[]; all: string[] }; /** The programs the config names by a full path. */ programs?: () => string[]; /** The files that say what other sessions of the project run. */ settingsFiles?: () => string[]; /** The shell for commands on Windows ("windowsShell"). */ shell?: () => 'bash' | 'powershell' } | null;
   /** The browser in the side panel (issue #749); null or left out: no browser tools (lockdown at launch, the Helper). */
   browser?: Omit<BrowserHandlers, 'session'> | null;
   /**
@@ -2155,7 +2155,7 @@ export class Session {
     let plan: ReturnType<typeof writeWindowsPlan>;
     try {
       plan = writeWindowsPlan(this.acpFile('walls.plan'), {
-        dataDir, cwd: this.runner.cwd, project: this.vibe?.projectFolder?.(), writes, denied, home, commandsHome: this.acpCommandsHome(), temp: this.acpTemp(), stateFile: this.hookStateFile(),
+        dataDir, cwd: this.runner.cwd, project: this.vibe?.projectFolder?.(), folders: this.vibe?.folders?.(), writes, denied, home, commandsHome: this.acpCommandsHome(), temp: this.acpTemp(), stateFile: this.hookStateFile(),
         readable: [appDir(), process.execPath], low: lowFolders(os.homedir()), alone: this.acpAlone(),
         fixed: [program, ...(fs.existsSync(path.join(install, 'pyvenv.cfg')) ? [install] : []), process.execPath, ...programsInside(this.runner.cwd, this.vibe?.programs?.() ?? []), ...(nativeWithin(appDir(), this.runner.cwd) ? [] : [appDir()])],
       });

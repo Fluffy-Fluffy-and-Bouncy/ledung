@@ -44,7 +44,7 @@ const NODE_ONLY: VibeShell = { kind: 'powershell', path: [path.dirname(process.e
 
 let n = 0;
 /** A project with its plan, as a session's start makes it. */
-async function project(o: { cwd?: string; denied?: string[]; named?: string[]; low?: string[]; data?: string; fixed?: string[]; alone?: 'pc' | 'data'; /** The folder Ledung has for its project; left out: its own. */ project?: string } = {}) {
+async function project(o: { cwd?: string; denied?: string[]; named?: string[]; low?: string[]; data?: string; fixed?: string[]; alone?: 'pc' | 'data'; /** The folder Ledung has for its project; left out: its own. */ project?: string; folders?: { own: string[]; all: string[] } } = {}) {
   const dataDir = o.data ?? path.join(base, 'data');
   onlyOwnHome(base, o.low);
   const cwd = o.cwd ?? path.join(base, `p${n}`);
@@ -59,7 +59,7 @@ async function project(o: { cwd?: string; denied?: string[]; named?: string[]; l
   const plan = path.join(dataDir, 'agents', 'sessions', id, 'walls.plan');
   const exe = await wallsProgram(dataDir);
   const write = async () => writeWindowsPlan(plan, {
-    dataDir, cwd, project: o.project, writes: await vibeWrites({ cwd, named: o.named, home: path.join(base, 'person') }), denied: (o.denied ?? []).map((f) => path.resolve(cwd, f)), home, commandsHome: own('homes'), temp: own('temp'), stateFile, readable: [process.execPath], fixed: o.fixed ?? [], low: o.low ?? [], alone: o.alone,
+    dataDir, cwd, project: o.project, folders: o.folders, writes: await vibeWrites({ cwd, named: o.named, home: path.join(base, 'person') }), denied: (o.denied ?? []).map((f) => path.resolve(cwd, f)), home, commandsHome: own('homes'), temp: own('temp'), stateFile, readable: [process.execPath], fixed: o.fixed ?? [], low: o.low ?? [], alone: o.alone,
   });
   const made = await write();
   const env = vibeWindowsEnv({ home, commandsHome: own('homes'), temp: own('temp'), stateFile, shell: NODE_ONLY });
@@ -320,6 +320,20 @@ test("what counts as one project: Ledung's folder for it, and the worktrees of i
     put(path.join(at, 'data', 'gitdir'), path.join(at, '.git'));
     put(path.join(at, '.git'), `gitdir: ${path.join(at, 'data')}\n`);
   });
+  // A repository of its own with git's file for a shared folder, which git obeys in a real `.git` too.
+  const itself = (at: string) => { fs.mkdirSync(at, { recursive: true }); gitIn(at, 'init', '-q'); assert.notEqual(projectOf(at, main), own, `premise: ${at}`); };
+  const shares = (at: string) => { put(path.join(at, '.git', 'commondir'), path.join(main, '.git')); assert.equal(fs.realpathSync.native(path.resolve(at, gitIn(at, 'rev-parse', '--git-common-dir'))), path.join(main, '.git'), 'premise: git obeys it'); };
+  claims('shares-beside', (at) => { itself(at); shares(at); });
+  claims('shares-made-up', (at) => { put(path.join(at, '.git', 'HEAD'), 'ref: refs/heads/main\n'); put(path.join(at, '.git', 'commondir'), path.join(main, '.git')); });
+  for (const [name, change] of [['shares-inside', shares], ['headless-inside', (at: string) => fs.rmSync(path.join(at, '.git', 'HEAD'))]] as const) {
+    const at = path.join(main, name);
+    itself(at); change(at);
+    assert.notEqual(projectOf(at, main), own, name);
+  }
+  // And the other way: a project that had no repository, with a file that takes it into another one.
+  const taken = path.join(base, 'taken');
+  put(path.join(taken, '.git'), fs.readFileSync(path.join(beside, '.git'), 'utf8'));
+  assert.notEqual(projectOf(main, taken), projectOf(taken, taken));
   const unsaid = path.join(base, 'one-project-unsaid');
   gitIn(main, 'worktree', 'add', '-q', unsaid, '-b', 'unsaid');
   assert.equal(projectOf(unsaid, main), own, 'premise');
@@ -329,6 +343,12 @@ test("what counts as one project: Ledung's folder for it, and the worktrees of i
   fs.mkdirSync(path.join(main, 'vendored'));
   gitIn(path.join(main, 'vendored'), 'init', '-q');
   assert.notEqual(projectOf(path.join(main, 'vendored'), main), own);
+  // A clone without files of its own, in the folder that has its worktrees.
+  const bare = path.join(base, 'bare-layout');
+  gitIn(base, 'clone', '-q', '--bare', main, path.join(bare, '.bare'));
+  put(path.join(bare, '.git'), 'gitdir: ./.bare\n');
+  gitIn(bare, 'worktree', 'add', '-q', path.join(bare, 'tree'), '-b', 'tree');
+  assert.equal(projectOf(path.join(bare, 'tree'), bare), projectOf(bare, bare));
   // With no repository there is only the folder.
   const plain = path.join(base, 'plain-project');
   fs.mkdirSync(path.join(plain, 'sub'), { recursive: true });
@@ -404,7 +424,9 @@ test('while a project has a session, a worktree of it that Ledung has as another
   const runs = await (await w.session(w.run)).stays('a');
   // Another Ledung can't tell whose project it is.
   const elsewhere = await project({ cwd: w.beside, project: w.main, data: path.join(base, 'data-of-a-sixth'), alone: 'pc' });
-  await Promise.all([await w.session(w.beside, w.beside), await w.session(forged), elsewhere].map((p) => assert.rejects(applyWalls(p.exe, p.plan, p.id), OtherProjectRuns, p.cwd)));
+  // The one that claims gets no plan at all, as git's data does not name it.
+  await assert.rejects(w.session(forged), /claimed-forged[\\/]\.git says that .*, and that does not name this folder/);
+  await Promise.all([await w.session(w.beside, w.beside), elsewhere].map((p) => assert.rejects(applyWalls(p.exe, p.plan, p.id), OtherProjectRuns, p.cwd)));
   const same = await w.session(w.beside);
   await applyWalls(same.exe, same.plan, same.id);
   await releaseWalls(same.exe, same.plan, same.id);
@@ -750,6 +772,111 @@ test('two projects at once: neither session writes in the other, nor after the o
   for (const s of [third, first]) { s.child.kill('SIGKILL'); await s.gone; }
   await recoverWalls(dataDir);
   assert.deepEqual(all(), before);
+});
+
+/** Another repository of the person's, with a try at each write in its data, and how it is now. */
+function victim(name: string) {
+  const { main, beside } = clone(name);
+  const data = path.join(main, '.git');
+  const tries = `t('object',()=>fs.writeFileSync(${J(path.join(data, 'objects', 'x'))},''));t('branch',()=>fs.writeFileSync(${J(path.join(data, 'refs', 'heads', 'x'))},''));t('main',()=>fs.appendFileSync(${J(path.join(data, 'refs', 'heads', 'main'))},''));t('HEAD',()=>fs.appendFileSync(${J(path.join(data, 'HEAD'))},''))`;
+  const all = ['', 'objects', 'refs', 'HEAD', 'config'].map((f) => path.join(data, f));
+  return { main, beside, data, tries, now: () => all.map(rules), none: { object: 'EPERM', branch: 'EPERM', main: 'EPERM', HEAD: 'EPERM' } };
+}
+
+test("git's files that one session plants open no other repository to the next: a .git where there was none, one in place of a lost one, and commondir", WINDOWS, async () => {
+  const v = victim('victim');
+  gitIn(v.main, '-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', v.beside, 'sub');
+  const before = v.now();
+  const entry = fs.readFileSync(path.join(v.beside, '.git'), 'utf8');
+  const repo = (name: string) => { const at = path.join(base, name); fs.mkdirSync(at); gitIn(at, 'init', '-q'); return at; };
+  const plain = (name: string) => { const at = path.join(base, name); fs.mkdirSync(at); return at; };
+  const inner = path.join(v.main, 'inner');
+  fs.mkdirSync(inner); gitIn(inner, 'init', '-q');
+  const linked = plain('is-a-link');
+  fs.symlinkSync(v.data, path.join(linked, 'data'), 'junction');
+  const plants: [string, string, string, RegExp][] = [
+    [plain('names-data'), '.git', `fs.writeFileSync('.git',${J(`gitdir: ${v.data}\n`)})`, /names-data[\\/]\.git says that git's data of this folder is in .*victim[\\/]\.git, and that does not name this folder/],
+    [plain('names-worktree'), '.git', `fs.writeFileSync('.git',${J(entry)})`, /names-worktree[\\/]\.git says that .*, and that does not name this folder/],
+    // Of a submodule, whose data does name a folder: the other repository's.
+    [plain('names-submodule'), '.git', `fs.writeFileSync('.git',${J(`gitdir: ${path.join(v.data, 'modules', 'sub')}\n`)})`, /names-submodule[\\/]\.git says that .*modules[\\/]sub, and that does not name this folder/],
+    // Windows lets a session make no link to where it can't write (below), but it can move one that is there.
+    [linked, '.git', "fs.renameSync('data','.git')", /is-a-link[\\/]\.git says that .*victim[\\/]\.git, and that does not name this folder/],
+    [repo('has-commondir'), '.git/commondir', `fs.writeFileSync('.git/commondir',${J(v.data)})`, /has-commondir[\\/]\.git[\\/]commondir says that .*victim[\\/]\.git, and that does not name this folder/],
+    [inner, '.git/HEAD', "fs.unlinkSync('.git/HEAD')", /inner[\\/]\.git is there, but is no git repository \(any more\), so git's data in .*victim[\\/]\.git would be opened in its place/],
+  ];
+  for (const [cwd, file, plant, said] of plants) {
+    const head = file === '.git/HEAD' ? fs.readFileSync(path.join(cwd, file)) : null;
+    const first = await project({ cwd, alone: 'data' });
+    // The first session is let in nowhere, and can plant it.
+    assert.deepEqual(first.inside(`${v.tries};t('planted',()=>{${plant}})`, 'first'), { ...v.none, planted: 'open' }, cwd);
+    await assert.rejects(project({ cwd, alone: 'data' }), said, cwd);
+    assert.deepEqual(v.now(), before, cwd);
+    // Without it the folder starts as before, and is still let in nowhere.
+    if (head) fs.writeFileSync(path.join(cwd, file), head); else fs.unlinkSync(path.join(cwd, file));
+    assert.deepEqual((await project({ cwd, alone: 'data' })).inside(v.tries, 'next'), v.none, cwd);
+  }
+  assert.deepEqual(v.now(), before);
+});
+
+test("git's data outside the project is opened where it names the project: a worktree's, a submodule's, and one kept apart once it is told", WINDOWS, async () => {
+  const v = victim('honest');
+  const data = (o: { made: { open: string[] } }, at: string) => assert.ok(o.made.open.some((p) => p === at || p === path.join(at, 'objects')), `${at} in ${o.made.open.join(', ')}`);
+  const tree = await project({ cwd: v.beside, alone: 'data' });
+  data(tree, v.data);
+  gitIn(v.main, '-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', v.beside, 'deep/sub');
+  const sub = path.join(v.main, 'deep', 'sub');
+  const kept = path.join(v.data, 'modules', 'deep', 'sub');
+  const module = await project({ cwd: sub, alone: 'data' });
+  data(module, kept);
+  assert.equal(module.inside(`t('object',()=>{fs.writeFileSync(${J(path.join(kept, 'objects', 'x'))},'');fs.unlinkSync(${J(path.join(kept, 'objects', 'x'))})})`, 'module').object, 'open');
+  // Git keeps that setting in another file once the submodule has some for each worktree.
+  gitIn(sub, 'sparse-checkout', 'set', '--no-cone', '/*');
+  assert.match(fs.readFileSync(path.join(kept, 'config.worktree'), 'utf8'), /worktree = /, 'premise');
+  data(await project({ cwd: sub, alone: 'data' }), kept);
+  // `git init --separate-git-dir` leaves its data without a word of the folder.
+  const [apart, away] = [path.join(base, 'apart'), path.join(base, 'apart #1 data')];
+  gitIn(base, 'init', '-q', `--separate-git-dir=${away}`, apart);
+  await assert.rejects(project({ cwd: apart, alone: 'data' }), /apart[\\/]\.git says that .*apart #1 data, and that does not name this folder/);
+  gitIn(base, `--git-dir=${away}`, 'config', 'core.worktree', apart);
+  data(await project({ cwd: apart, alone: 'data' }), away);
+});
+
+test('a file a session makes for a submodule that is not checked out keeps its data closed at the next start', WINDOWS, async () => {
+  const v = victim('unchecked');
+  gitIn(v.main, '-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', v.beside, 'sub');
+  gitIn(v.main, 'commit', '-qm', 'sub');
+  const kept = path.join(v.data, 'modules', 'sub');
+  assert.ok(!(await project({ cwd: v.main, alone: 'data' })).made.closed.includes(kept), 'premise: open while it is checked out');
+  gitIn(v.main, 'submodule', 'deinit', '-f', 'sub');
+  const first = await project({ cwd: v.main, alone: 'data' });
+  assert.ok(first.made.closed.includes(kept));
+  assert.deepEqual(first.inside(`t('planted',()=>{fs.mkdirSync('new');fs.writeFileSync('new/.git','gitdir: ../.git/modules/sub')})`, 'first'), { planted: 'open' });
+  assert.ok((await project({ cwd: v.main, alone: 'data' })).made.closed.includes(kept));
+});
+
+test("a link that a session put in the place of a folder opens nothing where it leads: the session's own, another project's, and the home of its commands", WINDOWS, async () => {
+  const outer = path.join(base, 'outer');
+  const elsewhere = path.dirname(put(path.join(base, 'elsewhere', 'file')));
+  const before = rules(elsewhere);
+  const [inner, beside] = [path.join(outer, 'inner'), path.join(base, 'made-by-person')];
+  fs.mkdirSync(inner, { recursive: true });
+  for (const f of ['one', 'two']) fs.symlinkSync(elsewhere, path.join(outer, f), 'junction');
+  const at = (cwd: string, own: string[]) => project({ cwd, project: own[0], folders: { own, all: [outer, ...own] }, alone: 'data' });
+  assert.deepEqual((await at(inner, [inner])).made.open, [inner], 'premise');
+  const first = await at(outer, [outer]);
+  assert.deepEqual(first.inside(`t('out',()=>fs.writeFileSync(${J(path.join(elsewhere, 'x'))},''));t('made',()=>fs.symlinkSync(${J(elsewhere)},'three','junction'));t('hard',()=>fs.linkSync(${J(path.join(elsewhere, 'file'))},'four'));t('link',()=>{fs.rmdirSync('inner');fs.renameSync('one','inner')})`, 'first'), { out: 'EPERM', made: 'EPERM', hard: 'EPERM', link: 'open' });
+  // As a project of its own, as the folder of a session of the outer one, and as an extra folder of a project.
+  for (const [cwd, own] of [[inner, [inner]], [inner, [outer]], [elsewhere, [outer, inner]], [outer, [inner, outer]]] as const) await assert.rejects(at(cwd, [...own]), /inner is a link to .*elsewhere, in a folder where sessions can write/, `${cwd} of ${own.join(', ')}`);
+  assert.equal(rules(elsewhere), before);
+  // One the person made, where no session works.
+  fs.symlinkSync(elsewhere, beside, 'junction');
+  assert.deepEqual((await at(beside, [beside])).made.open, [elsewhere]);
+  // Ledung makes folders in the home of the commands, which they can write in: not where a link there leads.
+  const appData = path.join(first.own('homes'), 'AppData');
+  assert.deepEqual(first.inside(`t('link',()=>{fs.renameSync(${J(appData)},${J(`${appData}2`)});fs.renameSync('two',${J(appData)})})`, 'first'), { link: 'open' });
+  await at(outer, [outer]);
+  assert.deepEqual(fs.readdirSync(elsewhere), ['file']);
+  assert.ok(fs.lstatSync(path.join(appData, 'Roaming')).isDirectory() && !fs.lstatSync(appData).isSymbolicLink());
 });
 
 test('two worktrees of one repository at once: the first to end leaves the git data they share open to the other, the last puts it back', WINDOWS, async () => {

@@ -46,8 +46,10 @@ export const CLOSED_ABOVE: readonly string[] = [...new Set(SELF_RUN.filter((f) =
 const text = (f: string) => { try { return fs.readFileSync(f, 'utf8'); } catch { return null; } };
 const isFolder = (f: string) => { try { return fs.statSync(f).isDirectory(); } catch { return false; } };
 
+interface GitFolders { link: string; own: string; shared: string }
+
 /** What `.git` in this folder names, there or not: git's folder for it, and the one that has its settings and hooks. */
-function gitAt(at: string): { link: string; own: string; shared: string } | null {
+function gitAt(at: string): GitFolders | null {
   const link = path.join(at, '.git');
   const named = /^gitdir: (.+?)\r?\n?$/.exec(text(link) ?? '')?.[1];
   const own = isFolder(link) ? link : named ? path.resolve(at, named) : null;
@@ -56,13 +58,72 @@ function gitAt(at: string): { link: string; own: string; shared: string } | null
 
 const sharedOf = (own: string) => path.resolve(own, text(path.join(own, 'commondir'))?.trim() || '.');
 
-/** The project's git folder and the one its worktrees share, found as git does, from the project up; null: no repository. */
-export function gitFolders(cwd: string): { link: string; own: string; shared: string } | null {
+/**
+ * The project's git folder and the one its worktrees share, found as git does, from the project up; null: no repository.
+ * `passed`: the first `.git` on the way that is there and was not taken, as one that lost its HEAD.
+ */
+export function gitAbove(cwd: string): { git: GitFolders | null; passed: string | null } {
+  let passed: string | null = null;
   for (let at = path.resolve(cwd); ; at = path.dirname(at)) {
     const git = gitAt(at);
-    if (git && fs.existsSync(path.join(git.own, 'HEAD')) && isFolder(path.join(git.shared, 'objects')) && isFolder(path.join(git.shared, 'refs'))) return git;
-    if (path.dirname(at) === at) return null;
+    if (git && fs.existsSync(path.join(git.own, 'HEAD')) && isFolder(path.join(git.shared, 'objects')) && isFolder(path.join(git.shared, 'refs'))) return { git, passed };
+    if (passed === null && isNamed(path.join(at, '.git'))) passed = path.join(at, '.git');
+    if (path.dirname(at) === at) return { git: null, passed };
   }
+}
+
+/** Whether there is something of this name, a link to nothing included; also where it can't be told. */
+const isNamed = (f: string) => { try { fs.lstatSync(f); return true; } catch (e) { return !['ENOENT', 'ENOTDIR'].includes((e as NodeJS.ErrnoException).code ?? ''); } };
+
+const realOf = (f: string) => { try { return fs.realpathSync.native(f); } catch (e) { rethrowHeld(e); return path.resolve(f); } };
+const same = (a: string, b: string) => realOf(a).toLowerCase() === realOf(b).toLowerCase();
+
+/** `core.worktree` in a settings file of git's, as git writes it; null: not there. Read wrong, it names no folder that is there. */
+function workTreeIn(settings: string | null): string | null {
+  let found: string | null = null;
+  let core = false;
+  for (const line of (settings ?? '').split('\n').map((l) => l.trim())) {
+    if (line.startsWith('[')) core = /^\[core\]/i.test(line);
+    const value = core && /^worktree\s*=\s*(.*)$/i.exec(line)?.[1];
+    if (value) found = value.replace(/^"(.*)"$/, '$1').replace(/\\(.)/g, '$1');
+  }
+  return found;
+}
+
+/**
+ * Whether git's data for a folder names that folder too, so that its `.git` is no pointer someone put there: what a session
+ * may write in is never by itself a reason to open, or count as the project, what it names (issue #848). Four forms are:
+ * a real `.git` folder, that is its own data; a worktree's file, by the entry the clone has of it; a submodule's, by the
+ * folder in the data's settings; and a file for data straight beside it.
+ */
+export function gitNamesBack(git: GitFolders): boolean {
+  let link;
+  try { link = fs.lstatSync(git.link); } catch (e) { rethrowHeld(e); return false; }
+  const whole = same(git.own, git.shared);
+  // Only a `commondir` file in it, which git never puts there, leads elsewhere.
+  if (link.isDirectory()) return whole;
+  if (!link.isFile()) return false;
+  const [own, top] = [realOf(git.own), path.dirname(git.link)];
+  if (!whole) {
+    const entry = text(path.join(own, 'gitdir'))?.trim();
+    return !!entry && same(path.dirname(own), path.join(git.shared, 'worktrees')) && same(path.resolve(own, entry), git.link);
+  }
+  if (same(path.dirname(own), top)) return true;
+  // In the second one once a submodule has settings of its own for each worktree.
+  return ['config', 'config.worktree'].some((f) => { const at = workTreeIn(text(path.join(own, f))); return at !== null && same(path.resolve(own, at), top); });
+}
+
+/**
+ * On Windows a missing `.git`, `commondir` or HEAD can be made or taken away by a session (docs/decisions.md, 2026-12-26), and
+ * the next start would open what it then finds. Throws unless git's data is the project's: in it, or naming it back.
+ */
+function refusePlanted(cwd: string, { git, passed }: ReturnType<typeof gitAbove>): void {
+  if (!git) return;
+  const see = 'A session could have made it so, to be let into another repository. Look at it, and see "Vibe on Windows" in Ledung\'s README';
+  if (passed) throw new Error(`${passed} is there, but is no git repository (any more), so git's data in ${git.shared} would be opened in its place. ${see}`);
+  if ([git.own, git.shared].every((d) => nativeWithin(cwd, d)) || gitNamesBack(git)) return;
+  const file = !same(git.own, git.shared) && same(git.own, git.link) ? path.join(git.own, 'commondir') : git.link;
+  throw new Error(`${file} says that git's data of this folder is in ${realOf(file === git.link ? git.own : git.shared)}, and that does not name this folder. ${see}`);
 }
 
 interface Named {
@@ -309,7 +370,9 @@ async function closedElsewhere(cwd: string, git: { link: string; own: string; sh
   const known = new Set(repositories.map((r) => r.own));
   const inside = new Set<string>();
   for (const g of new Set([...(git ? [git.shared] : []), ...repositories.map((r) => sharedOf(r.own))])) for (const f of await gitFoldersIn(g)) inside.add(f);
-  const used = repositories.filter((r) => r.top !== r.own).flatMap((r) => [r.own, sharedOf(r.own)]);
+  // On Windows only where that data names the folder: a file a session made elsewhere would keep it open.
+  const checkedOut = (top: string) => { const at = process.platform === 'win32' ? gitAt(top) : null; return !at || gitNamesBack(at); };
+  const used = repositories.filter((r) => r.top !== r.own && checkedOut(r.top)).flatMap((r) => [r.own, sharedOf(r.own)]);
   // By real path, each looked up once: comparing every one with every other held up all of Ledung for seconds.
   const real = (f: string) => { try { return fs.realpathSync.native(f); } catch { return f; } };
   const inUse = new Set(used.map(real));
@@ -352,7 +415,12 @@ export async function vibeWrites(o: { cwd: string; named?: readonly string[]; ke
   const home = o.home ?? os.homedir();
   if (nativeWithin(o.cwd, home)) throw new Error(`your whole home folder is in the project, and with it what your ${HERE} starts by itself`);
   await fs.answers(o.cwd);
-  const git = gitFolders(o.cwd);
+  const found = gitAbove(o.cwd);
+  const windows = process.platform === 'win32';
+  if (windows) refusePlanted(o.cwd, found);
+  const { git } = found;
+  // What was looked at is what is opened, whatever a link on the way leads to by then.
+  const data = (d: string) => (windows ? realOf(d) : d);
   const other = [o.cwd, ...(git ? [git.shared] : []), ...o.kept ?? []].find((d) => !onMacDisk(d));
   if (other !== undefined) throw new Error(`${other} is on a disk that isn't in macOS's own format (APFS), where its sandbox can't keep a file closed by its name`);
   // From where the hooks run, for a hooks folder named from there.
@@ -373,7 +441,7 @@ export async function vibeWrites(o: { cwd: string; named?: readonly string[]; ke
     ...settings, ...(o.named ?? []), ...elsewhere.closed,
   ];
   return {
-    open: [o.cwd, ...temporary(home, o.tmp), ...(!git ? [] : git.own === git.shared ? [git.own] : GIT_SHARED.map((f) => path.join(git.shared, f)))],
+    open: [o.cwd, ...temporary(home, o.tmp), ...(!git ? [] : git.own === git.shared ? [data(git.own)] : GIT_SHARED.map((f) => path.join(data(git.shared), f)))],
     closed: [...new Set(closed.flatMap(linkedPaths))],
     sealed: [...new Set(elsewhere.sealed.flatMap(linkedPaths))],
     worktrees: git && path.join(git.shared, 'worktrees'),
