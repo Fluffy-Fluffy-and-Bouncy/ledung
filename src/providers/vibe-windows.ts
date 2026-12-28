@@ -19,6 +19,7 @@ import { CANARY_TEXT, DENIED_MARK } from '../runners/codex-job.ts';
 import { gitBashPath } from '../runners/shell-run.ts';
 import { nativeWithin } from '../sessions/save-file.ts';
 import { BY_NAME, pathFolders } from './vibe-fixed.ts';
+import { insideText, linkOfSession, sameText, settled, wayTo } from './vibe-way.ts';
 import { foldersAbove, spellings, VIBE_HOOK_STATE_VAR } from './vibe-hook.ts';
 import { LAUNCHER_SOURCE } from './vibe-windows-launcher.ts';
 import { VIBE_HOOK_FAILED, vibeFolder, vibeHookCommand, vibeSettingsEnv } from './vibe.ts';
@@ -252,7 +253,8 @@ const VIBE_SIGN_IN = /^\.?(oidc_tokens|auth_mechanism)/;
 const SHELL_START = ['.bashrc', '.bash_profile', '.bash_login', '.bash_logout', '.profile', '.bash_aliases', '.inputrc'];
 
 function empty(at: string, folder: boolean): string {
-  if (!fs.existsSync(at)) { if (folder) fs.mkdirSync(at, { recursive: true }); else fs.writeFileSync(at, ''); }
+  // By its name: nothing is made where a link there leads.
+  if (!fs.lstatSync(at, { throwIfNoEntry: false })) { if (folder) fs.mkdirSync(at, { recursive: true }); else fs.writeFileSync(at, ''); }
   return at;
 }
 
@@ -281,21 +283,8 @@ export interface WindowsWalls {
 }
 
 const within = (outer: string, inner: string) => nativeWithin(outer, inner);
-/** Without those inside another of them. */
-const outermost = (list: readonly string[]) => { const l = [...new Set(list)]; return l.filter((p) => !l.some((o) => o !== p && within(o, p) && !(within(p, o) && l.indexOf(o) > l.indexOf(p)))); };
-
-/** The links on the way to a path, each by its own real place: a rule on what one leads to doesn't keep it from being replaced. */
-function linksTo(p: string): string[] {
-  const links: string[] = [];
-  let at = path.parse(p).root;
-  for (const name of p.slice(at.length).split(path.sep).filter(Boolean)) {
-    at = path.join(at, name);
-    try { if (!folderFs.lstatSync(at).isSymbolicLink()) continue; } catch { break; }
-    links.push(at);
-    at = spellings(at).at(-1)!;
-  }
-  return links;
-}
+/** Real paths without those inside another of them. */
+const outermost = (list: readonly string[]) => { const l = [...new Set(list)]; return l.filter((p) => !l.some((o) => o !== p && insideText(o, p) && !(insideText(p, o) && l.indexOf(o) > l.indexOf(p)))); };
 
 /**
  * The programs Ledung starts that are in the project: those the config names, and each folder of the PATH that is in it,
@@ -308,24 +297,24 @@ export function programsInside(cwd: string, named: readonly string[], PATH = get
 
 /** Where a session may write by the plan, what in there is closed, and which closed names aren't there yet. */
 export function windowsWrites(writes: VibeWrites, fixed: readonly string[] = []): { open: string[]; here: string[]; closed: string[]; missing: string[]; keep: string[]; sealed: string[]; links: string[] } {
-  // Only the project itself may be reached by a link, which is the person's. One that a command put in the place of git's
-  // data would open the folder it leads to, to the next session.
-  for (const p of writes.open.slice(1).map((o) => path.resolve(o))) {
-    let link = false;
-    try { link = folderFs.lstatSync(p).isSymbolicLink(); } catch { /* Not there. */ }
-    if (link) throw new Error(`${p}, which commits write in, is a link to ${spellings(p).at(-1)!}`);
+  // These are real paths (vibeWrites) and stay as they are: looked up again, one could lead elsewhere by now. A link that a
+  // command put in the place of git's data would open the folder it leads to, to the next session.
+  for (const p of writes.open) {
+    const { links, end } = wayTo(p);
+    if (links.length) throw new Error(`${p}, which ${p === writes.open[0] ? 'the session works' : 'commits write'} in, is a link to ${end}`);
   }
   // Long before short names, so that every spelling of a path is one.
   const real = (l: readonly string[]) => [...new Set(l.map((p) => spellings(path.resolve(p)).at(-1)!))];
-  const open = outermost(real(writes.open).filter((p) => folderFs.existsSync(p)));
+  const open = outermost(writes.open.filter((p) => folderFs.existsSync(p)));
   // Git makes a few files beside the ones it shares (packed-refs.lock), so new names are let into that folder itself.
-  const here = [...new Set(real(writes.open).filter((p) => path.basename(p) === 'packed-refs').map((p) => path.dirname(p)))].filter((d) => folderFs.existsSync(d) && !open.some((o) => within(o, d)));
+  const here = [...new Set(writes.open.filter((p) => path.basename(p) === 'packed-refs').map((p) => path.dirname(p)))].filter((d) => folderFs.existsSync(d) && !open.some((o) => insideText(o, d)));
   const inside = (p: string) => open.some((o) => within(o, p)) || here.some((h) => path.dirname(p).toLowerCase() === h.toLowerCase());
   const named = real([...writes.closed, ...fixed]).filter(inside);
   const closed = named.filter((p) => folderFs.existsSync(p));
   const sealed = real(writes.sealed).filter((p) => inside(p) && folderFs.existsSync(p));
   // A folder above a closed file can't be moved away with it, the open one itself included.
-  const links = [...new Set([...writes.closed, ...fixed].flatMap((p) => linksTo(path.resolve(p))))]
+  const known = new Map<string, string | null>();
+  const links = [...new Set([...writes.closed, ...fixed].flatMap((p) => wayTo(p, known).links))]
     // By the folder it is in: within() would follow it.
     .filter((l) => open.some((o) => within(o, path.dirname(l))) || here.some((h) => path.dirname(l).toLowerCase() === h.toLowerCase()));
   const keep = [...new Set([...closed, ...sealed, ...links].flatMap((p) => foldersAbove(p).filter((d) => open.some((o) => within(o, d)))))].concat(sealed);
@@ -343,60 +332,68 @@ export function lowFolders(home: string): string[] {
     .filter((d) => { try { return fs.statSync(d).isDirectory(); } catch { return false; } }).map((d) => spellings(d).at(-1)!).filter((d) => !d.startsWith('\\\\'));
 }
 
-const realOf = (p: string) => spellings(path.resolve(p)).at(-1)!;
-const same = (a: string, b: string) => realOf(a).toLowerCase() === realOf(b).toLowerCase();
-
 /**
  * Which project a session in `cwd` counts to, by a name that is equal for two sessions of one project: those may run at the
  * same time (Martin, 2026-12-28, docs/decisions.md). `project` is the folder Ledung has for it, which no session can
  * change; what git says in a folder can be forged there, so it can only take a folder out of that project, never put one
  * in another's. A folder counts to it in the project's own worktree, or in another one of the same repository when git's
  * two sides name each other. Any other folder, a repository of its own inside the project included, counts for itself.
+ * `folders`: other folders sessions may have written in.
  */
-export function projectOf(cwd: string, project: string | null | undefined): string {
-  const [root, top] = [realOf(cwd), realOf(project ?? cwd)];
-  return ofProject(root, top) ? `project ${top}` : `folder ${root}`;
+export function projectOf(cwd: string, project: string | null | undefined, folders: readonly string[] = []): string {
+  return nameOf(settled(cwd).real, settled(project ?? cwd).real, folders);
 }
 
-function ofProject(root: string, top: string): boolean {
-  if (same(root, top)) return true;
+const nameOf = (root: string, top: string, folders: readonly string[]) => (ofProject(root, top, [root, top, ...folders]) ? `project ${top}` : `folder ${root}`);
+
+/** Of real paths. */
+function ofProject(root: string, top: string, folders: readonly string[]): boolean {
+  if (sameText(root, top)) return true;
   const [here, there] = [gitAbove(root), gitAbove(top)];
   // A repository of its own that lost its HEAD, as a session can make it, is not the one above it.
-  if (here.passed !== there.passed && !(here.passed && there.passed && same(here.passed, there.passed))) return false;
-  if (!here.git || !there.git) return !here.git && !there.git && within(top, root);
-  if (same(path.dirname(here.git.link), path.dirname(there.git.link))) return true;
+  if (here.passed !== there.passed && !(here.passed && there.passed && sameText(here.passed, there.passed))) return false;
+  if (!here.git || !there.git) return !here.git && !there.git && insideText(top, root);
+  if (sameText(path.dirname(here.git.link), path.dirname(there.git.link))) return true;
   // Both sides: the project's own `.git` can be a session's as well, where it had none.
-  return same(here.git.shared, there.git.shared) && gitNamesBack(here.git) && gitNamesBack(there.git);
+  return sameText(here.git.shared, there.git.shared) && gitNamesBack(here.git, folders) && gitNamesBack(there.git, folders);
 }
 
-/**
- * A link on the way to one of these folders that is in a folder sessions work in: it would open what it leads to. A session
- * can't make one to where it can't write, as Windows refuses that, but can move one of the project's in a folder's place. Not where the person's whole home is in that folder, as no Vibe session works there.
- */
-export function plantedLink(ways: readonly string[], projects: readonly string[], home = os.homedir()): string | null {
-  const open = projects.filter((p) => !within(p, home));
-  return ways.flatMap((w) => linksTo(path.resolve(w))).find((l) => open.some((p) => within(p, path.dirname(l)))) ?? null;
+/** The real path of a folder a start is given. Throws when a session can have put a link on the way to it (linkOfSession), which would open what it leads to. */
+function givenFolder(p: string, folders: readonly string[]): string {
+  const { links, real } = settled(p);
+  const link = links.find((l) => linkOfSession(l, folders));
+  if (link) throw new Error(`${link} is a link to ${wayTo(link).end}, in a folder where sessions can write. A session could have put it there, to be let in where it leads. If it is yours, give Ledung the folder it leads to instead`);
+  return real;
 }
 
 /** Writes the launcher's plan for a session and gives its file, with the closed names that aren't there yet. */
 export function writeWindowsPlan(file: string, w: WindowsWalls): { missing: string[]; closed: string[]; open: string[]; low: string[] } {
-  const root = spellings(path.resolve(w.cwd)).at(-1)!;
+  const sessions = [...(w.folders?.all ?? []), w.dataDir];
+  // The project's folder may be a link, but one the person made. Each is looked up once, and stays that folder from here on.
+  const root = givenFolder(w.cwd, sessions);
   if (root.length > VIBE_PROJECT_MAX) throw new Error(`the path of the project folder has ${root.length} characters, and ${VIBE_PROJECT_MAX} is the most here, as Windows starts no program in a folder much deeper`);
-  // The project's folder may be a link, but one the person made. The first is that folder, by which the project is named.
-  const link = plantedLink([w.cwd, ...(w.folders?.own ?? []).filter((f, i) => i === 0 || within(f, root))], w.folders?.all ?? []);
-  if (link) throw new Error(`${link} is a link to ${realOf(link)}, in a folder where sessions can write. A session could have put it there, to be let in where it leads. If it is yours, give Ledung the folder it leads to instead`);
-  const ids = identities(w.dataDir, root, projectOf(root, w.project));
+  const moved = (what: string) => new Error(`${w.cwd} ${what} while the session was starting. A session could have done that, to be let in elsewhere. Start it again`);
+  if (!sameText(root, path.resolve(w.writes.open[0]!))) throw moved('came to lead to another folder');
+  // The first is the folder by which the project is named. An extra one matters when it has the session's.
+  const given = (w.folders?.own ?? []).filter((f, i) => i === 0 || insideText(settled(f).real, root)).map((f) => givenFolder(f, sessions));
+  if (w.folders && !given.some((f) => insideText(f, root))) throw moved("came to be outside the project's folders");
+  const ids = identities(w.dataDir, root, nameOf(root, w.project ? givenFolder(w.project, sessions) : root, sessions));
   const folder = vibeFolder(w.home);
   const writes = windowsWrites(w.writes, w.fixed);
   // In a folder that stopped answering meanwhile, a closed file that is there would read as missing.
   if (!folderFs.existsSync(root)) throw new Error(`${root} is not there, or does not answer`);
   const notes = path.dirname(w.stateFile);
   const appData = ['', 'Roaming', 'Local'].map((f) => path.join(w.commandsHome, 'AppData', f));
+  // A link a session left where Ledung has a folder of its own, in one that sessions write in: only that link is taken away.
+  const linked = (d: string) => wayTo(d).links.length > wayTo(path.dirname(d)).links.length;
+  for (const f of VIBE_SHARED) if (linked(path.join(folder, f))) fs.rmdirSync(path.join(folder, f));
   for (const d of [w.commandsHome, w.temp, notes, ...appData, own(w.dataDir, 'git')]) {
-    // Commands write in that home: Ledung would make its folders where a link they moved there leads. This takes the link away alone.
-    if (appData.includes(d) && fs.lstatSync(d, { throwIfNoEntry: false })?.isSymbolicLink()) fs.unlinkSync(d);
+    // Ledung would make its folders where the link leads.
+    if (appData.includes(d) && linked(d)) fs.rmdirSync(d);
     fs.mkdirSync(d, { recursive: true });
   }
+  // Another session of this folder may have moved one there right then.
+  if (appData.some(linked)) throw new Error(`a link was put in ${appData[0]} while the session was starting`);
   const closedOwn = [
     ...VIBE_CLOSED_FOLDERS.map((f) => empty(path.join(folder, f), true)), ...VIBE_CLOSED_FILES.map((f) => empty(path.join(folder, f), false)),
     path.join(folder, 'config.toml'), path.join(folder, 'hooks.toml'), empty(path.join(w.home, '.agents'), true),
@@ -418,7 +415,7 @@ export function writeWindowsPlan(file: string, w: WindowsWalls): { missing: stri
     // Ledung's own folders, and stop nobody but Vibe.
     'own-denied': [w.dataDir],
     'own-read': [own(w.dataDir, 'git'), ...w.readable.filter((p) => inData(p) || w.denied.some((d) => !d.includes('*') && within(d, p)))],
-    'own-here': [folder], 'own-state': fs.readdirSync(folder).filter((f) => VIBE_SIGN_IN.test(f)).map((f) => path.join(folder, f)), 'own-shared': VIBE_SHARED.map((f) => empty(path.join(folder, f), true)),
+    'own-here': [folder], 'own-state': fs.readdirSync(folder, { withFileTypes: true }).filter((f) => f.isFile() && VIBE_SIGN_IN.test(f.name)).map((f) => path.join(folder, f.name)), 'own-shared': VIBE_SHARED.map((f) => empty(path.join(folder, f), true)),
     'own-open': [w.commandsHome, w.temp], 'own-notes': [notes], 'own-closed': closedOwn,
   };
   const lines = Object.entries(plan);

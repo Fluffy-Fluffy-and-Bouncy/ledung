@@ -314,6 +314,13 @@ test("what counts as one project: Ledung's folder for it, and the worktrees of i
   claims('claims-a-worktree', (at) => fs.copyFileSync(path.join(beside, '.git'), path.join(at, '.git')));
   claims('claims-the-clone', (at) => put(path.join(at, '.git'), `gitdir: ${path.join(main, '.git')}\n`));
   claims('links-to-the-clone', (at) => fs.symlinkSync(path.join(main, '.git'), path.join(at, '.git'), 'junction'));
+  // An entry the clone still has of a worktree that is gone, which was in that folder: a link there leads to the folder.
+  claims('had-a-worktree', (at) => {
+    gitIn(main, 'worktree', 'add', '-q', path.join(at, 'w'), '-b', 'had');
+    fs.renameSync(path.join(at, 'w', '.git'), path.join(at, '.git'));
+    fs.rmSync(path.join(at, 'w'), { recursive: true });
+    fs.symlinkSync(at, path.join(at, 'w'), 'junction');
+  });
   claims('has-data-of-its-own', (at) => {
     put(path.join(at, 'data', 'HEAD'), 'ref: refs/heads/main\n');
     put(path.join(at, 'data', 'commondir'), path.join(main, '.git'));
@@ -794,7 +801,17 @@ test("git's files that one session plants open no other repository to the next: 
   fs.mkdirSync(inner); gitIn(inner, 'init', '-q');
   const linked = plain('is-a-link');
   fs.symlinkSync(v.data, path.join(linked, 'data'), 'junction');
+  // Data that still names a folder which was in the project and is gone: a worktree's entry, and data kept apart.
+  const [left, kept] = [plain('has-a-leftover'), path.join(base, 'kept-apart')];
+  gitIn(v.main, 'worktree', 'add', '-q', path.join(left, 'w'), '-b', 'left');
+  const leftover = fs.readFileSync(path.join(left, 'w', '.git'), 'utf8');
+  gitIn(base, 'init', '-q', `--separate-git-dir=${kept}`, path.join(left, 'apart'));
+  gitIn(base, `--git-dir=${kept}`, 'config', 'core.worktree', path.join(left, 'apart'));
+  for (const f of ['w', 'apart']) fs.rmSync(path.join(left, f), { recursive: true });
   const plants: [string, string, string, RegExp][] = [
+    // A link to a place in the project is one a session can make.
+    [left, '.git', `fs.symlinkSync(${J(left)},'w','junction');fs.writeFileSync('.git',${J(leftover)})`, /has-a-leftover[\\/]\.git says that .*victim[\\/]\.git[\\/]worktrees[\\/]w, and that does not name this folder/],
+    [left, '.git', `fs.symlinkSync(${J(left)},'apart','junction');fs.writeFileSync('.git',${J(`gitdir: ${kept}\n`)})`, /has-a-leftover[\\/]\.git says that .*kept-apart, and that does not name this folder/],
     [plain('names-data'), '.git', `fs.writeFileSync('.git',${J(`gitdir: ${v.data}\n`)})`, /names-data[\\/]\.git says that git's data of this folder is in .*victim[\\/]\.git, and that does not name this folder/],
     [plain('names-worktree'), '.git', `fs.writeFileSync('.git',${J(entry)})`, /names-worktree[\\/]\.git says that .*, and that does not name this folder/],
     // Of a submodule, whose data does name a folder: the other repository's.
@@ -839,6 +856,76 @@ test("git's data outside the project is opened where it names the project: a wor
   await assert.rejects(project({ cwd: apart, alone: 'data' }), /apart[\\/]\.git says that .*apart #1 data, and that does not name this folder/);
   gitIn(base, `--git-dir=${away}`, 'config', 'core.worktree', apart);
   data(await project({ cwd: apart, alone: 'data' }), away);
+  // Named by a link of the person's own, where no session works.
+  fs.symlinkSync(base, path.join(base, 'by-link'), 'junction');
+  gitIn(base, `--git-dir=${away}`, 'config', 'core.worktree', path.join(base, 'by-link', 'apart'));
+  data(await project({ cwd: apart, alone: 'data' }), away);
+});
+
+test("what a running session puts in the place of a folder while the next start looks opens nothing: git's data, the folder itself and one above it", WINDOWS, async () => {
+  const v = victim('swapped');
+  const before = v.now();
+  const outer = path.join(base, 'swaps');
+  fs.mkdirSync(outer);
+  fs.symlinkSync(v.main, path.join(outer, 'link'), 'junction');
+  const running = await project({ cwd: outer, alone: 'data' });
+  const session = await running.stays('running');
+  const home = path.join(base, 'person');
+  assert.deepEqual(running.inside(`t('made',()=>{for(const f of ['objects','refs/heads'])fs.mkdirSync('d/.git/'+f,{recursive:true});fs.writeFileSync('d/.git/HEAD','ref: refs/heads/main');fs.writeFileSync('.git','gitdir: d/.git')})`), { made: 'open' });
+  const looking = vibeWrites({ cwd: outer, home });
+  await new Promise((r) => setImmediate(r));
+  assert.deepEqual(running.inside("t('swapped',()=>{fs.renameSync('d','e');fs.renameSync('link','d')})"), { swapped: 'open' });
+  const { open } = await looking;
+  assert.equal(fs.realpathSync.native(path.join(outer, 'd', '.git')), v.data, 'premise: it leads there by now');
+  assert.deepEqual(open, [outer, path.join(outer, 'd', '.git')]);
+  await assert.rejects(project({ cwd: outer, alone: 'data' }), /swaps[\\/]\.git says that .*swapped[\\/]\.git, and that does not name this folder/);
+  // The folder it works in, or one above, between the look and the plan, and between the plan and its rules.
+  const elsewhere = path.dirname(path.dirname(put(path.join(base, 'swapped-to', 'inner', 'file'))));
+  const theirs = rules(path.join(elsewhere, 'inner'));
+  const mid = path.join(outer, 'mid');
+  const inner = path.join(mid, 'inner');
+  fs.symlinkSync(elsewhere, path.join(outer, 'other'), 'junction');
+  assert.deepEqual(running.inside("t('made',()=>{fs.unlinkSync('.git');fs.mkdirSync('mid/inner',{recursive:true})})"), { made: 'open' });
+  const folders = { own: [inner], all: [outer, inner] };
+  const next = await project({ cwd: inner, folders, alone: undefined });
+  const swap = (a: string, b: string) => assert.deepEqual(running.inside(`t('swapped',()=>{fs.renameSync('mid',${J(a)});fs.renameSync(${J(b)},'mid')})`), { swapped: 'open' });
+  swap('was', 'other');
+  await assert.rejects(applyWalls(next.exe, next.plan, next.id), /mid[\\/]inner leads to .*swapped-to[\\/]inner by now, which would be opened in its place/);
+  await releaseWalls(next.exe, next.plan, next.id);
+  await assert.rejects(next.write(), /mid is a link to .*swapped-to, in a folder where sessions can write/);
+  // Looked at while it led there, and a folder again when the plan is made.
+  const there = await vibeWrites({ cwd: inner, home });
+  swap('other', 'was');
+  const plan = (writes: typeof there, cwd = inner) => writeWindowsPlan(path.join(base, 'swapped.plan'), { dataDir, cwd, folders, writes, denied: [], home: path.join(dataDir, 'agents', 'vibe'), commandsHome: next.own('homes'), temp: next.own('temp'), stateFile: path.join(dataDir, 'agents', 'sessions', next.id, 'hook', 'hook.json'), readable: [process.execPath], fixed: [], low: [] });
+  assert.throws(() => plan(there), /came to lead to another folder while the session was starting/);
+  // Ledung gives the real path of a session's folder: one it got while an extra folder was a link.
+  assert.throws(() => plan(there, there.open[0]), /came to be outside the project's folders while the session was starting/);
+  assert.deepEqual(plan(await vibeWrites({ cwd: inner, home })).open, [inner], 'and is let in as it was');
+  session.child.kill('SIGKILL'); await session.gone;
+  await recoverWalls(dataDir);
+  assert.equal(rules(path.join(elsewhere, 'inner')), theirs);
+  assert.deepEqual(v.now(), before);
+});
+
+test("in a project that holds the person's home a link is taken for a session's where one can work, and for the person's beside the home", WINDOWS, async () => {
+  const elsewhere = path.dirname(put(path.join(base, 'beyond', 'file')));
+  const before = rules(elsewhere);
+  const work = path.join(base, 'work');
+  const inner = path.join(work, 'inner');
+  fs.mkdirSync(inner, { recursive: true });
+  fs.symlinkSync(elsewhere, path.join(work, 'link'), 'junction');
+  const at = (cwd: string) => project({ cwd, folders: { own: [cwd], all: [base, cwd] }, alone: 'data' });
+  assert.ok(path.relative(base, os.homedir()) === 'person', 'premise: the outer project holds the home');
+  await assert.rejects(at(base), /your whole home folder is in the project/);
+  assert.deepEqual((await at(inner)).made.open, [inner], 'premise');
+  const first = await project({ cwd: work, project: base, folders: { own: [base], all: [base, inner] }, alone: 'data' });
+  assert.deepEqual(first.inside("t('link',()=>{fs.rmdirSync('inner');fs.renameSync('link','inner')})", 'first'), { link: 'open' });
+  await assert.rejects(at(inner), /inner is a link to .*beyond, in a folder where sessions can write/);
+  assert.equal(rules(elsewhere), before);
+  // No session works in a folder that holds the home, so this one is the person's.
+  const own = path.join(base, 'beside-home');
+  fs.symlinkSync(elsewhere, own, 'junction');
+  assert.deepEqual((await at(own)).made.open, [elsewhere]);
 });
 
 test('a file a session makes for a submodule that is not checked out keeps its data closed at the next start', WINDOWS, async () => {
@@ -875,6 +962,19 @@ test("a link that a session put in the place of a folder opens nothing where it 
   const appData = path.join(first.own('homes'), 'AppData');
   assert.deepEqual(first.inside(`t('link',()=>{fs.renameSync(${J(appData)},${J(`${appData}2`)});fs.renameSync('two',${J(appData)})})`, 'first'), { link: 'open' });
   await at(outer, [outer]);
+  // One it makes itself, to a place in the project, which Node takes for a plain folder.
+  assert.deepEqual(first.inside(`t('link',()=>{fs.rmSync(${J(appData)},{recursive:true});fs.mkdirSync('home-of-it');fs.symlinkSync(${J(path.join(outer, 'home-of-it'))},${J(appData)},'junction')})`, 'first'), { link: 'open' });
+  assert.ok(!fs.lstatSync(appData).isSymbolicLink() && fs.realpathSync.native(appData) === path.join(outer, 'home-of-it'), 'premise');
+  await at(outer, [outer]);
+  assert.deepEqual(fs.readdirSync(path.join(outer, 'home-of-it')), []);
+  assert.equal(fs.realpathSync.native(appData), path.join(path.dirname(appData), 'AppData'));
+  // Vibe's own folder for its logs, which every session writes in.
+  const logs = path.join(dataDir, 'agents', 'vibe', '.vibe', 'logs');
+  assert.deepEqual(first.inside(`t('link',()=>{fs.renameSync(${J(logs)},'logs-of-it');fs.symlinkSync(${J(path.join(outer, 'home-of-it'))},${J(logs)},'junction')})`, 'first'), { link: 'open' });
+  assert.deepEqual((await at(outer, [outer])).inside(`t('log',()=>fs.writeFileSync(${J(path.join(logs, 'a'))},'x'))`, 'next'), { log: 'open' });
+  assert.deepEqual(fs.readdirSync(path.join(outer, 'home-of-it')), []);
+  assert.deepEqual(first.inside("t('link',()=>{fs.mkdirSync('new');fs.renameSync('inner','was');fs.symlinkSync('new','inner','junction')})", 'first'), { link: 'open' });
+  await assert.rejects(at(inner, [inner]), /inner is a link to .*outer[\\/]new, in a folder where sessions can write/);
   assert.deepEqual(fs.readdirSync(elsewhere), ['file']);
   assert.ok(fs.lstatSync(path.join(appData, 'Roaming')).isDirectory() && !fs.lstatSync(appData).isSymbolicLink());
 });

@@ -410,7 +410,7 @@ export interface SessionOptions {
    */
   codex?: { settings: () => CodexSettings; lockedFolders: () => string[] } | null;
   /** Mistral Vibe's settings and the locked folders its sessions are kept from (issue #844), as `codex`; none: no such session. */
-  vibe?: { settings: () => VibeSettings; lockedFolders: () => string[]; /** The project's folder as Ledung has it; the session's own can be another. */ projectFolder?: () => string | null; /** The project's folders and those of all projects (plantedLink in vibe-windows.ts). */ folders?: () => { own: string[]; all: string[] }; /** The programs the config names by a full path. */ programs?: () => string[]; /** The files that say what other sessions of the project run. */ settingsFiles?: () => string[]; /** The shell for commands on Windows ("windowsShell"). */ shell?: () => 'bash' | 'powershell' } | null;
+  vibe?: { settings: () => VibeSettings; lockedFolders: () => string[]; /** The project's folder as Ledung has it; the session's own can be another. */ projectFolder?: () => string | null; /** The project's folders and those of all projects (linkOfSession in vibe-way.ts). */ folders?: () => { own: string[]; all: string[] }; /** The programs the config names by a full path. */ programs?: () => string[]; /** The files that say what other sessions of the project run. */ settingsFiles?: () => string[]; /** The shell for commands on Windows ("windowsShell"). */ shell?: () => 'bash' | 'powershell' } | null;
   /** The browser in the side panel (issue #749); null or left out: no browser tools (lockdown at launch, the Helper). */
   browser?: Omit<BrowserHandlers, 'session'> | null;
   /**
@@ -2140,7 +2140,7 @@ export class Session {
     const home = vibeHome(settings, dataDir);
     if (vibeFolder(home).length > VIBE_HOME_MAX) throw new Error(`${agent.name}'s home folder ${home} has too long a path: its own files in there would pass the 260 characters Windows takes. Give it a shorter one, for example "vibe": {"home": "C:\\\\vibe-home"}.`);
     const bounds = (e: Error) => new Error(`Ledung can't keep this ${agent.name} session in bounds here, because ${e.message}, so it did not start.`);
-    const writes = await vibeWrites({ cwd: this.runner.cwd, named: this.vibe?.settingsFiles?.() }).catch((e: Error) => { throw bounds(e); });
+    const writes = await vibeWrites({ cwd: this.runner.cwd, named: this.vibe?.settingsFiles?.(), folders: [...(this.vibe?.folders?.().all ?? []), dataDir] }).catch((e: Error) => { throw bounds(e); });
     const [exe, shell] = await Promise.all([wallsProgram(dataDir), vibeShell(dataDir, this.vibe?.shell?.() ?? 'bash')]).catch((e: Error) => { throw bounds(e); });
     const hookCommand = vibeWindowsHook(shell.kind, process.execPath, vibeHookEntry());
     writeVibeHome(home, hookCommand);

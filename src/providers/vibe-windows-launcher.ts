@@ -79,6 +79,30 @@ static class Walls {
   static bool IsLink(FIND e) { return (e.Attr & 0x400) != 0 && (e.i & 0x20000000) != 0; }
   static bool IsFolder(string p) { var a = GetFileAttributes(Long(p)); return a != 0xFFFFFFFF && (a & 0x10) != 0; }
 
+  /**
+   * Keeps a file or folder in its place while it is opened: until the handle is closed Windows lets nobody rename, delete or
+   * replace it, nor a folder above it. Throws when a link is there by now, or with 'whole' anywhere on the way, as a session
+   * can put one there after Ledung looked. Zero when nothing is there. Without 'opens' a link is kept as it is, and a file
+   * that another program has for itself is only kept from moving with a folder above it.
+   */
+  static IntPtr Hold(string p, bool whole, bool opens = true) {
+    for (var since = Stopwatch.StartNew(); ; Thread.Sleep(50)) {
+      var h = CreateFile(Long(p), 1, 3, IntPtr.Zero, 3, 0x02200000, IntPtr.Zero); int e = Marshal.GetLastWin32Error();
+      if (h.ToInt64() == -1) {
+        if (e == 2 || e == 3) return IntPtr.Zero;
+        // In use by a program that may delete it, as one that git is just replacing.
+        if (e == 32 && since.ElapsedMilliseconds < (opens ? 5000 : 500)) continue;
+        if (!opens) { h = CreateFile(Long(p), 0x80, 7, IntPtr.Zero, 3, 0x02200000, IntPtr.Zero); return h.ToInt64() == -1 ? IntPtr.Zero : h; }
+        throw new Win32Exception(e, p + ": " + new Win32Exception(e).Message);
+      }
+      try {
+        if (opens && IsLink(p)) throw new Exception(p + " is a link to another place, which would be opened with it");
+        var s = new StringBuilder(33000); uint n = whole ? GetFinalPathNameByHandle(h, s, 33000, 0) : 0; var at = s.ToString().Replace(@"\\?\", "");
+        if (whole && (n == 0 || n >= 33000 || !at.TrimEnd('\\').Equals(p.TrimEnd('\\'), StringComparison.OrdinalIgnoreCase))) throw new Exception(p + " leads to " + at + " by now, which would be opened in its place");
+        return h;
+      } catch { CloseHandle(h); throw; }
+    }
+  }
   /** A link itself, not what it leads to. */
   static T AtLink<T>(string p, uint access, Func<IntPtr, T> f) {
     var h = CreateFile(Long(p), access, 7, IntPtr.Zero, 3, 0x02200000, IntPtr.Zero); if (h.ToInt64() == -1) throw new Win32Exception(Marshal.GetLastWin32Error(), p + ": " + new Win32Exception(Marshal.GetLastWin32Error()).Message);
@@ -128,8 +152,11 @@ static class Walls {
   static bool Inherited(string ace) { return ace.Split(';')[1].Contains("ID"); }
   static bool Denies(string ace) { return ace.StartsWith("(D;") || ace.StartsWith("(XD;") || ace.StartsWith("(OD;"); }
   static string SidOf(string ace) { var f = ace.Trim('(', ')').Split(';'); return f.Length > 5 ? f[5] : ""; }
+  /** What is read from a path and written to it is then of one file: one put in its place meanwhile would get the other's rules. */
+  static void Kept(string p, Action f) { var h = Hold(p, false, false); try { f(); } finally { if (h != IntPtr.Zero) CloseHandle(h); } }
   /** Takes rules off a path, puts others on and sets its label (null: as it is), and writes only what that changes. */
-  static void Change(string p, IEnumerable<string> put, Func<string, bool> drop, string label) {
+  static void Change(string p, IEnumerable<string> put, Func<string, bool> drop, string label) { Kept(p, () => ChangeKept(p, put, drop, label)); }
+  static void ChangeKept(string p, IEnumerable<string> put, Func<string, bool> drop, string label) {
     string head; var now = Aces(Read(p, 4), out head); var aces = put.ToList();
     var rest = now.Where(a => Inherited(a) || !(drop != null && drop(a) || aces.Any(b => Same(a, b)))).ToList(); string rules = null;
     if (now.Any(a => !Inherited(a) && drop != null && drop(a)) || !aces.All(b => now.Any(a => !Inherited(a) && Same(a, b)))) {
@@ -271,9 +298,10 @@ static class Walls {
         try { foreach (var p in Now(f[n - 2], f[n - 1])) { if (!at.ContainsKey(p)) at[p] = new List<string>(); at[p].Add(l); } } catch { left.Add(l); }
       }
       // Git's folder of a clone whose own session ends, with one in a worktree still there: only new names again, and first.
-      foreach (var h in others.SelectMany(r => r.Here).Where(h => Around(h) && !others.Any(r => r.Around(h))).Distinct(StringComparer.OrdinalIgnoreCase)) try { if (There(h)) Change(h, new string[0], null, LOW_HERE); } catch { }
+      foreach (var h in others.SelectMany(r => r.Here).Where(h => Around(h) && !others.Any(r => r.Around(h))).Distinct(StringComparer.OrdinalIgnoreCase)) try { var held = Hold(h, true); if (held != IntPtr.Zero) try { Change(h, new string[0], null, LOW_HERE); } finally { CloseHandle(held); } } catch { }
       var back = new List<string>();
-      foreach (var p in at.Keys) try {
+      // Each is kept in its place meanwhile: what is found of it says what to do with it.
+      foreach (var p in at.Keys) try { Kept(p, () => {
         // The label it had, whether the owner's rule was there before, its number and the path. Another folder may be in its place by now.
         string head; var o = at[p].Where(l => l.StartsWith("open\t")).Select(l => l.Split('\t')).FirstOrDefault();
         if (o != null && !Aces(Read(p, 4), out head).Any(a => !Inherited(a) && SidOf(a) == common)) o = null;
@@ -288,14 +316,14 @@ static class Walls {
         Change(p, new string[0], a => ours(a) || o != null && (SidOf(a) == common || others.Any(r => SidOf(a) == r.Sid && Same(a, RuleOf("foreign", p, r.Sid))) || o[2] == "-" && IsOwners(a) && !others.Any(r => r.Owns(p, a))), o == null ? null : o[1] == "-" ? "" : o[1]);
         // Windows changes what is in a folder before the folder itself: one without our rules can still have files with them,
         // from a start that was cut off. Written again as it is, it gives them its own; one this user can't write never gave them any.
-        if (!Whole && clean && IsFolder(p) && !IsLink(p)) try { Write(p, Read(p, 4), Label(p)); } catch (Win32Exception e) { if (e.NativeErrorCode != 5) throw; }
-        if (o == null) continue; back.Add(p);
+        if (!Whole && clean && IsFolder(p) && !IsLink(p)) try { Kept(p, () => Write(p, Read(p, 4), Label(p))); } catch (Win32Exception e) { if (e.NativeErrorCode != 5) throw; }
+        if (o == null) return; back.Add(p);
         // Also those on files in here that have rules of their own; not in a folder the other session writes in itself.
         foreach (var r in others.Where(r => !r.Roots().Any(m => Within(p, m)))) foreach (var x in r.Paths.Select(x => x.Split('\t')).Where(x => Within(x[1], p) && !r.Roots().Any(m => Within(x[1], m))))
           foreach (var q in Now(x[0], x[1])) Change(q, new string[0], a => SidOf(a) == r.Sid && Same(a, RuleOf("foreign", q, r.Sid)), null);
         // A file made straight in a folder whose label isn't for what is in it has that label as its own, as git's new packed-refs.
         if (here) foreach (var f in new DirectoryInfo(p).GetFiles()) if (!IsLink(f.FullName) && Label(f.FullName) == LOW_HERE && !others.Any(r => r.Roots().Contains(f.FullName, StringComparer.OrdinalIgnoreCase))) Write(f.FullName, null, "");
-      } catch { foreach (var l in at[p]) left.Add(l); }
+      }); } catch { foreach (var l in at[p]) left.Add(l); }
       // The owner's rules last: one stays as long as another session has a rule on the same path, and is that one's to take off.
       foreach (var p in at.Keys) foreach (var l in at[p].Where(l => l.StartsWith("owner\t")).ToList()) try {
         var f = l.Split('\t'); var by = User(p, others);
@@ -305,6 +333,8 @@ static class Walls {
       foreach (var r in others) foreach (var x in r.Owned.Select(x => x.Split('\t')).Where(x => back.Any(b => Within(x[2], b))).ToList()) try {
         foreach (var q in Now(x[1], x[2])) if (User(q, others) == null) Change(q, new string[0], a => Same(a, x[0]), null);
       } catch { /* Its own end tries again. */ }
+      // A folder that was moved right then has its rules still: written down for the next time.
+      foreach (var x in Opened) try { var f = x.Split('\t'); string first; if (DiskThere(f[3]) && Now(f[2], f[3]).Any(q => Aces(Read(q, 4), out first).Any(a => !Inherited(a) && (SidOf(a) == Sid || SidOf(a) == common && !others.Any(r => r.Roots().Contains(q, StringComparer.OrdinalIgnoreCase)))))) left.Add("open\t" + x); } catch { left.Add("open\t" + x); }
       if (left.Count == 0) { try { Directory.Delete(Dir, true); } catch { } return true; }
       Paths = left.Where(l => l.StartsWith("path\t")).Select(l => l.Substring(5)).ToList(); Opened = left.Where(l => l.StartsWith("open\t")).Select(l => l.Substring(5)).ToList(); Owned = left.Where(l => l.StartsWith("owner\t")).Select(l => l.Substring(6)).ToList(); Shared = left.Where(l => l.StartsWith("shared\t")).Select(l => l.Substring(7)).ToList(); Save(); return false;
     }
@@ -373,7 +403,7 @@ static class Walls {
       foreach (var o in p.Of("open").Concat(p.Of("openhere")).Concat(p.Of("denied"))) if (GetDriveType(o.Substring(0, 3)) == 4) throw new Exception(o + " is on another computer, where rules set here stop nothing");
       var known = Records(rules).SelectMany(r => r.Roots()).ToList();
       foreach (var o in p.Of("open").Concat(p.Of("openhere"))) {
-        if (IsLink(o)) throw new Exception(o + " is a link to another place, which would be opened with it");
+        var held = Hold(o, true); if (held != IntPtr.Zero) CloseHandle(held);
         if (o[1] != ':' || !TakesRules(o)) throw new Exception(o + " is on a disk without access rules (it is not NTFS), so nothing can be closed there");
         // Taken for how the person had it, another Ledung's rules would be put back here for good once both have ended.
         if (There(o) && !known.Contains(o, StringComparer.OrdinalIgnoreCase) && (Label(o) == LOW || Label(o) == LOW_HERE) && (Has(o, OWNER) || Has(o, OWNER_HERE)))
@@ -393,9 +423,11 @@ static class Walls {
         // Nor is an owner's rule the person's that another session put there.
         rec.Opened.Add((was != null ? was[0] + "\t" + was[1] : (l == "" ? "-" : l) + "\t" + ((Has(o, OWNER) || Has(o, OWNER_HERE)) && !others.Any(r => r.Owns(o, null)) ? "+" : "-")) + "\t" + Id(o) + "\t" + o);
       }
+      // One that isn't there now isn't written down, so it is not opened either when it comes back meanwhile.
+      p.Ops.RemoveAll(o => (o[0] == "open" || o[0] == "openhere") && !rec.Roots().Contains(o[1], StringComparer.OrdinalIgnoreCase));
       rec.Here.AddRange(p.Of("openhere").Where(o => !rec.Here.Contains(o, StringComparer.OrdinalIgnoreCase)));
       var mine = rec.Roots().ToList(); var roots = new HashSet<string>(mine.Concat(others.SelectMany(r => r.Roots())), StringComparer.OrdinalIgnoreCase);
-      var foreign = new List<string>(); var set = new Changes(); List<string> apart = null;
+      var foreign = new List<string>(); var set = new Changes(p.Of("open").Concat(p.Of("openhere")).Concat(others.SelectMany(r => r.Here))); List<string> apart = null;
       foreach (var r in others) {
         // Another project's session writes in its own folder only, and this one not there; in a folder inside its own it may.
         foreach (var at in r.Roots()) if (!mine.Any(m => Within(at, m))) foreign.Add(at);
@@ -453,11 +485,16 @@ static class Walls {
       else if (GetVolumeInformation(d, null, 0, out a, out b, out flags, format, 64) && (flags & 0x80008) == 0) yield return "disk\t" + d + "\t" + format;
     }
   }
-  /** What is to change, by path. The folders that get a label go last. */
+  /** What is to change, by path. The folders that get a label go last. 'real': those that must be reached through no link at all. */
   class Changes {
+    readonly HashSet<string> real; public Changes(IEnumerable<string> real) { this.real = new HashSet<string>(real, StringComparer.OrdinalIgnoreCase); }
     readonly List<string> order = new List<string>(); readonly Dictionary<string, List<string>> aces = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase); readonly Dictionary<string, string> labels = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
     public void Add(string p, string label, params string[] a) { if (!aces.ContainsKey(p)) { order.Add(p); aces[p] = new List<string>(); } aces[p].AddRange(a.Where(x => x != null)); if (label != null) labels[p] = label; }
-    public void Do() { foreach (var p in order.OrderBy(o => labels.ContainsKey(o))) if (There(p)) Change(p, aces[p].Distinct(), null, labels.ContainsKey(p) ? labels[p] : null); }
+    public void Do() { foreach (var p in order.OrderBy(o => labels.ContainsKey(o))) if (There(p)) {
+      // Opened only as the file or folder it was when Ledung looked, and kept that while the rules go on.
+      bool opens = labels.ContainsKey(p) && (labels[p] == LOW || labels[p] == LOW_HERE); var held = opens ? Hold(p, real.Contains(p)) : IntPtr.Zero; if (opens && held == IntPtr.Zero) continue;
+      try { Change(p, aces[p].Distinct(), null, labels.ContainsKey(p) ? labels[p] : null); } finally { if (opens) CloseHandle(held); }
+    } }
   }
   static void Open(Changes set, string o, string sid, string common, bool all, bool around = false) {
     Func<string, string> f = a => all ? a : a.Replace(";OICI;", ";;");
