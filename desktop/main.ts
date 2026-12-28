@@ -25,7 +25,7 @@ import { FindSession, type FindRequest } from './find.ts';
 import { findKey, zoomed, zoomKey, type FindKey } from './keys.ts';
 import { APP_ID, installedVersion, readMadeConfig, readStartUpdate, reloadRestarts, restartBrings, START_HIDDEN_FILE, START_UPDATE_FILE, updateAtStart, WRITE_SHORTCUT_ARG } from './made.ts';
 import { menuTemplate, type PageCommand } from './menu.ts';
-import { mayUse, pageOwner } from './permissions.ts';
+import { mayUse } from './permissions.ts';
 import { restartCommand, runStart, startCommand, startEnv } from './start.ts';
 import { WindowList } from './windows.ts';
 
@@ -332,17 +332,10 @@ async function startIfStopped(): Promise<void> {
 
 /** The linked computers' pages (https origins), as the attached Ledung last told (#872); none until it has. */
 let linkedPages: string[] = [];
-let exercised872 = false;
 
 /** What a page may use without asking: desktop/permissions.ts. */
 function allowed(permission: string, url: string | undefined): boolean {
-  const origins = { own: ownOrigin, linked: linkedPages };
-  const ok = mayUse(permission, url, origins);
-  if (ok && !exercised872 && pageOwner(url, origins) === 'linked') {
-    exercised872 = true;
-    exercised("EXERCISED #872 a linked computer's tab may write to the clipboard");
-  }
-  return ok;
+  return mayUse(permission, url, { own: ownOrigin, linked: linkedPages });
 }
 
 function limitPermissions(ses: Session): void {
