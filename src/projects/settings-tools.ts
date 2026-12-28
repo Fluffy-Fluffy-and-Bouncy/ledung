@@ -76,7 +76,7 @@ export function applyPatch(config: ProjectConfig, patch: SettingsPatch): Record<
   put('managerEffort', patch.managerEffort, false);
   put('model', patch.model, false);
   put('managerModel', patch.managerModel, false);
-  // Ask is the default, so it is stored as nothing, as the page does (issue #816).
+  // Ask is what a stored project with no mode is in, so it is stored as nothing (issues #816, #859).
   put('permissionMode', patch.permissionMode, patch.permissionMode === 'default');
   put('workflow', patch.workflow, false);
   put('questionTiers', patch.questionTiers, patch.questionTiers?.length === 0);
@@ -163,8 +163,8 @@ export function modeProblem(patch: { permissionMode?: unknown }): string | null 
 /** The fields a patch changes, by name, for the tool's answer. */
 export function changedFields(before: ProjectConfig, after: ProjectConfig): string[] {
   const keys = ['managerGrant', 'workflow', 'questionTiers', 'sensitive', 'devShipCommand', 'tickets', 'publishUsageName', 'usageRepo', 'effort', 'managerEffort', 'model', 'managerModel', 'permissionMode'] as const;
-  // publishUsageName: a stored false is the same as none.
-  const value = (c: ProjectConfig, k: typeof keys[number]) => JSON.stringify(k === 'publishUsageName' ? c[k] === true : c[k] ?? null);
+  // publishUsageName: a stored false is the same as none. permissionMode: a stored Ask, which the page writes, is too.
+  const value = (c: ProjectConfig, k: typeof keys[number]) => JSON.stringify(k === 'publishUsageName' ? c[k] === true : k === 'permissionMode' ? c[k] ?? 'default' : c[k] ?? null);
   return keys.filter((k) => value(before, k) !== value(after, k));
 }
 

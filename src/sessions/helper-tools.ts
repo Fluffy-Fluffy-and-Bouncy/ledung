@@ -63,7 +63,7 @@ const projectFields = {
   name: z.string().min(1).describe('The project name: letters, digits, spaces, ".", "_" or "-", starting with a letter or digit.'),
   model: z.string().min(1).optional().describe('Default model for its sessions: opus, sonnet, haiku or a full name.'),
   effort: z.string().min(1).optional().describe(`Default effort for its sessions: ${EFFORT_LEVELS.join(', ')}. Left out: Claude Code's own default.`),
-  permission_mode: z.enum(PERMISSION_MODES as [PermissionMode, ...PermissionMode[]]).optional().describe('Permission mode for its new sessions: plan, default (Ask), acceptEdits or auto.'),
+  permission_mode: z.enum(PERMISSION_MODES as [PermissionMode, ...PermissionMode[]]).optional().describe('The permission mode its manager and sessions start in: plan, default (Ask), acceptEdits or auto. Left out: auto.'),
   manager_grant: z.string().min(1).optional().describe('What its manager may decide on its own.'),
   account: z.string().min(1).optional().describe("The Claude account for its manager and sessions, as added in Ledung; default: the computer's own login."),
   lockdown: z.enum(['off', 'A', 'B']).optional().describe('Lockdown: A walls it off from other projects\' managers and from you; B also closes its way out (not on Windows). Default off.'),

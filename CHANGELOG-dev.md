@@ -9,6 +9,10 @@ together, are in [CHANGELOG.md](CHANGELOG.md). Online: https://projectledung.com
 ([docs/changes/README.md](docs/changes/README.md)); `npm run publish:dev` and `npm run publish:public` fold them in
 here under the version they publish, and push the result to main.
 
+## v8.12 — 2026-12-28 20:14 CET
+- New projects now start in Auto instead of Ask, from Add project, a manager or the Ledung Helper; pick another mode when you add one, or change it in its settings. Projects you already have keep their mode (#859)
+- The approval for a new project a manager or the Ledung Helper makes says which permission mode it starts in, and managers see every project's mode in their project list (#859)
+
 ## v8.11 — 2026-12-27 19:20 CET
 - Windows: a program Ledung starts, such as git, no longer seems to hang after it has finished because a file helper started at the same moment holds its output open (#854)
 

@@ -312,7 +312,7 @@ async function partThree(b: any, page: Page): Promise<void> {
   await tab.goto(`${page.origin}/#/ps/Demo%20project/general`);
   await settle();
   for (const [field, text] of ([['Claude account', "Ledung default: this computer's own login"], ['Model', "Ledung default: the project's Claude settings, else Claude Code's"],
-    ['Model for its manager', 'Ledung default: the same as its sessions'], ['Permissions for new sessions', 'Ledung default: Ask']] as [string, string][])) {
+    ['Model for its manager', 'Ledung default: the same as its sessions']] as [string, string][])) {
     check(await lineOf(tab, field).innerText() === text, `${field}: "${text}"`, await lineOf(tab, field).innerText());
   }
   check(await saveBar(tab).count() === 0, 'no Save bar while nothing is changed');
@@ -332,12 +332,13 @@ async function partThree(b: any, page: Page): Promise<void> {
   check((await project()).model === 'haiku' && (await project()).permissionMode === 'plan', 'Save saved both', JSON.stringify({ model: (await project()).model, mode: (await project()).permissionMode }));
   await tab.reload();
   await settle(1200);
-  check((await lineOf(tab, 'Permissions for new sessions').innerText()).startsWith('Overrides Ledung (Ask)'), 'after a reload: Overrides Ledung (Ask)');
-  await lineOf(tab, 'Permissions for new sessions').getByRole('button', { name: 'Reset' }).click();
+  // A project's mode is its own, with no Ledung default to follow (issue #859): set back to Ask by hand.
+  check(await control(tab, 'Permissions for new sessions').inputValue() === 'plan', 'after a reload: Plan');
+  await control(tab, 'Permissions for new sessions').selectOption('default');
   await lineOf(tab, 'Model').getByRole('button', { name: 'Reset' }).click();
   await saveBar(tab).getByRole('button', { name: 'Save' }).click();
   await settle();
-  check((await project()).model === null && (await project()).permissionMode === null, 'Reset and Save: the project follows Ledung again');
+  check((await project()).model === null && (await project()).permissionMode === 'default', 'Reset and Save: the model follows Ledung again, the mode is Ask');
 
   // One Save for the whole tab: a change in General and one on the Message board, kept while moving between groups.
   await control(tab, 'Model for its manager').fill('opus');

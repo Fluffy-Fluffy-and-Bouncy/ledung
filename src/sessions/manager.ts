@@ -60,6 +60,7 @@ import {
   effortLevel,
   unknownEffort,
   type EffortLevel,
+  NEW_PROJECT_MODE,
   PRIORITIES,
   type MachineInfo,
   type McpServerInfo,
@@ -3479,6 +3480,11 @@ export class SessionManager {
     if (config?.runner === 'local' && config.agent === undefined && this.codexOnly()) {
       config = { ...config, agent: 'codex' };
     }
+    // The page, managers and the Ledung Helper all make a project here, so its mode is stored from the start (issue
+    // #859): one with none stored is from before that, or copied from the config file, and starts in Ask.
+    if (config && config.permissionMode === undefined) {
+      config = { ...config, permissionMode: NEW_PROJECT_MODE };
+    }
     this.checkAccount(config);
     this.checkProfiles(config);
     this.checkWorkflow(config, undefined);
@@ -4989,7 +4995,9 @@ export class SessionManager {
     const info = this.store.createSession({
       id: randomUUID(), project: project.name, runner: project.runner, role,
       title: opts.title?.trim() || managerName || (role === 'manager' ? `Manager: ${project.name}` : 'New session'),
-      parentId: opts.parentId ?? null, permissionMode: opts.permissionMode ?? project.permissionMode ?? 'default',
+      parentId: opts.parentId ?? null,
+      // An agent without permission modes asks everything, whatever its project's mode (as a chat's; issue #859).
+      permissionMode: can.permissionModes ? opts.permissionMode ?? project.permissionMode ?? 'default' : 'default',
       requestedModel: opts.model?.trim() || null, requestedEffort: effort, profile, workDir, provider,
     });
     if (project.account) this.store.updateSession(info.id, { account: project.account });

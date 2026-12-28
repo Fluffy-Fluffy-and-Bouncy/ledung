@@ -53,6 +53,11 @@ export type PermissionMode =
   | 'plan';
 
 export const PERMISSION_MODES: readonly PermissionMode[] = ['default', 'acceptEdits', 'auto', 'plan'];
+/**
+ * The mode a new project starts in when none is picked (issue #859; Martin, 2026-12-28). It is stored when the project
+ * is made: a project with none stored is from before that, and stays in Ask.
+ */
+export const NEW_PROJECT_MODE: PermissionMode = 'auto';
 
 export type SessionRole = 'session' | 'manager';
 

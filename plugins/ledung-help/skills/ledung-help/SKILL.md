@@ -32,7 +32,7 @@ Ledung runs several Claude Code sessions on the person's own computer and shows 
 
 - **Models**: **Opus** thinks deepest and costs most of the plan's usage; **Sonnet** is a strong everyday choice; **Haiku** is quick and light, good for simple work. A project's sessions use its model unless the manager picks another per session.
 - **Effort**: how much reasoning a session puts into each reply (low, medium, high, xhigh, max); left out, Claude Code's own default. Higher is slower and uses more.
-- **Permission modes** for new sessions: **Ask** (every action that needs permission asks), **Accept edits** (file edits go through, commands still ask), **Auto** (routine actions are approved automatically, the rest asks), **Plan** (read-only: plans, changes nothing). Whatever the mode, the **sensitive list** always reaches the person.
+- **Permission modes** for new sessions: **Ask** (every action that needs permission asks), **Accept edits** (file edits go through, commands still ask), **Auto** (routine actions are approved automatically, the rest asks), **Plan** (read-only: plans, changes nothing). A new project starts in **Auto** unless another is picked. Whatever the mode, the **sensitive list** always reaches the person.
 
 ## What reaches the person: approvals, the sensitive list and grants
 

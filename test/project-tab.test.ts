@@ -88,15 +88,17 @@ test('each field with a Ledung default says so, or that it overrides it; Reset i
   assert.equal(inherit({}, 'x').follows, true);
   assert.equal(inherit({ session: {} }, 'x').follows, true);
   assert.equal(inherit({ session: { off: ['review'] } }, 'x').follows, false);
-  // Account, model, manager model, permission mode, skills and both profiles: Reset puts back what a new project has.
-  assert.deepEqual(Object.keys(RESET).sort(), ['account', 'managerModel', 'managerProfile', 'model', 'permissionMode', 'sessionProfile', 'skills']);
+  // Account, model, manager model, skills and both profiles: Reset puts back what a new project has. The permission mode
+  // follows no default: a new project has one of its own, Auto, and an older one with none is in Ask (issue #859).
+  assert.deepEqual(Object.keys(RESET).sort(), ['account', 'managerModel', 'managerProfile', 'model', 'sessionProfile', 'skills']);
   const fresh = emptySettings();
   for (const [k, v] of Object.entries(RESET)) assert.deepEqual(v, fresh[k as keyof Settings], k);
   // A reset field is left out of what Save sends, so the project follows Ledung again.
   const own = settingsOf(project({ model: 'sonnet', permissionMode: 'plan', account: 'Work', profiles: { manager: 'lean', session: null } }));
   const reset = { ...own, ...RESET } as Settings;
   const sent = toApi(reset, project());
-  for (const k of ['model', 'managerModel', 'permissionMode', 'account', 'profiles', 'skills']) assert.equal(k in sent, false, k);
+  for (const k of ['model', 'managerModel', 'account', 'profiles', 'skills']) assert.equal(k in sent, false, k);
+  assert.equal((sent as { permissionMode?: string }).permissionMode, 'plan', 'its mode is its own, sent as it is');
 });
 
 test("the profile defaults are the config's for the project's workflow, else this computer's, else full", () => {
