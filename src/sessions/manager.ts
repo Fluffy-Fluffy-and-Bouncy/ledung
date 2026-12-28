@@ -251,7 +251,6 @@ export function resumedState(info: SessionInfo): {
 let exercised425 = false;
 let exercised96 = false;
 let exercised160 = false;
-let exercised859 = false;
 
 /** How long the sidebar's read of which projects have a flow waits for one project (a container's docker exec). */
 const WORKFLOWS_READ_MS = 5000;
@@ -3482,10 +3481,6 @@ export class SessionManager {
     // #859): one with none stored is from before that, or copied from the config file, and starts in Ask.
     if (config && config.permissionMode === undefined) {
       config = { ...config, permissionMode: NEW_PROJECT_MODE };
-      if (!exercised859) {
-        exercised859 = true;
-        exercisedLine('EXERCISED #859 a new project given no permission mode stored in Auto');
-      }
     }
     this.checkAccount(config);
     this.checkProfiles(config);
