@@ -476,6 +476,22 @@ test("the chats' name colour needs the sign-in and Ledung's own origin, like a p
   assert.equal(JSON.parse(none.body).colour, null);
 });
 
+test("the model for chats needs the sign-in and Ledung's own origin (issue #868)", async () => {
+  const p = '/api/chats-model';
+  const body = JSON.stringify({ model: 'opus' });
+  const signedIn = { cookie: COOKIE, origin: ORIGIN, 'content-type': 'application/json' };
+  const now = async () => JSON.parse((await request({ path: '/api/chats', headers: { cookie: COOKIE } })).body).model;
+  assert.equal((await request({ method: 'POST', path: p, body })).status, 401);
+  assert.equal((await request({ method: 'POST', path: p, headers: { cookie: COOKIE }, body })).status, 403);
+  assert.equal((await request({ method: 'POST', path: p, headers: { cookie: COOKIE, origin: 'https://evil.example' }, body })).status, 403);
+  assert.equal((await request({ method: 'POST', path: p, headers: signedIn, body: JSON.stringify({ model: '--settings x' }) })).status, 400);
+  assert.equal(await now(), null, 'none of them changed it');
+  assert.equal((await request({ method: 'POST', path: p, headers: signedIn, body })).status, 200);
+  assert.equal(await now(), 'opus', "returned in the chats' settings");
+  assert.equal((await request({ method: 'POST', path: p, headers: signedIn, body: JSON.stringify({ model: null }) })).status, 200);
+  assert.equal(await now(), null);
+});
+
 test("renaming a session needs the sign-in and Ledung's own origin, like every change (issue #223)", async () => {
   const p = '/api/sessions/s2/rename';
   const body = JSON.stringify({ title: 'Renamed' });

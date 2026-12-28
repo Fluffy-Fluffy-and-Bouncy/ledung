@@ -31,7 +31,8 @@ export function NewChatView({ chats, profiles, accounts, defaultAccount, codex =
   const onCodex = agent === 'codex' && !!codex?.enabled;
   const [folder, setFolder] = useState<string | null>(null);
   const [browsing, setBrowsing] = useState(false);
-  const [model, setModel] = useState('');
+  // null: Settings' "Model for chats", followed while untouched; "": Claude Code's own default (issue #868).
+  const [model, setModel] = useState<string | null>(null);
   const [effort, setEffort] = useState<EffortLevel | ''>('');
   const [profile, setProfile] = useState('');
   const [mode, setMode] = useState<PermissionMode | ''>('');
@@ -45,14 +46,15 @@ export function NewChatView({ chats, profiles, accounts, defaultAccount, codex =
     if (account && !accounts.some((a) => a.name === account)) setAccount(null);
   }, [account, accounts]);
   const shownAccount = account ?? defaultAccount ?? '';
+  const shownModel = model ?? chats?.model ?? '';
   const start = () => run(async () => {
     setBusy(true);
     try {
       // A Codex chat takes only what Codex has: no profile, Claude account or permission mode (issue #612).
       const chat = await api.startChat(onCodex
-        ? { ...(folder ? { folder } : {}), ...(model.trim() ? { model: model.trim() } : {}), ...(effort ? { effort } : {}), provider: 'codex' }
+        ? { ...(folder ? { folder } : {}), ...(model?.trim() ? { model: model.trim() } : {}), ...(effort ? { effort } : {}), provider: 'codex' }
         : {
-          ...(folder ? { folder } : {}), ...(model.trim() ? { model: model.trim() } : {}), ...(effort ? { effort } : {}), ...(profile ? { profile } : {}), ...(mode ? { permissionMode: mode } : {}),
+          ...(folder ? { folder } : {}), ...(model !== null ? { model: model.trim() || 'default' } : {}), ...(effort ? { effort } : {}), ...(profile ? { profile } : {}), ...(mode ? { permissionMode: mode } : {}),
           ...(account !== null ? { account: account || 'default' } : {}),
         });
       onStarted(chat.id);
@@ -69,7 +71,7 @@ export function NewChatView({ chats, profiles, accounts, defaultAccount, codex =
           {codex?.enabled && (
             <label>
               Agent
-              <select value={agent} onChange={(e) => { setAgent(e.target.value as ProviderId); setModel(''); setEffort(''); }}>
+              <select value={agent} onChange={(e) => { setAgent(e.target.value as ProviderId); setModel(null); setEffort(''); }}>
                 <option value="claude">Claude Code (Anthropic)</option>
                 <option value="codex">Codex (OpenAI)</option>
               </select>
@@ -82,7 +84,7 @@ export function NewChatView({ chats, profiles, accounts, defaultAccount, codex =
             <>
               <label>
                 Model
-                <select value={model} onChange={(e) => setModel(e.target.value)}>
+                <select value={model ?? ''} onChange={(e) => setModel(e.target.value)}>
                   <option value="">Codex's own default</option>
                   {(codex?.models ?? []).map((m) => <option key={m.id} value={m.id}>{m.name || m.id}</option>)}
                 </select>
@@ -99,8 +101,8 @@ export function NewChatView({ chats, profiles, accounts, defaultAccount, codex =
           ) : (
             <>
               <label>
-                Model <span className="muted">(empty: Claude Code's own default)</span>
-                <input {...typing} value={model} onChange={(e) => setModel(e.target.value)} placeholder="opus, sonnet, haiku or a full model name" />
+                Model <span className="muted">({model === null && chats?.model ? "from Settings' Model for chats; empty" : 'empty'}: Claude Code's own default)</span>
+                <input {...typing} value={shownModel} onChange={(e) => setModel(e.target.value)} placeholder="opus, sonnet, haiku or a full model name" />
               </label>
               <label>
                 Effort <span className="muted">(how much reasoning it puts into its replies)</span>
