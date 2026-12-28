@@ -368,6 +368,16 @@ Everyone with access to a board repo reads every post on it, so a second group o
 
 Tests: `test/board-several.test.ts` (routing and marks, the per-board allowlist, the tools' choice of board and the ambiguous refusal, read and threads, one board unchanged, saving and removing boards, each board's people, the carry-over of a database from before, rename), `test/board-form.test.ts` (the page's form), `test/server-security.test.ts` (the boards route behind the same checks).
 
+## A manager proposes a board (2026-12-28, issue #873)
+
+A manager whose project has "Its manager reads and changes workflow settings of your projects" on reads every unlocked project's boards with `project_settings` and proposes a change with `propose_project_board`: `project` and `repo` name the board, and `enabled`, `allow`, `channels`, `frontDesk`, `newRepo` or `copyFrom` say what it should be. One the project has is changed, any other repo is added; the project's other boards stay as they are. Removing a board stays the page's.
+
+- **Always asked:** the PreToolUse hook only refuses or asks, whatever the mode, grant, order or away mode, and the tool saves nothing without the person's own Allow once.
+- **What is allowed is what was shown:** the request's text says the board before and after and all of the project's other boards. The save works the text out again and compares; if any of it changed, nothing is saved and the manager is told to call again.
+- **Refused before the person is asked:** what the page's save refuses, a repo the `gh` login can't read (not checked when a board only goes off), a front desk another project holds (the page moves it; a request about one project doesn't change another), a locked project, and copying from one.
+
+Code: `src/projects/board-proposal.ts` (input and text), `Boards.planProjectBoard`, `Management.proposeProjectBoard`, `Session.settingsHook`. Tests: `test/board-proposal.test.ts`; `test/loopback/board-proposal.ts` runs a real manager and the page, with boards in memory.
+
 ## Repo picker (2026-10-14)
 
 A project's board repo is chosen in a picker instead of typed blind: (1) boards other projects here use, first; (2) every repo the PC's `gh` login can reach (own, collaborator and organisation repos in one `GET /user/repos`, up to 10 pages, cached 60 s, "Refresh" reads again), with a search box and private/public marks; (3) typing `owner/name` still works and is checked when the project's board is read, as before; (4) "Create a new private board repo…", a small form with owner (the user or an organisation they belong to) and a suggested name (`<project>-board`), **private always**, and an explicit Confirm button, since it writes to GitHub. Code: `src/board/repos.ts` (listing, cache, create), `Boards.repoChoices/repoOwners/createRepo`, routes `GET /api/board-projects/<name>/repos`, `GET /api/board-owners` and `POST /api/board-repos` (needs `confirm: true`; page-only, no manager tool reaches it), the picker in `web/src/components/BoardViews.tsx` and its list logic in `web/src/boardRepos.ts`.

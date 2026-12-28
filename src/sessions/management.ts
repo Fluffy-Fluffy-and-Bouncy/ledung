@@ -23,6 +23,8 @@ import { CONTEXT_SENTENCE } from '../shared/delivery.ts';
 import { contextSize } from '../shared/context-size.ts';
 import { lockdownOf, type LockdownLevel } from '../projects/lockdown.ts';
 import { applyPatch, changedFields, looseningChanges, looseningRule, modelProblem, modeProblem, parsePatch, patchKey, projectConfigProblem, SETTINGS_FIELDS, settingsView, type SettingsPatch } from '../projects/settings-tools.ts';
+import { boardProposalText, boardSavedText, parseBoardProposal, type BoardProposal } from '../projects/board-proposal.ts';
+import type { BoardPlan, Boards } from '../board/boards.ts';
 import { formatServers } from './mcp.ts';
 import type { IncomingMessage } from 'node:http';
 import { LinkError, type LinkedComputer } from '../remote/linked.ts';
@@ -62,6 +64,8 @@ export interface LinkedPort {
 let exercised159 = false;
 /** The EXERCISED line of issue #177, once per run. */
 let exercised177 = false;
+/** Whether this Ledung has saved a proposed board setting yet (issue #873): its line is logged once. */
+let boardProposalExercised = false;
 
 /**
  * Settings' page-only actions for managers (issue #263): the same calls Settings' routes make, set by the server.
@@ -172,6 +176,8 @@ export interface ManagementContext {
     /** What update would refuse, checked without saving; throws with the reason. */
     check(name: string, config: ProjectConfig): void;
     update(name: string, config: ProjectConfig): ProjectInfo;
+    /** The message boards, for project_settings and propose_project_board (issue #873); none: not available here. */
+    boards?(): Boards | null;
   };
   /** The clock for the limits between computers; tests move it. Default: Date.now. */
   now?(): number;
@@ -1921,11 +1927,17 @@ ${note}`);
   projectSettings(managerId: string, project?: string): string {
     const port = this.settingsTools(managerId);
     const workflows = port.workflows();
-    if (project !== undefined) return JSON.stringify({ [project]: settingsView(this.settingsTarget(port, project), workflows) }, null, 2);
+    const boards = port.boards?.();
+    const view = (c: ProjectConfig) => ({
+      ...settingsView(c, workflows),
+      // Which boards it has and who may write to its manager there (issue #873); changed with propose_project_board.
+      ...(boards ? { boards: boards.projectBoards(c.name).map(({ repo, enabled, allow, channels, frontDesk }) => ({ repo, enabled, allow, channels, frontDesk })) } : {}),
+    });
+    if (project !== undefined) return JSON.stringify({ [project]: view(this.settingsTarget(port, project)) }, null, 2);
     const all: Record<string, unknown> = {};
     for (const p of this.ctx.projects()) {
       const c = port.config(p.name);
-      if (c) all[p.name] = lockdownOf(c).level === 'off' ? settingsView(c, workflows) : 'locked';
+      if (c) all[p.name] = lockdownOf(c).level === 'off' ? view(c) : 'locked';
     }
     return JSON.stringify(all, null, 2);
   }
@@ -2048,6 +2060,75 @@ ${note}`);
       throw new ManagementError(`These settings can't be saved: ${(e as Error).message}`);
     }
     return `Saved ${changed.join(', ')} for "${patch.project}". Its manager and sessions get them when they next start or resume; running ones keep theirs.`;
+  }
+
+  // --- A project's message board (issue #873) ------------------------------------------------------------
+  // Proposed by a manager, under the same toggle and never on a locked project; every one is the person's to approve,
+  // whatever the mode, a grant or away mode says. The approval is for the text they saw, so the save checks it again.
+
+  /** What the proposal would change now, with the text the person is asked; throws with why it can't be done. */
+  private boardPlan(managerId: string, raw: unknown): { boards: Boards; proposal: BoardProposal; plan: BoardPlan; rule: string } {
+    const port = this.settingsTools(managerId);
+    if (this.store.getSession(managerId)?.role !== 'manager') throw new ManagementError("Only a manager proposes a project's message board.");
+    const boards = port.boards?.();
+    if (!boards) throw new ManagementError('The message board is not available in this Ledung.');
+    const proposal = parseBoardProposal(raw);
+    this.settingsTarget(port, proposal.project);
+    // Its allowlist would be read through the proposal, so a locked project can't be copied from either.
+    if (proposal.copyFrom !== undefined) this.settingsTarget(port, proposal.copyFrom);
+    const plan = boards.planProjectBoard(proposal.project, proposal, (name) => {
+      const c = port.config(name);
+      return !!c && lockdownOf(c).level === 'off';
+    });
+    return { boards, proposal, plan, rule: boardProposalText(proposal.project, plan) };
+  }
+
+  /** The hook's answer for propose_project_board: refused with the reason, or asked; never let through by itself. */
+  boardProposalChange(managerId: string, raw: unknown): { deny: string } | { ask: string } {
+    try {
+      return { ask: this.boardPlan(managerId, raw).rule };
+    } catch (e) {
+      return { deny: (e as Error).message };
+    }
+  }
+
+  /** Why the board's repo can't be read by this computer's login, before the person is asked; null: it can, or a board the project has goes off. */
+  async boardProposalUnreadable(managerId: string, raw: unknown): Promise<string | null> {
+    try {
+      const { boards, plan: { before, after } } = this.boardPlan(managerId, raw);
+      // Switching a board off must work while its repo is gone or GitHub is down.
+      if (after.enabled || before?.repo !== after.repo) await boards.checkReadable(after.repo);
+      return null;
+    } catch (e) {
+      return `Not asked of ${this.ctx.userName}, and nothing changed: ${(e as Error).message}`;
+    }
+  }
+
+  /** The person allowed this proposal; shown: the text they were asked with. Called before the tool runs. */
+  noteApprovedBoardProposal(managerId: string, raw: unknown, shown: string | null): void {
+    this.noteApproval(boardProposalKey(managerId, raw), shown);
+  }
+
+  /** propose_project_board: saved as the page's Save does, only when the person approved exactly what it does now. */
+  proposeProjectBoard(managerId: string, raw: unknown): string {
+    const approved = this.takeApproval(boardProposalKey(managerId, raw));
+    const { boards, proposal, plan, rule } = this.boardPlan(managerId, raw);
+    if (approved !== rule) {
+      throw new ManagementError(approved === undefined
+        ? `${this.ctx.userName} did not allow this change of the boards of "${proposal.project}"; nothing was saved.`
+        : this.boardsChanged(proposal.project));
+    }
+    boards.setProjectBoards(proposal.project, plan.inputs);
+    if (!boardProposalExercised) {
+      boardProposalExercised = true;
+      exercisedLine('EXERCISED #873 a board setting a manager proposed, saved as the person approved it');
+    }
+    return boardSavedText(proposal.project, plan);
+  }
+
+  /** What the manager is told when an approval no longer fits what the change would do. */
+  boardsChanged(project: string): string {
+    return `What this would do to the boards of "${project}" changed after ${this.ctx.userName} was asked, so this is no longer what they allowed; nothing was saved. Call it again to ask ${this.ctx.userName} with the settings as they are now.`;
   }
 
   // --- The Ledung Helper's set_project_basics (docs/steps/ledung-helper.md) ------------------------------
@@ -2423,6 +2504,11 @@ function usagePublishInput(raw: unknown): UsagePublishInput {
     ...(r.allAccounts !== undefined ? { allAccounts: r.allAccounts as boolean } : {}),
     ...(accounts !== undefined ? { accounts: Object.fromEntries(Object.entries(accounts as Record<string, boolean>).sort(([a], [b]) => a.localeCompare(b))) } : {}),
   };
+}
+
+/** One propose_project_board call by one manager, so what was approved is what is saved (issue #873). */
+function boardProposalKey(managerId: string, raw: unknown): string {
+  return `propose_project_board\n${patchKey(managerId, raw as SettingsPatch)}`;
 }
 
 /** The same call, the same key, between the hook and the tool. */

@@ -61,6 +61,8 @@ test('a level B manager gets only its own-session tools and ask_user; its instru
     'unlink_computer',
     // Projects' workflow settings (issue #306).
     'project_settings', 'set_project_settings',
+    // Proposing a project's message board (issue #873).
+    'propose_project_board',
     // Publishing usage (issue #376).
     'usage_publish'];
   for (const t of reaching) assert.ok(open.includes(t), `${t} is there without lockdown`);
