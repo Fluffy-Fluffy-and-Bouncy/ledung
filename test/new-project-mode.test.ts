@@ -108,8 +108,13 @@ test('null in set_project_settings is Ask, for a project made in Auto too: a sav
   const { inner, manager, starts, at } = ledung();
   manager.addProject({ name: 'shop', runner: 'local', path: at('shop') } as never);
   assert.equal(inner.projectStore.get('shop').config.permissionMode, 'auto', 'premise');
-  const { permissionMode: _, ...without } = inner.projectStore.get('shop').config;
-  manager.updateProject('shop', without as ProjectConfig);
+  // A manager whose project has the settings tools; a stricter mode is saved unasked.
+  manager.addProject({ name: 'lead', runner: 'local', path: at('lead'), projectSettingsTools: true } as never);
+  const lead = await manager.start('lead', undefined, { role: 'manager' });
+  assert.match(inner.management.setProjectSettings(lead.id, { project: 'shop', permissionMode: null }), /^Saved permissionMode for "shop"/);
+  // Ask as the page stores it is the same Ask: nothing to change.
+  manager.addProject({ name: 'asks', runner: 'local', path: at('asks'), permissionMode: 'default' } as never);
+  assert.match(inner.management.setProjectSettings(lead.id, { project: 'asks', permissionMode: null }), /^Nothing to change/);
   assert.deepEqual(await starts('shop'), BOTH('default'));
 });
 

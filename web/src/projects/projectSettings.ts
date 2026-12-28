@@ -1,5 +1,5 @@
 // A project's settings as its form edits them, and what goes to the API: moved out of ProjectViews.tsx (issue #366)
-// so the project tab's unsaved count and Ledung defaults can be tested. What toApi sends is unchanged.
+// so the project tab's unsaved count and Ledung defaults can be tested.
 import { NEW_PROJECT_MODE, type EffortLevel, type PermissionMode, type ProjectInfo, type ProfilesView } from '../../../src/shared/protocol.ts';
 import { withSuggestions } from '../../../src/shared/sensitive-suggestions.ts';
 import { DEFAULT_TIERS } from '../../../src/shared/questions.ts';
