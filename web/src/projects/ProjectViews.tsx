@@ -168,13 +168,13 @@ function AgentField(f: FieldProps & { agents: readonly ProviderId[]; container: 
   );
 }
 
+/** No "Ledung default" line: a project's mode is its own from the start, so it follows none (issue #859). */
 function ModeField(f: FieldProps) {
   return (
-    <Field name="Permissions for new sessions" line={inheritLine(f, 'permissionMode', 'Ask')}>
+    <Field name="Permissions for new sessions">
       {(id) => (
         <select id={id} value={f.value.permissionMode} onChange={setter(f, 'permissionMode')}>
-          <option value="">Ask (default)</option>
-          {PERMISSION_MODES.filter((m) => m !== 'default').map((m) => <option key={m} value={m}>{MODE_LABEL[m]}</option>)}
+          {PERMISSION_MODES.map((m) => <option key={m} value={m}>{MODE_LABEL[m]}</option>)}
         </select>
       )}
     </Field>

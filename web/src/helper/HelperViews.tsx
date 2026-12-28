@@ -4,7 +4,7 @@
 // Helper. A card never approves anything: the person's pick goes back as their message,
 // and what needs their approval stays Ledung's own approval card in the chat.
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import type { ProjectInfo } from '../../../src/shared/protocol.ts';
+import { NEW_PROJECT_MODE, type ProjectInfo } from '../../../src/shared/protocol.ts';
 import type { HelperCard } from '../../../src/shared/helper-cards.ts';
 import { SETUP_STEPS, stepLine, type HelperInfo, type SetupStepId } from '../../../src/shared/setup.ts';
 import { api, type AgentsCheck } from '../api.ts';
@@ -386,7 +386,7 @@ export function SetupStepCard({ helper, run, onOpen }: { helper: HelperInfo; run
   const [text, setText] = useState('');
   const [mode, setMode] = useState<'none' | 'folder' | 'new' | 'own'>('none');
   const [github, setGithub] = useState(false);
-  const [basics, setBasics] = useState({ model: 'sonnet', effort: '', mode: 'default', agent: '' });
+  const [basics, setBasics] = useState({ model: 'sonnet', effort: '', mode: NEW_PROJECT_MODE as string, agent: '' });
   // The agents switched on (issue #598): the accounts card names each, and with more than one the basics card asks which
   // one the project's workers run on. Claude Code is always there.
   const agents = helper.agents?.length ? helper.agents : [{ id: 'claude', name: 'Claude Code', maker: 'Anthropic' }];

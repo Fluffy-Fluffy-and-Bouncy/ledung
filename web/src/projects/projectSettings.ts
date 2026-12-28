@@ -1,6 +1,6 @@
 // A project's settings as its form edits them, and what goes to the API: moved out of ProjectViews.tsx (issue #366)
-// so the project tab's unsaved count and Ledung defaults can be tested. What toApi sends is unchanged.
-import type { EffortLevel, PermissionMode, ProjectInfo, ProfilesView } from '../../../src/shared/protocol.ts';
+// so the project tab's unsaved count and Ledung defaults can be tested.
+import { NEW_PROJECT_MODE, type EffortLevel, type PermissionMode, type ProjectInfo, type ProfilesView } from '../../../src/shared/protocol.ts';
 import { withSuggestions } from '../../../src/shared/sensitive-suggestions.ts';
 import { DEFAULT_TIERS } from '../../../src/shared/questions.ts';
 import type { SkillChoices } from '../../../src/shared/skills.ts';
@@ -21,7 +21,8 @@ export interface Settings {
   managerEffort: EffortLevel | '';
   /** Minutes idle before its manager stops (issue #524); empty: never, the default. */
   managerIdleStopMinutes: string;
-  permissionMode: PermissionMode | '';
+  /** Always one of the modes (issue #859): a new project starts with Auto, a stored project with none is in Ask. */
+  permissionMode: PermissionMode;
   managerGrant: string;
   /** Its manager's project tools run unasked (decision of 2026-10-14). */
   projectToolsUnasked: boolean;
@@ -82,14 +83,14 @@ export interface Settings {
 }
 
 export const emptySettings = (name = ''): Settings => ({
-  name, account: '', agent: '', model: '', managerModel: '', effort: '', managerEffort: '', managerIdleStopMinutes: '', permissionMode: '', managerGrant: '', projectToolsUnasked: false, projectSettingsTools: false, publishUsageName: false, usageRepo: '', managerProfile: '', sessionProfile: '', skills: {}, skillSource: '', ...withSuggestions({ commandPatterns: [], pathPatterns: [] }), devShipCommand: '', ticketPattern: '', ticketUrl: '', questionTiers: DEFAULT_TIERS.join('\n'), chatColours: true, postMergeAnswers: false, extraFolders: '', workflowUse: null, workflowName: '', workflowConfig: '', followFlow: true, worktreeSetup: '', flowChecks: [],
+  name, account: '', agent: '', model: '', managerModel: '', effort: '', managerEffort: '', managerIdleStopMinutes: '', permissionMode: NEW_PROJECT_MODE, managerGrant: '', projectToolsUnasked: false, projectSettingsTools: false, publishUsageName: false, usageRepo: '', managerProfile: '', sessionProfile: '', skills: {}, skillSource: '', ...withSuggestions({ commandPatterns: [], pathPatterns: [] }), devShipCommand: '', ticketPattern: '', ticketUrl: '', questionTiers: DEFAULT_TIERS.join('\n'), chatColours: true, postMergeAnswers: false, extraFolders: '', workflowUse: null, workflowName: '', workflowConfig: '', followFlow: true, worktreeSetup: '', flowChecks: [],
   lockdownLevel: 'off', lockdownBoard: false, lockdownRemoteControl: false, lockdownNetwork: '', lockdownDockerNetwork: '',
   signatureOff: false, signature: { ...LEDUNG_DEFAULT_SIGNATURE }, recordPosts: true,
 });
 
 export function settingsOf(p: ProjectInfo): Settings {
   return {
-    name: p.name, account: p.account ?? '', agent: p.agent ?? '', model: p.model ?? '', managerModel: p.managerModel ?? '', permissionMode: p.permissionMode ?? '', managerGrant: p.managerGrant ?? '',
+    name: p.name, account: p.account ?? '', agent: p.agent ?? '', model: p.model ?? '', managerModel: p.managerModel ?? '', permissionMode: p.permissionMode ?? 'default', managerGrant: p.managerGrant ?? '',
     effort: p.effort ?? '', managerEffort: p.managerEffort ?? '',
     managerIdleStopMinutes: p.managerIdleStopMinutes ? String(p.managerIdleStopMinutes) : '',
     projectToolsUnasked: p.projectToolsUnasked,
@@ -125,7 +126,8 @@ export function toApi(s: Settings, keep: ProjectInfo | null): Record<string, unk
     ...(s.managerEffort ? { managerEffort: s.managerEffort } : {}),
     // Left out while off, the default (issue #524); what is not a whole number of minutes goes as typed, for the check to name.
     ...(s.managerIdleStopMinutes.trim() ? { managerIdleStopMinutes: Number(s.managerIdleStopMinutes.trim()) } : {}),
-    ...(s.permissionMode ? { permissionMode: s.permissionMode } : {}),
+    // Always sent, Ask too: a new project sent without one starts in Auto (issue #859).
+    permissionMode: s.permissionMode,
     ...(s.managerGrant.trim() ? { managerGrant: s.managerGrant.trim() } : {}),
     ...(s.projectToolsUnasked ? { projectToolsUnasked: true } : {}),
     ...(s.projectSettingsTools ? { projectSettingsTools: true } : {}),
@@ -257,7 +259,7 @@ export function inherit(value: string | boolean | object, def: string): Inherit 
 
 /** The fields Reset sets back to Ledung's default, and the value that means "the default". */
 export const RESET: Partial<Record<keyof Settings, Settings[keyof Settings]>> = {
-  account: '', model: '', managerModel: '', permissionMode: '', skills: {}, managerProfile: '', sessionProfile: '',
+  account: '', model: '', managerModel: '', skills: {}, managerProfile: '', sessionProfile: '',
 };
 
 /**

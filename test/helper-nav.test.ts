@@ -33,7 +33,7 @@ test('every step but the name has a plain form; the project\'s steps wait for a 
 test('the helper chat\'s approval card says what happens in plain words, not the tool\'s name', async () => {
   const { helperApprovalText } = await import('../web/src/helper/helperNav.ts');
   assert.deepEqual(helperApprovalText('mcp__ledung__add_project', { name: 'my-app', folder: '/.ome\my-app' }, "a manager's project tool, always yours to approve"),
-    { title: 'Add the project "my-app"?', lines: ['Folder: /.ome\my-app'] });
+    { title: 'Add the project "my-app"?', lines: ['Folder: /.ome\my-app', 'Permission mode: Auto'] });
   assert.deepEqual(helperApprovalText('mcp__ledung__create_project', { name: 'Atlas', github: true, permission_mode: 'auto' }, null),
     { title: 'Create the project "Atlas"?', lines: ['A new folder with git in your projects folder, and a private GitHub repository', 'Permission mode: Auto'] });
   assert.deepEqual(helperApprovalText('mcp__ledung__set_project_basics', { project: 'shop', permissionMode: 'auto' }, 'a change to "shop" that lets more through without you: permission mode for new sessions Ask → Auto'),

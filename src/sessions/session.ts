@@ -37,7 +37,7 @@ import { VIBE_WRITES_TOLD, vibeWrites } from '../providers/vibe-writes.ts';
 import type { LedungToolSet } from '../providers/tools.ts';
 import {
   buildDelivery, CLEAR_NOTE_SOURCE, COMPACT_ALERT_MINUTES, compactCommand, compactRequester, isClear, isCompact, isRestart, parseClear, promptContextLine,
-  type CompactOutcome, type Management, type ShotInput,
+  newProjectMode, type CompactOutcome, type Management, type ShotInput,
 } from './management.ts';
 import { matchSensitive, mergeAnswered, pinMergeRepo, routePermission, sensitiveHookOutput, type MatchOptions, type SensitiveRules } from './sensitive.ts';
 import { promptTimeLine } from './elapsed.ts';
@@ -51,7 +51,7 @@ import { projectRepo, type PullRequestPoller } from './pr-poll.ts';
 import { helperTools, type HelperHandlers } from './helper-tools.ts';
 import { helperInstructions, helperSkillAllowed, MODE_WORDS } from './helper.ts';
 import { REFRESH_REQUESTER, instructionsFingerprint } from './instructions-refresh.ts';
-import { CONTEXT_TOOLS, instructions, LEDUNG_SERVER, LEDUNG_TOOLS, ledungTools, MCP_LIMIT_ENV, mcpLimitFor, BASICS_TOOLS, LEDUNG_SETTING_TOOLS, SETTINGS_CHANGE_RULE, SETTINGS_CHANGE_TOOLS, SETTINGS_TOOLS, USAGE_PUBLISH_TOOLS, USER_APPROVED_TOOLS, RUN_START_TOOLS, UPDATE_TOOLS, type BoardHandlers, type ManagerHandlers, type ProposeHandlers, type ReachHandlers, type RunHandlers, type ToolHandlers } from './tools.ts';
+import { CONTEXT_TOOLS, instructions, LEDUNG_SERVER, LEDUNG_TOOLS, ledungTools, MCP_LIMIT_ENV, mcpLimitFor, BASICS_TOOLS, LEDUNG_SETTING_TOOLS, NEW_PROJECT_TOOLS, SETTINGS_CHANGE_RULE, SETTINGS_CHANGE_TOOLS, SETTINGS_TOOLS, USAGE_PUBLISH_TOOLS, USER_APPROVED_TOOLS, RUN_START_TOOLS, UPDATE_TOOLS, type BoardHandlers, type ManagerHandlers, type ProposeHandlers, type ReachHandlers, type RunHandlers, type ToolHandlers } from './tools.ts';
 import type { Boards } from '../board/boards.ts';
 import { commandKinds, detaches, heavyKinds } from '../resources/commands.ts';
 import { RESOURCE_SOURCE, type ReserveArgs } from '../resources/book.ts';
@@ -3245,6 +3245,8 @@ export class Session {
       return Promise.resolve({ behavior: 'deny', message: declinedMessage(toolName, this.userName) });
     }
     let route = routePermission(toolName, input, this.sensitiveRules, this.alwaysAsked, () => this.management.grantFor(this.id, toolName, input), this.matchOptions);
+    // The mode a new project starts in is named, given or not: left out it is Auto, which the input doesn't show (#859).
+    if ('sensitive' in route && NEW_PROJECT_TOOLS.includes(toolName)) route = { sensitive: { rule: `${route.sensitive.rule}; the new project starts in ${newProjectMode(input)}` } };
     if (opts.personOnly && !('sensitive' in route)) route = { sensitive: { rule: opts.personOnly } };
     // A projects' settings change comes here only when the hook asked: the user's alone, never a grant's (issue #306).
     if (SETTINGS_CHANGE_TOOLS.includes(toolName) && !('sensitive' in route)) route = { sensitive: { rule: this.settingsChangeRule(toolName, input) } };

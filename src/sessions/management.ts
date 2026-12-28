@@ -8,8 +8,8 @@ import { REFRESH_REQUESTER } from './instructions-refresh.ts';
 import { quiet } from './idle.ts';
 import { dimLabel, formatDim } from '../resources/limits.ts';
 import type { Store } from '../store/store.ts';
-import { CHATS, effortLevel, HELPER, unknownEffort } from '../shared/protocol.ts';
-import { applyBasics, basicsAgentProblem, basicsKey, basicsLoosening, basicsRule, parseBasics, type BasicsPatch } from './helper.ts';
+import { CHATS, effortLevel, HELPER, NEW_PROJECT_MODE, unknownEffort } from '../shared/protocol.ts';
+import { applyBasics, basicsAgentProblem, basicsKey, basicsLoosening, basicsRule, MODE_WORDS, parseBasics, type BasicsPatch } from './helper.ts';
 import type { ProviderId } from '../shared/protocol.ts';
 import type { AttachedSource, AwayInfo, CompactingInfo, MachineInfo, McpServerInfo,PermissionDecision, PermissionInfo, PermissionMode, Priority, ProjectInfo, QuestionInfo, QuestionShot, ServerEvent, ShotVerdict, SessionInfo } from '../shared/protocol.ts';
 import { parseProject, type ProjectConfig, type WorkflowConfig } from '../config.ts';
@@ -1681,8 +1681,8 @@ ${note}`);
       if (this.lockedAgainst(managerId, p.name)) return `- "${p.name}": locked`;
       const mgr = p.managerId ? this.store.getSession(p.managerId) : undefined;
       const manager = mgr ? `manager "${mgr.title}" (${mgr.id}) ${mgr.status}` : 'no manager yet';
-      const settings = [p.model && `model ${p.model}`, p.managerModel && `manager's model ${p.managerModel}`, p.effort && `effort ${p.effort}`, p.managerEffort && `manager's effort ${p.managerEffort}`, p.permissionMode && `mode ${p.permissionMode}`, p.account && `account ${p.account}`, p.agent && `workers run on ${agentName(p.agent)}`].filter(Boolean).join(', ');
-      return `- "${p.name}"${p.name === own ? ' (yours)' : ''}: ${p.where}${settings ? `; ${settings}` : ''}; ${manager}`;
+      const settings = [p.model && `model ${p.model}`, p.managerModel && `manager's model ${p.managerModel}`, p.effort && `effort ${p.effort}`, p.managerEffort && `manager's effort ${p.managerEffort}`, `mode ${(p.permissionMode ?? 'default') === 'default' ? 'default (Ask)' : p.permissionMode}`, p.account && `account ${p.account}`, p.agent && `workers run on ${agentName(p.agent)}`].filter(Boolean).join(', ');
+      return `- "${p.name}"${p.name === own ? ' (yours)' : ''}: ${p.where}; ${settings}; ${manager}`;
     }).join('\n');
   }
 
@@ -2205,6 +2205,12 @@ ${note}`);
     }
     return p;
   }
+}
+
+/** The mode the new project of an add_project or create_project call starts in, for its approval (issue #859). */
+export function newProjectMode(input: Record<string, unknown>): string {
+  const mode = input.permission_mode ?? NEW_PROJECT_MODE;
+  return MODE_WORDS[mode as PermissionMode] ?? String(mode);
 }
 
 /** A project's settings from a manager's tool call; a sensitive list left out gets the suggestions. */
