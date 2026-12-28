@@ -6,7 +6,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { api } from '../api.ts';
 import type { ComputerInfo } from '../../../src/shared/computers.ts';
-import { computerStyle, FRAME_ANSWER_MS, frameAsk, frameWindowKey, pairsByItself, pairsThroughLink, showsHere, tabWaiting, type ComputerFrame, type FramePairing } from '../computerFrame.ts';
+import { computerStyle, FRAME_ANSWER_MS, frameAllow, frameAsk, frameWindowKey, pairsByItself, pairsThroughLink, showsHere, tabWaiting, type ComputerFrame, type FramePairing } from '../computerFrame.ts';
 import { frameMessage, type FrameSettingsMessage } from '../frameSettings.ts';
 import { vouchAnswer, vouchAsked } from '../vouch.ts';
 import { framedNewWindow, type NewWindowHost } from '../newWindow.ts';
@@ -77,7 +77,8 @@ export function ComputerTabs({ frame, shown = null, onShow, waiting: hereWaiting
 /**
  * The other computers' pages, each in a frame of its own (issue #241): made on its tab's first click and then kept,
  * so switching back and forth is instant and each keeps its live connection. A frame may use its own passkey
- * (publickey-credentials-*), and nothing else this page could grant. Its computer's colour goes round it.
+ * (publickey-credentials-*) and, linked, copy to the clipboard (frameAllow), and nothing else this page could grant.
+ * Its computer's colour goes round it.
  */
 export function ComputerFrames({ computers, opened, shown, throughPublicName = false, framed: inAFrame = false }: {
   computers: ComputerInfo[]; opened: string[]; shown: string | null; throughPublicName?: boolean; framed?: boolean;
@@ -138,8 +139,10 @@ export function ComputerFrames({ computers, opened, shown, throughPublicName = f
   if (!framed.length) return null;
   return (
     <>
-      {framed.map((c) => (
-        <div key={c.id} className="cframe-box" hidden={shown !== c.id}>
+      {framed.map((c) => {
+        // A new frame when the computer is linked or unlinked: a browser fixes what a frame may use at its load (#872).
+        const k = `${pairing[c.id] ? 'pairing' : 'page'}${c.linked ? '-linked' : ''}`;
+        return <div key={c.id} className="cframe-box" hidden={shown !== c.id}>
           {auto[c.id] === 'trying' && !pairing[c.id] ? (
             <div className="cframe-bar" style={computerStyle(c)} role="status">
               <span>Pairing this browser with {c.name} through the link: {c.name} trusts this computer's screen.</span>
@@ -151,14 +154,14 @@ export function ComputerFrames({ computers, opened, shown, throughPublicName = f
           {pairing[c.id]
             // The same handle as the page's frame: after pairing through the link this frame goes on as that computer's
             // page, and its messages (a vouch, #313; its settings) are told apart by it (browser check of PR #315).
-            ? <iframe key="pairing" className="cframe" style={computerStyle(c)} src={pairing[c.id]}
-              title={`${c.name}'s Ledung`} allow="publickey-credentials-get; publickey-credentials-create"
+            ? <iframe key={k} className="cframe" style={computerStyle(c)} src={pairing[c.id]}
+              title={`${c.name}'s Ledung`} allow={frameAllow(c)}
               ref={(el) => { frames.current[c.id] = el; }} />
-            : <iframe key="page" className="cframe" style={computerStyle(c)} src={c.url!}
-              title={`${c.name}'s Ledung`} allow="publickey-credentials-get; publickey-credentials-create"
+            : <iframe key={k} className="cframe" style={computerStyle(c)} src={c.url!}
+              title={`${c.name}'s Ledung`} allow={frameAllow(c)}
               ref={(el) => { frames.current[c.id] = el; }} onLoad={() => loaded(c)} />}
-        </div>
-      ))}
+        </div>;
+      })}
     </>
   );
 }

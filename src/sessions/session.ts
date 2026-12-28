@@ -52,7 +52,7 @@ import { projectRepo, type PullRequestPoller } from './pr-poll.ts';
 import { helperTools, type HelperHandlers } from './helper-tools.ts';
 import { helperInstructions, helperSkillAllowed, MODE_WORDS } from './helper.ts';
 import { REFRESH_REQUESTER, instructionsFingerprint } from './instructions-refresh.ts';
-import { CONTEXT_TOOLS, instructions, LEDUNG_SERVER, LEDUNG_TOOLS, ledungTools, MCP_LIMIT_ENV, mcpLimitFor, BASICS_TOOLS, LEDUNG_SETTING_TOOLS, NEW_PROJECT_TOOLS, SETTINGS_CHANGE_RULE, SETTINGS_CHANGE_TOOLS, SETTINGS_TOOLS, USAGE_PUBLISH_TOOLS, USER_APPROVED_TOOLS, RUN_START_TOOLS, UPDATE_TOOLS, type BoardHandlers, type ManagerHandlers, type ProposeHandlers, type ReachHandlers, type RunHandlers, type ToolHandlers } from './tools.ts';
+import { CONTEXT_TOOLS, instructions, LEDUNG_SERVER, LEDUNG_TOOLS, ledungTools, MCP_LIMIT_ENV, mcpLimitFor, BASICS_TOOLS, BOARD_PROPOSAL_TOOLS, LEDUNG_SETTING_TOOLS, NEW_PROJECT_TOOLS, SETTINGS_CHANGE_RULE, SETTINGS_CHANGE_TOOLS, SETTINGS_TOOLS, USAGE_PUBLISH_TOOLS, USER_APPROVED_TOOLS, RUN_START_TOOLS, UPDATE_TOOLS, type BoardHandlers, type ManagerHandlers, type ProposeHandlers, type ReachHandlers, type RunHandlers, type ToolHandlers } from './tools.ts';
 import type { Boards } from '../board/boards.ts';
 import { commandKinds, detaches, heavyKinds } from '../resources/commands.ts';
 import { RESOURCE_SOURCE, type ReserveArgs } from '../resources/book.ts';
@@ -840,6 +840,7 @@ export class Session {
       stopManager: (project) => m.stopManager(id, project),
       projectSettings: (project) => m.projectSettings(id, project),
       setProjectSettings: (patch) => m.setProjectSettings(id, patch),
+      proposeProjectBoard: (proposal) => m.proposeProjectBoard(id, proposal),
       settingsStatus: () => m.settingsStatus(id),
       relayAddress: (relay) => m.relayAddress(id, relay),
       relayAdminKey: () => m.relayAdminKey(id),
@@ -1206,6 +1207,8 @@ export class Session {
 
   /** The rule a settings change's prompt shows, as onPermission gives it: the project's sensitive list, else what it loosens. */
   private promptRule(toolName: string, input: Record<string, unknown>): string {
+    // The board as it would be, always: a sensitive list naming the tool must not replace what the person has to see.
+    if (BOARD_PROPOSAL_TOOLS.includes(toolName)) return this.settingsChangeRule(toolName, input);
     return matchSensitive(toolName, input, this.sensitiveRules, this.alwaysAsked, this.matchOptions)?.rule ?? this.settingsChangeRule(toolName, input);
   }
 
@@ -1687,6 +1690,33 @@ export class Session {
   }
 
   /**
+   * The hook's whole answer for a settings change: what settingsChangeHook makes of it, or the person's Allow once on
+   * its question. A board proposal (issue #873) that would be asked is refused first when the person's allow was for
+   * boards that have changed since, or when the board's repo can't be read, so no request is shown that can't work.
+   */
+  private async settingsHook(toolName: string, raw: unknown, toolUseId: string | undefined, agentId: unknown): Promise<Record<string, unknown>> {
+    const out = this.settingsChangeHook(toolName, raw);
+    const allowed = this.settingsOnceOnTap(toolName, raw, out, toolUseId, agentId);
+    if (allowed) return allowed;
+    if (!BOARD_PROPOSAL_TOOLS.includes(toolName) || (out as { hookSpecificOutput?: { permissionDecision?: string } }).hookSpecificOutput?.permissionDecision !== 'ask') return out;
+    const problem = this.outdatedBoardAllow(toolName, raw, agentId) ?? await this.management.boardProposalUnreadable(this.id, raw);
+    return problem === null ? out : { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: problem } };
+  }
+
+  /**
+   * The person's unused Allow once for this very proposal, whose request showed other boards than the project has now:
+   * used up here, and the manager told why nothing was saved. Its next call is asked anew. Null: there is none.
+   */
+  private outdatedBoardAllow(toolName: string, raw: unknown, agentId: unknown): string | null {
+    const input = raw as Record<string, unknown>;
+    const now = Date.now();
+    const held = this.store.answeredSince(this.id, now - ONCE_GRANT_MS).filter((q) => refusalOf(q)?.held === 'prompt');
+    const q = onceGrant(held, this.id, toolName, input, now, !!agentId);
+    if (!q || !this.store.useWord(this.id, `q${q.id}`, ONCE_ACTION)) return null;
+    return this.management.boardsChanged(String(input.project));
+  }
+
+  /**
    * The PreToolUse hook's answer for set_project_settings (issue #306): refused, asked of the user as a sensitive
    * call when it loosens what reaches them (Martin's a on question #687), else allowed, unless the project's own
    * sensitive lists name the tool. Only a manager has the tool; anyone else's call is refused. usage_publish the
@@ -1696,7 +1726,7 @@ export class Session {
     const out = (permissionDecision: 'allow' | 'ask' | 'deny', permissionDecisionReason: string) => ({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision, permissionDecisionReason } });
     // The Ledung Helper changes projects' settings too, through this same hook (docs/steps/ledung-helper.md); not usage_publish.
     const helper = this.management.isHelper(this.id);
-    if (helper ? USAGE_PUBLISH_TOOLS.includes(toolName) : this.store.getSession(this.id)?.role !== 'manager' || BASICS_TOOLS.includes(toolName) || LEDUNG_SETTING_TOOLS.includes(toolName)) {
+    if (helper ? USAGE_PUBLISH_TOOLS.includes(toolName) || BOARD_PROPOSAL_TOOLS.includes(toolName) : this.store.getSession(this.id)?.role !== 'manager' || BASICS_TOOLS.includes(toolName) || LEDUNG_SETTING_TOOLS.includes(toolName)) {
       return out('deny', "Only a manager changes projects' settings.");
     }
     let decision: ReturnType<Management['settingsChange']>;
@@ -1754,6 +1784,7 @@ export class Session {
     if (USAGE_PUBLISH_TOOLS.includes(toolName)) return this.management.usagePublishChange(this.id, raw, note);
     if (BASICS_TOOLS.includes(toolName)) return this.management.basicsChange(this.id, raw, note);
     if (LEDUNG_SETTING_TOOLS.includes(toolName)) return this.management.ledungSettingChange(this.id, raw, note);
+    if (BOARD_PROPOSAL_TOOLS.includes(toolName)) return this.management.boardProposalChange(this.id, raw);
     return this.management.settingsChange(this.id, raw, note);
   }
 
@@ -2597,8 +2628,7 @@ export class Session {
           }
           if (unaskedTool(toolName, this.alwaysAsked)) return {};
           if (SETTINGS_CHANGE_TOOLS.includes(toolName)) {
-            const out = this.settingsChangeHook(toolName, i.tool_input);
-            return this.settingsOnceOnTap(toolName, i.tool_input, out, toolUseId, (input as { agent_id?: string }).agent_id) ?? out;
+            return await this.settingsHook(toolName, i.tool_input, toolUseId, (input as { agent_id?: string }).agent_id);
           }
           // The helper's start_run (#600): asked only when the run's steps start sessions, refused when it can't start.
           if (this.helper && RUN_START_TOOLS.includes(toolName)) return await this.runStartHook(i.tool_input);
@@ -3288,8 +3318,7 @@ export class Session {
     }
     let out: Record<string, unknown>;
     if (SETTINGS_CHANGE_TOOLS.includes(toolName)) {
-      const checked = this.settingsChangeHook(toolName, input);
-      out = this.settingsOnceOnTap(toolName, input, checked, opts.toolUseID, opts.agentID) ?? checked;
+      out = await this.settingsHook(toolName, input, opts.toolUseID, opts.agentID);
     } else {
       out = await this.grantChain(toolName, input, opts.toolUseID, { ...(cwd ? { cwd } : {}), ...(opts.agentID ? { agent_id: opts.agentID } : {}) }, true);
     }
@@ -3357,6 +3386,13 @@ export class Session {
     // The mode a new project starts in is named, given or not: left out it is Auto, which the input doesn't show (#859).
     if ('sensitive' in route && NEW_PROJECT_TOOLS.includes(toolName)) route = { sensitive: { rule: `${route.sensitive.rule}; the new project starts in ${newProjectMode(input)}` } };
     if (opts.personOnly && !('sensitive' in route)) route = { sensitive: { rule: opts.personOnly } };
+    // A board proposal (issue #873) is always asked with the board as it would be, whatever list names the tool; one
+    // that can't be done any more is refused, not shown.
+    if (BOARD_PROPOSAL_TOOLS.includes(toolName)) {
+      const decision = this.management.boardProposalChange(this.id, input);
+      if ('deny' in decision) return Promise.resolve({ behavior: 'deny', message: decision.deny });
+      route = { sensitive: { rule: decision.ask } };
+    }
     // A projects' settings change comes here only when the hook asked: the user's alone, never a grant's (issue #306).
     if (SETTINGS_CHANGE_TOOLS.includes(toolName) && !('sensitive' in route)) route = { sensitive: { rule: this.settingsChangeRule(toolName, input) } };
     // The helper's start_run comes here only when its hook asked: the person's alone, never a grant's or a mode's (#600).
@@ -3865,6 +3901,7 @@ export class Session {
     if (USAGE_PUBLISH_TOOLS.includes(toolName)) this.management.noteApprovedUsagePublish(this.id, input, shown);
     else if (BASICS_TOOLS.includes(toolName)) this.management.noteApprovedBasics(this.id, input, shown);
     else if (LEDUNG_SETTING_TOOLS.includes(toolName)) this.management.noteApprovedLedungSetting(this.id, input, shown);
+    else if (BOARD_PROPOSAL_TOOLS.includes(toolName)) this.management.noteApprovedBoardProposal(this.id, input, shown);
     else this.management.noteApprovedSettings(this.id, input, shown);
   }
 

@@ -9,6 +9,14 @@ together, are in [CHANGELOG.md](CHANGELOG.md). Online: https://projectledung.com
 ([docs/changes/README.md](docs/changes/README.md)); `npm run publish:dev` and `npm run publish:public` fold them in
 here under the version they publish, and push the result to main.
 
+## v8.15 — 2026-12-28 23:44 CET
+- Copy buttons work in a linked computer's tab, in a browser and in the desktop app; update the computer you look from (#872)
+- A Copy button whose copy is refused says "Couldn't copy" instead of nothing or Copied (#872)
+
+## v8.14 — 2026-12-28 23:26 CET
+- A manager with the project settings tools can propose a project's message board setting: add a board, change one, switch one off, or copy the setting another project has. It always waits for your approval, which shows the board before and after and who could write to that project's manager (#873)
+- A manager with those tools can read each project's boards: repository, on or off, allowlist, channels and front desk (#873)
+
 ## v8.13 — 2026-12-28 22:25 CET
 - Settings has **Model for chats** beside Account for chats: new Claude chats start on the model you choose there, and New chat shows it; chats you already have keep theirs (#868)
 

@@ -7,7 +7,7 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { parseConfig } from '../src/config.ts';
 import { COMPUTER_COLOURS, computerList, editComputer, readComputerEdits, shortHostName, withEdits, type ComputerInfo } from '../src/shared/computers.ts';
 import { NAME_COLOURS } from '../src/shared/name-colours.ts';
-import { computerFrame, computerStyle, inFrame, showsHere, tabWaiting } from '../web/src/computerFrame.ts';
+import { frameAllow, computerFrame, computerStyle, inFrame, showsHere, tabWaiting } from '../web/src/computerFrame.ts';
 
 const PC = { name: 'PC', colour: 'purple' as const, publicName: 'copper7meadow4.l.example.test' };
 const MAC = { name: 'Mac', colour: 'green' as const, publicName: 'amber3fox9.l.example.test' };
@@ -162,7 +162,10 @@ test('another computer\'s tab shows its own page here in a frame, and stays a li
   assert.match(settings, /window\.parent\.postMessage\(msg, framingOrigin\)/, 'saves go only to the page that answered, at its origin');
   assert.match(view, /\(e\.source as Window\)\.postMessage\(answer, e\.origin\)/, 'the framing page answers only that frame');
   assert.match(view, /<iframe [^>]*src=\{c\.url!\}/);
-  assert.match(view, /allow="publickey-credentials-get; publickey-credentials-create"/);
+  // Its passkey, and for a linked computer copying (#872); nothing else, on the page's frame and the pairing one alike.
+  assert.deepEqual(view.match(/allow=\S+/g), ['allow={frameAllow(c)}', 'allow={frameAllow(c)}']);
+  assert.equal(frameAllow({}), 'publickey-credentials-get; publickey-credentials-create');
+  assert.equal(frameAllow({ linked: true }), 'publickey-credentials-get; publickey-credentials-create; clipboard-write');
   assert.match(view, /className="ctab on"[^>]*aria-current="page"/);
   assert.doesNotMatch(view.match(/<span key=\{c\.id\} className="ctab on"[^\n]*/)![0], /target=|href=/, 'this computer stays as it is');
 });

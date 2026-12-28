@@ -4,6 +4,7 @@
 // while the app shows that Ledung, so a Ledung restart finds the tabs again.
 import { DESKTOP_PATH, type DesktopAnswer, type DesktopCommand, type DesktopOwn } from '../src/shared/browser.ts';
 import type { Browsers } from './browser.ts';
+import { linkedOrigins } from './permissions.ts';
 
 const RETRY_MS = 3000;
 
@@ -12,14 +13,18 @@ export class BrowserLink {
   private target: { port: number; token: string } | null = null;
   private retry: NodeJS.Timeout | null = null;
   private readonly browsers: Browsers;
+  private readonly onLinked: (origins: string[]) => void;
 
-  constructor(browsers: Browsers) {
+  /** `onLinked`: the linked computers' pages (#872), each time the core tells; none for another Ledung until it does. */
+  constructor(browsers: Browsers, onLinked: (origins: string[]) => void) {
     this.browsers = browsers;
+    this.onLinked = onLinked;
   }
 
   /** Connects to the Ledung on this port (attach found it), or keeps the connection it has to that one. */
   connect(port: number, token: string): void {
     if (this.target?.port === port && this.target.token === token && this.socket) return;
+    if (this.target?.port !== port || this.target.token !== token) this.onLinked([]);
     this.target = { port, token };
     this.close();
     this.open();
@@ -72,6 +77,7 @@ export class BrowserLink {
     if ('type' in message) {
       if (message.type === 'own') {
         this.browsers.setOwn(message.own);
+        this.onLinked(linkedOrigins(message.linked));
         if (typeof message.ledung === 'string') this.browsers.setLedung(message.ledung);
       }
       return;

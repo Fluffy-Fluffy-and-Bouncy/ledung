@@ -31,7 +31,7 @@ import type { CheckIn } from '../update/checkin.ts';
 import type { TraySwitch } from '../platform/tray.ts';
 import { capTurnCores, typicalCosts } from '../resources/typical.ts';
 import { BoardError } from '../board/types.ts';
-import type { ProjectBoardInput } from '../board/boards.ts';
+import { MAX_PROJECT_BOARDS, type ProjectBoardInput } from '../board/boards.ts';
 import type { ProjectConfig } from '../config.ts';
 import type { DesktopAppInfo, Overview, Priority, ProviderId, UsageFilter, UsagePeriod } from '../shared/protocol.ts';
 import { isRequest, type AnswerParts } from '../shared/requests.ts';
@@ -505,6 +505,7 @@ export class LedungServer {
     this.frames = computerFrames(this.knownComputers(), publicName ?? undefined);
     // The browser refuses the new public name too (issue #749).
     if (changed) this.opts.desktopBrowser?.setOwn(this.ownAddresses());
+    this.opts.desktopBrowser?.setLinked(this.linkedPages());
     if (changed) {
       this.passkeys = publicName ? new Passkeys(this.devices, publicName, this.opts.now, this.frames.ancestors) : null;
       this.guard.setRemote(publicName ? { publicName, device: (cookie) => this.devices.byCookie(cookie) } : null);
@@ -549,6 +550,7 @@ export class LedungServer {
   private computersChanged(): void {
     this.frames = computerFrames(this.knownComputers(), this.publicName ?? undefined);
     this.passkeys?.setFramers(this.frames.ancestors);
+    this.opts.desktopBrowser?.setLinked(this.linkedPages());
     this.devices.closeCodeUnlessLinked(new Set((this.linked?.list() ?? []).map((l) => l.id)));
     // A removed link takes its pairing cards with it (issue #412), on either side's unlinking.
     this.pruneLinkPairings();
@@ -627,6 +629,11 @@ export class LedungServer {
   /** Ledung's own addresses, which the browser never opens (issue #749). */
   private ownAddresses(): OwnAddresses {
     return { port: this.opts.port, lanNames: this.opts.lanNames ?? [], publicName: this.publicName ?? null };
+  }
+
+  /** The linked computers' pages, which may copy in their tabs in the app (issue #872); one only in the config may not. */
+  private linkedPages(): string[] {
+    return (this.linked?.list() ?? []).map((l) => `https://${l.publicName.toLowerCase()}`);
   }
 
   /** Listens on 127.0.0.1, and on the local network address if Ledung is opened to it. */
@@ -2611,9 +2618,9 @@ export class LedungServer {
         const shape = 'enabled (true or false), repo (owner/name or null), allow (a list of logins), channels (a list of #names) and frontDesk (true or false)';
         // Several boards (issue #755): boards, a list of up to ten, each as one board was sent before.
         if (body.boards !== undefined) {
-          const list = Array.isArray(body.boards) && body.boards.length <= 10
+          const list = Array.isArray(body.boards) && body.boards.length <= MAX_PROJECT_BOARDS
             ? body.boards.map((b) => (b && typeof b === 'object' ? board(b as Record<string, unknown>) : null)) : null;
-          if (!list || list.some((b) => !b)) throw new HttpError(400, `Send boards: a list of at most 10 boards, each with ${shape}.`);
+          if (!list || list.some((b) => !b)) throw new HttpError(400, `Send boards: a list of at most ${MAX_PROJECT_BOARDS} boards, each with ${shape}.`);
           return boardCall(async () => manager.requireBoards().setProjectBoards(decodeURIComponent(id), list as ProjectBoardInput[]));
         }
         const one = board(body);
