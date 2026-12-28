@@ -2,12 +2,13 @@
 // changes until the person approves, in every permission mode, under every grant and in away mode; what is saved is
 // exactly what the request showed. Driven through what Claude Code calls (the PreToolUse hook, canUseTool, the tool),
 // in a real SessionManager with boards in memory: nothing here reaches GitHub.
-import { test } from 'node:test';
+import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { parseConfig, parseProject } from '../src/config.ts';
+import { LocalRunner } from '../src/runners/local-runner.ts';
 import { openDatabase } from '../src/store/database.ts';
 import { Store } from '../src/store/store.ts';
 import { SessionManager } from '../src/sessions/manager.ts';
@@ -15,13 +16,25 @@ import { refuseRealSignInStores } from './signin-stores.ts';
 import { FakeBackend, FakeBoard } from '../src/board/fake.ts';
 import { BoardError } from '../src/board/types.ts';
 import { withHeader } from '../src/board/address.ts';
+import type { Management } from '../src/sessions/management.ts';
 import { LEDUNG_TOOLS } from '../src/sessions/tools.ts';
 import { unaskedTool } from '../src/sessions/session.ts';
 import { refusalAnswerText, refusalOf } from '../src/sessions/refusals.ts';
 import type { ProjectBoardInput } from '../src/board/boards.ts';
 import type { PermissionMode } from '../src/shared/protocol.ts';
 
+// Claude Code is never started here: the Helper's folder exists, so its start would otherwise go through.
+const prepare = LocalRunner.prototype.prepare;
+LocalRunner.prototype.prepare = async function () { throw new Error('no Claude Code in tests'); };
+const made: SessionManager[] = [];
+after(() => {
+  LocalRunner.prototype.prepare = prepare;
+  for (const m of made) m.detachAll();
+});
+
 const TOOL = 'mcp__ledung__propose_project_board';
+/** Another MCP server's tool, which a grant or an order does let run. */
+const FREE = 'mcp__notes__add';
 const TEAM = 'org/team';
 const OTHER = 'org/second';
 
@@ -47,6 +60,7 @@ function ledung(o: { toggle?: boolean; home?: object; boards?: Record<string, Pr
       { name: 'island', runner: 'local', path: at('island'), lockdown: { level: 'A', board: true } },
     ],
   }), store, () => {}));
+  made.push(manager);
   const fakes = new Map<string, FakeBoard>();
   const fake = (repo: string) => fakes.get(repo) ?? fakes.set(repo, new FakeBoard()).get(repo)!;
   const boards = manager.attachBoards((repo) => new FakeBackend(fake(repo), 'me'));
@@ -231,6 +245,37 @@ for (const mode of ['default', 'acceptEdits', 'auto', 'plan'] as PermissionMode[
   });
 }
 
+// Apart from the case above, where the sensitive list is reached before a grant and away mode holds every order (test
+// review, finding 1): each here with nothing that hides it, and shown to let another tool of the same session run.
+for (const mode of ['default', 'acceptEdits', 'auto', 'plan'] as PermissionMode[]) {
+  test(`#873: in ${mode} mode a session grant alone never lets a proposal run`, async () => {
+    const t = ledung();
+    const id = await t.start();
+    t.store.updateSession(id, { permissionMode: mode });
+    for (const tool of [TOOL, FREE]) t.store.addGrant(id, tool, undefined, 'user');
+    const free = await t.live(id).onPermission(FREE, { a: 1 }, { signal: new AbortController().signal, toolUseID: 'tu-free' });
+    assert.equal(free.behavior, 'allow', 'the grant works for another tool');
+    await t.ask(id, { project: 'other', repo: TEAM, allow: ['alice'] });
+    assert.deepEqual(t.saved('other'), []);
+  });
+
+  test(`#873: in ${mode} mode an order alone never lets a proposal run`, async () => {
+    const t = ledung();
+    const id = await t.start();
+    t.store.updateSession(id, { permissionMode: mode });
+    const input = { project: 'other', repo: TEAM, allow: ['alice'] };
+    for (const [tool, args] of [[TOOL, { allow: ['alice'], project: 'other', repo: TEAM }], [FREE, { a: 1 }]] as const) {
+      t.store.addOrder({
+        managerId: id, sessionId: id, tool, command: JSON.stringify(args), match: 'exact', until: 'done', source: { kind: 'message', messageId: 1 },
+        words: 'do it', wordsAt: Date.now(), createdAt: Date.now(), awaySince: null,
+      } as never, 'open');
+    }
+    assert.equal((await t.hook(id, { a: 1 }, { tool_name: FREE })).decision, 'allow', 'the order works for another tool');
+    await t.ask(id, input);
+    assert.deepEqual(t.saved('other'), []);
+  });
+}
+
 test('#873: the tool is never unasked by the tool list', () => {
   assert.ok(!LEDUNG_TOOLS.includes(TOOL));
   assert.ok(!unaskedTool(TOOL, []));
@@ -349,4 +394,62 @@ test('#873: a setting the page saved with no repository yet is shown as replaced
   assert.deepEqual(t.saved('other'), []);
   // A project with nothing saved shows no such line.
   assert.doesNotMatch((await t.ask(id, { ...input, project: 'third' })).question, /Replaced by it/);
+});
+
+test("#873: no answer tells whether a guessed repository is a locked project's; its front desk is refused without naming it", async () => {
+  const t = ledung({ boards: { island: [board({ repo: 'Hidden/SecretRepo', allow: ['secret-person'], frontDesk: true })], third: [board({ repo: 'Known/Repo' })] } });
+  const id = await t.start();
+  // Every kind of answer, for a repo only the locked project uses and one nobody does: the same but for the name typed.
+  const answers = async (repo: string) => {
+    const out: string[] = [];
+    for (const input of [{ repo, newRepo: 'a/b' }, { repo, copyFrom: 'third' }, { repo, allow: ['not a login'] }, { repo, allow: ['alice'] }]) {
+      const h = await t.hook(id, { project: 'home', ...input });
+      out.push(`${h.decision}: ${h.reason}`.replaceAll(repo, '<repo>'));
+    }
+    const q = await t.ask(id, { project: 'home', repo, allow: ['alice'] });
+    t.answer(q.id, 'Allow once');
+    out.push(q.question.replaceAll(repo, '<repo>'), (await t.retry(id, { project: 'home', repo, allow: ['alice'] })).result!.text.replaceAll(repo, '<repo>'));
+    out.push(JSON.stringify(t.saved('home')).replaceAll(repo, '<repo>'));
+    t.boards.setProjectBoards('home', []);
+    return out;
+  };
+  const guessed = await answers('hidden/secretrepo');
+  assert.deepEqual(guessed, await answers('hidden/otherrepo'));
+  assert.match(guessed[0]!, /^deny: "home" has no board <repo> to move/);
+  assert.match(guessed[3]!, /^ask: /);
+  // The positive branch: an unlocked project's spelling, which the manager can read anyway, is taken.
+  assert.match((await t.hook(id, { project: 'home', repo: 'known/repo', newRepo: 'a/b' })).reason, /no board Known\/Repo to move/);
+  const desk = await t.hook(id, { project: 'home', repo: 'hidden/secretrepo', frontDesk: true });
+  assert.equal(desk.decision, 'deny', 'whatever the capitals');
+  assert.match(desk.reason, /^Another project is the front desk on hidden\/secretrepo, and a board has one/);
+  assert.doesNotMatch(desk.reason, /island|Hidden\/SecretRepo/);
+});
+
+test('#873: a project has at most 10 boards', async () => {
+  const some = (n: number) => Array.from({ length: n }, (_, i) => board({ repo: `org/b${i}` }));
+  const t = ledung({ boards: { other: some(10), third: some(9) } });
+  const id = await t.start();
+  const full = await t.hook(id, { project: 'other', repo: TEAM });
+  assert.equal(full.decision, 'deny');
+  assert.match(full.reason, /"other" has 10 boards already, the most a project can have/);
+  await t.ask(id, { project: 'third', repo: TEAM });
+  assert.equal((await t.hook(id, { project: 'other', repo: 'org/b0', enabled: false })).decision, 'ask', 'one of the ten can still be changed');
+});
+
+test('#873: only a manager proposes: a worker session and the Ledung Helper are refused, in the hook and in the save', async () => {
+  const t = ledung();
+  const input = { project: 'other', repo: TEAM, allow: ['alice'] };
+  const worker = (await t.manager.start('home', undefined, {})).id;
+  await t.manager.openHelper().catch(() => {}); // Its Claude Code is refused (above).
+  const helper = t.manager.helperInfo().sessionId!;
+  const { management } = t.manager as unknown as { management: Management };
+  for (const id of [worker, helper]) {
+    t.store.updateSession(id, { status: 'running' });
+    const h = await t.hook(id, input);
+    assert.equal(h.decision, 'deny');
+    assert.equal(h.reason, "Only a manager changes projects' settings.", 'by the hook itself, before the save refuses it too');
+    assert.throws(() => management.proposeProjectBoard(id, input), /Only a manager proposes a project's message board/);
+  }
+  assert.deepEqual(t.saved('other'), []);
+  await t.ask(await t.start(), input);
 });

@@ -264,18 +264,21 @@ export class Boards {
    * What a proposed change would make of a project's boards, with the page's checks, saving nothing; throws with the
    * reason. The board is found by its repo: one the project has is changed, any other added. A front desk another
    * project holds is refused, not moved as the page's form does: that would change a project the request isn't about.
+   * `shown`: whether a project's boards may be known from the answer; not a locked one's (issue #873).
    */
   planProjectBoard(project: string, change: {
     repo: string; newRepo?: string; enabled?: boolean; allow?: string[]; channels?: string[]; frontDesk?: boolean; copyFrom?: string;
-  }): BoardPlan {
+  }, shown: (project: string) => boolean): BoardPlan {
     const { projectNames } = this.ctx;
     if (!projectNames().includes(project)) throw new BoardError('access', `There is no project named "${project}".`);
     const boards = this.projectBoards(project);
-    // As the projects here already write it: GitHub's names have no case, but a board and its front desk are found by it.
+    const sameRepo = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
+    // As the projects here already write it: GitHub's names have no case, but a board is found by it. Never as only a
+    // locked project does: its spelling, in a refusal, the request or the saved board, would tell a guess was right.
     const spelled = (raw: string): string => {
       const repo = raw.trim();
-      const known = [project, ...projectNames()].flatMap((n) => this.settings.projectBoards(n).map((b) => b.repo));
-      return known.find((r) => r.toLowerCase() === repo.toLowerCase()) ?? repo;
+      const known = [project, ...projectNames().filter(shown)].flatMap((n) => this.settings.projectBoards(n).map((b) => b.repo));
+      return known.find((r) => sameRepo(r, repo)) ?? repo;
     };
     const repo = spelled(change.repo);
     const at = boards.findIndex((b) => b.repo === repo);
@@ -284,7 +287,7 @@ export class Boards {
     let { allow, channels } = change;
     if (change.copyFrom !== undefined) {
       if (allow || channels || change.newRepo !== undefined) throw new BoardError('access', 'Give copyFrom alone, or allow, channels and newRepo without it.');
-      const source = this.settings.projectBoard(change.copyFrom, repo);
+      const source = this.settings.projectBoards(change.copyFrom).find((b) => sameRepo(b.repo, repo));
       if (!source) throw new BoardError('access', `"${change.copyFrom}" has no board ${repo} to copy.`);
       ({ allow, channels } = source);
     }
@@ -299,8 +302,9 @@ export class Boards {
     if (inputs.length > MAX_PROJECT_BOARDS) throw new BoardError('access', `"${project}" has ${MAX_PROJECT_BOARDS} boards already, the most a project can have.`);
     const { setting } = this.checkBoards(inputs)[before ? at : boards.length]!;
     const after: PlannedBoard = { ...setting, repo: setting.repo!, frontDesk: wanted.frontDesk };
-    const desk = this.settings.frontDesk(after.repo);
-    if (after.frontDesk && desk && desk !== project && projectNames().includes(desk)) {
+    // By any spelling, as another project may write the same repo otherwise.
+    const taken = projectNames().some((n) => n !== project && this.projectBoards(n).some((b) => b.frontDesk && sameRepo(b.repo, after.repo)));
+    if (after.frontDesk && taken) {
       // Not named: it may be a locked project, whose boards no manager is shown.
       throw new BoardError('access', `Another project is the front desk on ${after.repo}, and a board has one. ${this.ctx.userName} moves it in the project's settings, or leave frontDesk false.`);
     }

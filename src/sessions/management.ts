@@ -2076,7 +2076,10 @@ ${note}`);
     this.settingsTarget(port, proposal.project);
     // Its allowlist would be read through the proposal, so a locked project can't be copied from either.
     if (proposal.copyFrom !== undefined) this.settingsTarget(port, proposal.copyFrom);
-    const plan = boards.planProjectBoard(proposal.project, proposal);
+    const plan = boards.planProjectBoard(proposal.project, proposal, (name) => {
+      const c = port.config(name);
+      return !!c && lockdownOf(c).level === 'off';
+    });
     return { boards, proposal, plan, rule: boardProposalText(proposal.project, plan) };
   }
 
