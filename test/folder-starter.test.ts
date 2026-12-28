@@ -16,7 +16,7 @@ import { removeTemp } from './temp.ts';
 const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'ledung-folder-starter-')));
 const folder = path.join(base, 'project');
 const record = path.join(base, 'started.txt');
-/** A helper that reads this one is busy until its starter has started a third helper (see burst). */
+/** A helper that reads this one is busy until a third helper has started (see burst). */
 const busy = path.join(folder, 'busy.txt');
 const saved = process.env.NODE_OPTIONS;
 
@@ -34,9 +34,15 @@ fs.appendFileSync(${JSON.stringify(record)}, [name, process.pid, process.ppid].j
 if (name === 'folder-child') {
   const read = fs.readFileSync;
   const lock = new Int32Array(new SharedArrayBuffer(4));
-  const third = () => read(${JSON.stringify(record)}, 'utf8').split('\\n').filter((l) => l.startsWith('folder-child ') && l.endsWith(' ' + process.ppid)).length > 2;
+  // Whoever started it, the core included: that is for the asserts to refuse. But none of an earlier round that writes
+  // itself down late: its starter is not in the record.
+  const third = () => {
+    const all = read(${JSON.stringify(record)}, 'utf8').split('\\n').map((l) => l.split(' '));
+    const by = ['${process.pid}', ...all.filter(([n]) => n === 'folder-starter').map(([, pid]) => pid)];
+    return all.filter(([n, , parent]) => n === 'folder-child' && by.includes(parent)).length > 2;
+  };
   fs.readFileSync = (p, ...a) => {
-    if (p === ${JSON.stringify(busy)}) while (!third()) Atomics.wait(lock, 0, 0, 20);
+    if (p === ${JSON.stringify(busy)}) for (const end = Date.now() + ${WAIT_MS}; !third() && Date.now() < end;) Atomics.wait(lock, 0, 0, 20);
     return read(p, ...a);
   };
   syncBuiltinESMExports();
@@ -75,7 +81,7 @@ const alive = (pid: number) => {
 
 /**
  * Several calls at once, which the two helpers kept waiting can't take however quick they are: each read lasts until a
- * third helper has started (issue #862). For helpers started with BURST_TIMES.
+ * third helper has started (issue #862), or WAIT_MS when none does, so that the test can say so. For helpers started with BURST_TIMES.
  */
 const burst = () => Promise.all(Array.from({ length: 4 }, () => folderFs.promises.readFile(busy, 'utf8')));
 /** No read counts as slow: how long a third helper takes to start is the computer's, and says nothing of the folder. */
@@ -473,8 +479,8 @@ test('programs started while helpers start end as soon as they have finished', {
       await new Promise((r) => setTimeout(r, 2));
     }
     await calls;
-    // Not one of the round before that wrote itself down late.
-    await until('a helper started later', () => helpers().filter((h) => h.parent === starters()[0]?.pid).length > 2);
+    // Not one of the round before that wrote itself down late; one the core started is what the outputs below show.
+    await until('a helper started later', () => helpers().filter((h) => [process.pid, starters()[0]?.pid].includes(h.parent)).length > 2);
     // The helpers still run: one that holds a program's output keeps it open now.
     const open = await stayOpen(programs);
     assert.equal(open, 0, `round ${round}: the output of ${open} of ${programs.length} programs stayed open after they ended`);
