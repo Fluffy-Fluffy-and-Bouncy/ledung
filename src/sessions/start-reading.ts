@@ -82,6 +82,11 @@ const cell = (c: string) => c.replace(/\*\*/g, '').replace(/`/g, '').trim();
  * stripped. A key's first row counts; an escaped \| stays inside its cell.
  */
 export function configValues(text: string | null): Map<string, string> {
+  return new Map([...rawConfigValues(text)].map(([key, value]) => [key, cell(value)]));
+}
+
+/** The same rows with each value cell as written, its backticks kept: they say which part is a command (issue #263). */
+export function rawConfigValues(text: string | null): Map<string, string> {
   const values = new Map<string, string>();
   for (const line of (text ?? '').split(/\r?\n/)) {
     if (!line.trimStart().startsWith('|')) continue;
@@ -89,7 +94,7 @@ export function configValues(text: string | null): Map<string, string> {
     if (cells.length < 2) continue;
     const key = cell(cells[0]!);
     if (!key || /^:?-+:?$/.test(key) || values.has(key)) continue;
-    values.set(key, cell(cells[1]!));
+    values.set(key, cells[1]!);
   }
   return values;
 }
