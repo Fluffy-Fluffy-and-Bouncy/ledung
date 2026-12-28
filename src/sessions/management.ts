@@ -64,8 +64,6 @@ export interface LinkedPort {
 let exercised159 = false;
 /** The EXERCISED line of issue #177, once per run. */
 let exercised177 = false;
-/** Whether this Ledung has saved a proposed board setting yet (issue #873): its line is logged once. */
-let boardProposalExercised = false;
 
 /**
  * Settings' page-only actions for managers (issue #263): the same calls Settings' routes make, set by the server.
@@ -2119,10 +2117,6 @@ ${note}`);
         : this.boardsChanged(proposal.project));
     }
     boards.setProjectBoards(proposal.project, plan.inputs);
-    if (!boardProposalExercised) {
-      boardProposalExercised = true;
-      exercisedLine('EXERCISED #873 a board setting a manager proposed, saved as the person approved it');
-    }
     return boardSavedText(proposal.project, plan);
   }
 
