@@ -224,8 +224,6 @@ const ACCOUNT_CHOICE_KEYS = { chats: 'chats-account', newProjects: 'new-project-
 const CHATS_MODEL_KEY = 'chats-model';
 /** Claude Code's own default, chosen by name, as DEFAULT_ACCOUNT is for the account. */
 const DEFAULT_MODEL = 'default';
-/** The EXERCISED line of issue #868, once per run. */
-let chatsModelTraced = false;
 /** A name the user gives a session (issue #223): as long as a title from a first message may be. */
 const MAX_SESSION_NAME = 80;
 /** Tell a session's manager when it has waited this long for a free place. */
@@ -4905,12 +4903,7 @@ export class SessionManager {
   private chatModel(wanted: string | undefined): string | null {
     const name = wanted?.trim();
     if (name) return name === DEFAULT_MODEL ? null : name;
-    const chosen = this.chats().model;
-    if (chosen && !chatsModelTraced) {
-      chatsModelTraced = true;
-      exercisedLine(`EXERCISED #868 a new chat took Settings' model for chats (${chosen})`);
-    }
-    return chosen;
+    return this.chats().model;
   }
 
   private runnerFor(project: ProjectConfig, info: SessionInfo): Runner {
