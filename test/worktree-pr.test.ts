@@ -79,10 +79,10 @@ function world(t: { after(fn: () => void): void }) {
   return {
     git, worktree, shown,
     /** The session calls a tool and gets its answer. */
-    tool(name: string, input: Record<string, unknown>, result: string) {
+    tool(name: string, input: Record<string, unknown>, result: string, isError = false) {
       const id = `toolu_${++calls}`;
       store.addMessage('w', 'sdk', { type: 'assistant', parent_tool_use_id: null, message: { content: [{ type: 'tool_use', id, name, input }] } });
-      store.addMessage('w', 'sdk', { type: 'user', parent_tool_use_id: null, message: { content: [{ type: 'tool_result', tool_use_id: id, content: result }] } });
+      store.addMessage('w', 'sdk', { type: 'user', parent_tool_use_id: null, message: { content: [{ type: 'tool_result', tool_use_id: id, content: result, is_error: isError }] } });
     },
     /** A turn ends, and the branch Ledung then shows is `branch`. */
     async turnEnds(branch: string) {
@@ -144,6 +144,21 @@ test('#902: after ExitWorktree the branch of the folder it was started in is rea
   await w.look('SUCCESS');
   assert.deepEqual(w.shown(), { branch: 'main', pr: null });
   assert.deepEqual(w.told('mgr'), [], 'no longer its pull request');
+});
+
+test('#902: a refused ExitWorktree or EnterWorktree leaves the session in the worktree it is in', async (t) => {
+  const w = world(t);
+  enter(w);
+  // Claude Code refuses this once the worktree is on another branch, as a worker's is.
+  w.tool('ExitWorktree', { action: 'remove' }, 'The worktree is now on another branch. Confirm with the user, then re-invoke.', true);
+  await w.turnEnds(BRANCH);
+  await w.look('PENDING');
+  assert.deepEqual(w.shown(), { branch: BRANCH, pr: 7 });
+  w.tool('EnterWorktree', { name: 'y' }, 'Already in a worktree session.', true);
+  await w.turnEnds(BRANCH);
+  await w.look('SUCCESS');
+  assert.deepEqual(w.shown(), { branch: BRANCH, pr: 7 });
+  assert.equal(w.told('mgr').length, 1);
 });
 
 test('#902: once the worktree is removed the branch of the folder it was started in is read again', async (t) => {

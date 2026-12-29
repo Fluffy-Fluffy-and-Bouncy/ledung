@@ -605,9 +605,10 @@ export class Store {
 
   /**
    * The session's own last call of one of the tools `names` (not a subagent's), with its result's text, or null
-   * (the Files pane finds the worktree a session entered this way, issue #225). Newest twenty candidates only.
+   * (the Files pane finds the worktree a session entered this way, issue #225). A failed call did nothing, so the one
+   * before it counts: an ExitWorktree that was refused leaves the session where it is (#902). Newest twenty candidates only.
    */
-  lastToolCall(sessionId: string, names: readonly string[]): { name: string; input: Record<string, unknown>; result: string | null; isError: boolean } | null {
+  lastToolCall(sessionId: string, names: readonly string[]): { name: string; input: Record<string, unknown>; result: string | null } | null {
     const likes = names.map(() => 'data LIKE ?').join(' OR ');
     const rows = this.db
       .prepare(`SELECT data FROM messages WHERE session_id = ? AND kind = 'sdk' AND data LIKE '{"type":"assistant"%' AND (${likes}) ORDER BY id DESC LIMIT 20`)
@@ -622,9 +623,10 @@ export class Store {
         .prepare(`SELECT data FROM messages WHERE session_id = ? AND kind = 'sdk' AND data LIKE '{"type":"user"%' AND data LIKE ? ORDER BY id DESC LIMIT 1`)
         .get(sessionId, `%"tool_use_id":"${String(call.id).replace(/[%"\\]/g, '')}"%`) as { data: string } | undefined;
       const block = res ? (JSON.parse(res.data).message?.content ?? []).find?.((b: any) => b?.type === 'tool_result' && b.tool_use_id === call.id) : null;
+      if (block?.is_error === true) continue;
       const content = block?.content;
       const text = typeof content === 'string' ? content : Array.isArray(content) ? content.map((c: any) => (typeof c?.text === 'string' ? c.text : '')).join('\n') : null;
-      return { name: call.name, input: call.input ?? {}, result: text, isError: block?.is_error === true };
+      return { name: call.name, input: call.input ?? {}, result: text };
     }
     return null;
   }

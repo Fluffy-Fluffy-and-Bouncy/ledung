@@ -5736,7 +5736,7 @@ ${firstMessage}`);
     const start = info.workDir ?? project.path;
     if (info.project === CHATS) return start;
     const call = this.store.lastToolCall(info.id, ['EnterWorktree', 'ExitWorktree']);
-    if (!call || call.name !== 'EnterWorktree' || call.isError) return start;
+    if (!call || call.name !== 'EnterWorktree') return start;
     const given = typeof call.input.path === 'string' && call.input.path ? path.resolve(start, call.input.path)
       // Claude Code puts the path in curly quotes (2.1.358); older versions had none (issue #902).
       : /worktree at ["'“‘`]?(.+?)["'”’`]? on branch /.exec(call.result ?? '')?.[1]
