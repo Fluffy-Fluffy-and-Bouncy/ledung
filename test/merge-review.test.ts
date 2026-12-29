@@ -138,6 +138,8 @@ test('the ways a merge review is written', async () => {
     ...['programs on Windows no longer seem to hang after they finish', 'every manager is told when you go away',
       'a manager can see its own rules, and is warned when its dev ship pattern is out of date',
       'orders that need nothing from you leave Waiting for you, or fold into one line?',
+      'the Publish workflow on a Linux runner, not macOS', 'Windows: PowerShell and cmd run the real gh, not the stand-in script',
+      'the process config: no session ceiling', 'no false "Updated instructions … no longer there" note (#7)',
       '"Drop it" with a note can no longer let a merge run?'].map((t): [string, QuestionDetails] => [t, { ...MERGE_12, title: `Merge PR #12: ${t}` }]),
     ['a title about cleanups', { ...MERGE_12, title: 'Merge PR #12: cleanup merges are checked and logged' }],
     ['pull request, no #', { title: 'Merge pull request 12: the cart', review }],
@@ -171,7 +173,8 @@ test('a review that asks for something else, or not for exactly that one PR, unl
     ['a condition after the colon', { ...MERGE_12, title: 'Merge PR #12: not before Monday' }],
     ...['(#7): not before Monday', '(#7), once the play check has passed?', '(#7) after the play check', '(#7): cleanup only',
       ': the cart total, once the play check has passed', ': the cart total (not before Monday)', ': now or on Monday?',
-      ': the cart total once the play check has passed', '? Or close it', ': the cart total - not yet', ': the cart total, or rework it?',
+      ': the cart total once the play check has passed', '? Or close it', '? Or keep it open', '? Or a new one', '(#7), or keep it open?', ': the cart total—not yet', ': the cart total [not yet]',
+      ': the cart total, not', ': cleanup #7: remove the trace line', ': the cart, only when Bo is back', ': the cart total, or close the PR', ': only the first half', ': the cart total - not yet', ': the cart total, or rework it?',
     ].map((t): [string, QuestionDetails] => [t, { ...MERGE_12, title: `Merge PR #12${t.startsWith('(') ? ' ' : ''}${t}` }]),
     ['another repository later in the title', { ...MERGE_12, title: 'Merge PR #12: the fix for other/thing' }],
     ['another repository alone in the refs', { ...MERGE_12, refs: ['PR #12', 'other/thing'] }],
@@ -223,6 +226,8 @@ test('any later no takes an Accepted back, and a later Changes needed any earlie
     const q = refusalQuestion({ toolName: 'Bash', input: { command }, reason: 'x', toolUseId: 't1', ...(held ? { held } : {}) }, { title: 'Manager: p', project: 'p' }, 'Process');
     t.own(q.question, q.options, q.details, answer);
   };
+  /** Another form of the same merge: its Allow once doesn't cover MERGE, so only the Accepted can let that through. */
+  const SQUASH = 'gh pr merge 12 -R o/r --squash';
   const order = (answer: string) => (t: T) => { t.own('Order #3 was not done: keep it?', [KEEP, DROP], { title: 'Keep the order?', order: { orderId: 3 } }, answer); };
   const accepted = (t: T) => { t.answer(MERGE_12, accept()); };
   const cases: [string, (t: T) => void, (t: T) => void, 'allow' | 'ask'][] = [
@@ -246,9 +251,14 @@ test('any later no takes an Accepted back, and a later Changes needed any earlie
     ['Deny on this merge, refused by auto mode', accepted, asked(MERGE, DENY), 'ask'],
     ['Deny on this merge, its options first', accepted, asked('gh pr merge --squash -R o/r 12', DENY), 'ask'],
     ['Deny on another merge', accepted, asked('gh pr merge 13 -R o/r', DENY), 'allow'],
-    ['Allow once on this merge', accepted, asked(MERGE, ALLOW_ONCE, 'prompt'), 'allow'],
+    ['Allow once on this merge, in another form', accepted, asked(SQUASH, ALLOW_ONCE, 'prompt'), 'allow'],
     ['an order dropped with a word on this PR', accepted, order(`${DROP}\n\nNote: PR #12 is broken`), 'ask'],
-    ['an order kept with a word on this PR', accepted, order(`${KEEP}\n\nNote: PR #12 is fine`), 'allow'],
+    ['Deny on this merge, the number in quotes', accepted, asked('gh pr merge "12" -R o/r', DENY), 'ask'],
+    ['Allow once with a note that is no yes', accepted, asked(SQUASH, `${ALLOW_ONCE}\n\nNote: it is broken`, 'prompt'), 'ask'],
+    ['Allow once with a note that agrees', accepted, asked(SQUASH, `${ALLOW_ONCE}\n\nNote: go ahead`, 'prompt'), 'allow'],
+    ['an order kept, the PR called broken', accepted, order(`${KEEP}\n\nNote: PR #12 is broken`), 'ask'],
+    ['an order kept, the merge held', accepted, order(`${KEEP}\n\nNote: do not merge PR #12 yet`), 'ask'],
+    ['an order kept, the merge agreed to', accepted, order(`${KEEP}\n\nNote: merge PR #12`), 'allow'],
     ['a typed yes alone', typedYes, () => {}, 'allow'],
     ['Changes needed after a typed yes', typedYes, (t) => { t.answer(MERGE_12, changes('total is wrong')); }, 'ask'],
     ['a note that holds back, after a question\'s yes', pick('a'), (t) => { t.answer({ ...REVIEW_12, title: 'Play check of PR #12' }, accept('but do not merge it yet')); }, 'ask'],
