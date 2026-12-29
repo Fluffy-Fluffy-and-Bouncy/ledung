@@ -157,7 +157,9 @@ test("on Windows, listing the processes searches none of the computer's PowerShe
     const decoy = path.join(dir, 'modules', 'Decoy');
     fs.mkdirSync(decoy, { recursive: true });
     fs.writeFileSync(path.join(decoy, 'Decoy.psm1'), 'function Get-CimInstance { [pscustomobject]@{ ProcessId = 1; ParentProcessId = 0; CreationDate = [datetime]::Now; Name = "from the search" } }');
-    const env = { ...process.env, PSModulePath: `${path.join(dir, 'modules')};${path.join(process.env.SystemRoot!, 'System32', 'WindowsPowerShell', 'v1.0', 'Modules')}`, LOCALAPPDATA: dir };
+    // Windows has one variable whatever its letters' case, but a copy can hold two: what started this may spell it otherwise.
+    const rest = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^PSModulePath$/i.test(k)));
+    const env = { ...rest, PSModulePath: `${path.join(dir, 'modules')};${path.join(process.env.SystemRoot!, 'System32', 'WindowsPowerShell', 'v1.0', 'Modules')}`, LOCALAPPDATA: dir };
     const said = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', '(Get-CimInstance Win32_Process).Name'], { env, encoding: 'utf8', windowsHide: true, timeout: WAIT_MS });
     assert.equal(said.stdout.trim(), 'from the search', 'premise: a search finds it');
     const list = spawnSync(process.execPath, ['-e', `import(${JSON.stringify(new URL('../src/platform/process-tree.ts', import.meta.url).href)}).then(async (m) => console.log(JSON.stringify(await m.listAll())))`], { env, encoding: 'utf8', windowsHide: true, timeout: WAIT_MS });

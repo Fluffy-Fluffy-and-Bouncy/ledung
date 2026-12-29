@@ -4973,7 +4973,7 @@ export class Session {
     if (this.branchReads.size) await Promise.race([Promise.allSettled(this.branchReads), new Promise((r) => setTimeout(r, 5000))]);
     if (this.acpWindows && !exercised896) {
       exercised896 = true;
-      exercisedLine(`EXERCISED #896 a Mistral Vibe session on Windows stopped ${inTime ? "within the stop's limit" : "past the stop's limit, and its launcher was waited for"}`);
+      exercisedLine(`EXERCISED #896 a Mistral Vibe session on Windows stopped ${inTime ? "within the stop's limit" : "past the stop's limit"}`);
     }
     this.endCompact({ kind: 'ended' });
     // After Claude Code is gone: a result that could still come has had its chance.
