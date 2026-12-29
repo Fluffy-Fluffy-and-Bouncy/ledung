@@ -9,6 +9,9 @@ together, are in [CHANGELOG.md](CHANGELOG.md). Online: https://projectledung.com
 ([docs/changes/README.md](docs/changes/README.md)); `npm run publish:dev` and `npm run publish:public` fold them in
 here under the version they publish, and push the result to main.
 
+## v8.26 — 2026-12-29 20:39 CET
+- A zip or text file of ordinary code that reads `pair.Key`, `this.key` or `process.env`, and a board post that quotes `event.key`, are no longer refused as naming a key file; files named `server.key` or `.env`, and text that names one by its path, still are (#903)
+
 ## v8.25 — 2026-12-29 19:06 CET
 - "Don’t merge #45" with the curly apostrophe phones type, "Skip the merge of #45" and "Merge #45 on Monday" no longer let that merge run: in a message to a manager or the answer to a single question, only a plain yes such as "merge #45" or "Merge" does, and anything else is asked (#907)
 
