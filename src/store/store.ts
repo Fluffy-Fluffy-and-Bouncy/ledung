@@ -943,6 +943,11 @@ export class Store {
     return { id: Number(r.id), sessionId: r.session_id, createdAt: Number(r.created_at), source: r.source, text: r.text };
   }
 
+  /** Whether a session's inbox ever held an item from this source, delivered or not. */
+  hadInbox(sessionId: string, source: string): boolean {
+    return this.db.prepare('SELECT 1 FROM inbox WHERE session_id = ? AND source = ? LIMIT 1').get(sessionId, source) !== undefined;
+  }
+
   undeliveredInbox(sessionId: string): InboxItem[] {
     return (this.db.prepare('SELECT * FROM inbox WHERE session_id = ? AND delivered_at IS NULL ORDER BY id').all(sessionId) as Record<string, any>[])
       .map((r) => ({ id: Number(r.id), sessionId: r.session_id, createdAt: Number(r.created_at), source: r.source, text: r.text }));
