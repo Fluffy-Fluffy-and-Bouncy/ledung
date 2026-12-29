@@ -74,6 +74,22 @@ test('which decision of a request says yes to which merge', () => {
     ['another merge, this PR in the request only', { title: 'PR #12 and the docs', decisions: [decision('d1', 'Merge the docs?', 'Merge', 'On Monday'), SHIP] }, picks('a', 'a'), 12, false],
     ['another decision that only names the PR', { ...REQUEST, decisions: [MERGE_12, decision('d2', 'Ship PR #12 to dev?', 'Today', 'Monday')] }, picks('a', 'a'), 12, true],
     ['its branch', { ...REQUEST, decisions: [MERGE_12, decision('d2', 'Delete PR #12\'s branch after the merge?', 'Delete', 'Keep')] }, picks('a', 'a'), 12, true],
+    // Its second round: a no or a later time in a decision without the number, and yeses with the method or the number in them.
+    ['"Merge?" without the number, a no', { title: 'PR #12: the cart', decisions: [decision('d1', 'Merge?', 'Merge', 'Not until Monday'), decision('d2', 'And the docs branch?', 'Merge', 'Drop')] }, picks('b', 'a'), 12, false],
+    ['"Merge it?" a no, against the note', { title: 'PR #12: the cart', decisions: [decision('d1', 'Merge it?', 'Merge', 'On Monday'), SHIP] }, picks('b', 'a', 'Merge #12 looks fine otherwise'), 12, false],
+    ...['When?', 'When to merge?', 'When should PR #12 go in?', 'When to merge PR #12?'].flatMap((title): [string, QuestionDetails, AnswerParts, number, boolean][] => {
+      const details = { ...REQUEST, decisions: [MERGE_12, decision('d2', title, 'Now', 'On Monday')] };
+      return [[`${title} On Monday`, details, picks('a', 'b'), 12, false], [`${title} Now`, details, picks('a', 'a'), 12, true]];
+    }),
+    ['when, "Merge now"', { title: 'The cart', decisions: [decision('d1', 'When should PR #12 be merged?', 'Merge now', 'Merge on Monday'), SHIP] }, picks('a', 'a'), 12, true],
+    ['when, "Merge on Monday"', { title: 'The cart', decisions: [decision('d1', 'When should PR #12 be merged?', 'Merge now', 'Merge on Monday'), SHIP] }, picks('b', 'a'), 12, false],
+    ['a merge put off', { ...REQUEST, decisions: [decision('d1', 'Merge PR #12?', 'Merge after the play check', 'Not until the merge window'), SHIP] }, picks('a', 'a'), 12, false],
+    ['a merge window', { ...REQUEST, decisions: [decision('d1', 'Merge PR #12?', 'Merge after the play check', 'Not until the merge window'), SHIP] }, picks('b', 'a'), 12, false],
+    ['a yes with the method in it', { ...REQUEST, decisions: [decision('d1', 'Merge PR #12?', 'Squash and merge', 'Merge with a merge commit'), SHIP] }, picks('a', 'a'), 12, true],
+    ['the other method', { ...REQUEST, decisions: [decision('d1', 'Merge PR #12?', 'Squash and merge', 'Merge with a merge commit'), SHIP] }, picks('b', 'a'), 12, true],
+    ['the number in the pick only', { title: 'PR #12 and PR #13', decisions: [decision('d1', 'Which goes in first?', 'Merge #12', 'Merge #13'), SHIP] }, picks('a', 'a'), 12, true],
+    ['the other number in the pick only', { title: 'PR #12 and PR #13', decisions: [decision('d1', 'Which goes in first?', 'Merge #12', 'Merge #13'), SHIP] }, picks('b', 'a'), 12, false],
+    ['the merge as a time to ship', { title: 'PR #12: the cart', decisions: [decision('d1', 'Ship?', 'Today', 'Right after the merge of #12'), decision('d2', 'Is it right?', 'Yes', 'Rework')] }, picks('b', 'a'), 12, false],
     ['"Yes" to a title that says merge', { ...REQUEST, decisions: [decision('d1', 'Merge PR #12?', 'Yes', 'On Monday'), SHIP] }, picks('a', 'b'), 12, false],
     ['a hold in the other decision', { ...REQUEST, decisions: [MERGE_12, decision('d2', 'Ship?', 'Today', 'Not yet')] }, picks('a', 'b'), 12, false],
   ];
