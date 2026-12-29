@@ -1,2 +1,0 @@
-- On a Mac, a Mistral Vibe session does not start where a `.git` file, a `commondir` file or a link leads to a folder that isn't the project's, and says which one. One case is left, as on Windows, git data that still names a folder it no longer belongs to: the README says how to put each right. (Fluffy-Fluffy-and-Bouncy/Project-Ledung#508)
-- On a Mac, the git data of a submodule that isn't checked out stays closed to a Vibe session, whatever other folder says it uses it. (Fluffy-Fluffy-and-Bouncy/Project-Ledung#508)
