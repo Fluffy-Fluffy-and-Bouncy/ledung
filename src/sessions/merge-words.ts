@@ -1,6 +1,7 @@
 // What the person said themselves in an answer, read for a yes to merging one pull request (issue #900). An answer of
 // several parts quotes the titles, labels and file names a manager wrote around the person's picks, so "Merge PR #12?:
 // b — Not until Monday" has the word "merge" in it. Those answers are read by their stored parts, never by their text.
+// Every yes, typed ones and one question's too, is a known way to say it; anything else is asked (issue #907).
 import type { QuestionInfo } from '../shared/protocol.ts';
 import { requestModel, type RequestDecision, type RequestModel } from '../shared/requests.ts';
 import { NOTE_AGREES } from './merge-review.ts';
@@ -10,10 +11,8 @@ import { HOLDS_BACK } from './word.ts';
 export type Answered = Pick<QuestionInfo, 'id' | 'question' | 'answer' | 'answeredBy'>
   & Partial<Pick<QuestionInfo, 'options' | 'details' | 'shots' | 'answerParts'>> & { typed?: boolean };
 
-/** An answer that says yes to a merge: it says merge, and nothing that holds it back. */
+/** Words that speak of a merge. Never a yes by itself: "Skip the merge" does too. */
 const SAYS_MERGE = /\bmerge/i;
-/** How Ledung starts the answers it writes with titles or file names in them (requestAnswer, shotAnswer). */
-const WRITTEN = /^(?:Answer to request #\d+ "|Screenshot verdicts: )/;
 
 const named = (n: number | string) => new RegExp(`(?:#|PR\\s+|pull/)${n}\\b`, 'i');
 const names = (text: string, pr: number) => named(pr).test(text);
@@ -22,15 +21,6 @@ const namesAny = (text: string) => named('\\d+').test(text.replace(/\(#\d+\)/g, 
 /** Whether a text names another pull request than #pr, also as the next of a list ("PR #12 and #13"); a lone "#7" is mostly the issue. */
 const namesOtherPull = (text: string, pr: number) =>
   [...text.matchAll(/(?:\b(?:PRs?|pull requests?)\s*#?|\bpull\/|(?:\band|\bor|[,&+/])[ \t]*#)(\d+)\b/gi)].some((m) => Number(m[1]) !== pr);
-
-/**
- * Whether typed text says to merge #pr: "merge" and the number stand together, in one line. "merge #45", "#45: merge
- * it"; "Q54, merge" does not name a PR and so doesn't count.
- */
-function typedMerge(text: string, pr: number): boolean {
-  const together = new RegExp(`\\bmerge\\b[^.\\n]{0,40}(?:#|PR\\s+)${pr}\\b|(?:#|PR\\s+)${pr}\\b[^.\\n]{0,40}\\bmerge`, 'i');
-  return text.split('\n').some((line) => together.test(line) && !HOLDS_BACK.test(line));
-}
 
 /** The question's parts when its answer has more than the one pick in it; null when the answer is the person's words alone. */
 function partsOf(q: Answered): RequestModel | null {
@@ -42,10 +32,14 @@ function partsOf(q: Answered): RequestModel | null {
 /** Whether the answer to a question that names #pr has parts, and so is read by them (issue #900). */
 export const readByParts = (q: Answered, pr: number): boolean => names(q.question, pr) && partsOf(q) !== null;
 
+/** Whether an answer about #pr is read as the person's words alone: typed to the manager, or given to one question (issue #907). */
+export const readByWords = (q: Answered, pr: number): boolean =>
+  names(q.question, pr) && (q.typed ? SAYS_MERGE.test(q.question) : partsOf(q) === null);
+
 /**
- * The ways to say merge that count in an answer of several parts: "Merge", "merge it now", "Merge PR #12", "Squash and
- * merge". An allow-list, as word.ts's and NOTE_AGREES: a list of words that hold back always misses a phrasing ("Skip the
- * merge", "Merge at 18:00"), and a missed one merges. Group 1: how; 2: what; 3: its number.
+ * The ways to say merge that count: "Merge", "merge it now", "Merge PR #12", "Squash and merge". An allow-list, as
+ * word.ts's and NOTE_AGREES: a list of words that hold back always misses a phrasing ("Skip the merge", "Merge at
+ * 18:00"), and a missed one merges. Group 1: how; 2: what; 3: its number.
  */
 const MERGE_FORM = /^(?:go ahead and\s+)?(?:(squash|rebase)\s+and\s+)?merge(?:\s+(it|this|both(?: of them)?|the (?:PR|pull request)|(?:PR\s*#?|pull request\s*#?|#)(\d+)))?(?:\s+(?:in)?to main)?(?:\s+(?:now|today|right away))?(?:\s+(with a merge commit|with squash|with rebase|\((?:squash|rebase|merge commit)\)))?$/i;
 /** An answer to when that means now, and one to how to merge. */
@@ -86,6 +80,42 @@ function readYes(text: string, pr: number): Yes | null {
   return merges ? yes : null;
 }
 const agrees = (note: string, pr: number) => partsIn(note).every((c) => NOTE_AGREES.test(c)) || readYes(note, pr) !== null;
+
+/** Words that may stand around a yes without changing it: "Yes merge it", "please merge #12", "merge #12 thanks". */
+const BEFORE = /^(?:(?:yes|yep|yeah|ok|okay|sure|please)\s+)+(?=\S)/i;
+const AFTER = /(?:\s+(?:please|thanks|thank you))+$/i;
+/** The number first: "#12: merge it", "PR 12 merge". Group 1: the number; 2: the rest. */
+const NUMBER_FIRST = /^(?:PR\s*#?|#)(\d+)\s*:?\s+(merge(?:\s+(?:it|this))?(?:\s+(?:now|today))?)$/i;
+/** What comes after the merge, and only that: "then start #13". It sets no condition on the merge before it. */
+const NEXT_TASK = /^(?:and\s+)?then\s+(?:start|take|do|continue with|go on with)\s+(?:PR\s*#?|#)(\d+)$/i;
+/** A list of pull requests under one "merge", "merge #12, #13 and #14": each is said on its own. */
+const LIST = /\bmerge\s+(?:PRs?\s*)?#\d+(?:(?:\s*,\s*(?:and\s+)?|\s+and\s+|\s*[&+]\s*)(?:PR\s*)?#\d+)+/gi;
+const eachOf = (text: string) => text.replace(LIST, (list) => [...list.matchAll(/#\d+/g)].map((m) => `merge ${m[0]}`).join(', '));
+
+/**
+ * The person's words alone as a yes to merging #pr (issue #907): every part a known yes, plain agreement or what comes
+ * next, so "Don’t merge #12", "Skip the merge of #12" and "merge #12\non Monday" are none. 'named' when the yes says the
+ * number, 'unnamed' for "Merge", which counts only under a question about #pr; a yes to another pull request is neither.
+ */
+function wordsYes(text: string, pr: number): 'named' | 'unnamed' | null {
+  let named = false, unnamed = false, other = false;
+  for (const raw of partsIn(eachOf(text))) {
+    const next = NEXT_TASK.exec(raw);
+    if (next && Number(next[1]) !== pr) continue;
+    const part = raw.replace(BEFORE, '').replace(AFTER, '');
+    const first = NUMBER_FIRST.exec(part);
+    const m = MERGE_FORM.exec(first ? first[2]! : part);
+    if (!m && !NOTE_AGREES.test(part)) return null;
+    if (!m) continue;
+    const number = first?.[1] ?? m[3];
+    if (number === undefined) unnamed = true;
+    else if (Number(number) === pr) named = true;
+    else other = true;
+  }
+  return named ? 'named' : unnamed && !other ? 'unnamed' : null;
+}
+/** One question's answer without what Ledung wrote around it: the option's key, and "Note:". A word is no key: "no — merge it". */
+const ownWords = (answer: string) => answer.trim().replace(/^(?:[a-z]\d?|\d{1,2}) — /, '').replace(/\n\nNote: /, '\n\n');
 
 /** A decision with what the person gave it: the option's words without its key, or their own. */
 interface Given { d: RequestDecision; words: string; typed: boolean; yes: Yes | null }
@@ -145,11 +175,10 @@ function partsMerge(q: Answered, m: RequestModel, pr: number): boolean {
 /** Whether the person said yes to merging #pr in this answer or typed text. Anything unclear is no yes: the merge is asked. */
 export function saysYesToMerge(q: Answered, pr: number): boolean {
   if (q.answeredBy !== 'user' || q.answer === null) return false;
-  if (q.typed) return typedMerge(q.answer, pr);
-  // A hold anywhere counts, in a title too: at worst one more tap.
-  if (HOLDS_BACK.test(q.answer.replace(/\(recommended\)/i, ''))) return false;
+  if (q.typed) return wordsYes(q.answer, pr) === 'named';
   const m = partsOf(q);
-  if (m) return partsMerge(q, m, pr);
-  // Such an answer without its parts was passed on from another question: which words are the person's can't be told.
-  return !WRITTEN.test(q.answer) && names(q.question, pr) && SAYS_MERGE.test(q.answer);
+  // A hold anywhere in a request's answer counts, in a title too: at worst one more tap.
+  if (m) return !HOLDS_BACK.test(q.answer.replace(/\(recommended\)/i, '')) && partsMerge(q, m, pr);
+  // A request's answer passed on from another question, without its parts, is no known yes: its titles are in it.
+  return names(q.question, pr) && wordsYes(ownWords(q.answer), pr) !== null;
 }

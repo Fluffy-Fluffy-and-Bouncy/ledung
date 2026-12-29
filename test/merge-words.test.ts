@@ -143,6 +143,15 @@ test('each guard on which decision counts, by an answer only it turns away', () 
   assert.equal(ask('The cart', MERGE_12, decision('d2', 'When?', 'Not today', 'Today'), picks('a', 'b')), true, 'when, today');
   assert.equal(ask('The cart', MERGE_12, decision('d2', 'Merge method for PR #12?', 'Squash', 'Not until Monday'), picks('a', 'b')), false, 'a no under the method');
   assert.equal(ask('The cart', MERGE_12, decision('d2', 'Merge method for PR #12?', 'Squash', 'Not until Monday'), picks('a', 'a')), true, 'the method');
+  // Left open by PR #905's test review: "Now" and a method are no refusal only under a title that asks when or how.
+  assert.equal(ask('The cart', decision('d1', 'Merge PR #12, or ship first?', 'Now', 'Merge'), decision('d2', 'And PR #12?', 'Merge', 'Drop'), picks('a', 'a')), false, '"Now" to no when');
+  assert.equal(ask('The cart', decision('d1', 'Merge PR #12, or ship first?', 'Now', 'Merge'), decision('d2', 'And PR #12?', 'Merge', 'Drop'), picks('b', 'a')), true, 'the same, "Merge"');
+  assert.equal(ask('The cart', decision('d1', 'Merge PR #12, or rebase it first?', 'Rebase', 'Merge'), decision('d2', 'And PR #12?', 'Merge', 'Drop'), picks('a', 'a')), false, 'a method to no how');
+  assert.equal(ask('The cart', decision('d1', 'Merge PR #12, or rebase it first?', 'Rebase', 'Merge'), decision('d2', 'And PR #12?', 'Merge', 'Drop'), picks('b', 'a')), true, 'the same, "Merge"');
+  // A holding word counts with the apostrophe phones type too (issue #907).
+  for (const [title, expected] of [["Don't ship today?", false], ['Don\u2019t ship today?', false], ['Ship today?', true]] as const) {
+    assert.equal(ask('The cart', MERGE_12, decision('d2', title, 'Right', 'Wrong'), picks('a', 'a')), expected, title);
+  }
   const also = (text: string) => ask('The cart', MERGE_12, decision('d2', 'Anything else?', 'a', 'b'), { decisions: [{ key: 'd1', pick: 'a' }, { key: 'd2', other: text }] });
   assert.equal(also('Don\u2019t merge it yet'), false, 'taken back in another answer');
   assert.equal(also('#12 waits for Bo'), false, 'its number in another answer');
@@ -201,6 +210,49 @@ test('one question answered "Merge" counts as before, also as a request with one
   assert.equal(lets(answered(plain, { decisions: [{ key: '', pick: 'a' }] })), true);
   assert.equal(lets(answered(plain, { decisions: [{ key: '', pick: 'b' }] })), false);
   assert.equal(lets(answered({ title: 'The cart', decisions: [MERGE_12] }, { decisions: [{ key: 'd1', pick: 'a' }] })), true);
+});
+
+// Issue #907: what the person types to the manager, and the answer to one question, are read by the known yeses too.
+const typedWords = (text: string): Answered => ({ id: -1, question: text, answer: text, answeredBy: 'user', typed: true });
+const toOne = (answer: string, question = 'Merge PR #12?'): Answered => ({ id: 5, question, answer, answeredBy: 'user' });
+/** The same through the question page: an option's label, or the person's own words, with a note. */
+const onPage = (words: string, how: 'pick' | 'other', note?: string) => {
+  const details: QuestionDetails = { title: 'Merge PR #12?', decisions: [decision('', 'Merge PR #12?', words, 'x')] };
+  return answered(details, { decisions: [{ key: '', ...(how === 'pick' ? { pick: 'a' } : { other: words }) }], ...(note ? { note } : {}) });
+};
+
+test('a no or not yet to a merge lets nothing through, typed or as the answer to one question', () => {
+  for (const text of ['Don\'t merge #12', 'Don\u2019t merge #12', 'Skip the merge of #12', 'Merge #12 on Monday', 'Please don\u2019t merge #12', 'I won\u2019t merge #12', 'Never merge #12', 'Merge #12 at 18:00',
+    'Merge #12 once the checks pass', 'Merge #12, but not before Monday', 'Merge #12\non Monday', 'Merge #12. After the play check.', 'Fix the label, then merge #12', 'Merge #12?', '#12: merge it on Monday', '#12: skip the merge',
+    'Revert the merge of #12', 'no \u2014 merge #12 tomorrow', 'no \u2014 merge #12', 'Merge #13 before #12', 'Never merge #12 and #13', 'Merge #12 and #13 on Monday', 'Merge #12 or #13', 'Merge #13, then start #12', 'Merge #13', '#13: merge it', '#13: merge #12',
+    'Merge #12, then start #13 and don\u2019t rush', 'Merge #12, then start #12']) {
+    assert.equal(lets(typedWords(text)), false, `typed: ${text}`);
+    assert.equal(lets(toOne(text)), false, `answered: ${text}`);
+    assert.equal(lets(onPage(text, 'other')), false, `on the page: ${text}`);
+    if (!text.includes('\n')) assert.equal(lets(onPage(text, 'pick')), false, `picked: ${text}`);
+  }
+  for (const text of ['Don\u2019t merge', 'Skip the merge', 'Merge on Monday', 'Merge after the play check', 'Yes', 'no \u2014 merge it', 'Merge #13, merge it']) {
+    assert.equal(lets(toOne(text)), false, text);
+    assert.equal(lets(onPage(text, 'pick')), false, `picked: ${text}`);
+  }
+});
+
+test('a plain yes still lets the merge through, typed with its number or as the answer to one question', () => {
+  for (const text of ['merge #12', 'Merge PR #12', 'merge #12 now', 'Yes, merge #12', 'yes merge #12', 'Please merge #12', 'ok, merge #12 thanks', 'Merge #12 please!', 'Go ahead and merge #12',
+    '#12: merge it', '#12 merge', 'PR 12: merge', 'Looks good. #12: merge it, then start #13.', 'Merge #13, #12 and #14', 'merge PRs #13 & #12', 'merge #13\nmerge #12', 'Merge #12 \u{1F44D}']) {
+    assert.equal(lets(typedWords(text)), true, `typed: ${text}`);
+    assert.equal(lets(toOne(text)), true, `answered: ${text}`);
+    assert.equal(lets(onPage(text, 'other')), true, `on the page: ${text}`);
+  }
+  for (const text of ['Merge', 'Merge it', 'Yes, merge it', 'Merge now', 'Squash and merge', 'Merge both', 'Merge (recommended)']) {
+    assert.equal(lets(toOne(text)), true, text);
+    assert.equal(lets(onPage(text, 'pick')), true, `picked: ${text}`);
+    assert.equal(lets(typedWords(text)), false, `typed, no number: ${text}`);
+    assert.equal(lets(toOne(text, 'Merge PR #13?')), false, `another PR's question: ${text}`);
+  }
+  assert.equal(onPage('Merge', 'pick', 'Thanks!').answer, 'a \u2014 Merge\n\nNote: Thanks!');
+  assert.equal(lets(onPage('Merge', 'pick', 'Thanks!')), true, 'an agreeing note');
+  assert.equal(lets(onPage('Merge', 'pick', 'but not until Monday')), false, 'a note that says when');
 });
 
 test('a request\'s answer passed on to another question, without its parts, says yes to nothing', () => {
