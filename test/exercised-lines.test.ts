@@ -42,18 +42,10 @@ beforeEach(() => fs.writeFileSync(log, `${LINES.join('\n')}\n`));
 /** The log lines in a report, without their indent. */
 const given = (report: string) => report.split('\n').filter((l) => l.startsWith('  ')).map((l) => l.trim());
 
-// First in this file: the trace is logged once per run.
-test('#221: reading a full log leaves it as it was; on any other its own trace is added after the rest', () => {
-  const full = `${LINES[0]}\n${`${'x'.repeat(1023)}\n`.repeat(257)}`;
-  fs.writeFileSync(log, full);
-  assert.deepEqual(given(exercisedReport([109], log)), [LINES[0]]);
-  assert.equal(fs.readFileSync(log, 'utf8'), full);
-  const small = `${LINES[0]}\n`;
-  fs.writeFileSync(log, small);
-  exercisedReport([109], log);
-  const now = fs.readFileSync(log, 'utf8');
-  assert.ok(now.startsWith(small));
-  assert.match(now.slice(small.length), /^\S+Z EXERCISED #221 a manager read issues' EXERCISED lines\n$/);
+test('#221: reading the log leaves it as it was', () => {
+  const before = fs.readFileSync(log, 'utf8');
+  assert.deepEqual(given(exercisedReport([109], log)), [LINES[0], LINES[7]]);
+  assert.equal(fs.readFileSync(log, 'utf8'), before);
 });
 
 test('#221: only the EXERCISED lines of the issues asked for come back, with their times', () => {
@@ -121,8 +113,8 @@ test("#221: a real manager gets this computer's lines through the tool, and stay
   // It takes issue numbers, never a file or a pattern.
   assert.equal(tool.inputSchema.safeParse({ issues: [109] }).success, true);
   for (const bad of [[], ['../auth-token'], ['.*'], [0]]) assert.equal(tool.inputSchema.safeParse({ issues: bad }).success, false, JSON.stringify(bad));
-  // What was there is untouched; only Ledung's own trace may be added after it.
-  assert.ok(fs.readFileSync(log, 'utf8').startsWith(before));
+  // Reading changes nothing in it.
+  assert.equal(fs.readFileSync(log, 'utf8'), before);
   // The wall of #104 stands for the manager as for a session.
   for (const o of [own, await options('session')]) {
     const settings = typeof o.settings === 'string' ? JSON.parse(o.settings) : o.settings;
