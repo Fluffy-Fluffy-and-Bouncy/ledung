@@ -9,7 +9,7 @@ import { Management } from '../src/sessions/management.ts';
 import { Session } from '../src/sessions/session.ts';
 import { SessionManager } from '../src/sessions/manager.ts';
 import { parseConfig } from '../src/config.ts';
-import { Away, awayLine, backText, changedText, startedText, classify, decide, shipCore, SHIP_FORM, droppedText, floorsOf, formatLog, orderedMergeFloors, periodText, promptAwayLine, ranOutText, untilFromHHMM, words, type ViewPr } from '../src/sessions/away.ts';
+import { Away, awayLine, backText, classify, decide, shipCore, SHIP_FORM, droppedText, floorsOf, formatLog, orderedMergeFloors, periodText, promptAwayLine, ranOutText, untilFromHHMM, words, type ViewPr } from '../src/sessions/away.ts';
 import { matchSensitive, mergeAnswered, runsMergeCleanup } from '../src/sessions/sensitive.ts';
 import type { AwayInfo, ServerEvent } from '../src/shared/protocol.ts';
 import { refuseRealSignInStores } from './signin-stores.ts';
@@ -509,13 +509,6 @@ test('away set again while away changes the same period: since stays, the change
 
 // ---------------------------------------------------------------- going away and changes are told (issue #333)
 
-test('#333: the start and change messages carry the away line\'s words', () => {
-  const line = (a: AwayInfo) => awayLine(a, 'Martin');
-  assert.equal(startedText(CC, 'Martin'), `Ledung: Martin turned on away mode at 07:20: ${line(CC)}`);
-  assert.equal(startedText({ ...CC, allow: [] }, 'Martin'), 'Ledung: Martin turned on away mode at 07:20: Martin is away until 17:00; allowed: nothing.');
-  assert.equal(changedText({ ...CC, allow: ['merge'] }, 'Martin', at(12)), 'Ledung: Martin changed away mode at 12:00: Martin is still away until 17:00; allowed: merge.');
-});
-
 test('#333: a new period, a new time and other kinds each send one message; the same settings again send none', () => {
   const t = noted();
   const now = at(12);
@@ -535,7 +528,9 @@ test('#333: a new period, a new time and other kinds each send one message; the 
   last(4, /computer control ended\. .*; Martin is still away until 23:58; allowed: dev ship\.$/);
   t.away.end(now + 5);
   t.away.start('23:58', ['devShip'], now + 6);
-  last(6, /^Ledung: Martin turned on away mode at 12:00: /);
+  last(6, /^Ledung: Martin turned on away mode at 12:00: Martin is away until 23:58; allowed: dev ship\.$/);
+  t.away.start('23:58', [], now + 7);
+  last(7, /^Ledung: Martin changed away mode at 12:00: Martin is still away until 23:58; allowed: nothing\.$/);
   t.away.stop();
 });
 

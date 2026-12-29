@@ -616,12 +616,12 @@ export function ranOutText(a: AwayInfo, userName: string): string {
 }
 
 /** What every manager is told when the user goes away (issue #333): the away line, and since when. */
-export function startedText(a: AwayInfo, userName: string): string {
+function startedText(a: AwayInfo, userName: string): string {
   return sentence(`${userName} turned on away mode at ${hhmm(a.since)}`, `${userName} is away until ${hhmm(a.until)}; allowed: ${allowedText(a.allow)}`);
 }
 
 /** What every manager is told when a change while away keeps computer control as it was, or adds it (issue #333). */
-export function changedText(a: AwayInfo, userName: string, at: number): string {
+function changedText(a: AwayInfo, userName: string, at: number): string {
   return sentence(`${userName} changed away mode at ${hhmm(at)}`, `${userName} is still away until ${hhmm(a.until)}; allowed: ${allowedText(a.allow)}`);
 }
 
