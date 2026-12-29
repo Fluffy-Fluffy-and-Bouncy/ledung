@@ -141,6 +141,25 @@ test('it is answered while still being explained, made once, and kept beside rew
   assert.equal(lightQuestion(store.getQuestion(q.id)!).explanation, undefined, 'the history list does not carry it');
 });
 
+test('a question answered or withdrawn while it waits in line makes no model call; prompts and questions share the line', async () => {
+  const store = setup();
+  const calls: Call[] = [];
+  let release!: () => void;
+  const held = new Promise<void>((r) => (release = r));
+  const e = explainer(store, standIn(calls, async () => { await held; return GOOD; }));
+  const prompt = store.createPermission({ id: 'prompt-1', sessionId: 'worker', toolName: 'Bash', input: { command: COMMAND }, title: null, reason: null, sensitive: RULE });
+  e.seen(prompt);
+  const [one, two, answered, withdrawn] = ['a', 'b', 'c', 'd'].map((x) => askRefusal(store, { input: { command: `terraform apply ${x}` } })) as [QuestionInfo, QuestionInfo, QuestionInfo, QuestionInfo];
+  for (const q of [one, two, answered, withdrawn]) e.seenQuestion(q);
+  await until(() => calls.length === 3);
+  assert.ok(store.answerQuestion(answered.id, 'Deny', 'user'));
+  assert.ok(store.withdrawQuestion(withdrawn.id, 'moved on'));
+  release();
+  await until(() => [answered, withdrawn].every((q) => store.getQuestion(q.id)!.explanation?.state === 'failed'));
+  await until(() => [one, two].every((q) => store.getQuestion(q.id)!.explanation?.state === 'done'));
+  assert.equal(calls.length, 3);
+});
+
 test('a failed call leaves "No explanation" and an open question (#891 Done 5)', async () => {
   const store = setup();
   const q = askRefusal(store);
