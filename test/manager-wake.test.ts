@@ -173,6 +173,20 @@ for (const reason of STOPS) {
   });
 }
 
+test('#333: a running idle manager is handed the message at once when away mode starts and when it changes; the same settings again hand it nothing', () => {
+  const t = asleepManager('Stopped after 3 h idle.');
+  const q = t.fakes.get('mgr-q')!;
+  const before = q.delivered;
+  t.manager.setAway('23:59', ['merge']);
+  assert.equal(q.delivered, before + 1);
+  t.manager.setAway('23:59', ['devShip']);
+  assert.equal(q.delivered, before + 2);
+  t.manager.setAway('23:59', ['devShip']);
+  assert.equal(q.delivered, before + 2);
+  assert.equal(t.store.undeliveredInbox('mgr-q').length, 2);
+  t.manager.away.stop();
+});
+
 test('#524: an ended worker is not resumed by a wake-up meant for it, while its ended manager is (positive branch in the same probe)', async () => {
   const t = asleepManager('Stopped after 3 h idle.');
   t.store.updateSession('worker', { status: 'ended', endReason: 'Stopped after 1 h idle.' });

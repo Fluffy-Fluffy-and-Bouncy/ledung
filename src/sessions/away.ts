@@ -713,7 +713,7 @@ export class Away {
     this.notify((u) => prev ? changedText(a, u, now) : startedText(a, u));
     if (this.opts && !startToldExercised) {
       startToldExercised = true;
-      exercisedLine('EXERCISED #333 the managers were told that away mode started or changed');
+      exercisedLine("EXERCISED #333 away mode's start or change was sent to the managers there are");
     }
   }
 
