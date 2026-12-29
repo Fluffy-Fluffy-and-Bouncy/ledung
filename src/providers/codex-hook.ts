@@ -78,10 +78,13 @@ export function readHookState(file: string): HookState | null {
   }
 }
 
-/** Writes the state whole (atomically, so the hook never reads half of it). */
-export function writeHookState(file: string, state: HookState): void {
+/**
+ * Writes the state whole (atomically, so the hook never reads half of it). `unguessed`: the session can make files in this
+ * folder, as Vibe's on Windows can, and one it made under a name it knew would be renamed into place and stay its own.
+ */
+export function writeHookState(file: string, state: HookState, unguessed = false): void {
   fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
-  writeFileSafely(file, JSON.stringify(state));
+  writeFileSafely(file, JSON.stringify(state), unguessed ? { temp: `${file}.${crypto.randomUUID()}.tmp`, exclusive: true } : {});
 }
 
 /**

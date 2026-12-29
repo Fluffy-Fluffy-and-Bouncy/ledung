@@ -40,6 +40,18 @@ function folder(files: Record<string, string> = {}): string {
   return dir;
 }
 
+/** Whether this computer lets a test link to a file: Windows does so only in developer mode or for an administrator. */
+function fileLinks(): boolean {
+  const dir = folder({ target: '' });
+  try {
+    fs.symlinkSync(path.join(dir, 'target'), path.join(dir, 'link'));
+    return true;
+  } catch (e) {
+    if (process.platform === 'win32' && (e as NodeJS.ErrnoException).code === 'EPERM') return false;
+    throw e;
+  }
+}
+
 /** Every file under `dir` with its text: to show nothing was written. */
 function tree(dir: string): Record<string, string> {
   const out: Record<string, string> = {};
@@ -233,10 +245,15 @@ test('CLAUDE.local.md is read in every folder from the repository top down to th
   assert.deepEqual((await codexPassedFiles(loose, [], path.join(loose, 'none'))).map((p) => p.text), ['LOOSE']);
 });
 
-test('a file Ledung would pass whose real path is on the deny list, or leads outside the project, is not passed, and the note says so; a plain one is', async () => {
+test('a file Ledung would pass whose real path is on the deny list, or leads outside the project, is not passed, and the note says so; a plain one is', async (t0) => {
   const secretDir = folder({ 'auth-token': 'SECRET-TOKEN-123\n' });
   const outside = folder({ 'notes.md': 'OUTSIDE-TEXT\n' });
   const project = folder({ '.git/HEAD': 'ref: refs/heads/main\n', 'sub/CLAUDE.local.md': 'PLAIN-LOCAL\n' });
+  if (!fileLinks()) {
+    assert.deepEqual((await codexPassedFiles(path.join(project, 'sub'), [secretDir], path.join(project, 'none'))).map((p) => [p.text, p.refused ?? null]), [['PLAIN-LOCAL', null]]);
+    t0.diagnostic('this computer does not allow file links: the linked files were not tried');
+    return;
+  }
   fs.symlinkSync(path.join(secretDir, 'auth-token'), path.join(project, 'CLAUDE.local.md'));
   const passed = await codexPassedFiles(path.join(project, 'sub'), [secretDir], path.join(project, 'none'));
   assert.deepEqual(passed.map((p) => [path.relative(project, p.file), p.text, p.refused ?? null]), [
@@ -309,7 +326,9 @@ test('a file over the size Codex takes is cut with a line saying so, never silen
   });
 });
 
-test('a Claude session in a project with only AGENTS.md gets it appended to its system prompt; with a CLAUDE.md nothing changes', async () => {
+test('a Claude session in a project with only AGENTS.md gets it appended to its system prompt; with a CLAUDE.md nothing changes', async (t0) => {
+  const links = fileLinks();
+  if (!links) t0.diagnostic('this computer does not allow file links: the linked files were not tried');
   const appendOf = async (files: Record<string, string>) => {
     const t = sessionIn(folder(files), { provider: 'claude', id: 'cl' });
     const options = await t.session.claudeOptions({ onLine: () => {}, onStderr: () => {} });
@@ -323,19 +342,23 @@ test('a Claude session in a project with only AGENTS.md gets it appended to its 
   assert.deepEqual(await appendOf({ 'AGENTS.md': 'AGENTS-RULE-PEAR\n', '.claude/CLAUDE.md': 'mine\n' }), { type: 'preset', preset: 'claude_code' });
   assert.deepEqual(await appendOf({}), { type: 'preset', preset: 'claude_code' }, 'neither file');
   // An AGENTS.md that links out of the project folder is not read (audit L17), as with the start-reading list.
-  const elsewhere = folder({ 'x.md': 'ELSEWHERE\n' });
-  const linked = folder();
-  fs.symlinkSync(path.join(elsewhere, 'x.md'), path.join(linked, 'AGENTS.md'));
-  const t = sessionIn(linked, { provider: 'claude', id: 'cl' });
-  assert.equal(((await t.session.claudeOptions({ onLine: () => {}, onStderr: () => {} })).systemPrompt as { append?: string }).append, undefined);
+  if (links) {
+    const elsewhere = folder({ 'x.md': 'ELSEWHERE\n' });
+    const linked = folder();
+    fs.symlinkSync(path.join(elsewhere, 'x.md'), path.join(linked, 'AGENTS.md'));
+    const t = sessionIn(linked, { provider: 'claude', id: 'cl' });
+    assert.equal(((await t.session.claudeOptions({ onLine: () => {}, onStderr: () => {} })).systemPrompt as { append?: string }).append, undefined);
+  }
   // A CLAUDE.md that links out of the project is still the project's: Claude Code loads it, so nothing is appended
   // (self-check finding 1). The same folder's AGENTS.md with no CLAUDE.md is appended, the positive branch.
   const shared = folder({ 'rules.md': 'SHARED\n' });
   const withLink = folder({ 'AGENTS.md': 'AGENTS-RULE-PEAR\n' });
   const tl = sessionIn(withLink, { provider: 'claude', id: 'cl' });
   assert.match(((await tl.session.claudeOptions({ onLine: () => {}, onStderr: () => {} })).systemPrompt as { append?: string }).append ?? '', /AGENTS-RULE-PEAR/);
-  fs.symlinkSync(path.join(shared, 'rules.md'), path.join(withLink, 'CLAUDE.md'));
-  assert.deepEqual((await tl.session.claudeOptions({ onLine: () => {}, onStderr: () => {} })).systemPrompt, { type: 'preset', preset: 'claude_code' });
+  if (links) {
+    fs.symlinkSync(path.join(shared, 'rules.md'), path.join(withLink, 'CLAUDE.md'));
+    assert.deepEqual((await tl.session.claudeOptions({ onLine: () => {}, onStderr: () => {} })).systemPrompt, { type: 'preset', preset: 'claude_code' });
+  }
   // The cut holds here too.
   assert.match(await claudeAgentsAppend(async (f) => (f === 'AGENTS.md' ? 'b'.repeat(40 * 1024) : null), async () => false) ?? '', /\[… cut by Ledung at 32768 bytes[^\]]*AGENTS\.md is not included\]\n\n\(end of AGENTS\.md\)$/);
 });

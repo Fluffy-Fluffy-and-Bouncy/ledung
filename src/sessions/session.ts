@@ -34,6 +34,7 @@ import { checkVibeWalls, findVibe, inGitHistory, VIBE_WALLS_NOTE, vibeEnv, vibeF
 import { spellings } from '../providers/vibe-hook.ts';
 import { vibeFixed } from '../providers/vibe-fixed.ts';
 import { VIBE_WRITES_TOLD, vibeWrites } from '../providers/vibe-writes.ts';
+import { appearedNote, applyWalls, checkWindowsWalls, lowFolders, openDisks, openPlacesNote, OtherProjectRuns, ownPipe, programsInside, releaseWalls, VIBE_HOME_MAX, VIBE_WINDOWS_NOTE, VIBE_WINDOWS_TOLD, type VibeShell, vibeShell, vibeWindowsEnv, vibeWindowsHook, vibeWindowsSignIn, wallsProgram, windowsWalled, writeWindowsPlan } from '../providers/vibe-windows.ts';
 import type { LedungToolSet } from '../providers/tools.ts';
 import {
   buildDelivery, CLEAR_NOTE_SOURCE, COMPACT_ALERT_MINUTES, compactCommand, compactRequester, isClear, isCompact, isRestart, parseClear, promptContextLine,
@@ -109,6 +110,8 @@ import { folderFs, unanswered } from '../platform/folder-fs.ts';
 
 /** The EXERCISED line of issue #164, once per run. */
 let staleToolsExercised = false;
+/** A Vibe session on Windows ran behind its walls, logged once per Ledung run (issue #848). */
+let vibeWindowsExercised = false;
 /** The EXERCISED line of issue #369, once per run. */
 let sourcesExercised = false;
 /** The EXERCISED line of issue #405, once per run. */
@@ -410,7 +413,7 @@ export interface SessionOptions {
    */
   codex?: { settings: () => CodexSettings; lockedFolders: () => string[] } | null;
   /** Mistral Vibe's settings and the locked folders its sessions are kept from (issue #844), as `codex`; none: no such session. */
-  vibe?: { settings: () => VibeSettings; lockedFolders: () => string[]; /** The programs the config names by a full path. */ programs?: () => string[]; /** The files that say what other sessions of the project run. */ settingsFiles?: () => string[] } | null;
+  vibe?: { settings: () => VibeSettings; lockedFolders: () => string[]; /** The project's folder as Ledung has it; the session's own can be another. */ projectFolder?: () => string | null; /** The project's folders and those of all projects (linkOfSession in vibe-way.ts). */ folders?: () => { own: string[]; all: string[] }; /** The programs the config names by a full path. */ programs?: () => string[]; /** The files that say what other sessions of the project run. */ settingsFiles?: () => string[]; /** The shell for commands on Windows ("windowsShell"). */ shell?: () => 'bash' | 'powershell' } | null;
   /** The browser in the side panel (issue #749); null or left out: no browser tools (lockdown at launch, the Helper). */
   browser?: Omit<BrowserHandlers, 'session'> | null;
   /**
@@ -1047,8 +1050,12 @@ export class Session {
       const { start, extra } = await this.claudeStart(handlers);
       this.agent = await claudeProvider.start(start, { ...extra, query: this.openQuery });
     } else if (this.acp) {
-      const { start, extra } = await this.acpStart(this.acp, handlers);
+      const { start, extra } = await this.acpStart(this.acp, handlers).catch(async (e: unknown) => { await this.acpEnded(); throw e; });
       this.agent = await acpProvider(this.acp).start(start, extra);
+      if (this.codexPlatform === 'win32' && !vibeWindowsExercised) {
+        vibeWindowsExercised = true;
+        exercisedLine(`EXERCISED #848 a ${this.acp.name} session ${this.attachTo ? 'reconnected' : 'started'} behind Ledung's walls on Windows`);
+      }
     } else {
       throw new Error(unknownAgent(this.provider));
     }
@@ -2138,9 +2145,11 @@ export class Session {
     if (this.helper) throw new Error('The Ledung Helper runs on Claude Code.');
     if (this.store.getSession(this.id)?.role === 'manager') throw new Error(`${agent.name} can't be a manager yet: it takes no message while it works, and nothing of a manager's work has been tried with it. It can run a manager's sessions.`);
     // Always, as every session has files it may not read (Ledung's own data, at the least).
-    if (this.codexPlatform !== 'darwin') throw new Error(`${agent.name} sessions run on macOS only for now: Ledung keeps your sensitive files unread with macOS's sandbox around ${agent.name}, and has nothing as tight elsewhere.`);
+    const windows = this.codexPlatform === 'win32';
+    if (!windows && this.codexPlatform !== 'darwin') throw new Error(`${agent.name} sessions run on macOS and Windows only for now: Ledung keeps your sensitive files unread with what those systems have for it, and has nothing as tight elsewhere.`);
     const program = findVibe(settings.program);
     if (!program) throw new Error(`${agent.name} was not found${settings.program ? ` at ${settings.program}` : ' on the PATH (vibe-acp)'}. Install version ${agent.versions.at(-1)}, for example with \`uv tool install mistral-vibe==${agent.versions.at(-1)}\`, or set "vibe": {"program": "<full path to vibe-acp>"} in Ledung's config.`);
+    if (windows) return this.acpWindowsWalls(agent, settings, program);
     const fixed = vibeFixed({ program, node: process.execPath, env: process.env, dataDir: userDataDir(), named: this.vibe?.programs?.() });
     if (!fixed) throw new Error(`${agent.name} at ${program} is not installed in a Python environment of its own, so Ledung can't tell which files to keep its commands from changing. Install it with \`uv tool install mistral-vibe==${agent.versions.at(-1)}\`, and name that one in Ledung's config if the PATH has both ("vibe": {"program": "<full path to vibe-acp>"}).`);
     const home = vibeHome(settings, userDataDir());
@@ -2169,11 +2178,107 @@ export class Session {
       throw new Error(`Ledung could not put up what keeps this ${agent.name} session in bounds (${(e as Error).message}), so the session did not start.`);
     }
     if (!this.resume) this.record('event', { text: VIBE_WALLS_NOTE });
-    // Not waited for: a long history takes git a while.
-    void inGitHistory({ profileFile: this.acpFile('walls.sb'), env: vibeEnv(home, this.acpCommandsHome(), null), cwd: this.runner.cwd, files: found.paths }).then((kept) => {
+    this.acpGitHistory(agent, { wall: (c, a) => walled(this.acpFile('walls.sb'), c, a), git: 'git', env: vibeEnv(home, this.acpCommandsHome(), null), files: found.paths });
+    this.update({ claudeProgram: null, effort: null });
+  }
+
+  /** Says which sensitive files git's history has. Not waited for: a long history takes git a while. */
+  private acpGitHistory(agent: AcpAgent, o: Omit<Parameters<typeof inGitHistory>[0], 'cwd'>): void {
+    void inGitHistory({ ...o, cwd: this.runner.cwd }).then((kept) => {
       if (kept.length && !this.detaching) this.record('event', { text: `This project's git history has ${kept.slice(0, 5).join(', ')}${kept.length > 5 ? ` and ${kept.length - 5} more of its sensitive files` : ''}. The sandbox keeps the file itself unread, but a git command can still show what was committed. ${agent.name} asks before every command.` });
     }).catch((e) => console.error(`Git history for session ${this.id}: ${(e as Error).message}`));
+  }
+
+  /** What a start on Windows made for this session (vibe-windows.ts); null: another system, or not started here. */
+  private acpWindows: { exe: string; shell: VibeShell; env: Record<string, string> } | null = null;
+
+  /**
+   * The rest of acpPreflight on Windows (issue #848): the same walls, held by Ledung's own launcher and access rules on the
+   * files. The rules are set here, for the check, and taken over by the launcher when the agent starts in it; whatever ends
+   * this start before that puts them back.
+   */
+  private async acpWindowsWalls(agent: AcpAgent, settings: VibeSettings, program: string): Promise<void> {
+    const dataDir = userDataDir();
+    const home = vibeHome(settings, dataDir);
+    if (vibeFolder(home).length > VIBE_HOME_MAX) throw new Error(`${agent.name}'s home folder ${home} has too long a path: its own files in there would pass the 260 characters Windows takes. Give it a shorter one, for example "vibe": {"home": "C:\\\\vibe-home"}.`);
+    const bounds = (e: Error) => new Error(`Ledung can't keep this ${agent.name} session in bounds here, because ${e.message}, so it did not start.`);
+    const writes = await vibeWrites({ cwd: this.runner.cwd, named: this.vibe?.settingsFiles?.(), folders: [...(this.vibe?.folders?.().all ?? []), dataDir] }).catch((e: Error) => { throw bounds(e); });
+    const [exe, shell] = await Promise.all([wallsProgram(dataDir), vibeShell(dataDir, this.vibe?.shell?.() ?? 'bash')]).catch((e: Error) => { throw bounds(e); });
+    const hookCommand = vibeWindowsHook(shell.kind, process.execPath, vibeHookEntry());
+    writeVibeHome(home, hookCommand);
+    const found = await sensitiveFiles(this.runner.cwd, this.sensitiveRules.pathPatterns ?? []);
+    if (found.cut) this.record('event', { text: codexSearchCutNote(MAX_ENTRIES).replaceAll('Codex', agent.name) });
+    const denied = this.acpDenied(found.paths);
+    this.codexDenied = denied;
+    // A name of this start's own: a resume can begin while the end before it still puts rules back.
+    const user = `${this.id.replace(/[^A-Za-z0-9_-]/g, '_')}-${Date.now()}`;
+    const install = path.dirname(path.dirname(program));
+    fs.mkdirSync(path.dirname(this.hookStateFile()), { recursive: true });
+    let plan: ReturnType<typeof writeWindowsPlan>;
+    try {
+      plan = writeWindowsPlan(this.acpFile('walls.plan'), {
+        dataDir, cwd: this.runner.cwd, project: this.vibe?.projectFolder?.(), folders: this.vibe?.folders?.(), writes, denied, home, commandsHome: this.acpCommandsHome(), temp: this.acpTemp(), stateFile: this.hookStateFile(),
+        readable: [appDir(), process.execPath], low: lowFolders(os.homedir()), alone: this.acpAlone(),
+        fixed: [program, ...(fs.existsSync(path.join(install, 'pyvenv.cfg')) ? [install] : []), process.execPath, ...programsInside(this.runner.cwd, this.vibe?.programs?.() ?? []), ...(nativeWithin(appDir(), this.runner.cwd) ? [] : [appDir()])],
+      });
+    } catch (e) {
+      throw bounds(e as Error);
+    }
+    this.acpWrites = { open: [...plan.open, this.acpCommandsHome(), this.acpTemp()].flatMap(spellings), closed: plan.closed.flatMap(spellings), missing: plan.missing, user };
+    this.writeHookState();
+    fs.writeFileSync(this.acpFile('denied.json'), JSON.stringify(denied), { mode: 0o600 });
+    fs.writeFileSync(this.acpFile('writes.json'), JSON.stringify(this.acpWrites), { mode: 0o600 });
+    const env = vibeWindowsEnv({ home, commandsHome: this.acpCommandsHome(), temp: this.acpTemp(), stateFile: this.hookStateFile(), shell });
+    this.acpWindows = { exe, shell, env };
+    let openPlaces: string | null;
+    try {
+      const left = await applyWalls(exe, this.acpFile('walls.plan'), user);
+      openPlaces = openPlacesNote(await this.acpOpenDisks(exe).catch(() => null), left);
+      await checkWindowsWalls({ exe, plan: this.acpFile('walls.plan'), canary: canaryFile(dataDir), secrets: found.paths.slice(0, 5), folder: vibeFolder(home), outside: os.homedir(), open: this.runner.cwd, closed: plan.closed, low: plan.low.filter((d) => !left.includes(d)), hookCommand, shell, env, cwd: this.runner.cwd });
+    } catch (e) {
+      await this.acpEnded();
+      if (e instanceof OtherProjectRuns) throw e;
+      throw new Error(`Ledung could not put up what keeps this ${agent.name} session in bounds (${(e as Error).message}), so the session did not start.`);
+    }
+    if (!this.resume) this.record('event', { text: VIBE_WINDOWS_NOTE });
+    // At every start: a stick can be in now that wasn't the last time.
+    if (openPlaces) this.record('event', { text: openPlaces });
+    const git = shell.path.map((d) => path.join(d, 'git.exe')).find((f) => fs.existsSync(f));
+    if (git) this.acpGitHistory(agent, { wall: (c, a) => windowsWalled(exe, this.acpFile('walls.plan'), null, c, a), git, env, files: found.paths });
     this.update({ claudeProgram: null, effort: null });
+  }
+
+  /** Where another project may have no session at the same time; apart as tests run beside others that have one. */
+  private acpAlone(): 'pc' | 'data' {
+    return 'pc';
+  }
+
+  /** The connected disks nothing can be closed on; apart so that a test never looks at this computer's own. */
+  private acpOpenDisks(exe: string): ReturnType<typeof openDisks> {
+    return openDisks(exe);
+  }
+
+  /** The temporary folder of an ACP session's commands on Windows, one per project folder as their home is. */
+  private acpTemp(): string {
+    return path.join(userDataDir(), 'agents', 'temp', path.basename(this.acpCommandsHome()));
+  }
+
+  /** The rest of an ACP session's end, which a stop waits for. */
+  private acpEnding: Promise<void> | null = null;
+
+  /** On Windows: puts the access rules back once the agent has ended, if its launcher couldn't, and names settings that appeared. */
+  private async acpEnded(): Promise<void> {
+    const w = this.acpWrites;
+    if (this.codexPlatform !== 'win32' || !w?.user) return;
+    this.acpWrites = { ...w, user: undefined };
+    const say = (text: string) => { if (!this.detaching) this.record('event', { text }); };
+    try {
+      await releaseWalls(await wallsProgram(userDataDir()), this.acpFile('walls.plan'), w.user);
+    } catch (e) {
+      say(`Ledung could not put back all the access rules it had set for the session (${(e as Error).message}). It tries again at its next start.`);
+    }
+    const note = appearedNote(w.missing ?? [], this.runner.cwd);
+    if (note) say(note);
   }
 
   /** The sandbox's profile, apart so that a test can leave a wall out and see the start refused. */
@@ -2182,7 +2287,7 @@ export class Session {
   }
 
   /** Where this session's sandbox lets it write, by real path, as at its start; null: not known. */
-  private acpWrites: { open: string[]; closed: string[] } | null = null;
+  private acpWrites: { open: string[]; closed: string[]; /** Windows: the closed names that weren't there, and who the rules are set for. */ missing?: string[]; user?: string } | null = null;
   /** What the sandbox was already said to have refused. */
   private readonly acpRefusals = new Set<string>();
 
@@ -2191,10 +2296,10 @@ export class Session {
    * it: each once. "May", as a command can also print those words from a file.
    */
   private acpRefused(output: string): void {
-    const lines = output.split('\n').filter((l) => /operation not permitted|\bEPERM\b/i.test(l)).map((l) => l.trim().slice(0, 300)).filter((l) => !this.acpRefusals.has(l));
+    const lines = output.split('\n').filter((l) => (this.codexPlatform === 'win32' ? /permission denied|access is denied|access to the path .* is denied|PermissionDenied|UnauthorizedAccess|\bEPERM\b/i : /operation not permitted|\bEPERM\b/i).test(l)).map((l) => l.trim().slice(0, 300)).filter((l) => !this.acpRefusals.has(l));
     if (!lines.length) return;
     for (const l of lines) this.acpRefusals.add(l);
-    this.record('event', { text: `A command printed \`${lines.slice(0, 3).join('\` \`')}\`${lines.length > 3 ? ` and ${lines.length - 3} more` : ''}. Those are macOS's words when it refuses something, so the sandbox around this session may have refused it. If it did, Allow doesn't change it: the session writes only in the project, its git data and the temporary folder, not in the settings and hooks of Claude Code, Codex and git, and reads no sensitive file. If it is needed, do it yourself.` });
+    this.record('event', { text: `A command printed \`${lines.slice(0, 3).join('\` \`')}\`${lines.length > 3 ? ` and ${lines.length - 3} more` : ''}. Those are ${this.codexPlatform === 'win32' ? "Windows'" : "macOS's"} words when it refuses something, so the sandbox around this session may have refused it. If it did, Allow doesn't change it: the session writes only in the project, its git data and the temporary folder, not in the settings and hooks of Claude Code, Codex and git, and reads no sensitive file. If it is needed, do it yourself.` });
   }
 
   /** The `$HOME` of an ACP session's commands: one per project folder, so tools keep their caches there and nothing crosses. */
@@ -2222,7 +2327,9 @@ export class Session {
     const settings = this.vibe?.settings();
     const home = vibeHome(settings ?? {}, userDataDir());
     const program = findVibe(settings?.program);
+    const windows = this.codexPlatform === 'win32';
     this.acpTools = await AcpToolServer.open({
+      ...(windows ? { ownPipe: (pipe: string) => ownPipe(userDataDir(), pipe) } : {}),
       file: this.acpFile('tools.json'), entry: acpToolsEntry(), tools: set,
       gate: (toolName, input, opts) => this.codexGate(toolName, input, opts), note: (toolName) => this.staleToolsNote(toolName),
     });
@@ -2242,7 +2349,8 @@ export class Session {
     const model = this.model && !modelAgents(this.model).some((a) => a !== agent.id) ? this.model : settings?.model;
     const start: AgentStart = {
       cwd: this.runner.cwd, model, effort: this.effort, resume: this.attachTo ? undefined : this.resume ?? undefined,
-      env: vibeEnv(home, this.acpCommandsHome(), this.hookStateFile()),
+      // A reattached agent keeps the environment it has.
+      env: windows ? this.acpWindows?.env ?? {} : vibeEnv(home, this.acpCommandsHome(), this.hookStateFile()),
       permissionMode: info.permissionMode, prompts: this.input, tools: set,
       launch: (o) => {
         this.connection = connectHost(this.id, this.attachTo ? { attachTo: this.attachTo, fromSeq: this.store.hostSeq(this.id) } : { launch: this.runner.launchSpec(o) }, handlers);
@@ -2251,7 +2359,7 @@ export class Session {
       onPermission: (toolName, input, opts) => this.codexGate(toolName, input, opts),
     };
     const extra: AcpExtra = {
-      agent, program: walled(this.acpFile('walls.sb'), program ?? ''), mcpServers: [this.acpTools.server],
+      agent, program: windows ? windowsWalled(this.acpWindows?.exe ?? '', this.acpFile('walls.plan'), this.acpWrites?.user ?? this.id, program ?? '') : walled(this.acpFile('walls.sb'), program ?? ''), mcpServers: [this.acpTools.server],
       ...(thread ? {
         reattachThread: thread, turnRunning: info.status === 'running' || info.status === 'waiting',
       } : {}),
@@ -2265,7 +2373,7 @@ export class Session {
         const found = await sensitiveFiles(this.runner.cwd, this.sensitiveRules.pathPatterns ?? []);
         const passed = await acpPassedFiles(this.runner.cwd, this.acpDenied(found.paths));
         this.record('event', { text: acpInstructionsNote(agent.name, passed) });
-        return acpInstructions(agent.name, LEDUNG_SERVER, set.instructions, passed, VIBE_WRITES_TOLD);
+        return acpInstructions(agent.name, LEDUNG_SERVER, set.instructions, passed, windows ? VIBE_WINDOWS_TOLD : VIBE_WRITES_TOLD);
       },
       knownCall: (id) => this.store.toolCall(this.id, id),
       note: (text) => this.record('event', { text }),
@@ -2277,7 +2385,7 @@ export class Session {
       },
       checkHeld: () => void this.codexHookHeld(),
       printed: (output) => this.acpRefused(output),
-      signInHelp: `Sign in once in your own terminal, on this computer: ${vibeSignIn(program, home)}`,
+      signInHelp: `Sign in once in your own terminal, on this computer: ${windows ? vibeWindowsSignIn(program, home) : vibeSignIn(program, home)}`,
     };
     return { start, extra };
   }
@@ -2323,6 +2431,7 @@ export class Session {
       console.error(`Tools of session ${this.id}: ${(e as Error).message}`);
     }
     this.acpTools = null;
+    if (forGood) this.acpEnding = this.acpEnded();
   }
 
   /**
@@ -3486,7 +3595,8 @@ export class Session {
 
   /** The hook's state file (issue #631): in Ledung's data folder, which the session's commands can't read or write. */
   private hookStateFile(): string {
-    if (this.acp) return this.acpFile('hook.json');
+    // On Windows in a folder of its own, as the rules that let the hook read it are the folder's.
+    if (this.acp) return this.acpFile(this.codexPlatform === 'win32' ? path.join('hook', 'hook.json') : 'hook.json');
     return path.join(userDataDir(), 'codex-hooks', `${this.id.replace(/[^A-Za-z0-9_-]/g, '_')}.json`);
   }
 
@@ -3500,8 +3610,8 @@ export class Session {
       allowed: [...this.hookAllowed].map(([command, until]) => ({ command, until })),
       heldMessage: `Ledung held this command before it ran: it is on the project's sensitive list${this.away?.current() ? `, or merges while ${this.userName} is away` : ''}, so only ${this.userName} can allow it. `
         + `Ledung asks for it and tells you the answer as a message; don't run it another way meanwhile.`,
-      ...(this.acp ? { dataFolder: { dir: userDataDir(), home: os.homedir() }, ...(this.acpWrites ? { writes: this.acpWrites } : {}) } : {}),
-    });
+      ...(this.acp ? { dataFolder: { dir: userDataDir(), home: os.homedir() }, ...(this.acpWrites ? { writes: { open: this.acpWrites.open, closed: this.acpWrites.closed } } : {}) } : {}),
+    }, !!this.acp && this.codexPlatform === 'win32');
   }
 
   /**
@@ -4756,6 +4866,7 @@ export class Session {
     this.input.close();
     this.agent.close();
     await Promise.race([this.finished, new Promise((r) => setTimeout(r, 3000))]);
+    await this.acpEnding;
     this.endCompact({ kind: 'ended' });
     // After Claude Code is gone: a result that could still come has had its chance.
     this.orderRunsLost();

@@ -37,14 +37,15 @@ export const foldersAbove = (p: string): string[] => { const up: string[] = []; 
 export function writeRefused(file: string, writes: NonNullable<HookState['writes']>): string | null {
   const fold = (s: string) => s.normalize('NFC').toLowerCase();
   const real = fold(spellings(path.resolve(file)).at(-1)!);
-  const inside = (d: string) => real === fold(d) || real.startsWith(`${fold(d)}/`);
+  const inside = (d: string) => real === fold(d) || real.startsWith(`${fold(d)}${path.sep}`);
+  const by = process.platform === 'win32' ? 'the limits Windows sets' : "macOS's sandbox";
   const never = "Allowing it doesn't change that";
   // A folder on the way to a closed file that isn't there can't be made either.
   if (writes.closed.some((c) => inside(c) || foldersAbove(c).some((d) => inside(d) && !fs.existsSync(d)))) {
-    return `Not written: ${file} is closed to this session by macOS's sandbox, as Claude Code, Codex, git or Ledung run or obey what is there by themselves. ${never}: the person can make this change themselves.`;
+    return `Not written: ${file} is closed to this session by ${by}, as Claude Code, Codex, git or Ledung run or obey what is there by themselves. ${never}: the person can make this change themselves.`;
   }
   if (writes.open.some(inside)) return null;
-  return `Not written: ${file} is outside what macOS's sandbox lets this session write, which is the project folder and the temporary folder. ${never}: write it in the project, or tell the person what to put there.`;
+  return `Not written: ${file} is outside what ${process.platform === 'win32' ? 'Windows' : by} lets this session write, which is the project folder and the temporary folder. ${never}: write it in the project, or tell the person what to put there.`;
 }
 
 /**

@@ -16,6 +16,8 @@ import { removeTemp } from '../temp.ts';
 
 const PORT = 4397;
 const work = path.join(repo, '.test', 'acp-session-loopback');
+// On Windows a session sets access rules on folders of the home folder, which is not a made-up one here (issue #848).
+if (process.platform !== 'darwin') throw new Error('This loopback is for macOS.');
 if (!process.env.PLAYWRIGHT) throw new Error('Set PLAYWRIGHT to playwright-core (its index.mjs).');
 const mod = await import(process.env.PLAYWRIGHT) as any;
 removeTemp(work);

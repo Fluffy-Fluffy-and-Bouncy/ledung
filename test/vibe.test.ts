@@ -8,6 +8,7 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import readline from 'node:readline';
+import { fileURLToPath } from 'node:url';
 import { z } from 'zod';
 import { VIBE_HOOK_STATE_VAR, vibeHookVerdict, writeRefused } from '../src/providers/vibe-hook.ts';
 import { vibeWrites, type VibeWrites } from '../src/providers/vibe-writes.ts';
@@ -16,6 +17,7 @@ import { canaryFile, CANARY_TEXT } from '../src/runners/codex-job.ts';
 import { standInRoot, writeStandInFolder } from '../src/gh/install.ts';
 import { BY_NAME, homebrew, linkedPaths, programsByName, vibeFixed, vibeInstall } from '../src/providers/vibe-fixed.ts';
 import { checkVibeWalls, findVibe, VIBE_HOOK_FAILED, VIBE_MARK, VIBE_WALLS_NOTE, vibeConfig, vibeEnv, vibeHookCommand, vibeProfile, vibeSignIn, writeVibeHome } from '../src/providers/vibe.ts';
+import { ownPipe } from '../src/providers/vibe-windows.ts';
 import { AcpToolServer } from '../src/providers/acp-tools.ts';
 import { tool, type LedungToolSet } from '../src/providers/tools.ts';
 import { acpToolsEntry, vibeHookEntry } from '../src/platform/paths.ts';
@@ -822,16 +824,16 @@ test('where a session would be left open unseen, or could write in all of the ho
   assert.ok(w.closed.includes(m.at('home/plain/.git')), 'with no repository, none can be made with settings of its own');
 });
 
-test("a file tool's write the sandbox refuses is told before anyone is asked, with what it is and that Allow doesn't change it", POSIX, () => {
+test("a file tool's write the sandbox refuses is told before anyone is asked, with what it is and that Allow doesn't change it", () => {
   const top = path.join(base, 'told');
   fs.mkdirSync(path.join(top, 'shop', '.claude'), { recursive: true });
   const at = (...p: string[]) => path.join(top, 'shop', ...p);
   const writes = { open: [at()], closed: [at('.claude/settings.json'), at('.codex/config.toml')] };
   assert.equal(writeRefused(at('new', 'file'), writes), null);
   assert.equal(writeRefused(at('.claude', 'other.json'), writes), null);
-  for (const f of ['.claude/settings.json', '.CLAUDE/Settings.json', '.codex/other', 'x/../.claude/settings.json']) assert.match(writeRefused(at(f), writes) ?? '', /is closed to this session by macOS's sandbox.*Allowing it doesn't change that/, f);
-  fs.symlinkSync(top, at('out'));
-  for (const f of [path.join(top, 'x'), at('..', 'x'), at('out', 'x'), `${at()}-2/x`]) assert.match(writeRefused(f, writes) ?? '', /is outside what macOS's sandbox lets this session write.*Allowing it doesn't change that/, f);
+  for (const f of ['.claude/settings.json', '.CLAUDE/Settings.json', '.codex/other', 'x/../.claude/settings.json']) assert.match(writeRefused(at(f), writes) ?? '', /is closed to this session by (?:macOS's sandbox|the limits Windows sets).*Allowing it doesn't change that/, f);
+  fs.symlinkSync(top, at('out'), 'junction');
+  for (const f of [path.join(top, 'x'), at('..', 'x'), at('out', 'x'), `${at()}-2/x`]) assert.match(writeRefused(f, writes) ?? '', /is outside what (?:macOS's sandbox|Windows) lets this session write.*Allowing it doesn't change that/, f);
   const state = { rules: RULES, allowed: [], heldMessage: 'Held.', writes };
   for (const [tool_name, key] of [['file_system.write_file', 'path'], ['edit', 'file_path'], ['file_system.edit', 'filePath']] as const) {
     assert.deepEqual(vibeHookVerdict(state, { tool_name, tool_input: { [key]: path.join(top, 'x') } }), { held: writeRefused(path.join(top, 'x'), writes), command: '' }, tool_name);
@@ -857,6 +859,7 @@ const NOT_BY_NAME: Record<string, string> = {
   'src/providers/vibe.ts: command': "macOS's sandbox-exec by full path",
   'src/runners/claude-program.ts: command': "Claude Code's program, by its path",
   'src/runners/codex-job.ts: command': "Codex's program, by its path",
+  'src/providers/vibe-windows.ts: command': "Windows' own C# compiler and the launcher Ledung made with it, by their path",
   'src/runners/codex-job.ts: shell': '/bin/sh, or cmd.exe',
   'src/runners/docker-runner.ts: file!': "docker, or what a test gives",
   'src/runners/runner.ts: command': 'named where it is called: security, docker',
@@ -871,7 +874,7 @@ const NOT_BY_NAME: Record<string, string> = {
 };
 
 test('every program Ledung starts by name on a Mac is one no command can put another in the place of', () => {
-  const root = path.join(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1')), '..');
+  const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
   // The desktop app's probe is run by hand and is not in the package.
   const { names, unnamed } = startedBy(root, ['src', 'desktop'], (f) => !f.startsWith('desktop/probe/'));
   const elsewhere = (n: string) => n.startsWith('/') || /\.(exe|cmd)$/.test(n) || ['reg', 'rundll32', 'taskkill', 'powershell', 'xdg-open', 'secret-tool'].includes(n);
@@ -975,7 +978,7 @@ test("the hook's notes are read only as an ordinary file of a limited size, what
   assert.ok(fs.existsSync(other));
 });
 
-test('the tool relay needs the token, gates each call, and sends an unanswered call again to the next Ledung', { ...POSIX, timeout: HANG_MS }, async () => {
+test('the tool relay needs the token, gates each call, and sends an unanswered call again to the next Ledung', { timeout: HANG_MS }, async () => {
   const file = path.join(base, 'tools', 'tools.json');
   const calls: string[] = [];
   const set = (by: string, hang = false): LedungToolSet => ({
@@ -987,9 +990,13 @@ test('the tool relay needs the token, gates each call, and sends an unanswered c
     }) as never],
   });
   const gate = async (name: string, input: Record<string, unknown>) => (input.word === 'no' ? { behavior: 'deny' as const, message: `Not ${name}.` } : { behavior: 'allow' as const });
-  const first = await AcpToolServer.open({ file, entry: acpToolsEntry(), tools: set('first', true), gate });
-  assert.equal(fs.statSync(first.folder).mode & 0o777, 0o700);
-  assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+  const pipe = process.platform === 'win32' ? { ownPipe: (p: string) => ownPipe(path.join(base, 'walls'), p) } : {};
+  const first = await AcpToolServer.open({ file, entry: acpToolsEntry(), tools: set('first', true), gate, ...pipe });
+  // On Windows the socket is a pipe, whose rules vibe-windows.test.ts looks at.
+  if (process.platform !== 'win32') {
+    assert.equal(fs.statSync(first.folder).mode & 0o777, 0o700);
+    assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+  }
 
   // Another program, without the token: hung up on.
   const net = await import('node:net');
@@ -1018,13 +1025,13 @@ test('the tool relay needs the token, gates each call, and sends an unanswered c
     await until(() => calls.length === 1);
     // Ledung restarts while the call runs: the same socket and token, and the call comes again.
     first.close(false);
-    const next = await AcpToolServer.open({ file, entry: acpToolsEntry(), tools: set('next'), gate });
+    const next = await AcpToolServer.open({ file, entry: acpToolsEntry(), tools: set('next'), gate, ...pipe });
     assert.deepEqual(next.server, first.server);
     await until(() => answers.has(4));
     assert.equal(answers.get(4).result.content[0].text, 'next said hi');
     assert.deepEqual(calls, ['first:hi', 'next:hi']);
     next.close(true);
-    assert.ok(!fs.existsSync(next.folder) && !fs.existsSync(file));
+    assert.ok(!fs.existsSync(file) && (process.platform === 'win32' || !fs.existsSync(next.folder)));
   } finally {
     relay.kill();
   }
