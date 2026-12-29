@@ -704,6 +704,67 @@ test('project 3D models (issue #545): the sign-in, this host and the own page, t
   assert.equal(securityHeaders(4317)['Content-Security-Policy'], "default-src 'self'; connect-src 'self' ws://127.0.0.1:4317 ws://localhost:4317; img-src 'self' data:; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'");
 });
 
+test("PDFs (issue #913): the session's and a question's, behind the sign-in, this host and the own page, as plain bytes under the unchanged policy", async () => {
+  const store = (sessions as unknown as { store: Store }).store;
+  const before = sessions.containerCopiesDir;
+  const copies = fs.mkdtempSync(path.join(runRoot, 'pdf-copies-'));
+  sessions.containerCopiesDir = () => copies;
+  const mgmt = (sessions as unknown as { management: { evidence(id: string, e: { file: string; caption: string }[]): { file: string; caption: string; kind?: string }[] } }).management;
+  const keep = (sessions as unknown as { keepContainerFiles(id: string, f: { file: string; as: 'shot' | 'evidence' }[]): Promise<string[]> }).keepContainerFiles.bind(sessions);
+  try {
+    const ASKED = Buffer.from('%PDF-1.7\nas asked\n');
+    fs.writeFileSync(path.join(projectRoot, 'report.pdf'), ASKED);
+    fs.writeFileSync(path.join(projectRoot, 'fake.pdf'), 'PK not one');
+    fs.writeFileSync(path.join(path.dirname(projectRoot), 'ledung-secret.pdf'), '%PDF-1.7 SECRET-BESIDE');
+    const [kept] = await keep('s1', [{ file: 'report.pdf', as: 'evidence' }]);
+    assert.match(kept!, /^kept:[0-9a-f]{32}\/report\.pdf$/);
+    assert.equal(mgmt.evidence('s1', [{ file: kept!, caption: 'x' }])[0]!.kind, 'pdf');
+    assert.throws(() => mgmt.evidence('s1', [{ file: '../ledung-secret.pdf', caption: 'x' }]), /Only files inside the project folder/);
+    await assert.rejects(keep('s1', [{ file: 'fake.pdf', as: 'evidence' }]), /not really a PDF/);
+    await assert.rejects(keep('s1', [{ file: 'report.pdf', as: 'shot' }]), /is not a PNG/, 'a PDF is no screenshot');
+    // The last ones no check would have let in, as if the database were changed behind Ledung's back.
+    const q = store.createQuestion({
+      sessionId: 's1', question: 'read it', options: null, addressedTo: 'user',
+      details: { title: 'T', tier: 'Process', evidenceFiles: [
+        { file: kept!, caption: 'the report', kind: 'pdf' }, { file: 'a.png', caption: 'a picture', kind: 'image' },
+        { file: '../ledung-secret.pdf', caption: 'outside', kind: 'pdf' }, { file: 'a.png', caption: 'a picture called a PDF', kind: 'pdf' }, { file: 'fake.pdf', caption: 'not one', kind: 'pdf' },
+      ] },
+    });
+    const own = { cookie: COOKIE, 'sec-fetch-site': 'same-origin' };
+    const evidence = (n: number) => `/api/questions/${q.id}/evidence/${n}/pdf`;
+    for (const url of ['/api/sessions/s1/pdf?path=report.pdf', evidence(0)]) {
+      assert.equal((await request({ path: url })).status, 401, `${url}: no cookie`);
+      assert.equal((await request({ path: url, headers: { host: 'evil.example:80', cookie: COOKIE } })).status, 403, `${url}: another host`);
+      assert.equal((await request({ path: url, headers: { cookie: COOKIE, 'sec-fetch-site': 'cross-site' } })).status, 403, `${url}: another site`);
+      const res = await request({ path: url, headers: own });
+      assert.equal(res.status, 200, url);
+      assert.equal(res.headers['content-type'], 'application/octet-stream', 'never a type a browser opens in a viewer of its own');
+      assert.equal(res.headers['x-content-type-options'], 'nosniff');
+      assert.equal(res.body, ASKED.toString());
+    }
+    for (const [bad, why] of [['../ledung-secret.pdf', /inside the project/], ['a.png', /not a PDF file/], ['fake.pdf', /not really a PDF/], ['missing.pdf', /no file/]] as const) {
+      const refused = await request({ path: `/api/sessions/s1/pdf?path=${encodeURIComponent(bad)}`, headers: own });
+      assert.equal(refused.status, 400, bad);
+      assert.match(JSON.parse(refused.body).error, why, bad);
+    }
+    for (const bad of [1, 2, 3, 4, 99]) {
+      const res = await request({ path: evidence(bad), headers: own });
+      assert.equal(res.status, 400, String(bad));
+      assert.ok(!res.body.includes('SECRET-BESIDE'), String(bad));
+    }
+    // The question keeps the PDF it was asked with.
+    fs.writeFileSync(path.join(projectRoot, 'report.pdf'), '%PDF-1.7 changed since');
+    assert.equal((await request({ path: evidence(0), headers: own })).body, ASKED.toString());
+    assert.match((await request({ path: '/api/sessions/s1/pdf?path=report.pdf', headers: own })).body, /changed since/);
+    const { PLAIN_READS } = await import('../src/server/server.ts');
+    for (const route of ['GET sessions/:id/pdf', 'GET questions/:id/evidence/:id/pdf']) assert.equal(PLAIN_READS.has(route), false, `${route} does work`);
+    // pdf.js needed nothing of the page's policy: no WebAssembly, no blob:, no other source.
+    assert.equal(securityHeaders(4317)['Content-Security-Policy'], "default-src 'self'; connect-src 'self' ws://127.0.0.1:4317 ws://localhost:4317; img-src 'self' data:; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'");
+  } finally {
+    sessions.containerCopiesDir = before;
+  }
+});
+
 /** A response's Content-Security-Policy as its directives: name → sources, in order. */
 function cspOf(header: string | string[] | undefined): Map<string, string[]> {
   const found = new Map<string, string[]>();

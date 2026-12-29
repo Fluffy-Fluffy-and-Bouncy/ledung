@@ -78,12 +78,12 @@ import {
 import { resolveWorkFolder, WorkFolderError } from './work-folder.ts';
 import { saveIntoWorktree, type Saved } from './save-file.ts';
 import { saveDrop, type Dropped } from './drops.ts';
-import { FileError, heldFileError, handoffProblem, hiddenProblem, sensitivePathProblem, openProjectAudio, openProjectVideo, PAGE_NAME, readProjectFile, readProjectImage, readProjectModel, readProjectPage, type ProjectAudio, type ProjectFile, type ProjectImage, type ProjectModel, type ProjectMedia, type ProjectVideo } from './files.ts';
+import { FileError, heldFileError, handoffProblem, hiddenProblem, sensitivePathProblem, openProjectAudio, openProjectVideo, PAGE_NAME, readProjectFile, readProjectImage, readProjectModel, readProjectPdf, readProjectPage, type ProjectAudio, type ProjectFile, type ProjectImage, type ProjectModel, type ProjectMedia, type ProjectVideo } from './files.ts';
 import { listTree, type TreeListing } from './tree.ts';
 import type { PaneFolderKey, PaneFolders } from '../shared/files-pane.ts';
 import { sessionChanges, type SessionChanges } from './changes.ts';
 import {
-  CONTAINER_IMAGE_MAX_BYTES, containerGit, diffHidden, isCopyRef, keepCopy, KEPT_FILE_PREFIX, listContainerFolder, moveCopies, pruneCopies, readContainerBytes, readContainerImage, readContainerModel, readContainerText, readCopy,
+  CONTAINER_IMAGE_MAX_BYTES, containerGit, diffHidden, isCopyRef, keepCopy, KEPT_FILE_PREFIX, listContainerFolder, moveCopies, pruneCopies, readContainerBytes, readContainerImage, readContainerModel, readContainerPdf, readContainerText, readCopy,
   type ContainerAccess, type ContainerExec, type CopyKind,
 } from './container-files.ts';
 import { toWebp } from './webp.ts';
@@ -106,7 +106,7 @@ import { idleReason, idleStopBlocker, quiet, type IdleState } from './idle.ts';
 import { chooseProfile, FULL_PROFILE, pluginIdsIn, profileByName, profileNames, settingsFilePath, type Profile } from './profiles.ts';
 import { Boards } from '../board/boards.ts';
 import {
-  BOARD_FILE_PREFIX, evidenceKindOrThrow, MAX_IMAGE_BYTES as EVIDENCE_IMAGE_MAX_BYTES, MAX_TEXT_BYTES as EVIDENCE_TEXT_MAX_BYTES, readLinkOutgoing, readQuestionEvidence,
+  BOARD_FILE_PREFIX, evidenceKindOrThrow, evidenceMaxBytes, MAX_TEXT_BYTES as EVIDENCE_TEXT_MAX_BYTES, readLinkOutgoing, readQuestionEvidence,
   type AttachmentKind, type EvidenceKind, type OutgoingFile,
 } from '../board/attachments.ts';
 import { outgoingFinding } from '../board/outgoing.ts';
@@ -568,7 +568,7 @@ export class SessionManager {
           return { file: file.startsWith(LINKED_FILE_PREFIX) ? file : m.path, kind: media, size: m.size, mtime: m.mtime, type: m.type };
         }
         const ev = this.readEvidenceFile(id, file, true);
-        return { file: ev.file, kind: ev.kind === 'text' || ev.kind === 'html' ? ev.kind : 'image' };
+        return { file: ev.file, kind: ev.kind === 'text' || ev.kind === 'html' || ev.kind === 'pdf' ? ev.kind : 'image' };
       },
     });
     this.proposals = new ProposalStore(store.database);
@@ -995,7 +995,7 @@ export class SessionManager {
       return { file, kind: copy.kind, bytes: copy.bytes };
     }
     if (isCopyRef(file)) {
-      const copy = this.readContainerCopy(sessionId, file, [...QUESTION_IMAGE_KINDS, 'text', 'html']);
+      const copy = this.readContainerCopy(sessionId, file, [...QUESTION_IMAGE_KINDS, 'text', 'html', 'pdf']);
       if (copy.kind === 'text' && copy.bytes.length > EVIDENCE_TEXT_MAX_BYTES) throw new UserError(`${copy.path} is too large.`);
       return { file, kind: copy.kind, bytes: copy.bytes };
     }
@@ -1046,6 +1046,16 @@ export class SessionManager {
     if (!q || !ev || ev.kind !== 'html') throw new UserError('That question has no such page.');
     const f = this.readEvidenceFile(q.sessionId, ev.file, false);
     if (f.kind !== 'html') throw new UserError(`${shownFile(ev.file)} is no longer an HTML page.`);
+    return { path: shownFile(f.file), bytes: f.bytes };
+  }
+
+  /** A question's PDF for the page's viewer (GET /api/questions/:id/evidence/:n/pdf, issue #913), by readEvidencePage's rules. */
+  readEvidencePdf(questionId: number, n: number): { path: string; bytes: Buffer } {
+    const q = this.store.getQuestion(questionId);
+    const ev = Number.isInteger(n) ? evidenceFiles(q?.details)[n] : undefined;
+    if (!q || !ev || ev.kind !== 'pdf') throw new UserError('That question has no such PDF.');
+    const f = this.readEvidenceFile(q.sessionId, ev.file, false);
+    if (f.kind !== 'pdf') throw new UserError(`${shownFile(ev.file)} is no longer a PDF.`);
     return { path: shownFile(f.file), bytes: f.bytes };
   }
 
@@ -5436,6 +5446,13 @@ ${firstMessage}`);
     return model;
   }
 
+  /** A PDF from the session's folder for the page's viewer (issue #913), by readModel's rules. */
+  async readPdf(sessionId: string, link: string, folder?: PaneFolderKey): Promise<{ path: string; bytes: Buffer }> {
+    const { project, root } = this.paneRoot(sessionId, folder);
+    if (project.runner === 'docker') return this.fromContainer(() => readContainerPdf(this.containerAccess(project), root, link));
+    return this.readFrom(sessionId, link, readProjectPdf, folder, true);
+  }
+
   // --- A container project's files (issue #122) --------------------------------------------------------
 
   /** How a container project's files are read; tests put a fake in its place. */
@@ -5703,19 +5720,19 @@ ${firstMessage}`);
     // Evidence: the kinds and limits of an attachment (src/board/attachments.ts) and a GIF or WebP (issue #552), by the
     // real file's name and first bytes; a text file named as one is read only up to its own limit.
     if (PAGE_NAME.test(f.file)) throw new UserError("An HTML page can't be attached from a container project yet.");
-    const max = /\.(md|txt|log)$/i.test(f.file) ? EVIDENCE_TEXT_MAX_BYTES : EVIDENCE_IMAGE_MAX_BYTES;
-    const ev = await readContainerBytes(access, root, f.file, max, (inside) => (/\.(png|jpe?g|gif|webp|md|txt|log)$/i.test(inside) ? null : `${inside} is not a PNG, JPEG, GIF or WebP image or a .txt, .log or .md text file.`));
+    const max = /\.(md|txt|log)$/i.test(f.file) ? EVIDENCE_TEXT_MAX_BYTES : evidenceMaxBytes(f.file);
+    const ev = await readContainerBytes(access, root, f.file, max, (inside) => (/\.(png|jpe?g|gif|webp|md|txt|log|pdf)$/i.test(inside) ? null : `${inside} is not a PNG, JPEG, GIF or WebP image, a .txt, .log or .md text file or a PDF.`));
     const kind = evidenceKindOrThrow(ev.bytes, ev.path);
     return keepCopy(this.containerCopiesDir(), project, ev.path, await this.keptBytes(ev.bytes, kind, ev.path));
   }
 
   /**
-   * What is kept of a file (issue #306): a PNG or JPEG as WebP, text as it is. A conversion that fails keeps the image
+   * What is kept of a file (issue #306): a PNG or JPEG as WebP, text and a PDF as they are. A conversion that fails keeps the image
    * as it came, said in Ledung's log, so a question is never refused for it. A GIF or WebP is kept as it came (issue
    * #552): the converter decodes one frame, so a clip would be flattened to a still.
    */
   private async keptBytes(bytes: Buffer, kind: EvidenceKind, name: string): Promise<Buffer> {
-    if (kind === 'text' || kind === 'html' || kind === 'gif' || kind === 'webp') return bytes;
+    if (kind === 'text' || kind === 'html' || kind === 'pdf' || kind === 'gif' || kind === 'webp') return bytes;
     try {
       return await toWebp(bytes, kind);
     } catch (e) {

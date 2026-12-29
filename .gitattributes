@@ -14,5 +14,7 @@
 *.webp binary
 *.woff binary
 *.woff2 binary
+*.jp2 binary
+*.g4 binary
 *.sqlite binary
 *.db binary
