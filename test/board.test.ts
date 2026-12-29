@@ -817,6 +817,9 @@ test('#903: a property read in code is not taken for a key file in outgoing text
     'if (event.key === "Enter") send();', 'press `event.key`.', 'case e.key:', 'pair?.Key', 'this.pair!.key', 'this.#pair.key', '$row.Key', 'värde.Key',
     'a=e.key', '!e.key', 'a&&e.key', 'n+e.key', '*p.key', '{ ...e.key }', 'items[0].key', 'first().Key', 'items[0]!.key', 'first()?.key', 'app().env.PORT', 'app().env',
     'a|e.key', 'n%e.key', '(string)pair.Key', 'fetch(`/api/${e.key}`)', 'fetch(`/api/${items[0].key}`)', 'go("/api/" + e.key + "/x")', '/^a/.test(e.key)', '// items[0].key',
+    '$"/{pair.Key}"', '$"{root}/api/{pair.Key}/x"', '"\\(pair.key)"',
+    // A slash earlier on, but in no path the word is the end of: no closing quote, only a comment, or another line.
+    "it's a/b then e.key", '"see // e.key"', '"/x/y\ne.key"',
   ]) assert.equal(sensitiveInText(code, GUARDED), null, code);
 });
 
@@ -827,9 +830,9 @@ test('#903: a text that names a key file is still refused, next to code too', ()
     'server.pem', 'store.p12', 'store.pfx', 'first().pem', 'credentials.json', 'credentials.key', 'user.credentials',
     // Paths the split into words cuts in pieces.
     '/etc/ssl/$(hostname).key', '$(pwd).env', 'keys/server(1).key', 'keys/server (1).key', 'keys/[prod].key', 'config/(prod).env', 'config/(prod).env.local', './(old)server.key',
-    'keys/{server.key,server.crt}', 'keys/{server.crt,server.key}', 'keys/"server.key"', '"/home/me/my server.key"', '"C:\\My Keys\\my server.key"',
+    'keys/{server.key,server.crt}', 'keys/{server.crt,server.key}', 'keys/"server.key"', 'keys/"my server.key"', 'keys/[server.key]', 'keys/(server.key)', 'keys/server(1)(2).key', '"/home/me/my server.key"', '"C:\\My Keys\\my server.key"',
     // Arguments, and a slash, colon or hyphen before an operator.
-    '--key=server.key', '-keyout=server.key', '--env-file=prod.env', 'keys/x=server.key', 'a:b=server.key', 'my-site=server.key', '.env=server.key', '~server.key',
+    '--key=server.key', '-keyout=server.key', '--env-file=prod.env', 'keys/x=server.key', 'a:b=server.key', 'my-site=server.key', '.env=server.key', '~server.key', `${'a.'.repeat(200)}key`,
   ]) {
     assert.match(sensitiveInText(`pair.Key and ${file} here`, GUARDED) ?? 'sent', /^".+" matches the sensitive path pattern/, file);
     assert.ok(sensitiveInText(`see (${file}).`, GUARDED), `${file} in brackets, before a full stop`);

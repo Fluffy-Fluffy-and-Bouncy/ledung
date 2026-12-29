@@ -144,17 +144,21 @@ function readsProperty(word: string, re: RegExp): boolean {
 
 /**
  * Whether the word at `start` is the tail of a path the split cut in pieces: after a bracket or quote that follows a slash
- * (`keys/{server.key`, `keys/server (1).key`), after a shell's `$(...)`, or in quotes with the path before it
- * (`"/home/me/my server.key"`). `/api/${e.key}` is none of them.
+ * (`keys/{server.key,server.crt}`, `keys/server (1).key`, `keys/"my server.key"`), after a shell's `$(...)`, or in quotes
+ * with the path before it (`"/home/me/my server.key"`). `/api/${e.key}` and `/{e.key}` are none of them. It reads the
+ * usual forms, not every quoting a shell knows.
  */
 function endsPath(text: string, start: number, length: number): boolean {
   const before = text.slice(Math.max(0, start - AROUND_CHARS), start).split('\n').at(-1)!;
-  if (/[\\/](?:\{[^{}\s]*|[("'`[])$/.test(before) || /\$\([^()]*\)$/.test(before)) return true;
-  if (/[\\/][^\s"'`()[\]{},;]* ?(?:\$?(?:\([^()]*\)|\[[^[\]]*\]))+$/.test(before)) return true;
+  const after = text.slice(start + length, start + length + AROUND_CHARS).split('\n')[0]!;
+  if (/\/\($|[\\/]\[$|[\\/]["'`][\w .-]*$|\$\([^()]*\)$/.test(before)) return true;
+  // Braces name files only as a list; around one word they put a value in a text.
+  const braces = /[\\/]\{([^{}\s]*)$/.exec(before);
+  if (braces && (braces[1]!.includes(',') || /^[^{}\s]*,/.test(after))) return true;
+  if (/[\\/][^\s"'`()[\]{},;\\/]* ?(?:\([^()]*\)|\[[^[\]]*\])+$/.test(before)) return true;
   const quoted = /(["'`])([^"'`]*)$/.exec(before);
   if (!quoted || !/[\\/][\w.$~]/.test(quoted[2]!) || /[+=;<{]/.test(quoted[2]!)) return false;
-  const after = text.slice(start + length, start + length + AROUND_CHARS);
-  return /^[^"'`\n]*(["'`])/.exec(after)?.[1] === quoted[1];
+  return /^[^"'`]*(["'`])/.exec(after)?.[1] === quoted[1];
 }
 
 type OutgoingRules = { commandPatterns: string[]; pathPatterns: string[] };
