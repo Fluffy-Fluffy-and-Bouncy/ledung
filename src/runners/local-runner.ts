@@ -62,9 +62,9 @@ export class LocalRunner implements Runner {
     return chooseClaude(this.claude);
   }
 
-  async currentBranch(): Promise<string | null> {
+  async currentBranch(folder = this.cwd): Promise<string | null> {
     try {
-      const { stdout } = await promisify(execFile)('git', ['-C', this.cwd, 'rev-parse', '--abbrev-ref', 'HEAD'], { windowsHide: true, timeout: 5000 });
+      const { stdout } = await promisify(execFile)('git', ['-C', folder, 'rev-parse', '--abbrev-ref', 'HEAD'], { windowsHide: true, timeout: 5000 });
       return stdout.trim() || null;
     } catch {
       return null;
@@ -73,8 +73,8 @@ export class LocalRunner implements Runner {
 
   readonly ghScope = 'local';
 
-  async gitState(): Promise<GitState | null> {
-    const git = (args: string[]) => promisify(execFile)('git', ['-C', this.cwd, ...args], { windowsHide: true, timeout: 5000, maxBuffer: 4 * 1024 * 1024 }).then((r) => r.stdout, () => null);
+  async gitState(folder = this.cwd): Promise<GitState | null> {
+    const git = (args: string[]) => promisify(execFile)('git', ['-C', folder, ...args], { windowsHide: true, timeout: 5000, maxBuffer: 4 * 1024 * 1024 }).then((r) => r.stdout, () => null);
     const [head, config, refs] = await Promise.all([git(['rev-parse', '--abbrev-ref', 'HEAD']), git(GIT_STATE.config), git(GIT_STATE.refs)]);
     return head === null ? null : { head, config: config ?? '', refs: refs ?? '' };
   }

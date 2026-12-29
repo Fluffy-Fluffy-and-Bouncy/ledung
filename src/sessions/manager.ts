@@ -1724,6 +1724,8 @@ export class SessionManager {
       // The board tools, for a manager whose project has the board on (decision 9); looked at on every start and resume.
       board: launch.board ? this.boards : null,
       pullRequests: this.pullRequests,
+      // A container's session doesn't move itself, so only one on this computer is followed (issue #902).
+      folderNow: project.runner === 'local' ? () => this.folderNow(info.id) : undefined,
       secrets: this.sessionSecrets(project, info),
       // The person's images, read when their message goes in (issue #128).
       images: this.chatImages,
@@ -5736,7 +5738,8 @@ ${firstMessage}`);
     const call = this.store.lastToolCall(info.id, ['EnterWorktree', 'ExitWorktree']);
     if (!call || call.name !== 'EnterWorktree' || call.isError) return start;
     const given = typeof call.input.path === 'string' && call.input.path ? path.resolve(start, call.input.path)
-      : /worktree at (.+?) on branch /.exec(call.result ?? '')?.[1]
+      // Claude Code puts the path in curly quotes (2.1.358); older versions had none (issue #902).
+      : /worktree at ["'“‘`]?(.+?)["'”’`]? on branch /.exec(call.result ?? '')?.[1]
         ?? (typeof call.input.name === 'string' ? path.join(start, '.claude', 'worktrees', call.input.name) : null);
     if (!given) return start;
     try {
@@ -5744,6 +5747,12 @@ ${firstMessage}`);
     } catch {
       return start;
     }
+  }
+
+  /** The same, for the session's branch and pull request (issue #902): read again at each look. */
+  private folderNow(sessionId: string): string {
+    const { info, project } = this.paneSession(sessionId);
+    return this.sessionFolder(info, project);
   }
 
   /** The folders a chat's file viewer and tree never show from (Martin, question #317). */

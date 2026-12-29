@@ -48,7 +48,7 @@ import type { AwayInfo } from '../shared/protocol.ts';
 import { deskQuestion, keepsItsShape, questionText, type QuestionDetails, type RefusalDetails } from '../shared/questions.ts';
 import { CODEX_ACCOUNT, compactionUsage, contextAfterCompact, usageAccount, UsageRecorder, type SessionFacts } from '../usage/recorder.ts';
 import { findTickets } from '../usage/links.ts';
-import { projectRepo, type PullRequestPoller } from './pr-poll.ts';
+import { projectRepo, type PrSource, type PullRequestPoller } from './pr-poll.ts';
 import { helperTools, type HelperHandlers } from './helper-tools.ts';
 import { helperInstructions, helperSkillAllowed, MODE_WORDS } from './helper.ts';
 import { REFRESH_REQUESTER, instructionsFingerprint } from './instructions-refresh.ts';
@@ -120,6 +120,8 @@ let nudgesExercised = false;
 let pinnedMergeExercised = false;
 /** The EXERCISED line of issue #145, once per run. */
 let otherRefusalExercised = false;
+/** The EXERCISED line of issue #902, once per run. */
+let worktreeBranchExercised = false;
 /** The EXERCISED line of issue #146, once per run. */
 let kindDroppedExercised = false;
 /** The EXERCISED line of Project-Ledung#470, once per run. */
@@ -394,6 +396,11 @@ export interface SessionOptions {
   airgap?: { network: string[]; folders: string[]; sandbox: boolean } | null;
   /** The one pull request poll, in the session manager (issue #252); none: the branch's pull request isn't looked up. */
   pullRequests?: Pick<PullRequestPoller, 'watch' | 'forget'> | null;
+  /**
+   * The folder the session works in now, when it can move itself into a worktree (issue #902): asked at each look, as it
+   * can enter or leave one, or the worktree can be removed, between two. None: the folder it was started in.
+   */
+  folderNow?: () => string;
   /** Its locked secrets (issue #468); none: no secrets reach it. */
   secrets?: SessionSecrets | null;
   /** The person's images sent with their messages (issue #128); none: messages carry no images. */
@@ -517,6 +524,7 @@ export class Session {
   private devShipOff: DevShipMismatch | null = null;
   private readonly devShipChecked: SessionOptions['devShipChecked'];
   private readonly pullRequests: SessionOptions['pullRequests'];
+  private readonly folderNow: SessionOptions['folderNow'];
   /** Ends a clear's countdown (clear_session). */
   private clearTimer: NodeJS.Timeout | null = null;
   private readonly input = new PromptQueue();
@@ -779,6 +787,7 @@ export class Session {
     this.openQuery = opts.query;
     this.board = opts.board ?? null;
     this.pullRequests = opts.pullRequests ?? null;
+    this.folderNow = opts.folderNow;
     this.lockdown = opts.lockdown ?? null;
     this.signature = opts.signature ?? null;
     this.trackerAsked = opts.trackerAsked ?? null;
@@ -2924,15 +2933,42 @@ export class Session {
 
   /** Reads the branch again (on start and after each turn), then has its pull request looked up; tells the page what changed. */
   private refreshBranch(): void {
-    void this.runner.currentBranch().then((branch) => {
+    void this.runner.currentBranch(this.gitFolder()).then((branch) => {
       if (branch !== this.branch) {
         this.branch = branch;
         if (this.store.getSession(this.id)) this.update({ branch });
       }
       if (this.stopping || this.detaching || !branch || branch === 'HEAD') return;
       // The poll in the session manager looks it up with the other sessions, and every few minutes while live (issue #252).
-      this.pullRequests?.watch(this.id, this.runner);
+      this.pullRequests?.watch(this.id, this.prSource());
     });
+  }
+
+  /** Where the session's git is read now (issue #902). Never throws: one session must not end a round of the poll for all. */
+  private gitFolder(): string | undefined {
+    try {
+      return this.folderNow?.();
+    } catch {
+      return undefined;
+    }
+  }
+
+  /** What the poll asks: the runner, with the folder looked up at each round and not when the turn ended. */
+  private prSource(): PrSource {
+    const runner = this.runner;
+    return {
+      ghScope: runner.ghScope,
+      gitState: async () => {
+        const folder = this.gitFolder();
+        const state = await runner.gitState(folder);
+        if (state && folder !== undefined && folder !== runner.cwd && !worktreeBranchExercised) {
+          worktreeBranchExercised = true;
+          exercisedLine('EXERCISED #902 a pull request was looked up from the worktree a session entered');
+        }
+        return state;
+      },
+      ghApi: (args, input, timeoutMs) => runner.ghApi(args, input, timeoutMs),
+    };
   }
 
   /** The pull request the poll found for the branch (null: none); the page is told only of a change. */
