@@ -17,6 +17,8 @@ import { exercisedLine } from '../platform/exercised.ts';
 let unnamedHeldExercised = false;
 /** The EXERCISED line of issue #149, once per run. */
 let pinnedRecordExercised = false;
+/** The EXERCISED line of issue #264, once per run. */
+let notShipExercised = false;
 
 const KEY = 'away';
 /** How long a floor check may take (ask-martin's gate uses the same). */
@@ -58,8 +60,14 @@ export function promptAwayLine(s: Pick<SessionInfo, 'role'> | undefined, a: Away
 export type Parsed =
   | { kind: 'merge'; pr: number; repo: string | null }
   | { kind: 'devShip' }
-  /** shipLike: the dev ship pattern is somewhere in it, but not in a form away mode lets through (issue #408). */
-  | { kind: 'other'; why?: string; shipLike?: true };
+  /**
+   * shipLike: the dev ship pattern is somewhere in it, but not in a form away mode lets through (issue #408).
+   * notShip: the project has a pattern and this command is not it (issue #264).
+   */
+  | { kind: 'other'; why?: string; shipLike?: true; notShip?: true };
+
+/** Not chained or redirected, so not said to be (issue #264); held all the same. */
+const EXPANDS = 'it has a character the shell expands (`*`, `?`, `~`, `{` or `}`)';
 
 /**
  * The words of one plain command, or why it is not one: a chain, a pipe, a redirect, a loop or
@@ -79,7 +87,8 @@ export function words(command: string): string[] | { why: string } {
     }
     if (ch === '"' || ch === "'") { quote = ch; inWord = true; continue; }
     if (ch === '$' || ch === '`' || ch === '\\') return { why: 'it computes part of itself in the shell' };
-    if (';&|<>()\n\r{}*?~'.includes(ch)) return { why: 'it is more than one plain command' };
+    if (';&|<>()\n\r'.includes(ch)) return { why: 'it is more than one plain command' };
+    if ('{}*?~'.includes(ch)) return { why: EXPANDS };
     if (ch === ' ' || ch === '\t') {
       if (inWord) out.push(cur);
       cur = '';
@@ -156,7 +165,8 @@ function shipTokens(command: string): Token[] | { why: string } {
       i = j - 1;
       continue;
     }
-    if (';&|<>()\n\r{}*?~'.includes(ch)) return { why: 'it is more than one plain command' };
+    if (';&|<>()\n\r'.includes(ch)) return { why: 'it is more than one plain command' };
+    if ('{}*?~'.includes(ch)) return { why: EXPANDS };
     if (ch === ' ' || ch === '\t') {
       push(i);
       continue;
@@ -204,6 +214,12 @@ function shipLike(command: string, pattern: string): boolean {
     return false;
   }
 }
+
+/**
+ * Why a command that may well be meant as the dev ship isn't one, the pattern shown (issue #264): without it, a stale
+ * pattern looked like a badly formed command.
+ */
+const notShipText = (pattern: string) => `not the project's dev ship command (pattern: \`${pattern}\`)`;
 
 const REPO = /^(?:[\w.-]+\/)?[\w.-]+\/[\w.-]+$/;
 // gh pr merge's options that take a value, and the ones that don't, that away mode lets through.
@@ -257,9 +273,12 @@ export function classify(command: string, devShipPattern?: string | null): Parse
     const shape = shipCore(command);
     if ('core' in shape && new RegExp(`^(?:${devShipPattern})$`, 'i').test(shape.core)) return { kind: 'devShip' };
     if (shipLike(command, devShipPattern)) {
-      const why = 'why' in shape ? shape.why : "it is not the project's dev ship command in full";
-      return { kind: 'other', why: `${why}; ${SHIP_FORM}`, shipLike: true };
+      return 'why' in shape
+        ? { kind: 'other', why: `${shape.why}; ${SHIP_FORM}`, shipLike: true }
+        : { kind: 'other', why: `it is ${notShipText(devShipPattern)}`, shipLike: true, notShip: true };
     }
+    // In a form a dev ship may have, a `cd` or a redirect included: the pattern alone is why it isn't one.
+    return { kind: 'other', notShip: true, ...('why' in shape ? { why: shape.why } : {}) };
   }
   if (!Array.isArray(w)) return { kind: 'other', why: w.why };
   return { kind: 'other' };
@@ -415,8 +434,18 @@ export async function decide(a: AwayInfo, userName: string, command: string, dev
   const held = (reason: string, extra: Partial<AwayDecision> = {}): AwayDecision =>
     ({ kind: p.kind, allowed: false, reason: `held for ${userName}: ${reason}`, pr: null, repo: null, floors: [], ...extra });
   if (p.kind === 'other') {
+    if (p.notShip && a.allow.includes('devShip') && !notShipExercised) {
+      notShipExercised = true;
+      exercisedLine("EXERCISED #264 an away hold said the command is not the project's dev ship command, with the pattern");
+    }
     if (p.shipLike) {
       return held(a.allow.includes('devShip') ? `${userName} is away, and this is not a dev ship away mode lets through: ${p.why}` : `${userName} is away and did not allow dev ship`);
+    }
+    // Whether a command was meant as the dev ship can't be told once the pattern is stale, so every one is told.
+    if (p.notShip && devShip && a.allow.includes('devShip')) {
+      return held(p.why
+        ? `${userName} is away, and away mode can't judge this command: ${p.why}; it is also ${notShipText(devShip)}`
+        : `${userName} is away and only ${allowedText(gated(a.allow))} can run without them; this is ${notShipText(devShip)}`);
     }
     return held(p.why ? `${userName} is away, and away mode can't judge this command: ${p.why}` : `${userName} is away and only ${allowedText(gated(a.allow))} can run without them`);
   }
