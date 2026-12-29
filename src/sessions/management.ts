@@ -440,18 +440,10 @@ export class Management {
     const starter = this.managerOf(sessionId) ?? (session.runBlock && session.parentId ? this.store.getSession(session.parentId) : undefined);
     if (starter && !told(starter.id)) {
       this.tell(starter.id, source, `Ledung: ${text} It is the pull request of session "${session.title}" (${sessionId}).`);
-      this.noteChecksTold();
     }
     if (session.status !== 'idle' || told(sessionId)) return;
     if (session.runBlock) this.store.addInbox(sessionId, quiet(source), `Ledung: ${text}`);
     else this.tell(sessionId, source, `Ledung: ${text}${starter ? ' Your manager is told too.' : ''}`);
-    this.noteChecksTold();
-  }
-
-  private noteChecksTold(): void {
-    if (checksExercised) return;
-    checksExercised = true;
-    exercisedLine('EXERCISED #39 a pull request\'s finished checks were told');
   }
 
   /** A session has waited for a free place for a while (step 6). */
@@ -2343,7 +2335,6 @@ export const CLEAR_SOURCE = 'clear';
 export const TURN_NOTE_SOURCE = 'turn-note';
 /** "pr-checks:<pull request url>@<commit>:<result>": told once per commit and result (#39). */
 export const CHECKS_SOURCE = 'pr-checks';
-let checksExercised = false;
 const CHECK_NAMES_MAX = 10;
 
 /** "PR #7: checks failed (build, test)." Check names come from GitHub, so each is one short line and only some are listed. */
