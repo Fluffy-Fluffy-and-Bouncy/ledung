@@ -1005,3 +1005,13 @@ test("#213: while away, the person's yes to one merge does not let a merge-clean
   assert.equal((await t.mgr.hook(`gh pr merge 5 -R o/r && ${CLEANUP}`, 'two')).decision, 'ask');
   t.away.stop();
 });
+
+test('#213: an Allow always for merge-cleanup given while the person is here does not run it while they are away', async () => {
+  const t = setup();
+  t.store.addAllowedCall({ project: 'p', toolName: 'Bash', command: CLEANUP, sensitive: false, allowedBy: 'Martin', questionId: 7 });
+  // Premise: here, the rule lets it run.
+  assert.equal((await t.mgr.hook(CLEANUP, 'here')).decision, 'allow');
+  t.away.start(later(), ['devShip']);
+  assert.equal((await t.mgr.hook(CLEANUP, 'away')).decision, 'ask');
+  t.away.stop();
+});

@@ -436,7 +436,7 @@ function keepSubstitutions(body: string): string {
 export const MERGE_CLEANUP_RULE = 'a merge, by merge-cleanup, in away mode';
 
 /** One shell word, with its quotes and escapes. */
-const SHELL_WORD = String.raw`((?:\\.|'[^']*'|"[^"]*"|\$\([^)]*\)|[^\s;&|()<>"'\\\x60])+)`;
+const SHELL_WORD = String.raw`((?:\\.|'[^']*'|"[^"]*"|\$\((?:[^()]|\([^()]*\))*\)|[^\s;&|()<>"'\\\x60])+)`;
 /**
  * What may be the script being run: Python's first argument (its options before it, but not `-m x` or `-c x`, which run
  * something else), or a command's own first word, past what starts one. Two patterns, as one would take `python` itself
@@ -459,9 +459,9 @@ const mergesNothing = (after: string) => {
 };
 
 function mergesByCleanup(read: ReadCommand): boolean {
-  // Quoted text with a space in it is blanked in a Bash line (blankUnrun): the path is then among the quoted ones.
-  const spaced = read.paths.some((p) => /\s/.test(p) && CLEANUP_FILE.test(p));
-  const names = (word: string) => CLEANUP_FILE.test(word.replace(/['"]/g, '')) || (spaced && /^(?:"[^"]*"|'')$/.test(word));
+  // A quoted path that is no PLAIN_WORD (a space, `$(…)`, `&`) is blanked in a Bash line: it is among the quoted ones.
+  const blanked = read.paths.some((p) => !PLAIN_WORD.test(p) && CLEANUP_FILE.test(p));
+  const names = (word: string) => CLEANUP_FILE.test(word.replace(/['"]/g, '')) || (blanked && /^(?:"[^"]*"|'')$/.test(word));
   return read.lines.some((l) => CLEANUP_RUNS.flatMap((re) => [...l.matchAll(re)]).some((m) => names(m[1]!) && !mergesNothing(l.slice(m.index + m[0].length))));
 }
 

@@ -32,7 +32,7 @@ import { shownPercent } from '../src/shared/usage-stop-text.ts';
 import { removeTemp } from './temp.ts';
 import { spawnSync } from 'node:child_process';
 import { codexHookEntry } from '../src/platform/paths.ts';
-import { HOOK_FAILED_DENY, HOOK_STATE_VAR, hookCommand, hookLauncher, takeHeld, writeHookLauncher } from '../src/providers/codex-hook.ts';
+import { HOOK_FAILED_DENY, HOOK_STATE_VAR, hookCommand, hookLauncher, hookVerdict, takeHeld, writeHookLauncher } from '../src/providers/codex-hook.ts';
 import { codexHookRuns, codexHookTrust } from '../src/runners/codex-job.ts';
 import { WAIT_MS } from './limits.ts';
 
@@ -620,6 +620,10 @@ test("#213: a Codex session's hook holds merge-cleanup only while the person is 
     t.away.end();
     session.awayChanged();
     assert.equal(runHook(env, cleanup), null, 'after Back: it runs');
+    // An away time that ran out with nobody to write the file again (Ledung not running) holds nothing either.
+    const verdict = (awayUntil: number) => hookVerdict({ rules: {}, allowed: [], heldMessage: 'held', awayUntil }, { tool_name: 'Bash', tool_input: { command: cleanup } }, 1000);
+    assert.equal(verdict(1001)?.held, 'held');
+    assert.equal(verdict(999), null, 'the away time has passed');
   } finally {
     t.away.stop();
   }

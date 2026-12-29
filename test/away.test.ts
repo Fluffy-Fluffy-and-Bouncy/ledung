@@ -738,6 +738,9 @@ test('#213: merge-cleanup is a merge by python or python3 at any path, its PR an
     'python C:/Users/me/agent-workflow/tools/lead/merge-cleanup -R o/r 211',
     'python "/Volumes/My Disk/agent-workflow/tools/lead/merge-cleanup" 211 --repo=o/r',
     "python '/My Disk'/tools/lead/merge-cleanup 211 -R o/r",
+    // From the code review: no space, but characters a plain word doesn't have.
+    'python3 "/work/R&D/aw/tools/lead/merge-cleanup" 211 -R o/r',
+    'python3 "/work/aw(1)/tools/lead/merge-cleanup" 211 -R o/r',
     `${CLEANUP} 211 -R o/r --accept-form 'one line; gh pr merge 9 && --dry-run in the text'`,
     `${CLEANUP} 211 -R o/r --accept-form="only a comment"`,
   ]) assert.deepEqual(classify(c), merge, c);
@@ -768,6 +771,10 @@ test('#213: a merge-cleanup away mode cannot read is still a merge, and is held 
     'python "$(git rev-parse --show-toplevel)/tools/lead/merge-cleanup" 211 -R o/r',
     'python $(git rev-parse --show-toplevel)/tools/lead/merge-cleanup 211 -R o/r',
     `bash <<E\n${CLEANUP} 211 -R o/r # --dry-run\nE`,
+    // From the code review: quoted paths with no space in them that the shell still reads as more than a plain word.
+    'python3 "$(pwd)/tools/lead/merge-cleanup" 211 -R o/r',
+    'python3 "`pwd`/tools/lead/merge-cleanup" 211 -R o/r',
+    'python3 $(dirname $(pwd))/tools/lead/merge-cleanup 211 -R o/r',
     'timeout 60 tools/lead/merge-cleanup 211 -R o/r',
     'if tools/lead/merge-cleanup 211 -R o/r; then echo ok; fi',
     "bash -lc 'tools/lead/merge-cleanup 211 -R o/r'",
