@@ -9,6 +9,13 @@ together, are in [CHANGELOG.md](CHANGELOG.md). Online: https://projectledung.com
 ([docs/changes/README.md](docs/changes/README.md)); `npm run publish:dev` and `npm run publish:public` fold them in
 here under the version they publish, and push the result to main.
 
+## v8.18 — 2026-12-29 03:28 CET
+- Mistral Vibe can run a project's sessions on Windows too (`"vibe": {"enabled": true}`), in Git Bash or PowerShell; it writes only in the project, and your sensitive files stay unread. (#848)
+- On Windows, a Vibe session does not start where a `.git` file, a `commondir` file or a link that an earlier session could have put there would let it write in another repository or folder, also one put there while the session starts. One case is left, git data that still names a folder it no longer belongs to: the README says how to put it right. (#848)
+- On Windows, a Vibe session can still make Claude Code, Codex or git settings that aren't there yet: its start says so, and its end names those that appeared. (#848)
+- On Windows, a Vibe session's start names the USB sticks, memory cards and network drives it can also write to. (#848)
+- On Windows, only one project at a time can have Vibe sessions, in its folder and its git worktrees: a start in another one is refused while one runs, and says where. A misled session could write in another worktree of the project where Vibe runs at the same time. (#848)
+
 ## v8.17 — 2026-12-29 03:06 CET
 - While you're away, agent-workflow's `merge-cleanup` command counts as a merge: it needs the same checks as `gh pr merge` and is listed in the away log with its PR; while you're here it runs without asking, as before (#213)
 
