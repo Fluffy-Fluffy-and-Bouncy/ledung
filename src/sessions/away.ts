@@ -18,8 +18,6 @@ import { isMergeCleanup, runsMergeCleanup } from './sensitive.ts';
 
 /** The EXERCISED line of issue #148, once per run. */
 let unnamedHeldExercised = false;
-/** The EXERCISED line of issue #333, once per run. */
-let startToldExercised = false;
 /** The EXERCISED line of issue #149, once per run. */
 let pinnedRecordExercised = false;
 
@@ -705,10 +703,6 @@ export class Away {
     if (prev?.allow.includes('computerControl') && !a.allow.includes('computerControl')) return this.notify((u) => droppedText(a, u, now));
     if (prev && prev.until === a.until && prev.allow.join() === a.allow.join()) return;
     this.notify((u) => prev ? changedText(a, u, now) : startedText(a, u));
-    if (this.opts && !startToldExercised) {
-      startToldExercised = true;
-      exercisedLine("EXERCISED #333 away mode's start or change was sent to the managers there are");
-    }
   }
 
   /** Back: away mode ends now. */

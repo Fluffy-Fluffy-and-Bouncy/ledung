@@ -81,7 +81,6 @@ try {
   await press('a change', { until: '23:59', allow: ['merge', 'computerControl'] }, /changed away mode at .*: Tester is still away until 23:59; allowed: merge, computer control\.$/);
   await press('the same settings again', { until: '23:59', allow: ['merge', 'computerControl'] }, null);
   await press('computer control dropped', { until: '23:59', allow: ['merge'] }, /computer control ended\. .*still away until 23:59; allowed: merge\.$/);
-  check(out.includes('EXERCISED #333'), 'the EXERCISED #333 line was logged');
 } catch (e) {
   check(false, 'the run', (e as Error).message);
   console.log(out.split('\n').slice(-30).join('\n'));
