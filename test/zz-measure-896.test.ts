@@ -120,42 +120,35 @@ const events = (store: Store, id: string) => store.listMessages(id).filter((m) =
 const pending = (store: Store, id: string) => store.pendingPermissions().filter((p) => p.sessionId === id);
 const idle = (store: Store, id: string) => until(() => store.getSession(id)?.status === 'idle', 'the turn to end', store, id);
 
-test('MEASURE 896: the steps of a stop', { skip: !WINDOWS, timeout: 600_000 }, async () => {
-  const { spawn } = await import('node:child_process');
-  const out = (s: string) => fs.writeSync(1, `MEASURE ${s}\n`);
+const say = (s: string) => fs.writeSync(1, `MEASURE ${s}\n`);
+let session: Record<string, string> = {};
+const own = Object.fromEntries(Object.entries({ ...process.env }).filter(([, v]) => v !== undefined)) as Record<string, string>;
+test('MEASURE 896: the steps of a stop', ONLY_WINDOWS, async () => {
   const l = ledung();
-  for (let i = 0; i < 2; i++) {
-    const s = await start(l.manager, 'hello');
-    await idle(l.store, s.id);
-    const env = { ...(l.manager as any).live.get(s.id).acpWindows.env } as Record<string, string>;
-    const at = Date.now();
-    await l.manager.stop(s.id);
-    out(`stop ${i} took ${Date.now() - at} ms`);
-    await new Promise((r) => setTimeout(r, 15000));
-    const lines: [number, string][] = [];
-    for (const f of fs.readdirSync(process.env.LEDUNG_DATA_DIR!, { recursive: true, encoding: 'utf8' }).filter((f) => f.includes(s.id) && f.endsWith('.log'))) for (const x of fs.readFileSync(path.join(process.env.LEDUNG_DATA_DIR!, f), 'utf8').split('\n')) { const m = /^(\S+Z) (.*)$/.exec(x); if (m) lines.push([Date.parse(m[1]!) - at, m[2]!]); }
-    for (const [ms, x] of lines.sort((a, b) => a[0] - b[0])) out(`  ${ms} ${x}`);
-    if (i) break;
-    // One listing at a time, as the host's, taken apart.
-    const time = async (name: string, e: Record<string, string>, script: string, program = 'powershell.exe', args = ['-NoProfile', '-NonInteractive', '-Command', script]) => {
-      const t = Date.now();
-      const said = await new Promise<string>((resolve) => { const c = spawn(program, args, { env: e, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] }); let o = ''; c.stdout.on('data', (d) => { o += d; }); c.stderr.on('data', (d) => { o += d; }); const k = setTimeout(() => c.kill(), 60_000); c.on('close', () => { clearTimeout(k); resolve(o); }); c.on('error', (x) => resolve(String(x))); });
-      out(`  ${name}: ${Date.now() - t} ms · ${said.trim().replace(/\s*\r?\n\s*/g, ' | ').slice(0, 300)}`);
-    };
-    const own = Object.fromEntries(Object.entries(process.env).filter(([, v]) => v !== undefined)) as Record<string, string>;
-    const step = `$w=[Diagnostics.Stopwatch]::StartNew(); $up=[int]([DateTime]::Now-[Diagnostics.Process]::GetCurrentProcess().StartTime).TotalMilliseconds; Import-Module "$PSHOME\\Modules\\CimCmdlets\\CimCmdlets.psd1"; $i=$w.ElapsedMilliseconds; $l=Get-CimInstance Win32_Process; $q=$w.ElapsedMilliseconds; $n=0; $l | ForEach-Object { $n++; $null="$($_.CreationDate.ToFileTimeUtc())" }; "started $up, import $i, query $q, done $($w.ElapsedMilliseconds), $n processes"`;
-    const wmi = `$w=[Diagnostics.Stopwatch]::StartNew(); $n=([wmisearcher]'SELECT ProcessId,ParentProcessId,CreationDate,Name FROM Win32_Process').Get().Count; "query $($w.ElapsedMilliseconds), $n processes"`;
-    for (const [who, e] of [['session', env], ['own', own]] as const) {
-      await time(`${who} empty script`, e, '1');
-      await time(`${who} steps`, e, step);
-      await time(`${who} wmisearcher`, e, wmi);
-    }
-    await time('session + own LOCALAPPDATA', { ...env, LOCALAPPDATA: own.LOCALAPPDATA! }, step);
-    await time('session + own USERPROFILE', { ...env, USERPROFILE: own.USERPROFILE! }, step);
-    await time('session + own TEMP', { ...env, TEMP: os.tmpdir(), TMP: os.tmpdir() }, step);
-    await time('session + own PATH', { ...env, PATH: own.PATH ?? own.Path ?? '' }, step);
-    await time('session tasklist', env, '', path.join(process.env.SystemRoot!, 'System32', 'tasklist.exe'), ['/FO', 'CSV', '/NH']);
-    await time('modules', own, '$env:PSModulePath -split ";" | ForEach-Object { "$_ $(@(Get-ChildItem $_ -ErrorAction SilentlyContinue).Count)" }');
-    out(`  session PATH ${env.PATH}`);
-  }
+  const s = await start(l.manager, 'hello');
+  await idle(l.store, s.id);
+  session = { ...(l.manager as any).live.get(s.id).acpWindows.env };
+  const at = Date.now();
+  await l.manager.stop(s.id);
+  say(`stop took ${Date.now() - at} ms`);
+  await new Promise((r) => setTimeout(r, 12000));
+  const lines: [number, string][] = [];
+  for (const f of fs.readdirSync(process.env.LEDUNG_DATA_DIR!, { recursive: true, encoding: 'utf8' }).filter((f) => f.includes(s.id) && f.endsWith('.log'))) for (const x of fs.readFileSync(path.join(process.env.LEDUNG_DATA_DIR!, f), 'utf8').split('\n')) { const m = /^(\S+Z) (.*)$/.exec(x); if (m) lines.push([Date.parse(m[1]!) - at, m[2]!]); }
+  for (const [ms, x] of lines.sort((a, b) => a[0] - b[0])) say(`  ${ms} ${x}`);
+  say(`  session PATH ${session.PATH}`);
+});
+const step = `$w=[Diagnostics.Stopwatch]::StartNew(); $up=[int]([DateTime]::Now-[Diagnostics.Process]::GetCurrentProcess().StartTime).TotalMilliseconds; Import-Module "$PSHOME\\Modules\\CimCmdlets\\CimCmdlets.psd1"; $i=$w.ElapsedMilliseconds; $l=Get-CimInstance Win32_Process; $q=$w.ElapsedMilliseconds; $n=0; $l | ForEach-Object { $n++; $null="$($_.CreationDate.ToFileTimeUtc())" }; "started $up, import $i, query $q, done $($w.ElapsedMilliseconds), $n processes"`;
+const wmi = `$w=[Diagnostics.Stopwatch]::StartNew(); $n=([wmisearcher]'SELECT ProcessId,ParentProcessId,CreationDate,Name FROM Win32_Process').Get().Count; "query $($w.ElapsedMilliseconds), $n processes"`;
+const old = `$w=[Diagnostics.Stopwatch]::StartNew(); $n=@(Get-CimInstance Win32_Process).Count; "searched and query $($w.ElapsedMilliseconds), $n processes"`;
+// One at a time, as the host's.
+const parts: [string, () => Record<string, string>, string][] = [
+  ['session empty script', () => session, '1'], ['session steps', () => session, step], ['session wmisearcher', () => session, wmi],
+  ['own empty script', () => own, '1'], ['own steps', () => own, step], ['own wmisearcher', () => own, wmi],
+  ['session + own LOCALAPPDATA', () => ({ ...session, LOCALAPPDATA: own.LOCALAPPDATA! }), step], ['session + own USERPROFILE', () => ({ ...session, USERPROFILE: own.USERPROFILE! }), step], ['session + own PATH', () => ({ ...session, PATH: own.PATH ?? own.Path ?? '' }), step],
+  ['session as main has it', () => session, old], ['own as main has it', () => own, old], ['modules', () => own, '$env:PSModulePath -split ";" | ForEach-Object { "$_ $(@(Get-ChildItem $_ -ErrorAction SilentlyContinue).Count)" }'],
+];
+for (const [name, env, script] of parts) test(`MEASURE 896: ${name}`, ONLY_WINDOWS, () => {
+  const t = Date.now();
+  const r = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], { env: env(), windowsHide: true, encoding: 'utf8', timeout: HANG_MS });
+  say(`  ${name}: ${Date.now() - t} ms · ${`${r.stdout}${r.stderr}`.trim().replace(/\s*\r?\n\s*/g, ' | ').slice(0, 300)}`);
 });
