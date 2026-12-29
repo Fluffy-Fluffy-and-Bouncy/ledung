@@ -46,20 +46,21 @@ const saysMerge = (part: string, pr: number) => /^merge (?:PR #?|#)(\d+)$/i.exec
 
 /**
  * When the person last said no to merging #pr, or 0; a yes from before that is no yes any more. `forYes`: which yes.
- * One given in words (`words`) is taken back by a sign-off that names #pr and says "Changes needed" or holds back. An
- * Accepted (`accepted`) by anything later that names #pr and is not plainly a yes: a list of holding words would miss
- * "On Monday". So: any sign-off but an Accepted that only agrees; any answer about its merge (a yes to one lets the
- * merge through by itself, mergeAnswered); another answer that holds back; and any line in `typed`, what they typed on
- * this computer or the phone, also one that holds back merging and names no number. At worst the merge is asked.
+ * One given in words (`words`) is taken back by a sign-off that names #pr, or whose answer does, and says "Changes
+ * needed" or holds back. An Accepted (`accepted`) by anything later that names #pr anywhere, the question's whole text
+ * and the answer included: a list of holding words would miss "On Monday". Only another sign-off's Accepted that
+ * agrees leaves it be; a yes to a question lets the merge through by itself (mergeAnswered). So does any line in
+ * `typed`, what they typed on this computer or the phone, also one that holds back merging and names no number. At
+ * worst the merge is asked.
  */
 export function heldBackAt(forYes: 'words' | 'accepted', answers: QuestionInfo[], pr: number, typed: { text: string; at: number }[] = []): number {
   const isNo = (q: QuestionInfo, answer: string) => {
-    if (!signsOff(q.details)) return forYes === 'accepted' && (aboutMerge(q, true) === 'merge' || holds(answer));
-    if (forYes === 'words') return CHANGES.test(answer) || holds(answer);
-    const note = acceptedNote(answer);
+    if (forYes === 'words') return signsOff(q.details) && [...headsOf(q), answer].some((t) => mentions(t, pr)) && (CHANGES.test(answer) || holds(answer));
+    if (!mentions(`${q.question}\n${JSON.stringify(q.details)}\n${answer}`, pr)) return false;
+    const note = signsOff(q.details) ? acceptedNote(answer) : null;
     return !note || !agrees(note, pr);
   };
-  const nos = answers.filter((q) => q.answeredBy === 'user' && q.answer !== null && headsOf(q).some((t) => mentions(t, pr)) && isNo(q, q.answer));
+  const nos = answers.filter((q) => q.answeredBy === 'user' && q.answer !== null && isNo(q, q.answer));
   const lines = typed.filter((m) => m.text.split('\n').some((l) => mentions(l, pr) || (/\bmerg/i.test(l) && holds(l))));
   return Math.max(0, ...nos.map((q) => q.answeredAt ?? 0), ...lines.map((m) => m.at));
 }
