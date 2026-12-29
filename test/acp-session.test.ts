@@ -823,6 +823,9 @@ test('a stop waits for the git that reads the branch in its folder', RUNS, async
   let stopped = false;
   const stop = l.manager.stop(s.id).then(() => { stopped = true; });
   await until(() => l.store.getSession(s.id)?.status === 'stopping' && live.connection.exitCode !== null, 'its agent to end', l.store, s.id);
+  // The rest of its end takes a while too on Windows: only the git is waited for after it.
+  await until(() => live.acpEnding, 'the rest of its end');
+  await live.acpEnding;
   await new Promise((r) => setTimeout(r, 1000));
   assert.equal(stopped, false, 'it waits');
   answer();

@@ -509,7 +509,8 @@ static class Walls {
       one: the rules are then written down as Ledung's own. */
   static IntPtr Launcher(int pid, long at) {
     if (pid == Process.GetCurrentProcess().Id || Started(pid) != at) return IntPtr.Zero;
-    try { using (var q = Process.GetProcessById(pid)) if (!q.ProcessName.StartsWith("ledung-walls-", StringComparison.OrdinalIgnoreCase)) return IntPtr.Zero; } catch (ArgumentException) { return IntPtr.Zero; }
+    try { using (var q = Process.GetProcessById(pid)) if (!q.ProcessName.StartsWith("ledung-walls-", StringComparison.OrdinalIgnoreCase)) return IntPtr.Zero; }
+    catch { return IntPtr.Zero; /* It went meanwhile: nothing to wait for. */ }
     return OpenProcess(0x100000, false, pid);
   }
   static void Release(Plan p, string user) {

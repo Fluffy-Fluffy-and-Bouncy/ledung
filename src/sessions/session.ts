@@ -2346,7 +2346,6 @@ export class Session {
     const say = (text: string) => { if (!this.detaching) this.record('event', { text }); };
     try {
       await releaseWalls(await wallsProgram(userDataDir()), this.acpFile('walls.plan'), w.user);
-      if (!exercised896) { exercised896 = true; exercisedLine("EXERCISED #896 a Mistral Vibe session's end on Windows waited until its launcher was gone"); }
     } catch (e) {
       say(`Ledung could not put back all the access rules it had set for the session (${(e as Error).message}). It tries again at its next start.`);
     }
@@ -3004,11 +3003,13 @@ export class Session {
       // The poll in the session manager looks it up with the other sessions, and every few minutes while live (issue #252).
       this.pullRequests?.watch(this.id, this.prSource());
     });
-    this.branchRead = Promise.all([this.branchRead, read]);
+    this.branchReads.add(read);
+    const over = () => this.branchReads.delete(read);
+    void read.then(over, (e) => { over(); console.error(`Branch of session ${this.id}: ${(e as Error).message}`); });
   }
 
   /** The branch lookups under way: each is a git that runs in the session's folder, which a stop waits for (issue #896). */
-  private branchRead: Promise<unknown> = Promise.resolve();
+  private readonly branchReads = new Set<Promise<unknown>>();
 
   /** Where the session's git is read now (issue #902). Never throws: one session must not end a round of the poll for all. */
   private gitFolder(): string | undefined {
@@ -4963,12 +4964,17 @@ export class Session {
       // The host closes Claude Code's input, waits for it, then ends anything left over.
       await Promise.race([exited, new Promise((r) => setTimeout(r, 20000))]);
     }
+    const inTime = !connection || connection.exitCode !== null;
     this.input.close();
     this.agent.close();
     await Promise.race([this.finished, new Promise((r) => setTimeout(r, 3000))]);
     await this.acpEnding;
-    // On Windows a folder a program runs in can't be removed or renamed: none of Ledung's own is left there (issue #896).
-    await Promise.race([this.branchRead.catch(() => {}), new Promise((r) => setTimeout(r, 5000))]);
+    // On Windows a folder a program runs in can't be removed or renamed, and this git runs in the session's (issue #896).
+    if (this.branchReads.size) await Promise.race([Promise.allSettled(this.branchReads), new Promise((r) => setTimeout(r, 5000))]);
+    if (this.acpWindows && !exercised896) {
+      exercised896 = true;
+      exercisedLine(`EXERCISED #896 a Mistral Vibe session on Windows stopped ${inTime ? "within the stop's limit" : "past the stop's limit, and its launcher was waited for"}`);
+    }
     this.endCompact({ kind: 'ended' });
     // After Claude Code is gone: a result that could still come has had its chance.
     this.orderRunsLost();
