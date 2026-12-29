@@ -393,17 +393,26 @@ export class MergeRecords {
   }
 
   private async isOpenPull(source: MergeRecordSource, own: OwnRepo, n: number): Promise<boolean> {
-    // The issues address answers for both, and says which it is: a number alone may be an issue's.
-    const answer = await source.ghApi([`${repoPath(own)}/issues/${n}`, ...hostArgs(own)], null, GH_TIMEOUT_MS);
-    if (!answer.ok) {
-      if (/HTTP (?:404|410)\b/.test(answer.error)) return false;
-      throw new NotPosted(`GitHub could not be asked about #${n} (${answer.error}).`);
-    }
-    const found = parsed(answer.stdout);
-    if (!found) throw new NotPosted(`GitHub's reply about #${n} could not be read.`);
-    return !!found.pull_request && found.state === 'open';
+    const found = await lookUp(source, own, n);
+    return !!found?.pull_request && found.state === 'open';
   }
 }
+
+/** What GitHub has under a number of the repository, an issue or a pull request; null: nothing. Throws when it can't say. */
+async function lookUp(source: Pick<MergeRecordSource, 'ghApi'>, own: OwnRepo, n: number): Promise<any> {
+  // The issues address answers for both, and says which it is: a number alone may be an issue's.
+  const answer = await source.ghApi([`${repoPath(own)}/issues/${n}`, ...hostArgs(own)], null, GH_TIMEOUT_MS);
+  if (!answer.ok) {
+    if (/HTTP (?:404|410)\b/.test(answer.error)) return null;
+    throw new NotPosted(`GitHub could not be asked about #${n} (${answer.error}).`);
+  }
+  const found = parsed(answer.stdout);
+  if (!found) throw new NotPosted(`GitHub's reply about #${n} could not be read.`);
+  return found;
+}
+
+/** Whether a number is a pull request of the repository, open or not. Throws when GitHub can't say (merge-review.ts). */
+export const isPullRequest = async (source: Pick<MergeRecordSource, 'ghApi'>, own: OwnRepo, n: number): Promise<boolean> => !!(await lookUp(source, own, n))?.pull_request;
 
 /** The repositories in what `perhaps` holds, without their numbers. */
 const reposOf = (names: string[]) => [...new Set(names.map((n) => n.replace(/#\d+$/, '')))].join(', ');
