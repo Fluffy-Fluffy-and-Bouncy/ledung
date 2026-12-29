@@ -134,8 +134,6 @@ function briefPlace(folder: string, brief: string): string {
 
 /** EXERCISED #142 is logged once per run of Ledung, not per step. */
 let exercised142 = false;
-/** EXERCISED #210, once per run of Ledung. */
-let exercised210 = false;
 /**
  * A block refused for its agent (#751): not something the coordinator may do in its place, as that would run the step
  * on another agent (self-check, finding 1).
@@ -1584,10 +1582,6 @@ export class FlowRuns {
           if (decideStep(flow, block.id, word, run.counts[block.id]).outcome?.check) throw new FlowRunError(`"${word}" of "${block.title}" has a check, which runs when you report it.`);
           const note = `PR #${pr} was merged by ${this.who(managerId)} while ${this.p.userName} was away; away mode allowed it. Review #${q.id} was withdrawn with no answer.`;
           const moved = await this.applyStep(flows, flow, run, block, word, 'away mode', note, undefined, undefined, { away: { pr } });
-          if (!exercised210) {
-            exercised210 = true;
-            exercisedLine('EXERCISED #210 an away merge moved its run past the merge review and withdrew it');
-          }
           this.tellCoordinator(run, `${head} Nobody needs to answer it now, so it is withdrawn and the run went on. The merge is done: don't merge it again, and don't report "${block.title}".\n\n${moved}`);
         } catch (e) {
           this.tellCoordinator(run, `${head} The run could not move by itself: ${(e as Error).message} Report the step with flow_step, or stop the run.`);
