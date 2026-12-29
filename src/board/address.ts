@@ -125,14 +125,36 @@ function assignsSecret(text: string): boolean {
  * A word that reads a property called `key` or `env` in code, not a file: names joined by dots (`pair.Key`,
  * `this.key`, `process.env`, `pair?.Key`), also right after an operator (`a=e.key`, `!e.key`, `...e.key`). Those two
  * are everyday property names as well as file endings; `.pem`, `.json` and the rest are not, so they stay file names. A
- * slash, backslash, colon or hyphen in the name makes it a file (`keys/server.key`, `host:.env`, `my-site.key`).
+ * slash, backslash, colon or hyphen makes it a file (`keys/server.key`, `host:.env`, `my-site.key`, `--key=server.key`).
  */
-const PROPERTY_READ = /^(?:\.{3}|[^/\\:]*[=!&|+*%^~])?(?:[\p{L}_$][\p{L}\p{N}_$]*[!?]?\.#?)+(key|env)$/iu;
+const PROPERTY_READ = /^(?:\.{3}|(?!\.)[\p{L}\p{N}_$.#!?=&|+*%]*[=!&|+*%])?(?:[\p{L}_$][\p{L}\p{N}_$]*[!?]?\.#?)+(key|env)$/iu;
 
-/** Whether `word` met the pattern only by an ending it shares with a property read; a pattern that names more counts. */
+/** How long a word that reads a property may be, and how far around it on its line is read. */
+const AROUND_CHARS = 300;
+
+/**
+ * Whether `word` met the pattern only by an ending it shares with a property read. A pattern that also takes the word
+ * with another ending (`secret`), or not every word with this one (`prod\.env$`), is about that file.
+ */
 function readsProperty(word: string, re: RegExp): boolean {
-  const ending = PROPERTY_READ.exec(word)?.[1];
-  return ending !== undefined && re.test(`x.${ending}`);
+  // A longer word is no plain read, and would let a crafted one keep the expression busy.
+  const ending = word.length > AROUND_CHARS ? undefined : PROPERTY_READ.exec(word)?.[1];
+  return ending !== undefined && re.test(`x.${ending}`) && !re.test(`${word.slice(0, -ending.length)}x`);
+}
+
+/**
+ * Whether the word at `start` is the tail of a path the split cut in pieces: after a bracket or quote that follows a slash
+ * (`keys/{server.key`, `keys/server (1).key`), after a shell's `$(...)`, or in quotes with the path before it
+ * (`"/home/me/my server.key"`). `/api/${e.key}` is none of them.
+ */
+function endsPath(text: string, start: number, length: number): boolean {
+  const before = text.slice(Math.max(0, start - AROUND_CHARS), start).split('\n').at(-1)!;
+  if (/[\\/](?:\{[^{}\s]*|[("'`[])$/.test(before) || /\$\([^()]*\)$/.test(before)) return true;
+  if (/[\\/][^\s"'`()[\]{},;]* ?(?:\$?(?:\([^()]*\)|\[[^[\]]*\]))+$/.test(before)) return true;
+  const quoted = /(["'`])([^"'`]*)$/.exec(before);
+  if (!quoted || !/[\\/][\w.$~]/.test(quoted[2]!) || /[+=;<{]/.test(quoted[2]!)) return false;
+  const after = text.slice(start + length, start + length + AROUND_CHARS);
+  return /^[^"'`\n]*(["'`])/.exec(after)?.[1] === quoted[1];
 }
 
 type OutgoingRules = { commandPatterns: string[]; pathPatterns: string[] };
@@ -156,15 +178,15 @@ export function sensitiveInName(name: string, rules: OutgoingRules): string | nu
 function sensitiveIn(text: string, rules: OutgoingRules, code: boolean): string | null {
   const words = [...text.matchAll(/[^\s"'`()<>[\]{},;]+/g)].map((m) => {
     // `items[0].key` and `first().env.PORT` go on from the bracket: with a name in its place they read as code.
-    const goesOn = code && /^[!?]?\./.test(m[0]) && /[)\]]/.test(text[m.index - 1] ?? '');
-    return { shown: m[0], word: goesOn ? `x${m[0]}` : m[0] };
+    const goesOn = code && /^[!?]?\./.test(m[0]) && /[)\]]/.test(text[m.index - 1] ?? '') && !endsPath(text, m.index, m[0].length);
+    return { shown: m[0], at: m.index, word: goesOn ? `x${m[0]}` : m[0] };
   });
   for (const p of rules.pathPatterns) {
     const re = new RegExp(p, 'i');
-    const hit = words.find(({ word }) => {
+    const hit = words.find(({ shown, at, word }) => {
       const bare = word.replace(/[.:!?]+$/, '');
       if (!re.test(bare) && !re.test(word)) return false;
-      if (!code || !readsProperty(bare, re)) return true;
+      if (!code || !readsProperty(bare, re) || endsPath(text, at, shown.length)) return true;
       if (!exercised903) {
         exercised903 = true;
         exercisedLine('EXERCISED #903 a property read in outgoing text not taken for a key file');

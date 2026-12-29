@@ -10,7 +10,6 @@ import { Boards, type ProjectBoardInput } from '../src/board/boards.ts';
 import { BoardStore, type RepoStore } from '../src/board/store.ts';
 import { FakeBackend, FakeBoard } from '../src/board/fake.ts';
 import { parseAddress, readHeader, sensitiveInText, tokenLike, withHeader } from '../src/board/address.ts';
-import { outgoingFinding } from '../src/board/outgoing.ts';
 import { withSuggestions } from '../src/shared/sensitive-suggestions.ts';
 import { outgoingFinding } from '../src/board/outgoing.ts';
 import { BoardError } from '../src/board/types.ts';
@@ -817,6 +816,7 @@ test('#903: a property read in code is not taken for a key file in outgoing text
     'foreach (var pair in map) total[pair.Key] += pair.Value;', 'return this.key;', 'const port = process.env.PORT ?? process.env;', 'import.meta.env',
     'if (event.key === "Enter") send();', 'press `event.key`.', 'case e.key:', 'pair?.Key', 'this.pair!.key', 'this.#pair.key', '$row.Key', 'värde.Key',
     'a=e.key', '!e.key', 'a&&e.key', 'n+e.key', '*p.key', '{ ...e.key }', 'items[0].key', 'first().Key', 'items[0]!.key', 'first()?.key', 'app().env.PORT', 'app().env',
+    'a|e.key', 'n%e.key', '(string)pair.Key', 'fetch(`/api/${e.key}`)', 'fetch(`/api/${items[0].key}`)', 'go("/api/" + e.key + "/x")', '/^a/.test(e.key)', '// items[0].key',
   ]) assert.equal(sensitiveInText(code, GUARDED), null, code);
 });
 
@@ -825,6 +825,11 @@ test('#903: a text that names a key file is still refused, next to code too', ()
     'config/.env', 'keys/server.key', './server.key', '../server.key', '~/server.key', '/etc/ssl/server.key', 'keys\\server.key', 'C:\\keys\\server.key', '.\\server.key',
     '.env', '.env.local', '.key', 'host:server.key', 'host:.env', 'FILE=.env', 'KEY=keys/server.key', 'my-site.key', 'example.com-2.key', '2026.key', '-f.env', '@.env', '${name}.key',
     'server.pem', 'store.p12', 'store.pfx', 'first().pem', 'credentials.json', 'credentials.key', 'user.credentials',
+    // Paths the split into words cuts in pieces.
+    '/etc/ssl/$(hostname).key', '$(pwd).env', 'keys/server(1).key', 'keys/server (1).key', 'keys/[prod].key', 'config/(prod).env', 'config/(prod).env.local', './(old)server.key',
+    'keys/{server.key,server.crt}', 'keys/{server.crt,server.key}', 'keys/"server.key"', '"/home/me/my server.key"', '"C:\\My Keys\\my server.key"',
+    // Arguments, and a slash, colon or hyphen before an operator.
+    '--key=server.key', '-keyout=server.key', '--env-file=prod.env', 'keys/x=server.key', 'a:b=server.key', 'my-site=server.key', '.env=server.key', '~server.key',
   ]) {
     assert.match(sensitiveInText(`pair.Key and ${file} here`, GUARDED) ?? 'sent', /^".+" matches the sensitive path pattern/, file);
     assert.ok(sensitiveInText(`see (${file}).`, GUARDED), `${file} in brackets, before a full stop`);
@@ -832,11 +837,15 @@ test('#903: a text that names a key file is still refused, next to code too', ()
   assert.equal(sensitiveInText('items[0].pem', GUARDED)?.startsWith('".pem" matches'), true, 'the word is shown as it was written');
   // An entry that names more than the ending is about that file, so the word is refused.
   assert.ok(sensitiveInText('see prod.env', { commandPatterns: [], pathPatterns: [String.raw`prod\.env$`] }));
+  for (const [entry, word] of [['secret|\\.env$', 'secret.env'], ['(prod|\\.env$)', 'config.prod.env']] as const) {
+    assert.ok(sensitiveInText(`see ${word}`, { commandPatterns: [], pathPatterns: [entry] }), entry);
+    assert.equal(sensitiveInText('see process.env', { commandPatterns: [], pathPatterns: [entry] }), null, entry);
+  }
   assert.ok(sensitiveInText('run kubectl on pair.Key', { commandPatterns: ['kubectl'], pathPatterns: GUARDED.pathPatterns }), 'command patterns as before');
 });
 
 test("#903: a file's own name is never read as code", () => {
-  for (const name of ['server.key', 'prod.env', 'certs/server.key', '.env', 'items[0].key']) assert.ok(outgoingFinding({ inside: name, text: null }, GUARDED), name);
+  for (const name of ['server.key', 'prod.env', 'certs/server.key', '.env', 'items[0].key', 'old(1).env.local']) assert.ok(outgoingFinding({ inside: name, text: null }, GUARDED), name);
   assert.equal(outgoingFinding({ inside: 'src/keys.ts', text: 'return pair.Key;' }, GUARDED), null);
 });
 

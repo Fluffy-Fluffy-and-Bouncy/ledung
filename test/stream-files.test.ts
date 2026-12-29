@@ -319,8 +319,8 @@ test('#903: a zip of source files that read pair.Key, this.key and process.env i
   const cases: [string, ZipEntry, RegExp][] = [
     ['keyfile', { name: 'server.key', data: Buffer.from('k') }, /entry server\.key is a key file, which never leaves/],
     ['envfile', { name: '.env', data: Buffer.from('X=1') }, /entry \.env is a \.env file, which never leaves/],
-    // Not on the fixed list of names: only the project's own pattern stops it, and a name is never read as code.
-    ['prodenv', { name: 'prod.env', data: Buffer.from('X=1') }, /entry prod\.env: "prod\.env" matches the sensitive path pattern/],
+    // Not on the fixed list of names: only the project's own pattern stops it, and a name is never read as code. Binary, so its text isn't checked.
+    ['prodenv', { name: 'prod.env', data: Buffer.from([0, 1, 2]) }, /entry prod\.env: "prod\.env" matches the sensitive path pattern/],
     ['envpath', { name: 'a.md', data: Buffer.from('see config/.env\n') }, /entry a\.md: "config\/\.env" matches the sensitive path pattern/],
     ['keypath', { name: 'a.md', data: Buffer.from('see keys/server.key\n') }, /entry a\.md: "keys\/server\.key" matches the sensitive path pattern/],
     ['herepath', { name: 'a.md', data: Buffer.from('see ./server.key\n') }, /entry a\.md: "\.\/server\.key" matches the sensitive path pattern/],
