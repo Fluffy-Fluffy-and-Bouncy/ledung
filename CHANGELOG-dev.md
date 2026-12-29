@@ -9,6 +9,9 @@ together, are in [CHANGELOG.md](CHANGELOG.md). Online: https://projectledung.com
 ([docs/changes/README.md](docs/changes/README.md)); `npm run publish:dev` and `npm run publish:public` fold them in
 here under the version they publish, and push the result to main.
 
+## v8.19 — 2026-12-29 09:33 CET
+- When you turn on away mode, or change its time or what it allows, every manager gets a message saying so and an idle manager wakes (#333)
+
 ## v8.18 — 2026-12-29 03:28 CET
 - Mistral Vibe can run a project's sessions on Windows too (`"vibe": {"enabled": true}`), in Git Bash or PowerShell; it writes only in the project, and your sensitive files stay unread. (#848)
 - On Windows, a Vibe session does not start where a `.git` file, a `commondir` file or a link that an earlier session could have put there would let it write in another repository or folder, also one put there while the session starts. One case is left, git data that still names a folder it no longer belongs to: the README says how to put it right. (#848)
