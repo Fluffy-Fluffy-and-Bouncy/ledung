@@ -9,6 +9,8 @@
 // Computer control (issue #328; Martin, 2026-10-27, question #813: "a"): an allowance that gates nothing,
 // only tells managers they may take over this computer. When it ends (Back, the time, or a change that
 // drops it), every manager gets a message saying so, so a session driving the computer stops at once.
+// Going away, and a change while away, are told to every manager too (issue #333): an idle one got no turn
+// otherwise, so it never saw the away line for the whole period.
 import type { Store } from '../store/store.ts';
 import { AWAY_KINDS, type AwayInfo, type AwayKind, type ServerEvent, type SessionInfo } from '../shared/protocol.ts';
 import { exercisedLine } from '../platform/exercised.ts';
@@ -16,6 +18,8 @@ import { isMergeCleanup, runsMergeCleanup } from './sensitive.ts';
 
 /** The EXERCISED line of issue #148, once per run. */
 let unnamedHeldExercised = false;
+/** The EXERCISED line of issue #333, once per run. */
+let startToldExercised = false;
 /** The EXERCISED line of issue #149, once per run. */
 let pinnedRecordExercised = false;
 /** The EXERCISED line of issue #213, once per run. */
@@ -611,6 +615,16 @@ export function ranOutText(a: AwayInfo, userName: string): string {
   return sentence(`${userName}'s away time ended at ${hhmm(a.until)}`, `computer control ended. ${STOP_DRIVING}`, waitAgain(a.allow, userName));
 }
 
+/** What every manager is told when the user goes away (issue #333): the away line, and since when. */
+function startedText(a: AwayInfo, userName: string): string {
+  return sentence(`${userName} turned on away mode at ${hhmm(a.since)}`, `${userName} is away until ${hhmm(a.until)}; allowed: ${allowedText(a.allow)}`);
+}
+
+/** What every manager is told when a change while away keeps computer control as it was, or adds it (issue #333). */
+function changedText(a: AwayInfo, userName: string, at: number): string {
+  return sentence(`${userName} changed away mode at ${hhmm(at)}`, `${userName} is still away until ${hhmm(a.until)}; allowed: ${allowedText(a.allow)}`);
+}
+
 /** What every manager is told when a change while away drops computer control (issue #328). */
 export function droppedText(a: AwayInfo, userName: string, at: number): string {
   return sentence(`${userName} changed away mode at ${hhmm(at)}`, `computer control ended. ${STOP_DRIVING}`, `${userName} is still away until ${hhmm(a.until)}; allowed: ${allowedText(a.allow)}`);
@@ -629,7 +643,7 @@ export function periodText(s: Stored | null, now: number): string {
 
 export interface AwayOptions {
   userName: string;
-  /** Tells every manager (issue #328). */
+  /** Tells every manager (issues #328 and #333). */
   notify: (text: string) => void;
   /** Once a period has ended (Back or its time), once, also right after a restart: its orders are settled (issue #105). */
   onEnded?: (since: number, end: number) => void;
@@ -688,8 +702,19 @@ export class Away {
     const stored: Stored = prev ? { ...a, changes: [...(prev.changes ?? []), { at: now, until: prev.until, allow: prev.allow }] } : a;
     this.store.setMeta(KEY, JSON.stringify(stored));
     this.changed();
-    if (prev?.allow.includes('computerControl') && !kinds.includes('computerControl')) this.notify((u) => droppedText(a, u, now));
+    this.tellStart(a, prev, now);
     return a;
+  }
+
+  /** One message per press (issue #333): a new period, or what a change made of it; the same settings again say nothing. */
+  private tellStart(a: AwayInfo, prev: AwayInfo | null, now: number): void {
+    if (prev?.allow.includes('computerControl') && !a.allow.includes('computerControl')) return this.notify((u) => droppedText(a, u, now));
+    if (prev && prev.until === a.until && prev.allow.join() === a.allow.join()) return;
+    this.notify((u) => prev ? changedText(a, u, now) : startedText(a, u));
+    if (this.opts && !startToldExercised) {
+      startToldExercised = true;
+      exercisedLine("EXERCISED #333 away mode's start or change was sent to the managers there are");
+    }
   }
 
   /** Back: away mode ends now. */
