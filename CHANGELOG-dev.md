@@ -9,6 +9,10 @@ together, are in [CHANGELOG.md](CHANGELOG.md). Online: https://projectledung.com
 ([docs/changes/README.md](docs/changes/README.md)); `npm run publish:dev` and `npm run publish:public` fold them in
 here under the version they publish, and push the result to main.
 
+## v8.22 — 2026-12-29 15:00 CET
+- Accepted on a review that asks to merge one pull request lets your manager merge that pull request without asking you again (#192)
+- "Changes needed" on a review never lets a merge through, also when your note has the word "merge" in it (#192)
+
 ## v8.21 — 2026-12-29 14:00 CET
 - A session's manager gets one message when the checks of the session's pull request finish: "PR #7: checks passed", or "checks failed" with their names. The session gets it too if it is waiting, so nobody has to watch CI (#39)
 
