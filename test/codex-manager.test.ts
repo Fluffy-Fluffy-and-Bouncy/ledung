@@ -625,6 +625,26 @@ test("#213: a Codex session's hook holds merge-cleanup only while the person is 
   }
 });
 
+test("#213: a Codex manager's merge-cleanup whose floors pass is let past the hook as it was sent, and its retry runs", async () => {
+  const t = setup({ gh: () => JSON.stringify({ state: 'OPEN', mergeable: 'MERGEABLE', statusCheckRollup: [], url: 'https://github.com/o/r/pull/211', headRefOid: 'a'.repeat(40) }) });
+  const session = t.make('cm-cleanup-ok');
+  const c = await connect(session);
+  const env = c.extra.hook!.env;
+  const cleanup = 'python /srv/agent-workflow/tools/lead/merge-cleanup 211 -R o/r';
+  t.away.start(later(), ['merge']);
+  try {
+    session.awayChanged();
+    assert.equal(runHook(env, cleanup, 'exec-m1')?.permissionDecision, 'deny', 'premise: held before it runs');
+    c.codexSays(hookBlocked);
+    await waitUntil(() => t.store.undeliveredInbox('cm-cleanup-ok').some((i) => i.text.includes('now allowed by away mode. Run it again')));
+    assert.equal(runHook(env, cleanup, 'exec-m2'), null, 'the retry passes');
+    assert.equal(t.refusals('cm-cleanup-ok').length, 0, 'no question');
+    assert.deepEqual(t.away.log('cm-cleanup-ok').records.map((r) => [r.kind, r.pr, r.allowed, r.command]), [['merge', 211, true, cleanup]]);
+  } finally {
+    t.away.stop();
+  }
+});
+
 test("a Codex manager's hook-held command that away mode or an Allow always allows is let past the hook: the manager is told to run it again, and the retry runs unasked (test review of PR #637, finding 1)", async () => {
   const t = setup();
   const j = judgeOf(() => ({ verdict: 'refer', reason: 'not for the judge' }));

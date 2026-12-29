@@ -994,3 +994,14 @@ test("#213: while away, an ordinary session's merge-cleanup waits for the person
   assert.equal(t.viewed.length, 0);
   t.away.stop();
 });
+
+test("#213: while away, the person's yes to one merge does not let a merge-cleanup of another PR run with it", async () => {
+  const t = setup();
+  const q = t.store.createQuestion({ sessionId: 'mgr', question: 'Merge PR #5?', options: ['Merge it', 'Wait'], addressedTo: 'user' });
+  t.store.answerQuestion(q.id, 'Merge it', 'user');
+  t.away.start(later(), []);
+  // Premise: the yes lets its own merge run.
+  assert.equal((await t.mgr.hook('gh pr merge 5 -R o/r', 'one')).decision, 'allow');
+  assert.equal((await t.mgr.hook(`gh pr merge 5 -R o/r && ${CLEANUP}`, 'two')).decision, 'ask');
+  t.away.stop();
+});

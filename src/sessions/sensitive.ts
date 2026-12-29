@@ -435,35 +435,40 @@ function keepSubstitutions(body: string): string {
 /** The rule named for a merge-cleanup command while the person is away. */
 export const MERGE_CLEANUP_RULE = 'a merge, by merge-cleanup, in away mode';
 
-const CLEANUP_PATH = String.raw`(?:[^\s;&|()<>"']*[\\/])?tools[\\/]+lead[\\/]+merge-cleanup`;
+/** One shell word, with its quotes and escapes. */
+const SHELL_WORD = String.raw`((?:\\.|'[^']*'|"[^"]*"|\$\([^)]*\)|[^\s;&|()<>"'\\\x60])+)`;
 /**
- * The script being run: by Python (its options before it, but not `-m x` or `-c x`, which run something else), or by
- * itself where a command starts. A path with spaces is an empty pair of quotes here (blankUnrun).
+ * What may be the script being run: Python's first argument (its options before it, but not `-m x` or `-c x`, which run
+ * something else), or a command's own first word, past what starts one. Two patterns, as one would take `python` itself
+ * for the first word and miss its argument.
  */
-const CLEANUP_RUN = new RegExp(
-  String.raw`(?:(?:^|[\s;&|()\x60"'=\\/])(?:python[\d.]*|py)(?:\.exe)?["']?(?:\s+(?:-[WX]\s+\S+|-(?![WX]\s)\S+))*\s+`
-  + String.raw`|(?:^|[;&|(\x60]|-c\s+["'])\s*(?:(?:\w+=\S*|env|exec|nohup|time|command|sudo|then|do|else|xargs)\s+)*)`
-  + String.raw`["']?(?:(${CLEANUP_PATH})(?![\w.-])|(?<=["'])["'])["']?`, 'gi');
+const CLEANUP_RUNS = [
+  String.raw`(?:^|[\s;&|()\x60"'=\\/])(?:python[\d.]*|py)(?:\.exe)?["']?(?:\s+(?:-[WX]\s+\S+|-(?![WX]\s)\S+))*\s+`,
+  String.raw`(?:^|[;&|(\x60]|\s-\w*c\s+["'])\s*(?:(?:\w+=\S*|-\S+|\d+[smhd]?|env|exec|nohup|time|timeout|nice|command|sudo|xargs|if|then|elif|else|while|until|do|!|\{)\s+)*`,
+].map((start) => new RegExp(start + SHELL_WORD, 'gi'));
 const CLEANUP_FILE = /(?:^|[\\/])tools[\\/]+lead[\\/]+merge-cleanup$/i;
 
 /**
- * Whether the arguments after the script say --dry-run, which merges nothing. Only a plain word of this very command
- * counts: not one after an operator or redirect, nor where a quote or backslash could make it part of another word.
+ * Whether the arguments after the script say --dry-run or --help, which merge nothing. Only a plain word of this very
+ * command counts: not one in a comment, after an operator or redirect, or where a quote or backslash could make it part
+ * of another word.
  */
-const dryRun = (after: string) => {
-  const args = after.replace(/''|""/g, '').split(/[;&|<>()`]/)[0]!;
-  return !/['"\\]/.test(args) && /\s--dry-run(?=\s|$)/.test(args);
+const mergesNothing = (after: string) => {
+  const args = after.replace(/''|""/g, '').split(/[;&|<>()`#]/)[0]!;
+  return !/['"\\]/.test(args) && /\s(?:--dry-run|--help|-h)(?=\s|$)/.test(args);
 };
 
 function mergesByCleanup(read: ReadCommand): boolean {
+  // Quoted text with a space in it is blanked in a Bash line (blankUnrun): the path is then among the quoted ones.
   const spaced = read.paths.some((p) => /\s/.test(p) && CLEANUP_FILE.test(p));
-  return read.lines.some((l) => [...l.matchAll(CLEANUP_RUN)].some((m) => (m[1] || spaced) && !dryRun(l.slice(m.index + m[0].length))));
+  const names = (word: string) => CLEANUP_FILE.test(word.replace(/['"]/g, '')) || (spaced && /^(?:"[^"]*"|'')$/.test(word));
+  return read.lines.some((l) => CLEANUP_RUNS.flatMap((re) => [...l.matchAll(re)]).some((m) => names(m[1]!) && !mergesNothing(l.slice(m.index + m[0].length))));
 }
 
 /** The file is agent-workflow's merge-cleanup, wherever its clone is. */
 export const isMergeCleanup = (file: string): boolean => CLEANUP_FILE.test(file);
 
-/** Whether a Bash command runs merge-cleanup, other than as a dry run, anywhere in what it runs. */
+/** Whether a Bash command runs merge-cleanup, other than as a dry run or for its help, anywhere in what it runs. */
 export const runsMergeCleanup = (command: string): boolean => mergesByCleanup(readBash(command));
 
 // --- A merge Martin already said yes to (decided 2026-10-13) ------------------------------------------

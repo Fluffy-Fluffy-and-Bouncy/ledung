@@ -737,6 +737,7 @@ test('#213: merge-cleanup is a merge by python or python3 at any path, its PR an
     'python3 tools/lead/merge-cleanup 211 --repo o/r',
     'python C:/Users/me/agent-workflow/tools/lead/merge-cleanup -R o/r 211',
     'python "/Volumes/My Disk/agent-workflow/tools/lead/merge-cleanup" 211 --repo=o/r',
+    "python '/My Disk'/tools/lead/merge-cleanup 211 -R o/r",
     `${CLEANUP} 211 -R o/r --accept-form 'one line; gh pr merge 9 && --dry-run in the text'`,
     `${CLEANUP} 211 -R o/r --accept-form="only a comment"`,
   ]) assert.deepEqual(classify(c), merge, c);
@@ -762,6 +763,14 @@ test('#213: a merge-cleanup away mode cannot read is still a merge, and is held 
     `${CLEANUP} 211 -R o/r # --dry-run`,
     `${CLEANUP} 211 -R o/r; echo --dry-run`,
     `${CLEANUP} 211 -R o/r > x --dry-run`,
+    // From the self-check: paths with a space or a substitution, a comment inside a heredoc, and other ways to start it.
+    'python /My\\ Disk/aw/tools/lead/merge-cleanup 211 -R o/r',
+    'python "$(git rev-parse --show-toplevel)/tools/lead/merge-cleanup" 211 -R o/r',
+    'python $(git rev-parse --show-toplevel)/tools/lead/merge-cleanup 211 -R o/r',
+    `bash <<E\n${CLEANUP} 211 -R o/r # --dry-run\nE`,
+    'timeout 60 tools/lead/merge-cleanup 211 -R o/r',
+    'if tools/lead/merge-cleanup 211 -R o/r; then echo ok; fi',
+    "bash -lc 'tools/lead/merge-cleanup 211 -R o/r'",
   ]) {
     assert.equal(matchSensitive('Bash', { command: c }, {}, [], { awayMerge: true })?.rule, 'a merge, by merge-cleanup, in away mode', c);
     const d = await decide(AWAY, 'Martin', c, null, none);
@@ -774,6 +783,7 @@ test('#213: a merge-cleanup away mode cannot read is still a merge, and is held 
 test('#213: a dry run, or a command that only names the script, is no merge', () => {
   for (const c of [
     `${CLEANUP} 211 -R o/r --dry-run`,
+    `${CLEANUP} --help`,
     `cd /srv && ${CLEANUP} --dry-run 211 -R o/r 2>&1 | tail -5`,
     'cat tools/lead/merge-cleanup',
     'git log -- tools/lead/merge-cleanup',
@@ -789,6 +799,9 @@ test('#213: a dry run, or a command that only names the script, is no merge', ()
   // The positive branch of the same probe; and while the person is here it is not sensitive.
   assert.equal(runsMergeCleanup(`${CLEANUP} 211 -R o/r`), true);
   assert.ok(matchSensitive('PowerShell', { command: `${CLEANUP} 211 -R o/r` }, {}, [], { awayMerge: true }));
+  for (const c of [String.raw`python "C:\My W\tools\lead\merge-cleanup" 211 -R o/r`, String.raw`& python 'C:\My W\tools\lead\merge-cleanup' 211`, String.raw`python C:\w\tools\lead\merge-cleanup 211 # --dry-run`]) {
+    assert.ok(matchSensitive('PowerShell', { command: c }, {}, [], { awayMerge: true }), c);
+  }
   assert.equal(matchSensitive('Bash', { command: `${CLEANUP} 211 -R o/r` }), null);
 });
 
