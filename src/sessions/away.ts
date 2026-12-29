@@ -22,8 +22,6 @@ let unnamedHeldExercised = false;
 let startToldExercised = false;
 /** The EXERCISED line of issue #149, once per run. */
 let pinnedRecordExercised = false;
-/** The EXERCISED line of issue #213, once per run. */
-let cleanupExercised = false;
 
 const KEY = 'away';
 /** How long a floor check may take (ask-martin's gate uses the same). */
@@ -517,10 +515,6 @@ async function mergeFloors(command: string, { pr, repo, script }: Extract<Parsed
   if ('why' in pin) return unpinned(pin.why);
   const run: { command?: string } | { why: string } = script ? {} : pinnedMerge(command, pin);
   if ('why' in run) return unpinned(run.why);
-  if (script && !cleanupExercised) {
-    cleanupExercised = true;
-    exercisedLine('EXERCISED #213 a merge-cleanup command passed away mode\'s merge floors and is logged as a merge');
-  }
   // The record names the repository GitHub's link gives, the one the pinned merge runs in (issue #149).
   return { kind: 'merge', allowed: true, reason: `Allowed by away mode: PR #${pr} ${floors.map((f) => f.detail).join(', ')}`, pr, repo: linkRepo(pin.url), floors, ...run };
 }
