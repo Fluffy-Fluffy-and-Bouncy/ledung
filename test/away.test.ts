@@ -431,12 +431,14 @@ test('Back tells every manager once, with computer control or without; Back when
   assert.deepEqual(t.notes, [], 'not away: nothing to tell');
   const now = at(12);
   t.away.start('23:59', ['merge', 'computerControl'], now);
-  assert.deepEqual(t.notes, [], 'going away is seen at the next turn, nobody is woken');
+  assert.equal(t.notes.length, 1, 'going away is told (issue #333)');
+  t.notes.length = 0;
   t.away.end(now + 1);
   t.away.end(now + 2);
   assert.equal(t.notes.length, 1);
   assert.match(t.notes[0]!, /^Ledung: Martin is back \(pressed Back at \d\d:\d\d\): computer control ended\. .*; merge waits for Martin again\.$/);
   t.away.start('23:59', ['devShip'], now + 3);
+  t.notes.length = 1;
   t.away.end(now + 4);
   assert.match(t.notes[1]!, /: away mode ended; dev ship waits for Martin again\.$/);
   t.away.stop();
@@ -452,6 +454,7 @@ test('the time running out tells every manager once with computer control, also 
   const t = noted();
   const { hhmm, now } = ranOut();
   t.away.start(hhmm, ['merge', 'computerControl'], now);
+  t.notes.length = 0; // the start's own message (issue #333)
   await tick();
   assert.equal(t.notes.length, 1);
   assert.match(t.notes[0]!, new RegExp(`^Ledung: Martin's away time ended at ${hhmm}: computer control ended\\. `));
@@ -477,6 +480,7 @@ test('the time running out tells every manager once with computer control, also 
 
   const plain = noted();
   plain.away.start(ranOut().hhmm, ['merge', 'devShip'], ranOut().now);
+  plain.notes.length = 0;
   await tick();
   assert.deepEqual(plain.notes, [], 'no computer control: the line just goes, as before');
   plain.away.stop();
@@ -489,7 +493,8 @@ test('away set again while away changes the same period: since stays, the change
   const changed = t.away.start('23:59', ['merge', 'computerControl'], now + 1000);
   assert.equal(changed.since, first.since, 'the same period');
   assert.deepEqual(t.away.current(now + 2000), changed);
-  assert.deepEqual(t.notes, [], 'a new time alone tells nobody');
+  assert.equal(t.notes.length, 2, 'the start and the new time are told (issue #333)');
+  t.notes.length = 0;
   t.away.start('23:59', ['merge'], now + 2000);
   assert.equal(t.notes.length, 1);
   assert.match(t.notes[0]!, /^Ledung: Martin changed away mode at \d\d:\d\d: computer control ended\. .*; Martin is still away until 23:59; allowed: merge\.$/);
@@ -500,6 +505,76 @@ test('away set again while away changes the same period: since stays, the change
   assert.match(lines[1]!, /^ {2}Changed at \d\d:\d\d; before that: until 23:58, allowed: merge, computer control\.$/);
   assert.match(lines[2]!, /^ {2}Changed at \d\d:\d\d; before that: until 23:59, allowed: merge, computer control\.$/);
   t.away.stop();
+});
+
+// ---------------------------------------------------------------- going away and changes are told (issue #333)
+
+test('#333: a new period, a new time and other kinds each send one message; the same settings again send none', () => {
+  const t = noted();
+  const now = at(12);
+  const last = (n: number, re: RegExp) => {
+    assert.equal(t.notes.length, n);
+    assert.match(t.notes[n - 1]!, re);
+  };
+  t.away.start('23:58', ['merge'], now);
+  last(1, /^Ledung: Martin turned on away mode at 12:00: Martin is away until 23:58; allowed: merge\.$/);
+  t.away.start('23:58', ['merge'], now + 1);
+  assert.equal(t.notes.length, 1, 'nothing changed, nothing to tell');
+  t.away.start('23:59', ['merge'], now + 2);
+  last(2, /^Ledung: Martin changed away mode at 12:00: Martin is still away until 23:59; allowed: merge\.$/);
+  t.away.start('23:59', ['merge', 'computerControl'], now + 3);
+  last(3, /still away until 23:59; allowed: merge, computer control\.$/);
+  t.away.start('23:58', ['devShip'], now + 4);
+  last(4, /computer control ended\. .*; Martin is still away until 23:58; allowed: dev ship\.$/);
+  t.away.end(now + 5);
+  t.away.start('23:58', ['devShip'], now + 6);
+  last(6, /^Ledung: Martin turned on away mode at 12:00: Martin is away until 23:58; allowed: dev ship\.$/);
+  t.away.start('23:58', [], now + 7);
+  last(7, /^Ledung: Martin changed away mode at 12:00: Martin is still away until 23:58; allowed: nothing\.$/);
+  t.away.stop();
+});
+
+test('#333: a restart while away sends no message again, and a change after it does', async () => {
+  const t = noted();
+  t.away.start(later(), ['merge']);
+  assert.equal(t.notes.length, 1);
+  t.away.stop();
+  const restarted = noted(t.store);
+  restarted.away.begin();
+  await tick();
+  assert.deepEqual(restarted.notes, []);
+  restarted.away.start(later(), ['merge', 'devShip']);
+  assert.equal(restarted.notes.length, 1);
+  assert.match(restarted.notes[0]!, /changed away mode at/);
+  restarted.away.stop();
+});
+
+test('#333: every running manager gets the message, no other session; with no manager nothing is sent and nothing fails', () => {
+  const store = new Store(openDatabase(':memory:'));
+  const manager = refuseRealSignInStores(new SessionManager(parseConfig({ userName: 'Martin' }), store, () => {}));
+  const mk = (id: string, role: 'manager' | 'session') => {
+    store.createSession({ id, project: 'p', runner: 'local', title: `t-${id}`, parentId: null, permissionMode: 'default', role });
+    store.updateSession(id, { status: 'idle' });
+  };
+  try {
+    mk('worker', 'session');
+    manager.setAway(later(), ['merge']);
+    assert.ok(manager.away.current(), 'away without any manager');
+    assert.deepEqual(store.undeliveredInbox('worker'), []);
+    manager.away.end();
+    mk('m1', 'manager');
+    mk('m2', 'manager');
+    manager.setAway(later(), ['merge']);
+    for (const id of ['m1', 'm2']) {
+      const notes = store.undeliveredInbox(id);
+      assert.equal(notes.length, 1, id);
+      assert.equal(notes[0]!.source, 'ledung');
+      assert.match(notes[0]!.text, /^Ledung: Martin turned on away mode at \d\d:\d\d: Martin is away until \d\d:\d\d; allowed: merge\.$/);
+    }
+    assert.deepEqual(store.undeliveredInbox('worker'), []);
+  } finally {
+    manager.away.stop();
+  }
 });
 
 test('a new period after Back starts afresh', () => {
