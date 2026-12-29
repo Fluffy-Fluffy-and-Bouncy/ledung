@@ -674,6 +674,9 @@ export class SessionManager {
         return q;
       },
       markDelivered: (id) => this.store.markDelivered([id]),
+      question: (id) => this.store.getQuestion(id),
+      personAnswered: (run, block, since) => this.store.answeredAfter(since - 1)
+        .some((q) => q.answeredBy === 'user' && q.details?.run?.run === run && q.details.run.block === block),
       withdraw: (id, reason) => {
         if (this.store.withdrawQuestion(id, reason)) this.publish({ type: 'question', question: this.store.getQuestion(id)! });
       },
@@ -1724,6 +1727,11 @@ export class SessionManager {
       // The board tools, for a manager whose project has the board on (decision 9); looked at on every start and resume.
       board: launch.board ? this.boards : null,
       pullRequests: this.pullRequests,
+      // A merge away mode lets through moves the run whose review asked for it (issue #210).
+      awayMerged: info.role === 'manager' && info.project !== CHATS && !helper ? {
+        waiting: () => this.flowRuns.waitsOnQuestion(this.store.getSession(info.id)?.project ?? info.project),
+        merged: (pr: number, asks: (q: QuestionInfo) => Promise<boolean>) => this.flowRuns.awayMerged(this.store.getSession(info.id)?.project ?? info.project, pr, info.id, asks),
+      } : null,
       // A container's session doesn't move itself, so only one on this computer is followed (issue #902).
       folderNow: project.runner === 'local' ? () => this.folderNow(info.id) : undefined,
       secrets: this.sessionSecrets(project, info),

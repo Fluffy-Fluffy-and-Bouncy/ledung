@@ -3,7 +3,7 @@
 // says what it accepts, so everything is read from what was asked, and anything unclear is asked as before.
 import { KEEP, picked } from '../shared/orders.ts';
 import type { QuestionInfo } from '../shared/protocol.ts';
-import { signsOff } from '../shared/questions.ts';
+import { ACCEPTED, signsOff } from '../shared/questions.ts';
 import { requestModel } from '../shared/requests.ts';
 import { aboutMerge, namedNumbers } from './merge-record.ts';
 import { ALLOW_ALWAYS, ALLOW_ALWAYS_SENSITIVE, ALLOW_ONCE } from './refusals.ts';
@@ -156,4 +156,14 @@ export async function acceptedMergeReview(reviews: QuestionInfo[], pr: number, o
     }
   }
   return null;
+}
+
+/**
+ * Whether an open review asks for #pr's merge (issue #210): exactly when a plain "Accepted." on it would let that merge
+ * through, so what an away merge settles and what an answer allows are read by one rule.
+ */
+export async function reviewAsksMerge(q: QuestionInfo, pr: number, own: OwnRepo, isPull: (n: number) => Promise<boolean>): Promise<boolean> {
+  if (q.status !== 'open') return false;
+  const accepted: QuestionInfo = { ...q, status: 'answered', answer: ACCEPTED, answeredBy: 'user' };
+  return (await acceptedMergeReview([accepted], pr, own, isPull)) !== null;
 }
