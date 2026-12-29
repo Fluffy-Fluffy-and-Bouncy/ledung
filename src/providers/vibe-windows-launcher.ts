@@ -504,10 +504,21 @@ static class Walls {
     if (!all) set.Add(o, null, "(A;OINPIO;SD;;;" + sid + ")");
     set.Add(o, all || around ? LOW : LOW_HERE, f("(D;OICI;" + CHANGE + ";;;" + common + ")"), f("(A;OICI;FA;;;" + sid + ")"), f(OWNER));
   }
+  /** Another launcher that still runs, to wait for: it ends by itself once its session's programs have, and holds the
+      session's folder until then (issue #896). None when it is this one, or when the start was cut off before there was
+      one: the rules are then written down as Ledung's own. */
+  static IntPtr Launcher(int pid, long at) {
+    if (pid == Process.GetCurrentProcess().Id || Started(pid) != at) return IntPtr.Zero;
+    try { using (var q = Process.GetProcessById(pid)) if (!q.ProcessName.StartsWith("ledung-walls-", StringComparison.OrdinalIgnoreCase)) return IntPtr.Zero; } catch (ArgumentException) { return IntPtr.Zero; }
+    return OpenProcess(0x100000, false, pid);
+  }
   static void Release(Plan p, string user) {
     var rules = Path.GetDirectoryName(p.Rules);
     // By what its start wrote down: the plan can be a later start's by now. Before the lock, as in Recover.
-    var f = Path.Combine(p.Rules, user + ".user"); if (File.Exists(f)) { var u = File.ReadAllText(f).Split('\t'); if (u.Length == 3) EndAll(u[2]); }
+    var f = Path.Combine(p.Rules, user + ".user"); if (File.Exists(f)) {
+      var u = File.ReadAllText(f).Split('\t');
+      if (u.Length == 3) { var launcher = Launcher(int.Parse(u[0]), long.Parse(u[1])); EndAll(u[2]); if (launcher != IntPtr.Zero) { WaitForSingleObject(launcher, 30000); CloseHandle(launcher); } }
+    }
     Locked(rules, () => {
       if (File.Exists(f)) File.Delete(f);
       var r = new Record(p.Rules); if (r.Sid != null && !r.Used()) r.Undo(); return 0;

@@ -3,7 +3,7 @@
 // the whole machine every 5 s even with no local session, and sent `machine` to every page each time.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -148,6 +148,24 @@ test('the shared lister gives what listAll gives: this process, its parent and s
   assert.equal(me.ppid, process.ppid);
   assert.equal(me.started, plain.find((p) => p.pid === process.pid)?.started);
   assert.ok(shared.length > 1);
+});
+
+test("on Windows, listing the processes searches none of the computer's PowerShell modules, which takes long in a session's own home", { skip: process.platform === 'win32' ? false : 'Windows only', timeout: WAIT_MS * 2 }, async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ledung-modules-'));
+  try {
+    // A module with a command of the same name, first where PowerShell looks: a search finds this one.
+    const decoy = path.join(dir, 'modules', 'Decoy');
+    fs.mkdirSync(decoy, { recursive: true });
+    fs.writeFileSync(path.join(decoy, 'Decoy.psm1'), 'function Get-CimInstance { [pscustomobject]@{ ProcessId = 1; ParentProcessId = 0; CreationDate = [datetime]::Now; Name = "from the search" } }');
+    const env = { ...process.env, PSModulePath: `${path.join(dir, 'modules')};${path.join(process.env.SystemRoot!, 'System32', 'WindowsPowerShell', 'v1.0', 'Modules')}`, LOCALAPPDATA: dir };
+    const said = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', '(Get-CimInstance Win32_Process).Name'], { env, encoding: 'utf8', windowsHide: true });
+    assert.equal(said.stdout.trim(), 'from the search', 'premise: a search finds it');
+    const list = spawnSync(process.execPath, ['-e', `import(${JSON.stringify(new URL('../src/platform/process-tree.ts', import.meta.url).href)}).then(async (m) => console.log(JSON.stringify(await m.listAll())))`], { env, encoding: 'utf8', windowsHide: true });
+    const names = (JSON.parse(list.stdout) as ProcessInfo[]).map((p) => p.name);
+    assert.ok(names.includes('node.exe') && !names.includes('from the search'), names.slice(0, 5).join());
+  } finally {
+    removeTemp(dir);
+  }
 });
 
 test('lines from the Windows list read as listAll reads them', () => {

@@ -20,8 +20,11 @@ export interface ProcessInfo {
 /** Every process this user can see. */
 export async function listAll(): Promise<ProcessInfo[]> {
   if (process.platform === 'win32') {
+    // The host lists in the session's environment. A Mistral Vibe session's has a home folder of its own, where PowerShell
+    // has no cache of its modules and would search every one on the computer for this command: 15 s with many, and more
+    // under load, which took a stop past its limit (issue #896). Loaded by its path, nothing is searched.
     const script =
-      'Get-CimInstance Win32_Process | ForEach-Object { "$($_.ProcessId)`t$($_.ParentProcessId)`t$($_.CreationDate.ToFileTimeUtc())`t$($_.Name)" }';
+      'Import-Module "$PSHOME\\Modules\\CimCmdlets\\CimCmdlets.psd1"; Get-CimInstance Win32_Process | ForEach-Object { "$($_.ProcessId)`t$($_.ParentProcessId)`t$($_.CreationDate.ToFileTimeUtc())`t$($_.Name)" }';
     const { stdout } = await run('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], {
       windowsHide: true,
       maxBuffer: 16 * 1024 * 1024,

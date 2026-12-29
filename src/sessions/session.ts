@@ -111,6 +111,8 @@ import { heldImageNames, heldText } from '../store/store.ts';
 import { onToolServerConnected, STALE_TOOLS_NOTE, toolSchemaHash } from './tool-schema.ts';
 import { folderFs, unanswered } from '../platform/folder-fs.ts';
 
+/** The EXERCISED line of issue #896, once per run. */
+let exercised896 = false;
 /** The EXERCISED line of issue #164, once per run. */
 let staleToolsExercised = false;
 /** A Vibe session on Windows ran behind its walls, logged once per Ledung run (issue #848). */
@@ -2344,6 +2346,7 @@ export class Session {
     const say = (text: string) => { if (!this.detaching) this.record('event', { text }); };
     try {
       await releaseWalls(await wallsProgram(userDataDir()), this.acpFile('walls.plan'), w.user);
+      if (!exercised896) { exercised896 = true; exercisedLine("EXERCISED #896 a Mistral Vibe session's end on Windows waited until its launcher was gone"); }
     } catch (e) {
       say(`Ledung could not put back all the access rules it had set for the session (${(e as Error).message}). It tries again at its next start.`);
     }
@@ -2992,7 +2995,7 @@ export class Session {
 
   /** Reads the branch again (on start and after each turn), then has its pull request looked up; tells the page what changed. */
   private refreshBranch(): void {
-    void this.runner.currentBranch(this.gitFolder()).then((branch) => {
+    const read = this.runner.currentBranch(this.gitFolder()).then((branch) => {
       if (branch !== this.branch) {
         this.branch = branch;
         if (this.store.getSession(this.id)) this.update({ branch });
@@ -3001,7 +3004,11 @@ export class Session {
       // The poll in the session manager looks it up with the other sessions, and every few minutes while live (issue #252).
       this.pullRequests?.watch(this.id, this.prSource());
     });
+    this.branchRead = Promise.all([this.branchRead, read]);
   }
+
+  /** The branch lookups under way: each is a git that runs in the session's folder, which a stop waits for (issue #896). */
+  private branchRead: Promise<unknown> = Promise.resolve();
 
   /** Where the session's git is read now (issue #902). Never throws: one session must not end a round of the poll for all. */
   private gitFolder(): string | undefined {
@@ -4960,6 +4967,8 @@ export class Session {
     this.agent.close();
     await Promise.race([this.finished, new Promise((r) => setTimeout(r, 3000))]);
     await this.acpEnding;
+    // On Windows a folder a program runs in can't be removed or renamed: none of Ledung's own is left there (issue #896).
+    await Promise.race([this.branchRead.catch(() => {}), new Promise((r) => setTimeout(r, 5000))]);
     this.endCompact({ kind: 'ended' });
     // After Claude Code is gone: a result that could still come has had its chance.
     this.orderRunsLost();
