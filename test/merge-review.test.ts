@@ -126,6 +126,8 @@ test('the ways a merge review is written', async () => {
     ['a question mark', { ...MERGE_12, title: 'Merge PR #12?' }],
     ['the number alone, the issue in brackets', { title: 'Merge #12: the cart total (#7)', review }],
     ['the pull request in the title only', { title: 'Merge the pull request #12 - the cart total', review }],
+    ['a title about cleanups', { ...MERGE_12, title: 'Merge PR #12: cleanup merges are checked and logged' }],
+    ['pull request, no #', { title: 'Merge pull request 12: the cart', review }],
     ['a sign-off without a review\'s sections', { title: 'Merge PR #12?', signOff: true }],
     ['a run\'s merge step, its PR in the refs', { title: 'The cart total is right again', refs: ['#7', 'PR #12'], review, run: STEP }],
     ['a run\'s merge step, "Merge the PR"', { ...MERGE_12, run: { ...STEP, blockTitle: 'Merge the PR' } }],
@@ -157,6 +159,7 @@ test('a review that asks for something else, or not for exactly that one PR, unl
     ['another repository in brackets', { ...MERGE_12, title: 'Merge PR #12 (agent-workflow): cart' }],
     ['a merge of a cleanup', { ...MERGE_12, title: 'Merge PR #12: cleanup only, for #7' }],
     ['the opposite at a run\'s merge step', { title: 'Close PR #12 without merging it?', refs: ['PR #12'], review, run: STEP }],
+    ['a question at a run\'s merge step', { title: 'Leave PR #12 open for now?', refs: ['PR #12'], review, run: STEP }],
     ['a hold at a run\'s merge step', { title: 'Don\'t merge PR #12 yet: rework it first', refs: ['PR #12'], review, run: STEP }],
     ['the PR in the text only', { title: 'Merge the cart fix?', review: { solving: 'x', done: 'PR #12' } }],
     ['Ledung\'s own late card', { title: 'Ledung\'s own card: Owner: merge?, PR #12', refs: ['#7'], review, run: { ...STEP, writeUp: undefined } }],
@@ -189,6 +192,7 @@ test('"Changes needed" unlocks nothing, whatever words it holds, and takes an ea
 
 test('any later no takes an Accepted back, and a later Changes needed any earlier yes', async () => {
   const ask = { title: 'Merge PR #12 now?', options: [{ key: 'a', text: '**Merge it**' }, { key: 'b', text: '**Not yet**' }] };
+  const when = { title: 'When should PR #12 be merged?', options: [{ key: 'a', text: '**Today**' }, { key: 'b', text: '**On Monday**' }] };
   type T = ReturnType<typeof setup>;
   const typed = (text: string, here: boolean) => (t: T) => { t.store.addMessage('mgr', 'user', { text, ...(here ? { here } : {}) }); };
   const pick = (key: string) => (t: T) => { t.answer(ask, { decisions: [{ key: '', pick: key }] }); };
@@ -197,6 +201,11 @@ test('any later no takes an Accepted back, and a later Changes needed any earlie
     ['typed', accepted, typed("don't merge #12 yet", true), 'ask'],
     ['typed on the phone, no number', accepted, typed('Not yet with that merge', false), 'ask'],
     ['typed about something else', accepted, typed("don't rename the button in #7", true), 'allow'],
+    ['typed, no holding word', accepted, typed('#12 is broken, fix it first', true), 'ask'],
+    ['a newer question, no holding word', accepted, (t) => { t.answer(when, { decisions: [{ key: '', pick: 'b' }] }); }, 'ask'],
+    ['a newer question about something else', accepted, (t) => { t.answer({ title: 'Which colour for PR #12?', options: [{ key: 'a', text: '**Blue**' }, { key: 'b', text: '**Red**' }] }, { decisions: [{ key: '', pick: 'a' }] }); }, 'allow'],
+    ['a newer play check, "Merge it on Monday"', accepted, (t) => { t.answer({ ...REVIEW_12, title: 'Play check of PR #12' }, accept('Merge it on Monday')); }, 'ask'],
+    ['a newer review that spells pull request', accepted, (t) => { t.answer({ title: 'Merge pull request 12: the cart', refs: ['#7'], review }, changes('broken')); }, 'ask'],
     ['a newer question', accepted, pick('b'), 'ask'],
     ['a newer review whose title has a slash, the PR in no ref', accepted, (t) => { t.answer({ title: 'Merge PR #12: the on/off switch', refs: ['#7'], review }, changes('broken')); }, 'ask'],
     ['the same, Accepted with a condition', accepted, (t) => { t.answer({ title: 'Merge PR #12: the on/off switch', refs: ['#7'], review }, accept('after the play check')); }, 'ask'],
@@ -224,8 +233,8 @@ test('on a review that asks for something else, only the person\'s own "merge #1
 });
 
 test('an Accepted with a note counts only when the note agrees', async () => {
-  for (const note of ['Thanks, looks good!', 'merge it', 'Works great.\nMerge #12', 'Go ahead', 'Looking good!', 'Nice :)', 'Yes, merge PR 12']) await decides(note, 'allow', MERGE_12, accept(note));
-  for (const note of ['but wait with the merge', 'Merge it tomorrow', 'merge it once Bo has looked', 'I will merge it myself', 'after the play check', 'merge #13', 'Looks good?', 'Fix the label']) {
+  for (const note of ['Thanks, looks good!', 'merge it', 'Works great.\nMerge #12', 'Go ahead', 'Looking good!', 'Nice :)', 'Yes, merge PR 12', 'LGTM 👍']) await decides(note, 'allow', MERGE_12, accept(note));
+  for (const note of ['but wait with the merge', 'Merge it tomorrow', 'merge it once Bo has looked', 'I will merge it myself', 'after the play check', 'merge #13', 'Looks good?', 'Fix the label', 'OK 但是先等等', 'Пока не сливать', 'merge it 👎']) {
     await decides(note, 'ask', MERGE_12, accept(note));
   }
 });

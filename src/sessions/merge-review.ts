@@ -14,8 +14,8 @@ const MOST_OTHERS = 5;
 /** A title that asks for the merge of one numbered pull request: "Merge PR #12: …", "Merge #12?". Not "Merge PR #12's plan" or "Merge PR #12, 13 and 14". */
 const TITLE_ASKS = /^\W*merge\s+(?:the\s+)?(?:(?:PR|pull request)\s+#?|#)(\d+)(?=\s*$|\s*[?:]|\s*\(#|\s+[-–—]\s)([\s\S]*)$/i;
 /** What such a title may not go on with: a condition ("Merge PR #12: not before Monday"), or a cleanup, whose merge has a step of its own. */
-const TITLE_HOLDS = /^\W*(?:not|no\b(?!\s+longer)|don['’]?t|never|only|once|when|if|unless|until|after|before|but|or|wait|hold|later|(?:the\s+)?clean-?\s?up)\b|\bEXERCISED\b/i;
-/** At a run's merge step, a title with one of these may ask for the opposite ("Close PR #12 without merging it?"). */
+const TITLE_HOLDS = /^\W*(?:not|no\b(?!\s+longer)|don['’]?t|never|only|once|when|if|unless|until|after|before|but|or|wait|hold|later)\b|^\W*(?:the\s+)?clean-?\s?up(?:\s+(?:only|of|for|after)\b|\s*[^\w\s]|\s*$)|\bEXERCISED\b/i;
+/** At a run's merge step, a title with one of these, or any other question, may ask for the opposite ("Close PR #12 without merging it"). */
 const STEP_TITLE_TURNS = /merg|clos|revert|abandon|drop|reject|hold|wait|instead|\bnot\b|n['’]t\b|clean-?\s?up|EXERCISED/i;
 /** A run's person step that is the merge's: "Owner: merge?". Not "Owner: play check after the merge". */
 const STEP_ASKS = /^(?:[^:]{1,40}:\s*)?merge(?:\s+(?:it|(?:the|this)\s+(?:PR|pull request)))?\s*\?*$/i;
@@ -31,26 +31,36 @@ const CHANGES = /^(?:Sign-off: )?Changes needed:/m;
 const NOTE_AGREES = /^(?:ok(?:ay)?|yes|great|good|nice|perfect|fine|lgtm|thanks|thank you|(?:good|nice|great) (?:job|work)|(?:(?:it|this|all) )?(?:looks|looking|works) (?:good|great|fine|well)(?: to me)?|go(?: ahead)?|do it|merge(?: it| this| the PR)?)$/i;
 
 /** A title or text that names the number, however: enough to take a yes back, never to give one. */
-const mentions = (text: string, pr: number) => new RegExp(`(?:#|\\bPRs?\\s+|pull/)${pr}\\b`, 'i').test(text);
+const mentions = (text: string, pr: number) => new RegExp(`(?:#|\\bPRs?\\s+|\\bpull requests?\\s+|pull/)${pr}\\b`, 'i').test(text);
 const headsOf = (q: QuestionInfo) => [q.details?.title ?? q.question, ...(q.details?.refs ?? [])];
 
-/** An "Accepted."'s note in its parts, or null for any other answer. End marks and smileys say nothing; a "?" does. */
+/** An "Accepted."'s note in its parts, or null for any other answer. Only these end marks and smileys say nothing: a "?" or 👎 does, and so does any other script. */
 function acceptedNote(answer: string): string[] | null {
   const m = /^Accepted\.(?:\s+([\s\S]+))?$/.exec(answer.trim());
-  return m && clauses(m[1] ?? '').flatMap((c) => c.split(/\s*,\s*/)).map((c) => c.replace(/[^\w?#]+$/, '')).filter(Boolean);
+  return m && clauses(m[1] ?? '').flatMap((c) => c.split(/\s*,\s*/)).map((c) => c.replace(/[\s.!:;)…👍🎉🙂😀😊]+$/u, '')).filter(Boolean);
 }
+/** Whether every part of a note only agrees, or says to merge #pr. */
+const agrees = (note: string[], pr: number) => note.every((c) => NOTE_AGREES.test(c) || saysMerge(c, pr));
 /** "merge #12" in the person's own words. */
 const saysMerge = (part: string, pr: number) => /^merge (?:PR #?|#)(\d+)$/i.exec(part)?.[1] === String(pr);
 
 /**
- * When the person last said no to merging #pr, or 0: "Changes needed" on a review that names it, or an "Accepted." whose
- * note holds back. With `typed` (what they typed, wherever), every word counts: an answer to a question that names it, or
- * a typed line about it or about merging, that holds back. A yes from before that is no yes any more.
+ * When the person last said no to merging #pr, or 0; a yes from before that is no yes any more. `forYes`: which yes.
+ * One given in words (`words`) is taken back by a sign-off that names #pr and says "Changes needed" or holds back. An
+ * Accepted (`accepted`) by anything later that names #pr and is not plainly a yes: a list of holding words would miss
+ * "On Monday". So: any sign-off but an Accepted that only agrees; any answer about its merge (a yes to one lets the
+ * merge through by itself, mergeAnswered); another answer that holds back; and any line in `typed`, what they typed on
+ * this computer or the phone, also one that holds back merging and names no number. At worst the merge is asked.
  */
-export function heldBackAt(answers: QuestionInfo[], pr: number, typed: { text: string; at: number }[] | null): number {
-  const nos = answers.filter((q) => q.answeredBy === 'user' && q.answer !== null && headsOf(q).some((t) => mentions(t, pr))
-    && (signsOff(q.details) ? CHANGES.test(q.answer) || holds(q.answer) : typed !== null && holds(q.answer.replace(/\(recommended\)/i, ''))));
-  const lines = (typed ?? []).filter((m) => m.text.split('\n').some((l) => (mentions(l, pr) || /\bmerg/i.test(l)) && holds(l)));
+export function heldBackAt(forYes: 'words' | 'accepted', answers: QuestionInfo[], pr: number, typed: { text: string; at: number }[] = []): number {
+  const isNo = (q: QuestionInfo, answer: string) => {
+    if (!signsOff(q.details)) return forYes === 'accepted' && (aboutMerge(q, true) === 'merge' || holds(answer));
+    if (forYes === 'words') return CHANGES.test(answer) || holds(answer);
+    const note = acceptedNote(answer);
+    return !note || !agrees(note, pr);
+  };
+  const nos = answers.filter((q) => q.answeredBy === 'user' && q.answer !== null && headsOf(q).some((t) => mentions(t, pr)) && isNo(q, q.answer));
+  const lines = typed.filter((m) => m.text.split('\n').some((l) => mentions(l, pr) || (/\bmerg/i.test(l) && holds(l))));
   return Math.max(0, ...nos.map((q) => q.answeredAt ?? 0), ...lines.map((m) => m.at));
 }
 
@@ -62,7 +72,7 @@ function asksMerge(q: QuestionInfo, pr: number): boolean {
   const titled = TITLE_ASKS.exec(title);
   if (titled) return Number(titled[1]) === pr && !TITLE_HOLDS.test(titled[2]!);
   // Ledung's own late card names no pull request, only the run's ticket: a write-up by its coordinator does.
-  return !!d.run?.writeUp && STEP_ASKS.test(d.run.blockTitle.trim()) && !STEP_TITLE_TURNS.test(title);
+  return !!d.run?.writeUp && STEP_ASKS.test(d.run.blockTitle.trim()) && !STEP_TITLE_TURNS.test(title) && !/\?\W*$/.test(title);
 }
 
 /**
@@ -78,7 +88,7 @@ export async function acceptedMergeReview(reviews: QuestionInfo[], pr: number, o
     if (!signsOff(q.details) || q.answer === null || !aboutMerge(q, true) || !headsOf(q).some((t) => mentions(t, pr))) continue;
     const note = acceptedNote(q.answer);
     if (!asksMerge(q, pr) && !note?.some((c) => saysMerge(c, pr))) continue;
-    if (requestModel(q).parts !== 1 || !note?.every((c) => NOTE_AGREES.test(c) || saysMerge(c, pr))) return null;
+    if (requestModel(q).parts !== 1 || !note || !agrees(note, pr)) return null;
     const named = headsOf(q).map((t) => namedNumbers(t, own));
     if (named.some((x) => x.elsewhere.length || x.perhaps.length)) return null;
     const pulls = named.flatMap((x) => x.pulls);
