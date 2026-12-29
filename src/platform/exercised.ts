@@ -69,7 +69,8 @@ export function exercisedReport(issues: number[], file: string = path.join(userD
   });
   // The file starts over when full, so "no line" says nothing about the time before its first one.
   if (entries.length) parts.push(`The log on this computer goes back to ${entries[0]![1]}.`);
-  if (found && !reported) {
+  // Not on a full log: this trace would start the file over, and reading must not lose the lines just given.
+  if (found && !reported && Buffer.byteLength(content) <= MAX_BYTES) {
     reported = true;
     exercisedLine("EXERCISED #221 a manager read issues' EXERCISED lines");
   }
