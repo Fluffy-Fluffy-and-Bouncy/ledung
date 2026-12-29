@@ -26,6 +26,8 @@ export interface HookState {
   allowed: { command: string; until: number }[];
   /** The reason the session reads when the hook holds a command. */
   heldMessage: string;
+  /** Until when (ms) the person is away, and merge-cleanup so held as a merge (issue #213); 0 or none: they are here. */
+  awayUntil?: number;
   /** Where Ledung's data is, for an agent whose HOME isn't the person's (MatchOptions, issue #844). */
   dataFolder?: { dir: string; home: string };
   /** Where a Vibe session may write and what in there not, by real path (vibe-writes.ts, issue #844). */
@@ -63,7 +65,7 @@ export function hookVerdict(state: HookState | null, input: HookInput | null, no
   const command = input.tool_input.command;
   if (!state) return { held: "Ledung could not read its check of this manager's commands, so it holds every command. Tell the person.", command };
   if (state.allowed.some((a) => a.command === command && a.until > now)) return null;
-  return matchSensitive('Bash', { command }, state.rules, [], { unknownShell: true, dataFolder: state.dataFolder }) ? { held: state.heldMessage, command } : null;
+  return matchSensitive('Bash', { command }, state.rules, [], { unknownShell: true, dataFolder: state.dataFolder, awayMerge: (state.awayUntil ?? 0) > now }) ? { held: state.heldMessage, command } : null;
 }
 
 /** The state file read, or null when it is missing or not a state. */

@@ -602,6 +602,29 @@ test("a Codex manager's hook-held command while away is away mode's: a held one 
   }
 });
 
+test("#213: a Codex session's hook holds merge-cleanup only while the person is away, from the away time in its state file", async () => {
+  const t = setup();
+  const session = t.make('cm-cleanup');
+  const c = await connect(session);
+  const env = c.extra.hook!.env;
+  const cleanup = 'python /srv/agent-workflow/tools/lead/merge-cleanup 211 -R o/r';
+  assert.equal(runHook(env, cleanup), null, 'here: it runs');
+  t.away.start(later(), []);
+  try {
+    session.awayChanged();
+    assert.equal(runHook(env, cleanup)?.permissionDecision, 'deny');
+    c.codexSays(hookBlocked);
+    await waitUntil(() => t.refusals('cm-cleanup').length === 1);
+    assert.match(t.refusals('cm-cleanup')[0]!.details!.refusal!.reason, /did not allow merge/);
+    assert.deepEqual(t.away.log('cm-cleanup').records.map((r) => [r.kind, r.allowed]), [['merge', false]]);
+    t.away.end();
+    session.awayChanged();
+    assert.equal(runHook(env, cleanup), null, 'after Back: it runs');
+  } finally {
+    t.away.stop();
+  }
+});
+
 test("a Codex manager's hook-held command that away mode or an Allow always allows is let past the hook: the manager is told to run it again, and the retry runs unasked (test review of PR #637, finding 1)", async () => {
   const t = setup();
   const j = judgeOf(() => ({ verdict: 'refer', reason: 'not for the judge' }));

@@ -932,3 +932,65 @@ test('#262: what keeps the prompt: a re-sent request, and a session\'s held dev 
   assert.equal(t.refusals().length, 1);
   t.away.stop();
 });
+
+// ---------------------------------------------------------------- merge-cleanup (issue #213)
+// The command is the issue's evidence of 2026-11-10 with its paths made generic. No sensitive pattern names it anywhere
+// here (setup's list holds only `gh pr merge`), so what these show needs no change to a project's settings.
+
+const CLEANUP = 'python C:/work/agent-workflow/tools/lead/merge-cleanup 211 -R o/r';
+
+test('#213: while the person is here, merge-cleanup runs with no prompt and no away record; while away it is a merge', async () => {
+  const t = setup();
+  for (const who of [t.mgr, t.worker]) assert.equal((await who.hook(CLEANUP, 'here')).decision, 'none', 'left to Claude Code, as before');
+  assert.equal(t.viewed.length, 0);
+  t.away.start(later(), ['merge']);
+  // The positive branch, same session and list: away, it is allowed on the floors, ahead of the classifier.
+  const out = await t.mgr.hook(CLEANUP, 'away');
+  assert.equal(out.decision, 'allow');
+  assert.match(out.reason, /^Allowed by away mode: PR #211 open, mergeable, no failing checks, 1 check green$/);
+  assert.equal((out as { updatedInput?: Record<string, unknown> }).updatedInput?.command, CLEANUP, 'it runs as sent: the script takes no head commit');
+  assert.deepEqual(t.viewed.map((v) => v.slice(0, 2)), [[211, 'o/r']]);
+  t.away.end();
+  assert.equal((await t.mgr.hook(CLEANUP, 'back')).decision, 'none', 'after Back: as before');
+  assert.equal(t.away.log('mgr').records.length, 1, 'only the one while away is recorded');
+  t.away.stop();
+});
+
+test('#213: away_log lists merge-cleanup as a merge with its PR, repository and floors', async () => {
+  const t = setup({ gh: (pr) => (pr === 212 ? FAILING : NO_CHECKS) });
+  t.away.start(later(), ['merge']);
+  const accepted = `${CLEANUP} --accept-form 'read the diff; only the line goes'`;
+  assert.equal((await t.mgr.hook(accepted, 'ok')).decision, 'allow');
+  assert.equal((await t.mgr.hook(CLEANUP.replace('211', '212'), 'bad')).decision, 'ask');
+  const text = formatLog(t.away.log('mgr'), t.away.current(), 'Martin');
+  assert.match(text, /ALLOWED · merge · PR #211 \(o\/r\)\n {2}command: .*--accept-form 'read the diff; only the line goes'\n {2}floors: pass open; pass mergeable; pass no failing checks; pass no checks at all\n/);
+  assert.match(text, /HELD · merge · PR #212 \(o\/r\)\n.*\n {2}floors: .*FAIL failing checks: ci/);
+  t.away.stop();
+});
+
+test('#213: a merge-cleanup whose floors fail, or with merge not allowed, is held as a question; Allow once lets it run', async () => {
+  const t = setup({ gh: () => FAILING });
+  t.away.start(later(), ['merge']);
+  assert.equal((await t.mgr.hook(CLEANUP, 'h1')).decision, 'ask');
+  const held = await t.settle(t.mgr.permission(CLEANUP, 'h1'));
+  assert.equal(held !== 'waiting' && held.behavior, 'deny');
+  assert.match(msg(held), /failing checks: ci/);
+  assert.equal(t.viewed.length, 1, 'GitHub asked once');
+  assert.equal(t.away.log('mgr').records.length, 1, 'recorded once');
+  t.store.answerQuestion(t.refusals()[0]!.id, 'Allow once', 'user');
+  assert.equal((await t.mgr.hook(CLEANUP, 'h2')).decision, 'allow', "the person's Allow once");
+  t.away.start(later(), ['devShip']);
+  assert.equal((await t.mgr.hook(CLEANUP, 'h3')).decision, 'ask');
+  assert.match(msg(await t.settle(t.mgr.permission(CLEANUP, 'h3'))), /did not allow merge/);
+  t.away.stop();
+});
+
+test("#213: while away, an ordinary session's merge-cleanup waits for the person, as its gh pr merge does", async () => {
+  const t = setup();
+  t.away.start(later(), ['merge']);
+  assert.equal((await t.worker.hook(CLEANUP, 'w')).decision, 'ask');
+  assert.equal(await t.settle(t.worker.permission(CLEANUP, 'w')), 'waiting');
+  assert.ok(t.store.pendingPermissions()[0]!.sensitive, 'only the person allows it');
+  assert.equal(t.viewed.length, 0);
+  t.away.stop();
+});

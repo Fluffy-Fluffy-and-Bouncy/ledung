@@ -10,6 +10,7 @@ import { Session } from '../src/sessions/session.ts';
 import { SessionManager } from '../src/sessions/manager.ts';
 import { parseConfig } from '../src/config.ts';
 import { Away, awayLine, backText, classify, decide, shipCore, SHIP_FORM, droppedText, floorsOf, formatLog, orderedMergeFloors, periodText, promptAwayLine, ranOutText, untilFromHHMM, words, type ViewPr } from '../src/sessions/away.ts';
+import { matchSensitive, mergeAnswered, runsMergeCleanup } from '../src/sessions/sensitive.ts';
 import type { AwayInfo, ServerEvent } from '../src/shared/protocol.ts';
 import { refuseRealSignInStores } from './signin-stores.ts';
 
@@ -722,4 +723,112 @@ test('#264: "more than one plain command" is said only of a chained or redirecte
   }
   // Still held, a ship with a wildcard included.
   assert.equal(classify('npm run ship:dev *', 'npm run ship:dev.*').kind, 'other');
+});
+
+// ---------------------------------------------------------------- merge-cleanup (issue #213)
+// The script's own usage: merge-cleanup <pr> [-R <owner/name>] [--dry-run] [--accept-form '<what you checked>'].
+
+const CLEANUP = 'python /srv/agent-workflow/tools/lead/merge-cleanup';
+
+test('#213: merge-cleanup is a merge by python or python3 at any path, its PR and repository read from its arguments', () => {
+  const merge = { kind: 'merge', pr: 211, repo: 'o/r', script: true };
+  for (const c of [
+    `${CLEANUP} 211 -R o/r`,
+    'python3 tools/lead/merge-cleanup 211 --repo o/r',
+    'python C:/Users/me/agent-workflow/tools/lead/merge-cleanup -R o/r 211',
+    'python "/Volumes/My Disk/agent-workflow/tools/lead/merge-cleanup" 211 --repo=o/r',
+    `${CLEANUP} 211 -R o/r --accept-form 'one line; gh pr merge 9 && --dry-run in the text'`,
+    `${CLEANUP} 211 -R o/r --accept-form="only a comment"`,
+  ]) assert.deepEqual(classify(c), merge, c);
+  assert.deepEqual(classify(`${CLEANUP} 211`), { ...merge, repo: null });
+});
+
+test('#213: a merge-cleanup away mode cannot read is still a merge, and is held saying the form', async () => {
+  const none: ViewPr = async () => { throw new Error('GitHub must not be asked'); };
+  for (const c of [
+    `${CLEANUP} 211 -R o/r && git push`,
+    `${CLEANUP} 211 -R o/r | tail -5`,
+    `cd /srv && ${CLEANUP} 211 -R o/r`,
+    `for p in 1 2; do ${CLEANUP} $p -R o/r; done`,
+    `bash -c "${CLEANUP} 211 -R o/r"`,
+    '/srv/agent-workflow/tools/lead/merge-cleanup 211 -R o/r',
+    '/tmp/bin/python /srv/agent-workflow/tools/lead/merge-cleanup 211 -R o/r',
+    'python -W ignore -u tools/lead/merge-cleanup 211 -R o/r',
+    'python "$HOME/agent-workflow/tools/lead/merge-cleanup" 211 -R o/r',
+    `${CLEANUP} 211 212 -R o/r`,
+    `${CLEANUP} -R o/r`,
+    `${CLEANUP} 211 -R o/r --force`,
+    `${CLEANUP} 211 -R nope`,
+    `${CLEANUP} 211 -R o/r # --dry-run`,
+    `${CLEANUP} 211 -R o/r; echo --dry-run`,
+    `${CLEANUP} 211 -R o/r > x --dry-run`,
+  ]) {
+    assert.equal(matchSensitive('Bash', { command: c }, {}, [], { awayMerge: true })?.rule, 'a merge, by merge-cleanup, in away mode', c);
+    const d = await decide(AWAY, 'Martin', c, null, none);
+    assert.equal(d.allowed, false, c);
+    assert.match(d.reason, /send merge-cleanup as one plain command/, c);
+    assert.equal((await orderedMergeFloors('Martin', c, none))!.allowed, false, `ordered: ${c}`);
+  }
+});
+
+test('#213: a dry run, or a command that only names the script, is no merge', () => {
+  for (const c of [
+    `${CLEANUP} 211 -R o/r --dry-run`,
+    `cd /srv && ${CLEANUP} --dry-run 211 -R o/r 2>&1 | tail -5`,
+    'cat tools/lead/merge-cleanup',
+    'git log -- tools/lead/merge-cleanup',
+    'python -m py_compile tools/lead/merge-cleanup',
+    'python tools/lead/merge-cleanup.py 211',
+    'python tools/lead/pr-state 211 -R o/r',
+    `gh pr comment 5 --body "ran ${CLEANUP} 211 -R o/r"`,
+    `cat > notes.md <<'X'\n${CLEANUP} 211 -R o/r\nX`,
+  ]) {
+    assert.equal(runsMergeCleanup(c), false, c);
+    assert.equal(matchSensitive('Bash', { command: c }, {}, [], { awayMerge: true }), null, c);
+  }
+  // The positive branch of the same probe; and while the person is here it is not sensitive.
+  assert.equal(runsMergeCleanup(`${CLEANUP} 211 -R o/r`), true);
+  assert.ok(matchSensitive('PowerShell', { command: `${CLEANUP} 211 -R o/r` }, {}, [], { awayMerge: true }));
+  assert.equal(matchSensitive('Bash', { command: `${CLEANUP} 211 -R o/r` }), null);
+});
+
+test('#213: decide and an ordered run read merge-cleanup\'s floors, and hold one that names no repository', async () => {
+  const seen: unknown[][] = [];
+  const answer = (json: string): ViewPr => async (...a) => { seen.push(a.slice(0, 2)); return { json }; };
+  for (const judge of [(c: string, v: ViewPr) => decide(AWAY, 'Martin', c, null, v), async (c: string, v: ViewPr) => (await orderedMergeFloors('Martin', c, v))!]) {
+    seen.length = 0;
+    const ok = await judge(`${CLEANUP} 31 -R o/r`, answer(pr()));
+    assert.deepEqual([ok.kind, ok.allowed, ok.pr, ok.repo, ok.command], ['merge', true, 31, 'o/r', undefined]);
+    assert.deepEqual(seen, [[31, 'o/r']]);
+    for (const bad of [{ state: 'MERGED' }, { mergeable: 'CONFLICTING' }, { statusCheckRollup: [run('ci', 'IN_PROGRESS')] }, { statusCheckRollup: [run('ci', 'COMPLETED', 'FAILURE')] }]) {
+      assert.equal((await judge(`${CLEANUP} 31 -R o/r`, answer(pr(bad)))).allowed, false, JSON.stringify(bad));
+    }
+    seen.length = 0;
+    const unnamed = await judge(`${CLEANUP} 31`, answer(pr()));
+    assert.equal(unnamed.allowed, false);
+    assert.match(unnamed.reason, /name it with -R owner\/name$/);
+    assert.deepEqual(seen, [], 'GitHub is not asked');
+  }
+});
+
+test('#213: while away, a yes to one merge does not carry a merge-cleanup of another PR in the same command', () => {
+  const yes = [{ id: 1, question: 'Merge PR #5?', answer: 'Merge it', answeredBy: 'user' }];
+  assert.deepEqual(mergeAnswered('gh pr merge 5 -R o/r', {}, yes, { awayMerge: true }), { pr: 5, questionId: 1 });
+  assert.equal(mergeAnswered(`gh pr merge 5 -R o/r && ${CLEANUP} 6 -R o/r`, {}, yes, { awayMerge: true }), null);
+});
+
+test('#213: every change of away mode is handed to the running sessions, whose hook file holds the away time', () => {
+  const store = new Store(openDatabase(':memory:'));
+  const manager = refuseRealSignInStores(new SessionManager(parseConfig({ userName: 'Martin' }), store, () => {}));
+  const seen: boolean[] = [];
+  const live = (manager as unknown as { live: Map<string, unknown> }).live;
+  live.set('s', { awayChanged: () => seen.push(!!manager.away.current()) });
+  try {
+    manager.away.start(later(), ['merge']);
+    manager.away.end();
+    assert.deepEqual(seen, [true, false]);
+  } finally {
+    live.delete('s');
+    manager.away.stop();
+  }
 });

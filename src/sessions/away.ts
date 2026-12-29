@@ -12,6 +12,7 @@
 import type { Store } from '../store/store.ts';
 import { AWAY_KINDS, type AwayInfo, type AwayKind, type ServerEvent, type SessionInfo } from '../shared/protocol.ts';
 import { exercisedLine } from '../platform/exercised.ts';
+import { isMergeCleanup, runsMergeCleanup } from './sensitive.ts';
 
 /** The EXERCISED line of issue #148, once per run. */
 let unnamedHeldExercised = false;
@@ -19,6 +20,8 @@ let unnamedHeldExercised = false;
 let pinnedRecordExercised = false;
 /** The EXERCISED line of issue #264, once per run. */
 let notShipExercised = false;
+/** The EXERCISED line of issue #213, once per run. */
+let cleanupExercised = false;
 
 const KEY = 'away';
 /** How long a floor check may take (ask-martin's gate uses the same). */
@@ -58,7 +61,8 @@ export function promptAwayLine(s: Pick<SessionInfo, 'role'> | undefined, a: Away
 // ---------------------------------------------------------------- which command it is (pure)
 
 export type Parsed =
-  | { kind: 'merge'; pr: number; repo: string | null }
+  /** script: by agent-workflow's merge-cleanup, which merges with gh inside itself (issue #213). */
+  | { kind: 'merge'; pr: number; repo: string | null; script?: true }
   | { kind: 'devShip' }
   /**
    * shipLike: the dev ship pattern is somewhere in it, but not in a form away mode lets through (issue #408).
@@ -259,9 +263,40 @@ function parseMerge(w: string[]): Parsed {
   return { kind: 'merge', pr, repo: repo ?? linked };
 }
 
-/** Which kind of away-allowable command this is: one `gh pr merge <n>`, the project's dev ship, or other. */
+/** The form of merge-cleanup away mode reads (issue #213). */
+const CLEANUP_FORM = 'send merge-cleanup as one plain command, `python <path>/tools/lead/merge-cleanup <number> -R <owner/name>`, with the path written out';
+
+/**
+ * merge-cleanup's arguments (issue #213): the PR number, -R, and --accept-form, whose text changes nothing here: it
+ * lifts the script's own form refusals, never a floor, and is in the record with the command. Anything else is held.
+ */
+function parseCleanup(w: string[]): Parsed {
+  const other = (why: string): Parsed => ({ kind: 'other', why: `${why}; ${CLEANUP_FORM}` });
+  if (!/^python3?$/.test(w[0] ?? '') || !isMergeCleanup(w[1] ?? '')) return other('it does not start with python or python3 and the script');
+  let pr: number | null = null;
+  let repo: string | null = null;
+  for (let i = 2; i < w.length; i++) {
+    const a = w[i]!;
+    const eq = a.startsWith('--') ? a.indexOf('=') : -1;
+    const flag = eq > 0 ? a.slice(0, eq) : a;
+    if (flag === '-R' || flag === '--repo' || flag === '--accept-form') {
+      const value = eq > 0 ? a.slice(eq + 1) : w[++i];
+      if (value === undefined) return other(`${flag} has no value`);
+      if (flag === '--accept-form') continue;
+      if (!REPO.test(value)) return other(`the repository "${value}" is not owner/name`);
+      repo = value;
+    } else if (a.startsWith('-')) return other(`away mode does not let ${a} through`);
+    else if (pr !== null) return other('it names more than one pull request');
+    else if (/^\d+$/.test(a)) pr = Number(a);
+    else return other(`"${a}" is not a pull request number`);
+  }
+  return pr === null ? other('it names no pull request number') : { kind: 'merge', pr, repo, script: true };
+}
+
+/** Which kind of away-allowable command this is: one `gh pr merge <n>` or merge-cleanup, the project's dev ship, or other. */
 export function classify(command: string, devShipPattern?: string | null): Parsed {
   const w = words(command);
+  if (runsMergeCleanup(command)) return Array.isArray(w) ? parseCleanup(w) : { kind: 'other', why: `${w.why}; ${CLEANUP_FORM}` };
   if (/\bgh\s+pr\s+merge\b/.test(command)) {
     if (!Array.isArray(w)) return { kind: 'other', why: w.why };
     if (w[0] !== 'gh' || w[1] !== 'pr' || w[2] !== 'merge') return { kind: 'other', why: 'it is not a plain gh pr merge' };
@@ -353,7 +388,8 @@ export interface AwayDecision {
   /**
    * An allowed merge: the command that runs instead of the one sent, pinned to the PR whose floors were read and to
    * the head they were read at (issues #143, #144). Wherever the shell stands and whatever GH_REPO says, gh merges
-   * that PR, and only while its head is that commit.
+   * that PR, and only while its head is that commit. None for merge-cleanup (issue #213), which runs as sent: it takes
+   * no head, and pins its own merge to the one it checked.
    */
   command?: string;
 }
@@ -453,14 +489,14 @@ export async function decide(a: AwayInfo, userName: string, command: string, dev
   if (p.kind === 'devShip') {
     return { kind: 'devShip', allowed: true, reason: `Allowed by away mode: ${userName} allowed dev ship, and this is the project's dev ship command`, pr: null, repo: null, floors: [] };
   }
-  return mergeFloors(command, p.pr, p.repo, userName, viewPr);
+  return mergeFloors(command, p, userName, viewPr);
 }
 
 /**
  * A merge's floors, read from GitHub: allowed with what passed and the merge pinned to that PR and head (issues #143,
  * #144), or held with what failed. Fails closed.
  */
-async function mergeFloors(command: string, pr: number, repo: string | null, userName: string, viewPr: ViewPr): Promise<AwayDecision> {
+async function mergeFloors(command: string, { pr, repo, script }: Extract<Parsed, { kind: 'merge' }>, userName: string, viewPr: ViewPr): Promise<AwayDecision> {
   const where = { pr, repo };
   const held = (reason: string, floors: Floor[]): AwayDecision => ({ kind: 'merge', allowed: false, reason: `held for ${userName}: ${reason}`, ...where, floors });
   // A merge that names no repository is never read or run while away (issue #148; Martin, Ledung question #621, "a —
@@ -470,7 +506,7 @@ async function mergeFloors(command: string, pr: number, repo: string | null, use
       unnamedHeldExercised = true;
       exercisedLine('EXERCISED #148 an away merge that names no repository held without reading GitHub');
     }
-    const why = `the merge names no repository, so which PR #${pr} it is depends on the session's environment; name it with -R owner/name or the PR's link`;
+    const why = `the merge names no repository, so which PR #${pr} it is depends on the session's environment; name it with -R owner/name${script ? '' : " or the PR's link"}`;
     return held(why, [{ floor: 'named', ok: false, detail: why }]);
   }
   const view = await viewPr(pr, repo, PR_FLOOR_FIELDS);
@@ -481,10 +517,14 @@ async function mergeFloors(command: string, pr: number, repo: string | null, use
   const pin = pinOf(pr, repo, view.json);
   const unpinned = (why: string) => held(why, [...floors, { floor: 'pinned', ok: false, detail: why }]);
   if ('why' in pin) return unpinned(pin.why);
-  const run = pinnedMerge(command, pin);
+  const run: { command?: string } | { why: string } = script ? {} : pinnedMerge(command, pin);
   if ('why' in run) return unpinned(run.why);
+  if (script && !cleanupExercised) {
+    cleanupExercised = true;
+    exercisedLine('EXERCISED #213 a merge-cleanup command passed away mode\'s merge floors and is logged as a merge');
+  }
   // The record names the repository GitHub's link gives, the one the pinned merge runs in (issue #149).
-  return { kind: 'merge', allowed: true, reason: `Allowed by away mode: PR #${pr} ${floors.map((f) => f.detail).join(', ')}`, pr, repo: linkRepo(pin.url), floors, command: run.command };
+  return { kind: 'merge', allowed: true, reason: `Allowed by away mode: PR #${pr} ${floors.map((f) => f.detail).join(', ')}`, pr, repo: linkRepo(pin.url), floors, ...run };
 }
 
 /**
@@ -493,12 +533,12 @@ async function mergeFloors(command: string, pr: number, repo: string | null, use
  * Null: not a merge, nothing to check. A merge away mode can't read is held: a floor fails closed.
  */
 export async function orderedMergeFloors(userName: string, command: string, viewPr: ViewPr): Promise<AwayDecision | null> {
-  if (!/\bgh\s+pr\s+merge\b/.test(command)) return null;
+  if (!/\bgh\s+pr\s+merge\b/.test(command) && !runsMergeCleanup(command)) return null;
   const p = classify(command);
   if (p.kind !== 'merge') {
     return { kind: 'merge', allowed: false, reason: `held for ${userName}: away mode can't check this merge's floors: ${('why' in p && p.why) || 'it is not a plain gh pr merge'}`, pr: null, repo: null, floors: [] };
   }
-  return mergeFloors(command, p.pr, p.repo, userName, viewPr);
+  return mergeFloors(command, p, userName, viewPr);
 }
 
 /**

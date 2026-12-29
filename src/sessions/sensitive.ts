@@ -112,6 +112,8 @@ export interface MatchOptions {
    * issue #844): worked out there, it would be a folder that isn't Ledung's. Left out: this process's own.
    */
   dataFolder?: { dir: string; home: string };
+  /** The person is away: agent-workflow's merge-cleanup command counts as sensitive too, being a merge (issue #213). */
+  awayMerge?: boolean;
 }
 
 /**
@@ -150,6 +152,7 @@ export function matchSensitive(
       const re = new RegExp(p, 'i');
       if (read.lines.some((l) => re.test(l))) return { rule: suggestionName(p, 'command') ?? `command matches /${p}/` };
     }
+    if (options.awayMerge && mergesByCleanup(read)) return { rule: MERGE_CLEANUP_RULE };
     // The files a command names meet the path patterns too, as a file tool's path does (Project-Ledung#473):
     // a shell reads a file as well as the Read tool. A word that reads as code is not a file here (#278).
     for (const file of read.paths) {
@@ -424,6 +427,45 @@ function keepSubstitutions(body: string): string {
   return out;
 }
 
+// --- agent-workflow's merge-cleanup (issue #213) -------------------------------------------------------
+// `python <agent-workflow>/tools/lead/merge-cleanup <pr> -R <owner/name>` runs `gh pr merge` inside itself, which no
+// pattern sees. While the person is away it is a merge like any other; while they are here it runs as it did (Martin,
+// 2026-12-29, Ledung question #3549: "a — Log it and check it, but don't ask"), so it is on no list.
+
+/** The rule named for a merge-cleanup command while the person is away. */
+export const MERGE_CLEANUP_RULE = 'a merge, by merge-cleanup, in away mode';
+
+const CLEANUP_PATH = String.raw`(?:[^\s;&|()<>"']*[\\/])?tools[\\/]+lead[\\/]+merge-cleanup`;
+/**
+ * The script being run: by Python (its options before it, but not `-m x` or `-c x`, which run something else), or by
+ * itself where a command starts. A path with spaces is an empty pair of quotes here (blankUnrun).
+ */
+const CLEANUP_RUN = new RegExp(
+  String.raw`(?:(?:^|[\s;&|()\x60"'=\\/])(?:python[\d.]*|py)(?:\.exe)?["']?(?:\s+(?:-[WX]\s+\S+|-(?![WX]\s)\S+))*\s+`
+  + String.raw`|(?:^|[;&|(\x60]|-c\s+["'])\s*(?:(?:\w+=\S*|env|exec|nohup|time|command|sudo|then|do|else|xargs)\s+)*)`
+  + String.raw`["']?(?:(${CLEANUP_PATH})(?![\w.-])|(?<=["'])["'])["']?`, 'gi');
+const CLEANUP_FILE = /(?:^|[\\/])tools[\\/]+lead[\\/]+merge-cleanup$/i;
+
+/**
+ * Whether the arguments after the script say --dry-run, which merges nothing. Only a plain word of this very command
+ * counts: not one after an operator or redirect, nor where a quote or backslash could make it part of another word.
+ */
+const dryRun = (after: string) => {
+  const args = after.replace(/''|""/g, '').split(/[;&|<>()`]/)[0]!;
+  return !/['"\\]/.test(args) && /\s--dry-run(?=\s|$)/.test(args);
+};
+
+function mergesByCleanup(read: ReadCommand): boolean {
+  const spaced = read.paths.some((p) => /\s/.test(p) && CLEANUP_FILE.test(p));
+  return read.lines.some((l) => [...l.matchAll(CLEANUP_RUN)].some((m) => (m[1] || spaced) && !dryRun(l.slice(m.index + m[0].length))));
+}
+
+/** The file is agent-workflow's merge-cleanup, wherever its clone is. */
+export const isMergeCleanup = (file: string): boolean => CLEANUP_FILE.test(file);
+
+/** Whether a Bash command runs merge-cleanup, other than as a dry run, anywhere in what it runs. */
+export const runsMergeCleanup = (command: string): boolean => mergesByCleanup(readBash(command));
+
 // --- A merge Martin already said yes to (decided 2026-10-13) ------------------------------------------
 // agent-manager's gate let a merge through when the owner had said "merge #N" in the lead pane; Ledung
 // asked twice, once as the manager's question and again as the merge's prompt (6 of 40 on 2026-10-13).
@@ -440,13 +482,14 @@ export function mergeAnswered(
   command: string,
   rules: Partial<SensitiveRules>,
   questions: { id: number; question: string; answer: string | null; answeredBy: string | null; typed?: boolean }[],
+  options: MatchOptions = {},
 ): { pr: number; questionId: number } | null {
   const { segments, merges } = mergeSegments(command);
   const hits = merges.filter((m): m is RegExpExecArray => !!m);
   if (hits.length !== 1) return null;
   // Everything else in the command must be harmless on its own (a second merge, a push, a ship: asked).
   for (const [k, s] of segments.entries()) {
-    if (!merges[k] && (matchSensitive('Bash', { command: s }, rules) || /\bgh\s+(?:pr\s+merge|api\b.*\/merge)\b/i.test(s))) return null;
+    if (!merges[k] && (matchSensitive('Bash', { command: s }, rules, [], options) || /\bgh\s+(?:pr\s+merge|api\b.*\/merge)\b/i.test(s))) return null;
   }
   const pr = Number(hits[0]![1]);
   const names = new RegExp(`(?:#|PR\\s+|pull/)${pr}\\b`, 'i');
