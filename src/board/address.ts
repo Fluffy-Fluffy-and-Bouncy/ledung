@@ -168,7 +168,6 @@ function endsPath(text: string, start: number, length: number): boolean {
 }
 
 type OutgoingRules = { commandPatterns: string[]; pathPatterns: string[] };
-let exercised903 = false;
 
 /**
  * The project's sensitive patterns applied to a post or a text file's content (decision 6): path patterns against
@@ -197,12 +196,7 @@ function sensitiveIn(text: string, rules: OutgoingRules, code: boolean): string 
     const hit = words.find(({ shown, at, word }) => {
       const bare = word.replace(/[.:!?]+$/, '');
       if (!re.test(bare) && !re.test(word)) return false;
-      if (!code || !readsProperty(bare, re) || endsPath(text, at, shown.length)) return true;
-      if (!exercised903) {
-        exercised903 = true;
-        exercisedLine('EXERCISED #903 a property read in outgoing text not taken for a key file');
-      }
-      return false;
+      return !code || !readsProperty(bare, re) || endsPath(text, at, shown.length);
     });
     if (hit) return `"${hit.shown}" matches the sensitive path pattern /${p}/`;
   }
