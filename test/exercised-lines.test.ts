@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { parseConfig } from '../src/config.ts';
-import { EXERCISED_FILE, exercisedReport } from '../src/platform/exercised.ts';
+import * as trace from '../src/platform/exercised.ts';
 import { rulePath } from '../src/sessions/boundary.ts';
 import { SessionManager } from '../src/sessions/manager.ts';
 import { unaskedTool } from '../src/sessions/session.ts';
@@ -15,6 +15,9 @@ import { openDatabase } from '../src/store/database.ts';
 import { Store } from '../src/store/store.ts';
 import { refuseRealSignInStores } from './signin-stores.ts';
 import { removeTemp } from './temp.ts';
+
+// By name, not in the import, so without the tool each test fails for itself (the revert check).
+const { EXERCISED_FILE, exercisedReport } = trace;
 
 // This file's own data folder: never the real Ledung's.
 const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'ledung-exercised-')));
