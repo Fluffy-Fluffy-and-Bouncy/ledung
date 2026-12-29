@@ -112,8 +112,6 @@ import { folderFs, unanswered } from '../platform/folder-fs.ts';
 let staleToolsExercised = false;
 /** A Vibe session on Windows ran behind its walls, logged once per Ledung run (issue #848). */
 let vibeWindowsExercised = false;
-/** And one on a Mac, by the real paths of its folders. */
-let vibeMacExercised = false;
 /** The EXERCISED line of issue #369, once per run. */
 let sourcesExercised = false;
 /** The EXERCISED line of issue #405, once per run. */
@@ -2182,10 +2180,6 @@ export class Session {
       await checkVibeWalls({ profileFile: this.acpFile('walls.sb'), canary: canaryFile(userDataDir()), secrets: found.paths.slice(0, 5), folder: vibeFolder(home), programs: [process.execPath, program], outside: os.homedir(), closed: [...writes.closed, ...writes.sealed.map((d) => path.join(d, '.ledung-start-check'))], hookCommand, env: vibeEnv(home, this.acpCommandsHome(), this.hookStateFile()), cwd: this.runner.cwd });
     } catch (e) {
       throw new Error(`Ledung could not put up what keeps this ${agent.name} session in bounds (${(e as Error).message}), so the session did not start.`);
-    }
-    if (!vibeMacExercised) {
-      vibeMacExercised = true;
-      exercisedLine(`EXERCISED Project-Ledung#508 a ${agent.name} session's folders were looked up once and opened by their real paths`);
     }
     if (!this.resume) this.record('event', { text: VIBE_WALLS_NOTE });
     this.acpGitHistory(agent, { wall: (c, a) => walled(this.acpFile('walls.sb'), c, a), git: 'git', env: vibeEnv(home, this.acpCommandsHome(), null), files: found.paths });
