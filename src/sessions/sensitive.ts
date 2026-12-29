@@ -482,6 +482,7 @@ const SAYS_MERGE = /\bmerge/i;
  * The question whose answer from the user lets this command merge, if any: the command merges exactly one
  * PR (`gh pr merge N`) and runs nothing else that is sensitive, and the user answered one of the manager's
  * questions about #N with a yes to merging it. Null when anything is unclear: then it is asked as before.
+ * Never given a review or other sign-off: acceptedMergeReview (merge-review.ts) reads those (issue #192).
  */
 export function mergeAnswered(
   command: string,
@@ -489,14 +490,8 @@ export function mergeAnswered(
   questions: { id: number; question: string; answer: string | null; answeredBy: string | null; typed?: boolean }[],
   options: MatchOptions = {},
 ): { pr: number; questionId: number } | null {
-  const { segments, merges } = mergeSegments(command);
-  const hits = merges.filter((m): m is RegExpExecArray => !!m);
-  if (hits.length !== 1) return null;
-  // Everything else in the command must be harmless on its own (a second merge, a push, a ship: asked).
-  for (const [k, s] of segments.entries()) {
-    if (!merges[k] && (matchSensitive('Bash', { command: s }, rules, [], options) || /\bgh\s+(?:pr\s+merge|api\b.*\/merge)\b/i.test(s))) return null;
-  }
-  const pr = Number(hits[0]![1]);
+  const pr = onlyMerge(command, rules, options);
+  if (pr === null) return null;
   const names = new RegExp(`(?:#|PR\\s+|pull/)${pr}\\b`, 'i');
   // Typed text (no question around it) counts only where "merge" and the PR stand together, in one line:
   // "merge #45", "#45: merge it", "Q54, merge" does not name a PR and so doesn't count.
@@ -505,6 +500,18 @@ export function mergeAnswered(
     && (x.typed ? x.answer.split('\n').some((line) => together.test(line) && !HOLDS_BACK.test(line))
       : names.test(x.question) && SAYS_MERGE.test(x.answer) && !HOLDS_BACK.test(x.answer.replace(/\(recommended\)/i, ''))));
   return q ? { pr, questionId: q.id } : null;
+}
+
+/** The PR a command merges when it merges exactly one (`gh pr merge N`) and runs nothing else that is sensitive; else null. */
+export function onlyMerge(command: string, rules: Partial<SensitiveRules>, options: MatchOptions = {}): number | null {
+  const { segments, merges } = mergeSegments(command);
+  const hits = merges.filter((m): m is RegExpExecArray => !!m);
+  if (hits.length !== 1) return null;
+  // Everything else in the command must be harmless on its own (a second merge, a push, a ship: asked).
+  for (const [k, s] of segments.entries()) {
+    if (!merges[k] && (matchSensitive('Bash', { command: s }, rules, [], options) || /\bgh\s+(?:pr\s+merge|api\b.*\/merge)\b/i.test(s))) return null;
+  }
+  return Number(hits[0]![1]);
 }
 
 /** A command's simple commands as they run, and for each the plain `gh pr merge N` it is, if any. */

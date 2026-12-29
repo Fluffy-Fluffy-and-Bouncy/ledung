@@ -40,14 +40,16 @@ import {
   buildDelivery, CLEAR_NOTE_SOURCE, COMPACT_ALERT_MINUTES, compactCommand, compactRequester, isClear, isCompact, isRestart, parseClear, promptContextLine,
   newProjectMode, type CompactOutcome, type Management, type ShotInput,
 } from './management.ts';
-import { matchSensitive, mergeAnswered, pinMergeRepo, routePermission, runsMergeCleanup, sensitiveHookOutput, type MatchOptions, type SensitiveRules } from './sensitive.ts';
+import { matchSensitive, mergeAnswered, onlyMerge, pinMergeRepo, routePermission, runsMergeCleanup, sensitiveHookOutput, type MatchOptions, type SensitiveRules } from './sensitive.ts';
 import { promptTimeLine } from './elapsed.ts';
 import { settingsAction, wordsFor, type Word } from './word.ts';
 import { promptAwayLine, classify, CLASSIFIER_REFUSED, decide as awayDecide, KIND_NAMES, mergeWithoutReview, FLOOR_TIMEOUT_MS, formatLog, orderedMergeFloors, type Away, type AwayDecision, type Floor, type ViewPr } from './away.ts';
 import type { AwayInfo } from '../shared/protocol.ts';
-import { deskQuestion, keepsItsShape, questionText, type QuestionDetails, type RefusalDetails } from '../shared/questions.ts';
+import { deskQuestion, keepsItsShape, questionText, signsOff, type QuestionDetails, type RefusalDetails } from '../shared/questions.ts';
 import { CODEX_ACCOUNT, compactionUsage, contextAfterCompact, usageAccount, UsageRecorder, type SessionFacts } from '../usage/recorder.ts';
 import { findTickets } from '../usage/links.ts';
+import { acceptedMergeReview } from './merge-review.ts';
+import { isPullRequest } from './merge-record.ts';
 import { projectRepo, type PullRequestPoller } from './pr-poll.ts';
 import { helperTools, type HelperHandlers } from './helper-tools.ts';
 import { helperInstructions, helperSkillAllowed, MODE_WORDS } from './helper.ts';
@@ -126,6 +128,8 @@ let kindDroppedExercised = false;
 let byHandExercised = false;
 /** The EXERCISED line of issue #150, once per run. */
 let subagentGrantExercised = false;
+/** The EXERCISED line of issue #192, once per run. */
+let reviewMergeExercised = false;
 /** A merge by GitHub's CLI (sensitive-suggestions.ts): a Codex manager's is never judged (#606). */
 const MERGE_RE = new RegExp(MERGE_PATTERN);
 /** The stale-tools note for a Codex worker (#606): Codex takes tools only when a thread starts, so a resume can't help. */
@@ -1072,11 +1076,14 @@ export class Session {
    * A manager's `gh pr merge N` that the user already said yes to, as an answer to one of its own questions
    * about #N in the last two days: allowed without asking again, recorded with the question (decided
    * 2026-10-13; agent-manager's gate did the same with the owner's word in the lead pane). Not a subagent's call
-   * (issue #150). Only a merge in the project's own repository (Project-Ledung#475, pinMergeRepo). Null: as before.
+   * (issue #150). An "Accepted." on a review that asks for that merge counts too (issue #192, acceptedMergeReview).
+   * Only a merge in the project's own repository (Project-Ledung#475, pinMergeRepo). Null: as before.
    */
   private async mergeOnAnswer(toolName: string, input: Record<string, unknown>, toolUseId: string | undefined, agentId: unknown, fixed = false): Promise<Record<string, unknown> | null> {
     if (toolName !== 'Bash' || typeof input.command !== 'string') return null;
     if (this.store.getSession(this.id)?.role !== 'manager') return null;
+    const pr = onlyMerge(input.command, this.sensitiveRules, this.matchOptions);
+    if (pr === null) return null;
     const since = Date.now() - 2 * 24 * 3600 * 1000;
     // Only this session's answers and typed words since then, read by a query with those conditions (issue #232).
     // A withdrawn question has no answer and no answerer, so the answered ones are all mergeAnswered can use.
@@ -1092,21 +1099,31 @@ export class Session {
     const typed = this.store.userMessagesSince(this.id, since)
       .filter((m) => !m.data.from && m.data.here === true && typeof m.data.text === 'string')
       .map((m, k) => ({ id: -(k + 1), question: m.data.text as string, answer: m.data.text as string, answeredBy: 'user', typed: true, at: m.at }));
-    const hit = mergeAnswered(input.command, this.sensitiveRules, [...own, ...typed], this.matchOptions);
-    if (!hit || subagentCall(agentId, 'merge on an answer')) return null;
+    // A sign-off is read by what it was asked, never by a "merge" in its answer: "Changes needed: the merge button is
+    // off" said yes to a merge, and so did a request's answer that quotes its own title (issue #192).
+    const hit = mergeAnswered(input.command, this.sensitiveRules, [...own.filter((q) => !signsOff(q.details)), ...typed], this.matchOptions);
+    const reviews = hit ? [] : own.filter((q) => signsOff(q.details));
+    if (!hit && !reviews.length) return null;
     // The word names a PR of this project: the merge must be in its repository, read from its git remote.
     const state = await Promise.resolve(this.runner.gitState?.()).catch(() => null);
+    const repo = state ? projectRepo(state) : null;
+    const review = !hit && repo ? await acceptedMergeReview(reviews, pr, repo, (n) => isPullRequest(this.runner, repo, n)) : null;
+    if ((!hit && !review) || subagentCall(agentId, 'merge on an answer')) return null;
     const shellAt = toolUseId ? this.shellFolders.get(toolUseId) : undefined;
     const inProject = shellAt !== undefined && (await shellFolderInside(this.runner.cwd, shellAt)) !== null;
-    const command = pinMergeRepo(input.command, state ? projectRepo(state) : null, inProject);
+    const command = pinMergeRepo(input.command, repo, inProject);
     if (command === null) return null;
     // An agent that runs only what it asked (Codex, #604) is told the pinned form, before anything is recorded as allowed.
     if (fixed && command !== input.command) return pinnedOnly(command);
-    const said = hit.questionId < 0
+    if (review && !reviewMergeExercised) {
+      reviewMergeExercised = true;
+      exercisedLine('EXERCISED #192 a merge let through on an Accepted merge review');
+    }
+    const said = !hit ? `by accepting review #${review!.id}` : hit.questionId < 0
       ? `in what they typed at ${new Date(typed[-hit.questionId - 1]!.at).toLocaleTimeString()}`
       : `in their answer to question #${hit.questionId}`;
-    const why = `${this.userName} said yes to merging #${hit.pr} ${said}`;
-    this.record('event', { text: `Merge of #${hit.pr} allowed: ${why}.` });
+    const why = `${this.userName} said yes to merging #${pr} ${said}`;
+    this.record('event', { text: `Merge of #${pr} allowed: ${why}.` });
     this.allowedBy.answered(toolUseId, why);
     // A merge that named no repository runs pinned to the project's (pinMergeRepo).
     const pinned = command === input.command ? {} : { updatedInput: { ...input, command } };
