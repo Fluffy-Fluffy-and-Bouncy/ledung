@@ -32,6 +32,7 @@ import { FETCH_IDLE_MS, FetchRefused, LinkedFileError, type FetchResult, type Li
 import type { LinkedOutbox, StreamOffer } from '../remote/linked-outbox.ts';
 import { linkedKindLabel, type OutgoingStream } from '../remote/stream-kinds.ts';
 import { exercisedLine } from '../platform/exercised.ts';
+import type { ChecksResult } from './pr-poll.ts';
 import { MAX_ATTACHMENTS, sizeLabel, TEXT_INLINE_CHARS, type OutgoingFile } from '../board/attachments.ts';
 import type { RelayAdminView, RelayInviteInfo } from '../shared/protocol.ts';
 import type { ComputerInfo } from '../shared/computers.ts';
@@ -421,6 +422,35 @@ export class Management {
       ? `${who} never began its work: Ledung gave it its first message twice, and ${what.why}. Nothing runs in it now. Send it its task again with send_message, or stop it and start another.`
       : `${who} has not said a word in the ${what.minutes} minutes since its first message. It is still in that turn and may only be slow, so Ledung did not send the message again. ` +
         'Look again with read_session in a while; if it still says nothing, stop it and start another.');
+  }
+
+  /**
+   * The checks of a session's pull request finished (#39): its manager is told, and the session too when it waits between
+   * turns, so neither polls GitHub for it. Once per commit and result for each: the inbox keeps what was told, so two
+   * sessions on one branch, a rerun or a restart don't repeat it. A session that runs a block of a workflow run gets it
+   * with its next message instead of being woken: its last reply is that block's report, which another would replace.
+   */
+  onChecksFinished(sessionId: string, c: ChecksResult): void {
+    const session = this.store.getSession(sessionId);
+    if (!session) return;
+    const source = `${CHECKS_SOURCE}:${c.url}@${c.sha}:${c.result}`;
+    const told = (id: string) => this.store.hadInbox(id, source) || this.store.hadInbox(id, quiet(source));
+    const text = checksText(c);
+    const manager = this.managerOf(sessionId);
+    if (manager && !told(manager.id)) {
+      this.tell(manager.id, source, `Ledung: ${text} It is the pull request of session "${session.title}" (${sessionId}).`);
+      this.noteChecksTold();
+    }
+    if (session.status !== 'idle' || told(sessionId)) return;
+    if (session.runBlock && manager) this.store.addInbox(sessionId, quiet(source), `Ledung: ${text}`);
+    else this.tell(sessionId, source, `Ledung: ${text}${manager ? ' Your manager is told too.' : ''}`);
+    this.noteChecksTold();
+  }
+
+  private noteChecksTold(): void {
+    if (checksExercised) return;
+    checksExercised = true;
+    exercisedLine('EXERCISED #39 a pull request\'s finished checks were told');
   }
 
   /** A session has waited for a free place for a while (step 6). */
@@ -2310,6 +2340,19 @@ function projectConfig(args: Omit<ProjectArgs, 'folder'>, folder: string): Proje
 export const CLEAR_SOURCE = 'clear';
 /** A session's "finished a turn" note for its manager ("turn-note:<session>"); a newer one replaces a waiting one. */
 export const TURN_NOTE_SOURCE = 'turn-note';
+/** "pr-checks:<pull request url>@<commit>:<result>": told once per commit and result (#39). */
+export const CHECKS_SOURCE = 'pr-checks';
+let checksExercised = false;
+const CHECK_NAMES_MAX = 10;
+
+/** "PR #7: checks failed (build, test)." Check names come from GitHub, so each is one short line and only some are listed. */
+export function checksText(c: ChecksResult): string {
+  if (c.result === 'passing') return `PR #${c.number}: checks passed.`;
+  const names = c.failed.slice(0, CHECK_NAMES_MAX).map((n) => short(oneLine(n), 80));
+  if (c.failed.length > names.length) names.push(`${c.failed.length - names.length} more`);
+  const running = c.running ? ` ${c.running} more still ${c.running === 1 ? 'runs' : 'run'}.` : '';
+  return `PR #${c.number}: checks failed${names.length ? ` (${names.join(', ')})` : ''}.${running}`;
+}
 /** The note delivered after a clear; dropped with the clear when it is cancelled. */
 export const CLEAR_NOTE_SOURCE = 'clear-note';
 /** The countdown before a clear, during which the user can cancel it. Never shorter than the minimum. */

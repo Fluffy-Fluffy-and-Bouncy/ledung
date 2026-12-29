@@ -474,6 +474,8 @@ export class SessionManager {
     });
     this.pullRequests = new PullRequestPoller({
       show: (id, pr) => this.live.get(id)?.showPullRequest(pr),
+      stored: (id) => this.store.getSession(id)?.pr ?? null,
+      onChecks: (id, result) => this.management.onChecksFinished(id, result),
       onBudget: (github) => this.publish({ type: 'github', github }),
       enterpriseHosts: () => this.config.githubHosts,
     });

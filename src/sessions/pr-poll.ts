@@ -109,7 +109,9 @@ export function prTarget(state: GitState, enterpriseHosts: readonly string[] = [
   return { ...repo, branch, remoteBranch, sha };
 }
 
-const PR_NODES = `nodes{number title state isDraft url headRepositoryOwner{login} commits(last:1){nodes{commit{statusCheckRollup{state}}}}}`;
+/** The head commit and its single checks, for the message when they finish (#39). GraphQL merges it with the `commits` before it. */
+const HEAD_CHECKS = 'commits(last:1){nodes{commit{oid statusCheckRollup{contexts(first:100){nodes{... on CheckRun{name status conclusion} ... on StatusContext{context state}}}}}}}';
+const PR_NODES = `nodes{number title state isDraft url headRepositoryOwner{login} commits(last:1){nodes{commit{statusCheckRollup{state}}}} ${HEAD_CHECKS}}`;
 
 /**
  * One query for the branches of one repo: per branch the ref's own pull requests (which also finds one from
@@ -140,6 +142,29 @@ function toInfo(pr: any): PullRequestInfo | null {
   };
 }
 
+/** A pull request's head commit and, by name, its checks that failed and how many still run (#39). */
+export interface HeadChecks { sha: string; failed: string[]; running: number }
+
+/** A pull request whose checks have a result, for the message to its session's manager (#39). */
+export interface ChecksResult extends HeadChecks { number: number; url: string; result: 'passing' | 'failing' }
+
+/** Conclusions of a check run that GitHub's rollup counts as a failure. */
+const FAILED = new Set(['FAILURE', 'ERROR', 'TIMED_OUT', 'CANCELLED', 'ACTION_REQUIRED', 'STARTUP_FAILURE']);
+
+function toHead(pr: any): HeadChecks | null {
+  const commit = pr?.commits?.nodes?.[0]?.commit;
+  if (typeof commit?.oid !== 'string' || !commit.oid) return null;
+  const failed = new Set<string>();
+  let running = 0;
+  for (const c of commit.statusCheckRollup?.contexts?.nodes ?? []) {
+    // A check run has a name, a status and a conclusion; a commit status a context and a state.
+    const run = typeof c?.name === 'string';
+    if (FAILED.has(run ? c.conclusion : c?.state)) failed.add(String(run ? c.name : c.context));
+    else if (run ? c.status !== 'COMPLETED' : ['PENDING', 'EXPECTED'].includes(c?.state)) running++;
+  }
+  return { sha: commit.oid, failed: [...failed], running };
+}
+
 /** An open pull request first, else the most recently updated one. */
 function pick(nodes: any[]): any {
   return nodes.find((n) => n?.state === 'OPEN') ?? nodes[0] ?? null;
@@ -147,9 +172,9 @@ function pick(nodes: any[]): any {
 
 /**
  * Reads a batchQuery answer: per branch its pull request (null: none), or null for all when the answer
- * is unusable; the budget it reports; and whether GitHub refused it for the rate limit.
+ * is unusable; with them each one's head commit and checks; the budget it reports; and whether GitHub refused it for the rate limit.
  */
-export function parseBatch(stdout: string, owner: string, count: number): { prs: (PullRequestInfo | null)[] | null; reading: Reading | null; rateLimited: boolean } {
+export function parseBatch(stdout: string, owner: string, count: number): { prs: (PullRequestInfo | null)[] | null; heads?: (HeadChecks | null)[]; reading: Reading | null; rateLimited: boolean } {
   let body: any;
   try {
     body = JSON.parse(stdout);
@@ -163,14 +188,14 @@ export function parseBatch(stdout: string, owner: string, count: number): { prs:
     ? { remaining: rl.remaining, limit: rl.limit, resetAt: Date.parse(rl.resetAt) || 0 } : null;
   const repo = body?.data?.repository;
   if (body?.data === undefined || rateLimited) return { prs: null, reading, rateLimited };
-  const prs = Array.from({ length: count }, (_, i) => {
+  const found = Array.from({ length: count }, (_, i) => {
     if (!repo) return null;
     const own = pick(repo[`r${i}`]?.associatedPullRequests?.nodes ?? []);
     // By name, only this repo owner's branch: another person's fork can have a branch of the same name.
     const byName = pick((repo[`h${i}`]?.nodes ?? []).filter((n: any) => String(n?.headRepositoryOwner?.login ?? '').toLowerCase() === owner.toLowerCase()));
-    return toInfo(own ?? byName);
+    return own ?? byName;
   });
-  return { prs, reading, rateLimited };
+  return { prs: found.map(toInfo), heads: found.map(toHead), reading, rateLimited };
 }
 
 /** `gh api rate_limit` (free: it counts against no budget): the GraphQL reading in it. */
@@ -206,6 +231,8 @@ interface Watched {
   branch: string | null;
   /** Its pull request was merged or closed for this key: not asked about again until the key changes. */
   done: boolean;
+  /** What the last look found, to see checks finish (#39); null: not looked yet. `pr` null: the branch had none. */
+  last: { branch: string | null; pr: Pick<PullRequestInfo, 'url' | 'checks'> | null; sha: string | null } | null;
 }
 
 interface Budget { scope: string; host: string; rest: Reading | null; graphql: Reading | null }
@@ -213,6 +240,10 @@ interface Budget { scope: string; host: string; rest: Reading | null; graphql: R
 export interface PullRequestPollerOptions {
   /** Shows a session's pull request (null: none); the session ignores an unchanged one. */
   show: (id: string, pr: PullRequestInfo | null) => void;
+  /** The pull request stored for a session before its first look: checks that finished over a restart are still told (#39). */
+  stored?: (id: string) => PullRequestInfo | null;
+  /** A session's pull request got a result for its checks (#39); the receiver tells each commit and result once. */
+  onChecks?: (id: string, result: ChecksResult) => void;
   /** The budgets changed. */
   onBudget: (budgets: GitHubBudget[]) => void;
   /** The GitHub Enterprise hosts the config names (githubHosts), read each round; github.com is always polled. */
@@ -252,7 +283,7 @@ export class PullRequestPoller {
   watch(id: string, source: PrSource): void {
     const w = this.watched.get(id);
     if (w) w.source = source;
-    else this.watched.set(id, { source, key: null, branch: null, done: false });
+    else this.watched.set(id, { source, key: null, branch: null, done: false, last: null });
     this.wanted.add(id);
     if (!this.cancelSoon) this.cancelSoon = this.schedule(() => {
       this.cancelSoon = null;
@@ -313,6 +344,25 @@ export class PullRequestPoller {
     return this.running;
   }
 
+  /**
+   * The result to tell when this look finds the checks finished and the last one didn't (#39). Checks quicker than the
+   * poll are never seen running, so a new commit or pull request on the branch the session was already on counts too. A
+   * branch it has only just switched to does not: that result was there before it came.
+   */
+  private checksResult(id: string, w: Watched, pr: PullRequestInfo | null, head: HeadChecks | null): ChecksResult | null {
+    const last = w.last;
+    w.last = { branch: w.branch, pr, sha: head?.sha ?? null };
+    if (!pr || !head || (pr.state !== 'open' && pr.state !== 'draft') || (pr.checks !== 'passing' && pr.checks !== 'failing')) return null;
+    if (last) {
+      if (last.branch !== w.branch) return null;
+      if (last.pr?.url === pr.url && last.sha === head.sha && last.pr.checks === pr.checks) return null;
+    } else {
+      const stored = this.opts.stored?.(id);
+      if (stored?.url !== pr.url || stored.checks === pr.checks) return null;
+    }
+    return { ...head, number: pr.number, url: pr.url, result: pr.checks };
+  }
+
   private async round(kind: 'soon' | 'all'): Promise<void> {
     const ids = kind === 'all' ? [...this.watched.keys()] : [...this.wanted].filter((id) => this.watched.has(id));
     for (const id of ids) this.wanted.delete(id);
@@ -325,6 +375,8 @@ export class PullRequestPoller {
       if (this.watched.get(id) !== w) return;
       const t = state ? prTarget(state, this.opts.enterpriseHosts?.() ?? []) : { skip: 'detached' as const, branch: null };
       if ('skip' in t) {
+        // Git not answering says nothing about the branch.
+        if (state) w.last = { branch: t.branch, pr: null, sha: null };
         // A remote branch deleted after the merge (and pruned) leaves the same local branch: keep what is shown.
         const pruned = t.branch !== null && t.branch === w.branch && w.done;
         if (!pruned) {
@@ -386,7 +438,9 @@ export class PullRequestPoller {
           const w = this.watched.get(id);
           if (!w) continue;
           w.done = pr?.state === 'merged' || pr?.state === 'closed';
+          const result = this.checksResult(id, w, pr, parsed.heads?.[i] ?? null);
           this.opts.show(id, pr);
+          if (result) this.opts.onChecks?.(id, result);
         }
       });
     }
