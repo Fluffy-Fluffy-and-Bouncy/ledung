@@ -9,6 +9,11 @@ together, are in [CHANGELOG.md](CHANGELOG.md). Online: https://projectledung.com
 ([docs/changes/README.md](docs/changes/README.md)); `npm run publish:dev` and `npm run publish:public` fold them in
 here under the version they publish, and push the result to main.
 
+## v8.16 — 2026-12-29 01:54 CET
+- A manager can always read its own project's sensitive list and dev ship command pattern, without the settings tools switched on; changing them stays yours (#311, #263)
+- When the dev ship command a project's workflow documents doesn't match its Dev ship command pattern, the sidebar, the project's settings and its manager say so when the manager starts (#263)
+- Away mode says when a command is held because it is not the project's dev ship command, and shows the pattern; "more than one plain command" is said only of chained or redirected ones (#264)
+
 ## v8.15 — 2026-12-28 23:44 CET
 - Copy buttons work in a linked computer's tab, in a browser and in the desktop app; update the computer you look from (#872)
 - A Copy button whose copy is refused says "Couldn't copy" instead of nothing or Copied (#872)
