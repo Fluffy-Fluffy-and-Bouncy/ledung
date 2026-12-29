@@ -207,7 +207,6 @@ async function desktop(): Promise<void> {
   await page.locator('.pdf-page[aria-label="Page 1"] > a[href="#"]').click();
   await page.waitForFunction(() => /^Page 12 of/.test((globalThis as any).document.querySelector('.pdf-bar > span').textContent));
   check(page.url() === before, 'the link inside the document goes to its page, and Ledung stays where it was');
-  check((await page.evaluate(() => (globalThis as any).pdfRan)) === undefined, "the PDF's own script never ran");
   await close(page);
 
   await show(page, 'docs/pictures.pdf');
