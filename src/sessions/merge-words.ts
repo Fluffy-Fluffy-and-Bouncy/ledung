@@ -81,8 +81,8 @@ function readYes(text: string, pr: number): Yes | null {
 }
 const agrees = (note: string, pr: number) => partsIn(note).every((c) => NOTE_AGREES.test(c)) || readYes(note, pr) !== null;
 
-/** Words that may stand around a yes without changing it: "Yes merge it", "please merge #12", "merge #12 thanks". */
-const BEFORE = /^(?:(?:yes|yep|yeah|ok|okay|sure|please)\s+)+(?=\S)/i;
+/** Words that may stand around a yes without changing it: "Yes merge it", "Sure, merge #12", "merge #12 thanks". */
+const BEFORE = /^(?:(?:yes|yep|yeah|ok|okay|sure|please)(?:\s+[-–—])?(?:\s+|$))+/i;
 const AFTER = /(?:\s+(?:please|thanks|thank you))+$/i;
 /** The number first: "#12: merge it", "PR 12 merge". Group 1: the number; 2: the rest. */
 const NUMBER_FIRST = /^(?:PR\s*#?|#)(\d+)\s*:?\s+(merge(?:\s+(?:it|this))?(?:\s+(?:now|today))?)$/i;
@@ -101,8 +101,10 @@ function wordsYes(text: string, pr: number): 'named' | 'unnamed' | null {
   let named = false, unnamed = false, other = false;
   for (const raw of partsIn(eachOf(text))) {
     const next = NEXT_TASK.exec(raw);
-    if (next && Number(next[1]) !== pr) continue;
+    // Only after a merge: "then start #13. Merge #12" may mean #13 first.
+    if (next && Number(next[1]) !== pr && (named || unnamed || other)) continue;
     const part = raw.replace(BEFORE, '').replace(AFTER, '');
+    if (!part) continue;
     const first = NUMBER_FIRST.exec(part);
     const m = MERGE_FORM.exec(first ? first[2]! : part);
     if (!m && !NOTE_AGREES.test(part)) return null;
@@ -114,8 +116,16 @@ function wordsYes(text: string, pr: number): 'named' | 'unnamed' | null {
   }
   return named ? 'named' : unnamed && !other ? 'unnamed' : null;
 }
-/** One question's answer without what Ledung wrote around it: the option's key, and "Note:". A word is no key: "no — merge it". */
-const ownWords = (answer: string) => answer.trim().replace(/^(?:[a-z]\d?|\d{1,2}) — /, '').replace(/\n\nNote: /, '\n\n');
+/**
+ * One question's answer without what Ledung wrote around it: the picked option's key, and "Note:". Without the stored
+ * pick (an answer passed on, or an older one) a short key is told by its form; "no" is none: "no — merge it".
+ */
+function ownWords(q: Answered & { answer: string }): string {
+  const given = q.answerParts?.decisions?.[0];
+  const key = given ? given.pick : /^(?:[a-z]\d?|\d{1,2})(?= — )/.exec(q.answer)?.[0];
+  const words = key !== undefined && q.answer.startsWith(`${key} — `) ? q.answer.slice(key.length + 3) : q.answer;
+  return words.replace(/\n\nNote: /, '\n\n');
+}
 
 /** A decision with what the person gave it: the option's words without its key, or their own. */
 interface Given { d: RequestDecision; words: string; typed: boolean; yes: Yes | null }
@@ -180,5 +190,5 @@ export function saysYesToMerge(q: Answered, pr: number): boolean {
   // A hold anywhere in a request's answer counts, in a title too: at worst one more tap.
   if (m) return !HOLDS_BACK.test(q.answer.replace(/\(recommended\)/i, '')) && partsMerge(q, m, pr);
   // A request's answer passed on from another question, without its parts, is no known yes: its titles are in it.
-  return names(q.question, pr) && wordsYes(ownWords(q.answer), pr) !== null;
+  return names(q.question, pr) && wordsYes(ownWords({ ...q, answer: q.answer }), pr) !== null;
 }

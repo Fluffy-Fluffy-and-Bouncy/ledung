@@ -225,7 +225,7 @@ test('a no or not yet to a merge lets nothing through, typed or as the answer to
   for (const text of ['Don\'t merge #12', 'Don\u2019t merge #12', 'Skip the merge of #12', 'Merge #12 on Monday', 'Please don\u2019t merge #12', 'I won\u2019t merge #12', 'Never merge #12', 'Merge #12 at 18:00',
     'Merge #12 once the checks pass', 'Merge #12, but not before Monday', 'Merge #12\non Monday', 'Merge #12. After the play check.', 'Fix the label, then merge #12', 'Merge #12?', '#12: merge it on Monday', '#12: skip the merge',
     'Revert the merge of #12', 'no \u2014 merge #12 tomorrow', 'no \u2014 merge #12', 'Merge #13 before #12', 'Never merge #12 and #13', 'Merge #12 and #13 on Monday', 'Merge #12 or #13', 'Merge #13, then start #12', 'Merge #13', '#13: merge it', '#13: merge #12',
-    'Merge #12, then start #13 and don\u2019t rush', 'Merge #12, then start #12']) {
+    'Merge #12, then start #13 and don\u2019t rush', 'Merge #12, then start #12', 'Then start #13. Merge #12', 'Sure, but not merge #12', 'Please, skip the merge of #12']) {
     assert.equal(lets(typedWords(text)), false, `typed: ${text}`);
     assert.equal(lets(toOne(text)), false, `answered: ${text}`);
     assert.equal(lets(onPage(text, 'other')), false, `on the page: ${text}`);
@@ -239,17 +239,25 @@ test('a no or not yet to a merge lets nothing through, typed or as the answer to
 
 test('a plain yes still lets the merge through, typed with its number or as the answer to one question', () => {
   for (const text of ['merge #12', 'Merge PR #12', 'merge #12 now', 'Yes, merge #12', 'yes merge #12', 'Please merge #12', 'ok, merge #12 thanks', 'Merge #12 please!', 'Go ahead and merge #12',
-    '#12: merge it', '#12 merge', 'PR 12: merge', 'Looks good. #12: merge it, then start #13.', 'Merge #13, #12 and #14', 'merge PRs #13 & #12', 'merge #13\nmerge #12', 'Merge #12 \u{1F44D}']) {
+    '#12: merge it', '#12 merge', 'PR 12: merge', 'Looks good. #12: merge it, then start #13.', 'Merge #13, #12 and #14', 'merge PRs #13 & #12', 'merge #13\nmerge #12', 'Merge #12 \u{1F44D}', 'Sure, merge #12', 'Yes please, merge #12', 'Merge #12, please', 'Yes \u2014 merge #12']) {
     assert.equal(lets(typedWords(text)), true, `typed: ${text}`);
     assert.equal(lets(toOne(text)), true, `answered: ${text}`);
     assert.equal(lets(onPage(text, 'other')), true, `on the page: ${text}`);
   }
-  for (const text of ['Merge', 'Merge it', 'Yes, merge it', 'Merge now', 'Squash and merge', 'Merge both', 'Merge (recommended)']) {
+  for (const text of ['Merge', 'Merge it', 'Yes, merge it', 'Merge now', 'Squash and merge', 'Merge both', 'Merge (recommended)', 'Sure, merge it']) {
     assert.equal(lets(toOne(text)), true, text);
     assert.equal(lets(onPage(text, 'pick')), true, `picked: ${text}`);
     assert.equal(lets(typedWords(text)), false, `typed, no number: ${text}`);
     assert.equal(lets(toOne(text, 'Merge PR #13?')), false, `another PR's question: ${text}`);
   }
+  // Every key ask_user takes; the person's own words keep a letter that only looks like one.
+  const keyed = (key: string): QuestionDetails => ({ title: 'Merge PR #12?', decisions: [{ key: '', title: 'Merge PR #12?', options: [{ key, text: '**Merge**' }, { key: 'zz', text: '**Skip the merge**' }] }] });
+  for (const key of ['a', 'go', 'yes', '1a', '100']) {
+    assert.equal(lets(answered(keyed(key), { decisions: [{ key: '', pick: key }] })), true, `key ${key}`);
+    assert.equal(lets(answered(keyed(key), { decisions: [{ key: '', pick: 'zz' }] })), false, `key ${key}, the other option`);
+  }
+  assert.equal(lets(onPage('n \u2014 merge #12', 'other')), false, 'their own "n"');
+  assert.equal(lets(onPage('Merge', 'pick', 'then start #13')), true, 'what comes next, in the note');
   assert.equal(onPage('Merge', 'pick', 'Thanks!').answer, 'a \u2014 Merge\n\nNote: Thanks!');
   assert.equal(lets(onPage('Merge', 'pick', 'Thanks!')), true, 'an agreeing note');
   assert.equal(lets(onPage('Merge', 'pick', 'but not until Monday')), false, 'a note that says when');
