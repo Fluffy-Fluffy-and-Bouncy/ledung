@@ -1306,6 +1306,15 @@ ${moreHint}`} onClick={() => props.onOpen('chat')}><Named colour={props.chats?.c
                       </button>
                     );
                   })()}
+                  {g.project?.devShipMismatch && (() => {
+                    // Away mode would hold its documented dev ship (issue #263): to the project's Dev ship command.
+                    const title = `The dev ship command ${g.name}'s workflow documents doesn't match its Dev ship command pattern, so away mode holds it. Opens its Manager's powers.`;
+                    return (
+                      <button className="badge-button" title={title} aria-label={title} onClick={() => props.onOpen(`ps:${g.name}/powers`)}>
+                        <span className="badge settings-badge">⚠ dev ship</span>
+                      </button>
+                    );
+                  })()}
                   {g.project && props.workflows[g.name] && (
                     <WorkflowButton
                       counts={workflowButton(props.runs[g.name] ?? [], (id) => props.questions[id]?.status === 'open')}

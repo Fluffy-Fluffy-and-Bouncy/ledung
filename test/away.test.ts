@@ -686,3 +686,40 @@ test("while away, a session's dev ship waits for Martin as before when dev ship 
     t.away.stop();
   }
 });
+
+// ---------------------------------------------------------------- the reason names the real cause (issue #264)
+
+test("#264: a command that isn't the project's dev ship command is held saying so, with the pattern shown", async () => {
+  const pattern = '^npm run ship:dev$';
+  const named = "not the project's dev ship command (pattern: `^npm run ship:dev$`)";
+  // Premise: the command the pattern takes goes through.
+  assert.equal((await decide(AWAY, 'Martin', 'npm run ship:dev', pattern, view(pr()))).allowed, true);
+  // The two weeks' case: the pattern is stale, so nothing of it is in the command; with a cd and a redirect too, which
+  // a dev ship may have. And one that has the pattern in it, with more after it.
+  for (const c of ['npm run publish:dev', 'cd ../ship && npm run publish:dev > run.log 2>&1', 'npm run ship:dev --force']) {
+    const d = await decide(AWAY, 'Martin', c, pattern, view(pr()));
+    assert.equal(d.allowed, false, c);
+    assert.ok(d.reason.includes(named), `${c}: ${d.reason}`);
+    assert.doesNotMatch(d.reason, /more than one plain command/, c);
+  }
+  // Really chained: both causes.
+  const chained = await decide(AWAY, 'Martin', 'npm run publish:dev; echo done', pattern, view(pr()));
+  assert.match(chained.reason, /it is more than one plain command/);
+  assert.ok(chained.reason.includes(named), chained.reason);
+  // Dev ship not allowed: the pattern would change nothing, so it is not named. Nor for a merge.
+  assert.doesNotMatch((await decide({ ...AWAY, allow: ['merge'] }, 'Martin', 'npm run publish:dev', pattern, view(pr()))).reason, /pattern/);
+  assert.doesNotMatch((await decide(AWAY, 'Martin', 'gh pr merge 31 --admin', pattern, view(pr()))).reason, /dev ship command/);
+});
+
+test('#264: "more than one plain command" is said only of a chained or redirected command', () => {
+  const why = (c: string, pattern: string | null) => { const p = classify(c, pattern); return p.kind === 'other' ? p.why ?? '' : p.kind; };
+  for (const pattern of [null, 'npm run ship:dev']) {
+    for (const c of ['npm publish; ls', 'npm publish && ls && ls', 'npm publish | cat', 'npm publish &', 'npm publish < in.txt', 'npm publish\nls']) assert.match(why(c, pattern), /more than one plain command/, c);
+    for (const c of ['rm -rf build/*', 'rm -rf ~/x', 'rm a?.txt', 'rm {a,b}']) {
+      assert.doesNotMatch(why(c, pattern), /more than one/, c);
+      assert.match(why(c, pattern), /a character the shell expands/, c);
+    }
+  }
+  // Still held, a ship with a wildcard included.
+  assert.equal(classify('npm run ship:dev *', 'npm run ship:dev.*').kind, 'other');
+});

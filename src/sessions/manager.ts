@@ -15,6 +15,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { boardConfig, configPath, DEFAULT_USER_NAME, parseProject, workflowsOf } from '../config.ts';
 import { checkFolder, chosenWorkflow, projectWorkflow, withProfilesWarning, type WorkflowCheck } from './workflow.ts';
+import type { DevShipMismatch } from './dev-ship.ts';
 import { backToShared, findFlow, flowInstructions, flowPlaces, readFlows, readFlowView, saveFlowFiles, workflowPlace, type FlowPlace } from './flow-files.ts';
 import { originInfo } from './flow-origin.ts';
 import type { FlowView } from '../shared/flow.ts';
@@ -1712,6 +1713,7 @@ export class SessionManager {
       // Read on every start and resume: a project switched off teaches its sessions none of the colour notation (#537).
       chatColours: project.chatColours !== false,
       away: this.away, devShip: project.devShipCommand ?? null, orders: this.orders,
+      devShipChecked: (mismatch: DevShipMismatch | null) => this.noteDevShip(info.id, mismatch),
       // The board tools, for a manager whose project has the board on (decision 9); looked at on every start and resume.
       board: launch.board ? this.boards : null,
       pullRequests: this.pullRequests,
@@ -2737,12 +2739,29 @@ export class SessionManager {
     return this.flowView(name);
   }
 
+  /** By manager, so a renamed project keeps its own (issue #263); in memory: every start checks again. */
+  private readonly devShipMismatches = new Map<string, DevShipMismatch>();
+
   /** A project as the page shows it, with the profiles its sessions can use (#298, review round 1). */
   private projectInfo(p: StoredProject): ProjectInfo {
     return {
       ...projectInfo(p), profileNames: profileNames(this.profilesFor(p.config).profiles), allowedCalls: this.store.allowedCalls(p.config.name),
       trackerTools: this.store.trackerTools(p.config.name),
+      devShipMismatch: this.devShipMismatchOf(p),
     };
+  }
+
+  /** What its manager's start found of the documented dev ship command (issue #263), until the pattern it was checked with changes. */
+  private devShipMismatchOf(p: StoredProject): ProjectInfo['devShipMismatch'] {
+    const found = p.managerId ? this.devShipMismatches.get(p.managerId) : undefined;
+    return found && found.pattern === p.config.devShipCommand ? found : null;
+  }
+
+  private noteDevShip(managerId: string, mismatch: DevShipMismatch | null): void {
+    if (JSON.stringify(this.devShipMismatches.get(managerId) ?? null) === JSON.stringify(mismatch)) return;
+    if (mismatch) this.devShipMismatches.set(managerId, mismatch);
+    else this.devShipMismatches.delete(managerId);
+    this.publishProjects();
   }
 
   /** The Outbox (issue #513 part 4), with what the journals recorded since it was last read. */

@@ -978,6 +978,12 @@ export function ProjectSettingsView({ view, project, projects, run, onOpen, onRe
             <GrantField {...f} />
             <ToolSwitches {...f} />
             <DevShipField {...f} />
+            {project.devShipMismatch && (
+              <p className="banner">
+                Its workflow documents the dev ship command as <span className="mono">{project.devShipMismatch.command}</span>, which this pattern doesn't
+                match, so away mode holds it. Correct the pattern here, or DEV_SHIP_CMD in the project's process config; its manager uses the change from its next start.
+              </p>
+            )}
             <LockdownChoice value={settings} onChange={f.onChange} levelB={lockdownB} container={container} />
           </div>
         </section>

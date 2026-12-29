@@ -507,6 +507,8 @@ export interface ProjectInfo {
   sensitive: { commandPatterns: string[]; pathPatterns: string[]; mcpTools: string[] };
   /** The project's dev ship command, a pattern; away mode may let it through (issue #35). */
   devShipCommand: string | null;
+  /** The dev ship command its workflow documents, when that pattern doesn't match it (issue #263), as its manager's last start found. */
+  devShipMismatch?: { command: string; pattern: string } | null;
   tickets: { pattern: string; url: string } | null;
   /** Its question tiers in order (issues #59, #96): never empty, the five standard ones unless the project changed them. */
   questionTiers: string[];

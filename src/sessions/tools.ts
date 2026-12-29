@@ -40,6 +40,8 @@ const MANAGER_TOOLS = [
   'machine_status', 'set_priority', 'pause_session', 'resume_session', 'list_projects', 'away_log', 'order_done',
   // Reads the manager's own project's records only, as lockdown keeps them (issue #254).
   'work_history',
+  // Reads the manager's own project's sensitive list and dev ship pattern, whatever its toggles and lockdown (issue #311).
+  'sensitive_list',
   // Reads what waits for the person from the manager's own project only, and changes nothing (issue #338).
   'waiting_for_you',
   'mcp_status', 'reconnect_mcp_server',
@@ -197,6 +199,8 @@ export interface ManagerHandlers {
   proposeProjectBoard(proposal: unknown): string;
   /** Away mode's decisions on this manager's sensitive calls (issue #35); since: an ISO time. */
   awayLog(since?: string): string;
+  /** The manager's own sensitive list and dev ship pattern, as they apply to it now (issue #311); read-only. */
+  sensitiveList(): string;
   /** MCP servers (issue #118); id omitted: the manager itself. */
   mcpStatus(id: string | undefined): Promise<string>;
   reconnectMcp(id: string | undefined, name: string): Promise<string>;
@@ -1162,6 +1166,8 @@ export function ledungTools(h: ToolHandlers, describe?: DescribeTools): LedungTo
       tool('away_log', `What away mode decided about your own sensitive calls, and your sessions' dev ships, while ${who} was away: each one allowed or held, with its time, command, PR, floors and reason (a merge the auto mode classifier refused for want of a review, "[Merge Without Review]", with its floors met when refused, is logged here, not asked of ${who}: don't ask ${who} about that one either; a refusal for any other reason is asked of ${who} as always); and the last away period: when it ran, how it ended, what was allowed. For your morning report. "computer control" in the away line means you and your sessions may take over this computer until then (start programs, drive the mouse and keyboard, install); Ledung does not check it, so it is yours to keep to. When it ends (Back, the time, or a change), Ledung tells you "computer control ended": stop at once and tell your sessions that drive the computer.`, {
         since: z.string().min(1).optional().describe('An ISO date and time, e.g. 2026-10-13T00:00; default: since the latest away period began.'),
       }, async (a) => safely(() => m.awayLog(a.since))) as never,
+      tool('sensitive_list', `Your own project's sensitive list (command patterns, path patterns, MCP tools: what always goes to ${who}) and its dev ship command pattern, as JSON, as they apply to you now: check a command against them before you run it. The patterns are regular expressions, case ignored; a sensitive one matches anywhere in the command, the dev ship one must match the whole of it. Every project's patterns from Ledung's config are in the lists too, and Ledung's own fixed checks apply besides. Read-only, and only your project: changing them is ${who}'s. A dev ship command changed since you started counts from your next start.`, {},
+        async () => safely(() => m.sensitiveList())) as never,
       tool('mcp_status', 'List the MCP servers of one of your running sessions, or your own, with each one\'s status (connected, failed, needs-auth, pending, disabled), version and number of tools.', {
         id: z.string().min(8).optional().describe('The session id, as list_sessions shows it. Leave out for your own.'),
       }, async (a) => safely(() => m.mcpStatus(a.id))) as never,

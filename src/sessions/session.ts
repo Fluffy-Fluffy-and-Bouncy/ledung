@@ -63,6 +63,7 @@ import { copySkills, deliveryNote, projectSkills, skillCopyDir, skillsToDeliver,
 import { withLearned, type LearnedTools } from './manager-tools.ts';
 import { needsPluginIds, parseSettingsFile, pluginIdsIn, profileOptions, settingsFilePath, type Profile } from './profiles.ts';
 import { workflowInstructions, type ProjectWorkflow } from './workflow.ts';
+import { devShipMismatch, devShipWarning, type DevShipMismatch } from './dev-ship.ts';
 import { workflowLines } from './flow-files.ts';
 import { promptNudges } from './workflow-nudges.ts';
 import { readInsideProject, readStartReadingFile, sessionStartText } from './start-reading.ts';
@@ -121,6 +122,9 @@ let pinnedMergeExercised = false;
 let otherRefusalExercised = false;
 /** The EXERCISED line of issue #146, once per run. */
 let kindDroppedExercised = false;
+/** The EXERCISED lines of issues #311 and #263, once per run. */
+let sensitiveListExercised = false;
+let devShipCheckExercised = false;
 /** The EXERCISED line of Project-Ledung#470, once per run. */
 let byHandExercised = false;
 /** The EXERCISED line of issue #150, once per run. */
@@ -348,6 +352,8 @@ export interface SessionOptions {
   /** Away mode (issue #35), and the project's dev ship command it may let through. */
   away?: Away;
   devShip?: string | null;
+  /** A manager's check of the documented dev ship command (issue #263), for the project page; null: it matches. */
+  devShipChecked?: (mismatch: DevShipMismatch | null) => void;
   /** Orders on record (issue #105): the person's word allows an ordered command here. */
   orders?: Orders;
   gate: TurnGate;
@@ -510,6 +516,9 @@ export class Session {
   /** Calls let through by an order, by tool use id, so the end of the run is recorded on it (issue #105). */
   private readonly orderedRuns = new Map<string, number>();
   private readonly devShip: string | null;
+  /** The documented dev ship command its pattern doesn't take, as its start found (issue #263). */
+  private devShipOff: DevShipMismatch | null = null;
+  private readonly devShipChecked: SessionOptions['devShipChecked'];
   private readonly pullRequests: SessionOptions['pullRequests'];
   /** Ends a clear's countdown (clear_session). */
   private clearTimer: NodeJS.Timeout | null = null;
@@ -757,6 +766,7 @@ export class Session {
     this.away = opts.away;
     this.orders = opts.orders ?? null;
     this.devShip = opts.devShip ?? null;
+    this.devShipChecked = opts.devShipChecked;
     this.gate = opts.gate;
     this.account = opts.account ?? null;
     this.signInRefusal = opts.signInRefusal;
@@ -832,6 +842,15 @@ export class Session {
         if (from !== undefined && Number.isNaN(from)) throw new Error(`"${since}" is not a date and time; use e.g. 2026-10-13T00:00.`);
         if (!this.away) return 'Away mode is not available here.';
         return formatLog(this.away.log(id, from), this.away.current(), this.userName, this.away.period());
+      },
+      sensitiveList: () => {
+        if (!sensitiveListExercised) {
+          sensitiveListExercised = true;
+          exercisedLine('EXERCISED #311 a manager read its own sensitive list and dev ship pattern');
+        }
+        // What this session is checked with, not the stored settings: it may differ until the next start.
+        const { commandPatterns = [], pathPatterns = [], mcpTools = [] } = this.sensitiveRules;
+        return JSON.stringify({ sensitive: { commandPatterns, pathPatterns, mcpTools }, devShipCommand: this.devShip }, null, 2);
       },
       listProjects: (computer) => m.listProjectsOn(id, computer),
       addProject: (args) => m.addProject(id, args),
@@ -1826,12 +1845,33 @@ export class Session {
       colours: this.chatColours,
       // Part of Ledung's instructions, so the length limit worked out from them covers it (#32).
       // ledung#115: with both, which says what.
-      workflow: workflowLines(this.workflow ? workflowInstructions(this.workflow, role) : null, this.flow ? await flow(this.flow()) : null),
+      workflow: workflowLines(
+        [this.workflow ? workflowInstructions(this.workflow, role) : null, this.devShipOff && devShipWarning(this.devShipOff, this.userName)].filter(Boolean).join(' ') || null,
+        this.flow ? await flow(this.flow()) : null,
+      ),
       board: role === 'manager' ? this.boardHandlers() : undefined,
       airgap: !!this.airgap,
       // A chat reaches managers here and on linked computers (issue #725); its line in the instructions says so.
       chat: project === CHATS && role !== 'manager',
     };
+  }
+
+  /**
+   * At a manager's start: is the dev ship command its workflow's project config documents what its project's pattern
+   * takes (issue #263)? Kept for its instructions, and the page is told either way. Only at a start: the instructions
+   * refresh check (#546) reads no config, so an edited one doesn't restart a running manager. Never throws: a config
+   * that is missing, can't be read or is outside the project folder (audit L17) is not checked.
+   */
+  private async checkDevShip(): Promise<void> {
+    const text = this.workflow && this.devShip
+      ? await this.readForStart(this.workflow.projectConfig, this.runner.kind !== 'docker', this.runner.cwd).catch(() => null)
+      : null;
+    this.devShipOff = devShipMismatch(text, this.devShip);
+    this.devShipChecked?.(this.devShipOff);
+    if (this.devShipOff && !devShipCheckExercised) {
+      devShipCheckExercised = true;
+      exercisedLine("EXERCISED #263 a manager's start found the documented dev ship command does not match the project's pattern");
+    }
   }
 
   /**
@@ -1884,6 +1924,7 @@ export class Session {
   /** Ledung's tools for this session (ask_user and the rest), whichever agent runs it. */
   private async toolHandlers(): Promise<ToolHandlers> {
     const role = this.store.getSession(this.id)!.role;
+    if (role === 'manager') await this.checkDevShip();
     return {
       ...(await this.instructionFacts((flow) => flow.catch(() => null))),
       tiers: () => this.management.questionTiers(this.id),
