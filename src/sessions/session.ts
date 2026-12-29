@@ -122,8 +122,6 @@ let nudgesExercised = false;
 let pinnedMergeExercised = false;
 /** The EXERCISED line of issue #145, once per run. */
 let otherRefusalExercised = false;
-/** The EXERCISED line of issue #902, once per run. */
-let worktreeBranchExercised = false;
 /** The EXERCISED line of issue #146, once per run. */
 let kindDroppedExercised = false;
 /** The EXERCISED line of Project-Ledung#470, once per run. */
@@ -2975,15 +2973,7 @@ export class Session {
     const runner = this.runner;
     return {
       ghScope: runner.ghScope,
-      gitState: async () => {
-        const folder = this.gitFolder();
-        const state = await runner.gitState(folder);
-        if (state && folder !== undefined && folder !== runner.cwd && !worktreeBranchExercised) {
-          worktreeBranchExercised = true;
-          exercisedLine('EXERCISED #902 a pull request was looked up from the worktree a session entered');
-        }
-        return state;
-      },
+      gitState: async () => runner.gitState(this.gitFolder()),
       ghApi: (args, input, timeoutMs) => runner.ghApi(args, input, timeoutMs),
     };
   }
