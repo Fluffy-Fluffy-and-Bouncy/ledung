@@ -169,7 +169,7 @@ export function lightQuestion(q: QuestionInfo): QuestionInfo {
   };
   return {
     ...q, question: cut(q.question) as string, answer: cut(q.answer) as string | null, withdrawnReason: cut(q.withdrawnReason) as string | null,
-    details: cut(q.details) as QuestionDetails | null, shots: cut(q.shots) as QuestionInfo['shots'], original: null, earlier: null, sources: null, light: true,
+    details: cut(q.details) as QuestionDetails | null, shots: cut(q.shots) as QuestionInfo['shots'], explanation: undefined, original: null, earlier: null, sources: null, light: true,
   };
 }
 

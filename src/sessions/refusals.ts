@@ -19,7 +19,7 @@ import type { QuestionInfo, RefusedCallInfo, ServerEvent } from '../shared/proto
 import type { QuestionDetails, RefusalDetails } from '../shared/questions.ts';
 import type { Store, StoredRefusedCall } from '../store/store.ts';
 import { BOARD_PROPOSAL_TOOL } from '../projects/board-proposal.ts';
-import { callLine, inputLines, isShell, keyInput, oneLineDescription, toolLabel } from '../shared/tool-call.ts';
+import { callBlock, callLine, fenced, inputLines, isShell, toolLabel } from '../shared/tool-call.ts';
 
 /** What Claude Code puts in the tool result when the classifier refuses a call (its own text, Claude Code 2.1.x). */
 export const CLASSIFIER_REFUSAL = 'Permission for this action was denied by the Claude Code auto mode classifier.';
@@ -258,40 +258,6 @@ export function callText(r: Pick<RefusalDetails, 'toolName' | 'input'>): string 
   if (isShell(r.toolName) && typeof command === 'string') return command;
   // The name too (issue #399): an input of {} alone doesn't say which call to retry.
   return `${r.toolName} ${JSON.stringify(r.input, null, 2)}`;
-}
-
-/** Inline code that the text can't close early. */
-function inlineCode(text: string): string {
-  const longest = Math.max(0, ...(text.match(/`+/g) ?? []).map((s) => s.length));
-  const ticks = '`'.repeat(longest + 1);
-  return longest ? `${ticks} ${text} ${ticks}` : `${ticks}${text}${ticks}`;
-}
-
-/**
- * The call as the person reads it (issue #399): a shell command as it is; any other tool by name ("Ledung · release")
- * with its full name, what it does when its description is known, the file or URL it touches, and the rest of its
- * input as `key: value` lines. A call without input says so, never `{}`.
- */
-export function callBlock(r: Pick<RefusalDetails, 'toolName' | 'input' | 'description'>): string {
-  const command = r.input.command;
-  if (isShell(r.toolName) && typeof command === 'string') return fenced(command, r.toolName === 'Bash' ? 'bash' : 'powershell');
-  const label = toolLabel(r.toolName);
-  const description = oneLineDescription(r.description);
-  const key = keyInput(r.toolName, r.input);
-  const head = `**${label}**${label !== r.toolName ? ` (${inlineCode(r.toolName)})` : ''}${description ? `: ${inlineCode(description)}` : ''}`;
-  const lines = inputLines(r.input, key ? [key.key] : []);
-  return [
-    head,
-    ...(key ? [`**${key.label}:** ${inlineCode(key.value)}`] : []),
-    lines ? `${key ? 'The rest of its input' : 'Its input'}:\n\n${fenced(lines)}` : key ? '' : 'It has no input.',
-  ].filter(Boolean).join('\n\n');
-}
-
-/** A fenced block that the text can't close early. */
-function fenced(text: string, lang = ''): string {
-  const longest = Math.max(2, ...(text.match(/`+/g) ?? []).map((s) => s.length));
-  const fence = '`'.repeat(longest + 1);
-  return `${fence}${lang}\n${text}\n${fence}`;
 }
 
 /**

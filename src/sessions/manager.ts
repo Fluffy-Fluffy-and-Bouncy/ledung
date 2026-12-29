@@ -392,6 +392,8 @@ export class SessionManager {
       if (event.type === 'session' && event.session.archivedAt !== null) this.sideChats?.endFor(event.session.id);
       // A sensitive prompt for the person gets its "What this does" (issue #730); never waited for.
       if (event.type === 'permission') this.explainPermission(event.permission);
+      // So does a question that puts a call to the person (issue #891).
+      if (event.type === 'question') this.explainQuestion(event.question);
     };
     this.sideChats = new SideChats({
       store, publish: this.publish, userName: () => this.config.userName,
@@ -6347,6 +6349,17 @@ ${firstMessage}`);
     const info = this.store.getSession(p.sessionId);
     if (!info || info.project === HELPER) return;
     this.explainer.seen(p);
+  }
+
+  /** The same for a question about a call (issue #891). */
+  private explainQuestion(q: QuestionInfo): void {
+    if (!this.explainer || this.store.getSession(q.sessionId)?.project === HELPER) return;
+    this.explainer.seenQuestion(q);
+  }
+
+  /** At start: the questions whose explanation the last stop cut off (issue #891). */
+  resumeExplanations(): void {
+    this.explainer.resumeQuestions();
   }
 
   /** Why a question has no side chat (issue #575), or null: Ledung's own cards, a Codex session's or the helper's questions. */

@@ -174,6 +174,7 @@ function toQuestion(r: Row): QuestionInfo {
     aboutRequest: r.about_request ?? null,
     details: r.details ? JSON.parse(r.details) : null,
     ...(r.answer_parts ? { answerParts: JSON.parse(r.answer_parts) } : {}),
+    ...(r.explanation ? { explanation: JSON.parse(r.explanation) } : {}),
     shots: r.shots ? JSON.parse(r.shots) : null,
     original: null,
     earlier: r.earlier ? JSON.parse(r.earlier) : null,
@@ -1452,13 +1453,27 @@ export class Store {
    * `only`: written only while the stored one is in that state (null: none yet), so it is made once per prompt.
    */
   setPermissionExplanation(id: string, explanation: PermissionExplanation, only?: PermissionExplanation['state'] | null): boolean {
+    return this.setExplanation('permissions', id, explanation, only);
+  }
+
+  /** The same for a question about a call (issue #891). */
+  setQuestionExplanation(id: number, explanation: PermissionExplanation, only?: PermissionExplanation['state'] | null): boolean {
+    return this.setExplanation('questions', id, explanation, only);
+  }
+
+  private setExplanation(table: 'permissions' | 'questions', id: string | number, explanation: PermissionExplanation, only?: PermissionExplanation['state'] | null): boolean {
     const json = this.json(explanation);
     const result = only === undefined
-      ? this.db.prepare('UPDATE permissions SET explanation = ? WHERE id = ?').run(json, id)
+      ? this.db.prepare(`UPDATE ${table} SET explanation = ? WHERE id = ?`).run(json, id)
       : only === null
-        ? this.db.prepare('UPDATE permissions SET explanation = ? WHERE id = ? AND explanation IS NULL').run(json, id)
-        : this.db.prepare(`UPDATE permissions SET explanation = ? WHERE id = ? AND json_extract(explanation, '$.state') = ?`).run(json, id, only);
+        ? this.db.prepare(`UPDATE ${table} SET explanation = ? WHERE id = ? AND explanation IS NULL`).run(json, id)
+        : this.db.prepare(`UPDATE ${table} SET explanation = ? WHERE id = ? AND json_extract(explanation, '$.state') = ?`).run(json, id, only);
     return Number(result.changes) === 1;
+  }
+
+  /** The questions whose explanation is still being written: at a start, those a restart cut off (issue #891). */
+  questionsBeingExplained(): QuestionInfo[] {
+    return this.db.prepare(`SELECT * FROM questions WHERE explanation IS NOT NULL AND json_extract(explanation, '$.state') = 'writing' ORDER BY id`).all().map(toQuestion);
   }
 
   /** Records a decision. Returns false if the request was no longer pending. */

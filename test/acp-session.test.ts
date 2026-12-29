@@ -91,8 +91,9 @@ function ledung(vibe: Record<string, unknown> = { enabled: true, program: FAKE }
   const store = new Store(db);
   const open = () => {
     const manager = refuseRealSignInStores(new SessionManager(parseConfig(config), store, () => {}));
-    // A sensitive prompt's explanation (#730) would start a real Claude Code: not this test's subject.
+    // A sensitive prompt's explanation (#730), or a question's (#891), would start a real Claude Code: not this test's subject.
     (manager as unknown as { explainPermission: () => void }).explainPermission = () => {};
+    (manager as unknown as { explainQuestion: () => void }).explainQuestion = () => {};
     made.push({ manager, store });
     return manager;
   };
