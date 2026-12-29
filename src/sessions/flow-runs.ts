@@ -8,7 +8,7 @@ import { DEFAULT_FLOW, DEFAULT_TIDY, endingKey, flowFileOf, ordinal, STOPPED_END
 import { makeWorktree, removeWorktree, type WorktreeHost } from './run-worktrees.ts';
 import { checkSaid, runCheck, type CheckCommand, type CheckResult } from './outcome-check.ts';
 import { FLOW_CHECK_SECONDS } from '../config.ts';
-import { decideStep, OPEN_STATES, outcomeList, runLabel, startBlock, type FlowRun, type RunBranch, type RunFork, type RunRefusal, type RunStep } from '../shared/flow-run.ts';
+import { decideStep, OPEN_STATES, MERGED_AWAY, outcomeList, runLabel, startBlock, type FlowRun, type RunBranch, type RunFork, type RunRefusal, type RunStep } from '../shared/flow-run.ts';
 import { agentOf, blockAgentProblems, inFolder, sessionOf, type FlowAgents } from '../shared/flow-check.ts';
 import { agentById, agentName, DEFAULT_AGENT } from '../shared/agents.ts';
 import { exercisedLine } from '../platform/exercised.ts';
@@ -77,6 +77,10 @@ export interface FlowRunsPorts {
   ask(a: PersonAsk): QuestionInfo;
   /** The answer has reached its asker: the run's note says it instead. */
   markDelivered(questionId: number): void;
+  /** A question as it is stored now (issue #210). Left out: no away merge moves a run. */
+  question?(id: number): QuestionInfo | undefined;
+  /** Whether the person answered this block's question since `since` (issue #210). Left out: they didn't. */
+  personAnswered?(run: string, block: string, since: number): boolean;
   /** A person block's question no longer needed: the run moved or stopped without its answer. */
   withdraw(questionId: number, reason: string): void;
   /**
@@ -130,6 +134,8 @@ function briefPlace(folder: string, brief: string): string {
 
 /** EXERCISED #142 is logged once per run of Ledung, not per step. */
 let exercised142 = false;
+/** EXERCISED #210, once per run of Ledung. */
+let exercised210 = false;
 /**
  * A block refused for its agent (#751): not something the coordinator may do in its place, as that would run the step
  * on another agent (self-check, finding 1).
@@ -160,6 +166,12 @@ const stepsOf = (run: FlowRun, branch: string | undefined): number => (branch ? 
 
 /** What a step records of its outcome's check (#497). */
 type StepCheck = NonNullable<RunStep['check']>;
+
+/** Who a step comes from, where that shows on a person's step (issue #210): a session's own report, or an away merge. */
+interface StepFrom {
+  session?: true;
+  away?: { pr: number };
+}
 
 /** A session's step waiting for its outcome's check (#497): what to run, and what to take or refuse after. */
 interface PendingCheck {
@@ -418,7 +430,7 @@ export class FlowRuns {
         if (!at) throw new FlowRunError(`The "${branch.word}" branch of ${runLabel(run)} is at "${branch.at}", which is no block of the flow any more. Stop it with stop: true, and start it again.`);
         const pending = this.checkOf(flow, run, at, args, this.who(callerId), branch.word);
         if (pending && 'command' in pending) return pending;
-        return this.applyStep(flows, flow, run, at, args.outcome, this.who(callerId), args.note, branch.word, pending?.unchecked);
+        return this.applyStep(flows, flow, run, at, args.outcome, this.who(callerId), args.note, branch.word, pending?.unchecked, { session: true });
       }
       // Only for one position: a run in a fork goes by its branches' blocks, whatever became of the fork's (self-check, 4).
       const block = flow.blocks.find((b) => b.id === run.at);
@@ -428,7 +440,7 @@ export class FlowRuns {
       }
       const pending = this.checkOf(flow, run, block, args, this.who(callerId));
       if (pending && 'command' in pending) return pending;
-      return this.applyStep(flows, flow, run, block, args.outcome, this.who(callerId), args.note, undefined, pending?.unchecked);
+      return this.applyStep(flows, flow, run, block, args.outcome, this.who(callerId), args.note, undefined, pending?.unchecked, { session: true });
     });
   }
 
@@ -481,7 +493,7 @@ export class FlowRuns {
         throw new FlowRunError(`${run ? runLabel(run) : p.run} moved on while the check "${p.check.name}" of "${p.said}" ran (${run ? this.stateLine(run, (b) => flow?.blocks.find((x) => x.id === b)?.title ?? b ?? '') : 'it is gone'}): nothing was recorded. flow_status shows its history.`);
       }
       if (result.passed) {
-        const text = await this.applyStep(flows, flow, run, block, p.word, p.by, p.note, p.branch, { name: p.check.name, result: 'passed' });
+        const text = await this.applyStep(flows, flow, run, block, p.word, p.by, p.note, p.branch, { name: p.check.name, result: 'passed' }, { session: true });
         return `Its check "${p.check.name}" passed${result.lines[0] ? ` (${result.lines[0].trim()})` : ''}. ${text}`;
       }
       const instead = p.check.else === undefined ? undefined : (block.outcomes ?? []).find((o) => endingKey(o.word) === endingKey(p.check.else!))?.word ?? p.check.else;
@@ -562,7 +574,7 @@ export class FlowRuns {
         counts.length ? `Counts: ${counts.join('; ')}.` : '',
         sessions.length ? `Sessions: ${sessions.join('; ')}.` : '',
         earlier.length ? `Earlier rounds' sessions: ${earlier.join('; ')}${helper ? '.' : '; read_session reads one, send_message resumes it.'}` : '',
-        run.history.length ? `History:\n${run.history.map((h) => `- ${new Date(h.at).toISOString().slice(0, 16).replace('T', ' ')} ${titleOf(run, h.block)}${h.branch ? ` ("${h.branch}" branch)` : ''}: "${h.word}"${h.n > 1 ? ` (${ordinal(h.n)} time)` : ''} by ${h.by} → ${h.to === null ? 'end' : titleOf(run, h.to)}`).join('\n')}` : 'No steps yet.',
+        run.history.length ? `History:\n${run.history.map((h) => `- ${new Date(h.at).toISOString().slice(0, 16).replace('T', ' ')} ${titleOf(run, h.block)}${h.branch ? ` ("${h.branch}" branch)` : ''}: "${h.word}"${h.n > 1 ? ` (${ordinal(h.n)} time)` : ''} by ${h.by}${h.unanswered ? `, its own report (${this.p.userName} had not answered)` : ''} → ${h.to === null ? 'end' : titleOf(run, h.to)}`).join('\n')}` : 'No steps yet.',
       ].filter(Boolean).join('\n');
     }
     const runs = this.p.runs.list(project, { limit: STATUS_LISTED });
@@ -670,15 +682,15 @@ export class FlowRuns {
    * Records a step and moves the run on; what the coordinator does next. A run a Run flow block started hands its
    * ending to that block (part 3b), which then moves its own run.
    */
-  private async applyStep(flows: ProjectFlows, flow: Flow, run: FlowRun, block: FlowBlock, word: string, by: string, note: string | undefined, branch?: string, check?: StepCheck): Promise<string> {
-    const text = await this.takeStep(flows, flow, run, block, word, by, note, branch, check);
+  private async applyStep(flows: ProjectFlows, flow: Flow, run: FlowRun, block: FlowBlock, word: string, by: string, note: string | undefined, branch?: string, check?: StepCheck, from: StepFrom = {}): Promise<string> {
+    const text = await this.takeStep(flows, flow, run, block, word, by, note, branch, check, from);
     // Said first, so a lost or never-made setting is not missed under the next block's brief (#497).
     return check?.result === 'unchecked'
       ? `Not checked: the outcome names the check "${check.name}", and ${run.project} has no command for it (project → Workflow → Outcome checks). ${text}`
       : text;
   }
 
-  private async takeStep(flows: ProjectFlows, flow: Flow, run: FlowRun, block: FlowBlock, word: string, by: string, note: string | undefined, branch: string | undefined, check: StepCheck | undefined): Promise<string> {
+  private async takeStep(flows: ProjectFlows, flow: Flow, run: FlowRun, block: FlowBlock, word: string, by: string, note: string | undefined, branch: string | undefined, check: StepCheck | undefined, from: StepFrom): Promise<string> {
     let decision;
     try {
       decision = decideStep(flow, block.id, word, run.counts[block.id]);
@@ -689,36 +701,43 @@ export class FlowRuns {
     if (run.refused && run.refused.block === block.id && (run.refused.branch ?? null) === (branch ?? null)) this.p.runs.update(run.id, { refused: null }, this.now());
     // After the last counted outcome of its word the count starts again, so "two rounds, then a person" holds every
     // time round (#318, review of part 3a: a count that never reset let the 4th, 5th... time take the plain outcome).
-    const key = endingKey(word);
+    // An away merge (issue #210) goes the accepting outcome's way under a word of its own, counted apart too.
+    const key = endingKey(from.away ? MERGED_AWAY : word);
     const last = Math.max(0, ...(block.outcomes ?? []).filter((o) => o.times && endingKey(o.word) === key).map((o) => o.times!));
-    const counts = { ...run.counts, [block.id]: { ...run.counts[block.id], [key]: decision.outcome?.times && decision.outcome.times === last ? 0 : decision.n } };
-    const said = decision.kind === 'end' ? decision.word : decision.outcome.word;
+    const n = from.away ? (run.counts[block.id]?.[key] ?? 0) + 1 : decision.n;
+    const counts = { ...run.counts, [block.id]: { ...run.counts[block.id], [key]: decision.outcome?.times && decision.outcome.times === last ? 0 : n } };
+    const said = from.away ? MERGED_AWAY : decision.kind === 'end' ? decision.word : decision.outcome.word;
+    const unanswered = !!from.session && block.kind === 'person' && !this.p.personAnswered?.(run.id, block.id, run.atSince);
     const step: RunStep = {
-      block: block.id, word: said, n: decision.n, to: decision.kind === 'move' ? decision.to : null, by, at: this.now(),
+      block: block.id, word: said, n, to: decision.kind === 'move' ? decision.to : null, by, at: this.now(),
       ...(note?.trim() ? { note: short(note.trim(), NOTE_KEPT) } : {}),
       ...(branch ? { branch } : {}),
       ...(check ? { check } : {}),
+      ...(unanswered ? { unanswered } : {}),
     };
     const history = [...run.history, step];
     // Reported without the person's answer (the coordinator's word goes, the workflow guides): the question goes.
     // No lock (Simon, #1183): the history says who stepped, and the person reads why their question went.
-    if (run.question !== null) this.p.withdraw(run.question, `${by} reported "${said}" for "${block.title}" of ${run.id} instead of waiting for your answer, and the run went on; its history on the workflow page says so.`);
+    if (run.question !== null) this.p.withdraw(run.question, from.away
+      ? `PR #${from.away.pr} was merged while you were away: away mode allowed it, so nobody needs to answer this. ${run.id} went on, and its history on the workflow page says so.`
+      : `${by} reported "${said}" for "${block.title}" of ${run.id} instead of waiting for your answer, and the run went on; its history on the workflow page says so.`);
     this.p.blockLeft?.(run.project, run.id, block.id, `No longer needed: "${block.title}" of ${run.id} ended ("${said}").`);
-    const counted = decision.kind === 'move' && decision.outcome.times ? ` (its ${ordinal(decision.n)} time)` : '';
+    const counted = decision.kind === 'move' && decision.outcome.times && !from.away ? ` (its ${ordinal(decision.n)} time)` : '';
+    const own = unanswered ? `, marked in its history as your own report, as ${this.p.userName} had not answered` : '';
     const handoff = this.handoff(run, flow, block, note);
     if (decision.kind === 'end') {
       // A branch that ends the flow ends the whole run, its other branches with it (#193).
       const ended = this.p.runs.update(run.id, { at: null, atSince: this.now(), counts, history, state: 'ended', ending: decision.word, question: null, fork: null }, this.now());
       this.p.changed(run.project);
       const after = await this.afterEnd(flows, ended, decision.word);
-      const done = `Recorded "${said}" for "${block.title}". ${runLabel(ended)} has ended: "${decision.word}".${after ? ` ${after}` : ''}`;
+      const done = `Recorded "${said}" for "${block.title}"${own}. ${runLabel(ended)} has ended: "${decision.word}".${after ? ` ${after}` : ''}`;
       return ended.parent ? `${done} ${await this.childEnded(flows, ended, handoff)}` : done;
     }
     const next = flow.blocks.find((b) => b.id === decision.to)!;
-    if (branch && run.fork) return this.branchMoved(flows, flow, { ...run, counts, history }, run.fork, branch, next, `Recorded "${said}" for "${block.title}"${counted}, the "${branch}" branch`, said, handoff);
+    if (branch && run.fork) return this.branchMoved(flows, flow, { ...run, counts, history }, run.fork, branch, next, `Recorded "${said}" for "${block.title}"${counted}${own}, the "${branch}" branch`, said, handoff);
     const moved = this.p.runs.update(run.id, { at: next.id, atSince: this.now(), counts, history, state: 'running', question: null }, this.now());
     this.p.changed(run.project);
-    const text = `Recorded "${said}" for "${block.title}"${counted}: ${runLabel(moved)} goes to "${next.title}". ${await this.enterBlock(flows, moved, flow, next, handoff, false)}`;
+    const text = `Recorded "${said}" for "${block.title}"${counted}${own}: ${runLabel(moved)} goes to "${next.title}". ${await this.enterBlock(flows, moved, flow, next, handoff, false)}`;
     // A place freed at the block it left (part 3f).
     if (block.limit !== undefined) await this.release(run.project, flows);
     return text;
@@ -1296,7 +1315,7 @@ export class FlowRuns {
     const brief = await this.briefOf(flows, block);
     const words = FlowRuns.words(block);
     const how = block.ask === 'review'
-      ? `Ask it as a review (review with solving, done, notes and evidence; title, tier and refs): "${ACCEPTED}" takes ${FlowRuns.mapped(block, ACCEPTED)}, "${CHANGES_NEEDED} …" takes ${FlowRuns.mapped(block, `${CHANGES_NEEDED} x`)}.`
+      ? `Ask it as a review (review with solving, done, notes and evidence; title, tier and refs): "${ACCEPTED}" takes ${FlowRuns.mapped(block, ACCEPTED)}, "${CHANGES_NEEDED} …" takes ${FlowRuns.mapped(block, `${CHANGES_NEEDED} x`)}. If it asks for a merge and away mode lets that merge through first, Ledung moves the run and withdraws the review itself: don't report the step for ${user}.`
       : words.length
         ? `Ask it as a question with options, each option's outcome one of the block's words: ${FlowRuns.whereTo(flow, block)}. An answer that is none of them comes back to you to report.`
         : 'The block has no outcomes, so any answer ends the flow; ask it as a question.';
@@ -1530,6 +1549,48 @@ export class FlowRuns {
         this.tellCoordinator(now, `Ledung: ${this.p.userName} answered question #${q.id} of ${runLabel(now)}, but the run could not move: ${(e as Error).message} Report its outcome with flow_step, or stop it.\n\nThe answer:\n\n${answer}`);
       }
     });
+  }
+
+  /** Whether any run of the project waits on a question to the person (issue #210): only then is an away merge looked up. */
+  waitsOnQuestion(project: string): boolean {
+    return this.p.runs.list(project, { open: true, limit: 10000 }).some((r) => r.state === 'waiting' && r.question !== null);
+  }
+
+  /**
+   * A manager merged #pr while away mode allowed it (issue #210), and GitHub says it is merged. A run whose open review
+   * asks for that merge (`asks`) leaves the person's step by itself, the way Accepted leads, with a word of its own in
+   * the history, and the review is withdrawn. The person's answer, if it came first, moves the run instead.
+   */
+  async awayMerged(project: string, pr: number, managerId: string, asks: (q: QuestionInfo) => Promise<boolean>): Promise<void> {
+    for (const found of this.p.runs.list(project, { open: true, limit: 10000 })) {
+      const q = found.state === 'waiting' && found.question !== null ? this.p.question?.(found.question) : undefined;
+      // Asked outside the queue: it may ask GitHub about the review's other numbers.
+      if (!q || !await asks(q)) continue;
+      await this.one(project, async () => {
+        const run = this.p.runs.get(found.id)!;
+        // Answered meanwhile, though its step may still wait in this queue; or the run moved.
+        if (run.question !== q.id || this.p.question!(q.id)?.status !== 'open') return;
+        const head = `Ledung: PR #${pr} was merged in away mode, which review #${q.id} of ${runLabel(run)} asked ${this.p.userName} for.`;
+        try {
+          const flows = await this.flowsOf(project);
+          const flow = this.flowOf(flows, run);
+          const block = flow.blocks.find((b) => b.id === run.at);
+          const word = block && answerWord(block, ACCEPTED);
+          if (!block || !word) throw new FlowRunError(`"${block?.title ?? run.at}" has no outcome for ${ACCEPTED}`);
+          // The person's word is never checked, but nobody gave it here: the check stays the session's to pass (#497).
+          if (decideStep(flow, block.id, word, run.counts[block.id]).outcome?.check) throw new FlowRunError(`"${word}" of "${block.title}" has a check, which runs when you report it.`);
+          const note = `PR #${pr} was merged by ${this.who(managerId)} while ${this.p.userName} was away; away mode allowed it. Review #${q.id} was withdrawn with no answer.`;
+          const moved = await this.applyStep(flows, flow, run, block, word, 'away mode', note, undefined, undefined, { away: { pr } });
+          if (!exercised210) {
+            exercised210 = true;
+            exercisedLine('EXERCISED #210 an away merge moved its run past the merge review and withdrew it');
+          }
+          this.tellCoordinator(run, `${head} Nobody needs to answer it now, so it is withdrawn and the run went on. The merge is done: don't merge it again, and don't report "${block.title}".\n\n${moved}`);
+        } catch (e) {
+          this.tellCoordinator(run, `${head} The run could not move by itself: ${(e as Error).message} Report the step with flow_step, or stop the run.`);
+        }
+      });
+    }
   }
 
   /**

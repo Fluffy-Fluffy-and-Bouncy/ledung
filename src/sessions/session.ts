@@ -50,6 +50,7 @@ import { CODEX_ACCOUNT, compactionUsage, contextAfterCompact, usageAccount, Usag
 import { findTickets } from '../usage/links.ts';
 import { acceptedMergeReview, heldBackAt } from './merge-review.ts';
 import { isPullRequest } from './merge-record.ts';
+import { AwayMerges, type AwayMergePorts } from './away-merge.ts';
 import { projectRepo, type PrSource, type PullRequestPoller } from './pr-poll.ts';
 import { helperTools, type HelperHandlers } from './helper-tools.ts';
 import { helperInstructions, helperSkillAllowed, MODE_WORDS } from './helper.ts';
@@ -145,6 +146,8 @@ const PAUSED_TURN = 'it was paused mid-turn and picks up where it stopped when r
 export const HOOK_ALLOW_MS = 10 * 60_000;
 /** The request id a held command's routing carries (issue #631), so its question is marked as the hook's. */
 const HOOK_REQUEST = 'codex-hook:';
+/** How long the end of an away merge waits for its run to move (issue #210). */
+const AWAY_MERGE_HOLD_MS = 15_000;
 
 /** Notes for after a call, one per line; undefined when there are none. */
 function joinNotes(...notes: (string | undefined)[]): string | undefined {
@@ -394,6 +397,8 @@ export interface SessionOptions {
    * this computer; a container is its own wall). null: not level B.
    */
   airgap?: { network: string[]; folders: string[]; sandbox: boolean } | null;
+  /** A merge away mode let through may move a run (issue #210); none: no runs to move (chats, the Ledung Helper). */
+  awayMerged?: { waiting(): boolean; merged: AwayMergePorts['merged'] } | null;
   /** The one pull request poll, in the session manager (issue #252); none: the branch's pull request isn't looked up. */
   pullRequests?: Pick<PullRequestPoller, 'watch' | 'forget'> | null;
   /**
@@ -519,6 +524,8 @@ export class Session {
   private readonly orders: Orders | null;
   /** Calls let through by an order, by tool use id, so the end of the run is recorded on it (issue #105). */
   private readonly orderedRuns = new Map<string, number>();
+  /** Merges away mode let through, until GitHub says they are merged (issue #210); null: no runs to move. */
+  private readonly awayMerges: AwayMerges | null;
   private readonly devShip: string | null;
   /** The documented dev ship command its pattern doesn't take, as its start found (issue #263). */
   private devShipOff: DevShipMismatch | null = null;
@@ -787,6 +794,17 @@ export class Session {
     this.openQuery = opts.query;
     this.board = opts.board ?? null;
     this.pullRequests = opts.pullRequests ?? null;
+    const runs = opts.awayMerged;
+    this.awayMerges = runs ? new AwayMerges({
+      waiting: () => runs.waiting(),
+      merged: (pr, asks) => runs.merged(pr, asks),
+      read: (m) => this.runner.pullRequestView(m.pr, m.repo, 'state', FLOOR_TIMEOUT_MS),
+      ownRepo: async () => {
+        const state = await this.runner.gitState?.();
+        return state ? projectRepo(state) : null;
+      },
+      isPull: (own, n) => isPullRequest(this.runner, own, n),
+    }) : null;
     this.folderNow = opts.folderNow;
     this.lockdown = opts.lockdown ?? null;
     this.signature = opts.signature ?? null;
@@ -1359,6 +1377,7 @@ export class Session {
     this.keepAwayDecision(toolUseId, decision);
     this.record('event', { text: decision.reason });
     this.allowedBy.away(toolUseId, decision.reason);
+    this.awayMergeAllowed(toolUseId, decision);
     // What runs is the merge pinned to the PR read and its head (issues #143, #144), not the command as sent; merge-cleanup
     // runs as sent (issue #213).
     if (decision.command && !pinnedMergeExercised) {
@@ -1366,6 +1385,23 @@ export class Session {
       exercisedLine('EXERCISED #143 an away merge run pinned to the PR its floors were read for, at that head (#144)');
     }
     return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'allow', permissionDecisionReason: decision.reason, updatedInput: pinnedInput(input, decision) } };
+  }
+
+  /** Away mode let a merge through: the run whose review asks for it moves once it is merged (issue #210). */
+  private awayMergeAllowed(toolUseId: string | undefined, d: AwayDecision): void {
+    if (d.kind === 'merge' && d.pr !== null && d.repo !== null) this.awayMerges?.allowed(toolUseId, { pr: d.pr, repo: d.repo });
+  }
+
+  /**
+   * The end of such a merge in Claude Code's hook, waited for so the run has moved before the manager goes on and
+   * reports the step itself; not for long, as the move may start a session.
+   */
+  private async awayMergeEnded(toolUseId: string | undefined, ok: boolean): Promise<void> {
+    const done = this.awayMerges?.ended(toolUseId, ok);
+    if (!done) return;
+    let timer: NodeJS.Timeout | undefined;
+    await Promise.race([done, new Promise<void>((resolve) => { timer = setTimeout(resolve, AWAY_MERGE_HOLD_MS); })]);
+    clearTimeout(timer);
   }
 
   /** An away decision into the record, saying when it was about a Codex session (issue #606). */
@@ -1700,7 +1736,11 @@ export class Session {
       // Only an error result: a successful one that merely shows the words (a grep of this file) is no refusal.
       if (m.type === 'user' && b.type === 'tool_result' && b.is_error === true && b.tool_use_id) {
         const reason = classifierReason(b.content);
-        if (reason === null) continue;
+        if (reason === null) {
+          void this.awayMerges?.ended(b.tool_use_id, false);
+          continue;
+        }
+        this.awayMerges?.dropped(b.tool_use_id);
         const parent = (m as { parent_tool_use_id?: string | null }).parent_tool_use_id;
         const away = this.awayMergeRefused(b.tool_use_id, reason, parent);
         if (away) {
@@ -1714,6 +1754,8 @@ export class Session {
       // A call that ran (issue #548): after a refusal, the session got on; and a refused call of the same kind is no longer needed.
       if (m.type === 'user' && b.type === 'tool_result' && b.is_error !== true && b.tool_use_id) {
         this.ranSeq++;
+        // Codex has no hook after a call; for Claude Code its PostToolUse hook took it already (issue #210).
+        void this.awayMerges?.ended(b.tool_use_id, true);
         const call = this.toolCalls.get(b.tool_use_id);
         if (call) this.refusedCallRan(call.toolName, call.input);
         if (this.turnOpen && !this.ranInTurn && this.turnStartedAt !== null) {
@@ -2719,6 +2761,7 @@ export class Session {
           this.trackerRan((input as { tool_use_id?: string }).tool_use_id, true, (input as { tool_response?: unknown }).tool_response);
           this.orderRunEnded((input as { tool_use_id?: string }).tool_use_id, true, null);
           this.shellCallEnded((input as { tool_use_id?: string }).tool_use_id);
+          await this.awayMergeEnded((input as { tool_use_id?: string }).tool_use_id, true);
           // And, after a Ledung call, that its Ledung tools are old (issue #164).
           const note = joinNotes(this.allowedBy.take((input as { tool_use_id?: string }).tool_use_id), this.staleToolsNote((input as { tool_name?: string }).tool_name), this.secretsNote((input as { tool_use_id?: string }).tool_use_id));
           return note === undefined ? {} : { hookSpecificOutput: { hookEventName: 'PostToolUse' as const, additionalContext: note } };
@@ -2728,6 +2771,7 @@ export class Session {
           this.trackerRan(failed.tool_use_id, false, null);
           this.orderRunEnded(failed.tool_use_id, false, typeof failed.error === 'string' ? failed.error : null);
           this.shellCallEnded(failed.tool_use_id);
+          await this.awayMergeEnded(failed.tool_use_id, false);
           // A refused new parameter is the likeliest way old tools show (issue #164's evidence), so here too.
           const note = joinNotes(this.allowedBy.take(failed.tool_use_id), this.staleToolsNote(failed.tool_name), this.secretsNote(failed.tool_use_id));
           return note === undefined ? {} : { hookSpecificOutput: { hookEventName: 'PostToolUseFailure' as const, additionalContext: note } };
@@ -3854,6 +3898,8 @@ export class Session {
     if (decision.allowed) {
       this.record('event', { text: decision.reason });
       this.allowedBy.away(opts.toolUseID, decision.reason);
+      // A command Codex's hook held runs again under another id (codexHookRoute), so its end can't be told by this one.
+      if (!fromSession) this.awayMergeAllowed(opts.requestId?.startsWith(HOOK_REQUEST) ? undefined : opts.toolUseID, decision);
       return { behavior: 'allow', updatedInput: pinnedInput(input, decision) };
     }
     // A manager's own held call returns at once as a question (issue #262), so its turn and inbox go on. When the person

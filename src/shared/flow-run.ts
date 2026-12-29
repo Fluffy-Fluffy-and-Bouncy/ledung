@@ -33,7 +33,15 @@ export interface RunStep {
    * or it said no and the person took the step anyway.
    */
   check?: { name: string; result: 'passed' | 'unchecked' | 'anyway' };
+  /**
+   * A person's step a session reported while Ledung had no answer from the person (issue #210): the session's own
+   * report, so its word is never read as the person's.
+   */
+  unanswered?: true;
 }
+
+/** The word of a person's step an away-mode merge settled (issue #210): the person said nothing, so never the outcome's. */
+export const MERGED_AWAY = 'Merged away, nobody was asked';
 
 /**
  * A session's step Ledung refused because the outcome's check said no (#497). Kept on the run, not in its history,
