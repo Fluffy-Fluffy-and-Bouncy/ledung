@@ -9,6 +9,9 @@ together, are in [CHANGELOG.md](CHANGELOG.md). Online: https://projectledung.com
 ([docs/changes/README.md](docs/changes/README.md)); `npm run publish:dev` and `npm run publish:public` fold them in
 here under the version they publish, and push the result to main.
 
+## v8.17 — 2026-12-29 03:06 CET
+- While you're away, agent-workflow's `merge-cleanup` command counts as a merge: it needs the same checks as `gh pr merge` and is listed in the away log with its PR; while you're here it runs without asking, as before (#213)
+
 ## v8.16 — 2026-12-29 01:54 CET
 - A manager can always read its own project's sensitive list and dev ship command pattern, without the settings tools switched on; changing them stays yours (#311, #263)
 - When the dev ship command a project's workflow documents doesn't match its Dev ship command pattern, the sidebar, the project's settings and its manager say so when the manager starts (#263)
