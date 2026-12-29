@@ -38,38 +38,49 @@ function partsOf(q: Answered): RequestModel | null {
   return m.parts > 1 || m.shots ? m : null;
 }
 
-/** Whether the answer has parts, and so is read by them (issue #900). */
-export const readByParts = (q: Answered): boolean => partsOf(q) !== null;
+/** Whether the answer to a question that names #pr has parts, and so is read by them (issue #900). */
+export const readByParts = (q: Answered, pr: number): boolean => names(q.question, pr) && partsOf(q) !== null;
+
+/** A pick that says how to merge, not whether: neither a yes nor a no. */
+const METHOD = /\bmerge[- ]commit\b|\bsquash\b|\brebase\b/i;
+/** The part of a title that is only a condition or a time: "Merge the docs once PR #12 is in?" merges the docs. */
+const CONDITION = /\b(?:once|after|before|when|if|until|unless)\b[^,.?!]*/gi;
+/** A title that asks whether to merge. Not "Ship once #12 is merged?" or "Delete the branch after the merge?". */
+const asksToMerge = (title: string) => /\bmerge\b|\bbe merged\b/i.test(title.replace(/\b(?:after|before)\s+(?:the\s+)?merg(?:e|ing)\b/gi, ' '));
+/** A title that asks for a merge and doesn't say of what: "Merge?", "Merge it now?". */
+const MERGE_WHAT = /^\W*merge(?:\s+(?:it|this|now|today|the\s+(?:PR|pull\s+request)))*\W*$/i;
+
+/** Whether a pick is a yes to merging: it says so, it isn't the method, and it names no other number. */
+const picksMerge = (pick: string, pr: number) =>
+  SAYS_MERGE.test(pick) && !METHOD.test(pick) && !namesAny(pick.replace(new RegExp(`#?${pr}\\b`, 'g'), ' '));
 
 /**
- * Whether a decision is about merging #pr. Its own title or the pick says so, or it asks about a merge and the PR is
- * named around it: in its issue, or in the request's title, issue or refs, with no other pull request there. "Ship once
- * #12 is merged?" is about what comes after.
+ * Whether a decision picked "merge" is about #pr: its title names it, other than in a condition. A title with no number
+ * takes the one around it: its own issue's, or, when it doesn't say what to merge, the request's title, issue or refs',
+ * and only with no other pull request there.
  */
-function aboutMerging(d: RequestDecision, pick: string, around: string, pr: number): boolean {
-  const title = d.title.replace(/\b(?:once|after)\b[^.?!]*/gi, ' ');
-  if (names(title, pr)) return true;
-  if (!SAYS_MERGE.test(title) && !SAYS_MERGE.test(pick)) return false;
-  if (names(pick, pr)) return true;
-  if (namesAny(title) || namesAny(pick)) return false;
-  const context = `${d.issue}\n${around}`;
-  return names(context, pr) && !namesOtherPull(context, pr);
+function decidesOn(d: RequestDecision, around: string, pr: number): boolean {
+  if (names(d.title, pr)) return names(d.title.replace(CONDITION, ' '), pr);
+  if (namesAny(d.title)) return false;
+  const only = (text: string) => names(text, pr) && !namesOtherPull(text, pr);
+  if (only(d.issue)) return true;
+  return (!/\bmerg/i.test(d.title) || MERGE_WHAT.test(d.title)) && only(`${d.issue}\n${around}`);
 }
 
 /**
- * Whether the person's own parts say to merge #pr: every decision about that merge is picked (or answered in their own
- * words) with "merge", and with no other number; or their closing note says it as typed text would. A screenshot's note
- * is about the picture, so it never counts.
+ * Whether the person's own parts say to merge #pr: a decision about it is picked (or answered in their own words) with
+ * "merge", or their closing note says it as typed text would; and no decision whose title asks to merge #pr is answered
+ * otherwise. A screenshot's note is about the picture, so it never counts.
  */
 function partsMerge(q: Answered, m: RequestModel, pr: number): boolean {
   const d = q.details;
   const around = [d?.title ?? q.question, d?.issue ?? '', ...(d?.refs ?? [])].join('\n');
-  const picks = m.decisions.flatMap((x) => {
+  const given = m.decisions.map((x) => {
     const a = q.answerParts!.decisions?.find((y) => y.key === x.key);
-    const pick = x.options.find((o) => o.key === a?.pick)?.answer ?? a?.other ?? '';
-    return aboutMerging(x, pick, around, pr) ? [pick] : [];
+    return { x, pick: x.options.find((o) => o.key === a?.pick)?.answer ?? a?.other ?? '' };
   });
-  return picks.every((p) => SAYS_MERGE.test(p) && (names(p, pr) || !namesAny(p))) && (picks.length > 0 || typedMerge(q.answerParts!.note ?? '', pr));
+  if (given.some(({ x, pick }) => names(x.title, pr) && asksToMerge(x.title) && !picksMerge(pick, pr) && !METHOD.test(pick))) return false;
+  return given.some(({ x, pick }) => picksMerge(pick, pr) && decidesOn(x, around, pr)) || typedMerge(q.answerParts!.note ?? '', pr);
 }
 
 /** Whether the person said yes to merging #pr in this answer or typed text. Anything unclear is no yes: the merge is asked. */

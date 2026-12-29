@@ -1109,7 +1109,7 @@ export class Session {
     const no = heldBackAt('words', signOffs, pr);
     const words = own.filter((q) => !signsOff(q.details) && (q.answeredAt ?? 0) > no);
     const hit = mergeAnswered(input.command, this.sensitiveRules, [...words, ...typed.filter((m) => m.at > no)], this.matchOptions);
-    if (!partsMergeExercised && words.some(readByParts)) {
+    if (!partsMergeExercised && words.some((q) => readByParts(q, pr) && (!hit || hit.questionId === q.id))) {
       partsMergeExercised = true;
       exercisedLine('EXERCISED #900 a merge checked against the picks of a request, not its titles');
     }

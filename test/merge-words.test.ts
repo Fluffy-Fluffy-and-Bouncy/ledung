@@ -62,6 +62,18 @@ test('which decision of a request says yes to which merge', () => {
     ['a pick that names the other PR', { title: 'The cart', decisions: [decision('d1', 'PR #12 or PR #13 first?', 'Merge #13', 'Merge #12'), SHIP] }, picks('a', 'b'), 12, false],
     ['a pick that names this one', { title: 'The cart', decisions: [decision('d1', 'PR #12 or PR #13 first?', 'Merge #13', 'Merge #12'), SHIP] }, picks('b', 'b'), 12, true],
     ['a decision about what comes after the merge', { ...REQUEST, decisions: [MERGE_12, decision('d2', 'Ship once PR #12 is merged?', 'Yes', 'On Monday')] }, picks('a', 'b'), 12, true],
+    // The self-check's cases: a no in one decision and the method, a condition or another merge in the next.
+    ['when and how, a method picked', { title: 'Merge PR #12: when and how?', decisions: [decision('d1', 'When?', 'Now', 'Not until Monday'), decision('d2', 'How?', 'Merge commit', 'Squash')] }, picks('b', 'a'), 12, false],
+    ['a method that says merge', { title: 'PR #12: the cart', decisions: [decision('d1', 'Does it go in today?', 'Yes', 'Not until Monday'), decision('d2', 'Merge method?', 'Merge commit', 'Squash and merge')] }, picks('b', 'b'), 12, false],
+    ['a method beside a yes', { title: 'Merge PR #12?', decisions: [MERGE_12, decision('d2', 'Merge method for PR #12?', 'Merge commit', 'Squash')] }, picks('a', 'b'), 12, true],
+    ['a pick that leaves this one', { title: 'The cart', decisions: [decision('d1', 'PR #12 or PR #13 first?', 'Merge #13, leave #12 until Monday', 'Merge #13 before #12'), SHIP] }, picks('a', 'b'), 12, false],
+    ['a pick that puts this one after', { title: 'The cart', decisions: [decision('d1', 'PR #12 or PR #13 first?', 'Merge #13, leave #12 until Monday', 'Merge #13 before #12'), SHIP] }, picks('b', 'b'), 12, false],
+    ['a condition first, a no', { title: 'The cart', decisions: [decision('d1', 'Once the checks pass, merge PR #12?', 'Merge', 'Not until Monday'), decision('d2', 'And PR #12?', 'Merge', 'Nothing')] }, picks('b', 'a'), 12, false],
+    ['a condition first, a yes', { title: 'The cart', decisions: [decision('d1', 'Once the checks pass, merge PR #12?', 'Merge', 'Not until Monday'), SHIP] }, picks('a', 'a'), 12, true],
+    ['another merge that waits for this one', { title: 'PR #12 and the docs', decisions: [decision('d1', 'Merge the docs once PR #12 is in?', 'Merge', 'On Monday'), SHIP] }, picks('a', 'a'), 12, false],
+    ['another merge, this PR in the request only', { title: 'PR #12 and the docs', decisions: [decision('d1', 'Merge the docs?', 'Merge', 'On Monday'), SHIP] }, picks('a', 'a'), 12, false],
+    ['another decision that only names the PR', { ...REQUEST, decisions: [MERGE_12, decision('d2', 'Ship PR #12 to dev?', 'Today', 'Monday')] }, picks('a', 'a'), 12, true],
+    ['its branch', { ...REQUEST, decisions: [MERGE_12, decision('d2', 'Delete PR #12\'s branch after the merge?', 'Delete', 'Keep')] }, picks('a', 'a'), 12, true],
     ['"Yes" to a title that says merge', { ...REQUEST, decisions: [decision('d1', 'Merge PR #12?', 'Yes', 'On Monday'), SHIP] }, picks('a', 'b'), 12, false],
     ['a hold in the other decision', { ...REQUEST, decisions: [MERGE_12, decision('d2', 'Ship?', 'Today', 'Not yet')] }, picks('a', 'b'), 12, false],
   ];
