@@ -815,7 +815,9 @@ test('#903: a property read in code is not taken for a key file in outgoing text
   for (const code of [
     'foreach (var pair in map) total[pair.Key] += pair.Value;', 'return this.key;', 'const port = process.env.PORT ?? process.env;', 'import.meta.env',
     'if (event.key === "Enter") send();', 'press `event.key`.', 'case e.key:', 'pair?.Key', 'this.pair!.key', 'this.#pair.key', '$row.Key', 'värde.Key',
-    'a=e.key', '!e.key', 'a&&e.key', 'n+e.key', '*p.key', '{ ...e.key }', 'items[0].key', 'first().Key', 'items[0]!.key', 'first()?.key', 'app().env.PORT', 'app().env',
+    'a=e.key', '!e.key', 'a&&e.key', 'n+e.key', '*p.key', '{ ...e.key }', 'items[0].key', 'first().Key', 'items[0]!.key', 'first()?.key', 'app().env.PORT', 'app().env', 'case items[0].key:', 'items[0].pair.key',
+    // The cost: right after a bracket, .env.local looks like .env.PORT.
+    '(old).env.local', 'foo[1].env.local',
     'a|e.key', 'n%e.key', '(string)pair.Key', 'fetch(`/api/${e.key}`)', 'fetch(`/api/${items[0].key}`)', 'go("/api/" + e.key + "/x")', '/^a/.test(e.key)', '// items[0].key',
     '$"/{pair.Key}"', '$"{root}/api/{pair.Key}/x"', '"\\(pair.key)"',
     // A slash earlier on, but in no path the word is the end of: no closing quote, only a comment, or another line.
@@ -831,6 +833,7 @@ test('#903: a text that names a key file is still refused, next to code too', ()
     // Paths the split into words cuts in pieces.
     '/etc/ssl/$(hostname).key', '$(pwd).env', 'keys/server(1).key', 'keys/server (1).key', 'keys/[prod].key', 'config/(prod).env', 'config/(prod).env.local', './(old)server.key',
     'keys/{server.key,server.crt}', 'keys/{server.crt,server.key}', 'keys/"server.key"', 'keys/"my server.key"', 'keys/[server.key]', 'keys/(server.key)', 'keys/server(1)(2).key', '"/home/me/my server.key"', '"C:\\My Keys\\my server.key"',
+    String.raw`/etc/ssl/my\ server.key`, String.raw`config/my\ prod.env`,
     // Arguments, and a slash, colon or hyphen before an operator.
     '--key=server.key', '-keyout=server.key', '--env-file=prod.env', 'keys/x=server.key', 'a:b=server.key', 'my-site=server.key', '.env=server.key', '~server.key', `${'a.'.repeat(200)}key`,
   ]) {
@@ -838,6 +841,12 @@ test('#903: a text that names a key file is still refused, next to code too', ()
     assert.ok(sensitiveInText(`see (${file}).`, GUARDED), `${file} in brackets, before a full stop`);
   }
   assert.equal(sensitiveInText('items[0].pem', GUARDED)?.startsWith('".pem" matches'), true, 'the word is shown as it was written');
+  // Right after a bracket, only a plain .key or .env read is code: no other entry, and nothing with a slash, colon or hyphen.
+  const ssh = { commandPatterns: [], pathPatterns: [...GUARDED.pathPatterns, String.raw`(^|[\\/])\.ssh([\\/]|$)`] };
+  for (const file of ['(home).ssh/id_rsa', '[me].ssh/config', '$(dirname $(pwd)).ssh/id_rsa', '(home).ssh', '(prod).env.my-site', '(prod).env.a:b', '(home).ssh/my.env.txt', '(home).ssh\\my.env.txt', `(prod).env.${'a.'.repeat(200)}b`]) {
+    assert.ok(sensitiveInText(`see ${file} here`, ssh), file);
+  }
+  assert.equal(sensitiveInText('see items[0].key here', ssh), null);
   // An entry that names more than the ending is about that file, so the word is refused.
   assert.ok(sensitiveInText('see prod.env', { commandPatterns: [], pathPatterns: [String.raw`prod\.env$`] }));
   for (const [entry, word] of [['secret|\\.env$', 'secret.env'], ['(prod|\\.env$)', 'config.prod.env']] as const) {

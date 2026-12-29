@@ -129,6 +129,12 @@ function assignsSecret(text: string): boolean {
  */
 const PROPERTY_READ = /^(?:\.{3}|(?!\.)[\p{L}\p{N}_$.#!?=&|+*%]*[=!&|+*%])?(?:[\p{L}_$][\p{L}\p{N}_$]*[!?]?\.#?)+(key|env)$/iu;
 
+/**
+ * What may go on from a bracket in code: `.key` or `.env` in names joined by dots (`items[0].key`, `app().env.PORT`). With a
+ * slash, backslash, colon or hyphen (`(prod).env.my-site`), or without those two (`(home).ssh`), it stays as written.
+ */
+const GOES_ON = /^[!?]?\.(?:[^/\\:-]*\.)?#?(?:key|env)(?![\p{L}\p{N}_$])[^/\\:-]*$/iu;
+
 /** How long a word that reads a property may be, and how far around it on its line is read. */
 const AROUND_CHARS = 300;
 
@@ -145,13 +151,13 @@ function readsProperty(word: string, re: RegExp): boolean {
 /**
  * Whether the word at `start` is the tail of a path the split cut in pieces: after a bracket or quote that follows a slash
  * (`keys/{server.key,server.crt}`, `keys/server (1).key`, `keys/"my server.key"`), after a shell's `$(...)`, or in quotes
- * with the path before it (`"/home/me/my server.key"`). `/api/${e.key}` and `/{e.key}` are none of them. It reads the
- * usual forms, not every quoting a shell knows.
+ * with the path before it (`"/home/me/my server.key"`), or after a space the shell escapes (`my\ server.key`).
+ * `/api/${e.key}` and `/{e.key}` are none of them. It reads the usual forms, not every quoting a shell knows.
  */
 function endsPath(text: string, start: number, length: number): boolean {
   const before = text.slice(Math.max(0, start - AROUND_CHARS), start).split('\n').at(-1)!;
   const after = text.slice(start + length, start + length + AROUND_CHARS).split('\n')[0]!;
-  if (/\/\($|[\\/]\[$|[\\/]["'`][\w .-]*$|\$\([^()]*\)$/.test(before)) return true;
+  if (/\/\($|[\\/]\[$|[\\/]["'`][\w .-]*$|\$\([^()]*\)$|\\ $/.test(before)) return true;
   // Braces name files only as a list; around one word they put a value in a text.
   const braces = /[\\/]\{([^{}\s]*)$/.exec(before);
   if (braces && (braces[1]!.includes(',') || /^[^{}\s]*,/.test(after))) return true;
@@ -182,7 +188,8 @@ export function sensitiveInName(name: string, rules: OutgoingRules): string | nu
 function sensitiveIn(text: string, rules: OutgoingRules, code: boolean): string | null {
   const words = [...text.matchAll(/[^\s"'`()<>[\]{},;]+/g)].map((m) => {
     // `items[0].key` and `first().env.PORT` go on from the bracket: with a name in its place they read as code.
-    const goesOn = code && /^[!?]?\./.test(m[0]) && /[)\]]/.test(text[m.index - 1] ?? '') && !endsPath(text, m.index, m[0].length);
+    const goesOn = code && /[)\]]/.test(text[m.index - 1] ?? '') && m[0].length <= AROUND_CHARS
+      && GOES_ON.test(m[0].replace(/[.:!?]+$/, '')) && !endsPath(text, m.index, m[0].length);
     return { shown: m[0], at: m.index, word: goesOn ? `x${m[0]}` : m[0] };
   });
   for (const p of rules.pathPatterns) {
