@@ -9,6 +9,10 @@ together, are in [CHANGELOG.md](CHANGELOG.md). Online: https://projectledung.com
 ([docs/changes/README.md](docs/changes/README.md)); `npm run publish:dev` and `npm run publish:public` fold them in
 here under the version they publish, and push the result to main.
 
+## v8.23 — 2026-12-29 15:42 CET
+- A session that moved itself into a git worktree with EnterWorktree shows that worktree's branch and pull request, so it and its manager are told when the checks finish (#902)
+- The Files pane and dropped files follow a session into its worktree again; newer Claude Code versions word the answer differently (#902)
+
 ## v8.22 — 2026-12-29 15:00 CET
 - Accepted on a review that asks to merge one pull request lets your manager merge that pull request without asking you again (#192)
 - "Changes needed" on a review never lets a merge through, also when your note has the word "merge" in it (#192)
