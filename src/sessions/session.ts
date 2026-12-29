@@ -40,7 +40,7 @@ import {
   buildDelivery, CLEAR_NOTE_SOURCE, COMPACT_ALERT_MINUTES, compactCommand, compactRequester, isClear, isCompact, isRestart, parseClear, promptContextLine,
   newProjectMode, type CompactOutcome, type Management, type ShotInput,
 } from './management.ts';
-import { readByParts, readByWords } from './merge-words.ts';
+import { readByWords } from './merge-words.ts';
 import { matchSensitive, mergeAnswered, onlyMerge, pinMergeRepo, routePermission, runsMergeCleanup, sensitiveHookOutput, type MatchOptions, type SensitiveRules } from './sensitive.ts';
 import { promptTimeLine } from './elapsed.ts';
 import { settingsAction, wordsFor, type Word } from './word.ts';
@@ -123,8 +123,6 @@ let nudgesExercised = false;
 let pinnedMergeExercised = false;
 /** The EXERCISED line of issue #145, once per run. */
 let otherRefusalExercised = false;
-/** The EXERCISED line of issue #902, once per run. */
-let worktreeBranchExercised = false;
 /** The EXERCISED line of issue #146, once per run. */
 let kindDroppedExercised = false;
 /** The EXERCISED line of Project-Ledung#470, once per run. */
@@ -133,8 +131,6 @@ let byHandExercised = false;
 let subagentGrantExercised = false;
 /** The EXERCISED line of issue #907, once per run. */
 let wordsMergeExercised = false;
-/** The EXERCISED line of issue #900, once per run. */
-let partsMergeExercised = false;
 /** A merge by GitHub's CLI (sensitive-suggestions.ts): a Codex manager's is never judged (#606). */
 const MERGE_RE = new RegExp(MERGE_PATTERN);
 /** The stale-tools note for a Codex worker (#606): Codex takes tools only when a thread starts, so a resume can't help. */
@@ -1118,10 +1114,6 @@ export class Session {
     const no = heldBackAt('words', signOffs, pr);
     const words = own.filter((q) => !signsOff(q.details) && (q.answeredAt ?? 0) > no);
     const hit = mergeAnswered(input.command, this.sensitiveRules, [...words, ...typed.filter((m) => m.at > no)], this.matchOptions);
-    if (!partsMergeExercised && words.some((q) => readByParts(q, pr) && (!hit || hit.questionId === q.id))) {
-      partsMergeExercised = true;
-      exercisedLine('EXERCISED #900 a merge checked against the picks of a request, not its titles');
-    }
     if (!wordsMergeExercised && [...words, ...typed].some((q) => readByWords(q, pr) && (!hit || hit.questionId === q.id))) {
       wordsMergeExercised = true;
       exercisedLine('EXERCISED #907 a merge checked against all of a typed or one-question answer, not one word in it');
@@ -2988,15 +2980,7 @@ export class Session {
     const runner = this.runner;
     return {
       ghScope: runner.ghScope,
-      gitState: async () => {
-        const folder = this.gitFolder();
-        const state = await runner.gitState(folder);
-        if (state && folder !== undefined && folder !== runner.cwd && !worktreeBranchExercised) {
-          worktreeBranchExercised = true;
-          exercisedLine('EXERCISED #902 a pull request was looked up from the worktree a session entered');
-        }
-        return state;
-      },
+      gitState: async () => runner.gitState(this.gitFolder()),
       ghApi: (args, input, timeoutMs) => runner.ghApi(args, input, timeoutMs),
     };
   }

@@ -29,9 +29,6 @@ function partsOf(q: Answered): RequestModel | null {
   return m.parts > 1 || m.shots ? m : null;
 }
 
-/** Whether the answer to a question that names #pr has parts, and so is read by them (issue #900). */
-export const readByParts = (q: Answered, pr: number): boolean => names(q.question, pr) && partsOf(q) !== null;
-
 /** Whether an answer about #pr is read as the person's words alone: typed to the manager, or given to one question (issue #907). */
 export const readByWords = (q: Answered, pr: number): boolean =>
   names(q.question, pr) && (q.typed ? SAYS_MERGE.test(q.question) : partsOf(q) === null);
