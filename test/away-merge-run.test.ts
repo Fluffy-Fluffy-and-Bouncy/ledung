@@ -88,12 +88,12 @@ async function setup(opts: { provider?: 'claude' | 'codex'; flow?: object } = {}
     (await session.claudeOptions({ onLine: () => {}, onStderr: () => {} })).hooks![name]![0]!.hooks[0]! as unknown as Hook;
   const signal = { signal: new AbortController().signal };
   let calls = 0;
-  /** A Bash call as Claude Code makes it: Ledung's hook, then, allowed, gh, then the hook after it. */
-  const bash = async (command: string, gh: { merges?: number; fails?: boolean; meanwhile?: () => Promise<void> } = {}) => {
+  /** A Bash call as Claude Code makes it: Ledung's hook, then, allowed (or asked and `allows`: by the person), gh, then the hook after it. */
+  const bash = async (command: string, gh: { merges?: number; fails?: boolean; allows?: boolean; meanwhile?: () => Promise<void> } = {}) => {
     const id = `tu-${++calls}`;
     const out = await (await hooks('PreToolUse'))({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command }, cwd: folder, tool_use_id: id }, id, signal);
     const decision = out.hookSpecificOutput?.permissionDecision ?? 'none';
-    if (decision !== 'allow') return decision;
+    if (decision !== 'allow' && !(decision === 'ask' && gh.allows)) return decision;
     await gh.meanwhile?.();
     if (gh.merges) github.merged.add(gh.merges);
     const event = gh.fails ? 'PostToolUseFailure' : 'PostToolUse';
@@ -195,8 +195,12 @@ test("#210: with the person here nothing changes: the merge moves no run, and th
   const t = await setup();
   try {
     const id = await t.atReview('Merge PR #12: the cart total');
-    assert.equal(await t.bash(MERGE, { merges: 12 }), 'ask');
-    t.github.merged.add(12);
+    // Asked, allowed by the person, and run to its end, past every look an away merge would get.
+    assert.equal(await t.bash(MERGE, { merges: 12, allows: true }), 'ask');
+    assert.ok(t.github.merged.has(12), 'premise: the merge happened');
+    await new Promise((r) => setTimeout(r, 200));
+    assert.equal(t.get().at, 'owner-merge');
+    assert.equal(t.store.getQuestion(id)!.status, 'open');
     await t.manager.answerQuestion(id, 'Accepted.');
     const step = t.get().history.at(-1)!;
     assert.deepEqual([step.word, step.by, step.to, step.unanswered], ['Accepted', 'Ada', 'merge', undefined]);
@@ -295,6 +299,20 @@ test("#210: a manager reporting a person's step the person has not answered is m
     assert.equal(t.get('run-2').at, 'owner-merge', 'premise: the answer moved nothing');
     assert.doesNotMatch(await t.runs.step('mgr', { run: 'run-2', outcome: 'Accepted' }), /your own report/);
     assert.equal(t.get('run-2').history.at(-1)!.unanswered, undefined);
+  } finally { t.done(); }
+});
+
+test("#210: an answer from an earlier round doesn't cover the manager's own report in the next one", async () => {
+  const t = await setup();
+  try {
+    const first = await t.atReview('Merge PR #12: the cart total');
+    await t.manager.answerQuestion(first, 'Changes needed: rounding');
+    assert.equal(t.get().at, 'build', 'premise: the answer sent it back');
+    // The next round begins later than that answer, also on a clock of whole milliseconds.
+    await new Promise((r) => setTimeout(r, 5));
+    await t.runs.step('mgr', { run: 'run-1', outcome: 'PR opened' });
+    await t.runs.step('mgr', { run: 'run-1', outcome: 'Accepted' });
+    assert.deepEqual(t.get().history.map((h) => [h.word, h.unanswered]), [['PR opened', undefined], ['Changes needed', undefined], ['PR opened', undefined], ['Accepted', true]]);
   } finally { t.done(); }
 });
 
