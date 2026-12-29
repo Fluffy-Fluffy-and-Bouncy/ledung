@@ -821,9 +821,13 @@ test("on a Mac, a start opens only the project's own folders, with the links in 
   await l.manager.stop(inner.id);
   fs.rmdirSync(sub);
   fs.symlinkSync(elsewhere, sub);
-  const next = await l.manager.start('inner', 'hello', { provider: 'vibe' });
-  const info = await until(() => (['ended', 'idle'].includes(l.store.getSession(next.id)?.status ?? '') ? l.store.getSession(next.id) : null), 'the refusal', l.store, next.id);
-  assert.match(info.endReason ?? '', /can't keep this Mistral Vibe session's writes in bounds here, because .*sub is a link to .*elsewhere, in a folder where sessions can write\. .*, so it did not start\./);
+  fs.mkdirSync(path.join(elsewhere, 'deep'));
+  // In the project's folder, and in one inside it, which Ledung has by its real path.
+  for (const cwd of [undefined, 'deep']) {
+    const next = await l.manager.start('inner', 'hello', { provider: 'vibe', cwd });
+    const info = await until(() => (['ended', 'idle'].includes(l.store.getSession(next.id)?.status ?? '') ? l.store.getSession(next.id) : null), 'the refusal', l.store, next.id);
+    assert.match(info.endReason ?? '', /can't keep this Mistral Vibe session's writes in bounds here, because .*sub is a link to .*elsewhere, in a folder where sessions can write\. .*, so it did not start\./, cwd);
+  }
   // The home of the project's commands, which they can write in, is Ledung's own folder again.
   const s = await start(l.manager, 'hello');
   await idle(l.store, s.id);
@@ -834,7 +838,7 @@ test("on a Mac, a start opens only the project's own folders, with the links in 
   const again = await start(l.manager, 'hello');
   await idle(l.store, again.id);
   assert.ok(fs.lstatSync(home).isDirectory());
-  assert.deepEqual(fs.readdirSync(elsewhere), []);
+  assert.deepEqual(fs.readdirSync(elsewhere), ['deep']);
 });
 
 test("on Windows, a session in a subfolder is refused when git's data names it only by a link elsewhere in the project", ONLY_WINDOWS, async () => {

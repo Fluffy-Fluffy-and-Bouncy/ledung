@@ -95,7 +95,7 @@ export function givenFolder(p: string, folders: readonly string[]): string {
 export const inOwnFolders = (root: string, own: readonly string[], folders: readonly string[]): boolean =>
   own.filter((f, i) => i === 0 || insideText(settled(f).real, root)).map((f) => givenFolder(f, folders)).some((f) => insideText(f, root));
 
-/** Throws when one of these is a link: git's data that a command replaced by one would open the folder it leads to, to the next session. The first is the session's folder. */
+/** Throws when one of these is a link: only the place itself is opened. The first is the session's folder. */
 export function refuseLinks(open: readonly string[]): void {
   for (const p of open) {
     const { links, end } = wayTo(p);

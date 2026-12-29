@@ -838,7 +838,7 @@ test("a start opens git's data only where it is the project's: not a repository 
   assert.match(await nextStart(m, inner), /inner\/\.git is there, but is no git repository \(any more\), so git's data in .*home\/shop\/\.git would be opened in its place\. .*"Vibe on a Mac" in Ledung's README/);
   fs.renameSync(m.at(inner, 'kept'), m.at(inner, '.git/HEAD'));
   assert.equal(await nextStart(m, inner), 'started');
-  // In a folder of the project that is a project too, as a session in the outer one can leave it.
+  // A folder of the project that is a project too.
   for (const d of ['home/shop/named', 'home/shop/tree', 'home/shop/common']) fs.mkdirSync(m.at(d));
   const run = await m.session('home/shop');
   const other = m.at('home/other/.git');
@@ -864,6 +864,19 @@ test('a start follows no link that lies where sessions can write: not to its fol
   // The temporary folder is every session's.
   fs.symlinkSync(m.at('elsewhere'), m.at('tmp/link'));
   assert.match(await nextStart(m, 'tmp/link'), /tmp\/link is a link to .*elsewhere, in a folder where sessions can write/);
+  // Nor to the temporary folder, where it lies in another one; a plain one there is opened.
+  const within = fs.mkdtempSync('/tmp/ledung-vibe-within-');
+  try {
+    const at = path.join(within, 't');
+    const open = () => vibeWrites({ cwd: m.at('home/shop'), home: m.at('home'), tmp: at }).then((w) => w.open.join('\n'), (e: Error) => e.message);
+    fs.mkdirSync(at);
+    assert.ok((await open()).split('\n').includes(fs.realpathSync(at)), 'premise');
+    fs.rmdirSync(at);
+    fs.symlinkSync(m.at('elsewhere'), at);
+    assert.match(await open(), /\/t is a link to .*elsewhere, in a folder where sessions can write/);
+  } finally {
+    fs.rmSync(within, { recursive: true });
+  }
   // Git's data that a worktree's commits write in.
   const logs = m.at('home/shop/.git/logs');
   assert.equal((await m.session('home/tree'))(`mv '${logs}' was && ln -s '${m.at('elsewhere')}' '${logs}'`).status, 0, 'premise');

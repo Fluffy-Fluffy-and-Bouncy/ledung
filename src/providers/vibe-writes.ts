@@ -460,7 +460,7 @@ export async function vibeWrites(o: { cwd: string; named?: readonly string[]; ke
   if (!windows) refuseLinks([cwd, ...gits]);
   return {
     // `/tmp` is macOS's own link, which vibeProfile knows.
-    open: [cwd, ...temporary(home, o.tmp).map((d) => (d === '/tmp' ? d : settled(d).real)), ...gits],
+    open: [cwd, ...temporary(home, o.tmp).map((d) => (d === '/tmp' ? d : givenFolder(d, shared))), ...gits],
     closed: [...new Set(closed.flatMap(linkedPaths))],
     sealed: [...new Set(elsewhere.sealed.flatMap(linkedPaths))],
     worktrees: git && path.join(git.shared, 'worktrees'),

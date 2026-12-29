@@ -2155,12 +2155,12 @@ export class Session {
     const fixed = vibeFixed({ program, node: process.execPath, env: process.env, dataDir: userDataDir(), named: this.vibe?.programs?.() });
     if (!fixed) throw new Error(`${agent.name} at ${program} is not installed in a Python environment of its own, so Ledung can't tell which files to keep its commands from changing. Install it with \`uv tool install mistral-vibe==${agent.versions.at(-1)}\`, and name that one in Ledung's config if the PATH has both ("vibe": {"program": "<full path to vibe-acp>"}).`);
     const home = vibeHome(settings, userDataDir());
+    // Ledung's own folder, in which commands write: a link in its place is taken away.
+    if (fs.lstatSync(this.acpCommandsHome(), { throwIfNoEntry: false })?.isSymbolicLink()) fs.unlinkSync(this.acpCommandsHome());
     const writes = await vibeWrites({ cwd: this.runner.cwd, named: this.vibe?.settingsFiles?.(), kept: [vibeFolder(home), this.acpCommandsHome()], folders: [...(this.vibe?.folders?.().all ?? []), userDataDir()], own: this.vibe?.folders?.().own }).catch((e: Error) => { throw new Error(`Ledung can't keep this ${agent.name} session's writes in bounds here, because ${e.message}, so it did not start.`); });
     this.acpWrites = { open: writes.open.flatMap(spellings), closed: writes.closed.flatMap(spellings) };
     const hookCommand = vibeHookCommand(process.execPath, vibeHookEntry());
     writeVibeHome(home, hookCommand);
-    // Ledung's own folder and file, in which commands write: a link in their place is taken away.
-    for (const f of [this.acpCommandsHome(), heldFile(this.hookStateFile())]) if (fs.lstatSync(f, { throwIfNoEntry: false })?.isSymbolicLink()) fs.unlinkSync(f);
     fs.mkdirSync(this.acpCommandsHome(), { recursive: true, mode: 0o700 });
     this.writeHookState();
     const found = await sensitiveFiles(this.runner.cwd, this.sensitiveRules.pathPatterns ?? []);
