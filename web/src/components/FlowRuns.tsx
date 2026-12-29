@@ -144,7 +144,7 @@ export function RunsPanel({ runs, chosen, onChoose, flowTitle, blockTitle, error
                 ? <ol className="flow-run-history">
                   {r.history.map((h, i) => (
                     <li key={i}>
-                      <span className="muted">{formatTime(h.at)}</span> {blockTitle(r.flow, h.block)}: <strong>{h.word}</strong>{h.n > 1 ? ` (${h.n}×)` : ''} <span className="muted">by {h.by}</span> → {h.to === null ? 'end' : blockTitle(r.flow, h.to)}
+                      <span className="muted">{formatTime(h.at)}</span> {blockTitle(r.flow, h.block)}: <strong>{h.word}</strong>{h.n > 1 ? ` (${h.n}×)` : ''} <span className="muted">by {h.by}{h.unanswered ? ', its own report: Ledung has no answer to this step' : ''}</span> → {h.to === null ? 'end' : blockTitle(r.flow, h.to)}
                       {h.check && <span className="muted"> · {STEP_CHECK[h.check.result]} "{h.check.name}"</span>}
                       {h.note && <div className="muted flow-run-note">{h.note}</div>}
                     </li>

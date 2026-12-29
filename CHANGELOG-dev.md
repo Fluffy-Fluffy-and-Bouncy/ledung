@@ -9,6 +9,10 @@ together, are in [CHANGELOG.md](CHANGELOG.md). Online: https://projectledung.com
 ([docs/changes/README.md](docs/changes/README.md)); `npm run publish:dev` and `npm run publish:public` fold them in
 here under the version they publish, and push the result to main.
 
+## v8.27 — 2026-12-29 21:50 CET
+- When away mode merges the pull request a workflow run's review asks you for, the run goes on by itself, its history says "Merged away, nobody was asked", and the review leaves Waiting for you (#210)
+- A run's history marks a person's step that a session reported, with no answer from you to it in Ledung, as the session's own report (#210)
+
 ## v8.26 — 2026-12-29 20:39 CET
 - A zip or text file of ordinary code that reads `pair.Key`, `this.key` or `process.env`, and a board post that quotes `event.key`, are no longer refused as naming a key file; files named `server.key` or `.env`, and text that names one by its path, still are (#903)
 
