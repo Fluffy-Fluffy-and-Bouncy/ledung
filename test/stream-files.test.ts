@@ -17,6 +17,7 @@ import type { Management } from '../src/sessions/management.ts';
 import { linkOutgoing, streamKindOf, zipProblem } from '../src/remote/stream-kinds.ts';
 import type { LinkedComputers } from '../src/remote/linked.ts';
 import { keyFor, LinkedNodes, type Node } from './linked-nodes.ts';
+import { withSuggestions } from '../src/shared/sensitive-suggestions.ts';
 import { removeTemp } from './temp.ts';
 import { HANG_MS, WAIT_MS } from './limits.ts';
 
@@ -142,10 +143,10 @@ async function until<T>(get: () => T | null | undefined, what: string, ms = WAIT
 }
 
 /** A Mac and a PC, linked; Alpha on the Mac, Beta (with a worker in a worktree) and Fort (locked) on the PC. */
-async function pair(tag: string, config: Record<string, unknown> = {}) {
+async function pair(tag: string, config: Record<string, unknown> = {}, pathPatterns = ['private-notes']) {
   const alpha = temp(`${tag}-alpha`);
   const beta = temp(`${tag}-beta`);
-  const common = { ...config, userName: 'Martin', browseRoots: [os.tmpdir()], sensitive: { commandPatterns: [], pathPatterns: ['private-notes'], mcpTools: [] } };
+  const common = { ...config, userName: 'Martin', browseRoots: [os.tmpdir()], sensitive: { commandPatterns: [], pathPatterns, mcpTools: [] } };
   const mac = await nodes.ledung(`mac-${tag}.stream.test`, undefined, undefined, undefined, { ...common, projects: [{ name: 'Alpha', runner: 'local', path: alpha }] });
   const pc = await nodes.ledung(`pc-${tag}.stream.test`, undefined, undefined, undefined, {
     ...common, projects: [{ name: 'Beta', runner: 'local', path: beta }, { name: 'Fort', runner: 'local', path: temp(`${tag}-fort`), lockdown: { level: 'A' } }],
@@ -306,6 +307,39 @@ test('ledung#159: a zip with a .env, a key, a token file, a sensitive path, a se
   assert.equal(p.inbox().length, 1);
   assert.equal(pcRows(), 1);
   assert.equal(outboxRows(), 1);
+});
+
+test('#903: a zip of source files that read pair.Key, this.key and process.env is sent; one with a key file, or a text that names one by its path, is refused', { timeout: HANG_MS }, async () => {
+  const { pathPatterns } = withSuggestions({ commandPatterns: [] as string[], pathPatterns: [String.raw`\.env$`] });
+  const p = await pair('code', {}, pathPatterns);
+  const source = [
+    { name: 'src/Totals.cs', data: Buffer.from('foreach (var pair in map)\n  total += pair.Key.Length + Count(pair.Key);\nvar first = map.First().Key;\n'), deflate: true },
+    { name: 'src/node.ts', data: Buffer.from('export const read = () => this.key;\nconst env = process.env;\n') },
+  ];
+  const cases: [string, ZipEntry, RegExp][] = [
+    ['keyfile', { name: 'server.key', data: Buffer.from('k') }, /entry server\.key is a key file, which never leaves/],
+    ['envfile', { name: '.env', data: Buffer.from('X=1') }, /entry \.env is a \.env file, which never leaves/],
+    // Not on the fixed list of names: only the project's own pattern stops it, and a name is never read as code. Binary, so its text isn't checked.
+    ['prodenv', { name: 'prod.env', data: Buffer.from([0, 1, 2]) }, /entry prod\.env: "prod\.env" matches the sensitive path pattern/],
+    ['envpath', { name: 'a.md', data: Buffer.from('see config/.env\n') }, /entry a\.md: "config\/\.env" matches the sensitive path pattern/],
+    ['keypath', { name: 'a.md', data: Buffer.from('see keys/server.key\n') }, /entry a\.md: "keys\/server\.key" matches the sensitive path pattern/],
+    ['herepath', { name: 'a.md', data: Buffer.from('see ./server.key\n') }, /entry a\.md: "\.\/server\.key" matches the sensitive path pattern/],
+    ['realkey', { name: 'a.cs', data: Buffer.from('var k = pair.Key; // -----BEGIN PRIVATE KEY-----\n') }, /entry a\.cs: it contains what looks like a private key/],
+    ['password', { name: 'a.cs', data: Buffer.from('var k = pair.Key; password = "hunter2-hunter2";\n') }, /entry a\.cs: it contains what looks like a password or key assignment/],
+  ];
+  for (const [tag, entry, reason] of cases) {
+    fs.writeFileSync(path.join(p.alpha, `${tag}.zip`), zip([...source, entry]));
+    await assert.rejects(p.toPc('pc-beta', 'a zip', [`${tag}.zip`]), reason, tag);
+  }
+  assert.deepEqual(p.inbox(), []);
+  // The same source alone goes, and so does one of its texts pushed as a file of its own.
+  fs.writeFileSync(path.join(p.alpha, 'source.zip'), zip(source));
+  fs.writeFileSync(path.join(p.alpha, 'code.txt'), 'use pair.Key here\n');
+  await p.toPc('pc-beta', 'the source', ['source.zip', 'code.txt']);
+  assert.equal(p.inbox().length, 1);
+  // A text file sent by itself: its name is a name, its text is text.
+  fs.writeFileSync(path.join(p.alpha, 'named.txt'), 'see keys/server.key\n');
+  await assert.rejects(p.toPc('pc-beta', 'a text', ['named.txt']), /attachment named\.txt: "keys\/server\.key" matches/);
 });
 
 test('ledung#159: zipProblem reads a zip made by the format and refuses one that is not a zip or is cut off', async () => {
