@@ -294,6 +294,9 @@ test('a turn that says nothing is pointed out once, but not while a request wait
   await new Promise((r) => setTimeout(r, 500));
   assert.deepEqual(s.notes, []);
   s.allow();
+  // Its command can take longer than the wait on a busy PC, and is then pointed out itself: that turn is over first.
+  await until(() => s.results().length === 1);
+  s.notes.length = 0;
   s.prompts.push('DO silent');
   await until(() => s.notes.length);
   assert.match(s.notes[0]!, /has said nothing for .* Interrupt ends the turn/);

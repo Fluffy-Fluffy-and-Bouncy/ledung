@@ -7,6 +7,7 @@ import path from 'node:path';
 import { hiddenProblem, MAX_PAGE_BYTES, openProjectAudio, openProjectVideo, readProjectBytes, readProjectFile, readProjectImage, readProjectPage } from '../src/sessions/files.ts';
 import { readCachedImage, readEvidence } from '../src/board/attachments.ts';
 import { removeTemp } from './temp.ts';
+import { HANG_MS } from './limits.ts';
 import { parseConfig } from '../src/config.ts';
 import { SessionManager } from '../src/sessions/manager.ts';
 import { openDatabase } from '../src/store/database.ts';
@@ -681,7 +682,8 @@ async function containerFiles() {
   const { runCappedBytes } = await import('../src/sessions/git-read.ts');
   const access = (over: Partial<import('../src/sessions/container-files.ts').ContainerAccess> = {}): import('../src/sessions/container-files.ts').ContainerAccess => ({
     container: 'test-ct', project: ctRoot, locked: [], pathPatterns: [],
-    exec: (script, args, opts) => runCappedBytes('sh', ['-c', script, 'sh', ...args], opts),
+    // Git Bash starts each small program of the scripts slowly: a listing here can take longer than a container's limit.
+    exec: (script, args, opts) => runCappedBytes('sh', ['-c', script, 'sh', ...args], { ...opts, timeoutMs: HANG_MS }),
     ...over,
   });
   return { ...cf, access };

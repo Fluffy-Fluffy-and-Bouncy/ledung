@@ -29,9 +29,16 @@ function placeOf(file: string): Place {
   } catch {
     // None yet.
   }
+  if (process.platform === 'win32') {
+    // A name nobody can guess, as every program can see the names there are; who may open it is set by `ownPipe`.
+    return kept(file, { socket: `\\\\.\\pipe\\ledung-tools-${crypto.randomBytes(16).toString('hex')}`, token: crypto.randomBytes(32).toString('hex') });
+  }
   // Unix socket paths are limited to about 100 characters, so not under the (long) data folder.
   const dir = fs.mkdtempSync(path.join(process.platform === 'darwin' ? '/tmp' : os.tmpdir(), 'ledung-tools-'));
-  const place = { socket: path.join(dir, 's'), token: crypto.randomBytes(32).toString('hex') };
+  return kept(file, { socket: path.join(dir, 's'), token: crypto.randomBytes(32).toString('hex') });
+}
+
+function kept(file: string, place: Place): Place {
   fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
   writeFileSafely(file, JSON.stringify(place), { mode: 0o600 });
   return place;
@@ -94,12 +101,16 @@ export class AcpToolServer {
     this.listener = net.createServer((socket) => this.serve(socket, place.token, set));
   }
 
-  /** `file`: where the session's socket and token are kept; `entry`: the relay's script. */
-  static async open(o: { file: string; entry: string; tools: LedungToolSet; gate: PermissionHandler; note?: (tool: string) => string | undefined }): Promise<AcpToolServer> {
+  /** `ownPipe`: on Windows, makes the pipe this user's alone (vibe-windows.ts). `file`: where the session's socket and token are kept; `entry`: the relay's script. */
+  static async open(o: { file: string; entry: string; tools: LedungToolSet; gate: PermissionHandler; note?: (tool: string) => string | undefined; ownPipe?: (pipe: string) => Promise<void> }): Promise<AcpToolServer> {
     const place = placeOf(o.file);
-    ownFolder(path.dirname(place.socket));
-    // Left by the Ledung before this one.
-    fs.rmSync(place.socket, { force: true });
+    const pipe = process.platform === 'win32';
+    if (pipe && !o.ownPipe) throw new Error("Ledung's tools for an agent need a pipe of their own on Windows");
+    if (!pipe) {
+      ownFolder(path.dirname(place.socket));
+      // Left by the Ledung before this one.
+      fs.rmSync(place.socket, { force: true });
+    }
     const s = new AcpToolServer(o.file, place, o.entry, gated(o.tools, o.gate, o.note));
     await new Promise<void>((resolve, reject) => {
       s.listener.once('error', reject);
@@ -107,6 +118,8 @@ export class AcpToolServer {
     });
     s.listener.on('error', (e) => console.error(`Ledung's tools for an agent: ${e.message}`));
     s.listener.unref();
+    // Node lets everyone read a pipe it makes. Until this is done nobody but the relay knows the token, without which it says nothing.
+    if (pipe) await o.ownPipe!(place.socket).catch((e: unknown) => { s.close(true); throw new Error(`Ledung could not keep its tools for this session to you alone (${(e as Error).message})`); });
     return s;
   }
 
@@ -152,7 +165,7 @@ export class AcpToolServer {
     this.listener.close();
     for (const s of this.sockets) s.destroy();
     if (!forGood) return;
-    fs.rmSync(this.folder, { recursive: true, force: true });
+    if (process.platform !== 'win32') fs.rmSync(this.folder, { recursive: true, force: true });
     fs.rmSync(this.file, { force: true });
   }
 }

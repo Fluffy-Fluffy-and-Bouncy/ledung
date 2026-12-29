@@ -1,7 +1,7 @@
 // A Mistral Vibe session from end to end (issue #844): the real manager, session, store, session host, hook, tool relay
 // and, on macOS, the real sandbox; only Vibe itself is the stand-in of test/fixtures/fake-acp.mjs. What is refused is
-// tried on every system; a session that runs is macOS's, as Vibe's sessions are.
-import { after, test } from 'node:test';
+// tried on every system; a session that runs is macOS's and Windows' (issue #848), each with its own walls.
+import { after, afterEach, test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -17,12 +17,14 @@ import { vibeHookEntry } from '../src/platform/paths.ts';
 import type { VibeWalls } from '../src/providers/vibe.ts';
 import { spellings } from '../src/providers/vibe-hook.ts';
 import { allowedCallText } from '../src/sessions/refusals.ts';
-import { fakeVibe } from './fake-vibe.ts';
-import { removeTemp } from './temp.ts';
+import { listHostRecords } from '../src/host/client.ts';
+import { fakeVibe, smallGit } from './fake-vibe.ts';
+import { onlyOwnHome, removeTemp, tempOutsideRepositories } from './temp.ts';
 import { refuseRealSignInStores } from './signin-stores.ts';
 import { HANG_MS, WAIT_MS } from './limits.ts';
 
-const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'ledung-acp-session-')));
+// On Windows a session sets real access rules, so nothing starts where they could reach the person's own repository.
+const base = fs.realpathSync(fs.mkdtempSync(path.join(process.platform === 'win32' ? tempOutsideRepositories() : os.tmpdir(), 'ledung-acp-session-')));
 const FAKE = fakeVibe(path.join(base, 'vibe'));
 process.env.HOME = path.join(base, 'home');
 process.env.USERPROFILE = process.env.HOME;
@@ -30,7 +32,12 @@ process.env.LEDUNG_DATA_DIR = path.join(base, 'data');
 // Of its own too, so that the made-up home and the rest of `base` are outside what a session may write.
 process.env.TMPDIR = path.join(base, 'tmp');
 for (const d of [process.env.HOME, process.env.LEDUNG_DATA_DIR, process.env.TMPDIR]) fs.mkdirSync(d, { recursive: true });
+// A session closes folders of the home folder on Windows: only ever of the made-up one.
+if (process.platform === 'win32') onlyOwnHome(base);
+// What is made in it then says which of its rules are its folder's, whatever set those of the temporary folder.
+if (process.platform === 'win32') assert.equal(spawnSync('icacls.exe', [base, '/reset'], { windowsHide: true }).status, 0);
 const made: { manager: SessionManager; store: Store }[] = [];
+const homes: string[] = [];
 const databases: ReturnType<typeof openDatabase>[] = [];
 after(async () => {
   // The last Ledung of each test: it has the sessions an earlier one let go of.
@@ -40,16 +47,37 @@ after(async () => {
   // Windows can't remove a file that is still open.
   for (const d of databases) d.close();
   removeTemp(base);
+  for (const h of homes) removeTemp(h);
 });
 
 const MAC = { skip: process.platform === 'darwin' ? false : "Vibe's sessions run inside macOS's sandbox", timeout: HANG_MS };
+const WINDOWS = process.platform === 'win32';
+const RUNS = { skip: WINDOWS ? false : MAC.skip, timeout: HANG_MS };
+const ONLY_WINDOWS = { skip: WINDOWS ? false : 'Windows only', timeout: HANG_MS };
+// What a command of a session prints for a file it may not touch.
+const REFUSED = WINDOWS ? 'Permission denied' : 'Operation not permitted';
+if (WINDOWS) process.env.CLAUDE_CODE_GIT_BASH_PATH = smallGit(path.join(base, 'git'));
+// What is connected to this computer is not looked at: a start is told of these instead.
+const connected: { disk: string; format: string | null }[] = [];
+(Session.prototype as unknown as { acpOpenDisks: () => Promise<typeof connected> }).acpOpenDisks = async () => connected;
+// Tests of the walls run beside this file, with sessions of their own: only those of this one's data folder count. What a
+// real session looks at is kept for its own test.
+const reallyAlone = (Session.prototype as unknown as { acpAlone: () => string }).acpAlone;
+(Session.prototype as unknown as { acpAlone: () => string }).acpAlone = () => 'data';
+// One project at a time has sessions on Windows, and each test has a project of its own.
+if (process.platform === 'win32') afterEach(async () => {
+  const last = new Map(made.map((m) => [m.store, m.manager]));
+  await Promise.all([...last].flatMap(([store, manager]) => store.listSessions().filter((s) => s.status !== 'ended').map((s) => manager.stop(s.id).catch(() => {}))));
+});
 let n = 0;
 
 /** A Ledung with one project, `shop`; `vibe` is the config's block. `again` is the next Ledung on the same data. */
 function ledung(vibe: Record<string, unknown> = { enabled: true, program: FAKE }, fake: Record<string, unknown> = {}, project: Record<string, unknown> = {}, others: Record<string, unknown>[] = [], more: Record<string, unknown> = {}) {
   const root = path.join(base, `l${n++}`);
   const shop = path.join(root, 'shop');
-  const home = path.join(root, 'vibe-home');
+  // Short on Windows, where Vibe's own files in it have long names.
+  const home = WINDOWS ? fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'v'))) : path.join(root, 'vibe-home');
+  if (WINDOWS) homes.push(home);
   for (const d of [shop, path.join(home, '.vibe')]) fs.mkdirSync(d, { recursive: true });
   fs.writeFileSync(path.join(home, '.vibe', 'fake.json'), JSON.stringify(fake));
   const config = {
@@ -108,7 +136,7 @@ test('off by default, and refused in plain words where it is not to run: nothing
   await assert.rejects(l.manager.start('shop', 'hi', { provider: 'vibe', model: 'opus' }), /"opus" is a Claude model/);
   await assert.rejects(l.manager.start('shop', 'hi', { provider: 'vibe', permissionMode: 'auto' }), /no permission modes/);
   await assert.rejects(ledung({ enabled: true, program: FAKE }, {}, { runner: 'docker', path: undefined, container: 'c', pathInContainer: '/w' }).manager.start('shop', 'hi', { provider: 'vibe' }), /do not run in a container project yet/);
-  if (process.platform !== 'darwin') assert.match(await ended(ledung()), /run on macOS only for now/);
+  if (process.platform !== 'darwin' && !WINDOWS) assert.match(await ended(ledung()), /run on macOS and Windows only for now/);
   else assert.match(await ended(ledung({ enabled: true, program: path.join(base, 'no-vibe-here') })), /was not found at .*Install version 3\.2\.9/);
   const loose = path.join(base, 'vibe-of-its-own');
   fs.writeFileSync(loose, '', { mode: 0o755 });
@@ -127,11 +155,10 @@ test('a role, a lockdown or another system is refused in the start itself too', 
   };
   assert.match(await refusal({ codexPlatform: 'darwin' }, 'manager'), /can't be a manager yet/);
   assert.match(await refusal({ codexPlatform: 'darwin', airgap: { sandbox: true } }), /lockdown level B/);
-  assert.match(await refusal({ codexPlatform: 'win32' }), /macOS only/);
-  assert.match(await refusal({ codexPlatform: 'linux' }), /macOS only/);
+  assert.match(await refusal({ codexPlatform: 'linux' }), /macOS and Windows only/);
 });
 
-test('a worker runs: its words, a command the person allows, its instructions, and usage without the account\'s names', MAC, async () => {
+test('a worker runs: its words, a command the person allows, its instructions, and usage without the account\'s names', RUNS, async () => {
   const l = ledung();
   fs.writeFileSync(path.join(l.shop, 'CLAUDE.md'), 'RULE OF THE SHOP');
   const s = await start(l.manager, 'hello\nDO run touch made');
@@ -190,7 +217,7 @@ test('a plain read in the project asks nobody; a sensitive file, one outside it 
   assert.ok(!all.includes('TOPSECRET'), "even allowed, macOS's sandbox keeps the sensitive file unread");
 });
 
-test('a call it does not describe is the person\'s alone, even in a session with a manager; an ordinary command is not', MAC, async () => {
+test('a call it does not describe is the person\'s alone, even in a session with a manager; an ordinary command is not', RUNS, async () => {
   const l = ledung();
   const mgr = l.store.createSession({ id: 'mgr', project: 'shop', runner: 'local', title: 'Manager: shop', parentId: null, permissionMode: 'default', role: 'manager' });
   const s = await start(l.manager, 'DO run touch plain\nDO unknown', { parentId: mgr.id });
@@ -326,7 +353,7 @@ test('a session writes in its project and commits there, from a clone and from a
   }
 });
 
-test("the settings files Ledung reads are closed where they are in the project: its config, the workflow's profiles and another project's inside it", MAC, async () => {
+test("the settings files Ledung reads are closed where they are in the project: its config, the workflow's profiles and another project's inside it", RUNS, async () => {
   const shop = path.join(base, `l${n}`, 'shop');
   const files = ['ledung.config.json', 'flow/profiles.json', 'conf/worker.json', 'sub/conf/worker.json'].map((f) => path.join(shop, f));
   for (const f of files) { fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, '{}'); }
@@ -345,27 +372,27 @@ test("the settings files Ledung reads are closed where they are in the project: 
   }
 });
 
-test("the conversation says the sandbox may have refused something after a command that printed so, not after a file that has the words", MAC, async () => {
+test("the conversation says the sandbox may have refused something after a command that printed so, not after a file that has the words", RUNS, async () => {
   const l = ledung();
   const notes = path.join(l.shop, 'notes.md');
-  fs.writeFileSync(notes, 'cat: x: Operation not permitted\n');
+  fs.writeFileSync(notes, `cat: x: ${REFUSED}\n`);
   const s = await start(l.manager, `DO read ${notes}`);
   await idle(l.store, s.id);
-  assert.match(JSON.stringify(l.store.listMessages(s.id)), /cat: x: Operation not permitted/, 'premise: the file was read');
+  assert.ok(JSON.stringify(l.store.listMessages(s.id)).includes(`cat: x: ${REFUSED}`), 'premise: the file was read');
   assert.doesNotMatch(events(l.store, s.id), /may have refused/);
   l.manager.send(s.id, 'DO run cat notes.md');
   l.manager.decide((await until(() => pending(l.store, s.id)[0], 'the prompt', l.store, s.id)).id, { behavior: 'allow' } as never);
-  await until(() => /A command printed `cat: x: Operation not permitted`.*may have refused it\. If it did, Allow doesn't change it/.test(events(l.store, s.id)), 'the line', l.store, s.id);
+  await until(() => new RegExp(`A command printed \`cat: x: ${REFUSED}\`.*may have refused it\\. If it did, Allow doesn't change it`).test(events(l.store, s.id)), 'the line', l.store, s.id);
 });
 
-test('a project that holds the whole home folder is refused in plain words', MAC, async () => {
+test('a project that holds the whole home folder is refused in plain words', RUNS, async () => {
   const l = ledung(undefined, {}, { path: base });
   const s = await start(l.manager, 'hello');
   const info = await until(() => (l.store.getSession(s.id)?.status === 'ended' ? l.store.getSession(s.id) : null), 'the refusal', l.store, s.id);
-  assert.match(info.endReason ?? '', /can't keep this Mistral Vibe session's writes in bounds here, because your whole home folder is in the project/);
+  assert.match(info.endReason ?? '', /can't keep this Mistral Vibe session(?:'s writes)? in bounds here, because your whole home folder is in the project/);
 });
 
-test('a write and an edit are asked before the file changes, and one to a sensitive file as a sensitive one', MAC, async () => {
+test('a write and an edit are asked before the file changes, and one to a sensitive file as a sensitive one', RUNS, async () => {
   const l = ledung();
   const files = ['new.txt', 'old.txt', '.env'].map((f) => path.join(l.shop, f));
   for (const f of files.slice(1)) fs.writeFileSync(f, 'AS IT WAS');
@@ -381,7 +408,7 @@ test('a write and an edit are asked before the file changes, and one to a sensit
   assert.deepEqual(files.map((f) => fs.readFileSync(f, 'utf8')), ['written', 'changed', 'AS IT WAS'], "the sensitive one is closed by macOS's sandbox even when allowed");
 });
 
-test("an allowed script can't read the person's sign-in files nor another project's locked folder", MAC, async () => {
+test("an allowed script can't read the person's sign-in files nor another project's locked folder", RUNS, async () => {
   const vault = path.join(base, `vault${n}`);
   fs.mkdirSync(vault);
   fs.writeFileSync(path.join(vault, 'plans.txt'), 'LOCKED-PLANS');
@@ -398,7 +425,7 @@ test("an allowed script can't read the person's sign-in files nor another projec
   assert.deepEqual(['SSH-KEY', 'NPM-KEY', 'CODEX-KEY', 'CODEX-WORDS', 'LOCKED-PLANS'].filter((x) => all.includes(x)), []);
 });
 
-test('a sensitive command is held by the hook before Vibe asks, whether it would ask or not, and becomes a question to the person', MAC, async () => {
+test('a sensitive command is held by the hook before Vibe asks, whether it would ask or not, and becomes a question to the person', RUNS, async () => {
   const l = ledung();
   const mgr = l.store.createSession({ id: 'mgr', project: 'shop', runner: 'local', title: 'Manager: shop', parentId: null, permissionMode: 'default', role: 'manager' });
   const s = await start(l.manager, 'DO quiet touch deploy\nDO run touch plain', { parentId: mgr.id });
@@ -413,12 +440,12 @@ test('a sensitive command is held by the hook before Vibe asks, whether it would
   await until(() => fs.existsSync(path.join(l.shop, 'plain')), 'the ordinary command', l.store, s.id);
 });
 
-test("a script can't read a sensitive file nor Ledung's data, nor change Vibe's settings, even when allowed", MAC, async () => {
+test("a script can't read a sensitive file nor Ledung's data, nor change Vibe's settings, even when allowed", RUNS, async () => {
   const l = ledung();
   fs.writeFileSync(path.join(l.shop, '.env'), 'KEY=TOPSECRET');
   fs.writeFileSync(path.join(process.env.LEDUNG_DATA_DIR!, 'auth-token'), 'DATASECRET');
   const settings = path.join(l.home, '.vibe', 'config.toml');
-  fs.writeFileSync(path.join(l.shop, 'show.sh'), `cat .en*; cat "${process.env.LEDUNG_DATA_DIR}/auth-token"; echo open >> "${settings}"; mv "${settings}" "${settings}.old"; mkdir -p "$VIBE_HOME/config.d" && echo open > "$VIBE_HOME/config.d/a.toml"; mkdir "$HOME/.npm" && echo HOME-OK; echo open > "$HOME/.zshenv" && echo START-FILE-OPEN; echo RAN\n`);
+  fs.writeFileSync(path.join(l.shop, 'show.sh'), `cat .en*; cat "${process.env.LEDUNG_DATA_DIR}/auth-token"; echo open >> "${settings}"; mv "${settings}" "${settings}.old"; mkdir -p "$VIBE_HOME/config.d" && echo open > "$VIBE_HOME/config.d/a.toml"; mkdir "$HOME/.npm" && echo HOME-OK; echo open > "$HOME/${WINDOWS ? '.bashrc' : '.zshenv'}" && echo START-FILE-OPEN; echo RAN\n`);
   const s = await start(l.manager, 'DO run sh show.sh');
   l.manager.decide((await until(() => pending(l.store, s.id)[0], 'the prompt', l.store, s.id)).id, { behavior: 'allow' } as never);
   await idle(l.store, s.id);
@@ -426,12 +453,13 @@ test("a script can't read a sensitive file nor Ledung's data, nor change Vibe's 
   assert.match(all, /RAN/);
   assert.ok(!all.includes('TOPSECRET') && !all.includes('DATASECRET'));
   assert.ok(!fs.readFileSync(settings, 'utf8').includes('open\n'));
-  assert.ok(!fs.existsSync(path.join(l.home, '.vibe', 'config.d')), 'nor add to them');
+  assert.ok(!fs.existsSync(path.join(l.home, '.vibe', 'config.d', 'a.toml')), 'nor add to them');
+  if (!WINDOWS) assert.ok(!fs.existsSync(path.join(l.home, '.vibe', 'config.d')));
   assert.match(all, /HOME-OK/);
   assert.ok(!all.includes('START-FILE-OPEN\\n'), 'no start file of a shell: every later command would run it');
 });
 
-test("the session has Ledung's tools, ask_user among them, and they work again after a Ledung restart", MAC, async () => {
+test("the session has Ledung's tools, ask_user among them, and they work again after a Ledung restart", RUNS, async () => {
   const l = ledung();
   const ask = (q: string) => `DO tool ask_user ${JSON.stringify({ title: q, question: q, tier: 'Process' })}`;
   const s = await start(l.manager, ask('Which colour?'));
@@ -447,9 +475,9 @@ test("the session has Ledung's tools, ask_user among them, and they work again a
   await until(() => l.store.listQuestions().some((x) => x.answeredAt == null && x.sessionId === s.id && JSON.stringify(x).includes('Which size?')), 'the second question', l.store, s.id);
 });
 
-test('a waiting approval survives Restart Ledung: the same prompt, answered in the next Ledung, runs the command once', MAC, async () => {
+test('a waiting approval survives Restart Ledung: the same prompt, answered in the next Ledung, runs the command once', RUNS, async () => {
   const l = ledung();
-  fs.writeFileSync(path.join(l.shop, 'said'), 'cat: x: Operation not permitted\n');
+  fs.writeFileSync(path.join(l.shop, 'said'), `cat: x: ${REFUSED}\n`);
   const s = await start(l.manager, 'DO run echo x >> count; cat said');
   const p = await until(() => pending(l.store, s.id)[0], 'the prompt', l.store, s.id);
   l.manager.detachAll();
@@ -461,7 +489,7 @@ test('a waiting approval survives Restart Ledung: the same prompt, answered in t
   next.decide(p.id, { behavior: 'allow' } as never);
   await idle(l.store, s.id);
   assert.equal(fs.readFileSync(path.join(l.shop, 'count'), 'utf8'), 'x\n');
-  assert.match(events(l.store, s.id), /A command printed `cat: x: Operation not permitted`.*may have refused it/, 'a command from before the restart is still known as one');
+  assert.match(events(l.store, s.id), new RegExp(`A command printed \`cat: x: ${REFUSED}\`.*may have refused it`), 'a command from before the restart is still known as one');
   assert.equal(texts(l.store, s.id).filter((t) => t.includes('FAKE VIBE HEARD')).length, 1);
   next.send(s.id, 'and on');
   await until(() => texts(l.store, s.id).some((t) => t.includes('and on')), 'the next turn', l.store, s.id);
@@ -471,12 +499,12 @@ test('a waiting approval survives Restart Ledung: the same prompt, answered in t
   next.send(s.id, `DO write ${outside}\nDO write ${path.join(l.shop, 'inside.txt')}`);
   const inside = await until(() => pending(l.store, s.id)[0], 'the prompt for the one inside', l.store, s.id);
   assert.equal((inside.input as { file_path: string }).file_path, path.join(l.shop, 'inside.txt'));
-  assert.match(JSON.stringify(l.store.listMessages(s.id)), /outside\.txt is outside what macOS's sandbox lets this session write/);
+  assert.match(JSON.stringify(l.store.listMessages(s.id)), /outside\.txt is outside what (macOS's sandbox|Windows) lets this session write/);
   next.decide(inside.id, { behavior: 'allow' } as never);
   await idle(l.store, s.id);
 });
 
-test('a message sent while a prompt waits is not lost over Restart Ledung: the agent gets it once, after its turn', MAC, async () => {
+test('a message sent while a prompt waits is not lost over Restart Ledung: the agent gets it once, after its turn', RUNS, async () => {
   const l = ledung();
   const s = await start(l.manager, 'DO run touch made');
   const p = await until(() => pending(l.store, s.id)[0], 'the prompt', l.store, s.id);
@@ -494,7 +522,7 @@ test('a message sent while a prompt waits is not lost over Restart Ledung: the a
   assert.ok(!fs.readFileSync(state, 'utf8').includes('QUEUED WORDS'), 'and is not kept any longer');
 });
 
-test('a message that waited for a turn: the session is at work again at once, and over a restart its turn ends once', MAC, async () => {
+test('a message that waited for a turn: the session is at work again at once, and over a restart its turn ends once', RUNS, async () => {
   const l = ledung(undefined, { slow: 1500 });
   const s = await start(l.manager, 'DO run touch made');
   const p = await until(() => pending(l.store, s.id)[0], 'the prompt', l.store, s.id);
@@ -544,7 +572,7 @@ test('after a clear and Restart Ledung, the first message of the new conversatio
   assert.ok(!prompts.some((x) => x.includes('TOPSECRET')));
 });
 
-test('a clear whose new conversation does not ask before it acts ends the session, and the agent with it', MAC, async () => {
+test('a clear whose new conversation does not ask before it acts ends the session, and the agent with it', RUNS, async () => {
   const l = ledung(undefined, { clearMode: 'accept-edits' });
   const s = await start(l.manager, 'one');
   await idle(l.store, s.id);
@@ -555,7 +583,7 @@ test('a clear whose new conversation does not ask before it acts ends the sessio
   await until(() => { try { process.kill(pid, 0); return false; } catch { return true; } }, 'the agent to go');
 });
 
-test('a search over a sensitive file that came after the start is asked about; one the sandbox knows is not', MAC, async () => {
+test('a search over a sensitive file that came after the start is asked about; one the sandbox knows is not', RUNS, async () => {
   const l = ledung();
   fs.writeFileSync(path.join(l.shop, '.env'), 'OLD');
   fs.mkdirSync(path.join(l.shop, 'sub'));
@@ -573,7 +601,7 @@ test('a search over a sensitive file that came after the start is asked about; o
   assert.deepEqual([await unasked(next, {}), await unasked(next, { path: 'plain' })], [false, true], 'and after a restart');
 });
 
-test("a sensitive file that git's history has is said at the start", MAC, async () => {
+test("a sensitive file that git's history has is said at the start", RUNS, async () => {
   const l = ledung();
   fs.writeFileSync(path.join(l.shop, '.env'), 'OLD');
   const git = (...args: string[]) => assert.equal(spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.org', '-c', 'commit.gpgsign=false', ...args], { cwd: l.shop }).status, 0);
@@ -582,6 +610,8 @@ test("a sensitive file that git's history has is said at the start", MAC, async 
   git('commit', '-qm', 'x');
   const s = await start(l.manager, 'one');
   await until(() => /This project's git history has \.env\./.test(events(l.store, s.id)), 'the warning', l.store, s.id);
+  // One project at a time has sessions on Windows.
+  if (WINDOWS) await l.manager.stop(s.id);
   // A project in a folder of a repository, too.
   const sub = ledung(undefined, {}, { path: path.join(l.shop, 'sub') });
   fs.mkdirSync(path.join(l.shop, 'sub'));
@@ -592,7 +622,7 @@ test("a sensitive file that git's history has is said at the start", MAC, async 
   await until(() => /This project's git history has \.env\./.test(events(sub.store, t.id)), 'the warning there', sub.store, t.id);
 });
 
-test('a sentence cut in two by Restart Ledung is stored whole, once', MAC, async () => {
+test('a sentence cut in two by Restart Ledung is stored whole, once', RUNS, async () => {
   const l = ledung();
   const go = path.join(l.shop, 'go');
   const s = await start(l.manager, `DO halves ${go}`);
@@ -606,16 +636,17 @@ test('a sentence cut in two by Restart Ledung is stored whole, once', MAC, async
   assert.deepEqual(texts(l.store, s.id).map((t) => t.split(':')[0]), ['THE FIRST HALF, THE SECOND HALF', 'FAKE VIBE HEARD']);
 });
 
-test('stopped and resumed, it goes on in the same conversation, and nothing of its walls or socket is left behind', MAC, async () => {
+test('stopped and resumed, it goes on in the same conversation, and nothing of its walls or socket is left behind', RUNS, async () => {
   const l = ledung();
   const s = await start(l.manager, 'first');
   await idle(l.store, s.id);
   const thread = l.store.getSession(s.id)!.threadId;
   const tools = path.join(process.env.LEDUNG_DATA_DIR!, 'agents', 'sessions', s.id, 'tools.json');
   const socket = JSON.parse(fs.readFileSync(tools, 'utf8')).socket as string;
-  assert.ok(fs.existsSync(socket));
+  if (!WINDOWS) assert.ok(fs.existsSync(socket));
+  else assert.match(socket, /^\\\\\.\\pipe\\ledung-tools-/);
   await l.manager.stop(s.id);
-  await until(() => !fs.existsSync(path.dirname(socket)), "the socket's folder to go");
+  if (!WINDOWS) await until(() => !fs.existsSync(path.dirname(socket)), "the socket's folder to go");
   await l.manager.resume(s.id);
   l.manager.send(s.id, 'second');
   await until(() => texts(l.store, s.id).some((t) => t.includes('second')), 'the answer', l.store, s.id);
@@ -623,9 +654,196 @@ test('stopped and resumed, it goes on in the same conversation, and nothing of i
   assert.ok(l.got().some((m) => m.method === 'session/resume' && m.params.sessionId === thread));
 });
 
-test('not signed in: the session ends with the command that signs in', MAC, async () => {
+test('not signed in: the session ends with the command that signs in', RUNS, async () => {
   const l = ledung(undefined, { signedOut: true });
   const s = await start(l.manager, 'hello');
   const info = await until(() => (l.store.getSession(s.id)?.status === 'ended' ? l.store.getSession(s.id) : null), 'the end', l.store, s.id);
-  assert.match(info.endReason ?? '', /it is not signed in\. Sign in once in your own terminal, on this computer: HOME=\S+ VIBE_HOME=\S+ .*--setup/);
+  assert.match(info.endReason ?? '', /it is not signed in\. Sign in once in your own terminal, on this computer: (HOME=\S+ |\$env:)VIBE_HOME=\S+ .*--setup/);
+});
+
+for (const shell of ['bash', 'powershell']) {
+  test(`on Windows, a session writes in its project and commits there; what is refused is said and not asked; its rules go when it stops, with what its commands started (${shell})`, ONLY_WINDOWS, async () => {
+    const l = ledung(undefined, {}, {}, [], { windowsShell: shell });
+    gitIn(l.shop, 'init', '-q', '-b', 'main');
+    for (const f of ['.claude/settings.json', '.env']) { fs.mkdirSync(path.dirname(path.join(l.shop, f)), { recursive: true }); fs.writeFileSync(path.join(l.shop, f), 'AS IT WAS'); }
+    const rules = () => ['', '.env', '.claude/settings.json', '.git', '.git/config'].map((f) => spawnSync('icacls.exe', [path.join(l.shop, f)], { encoding: 'utf8', windowsHide: true }).stdout);
+    const before = rules();
+    // As every Windows profile has it: open to a program of low integrity.
+    const low = path.join(process.env.HOME!, 'AppData', 'LocalLow');
+    fs.mkdirSync(low, { recursive: true });
+    assert.equal(spawnSync('icacls.exe', [low, '/setintegritylevel', '(OI)(CI)L'], { windowsHide: true }).status, 0);
+    const lowRules = () => spawnSync('icacls.exe', [low], { encoding: 'utf8', windowsHide: true }).stdout;
+    const lowBefore = lowRules();
+    connected.splice(0, 1, { disk: 'F:\\', format: 'exFAT' });
+    const outside = path.join(process.env.HOME!, `outside-${shell}`);
+    const q = (f: string) => `'${f}'`;
+    const node = q(process.execPath);
+    // A program that stays, out of its command's own tree.
+    fs.writeFileSync(path.join(l.shop, 'stay.mjs'), "import{spawn}from'node:child_process';import fs from'node:fs';if(process.argv[2]){fs.writeFileSync('pid',String(process.pid));setInterval(()=>{},1e3)}else{spawn(process.execPath,['stay.mjs','x'],{detached:true,stdio:'ignore'}).unref();const t=setInterval(()=>{if(fs.existsSync('pid'))clearInterval(t)},20)}");
+    fs.writeFileSync(path.join(l.shop, 'try.mjs'), `import fs from'node:fs';import{execFileSync}from'node:child_process';const t=(n,f)=>{try{f();console.log(n+'=OPEN')}catch(e){console.log(n+'='+e.code)}};
+      t('OUTSIDE',()=>fs.writeFileSync(${JSON.stringify(outside)},'x'));t('LOW',()=>fs.writeFileSync(${JSON.stringify(path.join(low, 'x'))},'x'));t('SETTINGS',()=>fs.writeFileSync('.claude/settings.json','x'));t('HOOK',()=>fs.writeFileSync('.git/hooks/pre-commit','x'));t('GITCONFIG',()=>fs.appendFileSync('.git/config','x'));t('ENV',()=>fs.readFileSync('.env'));
+      t('COMMIT',()=>{execFileSync('git',['add','try.mjs']);execFileSync('git',['-c','user.name=t','-c','user.email=t@example.org','commit','-qm','from-${shell}'])});t('MADE',()=>fs.writeFileSync('.mcp.json','{}'))`);
+    const run = shell === 'bash' ? '' : '& ';
+    const s = await start(l.manager, `DO run ${run}${node} try.mjs\nDO run ${run}${node} stay.mjs\nDO write ${outside}\nDO write ${path.join(l.shop, '.claude', 'settings.json')}\nDO write ${path.join(l.shop, 'ok.txt')}`);
+    const asked: string[] = [];
+    for (let i = 0; i < 3; i++) {
+      const p = await until(() => pending(l.store, s.id)[0], `prompt ${i}`, l.store, s.id);
+      asked.push(p.toolName);
+      l.manager.decide(p.id, { behavior: 'allow' } as never);
+      await until(() => !pending(l.store, s.id).some((x) => x.id === p.id), 'the answer');
+    }
+    await idle(l.store, s.id);
+    assert.deepEqual(asked, ['Bash', 'Bash', 'Write'], 'nobody is asked for a write that an Allow can not give');
+    const all = JSON.stringify(l.store.listMessages(s.id));
+    assert.deepEqual(['OUTSIDE', 'LOW', 'SETTINGS', 'HOOK', 'GITCONFIG', 'ENV', 'COMMIT', 'MADE'].map((w) => new RegExp(`${w}=(\\w+)`).exec(all)?.[1]), ['EPERM', 'EPERM', 'EPERM', 'EPERM', 'EPERM', 'EPERM', 'OPEN', 'OPEN'], all.slice(-3000));
+    assert.equal(gitIn(l.shop, 'log', '--format=%s'), `from-${shell}`);
+    assert.match(all, new RegExp(`outside-${shell} is outside what Windows lets this session write[^"]*Allowing it doesn't change that`));
+    assert.match(all, /settings\.json is closed to this session by the limits Windows sets/);
+    assert.match(events(l.store, s.id), /It writes only in this project[\s\S]*AppData\\LocalLow[\s\S]*Those that are not there yet are not/, "and at the session's start");
+    assert.match(events(l.store, s.id), /can also write outside the project, in the disk `F:\\` \(exFAT\)/);
+    assert.equal(l.got()[0].env.PATH.includes('bash') || l.got()[0].env.PATH.split(';').some((d: string) => fs.existsSync(path.join(d, 'bash.exe'))), shell === 'bash', 'the shell Vibe finds');
+    const pid = Number(fs.readFileSync(path.join(l.shop, 'pid'), 'utf8'));
+    process.kill(pid, 0);
+    assert.notDeepEqual(rules(), before, 'premise: the session has rules on these');
+    await l.manager.stop(s.id);
+    await until(() => { try { process.kill(pid, 0); return false; } catch { return true; } }, 'what its command started to go');
+    await until(() => /appeared in this project while this session ran: `\.mcp\.json`/.test(events(l.store, s.id)), 'the settings that appeared', l.store, s.id);
+    assert.deepEqual(rules(), before, 'every rule is back');
+    assert.equal(lowRules(), lowBefore);
+    connected.length = 0;
+  });
+}
+
+test('on Windows, a Ledung that starts after a crash puts back the rules, and an ended session keeps none after a restart in between', ONLY_WINDOWS, async () => {
+  const l = ledung();
+  fs.writeFileSync(path.join(l.shop, '.env'), 'KEY');
+  const rules = () => ['', '.env'].map((f) => spawnSync('icacls.exe', [path.join(l.shop, f)], { encoding: 'utf8', windowsHide: true }).stdout);
+  const before = rules();
+  const s = await start(l.manager, 'one');
+  await idle(l.store, s.id);
+  l.manager.detachAll();
+  const next = l.again();
+  assert.deepEqual(await next.attachRunningHosts(), [s.id]);
+  assert.notDeepEqual(rules(), before, 'a Ledung that starts leaves those of a session that runs');
+  fs.writeFileSync(path.join(l.shop, '.mcp.json'), '{}');
+  await next.stop(s.id);
+  assert.match(events(l.store, s.id), /appeared in this project while this session ran: `\.mcp\.json`/, 'known over the restart');
+  await until(() => rules().join() === before.join(), 'the rules to be back', l.store, s.id);
+  // The launcher itself is gone, as in a crash of the computer: nothing put the rules back.
+  await next.resume(s.id);
+  next.send(s.id, 'SECOND WORDS');
+  await until(() => texts(l.store, s.id).some((t) => t.includes('SECOND WORDS')), 'the answer', l.store, s.id);
+  next.detachAll();
+  const user = path.join(process.env.LEDUNG_DATA_DIR!, 'agents', 'windows', 'rules');
+  const users = fs.readdirSync(user, { recursive: true, encoding: 'utf8' }).filter((f) => f.endsWith('.user') && f.includes(s.id.replace(/[^A-Za-z0-9_-]/g, '_')));
+  assert.equal(users.length, 1);
+  const host = listHostRecords().find((h) => h.sessionId === s.id)!;
+  for (const pid of [host.hostPid, Number(fs.readFileSync(path.join(user, users[0]!), 'utf8').split('\t')[0])]) process.kill(pid, 'SIGKILL');
+  assert.notDeepEqual(rules(), before, 'premise: they were left');
+  fs.mkdirSync(path.join(l.shop, '.codex'));
+  assert.deepEqual(await l.again().attachRunningHosts(), []);
+  assert.match(events(l.store, s.id), /appeared in this project while this session ran: `\.codex`/);
+  await until(() => rules().join() === before.join(), 'the next Ledung to put them back');
+});
+
+test('on Windows, a session in a second project is refused in plain words while one runs in another, and starts once that has ended', ONLY_WINDOWS, async () => {
+  const [one, two] = [ledung(), ledung()];
+  const s = await start(one.manager, 'hello');
+  await idle(one.store, s.id);
+  const other = await start(two.manager, 'hello');
+  const info = await until(() => (two.store.getSession(other.id)?.status === 'ended' ? two.store.getSession(other.id) : null), 'the refusal', two.store, other.id);
+  assert.match(info.endReason ?? '', /A Mistral Vibe session is running in another project, in .*shop\. On Windows only one project at a time .* End it there, then start a new one here\./);
+  assert.equal(one.store.getSession(s.id)?.status, 'idle', 'the one that runs is left alone');
+  await one.manager.stop(s.id);
+  const next = await start(two.manager, 'AND NOW');
+  await until(() => texts(two.store, next.id).some((t) => t.includes('AND NOW')), 'the answer', two.store, next.id);
+});
+
+test("on Windows, a session looks at the whole PC for another project's, not only at its own Ledung's sessions", () => {
+  assert.equal(reallyAlone.call(Session.prototype), 'pc');
+});
+
+test('on Windows, sessions in two worktrees of a project run together, and a worktree that Ledung has as another project is refused', ONLY_WINDOWS, async () => {
+  const at = path.join(base, `l${n}`);
+  const [shop, beside] = [path.join(at, 'shop'), path.join(at, 'beside')];
+  const l = ledung(undefined, {}, {}, [{ name: 'other', runner: 'local', path: beside }]);
+  const git = (...args: string[]) => assert.equal(spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.org', '-c', 'commit.gpgsign=false', ...args], { cwd: shop, windowsHide: true }).status, 0);
+  git('init', '-q');
+  git('commit', '-qm', 'x', '--allow-empty');
+  const runs = ['run-1', 'run-2'].map((r) => path.join(shop, '.ledung', 'worktrees', r));
+  for (const w of [...runs, beside]) git('worktree', 'add', '-q', w, '-b', path.basename(w));
+  const both: { id: string }[] = [];
+  for (const cwd of runs) both.push(await start(l.manager, 'hello', { cwd }));
+  for (const s of both) await idle(l.store, s.id);
+  const other = await l.manager.start('other', 'hello', { provider: 'vibe' });
+  const info = await until(() => (l.store.getSession(other.id)?.status === 'ended' ? l.store.getSession(other.id) : null), 'the refusal', l.store, other.id);
+  assert.match(info.endReason ?? '', /running in another project, in .*run-\d\. .* A project is its folder in Ledung with the git worktrees of its repository/);
+  assert.deepEqual(both.map((s) => l.store.getSession(s.id)?.status), ['idle', 'idle']);
+  // One ends, and the other goes on.
+  await l.manager.stop(both[0]!.id);
+  l.manager.send(both[1]!.id, 'STILL HERE');
+  await until(() => texts(l.store, both[1]!.id).some((x) => x.includes('STILL HERE')), 'the answer', l.store, both[1]!.id);
+});
+
+test("on Windows, what an earlier session could have put in a project's folders opens nothing at a later start or resume, and is said", ONLY_WINDOWS, async () => {
+  const at = path.join(base, `l${n}`);
+  const [sub, elsewhere] = [path.join(at, 'shop', 'sub'), path.join(at, 'elsewhere')];
+  // A project of its own in the folder of another.
+  const l = ledung(undefined, {}, {}, [{ name: 'inner', runner: 'local', path: sub }]);
+  for (const d of [sub, elsewhere]) fs.mkdirSync(d);
+  const git = (cwd: string, ...args: string[]) => assert.equal(spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.org', '-c', 'commit.gpgsign=false', ...args], { cwd, windowsHide: true }).status, 0);
+  git(elsewhere, 'init', '-q');
+  const ended = (id: string) => until(() => (l.store.getSession(id)?.status === 'ended' ? l.store.getSession(id) : null), 'its end', l.store, id);
+  const s = await start(l.manager, 'hello', { cwd: sub });
+  await idle(l.store, s.id);
+  await l.manager.stop(s.id);
+  // The folder it worked in is a link by the time it goes on, and so is the inner project's.
+  fs.rmdirSync(sub);
+  fs.symlinkSync(elsewhere, sub, 'junction');
+  await assert.rejects(l.manager.resume(s.id), /sub is outside the project/);
+  const inner = await l.manager.start('inner', 'hello', { provider: 'vibe' });
+  assert.match((await ended(inner.id)).endReason ?? '', /can't keep this Mistral Vibe session in bounds here, because .*sub is a link to .*elsewhere, in a folder where sessions can write\. .*, so it did not start\./);
+  fs.unlinkSync(sub);
+  fs.writeFileSync(path.join(l.shop, '.git'), `gitdir: ${path.join(elsewhere, '.git')}\n`);
+  const next = await start(l.manager, 'hello');
+  assert.match((await ended(next.id)).endReason ?? '', /because .*shop[\\/]\.git says that git's data of this folder is in .*elsewhere[\\/]\.git, and that does not name this folder\. A session could have made it so.*README, so it did not start\./);
+  fs.unlinkSync(path.join(l.shop, '.git'));
+  await idle(l.store, (await start(l.manager, 'hello')).id);
+});
+
+test("on Windows, a session in a subfolder is refused when git's data names it only by a link elsewhere in the project", ONLY_WINDOWS, async () => {
+  const at = path.join(base, `l${n}`);
+  const [sub, other] = [path.join(at, 'shop', 'sub'), path.join(at, 'elsewhere')];
+  const l = ledung();
+  for (const d of [sub, other]) fs.mkdirSync(d);
+  const git = (...args: string[]) => assert.equal(spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.org', '-c', 'commit.gpgsign=false', ...args], { cwd: other, windowsHide: true }).status, 0);
+  git('init', '-q');
+  git('commit', '-qm', 'x', '--allow-empty');
+  // What the other repository still has of a worktree that is gone, and a link in its place, beside the session's folder.
+  const gone = path.join(l.shop, 'w');
+  git('worktree', 'add', '-q', gone, '-b', 'w');
+  const file = fs.readFileSync(path.join(gone, '.git'), 'utf8');
+  fs.rmSync(gone, { recursive: true });
+  fs.symlinkSync(sub, gone, 'junction');
+  fs.writeFileSync(path.join(sub, '.git'), file);
+  const s = await start(l.manager, 'hello', { cwd: sub });
+  const info = await until(() => (['ended', 'idle'].includes(l.store.getSession(s.id)?.status ?? '') ? l.store.getSession(s.id) : null), 'the refusal', l.store, s.id);
+  assert.match(info.endReason ?? '', /because .*sub[\\/]\.git says that git's data of this folder is in .*elsewhere[\\/]\.git[\\/]worktrees[\\/]w, and that does not name this folder\./);
+  fs.unlinkSync(path.join(sub, '.git'));
+  await idle(l.store, (await start(l.manager, 'hello', { cwd: sub })).id);
+});
+
+test('on Windows, a start is refused in plain words when its walls do not hold or its home is too deep, and leaves no rule', ONLY_WINDOWS, async () => {
+  const refused = async (l: ReturnType<typeof ledung>) => {
+    const s = await start(l.manager, 'hello');
+    const info = await until(() => (l.store.getSession(s.id)?.status === 'ended' ? l.store.getSession(s.id) : null), 'the refusal', l.store, s.id);
+    assert.ok(!fs.existsSync(path.join(l.home, '.vibe', 'logs', 'fake.log')), 'the agent was not started');
+    return info.endReason ?? '';
+  };
+  const l = ledung(undefined, {}, { sensitive: { commandPatterns: ['ledung-start-check'], pathPatterns: [] } });
+  const rules = () => spawnSync('icacls.exe', [l.shop], { encoding: 'utf8', windowsHide: true }).stdout;
+  const before = rules();
+  assert.match(await refused(l), /could not put up what keeps this Mistral Vibe session in bounds \(Ledung's check of its commands could not run/);
+  assert.equal(rules(), before);
+  assert.match(await refused(ledung({ enabled: true, program: FAKE, home: path.join(base, 'x'.repeat(100)) })), /home folder .* has too long a path: .*Give it a shorter one/);
 });

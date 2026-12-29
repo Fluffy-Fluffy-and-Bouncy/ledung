@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { standInRoot } from '../gh/install.ts';
 import { knownLocations } from '../runners/claude-program.ts';
+import { spellings } from './vibe-hook.ts';
 
 /**
  * A path as it is written, again after each link on the way, and where it ends. The profile keeps the folders above a
@@ -13,6 +14,8 @@ import { knownLocations } from '../runners/claude-program.ts';
  * the folder it leads to (`/var`, say) stays free.
  */
 export function linkedPaths(p: string): string[] {
+  // Windows' rules are on the file itself, by whatever path it is reached (vibe-windows.ts).
+  if (process.platform === 'win32') return spellings(path.resolve(p));
   const met = [path.resolve(p)];
   let todo = met[0]!.split('/').filter(Boolean);
   let at = '/';
@@ -62,7 +65,7 @@ export const BY_NAME: readonly string[] = [
 ];
 
 /** The PATH's folders by full path: a relative one would be looked for in the project, where every command can write. */
-export const pathFolders = (PATH: string | undefined): string[] => [...new Set((PATH ?? '').split(':').filter((d) => path.isAbsolute(d)))];
+export const pathFolders = (PATH: string | undefined): string[] => [...new Set((PATH ?? '').split(path.delimiter).filter((d) => path.isAbsolute(d)))];
 
 /** Those names in every folder of the PATH, there or not, and what the ones that are there lead to. */
 export function programsByName(PATH: string | undefined): string[] {
