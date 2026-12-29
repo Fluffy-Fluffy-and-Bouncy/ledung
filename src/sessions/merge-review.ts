@@ -6,63 +6,84 @@ import { signsOff } from '../shared/questions.ts';
 import { requestModel } from '../shared/requests.ts';
 import { aboutMerge, namedNumbers } from './merge-record.ts';
 import type { OwnRepo } from './sensitive.ts';
-import { clauses } from './word.ts';
+import { clauses, HOLDS_BACK } from './word.ts';
 
 /** More other numbers than this beside the pull request's, and it is not one merge's: nothing is looked up. */
 const MOST_OTHERS = 5;
 
-/** A title that asks for the merge of one numbered pull request: "Merge PR #12: …", "Merge #12?". Not "Merge PR #12's plan". */
-const TITLE_ASKS = /^\W*merge\s+(?:the\s+)?(?:(?:PR|pull request)\s+#?|#)(\d+)(?=\s*$|\s*[?:.,;(!]|\s+[-–—]\s)/i;
+/** A title that asks for the merge of one numbered pull request: "Merge PR #12: …", "Merge #12?". Not "Merge PR #12's plan" or "Merge PR #12, 13 and 14". */
+const TITLE_ASKS = /^\W*merge\s+(?:the\s+)?(?:(?:PR|pull request)\s+#?|#)(\d+)(?=\s*$|\s*[?:]|\s*\(#|\s+[-–—]\s)([\s\S]*)$/i;
+/** What such a title may not go on with: a condition ("Merge PR #12: not before Monday"), or a cleanup, whose merge has a step of its own. */
+const TITLE_HOLDS = /^\W*(?:not|no\b(?!\s+longer)|don['’]?t|never|only|once|when|if|unless|until|after|before|but|or|wait|hold|later|(?:the\s+)?clean-?\s?up)\b|\bEXERCISED\b/i;
+/** At a run's merge step, a title with one of these may ask for the opposite ("Close PR #12 without merging it?"). */
+const STEP_TITLE_TURNS = /merg|clos|revert|abandon|drop|reject|hold|wait|instead|\bnot\b|n['’]t\b|clean-?\s?up|EXERCISED/i;
 /** A run's person step that is the merge's: "Owner: merge?". Not "Owner: play check after the merge". */
 const STEP_ASKS = /^(?:[^:]{1,40}:\s*)?merge(?:\s+(?:it|(?:the|this)\s+(?:PR|pull request)))?\s*\?*$/i;
+
+/** Words that hold a merge back, wherever the person said them. Wide: taking a yes back costs one more tap. */
+const holds = (text: string) => HOLDS_BACK.test(text) || /\b(?:not|never|nope|revert|undo)\b|n['’]t\b/i.test(text);
 
 const CHANGES = /^(?:Sign-off: )?Changes needed:/m;
 /**
  * What may stand in an Accepted's note without holding the merge back. An allow-list, as word.ts's for the Settings
  * actions: a list of holding words always misses a phrasing ("once Bo has looked"), and a missed one merges.
  */
-const NOTE_AGREES = /^(?:ok(?:ay)?|yes|great|good|nice|perfect|fine|lgtm|thanks|thank you|(?:good|nice|great) (?:job|work)|(?:(?:it|this|all) )?(?:looks|works) (?:good|great|fine|well)|go(?: ahead)?|do it|merge(?: it| this| the PR)?)$/i;
+const NOTE_AGREES = /^(?:ok(?:ay)?|yes|great|good|nice|perfect|fine|lgtm|thanks|thank you|(?:good|nice|great) (?:job|work)|(?:(?:it|this|all) )?(?:looks|looking|works) (?:good|great|fine|well)(?: to me)?|go(?: ahead)?|do it|merge(?: it| this| the PR)?)$/i;
 
-/** Whether the answer is "Accepted.", alone or with a note that only agrees or says to merge it. */
-function accepts(answer: string, pr: number): boolean {
+/** A title or text that names the number, however: enough to take a yes back, never to give one. */
+const mentions = (text: string, pr: number) => new RegExp(`(?:#|\\bPRs?\\s+|pull/)${pr}\\b`, 'i').test(text);
+const headsOf = (q: QuestionInfo) => [q.details?.title ?? q.question, ...(q.details?.refs ?? [])];
+
+/** An "Accepted."'s note in its parts, or null for any other answer. End marks and smileys say nothing; a "?" does. */
+function acceptedNote(answer: string): string[] | null {
   const m = /^Accepted\.(?:\s+([\s\S]+))?$/.exec(answer.trim());
-  if (!m) return false;
-  return clauses(m[1] ?? '').flatMap((c) => c.split(/\s*,\s*/)).filter(Boolean)
-    .every((c) => NOTE_AGREES.test(c) || /^merge (?:PR )?#(\d+)$/i.exec(c)?.[1] === String(pr));
+  return m && clauses(m[1] ?? '').flatMap((c) => c.split(/\s*,\s*/)).map((c) => c.replace(/[^\w?#]+$/, '')).filter(Boolean);
+}
+/** "merge #12" in the person's own words. */
+const saysMerge = (part: string, pr: number) => /^merge (?:PR #?|#)(\d+)$/i.exec(part)?.[1] === String(pr);
+
+/**
+ * When the person last said no to merging #pr, or 0: "Changes needed" on a review that names it, or an "Accepted." whose
+ * note holds back. With `typed` (what they typed, wherever), every word counts: an answer to a question that names it, or
+ * a typed line about it or about merging, that holds back. A yes from before that is no yes any more.
+ */
+export function heldBackAt(answers: QuestionInfo[], pr: number, typed: { text: string; at: number }[] | null): number {
+  const nos = answers.filter((q) => q.answeredBy === 'user' && q.answer !== null && headsOf(q).some((t) => mentions(t, pr))
+    && (signsOff(q.details) ? CHANGES.test(q.answer) || holds(q.answer) : typed !== null && holds(q.answer.replace(/\(recommended\)/i, ''))));
+  const lines = (typed ?? []).filter((m) => m.text.split('\n').some((l) => (mentions(l, pr) || /\bmerg/i.test(l)) && holds(l)));
+  return Math.max(0, ...nos.map((q) => q.answeredAt ?? 0), ...lines.map((m) => m.at));
 }
 
 /** Whether the review asks for this pull request's merge: its title says so, or it is a run's merge step. */
 function asksMerge(q: QuestionInfo, pr: number): boolean {
   const d = q.details!;
   if (aboutMerge(q, true) !== 'merge') return false;
-  const titled = TITLE_ASKS.exec(d.title ?? '');
-  if (titled) return Number(titled[1]) === pr;
+  const title = d.title ?? '';
+  const titled = TITLE_ASKS.exec(title);
+  if (titled) return Number(titled[1]) === pr && !TITLE_HOLDS.test(titled[2]!);
   // Ledung's own late card names no pull request, only the run's ticket: a write-up by its coordinator does.
-  return !!d.run?.writeUp && STEP_ASKS.test(d.run.blockTitle.trim());
+  return !!d.run?.writeUp && STEP_ASKS.test(d.run.blockTitle.trim()) && !STEP_TITLE_TURNS.test(title);
 }
 
 /**
- * The review whose "Accepted." lets #pr be merged, or null. `reviews`: the manager's sign-offs, answered lately, newest
- * first. The newest merge review of #pr decides, and a later "Changes needed" on any review that names it takes an
- * earlier yes back. The title and refs must name #pr alone, all of the title counted: no other pull request (`isPull`
- * asks GitHub about each other number, which is mostly the issue's; it throws when it can't say), and nothing that may
- * be another repository's. The sign-off must be all that was asked: a decision or a screenshot beside it may hold the
- * merge back in words Ledung can't read.
+ * The review whose "Accepted." lets #pr be merged, or null. `reviews`: the manager's sign-offs, answered after the last
+ * no (heldBackAt), newest first; the newest merge review of #pr decides. The title and refs must name #pr alone, all of
+ * the title counted: no other pull request (`isPull` asks GitHub about each other number, which is mostly the issue's;
+ * it throws when it can't say), and nothing that may be another repository's. The sign-off must be all that was asked:
+ * a decision or a screenshot beside it may hold the merge back in words Ledung can't read. On any other review of #pr
+ * only the person's own "merge #12" in the note counts.
  */
 export async function acceptedMergeReview(reviews: QuestionInfo[], pr: number, own: OwnRepo, isPull: (n: number) => Promise<boolean>): Promise<QuestionInfo | null> {
   for (const q of reviews) {
-    const d = q.details;
-    if (!d || !signsOff(d) || q.answeredBy !== 'user' || q.answer === null) continue;
-    const named = [d.title ?? '', ...(d.refs ?? [])].map((t) => namedNumbers(t, own));
-    const pulls = new Set(named.flatMap((x) => x.pulls));
-    const all = new Set([...pulls, ...named.flatMap((x) => x.bare)]);
-    if (!all.has(pr)) continue;
-    if (CHANGES.test(q.answer)) return null;
-    if (!asksMerge(q, pr)) continue;
-    if (requestModel(q).parts !== 1 || !accepts(q.answer, pr)) return null;
+    if (!signsOff(q.details) || q.answer === null || !aboutMerge(q, true) || !headsOf(q).some((t) => mentions(t, pr))) continue;
+    const note = acceptedNote(q.answer);
+    if (!asksMerge(q, pr) && !note?.some((c) => saysMerge(c, pr))) continue;
+    if (requestModel(q).parts !== 1 || !note?.every((c) => NOTE_AGREES.test(c) || saysMerge(c, pr))) return null;
+    const named = headsOf(q).map((t) => namedNumbers(t, own));
     if (named.some((x) => x.elsewhere.length || x.perhaps.length)) return null;
-    const others = [...all].filter((n) => n !== pr);
-    if (others.length > MOST_OTHERS || others.some((n) => pulls.has(n))) return null;
+    const pulls = named.flatMap((x) => x.pulls);
+    const others = [...new Set([...pulls, ...named.flatMap((x) => x.bare)])].filter((n) => n !== pr);
+    if (others.length > MOST_OTHERS || others.some((n) => pulls.includes(n))) return null;
     try {
       return (await Promise.all(others.map(isPull))).some(Boolean) ? null : q;
     } catch {

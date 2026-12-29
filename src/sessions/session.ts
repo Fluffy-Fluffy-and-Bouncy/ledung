@@ -48,7 +48,7 @@ import type { AwayInfo } from '../shared/protocol.ts';
 import { deskQuestion, keepsItsShape, questionText, signsOff, type QuestionDetails, type RefusalDetails } from '../shared/questions.ts';
 import { CODEX_ACCOUNT, compactionUsage, contextAfterCompact, usageAccount, UsageRecorder, type SessionFacts } from '../usage/recorder.ts';
 import { findTickets } from '../usage/links.ts';
-import { acceptedMergeReview } from './merge-review.ts';
+import { acceptedMergeReview, heldBackAt } from './merge-review.ts';
 import { isPullRequest } from './merge-record.ts';
 import { projectRepo, type PullRequestPoller } from './pr-poll.ts';
 import { helperTools, type HelperHandlers } from './helper-tools.ts';
@@ -1096,13 +1096,19 @@ export class Session {
     // The user's own words typed into the manager count as well, as the lead pane did in agent-manager:
     // a stored user message without `from` is theirs; Ledung's deliveries carry from: 'ledung'. Ids < 0.
     // Only words typed on this computer, as for settings words (settingsOnWord; Project-Ledung#475).
-    const typed = this.store.userMessagesSince(this.id, since)
-      .filter((m) => !m.data.from && m.data.here === true && typeof m.data.text === 'string')
+    const said = this.store.userMessagesSince(this.id, since).filter((m) => !m.data.from && typeof m.data.text === 'string');
+    const typed = said.filter((m) => m.data.here === true)
       .map((m, k) => ({ id: -(k + 1), question: m.data.text as string, answer: m.data.text as string, answeredBy: 'user', typed: true, at: m.at }));
     // A sign-off is read by what it was asked, never by a "merge" in its answer: "Changes needed: the merge button is
-    // off" said yes to a merge, and so did a request's answer that quotes its own title (issue #192).
-    const hit = mergeAnswered(input.command, this.sensitiveRules, [...own.filter((q) => !signsOff(q.details)), ...typed], this.matchOptions);
-    const reviews = hit ? [] : own.filter((q) => signsOff(q.details));
+    // off" said yes to a merge, and so did a request's answer that quotes its own title. And it takes an earlier yes
+    // back (issue #192).
+    const signOffs = own.filter((q) => signsOff(q.details));
+    const no = heldBackAt(signOffs, pr, null);
+    const words = own.filter((q) => !signsOff(q.details) && (q.answeredAt ?? 0) > no);
+    const hit = mergeAnswered(input.command, this.sensitiveRules, [...words, ...typed.filter((m) => m.at > no)], this.matchOptions);
+    // An Accepted is a yes until any later no, typed on the phone too.
+    const lastNo = hit ? 0 : heldBackAt(own, pr, said.map((m) => ({ text: m.data.text as string, at: m.at })));
+    const reviews = hit ? [] : signOffs.filter((q) => (q.answeredAt ?? 0) > lastNo);
     if (!hit && !reviews.length) return null;
     // The word names a PR of this project: the merge must be in its repository, read from its git remote.
     const state = await Promise.resolve(this.runner.gitState?.()).catch(() => null);
@@ -1119,10 +1125,10 @@ export class Session {
       reviewMergeExercised = true;
       exercisedLine('EXERCISED #192 a merge let through on an Accepted merge review');
     }
-    const said = !hit ? `by accepting review #${review!.id}` : hit.questionId < 0
+    const how = !hit ? `by accepting review #${review!.id}` : hit.questionId < 0
       ? `in what they typed at ${new Date(typed[-hit.questionId - 1]!.at).toLocaleTimeString()}`
       : `in their answer to question #${hit.questionId}`;
-    const why = `${this.userName} said yes to merging #${pr} ${said}`;
+    const why = `${this.userName} said yes to merging #${pr} ${how}`;
     this.record('event', { text: `Merge of #${pr} allowed: ${why}.` });
     this.allowedBy.answered(toolUseId, why);
     // A merge that named no repository runs pinned to the project's (pinMergeRepo).
