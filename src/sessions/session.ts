@@ -40,6 +40,7 @@ import {
   buildDelivery, CLEAR_NOTE_SOURCE, COMPACT_ALERT_MINUTES, compactCommand, compactRequester, isClear, isCompact, isRestart, parseClear, promptContextLine,
   newProjectMode, type CompactOutcome, type Management, type ShotInput,
 } from './management.ts';
+import { readByParts } from './merge-words.ts';
 import { matchSensitive, mergeAnswered, onlyMerge, pinMergeRepo, routePermission, runsMergeCleanup, sensitiveHookOutput, type MatchOptions, type SensitiveRules } from './sensitive.ts';
 import { promptTimeLine } from './elapsed.ts';
 import { settingsAction, wordsFor, type Word } from './word.ts';
@@ -130,6 +131,8 @@ let kindDroppedExercised = false;
 let byHandExercised = false;
 /** The EXERCISED line of issue #150, once per run. */
 let subagentGrantExercised = false;
+/** The EXERCISED line of issue #900, once per run. */
+let partsMergeExercised = false;
 /** A merge by GitHub's CLI (sensitive-suggestions.ts): a Codex manager's is never judged (#606). */
 const MERGE_RE = new RegExp(MERGE_PATTERN);
 /** The stale-tools note for a Codex worker (#606): Codex takes tools only when a thread starts, so a resume can't help. */
@@ -1113,6 +1116,10 @@ export class Session {
     const no = heldBackAt('words', signOffs, pr);
     const words = own.filter((q) => !signsOff(q.details) && (q.answeredAt ?? 0) > no);
     const hit = mergeAnswered(input.command, this.sensitiveRules, [...words, ...typed.filter((m) => m.at > no)], this.matchOptions);
+    if (!partsMergeExercised && words.some((q) => readByParts(q, pr) && (!hit || hit.questionId === q.id))) {
+      partsMergeExercised = true;
+      exercisedLine('EXERCISED #900 a merge checked against the picks of a request, not its titles');
+    }
     // An Accepted is a yes until any later no: typed on the phone too, and a Deny on Ledung's own question, which `own` leaves out.
     const lastNo = hit ? 0 : heldBackAt('accepted', answered, pr, said.map((m) => ({ text: m.data.text as string, at: m.at })));
     const reviews = hit ? [] : signOffs.filter((q) => (q.answeredAt ?? 0) > lastNo);
