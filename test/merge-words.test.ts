@@ -90,6 +90,11 @@ test('which decision of a request says yes to which merge', () => {
     ['the number in the pick only', { title: 'PR #12 and PR #13', decisions: [decision('d1', 'Which goes in first?', 'Merge #12', 'Merge #13'), SHIP] }, picks('a', 'a'), 12, true],
     ['the other number in the pick only', { title: 'PR #12 and PR #13', decisions: [decision('d1', 'Which goes in first?', 'Merge #12', 'Merge #13'), SHIP] }, picks('b', 'a'), 12, false],
     ['the merge as a time to ship', { title: 'PR #12: the cart', decisions: [decision('d1', 'Ship?', 'Today', 'Right after the merge of #12'), decision('d2', 'Is it right?', 'Yes', 'Rework')] }, picks('b', 'a'), 12, false],
+    // Its third round: a no in the person's pick, and "Merge" on something else that names nothing.
+    ...[['Merge the cart?', 'And the docs branch?'], ['Ready to merge?', 'And the docs?'], ['Does it go in today?', 'And the docs?']].map(([no, docs]): [string, QuestionDetails, AnswerParts, number, boolean] =>
+      [`${no} Not until Monday; ${docs} Merge`, { title: 'PR #12: the cart', decisions: [decision('d1', no!, 'Yes', 'Not until Monday'), decision('d2', docs!, 'Merge', 'Drop')] }, picks('b', 'a'), 12, false]),
+    ['tonight', { ...REQUEST, decisions: [decision('d1', 'Merge PR #12?', 'Merge tonight', 'Merge'), SHIP] }, picks('a', 'a'), 12, false],
+    ['when to ship this PR', { ...REQUEST, decisions: [MERGE_12, decision('d2', 'When to ship PR #12?', 'Today', 'Monday')] }, picks('a', 'b'), 12, true],
     ['"Yes" to a title that says merge', { ...REQUEST, decisions: [decision('d1', 'Merge PR #12?', 'Yes', 'On Monday'), SHIP] }, picks('a', 'b'), 12, false],
     ['a hold in the other decision', { ...REQUEST, decisions: [MERGE_12, decision('d2', 'Ship?', 'Today', 'Not yet')] }, picks('a', 'b'), 12, false],
   ];

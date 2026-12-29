@@ -45,11 +45,11 @@ export const readByParts = (q: Answered, pr: number): boolean => names(q.questio
 const METHOD = /\bmerge[- ]commit\b|\bsquash\b|\brebase\b/i;
 /** A title that asks how to merge: its answer is neither a yes nor a no. */
 const ASKS_HOW = /\b(?:how|method|style|strategy)\b/i;
-/** A title that asks when: "When?", "When should PR #12 go in?". */
-const ASKS_WHEN = /^\W*(?:(?:and|how\s+and)\s+)?when\b/i;
+/** A title that asks when: "When?", "When should PR #12 go in?". Not when to ship it. */
+const ASKS_WHEN = /^\W*(?:(?:and|how\s+and)\s+)?when\b(?![^?]*\b(?:ship|release|deploy|publish))/i;
 const NOW = /\b(?:now|today|right away|straight away|at once|immediately)\b/i;
 /** Words that put a pick off or turn it round: "Not until the merge window", "Merge after the play check". */
-const PUTS_OFF = /\b(?:not|never|until|till|after|once|when|if|tomorrow|next week|(?:mon|tues|wednes|thurs|fri|satur|sun)day)\b|n['’]t\b/i;
+const PUTS_OFF = /\b(?:not|never|until|till|after|once|when|if|tonight|tomorrow|next week|(?:mon|tues|wednes|thurs|fri|satur|sun)day)\b|n['’]t\b/i;
 /** The part of a title that is only a condition or a time: "Merge the docs once PR #12 is in?" merges the docs. */
 const CONDITION = /\b(?:once|after|before|if|until|unless)\b[^,.?!]*/gi;
 /** A title that asks whether to merge. Not "Ship once #12 is merged?" or "Delete the branch after the merge?". */
@@ -66,8 +66,8 @@ function picksMerge({ title }: RequestDecision, pick: string, pr: number): boole
 
 /**
  * Whether a decision picked "merge" is about #pr: the pick is "Merge #12", or the title names it, other than in a
- * condition. A title with no number takes the one around it: its own issue's, or, when it doesn't say what to merge,
- * the request's title, issue or refs', and only with no other pull request there.
+ * condition. A title with no number takes the one around it: its own issue's, or, when it is only "Merge?" or
+ * "Merge it?", the request's title, issue or refs', and only with no other pull request there.
  */
 function decidesOn(d: RequestDecision, pick: string, around: string, pr: number): boolean {
   if (/^(?:\w{1,3} — )?(?:yes,?\s+)?merge\b/i.test(pick) && names(pick, pr)) return true;
@@ -75,7 +75,7 @@ function decidesOn(d: RequestDecision, pick: string, around: string, pr: number)
   if (namesAny(d.title)) return false;
   const only = (text: string) => names(text, pr) && !namesOtherPull(text, pr);
   if (only(d.issue)) return true;
-  return (!/\bmerg/i.test(d.title) || MERGE_WHAT.test(d.title)) && only(`${d.issue}\n${around}`);
+  return MERGE_WHAT.test(d.title) && only(`${d.issue}\n${around}`);
 }
 
 /**
