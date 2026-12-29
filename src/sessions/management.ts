@@ -429,6 +429,7 @@ export class Management {
    * turns, so neither polls GitHub for it. Once per commit and result for each: the inbox keeps what was told, so two
    * sessions on one branch, a rerun or a restart don't repeat it. A session that runs a block of a workflow run gets it
    * with its next message instead of being woken: its last reply is that block's report, which another would replace.
+   * Its run's coordinator is told as its manager would be, also when that is an ordinary session.
    */
   onChecksFinished(sessionId: string, c: ChecksResult): void {
     const session = this.store.getSession(sessionId);
@@ -436,14 +437,14 @@ export class Management {
     const source = `${CHECKS_SOURCE}:${c.url}@${c.sha}:${c.result}`;
     const told = (id: string) => this.store.hadInbox(id, source) || this.store.hadInbox(id, quiet(source));
     const text = checksText(c);
-    const manager = this.managerOf(sessionId);
-    if (manager && !told(manager.id)) {
-      this.tell(manager.id, source, `Ledung: ${text} It is the pull request of session "${session.title}" (${sessionId}).`);
+    const starter = this.managerOf(sessionId) ?? (session.runBlock && session.parentId ? this.store.getSession(session.parentId) : undefined);
+    if (starter && !told(starter.id)) {
+      this.tell(starter.id, source, `Ledung: ${text} It is the pull request of session "${session.title}" (${sessionId}).`);
       this.noteChecksTold();
     }
     if (session.status !== 'idle' || told(sessionId)) return;
-    if (session.runBlock && manager) this.store.addInbox(sessionId, quiet(source), `Ledung: ${text}`);
-    else this.tell(sessionId, source, `Ledung: ${text}${manager ? ' Your manager is told too.' : ''}`);
+    if (session.runBlock) this.store.addInbox(sessionId, quiet(source), `Ledung: ${text}`);
+    else this.tell(sessionId, source, `Ledung: ${text}${starter ? ' Your manager is told too.' : ''}`);
     this.noteChecksTold();
   }
 

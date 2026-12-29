@@ -347,7 +347,7 @@ export class PullRequestPoller {
   /**
    * The result to tell when this look finds the checks finished and the last one didn't (#39). Checks quicker than the
    * poll are never seen running, so a new commit or pull request on the branch the session was already on counts too. A
-   * branch it has only just switched to does not: that result was there before it came.
+   * branch it has only just switched to does not: that result was most likely there before it came.
    */
   private checksResult(id: string, w: Watched, pr: PullRequestInfo | null, head: HeadChecks | null): ChecksResult | null {
     const last = w.last;

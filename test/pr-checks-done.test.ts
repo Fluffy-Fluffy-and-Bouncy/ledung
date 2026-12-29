@@ -15,6 +15,8 @@ import { Store } from '../src/store/store.ts';
 import { refuseRealSignInStores } from './signin-stores.ts';
 import { removeTemp } from './temp.ts';
 
+/** Far off, so the faked budget never expires. */
+const RESET_AT = Date.parse('2099-01-01T00:00:00Z');
 const MAIN = `refs/remotes/origin/main ${'b'.repeat(40)} `;
 /** git on `branch`, pushed or not. */
 function git(branch: string, pushed = true): GitState {
@@ -55,11 +57,13 @@ function world(t: { after(fn: () => void): void }) {
     gitState: async () => gh.state,
     async ghApi(args, input): Promise<GhAnswer> {
       gh.calls.push(args[0]!);
-      const resetAt = Date.now() + 3600_000;
-      if (args[0] === 'rate_limit') return { ok: true, stdout: JSON.stringify({ resources: { graphql: { remaining: 4500, limit: 5000, reset: Math.floor(resetAt / 1000) } } }) };
+      if (args[0] === 'rate_limit') return { ok: true, stdout: JSON.stringify({ resources: { graphql: { remaining: 4500, limit: 5000, reset: RESET_AT / 1000 } } }) };
+      const query = JSON.parse(input!).query as string;
+      // As GitHub, the fake gives only what was asked for: without these there is no commit and no name to tell.
+      assert.match(query, /commit\{oid statusCheckRollup\{contexts\(first:100\)\{nodes\{\.\.\. on CheckRun\{name status conclusion\} \.\.\. on StatusContext\{context state\}\}\}\}\}/);
       const repository: Record<string, unknown> = {};
-      for (const m of (JSON.parse(input!).query as string).matchAll(/\b(r\d+):/g)) repository[m[1]!] = { associatedPullRequests: { nodes: gh.answer ? [gh.answer] : [] } };
-      return { ok: true, stdout: JSON.stringify({ data: { rateLimit: { remaining: 4000, limit: 5000, resetAt: new Date(resetAt).toISOString() }, repository } }) };
+      for (const m of query.matchAll(/\b(r\d+):/g)) repository[m[1]!] = { associatedPullRequests: { nodes: gh.answer ? [gh.answer] : [] } };
+      return { ok: true, stdout: JSON.stringify({ data: { rateLimit: { remaining: 4000, limit: 5000, resetAt: new Date(RESET_AT).toISOString() }, repository } }) };
     },
   };
   const watched = ['w1'];
@@ -135,6 +139,18 @@ test('#39: a session told only while it waits between turns; one that runs a blo
   assert.equal(item!.text, 'Ledung: PR #7: checks passed.');
   assert.ok(item!.source.startsWith(quiet(management.CHECKS_SOURCE)));
   assert.ok(!w.store.undeliveredInbox('idle')[0]!.source.startsWith(quiet('')));
+});
+
+test('#39: a run coordinated by an ordinary session: it is told, and the block\'s session is not woken', async (t) => {
+  const w = world(t);
+  w.make('coord', 'session', null);
+  w.make('block', 'session', 'coord');
+  w.store.updateSession('block', { status: 'idle', runBlock: { run: 'run-1', block: 'build' } as never });
+  w.watch('block');
+  await w.look(pr('c1', 'PENDING'));
+  await w.look(pr('c1', 'SUCCESS'));
+  assert.deepEqual(w.told('coord'), ['Ledung: PR #7: checks passed. It is the pull request of session "title-block" (block).']);
+  assert.ok(w.store.undeliveredInbox('block')[0]!.source.startsWith(quiet(management.CHECKS_SOURCE)));
 });
 
 test('#39: a result that was there before the session came to the branch is not told; its first pull request is', async (t) => {
