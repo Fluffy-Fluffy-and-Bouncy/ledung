@@ -37,17 +37,26 @@ const pr = (oid: string, rollup: string | null, checks: Check[] = [], state = 'O
   commits: { nodes: [{ commit: { oid, statusCheckRollup: rollup === null ? null : { state: rollup, contexts: { nodes: checks } } } }] },
 });
 
-/** Ledung's real session manager, so its own wiring of the poll is used; nothing is live, so what is told stays in the inboxes. */
+/** Ledung's real session manager, so its own wiring of the poll and of a wake-up is used. The live sessions are stand-ins that note each wake-up and take nothing, so what is told stays in the inboxes. */
 function world(t: { after(fn: () => void): void }) {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'ledung-checks-')));
   t.after(() => removeTemp(root));
   const store = new Store(openDatabase(':memory:'));
   const config = parseConfig({ projects: [{ name: 'p', runner: 'local', path: root }] });
-  const open = () => (refuseRealSignInStores(new SessionManager(config, store, () => {})) as unknown as { pullRequests: PullRequestPoller }).pullRequests;
-  let poller = open();
+  const woken: string[] = [];
+  const live = new Map<string, { showPullRequest(): void; deliver(): void }>();
+  const open = () => {
+    const manager = refuseRealSignInStores(new SessionManager(config, store, () => {})) as unknown as { pullRequests: PullRequestPoller; live: typeof live };
+    for (const [id, s] of live) manager.live.set(id, s);
+    return manager;
+  };
+  let manager = open();
+  let poller = manager.pullRequests;
   const make = (id: string, role: 'session' | 'manager', parentId: string | null) => {
     store.createSession({ id, project: 'p', runner: 'local', title: `title-${id}`, parentId, permissionMode: 'default', role });
     store.updateSession(id, { status: role === 'manager' ? 'idle' : 'running' });
+    live.set(id, { showPullRequest: () => {}, deliver: () => { woken.push(id); } });
+    manager.live.set(id, live.get(id)!);
   };
   make('mgr', 'manager', null);
   make('w1', 'session', 'mgr');
@@ -75,6 +84,8 @@ function world(t: { after(fn: () => void): void }) {
   t.after(() => { for (const id of watched) poller.forget(id); });
   return {
     store, gh, make, watch,
+    /** The sessions woken so far, in order. */
+    woken,
     /** GitHub now answers with this, and one round of the poll runs. */
     async look(answer: unknown) {
       gh.answer = answer;
@@ -82,7 +93,8 @@ function world(t: { after(fn: () => void): void }) {
     },
     restart() {
       for (const id of watched) poller.forget(id);
-      poller = open();
+      manager = open();
+      poller = manager.pullRequests;
       for (const id of watched) poller.watch(id, source);
     },
     told: (id: string) => store.undeliveredInbox(id).map((i) => i.text),
@@ -93,19 +105,22 @@ test('#39: running, then passed: the manager is told once, however often the pol
   const w = world(t);
   await w.look(pr('c1', 'PENDING', [runs('build')]));
   assert.deepEqual(w.told('mgr'), []);
+  assert.deepEqual(w.woken, []);
   await w.look(pr('c1', 'SUCCESS', [ran('build', 'SUCCESS')]));
+  assert.deepEqual(w.woken, ['mgr'], 'woken for it, not left to find it later');
   assert.deepEqual(w.told('mgr'), ['Ledung: PR #7: checks passed. It is the pull request of session "title-w1" (w1).']);
   await w.look(pr('c1', 'SUCCESS', [ran('build', 'SUCCESS')]));
   assert.equal(w.told('mgr').length, 1);
+  assert.deepEqual(w.woken, ['mgr'], 'a repeated look wakes nobody');
   assert.deepEqual(w.gh.calls, Array(3).fill(['rate_limit', 'graphql']).flat(), "each look is the poll's own two calls");
 });
 
 test('#39: running, then failed: the message names the checks that failed, and how many still run', async (t) => {
   const w = world(t);
   await w.look(pr('c1', 'PENDING'));
-  await w.look(pr('c1', 'FAILURE', [ran('build', 'SUCCESS'), ran('skipped', 'SKIPPED'), ran('test', 'FAILURE'), ran('lint', 'TIMED_OUT'), { context: 'ci/deploy', state: 'ERROR' }, runs('slow')]));
+  await w.look(pr('c1', 'FAILURE', [ran('build', 'SUCCESS'), ran('skipped', 'SKIPPED'), ran('test', 'FAILURE'), ran('lint', 'TIMED_OUT'), ran('stopped', 'CANCELLED'), ran('approve', 'ACTION_REQUIRED'), ran('broken', 'STARTUP_FAILURE'), { context: 'ci/deploy', state: 'ERROR' }, runs('slow')]));
   assert.equal(w.told('mgr').length, 1);
-  assert.match(w.told('mgr')[0]!, /^Ledung: PR #7: checks failed \(test, lint, ci\/deploy\)\. 1 more still runs\. /);
+  assert.match(w.told('mgr')[0]!, /^Ledung: PR #7: checks failed \(test, lint, stopped, approve, broken, ci\/deploy\)\. 1 more still runs\. /);
 });
 
 test('#39: once per commit and result: a rerun with the same result is not told again; another result or commit is', async (t) => {
@@ -139,6 +154,10 @@ test('#39: a session told only while it waits between turns; one that runs a blo
   assert.equal(item!.text, 'Ledung: PR #7: checks passed.');
   assert.ok(item!.source.startsWith(quiet(management.CHECKS_SOURCE)));
   assert.ok(!w.store.undeliveredInbox('idle')[0]!.source.startsWith(quiet('')));
+  // The manager and the two that wait, once each; not the busy one, nor the one whose last reply is its block's report.
+  assert.deepEqual([...w.woken].sort(), ['idle', 'mgr', 'solo']);
+  await w.look(pr('c1', 'SUCCESS'));
+  assert.equal(w.woken.length, 3, 'a repeated look wakes nobody');
 });
 
 test('#39: a run coordinated by an ordinary session: it is told, and the block\'s session is not woken', async (t) => {
@@ -151,6 +170,9 @@ test('#39: a run coordinated by an ordinary session: it is told, and the block\'
   await w.look(pr('c1', 'SUCCESS'));
   assert.deepEqual(w.told('coord'), ['Ledung: PR #7: checks passed. It is the pull request of session "title-block" (block).']);
   assert.ok(w.store.undeliveredInbox('block')[0]!.source.startsWith(quiet(management.CHECKS_SOURCE)));
+  assert.deepEqual([...w.woken].sort(), ['coord', 'mgr'], 'mgr for w1, on the same branch');
+  await w.look(pr('c1', 'SUCCESS'));
+  assert.equal(w.woken.length, 2, 'a repeated look wakes nobody');
 });
 
 test('#39: a result that was there before the session came to the branch is not told; its first pull request is', async (t) => {
