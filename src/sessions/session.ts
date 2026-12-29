@@ -112,6 +112,8 @@ import { folderFs, unanswered } from '../platform/folder-fs.ts';
 let staleToolsExercised = false;
 /** A Vibe session on Windows ran behind its walls, logged once per Ledung run (issue #848). */
 let vibeWindowsExercised = false;
+/** And one on a Mac, by the real paths of its folders. */
+let vibeMacExercised = false;
 /** The EXERCISED line of issue #369, once per run. */
 let sourcesExercised = false;
 /** The EXERCISED line of issue #405, once per run. */
@@ -2153,10 +2155,12 @@ export class Session {
     const fixed = vibeFixed({ program, node: process.execPath, env: process.env, dataDir: userDataDir(), named: this.vibe?.programs?.() });
     if (!fixed) throw new Error(`${agent.name} at ${program} is not installed in a Python environment of its own, so Ledung can't tell which files to keep its commands from changing. Install it with \`uv tool install mistral-vibe==${agent.versions.at(-1)}\`, and name that one in Ledung's config if the PATH has both ("vibe": {"program": "<full path to vibe-acp>"}).`);
     const home = vibeHome(settings, userDataDir());
-    const writes = await vibeWrites({ cwd: this.runner.cwd, named: this.vibe?.settingsFiles?.(), kept: [vibeFolder(home), this.acpCommandsHome()] }).catch((e: Error) => { throw new Error(`Ledung can't keep this ${agent.name} session's writes in bounds here, because ${e.message}, so it did not start.`); });
+    const writes = await vibeWrites({ cwd: this.runner.cwd, named: this.vibe?.settingsFiles?.(), kept: [vibeFolder(home), this.acpCommandsHome()], folders: [...(this.vibe?.folders?.().all ?? []), userDataDir()], own: this.vibe?.folders?.().own }).catch((e: Error) => { throw new Error(`Ledung can't keep this ${agent.name} session's writes in bounds here, because ${e.message}, so it did not start.`); });
     this.acpWrites = { open: writes.open.flatMap(spellings), closed: writes.closed.flatMap(spellings) };
     const hookCommand = vibeHookCommand(process.execPath, vibeHookEntry());
     writeVibeHome(home, hookCommand);
+    // Ledung's own folder and file, in which commands write: a link in their place is taken away.
+    for (const f of [this.acpCommandsHome(), heldFile(this.hookStateFile())]) if (fs.lstatSync(f, { throwIfNoEntry: false })?.isSymbolicLink()) fs.unlinkSync(f);
     fs.mkdirSync(this.acpCommandsHome(), { recursive: true, mode: 0o700 });
     this.writeHookState();
     const found = await sensitiveFiles(this.runner.cwd, this.sensitiveRules.pathPatterns ?? []);
@@ -2176,6 +2180,10 @@ export class Session {
       await checkVibeWalls({ profileFile: this.acpFile('walls.sb'), canary: canaryFile(userDataDir()), secrets: found.paths.slice(0, 5), folder: vibeFolder(home), programs: [process.execPath, program], outside: os.homedir(), closed: [...writes.closed, ...writes.sealed.map((d) => path.join(d, '.ledung-start-check'))], hookCommand, env: vibeEnv(home, this.acpCommandsHome(), this.hookStateFile()), cwd: this.runner.cwd });
     } catch (e) {
       throw new Error(`Ledung could not put up what keeps this ${agent.name} session in bounds (${(e as Error).message}), so the session did not start.`);
+    }
+    if (!vibeMacExercised) {
+      vibeMacExercised = true;
+      exercisedLine(`EXERCISED Project-Ledung#508 a ${agent.name} session's folders were looked up once and opened by their real paths`);
     }
     if (!this.resume) this.record('event', { text: VIBE_WALLS_NOTE });
     this.acpGitHistory(agent, { wall: (c, a) => walled(this.acpFile('walls.sb'), c, a), git: 'git', env: vibeEnv(home, this.acpCommandsHome(), null), files: found.paths });

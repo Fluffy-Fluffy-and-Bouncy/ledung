@@ -811,6 +811,32 @@ test("on Windows, what an earlier session could have put in a project's folders 
   await idle(l.store, (await start(l.manager, 'hello')).id);
 });
 
+test("on a Mac, a start opens only the project's own folders, with the links in them looked at, and its commands' home where it is", MAC, async () => {
+  const at = path.join(base, `l${n}`);
+  const [sub, elsewhere] = [path.join(at, 'shop', 'sub'), path.join(at, 'elsewhere')];
+  const l = ledung(undefined, {}, {}, [{ name: 'inner', runner: 'local', path: sub }]);
+  for (const d of [sub, elsewhere]) fs.mkdirSync(d);
+  const inner = await l.manager.start('inner', 'hello', { provider: 'vibe' });
+  await idle(l.store, inner.id);
+  await l.manager.stop(inner.id);
+  fs.rmdirSync(sub);
+  fs.symlinkSync(elsewhere, sub);
+  const next = await l.manager.start('inner', 'hello', { provider: 'vibe' });
+  const info = await until(() => (['ended', 'idle'].includes(l.store.getSession(next.id)?.status ?? '') ? l.store.getSession(next.id) : null), 'the refusal', l.store, next.id);
+  assert.match(info.endReason ?? '', /can't keep this Mistral Vibe session's writes in bounds here, because .*sub is a link to .*elsewhere, in a folder where sessions can write\. .*, so it did not start\./);
+  // The home of the project's commands, which they can write in, is Ledung's own folder again.
+  const s = await start(l.manager, 'hello');
+  await idle(l.store, s.id);
+  const home = (l.manager as any).live.get(s.id).acpCommandsHome() as string;
+  await l.manager.stop(s.id);
+  fs.renameSync(home, `${home}-was`);
+  fs.symlinkSync(elsewhere, home);
+  const again = await start(l.manager, 'hello');
+  await idle(l.store, again.id);
+  assert.ok(fs.lstatSync(home).isDirectory());
+  assert.deepEqual(fs.readdirSync(elsewhere), []);
+});
+
 test("on Windows, a session in a subfolder is refused when git's data names it only by a link elsewhere in the project", ONLY_WINDOWS, async () => {
   const at = path.join(base, `l${n}`);
   const [sub, other] = [path.join(at, 'shop', 'sub'), path.join(at, 'elsewhere')];
