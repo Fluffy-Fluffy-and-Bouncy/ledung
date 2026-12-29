@@ -3,6 +3,7 @@
 // b — Not until Monday" has the word "merge" in it. Those answers are read by their stored parts, never by their text.
 import type { QuestionInfo } from '../shared/protocol.ts';
 import { requestModel, type RequestDecision, type RequestModel } from '../shared/requests.ts';
+import { NOTE_AGREES } from './merge-review.ts';
 import { HOLDS_BACK } from './word.ts';
 
 /** A question as the merge check reads it; `typed`: the person's own message, with no question around it. */
@@ -41,15 +42,20 @@ function partsOf(q: Answered): RequestModel | null {
 /** Whether the answer to a question that names #pr has parts, and so is read by them (issue #900). */
 export const readByParts = (q: Answered, pr: number): boolean => names(q.question, pr) && partsOf(q) !== null;
 
-/** A pick that says how to merge. Under a title that doesn't ask whether to merge, it says nothing more. */
-const METHOD = /\bmerge[- ]commit\b|\bsquash\b|\brebase\b/i;
+/**
+ * The ways to say merge that count in an answer of several parts: "Merge", "merge it now", "Merge PR #12", "Squash and
+ * merge". An allow-list, as word.ts's and NOTE_AGREES: a list of words that hold back always misses a phrasing ("Skip the
+ * merge", "Merge at 18:00"), and a missed one merges. Group 1: how; 2: what; 3: its number.
+ */
+const MERGE_FORM = /^(?:go ahead and\s+)?(?:(squash|rebase)\s+and\s+)?merge(?:\s+(it|this|both(?: of them)?|the (?:PR|pull request)|(?:PR\s*#?|pull request\s*#?|#)(\d+)))?(?:\s+(?:in)?to main)?(?:\s+(?:now|today|right away))?(?:\s+(with a merge commit|with squash|with rebase|\((?:squash|rebase|merge commit)\)))?$/i;
+/** An answer to when that means now, and one to how to merge. */
+const NOW = /^(?:right\s+)?(?:now|today|away|at once|immediately)$/i;
+const METHOD = /^(?:a\s+)?(?:merge commit|squash(?: and merge)?|rebase(?: and merge)?)$/i;
 /** A title that asks how to merge: its answer is neither a yes nor a no. */
 const ASKS_HOW = /\b(?:how|method|style|strategy)\b/i;
 /** A title that asks when: "When?", "When should PR #12 go in?". Not when to ship it. */
 const ASKS_WHEN = /^\W*(?:(?:and|how\s+and)\s+)?when\b(?![^?]*\b(?:ship|release|deploy|publish))/i;
-const NOW = /\b(?:now|today|right away|straight away|at once|immediately)\b/i;
-/** Words that put a pick off or turn it round: "Not until the merge window", "Merge after the play check". */
-const PUTS_OFF = /\b(?:not|never|until|till|after|once|when|if|tonight|tomorrow|next week|(?:mon|tues|wednes|thurs|fri|satur|sun)day)\b|n['’]t\b/i;
+const ONLY_WHEN = /^\W*(?:(?:and|how\s+and)\s+)?when\W*$/i;
 /** The part of a title that is only a condition or a time: "Merge the docs once PR #12 is in?" merges the docs. */
 const CONDITION = /\b(?:once|after|before|if|until|unless)\b[^,.?!]*/gi;
 /** A title that asks whether to merge. Not "Ship once #12 is merged?" or "Delete the branch after the merge?". */
@@ -57,53 +63,83 @@ const asksToMerge = (title: string) => /\bmerge\b|\bbe merged\b/i.test(title.rep
 /** A title that asks for a merge and doesn't say of what: "Merge?", "Merge it now?", "When to merge?". */
 const MERGE_WHAT = /^\W*(?:when\s+(?:to|should\s+(?:we|I)|do\s+(?:we|I))\s+)?merge(?:\s+(?:it|this|now|today|the\s+(?:PR|pull\s+request)))*\W*$/i;
 
-/** Whether a decision's pick is a yes to a merge of #pr, if the decision is about that. It names no other number. */
-function picksMerge({ title }: RequestDecision, pick: string, pr: number): boolean {
-  if (!SAYS_MERGE.test(pick) || PUTS_OFF.test(pick) || namesAny(pick.replace(new RegExp(`#?${pr}\\b`, 'g'), ' '))) return false;
-  if (ASKS_WHEN.test(title)) return NOW.test(pick);
-  return !ASKS_HOW.test(title) && (!METHOD.test(pick) || asksToMerge(title));
+/** The person's yes to a merge: whether it names #pr, says both, or says how. */
+interface Yes { named: boolean; both: boolean; how: boolean }
+
+/** The person's words in their parts, without the end marks and smileys that say nothing. A "?" does. */
+const partsIn = (text: string) => text.replace(/\(recommended\)/i, '').split(/[\n;,]|[.!](?=\s|$)/).map((c) => c.replace(/[\s.!:)👍🎉🙂😀😊]+$/u, (end) => (end.includes(')') && c.includes('(') ? ')' : '')).trim()).filter(Boolean);
+
+/** The words as a yes to a merge that may be #pr's: every part a known yes or plain agreement, and no other number. Else null. */
+function readYes(text: string, pr: number): Yes | null {
+  const yes: Yes = { named: false, both: false, how: false };
+  let merges = false;
+  for (const part of partsIn(text)) {
+    const m = MERGE_FORM.exec(part);
+    if (!m && !NOTE_AGREES.test(part)) return null;
+    if (!m) continue;
+    if (m[3] && Number(m[3]) !== pr) return null;
+    merges = true;
+    yes.named ||= !!m[3];
+    yes.both ||= /^both/i.test(m[2] ?? '');
+    yes.how ||= !!(m[1] ?? m[4]);
+  }
+  return merges ? yes : null;
 }
+const agrees = (note: string, pr: number) => partsIn(note).every((c) => NOTE_AGREES.test(c)) || readYes(note, pr) !== null;
+
+/** A decision with what the person gave it: the option's words without its key, or their own. */
+interface Given { d: RequestDecision; words: string; typed: boolean; yes: Yes | null }
 
 /**
- * Whether a decision picked "merge" is about #pr: the pick is "Merge #12", or the title names it, other than in a
- * condition. A title with no number takes the one around it: its own issue's, or, when it is only "Merge?" or
- * "Merge it?", the request's title, issue or refs', and only with no other pull request there.
+ * Whether a decision's yes is a yes to merging #pr: the yes names it, or the title does, alone and not in a condition.
+ * A title with no number takes the one around it: its own issue's, or, when it is only "Merge?" or "Merge it?", the
+ * request's title, issue or refs', and only with no other pull request there. "Squash and merge" may only say how.
  */
-function decidesOn(d: RequestDecision, pick: string, around: string, pr: number): boolean {
-  if (/^(?:\w{1,3} — )?(?:yes,?\s+)?merge\b/i.test(pick) && names(pick, pr)) return true;
-  if (names(d.title, pr)) return names(d.title.replace(CONDITION, ' '), pr);
+function decidesOn({ d, yes }: Given, around: string, pr: number): boolean {
+  if (!yes || ASKS_HOW.test(d.title) || (yes.how && !asksToMerge(d.title))) return false;
+  if (yes.named) return true;
+  if (names(d.title, pr)) {
+    const asked = d.title.replace(CONDITION, ' ');
+    return names(asked, pr) && (yes.both || !namesAny(asked.replace(new RegExp(`#?${pr}\\b`, 'g'), ' ')));
+  }
   if (namesAny(d.title)) return false;
   const only = (text: string) => names(text, pr) && !namesOtherPull(text, pr);
-  if (only(d.issue)) return true;
-  return MERGE_WHAT.test(d.title) && only(`${d.issue}\n${around}`);
+  return only(d.issue) || (MERGE_WHAT.test(d.title) && only(`${d.issue}\n${around}`));
 }
+
+/** Whether a decision that asks whether, when or how to merge is answered with no yes, no "now" and no method. */
+const refuses = ({ d, words, yes }: Given) => !yes && !(ASKS_WHEN.test(d.title) && NOW.test(words)) && !(ASKS_HOW.test(d.title) && METHOD.test(words));
 
 /**
  * Whether a decision holds the merge of #pr back: it asks whether or when to merge it, or may, naming no number
- * ("Merge it?", "When?"), and is answered with anything but a yes, or a "now" to the when.
+ * ("Merge it?", "When?"), and is refused; or the person's words there are about this merge and no yes.
  */
-function holdsMerge(d: RequestDecision, pick: string, pr: number): boolean {
-  const when = ASKS_WHEN.test(d.title);
-  const may = names(d.title, pr) ? when || asksToMerge(d.title)
-    : !namesAny(d.title) && (MERGE_WHAT.test(d.title) || (when && (asksToMerge(d.title) || /^\W*(?:and\s+)?(?:how\s+and\s+)?when\W*$/i.test(d.title))));
-  if (!may || picksMerge(d, pick, pr)) return false;
-  return PUTS_OFF.test(pick) || !(when ? NOW.test(pick) : ASKS_HOW.test(d.title));
+function holdsMerge(g: Given, pr: number): boolean {
+  if (!refuses(g)) return false;
+  const { title } = g.d;
+  if (names(g.words, pr) || (g.typed && SAYS_MERGE.test(g.words))) return true;
+  if (names(title, pr)) return ASKS_WHEN.test(title) || asksToMerge(title);
+  return !namesAny(title) && (MERGE_WHAT.test(title) || ONLY_WHEN.test(title) || (ASKS_WHEN.test(title) && asksToMerge(title)));
 }
 
 /**
- * Whether the person's own parts say to merge #pr: a decision about it is picked (or answered in their own words) with
- * "merge", or their closing note says it as typed text would; and no decision holds that merge back. A screenshot's
- * note is about the picture, so it never counts.
+ * Whether the person's own parts say to merge #pr: a decision about it is answered with a yes, or their closing note
+ * says "merge #12" and no decision about a merge without a number is refused; no decision holds that merge back, and a
+ * note says nothing but yes. A screenshot's note is about the picture, so it never counts.
  */
 function partsMerge(q: Answered, m: RequestModel, pr: number): boolean {
   const d = q.details;
   const around = [d?.title ?? q.question, d?.issue ?? '', ...(d?.refs ?? [])].join('\n');
-  const given = m.decisions.map((x) => {
+  const given = m.decisions.map((x): Given => {
     const a = q.answerParts!.decisions?.find((y) => y.key === x.key);
-    return { x, pick: x.options.find((o) => o.key === a?.pick)?.answer ?? a?.other ?? '' };
+    const option = x.options.find((o) => o.key === a?.pick);
+    const words = (option ? option.answer.replace(`${option.key} — `, '') : a?.other ?? '').trim();
+    return { d: x, words, typed: !option, yes: readYes(words, pr) };
   });
-  if (given.some(({ x, pick }) => holdsMerge(x, pick, pr))) return false;
-  return given.some(({ x, pick }) => picksMerge(x, pick, pr) && decidesOn(x, pick, around, pr)) || typedMerge(q.answerParts!.note ?? '', pr);
+  const note = q.answerParts!.note ?? '';
+  if (!agrees(note, pr) || given.some((g) => holdsMerge(g, pr))) return false;
+  if (given.some((g) => decidesOn(g, around, pr))) return true;
+  return !!readYes(note, pr)?.named && !given.some((g) => !namesAny(g.d.title) && asksToMerge(g.d.title) && refuses(g));
 }
 
 /** Whether the person said yes to merging #pr in this answer or typed text. Anything unclear is no yes: the merge is asked. */

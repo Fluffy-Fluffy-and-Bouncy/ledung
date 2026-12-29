@@ -101,6 +101,79 @@ test('which decision of a request says yes to which merge', () => {
   for (const [name, details, parts, pr, expected] of cases) assert.equal(lets(answered(details, parts), pr), expected, name);
 });
 
+// The reviews of PR #905: under a plain "Merge PR #12?", only a known yes lets it through.
+test('a pick or typed answer with "merge" in it counts only when all of it is a known yes', () => {
+  const typed = (text: string, title = 'Merge PR #12?') => answered({ ...REQUEST, decisions: [decision('d1', title, 'x', 'y'), SHIP] }, { decisions: [{ key: 'd1', other: text }, { key: 'd2', pick: 'a' }] });
+  const picked = (text: string, title = 'Merge PR #12?') => answered({ ...REQUEST, decisions: [decision('d1', title, text, 'y'), SHIP] }, picks('a', 'a'));
+  for (const text of ['Merge', 'Yes, merge it', 'Merge now', 'Merge PR #12', 'Squash and merge', 'Merge with a merge commit', 'Merge (squash)', 'Merge (recommended)', 'Merge it, thanks!', 'Merge 👍']) {
+    assert.equal(lets(picked(text)), true, text);
+    assert.equal(lets(typed(text)), true, `typed: ${text}`);
+  }
+  for (const text of ['Skip the merge', 'Postpone the merge', 'Drop the merge', 'Reject the merge', 'Block the merge', 'Leave it out of this merge', 'Revert the merge',
+    'Fix the findings first, then merge', 'Merge at 18:00', 'Merge in the morning', 'Merge this weekend', 'Merge as soon as CI is green', 'Merge pending the play check', 'Merge tonight', 'Merge it, after 18:00',
+    'Fix the merge conflict first', 'Leave the merge to me', 'Undo the merge', 'there are merge conflicts, look at those', 'Don\u2019t merge', 'Merge?', 'Merge main into it', 'Merge #13', 'Merge #12 and #13']) {
+    assert.equal(lets(picked(text)), false, text);
+    assert.equal(lets(typed(text)), false, `typed: ${text}`);
+  }
+  assert.equal(lets(picked('Ship it with the merge', 'Ship PR #12 to dev?')), false);
+});
+
+test('a title with two pull requests takes a pick that names one, or says both', () => {
+  const two = (text: string) => answered({ title: 'The cart', decisions: [decision('d1', 'Merge PR #12 and PR #13?', text, 'Neither'), SHIP] }, picks('a', 'a'));
+  const both = (text: string) => [lets(two(text), 12), lets(two(text), 13)];
+  assert.deepEqual(both('Merge only the second'), [false, false]);
+  assert.deepEqual(both('Merge the first'), [false, false]);
+  assert.deepEqual(both('Merge'), [false, false]);
+  assert.deepEqual(both('Merge #13'), [false, true]);
+  assert.deepEqual(both('Merge both'), [true, true]);
+});
+
+test('each guard on which decision counts, by an answer only it turns away', () => {
+  const ask = (title: string, d1: Decision, d2: Decision, parts: AnswerParts) => lets(answered({ title, decisions: [d1, d2] }, parts));
+  const IN = decision('d1', 'Does it go in today?', 'Yes', 'Not until Monday');
+  assert.equal(ask('The cart', decision('d1', 'When should PR #12 be merged?', 'Merge in the morning', 'Merge now'), SHIP, picks('a', 'a')), false, 'when');
+  assert.equal(ask('The cart', decision('d1', 'When should PR #12 be merged?', 'Merge in the morning', 'Merge now'), SHIP, picks('b', 'a')), true, 'when, now');
+  assert.equal(ask('The cart', IN, decision('d2', 'How to merge PR #12?', 'Squash and merge', 'Rebase'), picks('b', 'a')), false, 'how');
+  assert.equal(ask('The cart', IN, decision('d2', 'Which way for PR #12?', 'Squash and merge', 'Rebase'), picks('b', 'a')), false, 'how, in other words');
+  assert.equal(ask('The cart', IN, decision('d2', 'And PR #12?', 'Merge commit', 'Merge'), picks('b', 'a')), false, 'a method alone');
+  assert.equal(ask('The cart', IN, decision('d2', 'And PR #12?', 'Merge commit', 'Merge'), picks('b', 'b')), true, 'the premise');
+  assert.equal(ask('Merge PR #12 and #13?', decision('d1', 'Merge?', 'Merge', 'No'), SHIP, picks('a', 'a')), false, 'two PRs around it');
+  assert.equal(ask('Merge PR #12?', decision('d1', 'Merge?', 'Merge', 'No'), SHIP, picks('a', 'a')), true, 'one PR around it');
+  assert.equal(ask('The cart', MERGE_12, decision('d2', 'When?', 'Not today', 'Today'), picks('a', 'a')), false, 'when, not today');
+  assert.equal(ask('The cart', MERGE_12, decision('d2', 'When?', 'Not today', 'Today'), picks('a', 'b')), true, 'when, today');
+  assert.equal(ask('The cart', MERGE_12, decision('d2', 'Merge method for PR #12?', 'Squash', 'Not until Monday'), picks('a', 'b')), false, 'a no under the method');
+  assert.equal(ask('The cart', MERGE_12, decision('d2', 'Merge method for PR #12?', 'Squash', 'Not until Monday'), picks('a', 'a')), true, 'the method');
+  const also = (text: string) => ask('The cart', MERGE_12, decision('d2', 'Anything else?', 'a', 'b'), { decisions: [{ key: 'd1', pick: 'a' }, { key: 'd2', other: text }] });
+  assert.equal(also('Don\u2019t merge it yet'), false, 'taken back in another answer');
+  assert.equal(also('#12 waits for Bo'), false, 'its number in another answer');
+  assert.equal(also('Tell Bo'), true, 'something else');
+  const pickedAlso = ask('The cart', MERGE_12, decision('d2', 'Anything else?', 'Hands off #12', 'Tell Bo'), picks('a', 'a'));
+  assert.equal(pickedAlso, false, 'its number in another pick');
+  assert.equal(ask('The cart', MERGE_12, decision('d2', 'Ship?', 'After the merge', 'Today'), picks('a', 'a')), true, 'a merge only mentioned in a pick');
+  assert.equal(ask('The cart', MERGE_12, decision('d2', 'When to merge PR #13?', 'On Monday', 'Now'), picks('a', 'a')), true, 'when, another PR');
+  assert.equal(ask('The cart', MERGE_12, decision('d2', 'When to merge the cart?', 'On Monday', 'Now'), picks('a', 'a')), false, 'when, no number');
+  assert.equal(ask('The cart', decision('d1', 'Merge?', 'Yes', 'Not until Monday'), decision('d2', 'And PR #12?', 'Merge', 'Drop'), picks('b', 'a')), false, 'a no to "Merge?"');
+  assert.equal(ask('The cart', decision('d1', 'Merge the cart?', 'Merge', 'On Monday', 'PR #12 is green.'), SHIP, picks('a', 'a')), true, 'the PR in the decision\'s own issue');
+  assert.equal(ask('The cart', decision('d1', 'Merge PR #13?', 'Merge', 'On Monday'), SHIP, picks('b', 'a', 'Merge #12')), true, 'a note beside a no to another PR');
+});
+
+test('a closing note counts only when it says yes, and one that says anything else takes a "Merge" back', () => {
+  const right: QuestionDetails = { title: 'The cart', decisions: [decision('d1', 'Is the cart right?', 'Yes', 'Rework it'), SHIP] };
+  for (const note of ['Merge #12', 'Thanks, merge PR #12!']) {
+    assert.equal(lets(answered(right, picks('a', 'a', note))), true, note);
+    assert.equal(lets(answered(REQUEST, picks('a', 'a', note))), true, `${note}, beside "Merge"`);
+  }
+  assert.equal(lets(answered(REQUEST, picks('a', 'a', 'Thanks!'))), true, 'an agreeing note beside "Merge"');
+  assert.equal(lets(answered(right, picks('a', 'a', 'Thanks, merge it'))), false, 'no number');
+  for (const note of ["Don't merge #12", 'Don\u2019t merge #12', 'Never merge #12', 'Never merge #12 on a Friday', "I won't merge #12", 'I won\u2019t merge #12', 'Merge #12 on Monday', 'Merge #12 after Bo has looked', 'But not until Monday', 'Merge #12?', 'Merge #13']) {
+    assert.equal(lets(answered(right, picks('a', 'a', note))), false, note);
+    assert.equal(lets(answered(REQUEST, picks('a', 'a', note))), false, `${note}, beside "Merge"`);
+  }
+  const cart = (title: string): QuestionDetails => ({ title: 'PR #12', decisions: [decision('d1', title, 'Merge', 'On Monday'), SHIP] });
+  assert.equal(lets(answered(cart('Merge the cart?'), picks('b', 'a', 'Merge #12'))), false, 'against a merge decision with no number');
+  assert.equal(lets(answered(cart('Merge the cart?'), picks('a', 'a', 'Merge #12'))), true, 'with it');
+});
+
 test('the person\'s own words in a request: a typed answer, and the closing note', () => {
   const other = (text: string): AnswerParts => ({ decisions: [{ key: 'd1', other: text }, { key: 'd2', pick: 'b' }] });
   assert.equal(lets(answered(REQUEST, other('merge it'))), true);

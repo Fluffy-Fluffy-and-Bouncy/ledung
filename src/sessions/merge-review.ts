@@ -49,7 +49,7 @@ const CHANGES = /^(?:Sign-off: )?Changes needed:/m;
  * What may stand in an Accepted's note without holding the merge back. An allow-list, as word.ts's for the Settings
  * actions: a list of holding words always misses a phrasing ("once Bo has looked"), and a missed one merges.
  */
-const NOTE_AGREES = /^(?:ok(?:ay)?|yes|great|good|nice|perfect|fine|lgtm|thanks|thank you|(?:good|nice|great) (?:job|work)|(?:(?:it|this|all) )?(?:looks|looking|works) (?:good|great|fine|well)(?: to me)?|go(?: ahead)?|do it|merge(?: it| this| the PR)?)$/i;
+export const NOTE_AGREES = /^(?:ok(?:ay)?|yes|great|good|nice|perfect|fine|lgtm|thanks|thank you|(?:good|nice|great) (?:job|work)|(?:(?:it|this|all) )?(?:looks|looking|works) (?:good|great|fine|well)(?: to me)?|go(?: ahead)?|do it|merge(?: it| this| the PR)?)$/i;
 
 /** A text that names the number, however ("PR12", a `gh pr merge "12"`, a pulls/12 address too): enough to take a yes back, never to give one. */
 const mentions = (text: string, pr: number | '\\d+') =>
