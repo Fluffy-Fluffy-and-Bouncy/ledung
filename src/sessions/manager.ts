@@ -433,9 +433,9 @@ export class SessionManager {
     // When an away period ends, its orders that are not done ask whether they stay (issue #105).
     // The name is read when used, so one given in the setup reaches them at once (code review, finding 3).
     const self = this;
-    // A Codex session's hook reads the away time from its own file, written again at each change (issue #213).
+    // Another agent's hook (Codex) reads the away time from its session's file, written again at each change (issue #213).
     const awayPublish = (event: ServerEvent) => {
-      for (const s of this.live.values()) s.awayChanged();
+      for (const s of this.live.values()) if (!isDefaultAgent(s.info.provider)) s.awayChanged();
       publish(event);
     };
     this.away = new Away(store, awayPublish, { get userName() { return self.config.userName; }, notify: (text) => this.tellManagers(text), onEnded: (since, end) => void this.orders.settleAway(since, end) });

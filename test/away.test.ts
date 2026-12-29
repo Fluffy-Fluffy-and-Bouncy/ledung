@@ -817,12 +817,12 @@ test('#213: while away, a yes to one merge does not carry a merge-cleanup of ano
   assert.equal(mergeAnswered(`gh pr merge 5 -R o/r && ${CLEANUP} 6 -R o/r`, {}, yes, { awayMerge: true }), null);
 });
 
-test('#213: every change of away mode is handed to the running sessions, whose hook file holds the away time', () => {
+test('#213: every change of away mode is handed to the running Codex sessions, whose hook file holds the away time', () => {
   const store = new Store(openDatabase(':memory:'));
   const manager = refuseRealSignInStores(new SessionManager(parseConfig({ userName: 'Martin' }), store, () => {}));
   const seen: boolean[] = [];
   const live = (manager as unknown as { live: Map<string, unknown> }).live;
-  live.set('s', { awayChanged: () => seen.push(!!manager.away.current()) });
+  live.set('s', { info: { provider: 'codex' }, awayChanged: () => seen.push(!!manager.away.current()) });
   try {
     manager.away.start(later(), ['merge']);
     manager.away.end();
