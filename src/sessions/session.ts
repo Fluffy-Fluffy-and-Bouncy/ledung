@@ -1333,8 +1333,9 @@ export class Session {
     this.keepAwayDecision(toolUseId, decision);
     this.record('event', { text: decision.reason });
     this.allowedBy.away(toolUseId, decision.reason);
-    // What runs is the merge pinned to the PR read and its head (issues #143, #144), not the command as sent.
-    if (!pinnedMergeExercised) {
+    // What runs is the merge pinned to the PR read and its head (issues #143, #144), not the command as sent; merge-cleanup
+    // runs as sent (issue #213).
+    if (decision.command && !pinnedMergeExercised) {
       pinnedMergeExercised = true;
       exercisedLine('EXERCISED #143 an away merge run pinned to the PR its floors were read for, at that head (#144)');
     }
