@@ -9,6 +9,9 @@ together, are in [CHANGELOG.md](CHANGELOG.md). Online: https://projectledung.com
 ([docs/changes/README.md](docs/changes/README.md)); `npm run publish:dev` and `npm run publish:public` fold them in
 here under the version they publish, and push the result to main.
 
+## v8.24 — 2026-12-29 16:17 CET
+- On a request with several decisions or screenshots, only what you pick or write yourself can say yes to a merge, never a title or file name around it: "Not until Monday" under "Merge PR #12?" no longer lets the merge run (#900)
+
 ## v8.23 — 2026-12-29 15:42 CET
 - A session that moved itself into a git worktree with EnterWorktree shows that worktree's branch and pull request, so it and its manager are told when the checks finish (#902)
 - The Files pane and dropped files follow a session into its worktree again; newer Claude Code versions word the answer differently (#902)
