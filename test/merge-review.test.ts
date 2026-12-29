@@ -11,8 +11,8 @@ import { openDatabase } from '../src/store/database.ts';
 import { Store } from '../src/store/store.ts';
 import { Management } from '../src/sessions/management.ts';
 import { Session } from '../src/sessions/session.ts';
-import { DENY, ALLOW_ONCE, refusalQuestion } from '../src/sessions/refusals.ts';
-import { DROP, KEEP } from '../src/shared/orders.ts';
+import { ALLOW_ALWAYS, ALLOW_ALWAYS_SENSITIVE, ALLOW_ONCE, DENY, refusalQuestion } from '../src/sessions/refusals.ts';
+import { CONFIRM, DROP, KEEP } from '../src/shared/orders.ts';
 import { requestAnswer, type AnswerParts } from '../src/shared/requests.ts';
 import type { QuestionInfo, QuestionShot } from '../src/shared/protocol.ts';
 import type { QuestionDetails } from '../src/shared/questions.ts';
@@ -143,6 +143,7 @@ test('the ways a merge review is written', async () => {
       '"Drop it" with a note can no longer let a merge run?'].map((t): [string, QuestionDetails] => [t, { ...MERGE_12, title: `Merge PR #12: ${t}` }]),
     ['a title about cleanups', { ...MERGE_12, title: 'Merge PR #12: cleanup merges are checked and logged' }],
     ['pull request, no #', { title: 'Merge pull request 12: the cart', review }],
+    ['its refs as links', { ...MERGE_12, refs: ['issue #7', 'https://github.com/o/r/pull/12'] }],
     ['a sign-off without a review\'s sections', { title: 'Merge PR #12?', signOff: true }],
     ['a run\'s merge step, its PR in the refs', { title: 'The cart total is right again', refs: ['#7', 'PR #12'], review, run: STEP }],
     ['a run\'s merge step, "Merge the PR"', { ...MERGE_12, run: { ...STEP, blockTitle: 'Merge the PR' } }],
@@ -174,8 +175,14 @@ test('a review that asks for something else, or not for exactly that one PR, unl
     ...['(#7): not before Monday', '(#7), once the play check has passed?', '(#7) after the play check', '(#7): cleanup only',
       ': the cart total, once the play check has passed', ': the cart total (not before Monday)', ': now or on Monday?',
       ': the cart total once the play check has passed', '? Or close it', '? Or keep it open', '? Or a new one', '(#7), or keep it open?', ': the cart total—not yet', ': the cart total [not yet]',
-      ': the cart total, not', ': cleanup #7: remove the trace line', ': the cart, only when Bo is back', ': the cart total, or close the PR', ': only the first half', ': the cart total - not yet', ': the cart total, or rework it?',
+      ': the cart total, not', ': cleanup #7: remove the trace line', ': the cart, only when Bo is back', ': the cart total, or close the PR', ': only the first half', ': the cart total - not yet',
+      ': not to be merged yet', ': the cart total, not to be merged yet', ': the cart total, not just yet', ': the cart total, not right now', ': not for now', ': the cart total, not after the release',
+      ': the cart total once Bo says go', ': the cart total, only the first half', '(#7), only the first half', '(#7), or keep the old one?', ': the cart total, or rework it?',
     ].map((t): [string, QuestionDetails] => [t, { ...MERGE_12, title: `Merge PR #12${t.startsWith('(') ? ' ' : ''}${t}` }]),
+    ['a condition in the refs', { ...MERGE_12, refs: ['PR #12', 'not before Monday'] }],
+    ['a condition behind the number in the refs', { ...MERGE_12, refs: ['PR #12 after the play check'] }],
+    ['a condition at a run\'s merge step', { title: 'The cart total, once Bo has looked', refs: ['PR #12'], review, run: STEP }],
+    ['a condition in the merge step\'s name', { title: 'The cart total is right again', refs: ['PR #12'], review, run: { ...STEP, blockTitle: 'After the play check: merge?' } }],
     ['another repository later in the title', { ...MERGE_12, title: 'Merge PR #12: the fix for other/thing' }],
     ['another repository alone in the refs', { ...MERGE_12, refs: ['PR #12', 'other/thing'] }],
     ['words joined by a slash', { ...MERGE_12, title: 'Merge PR #12: the on/off switch' }],
@@ -229,6 +236,8 @@ test('any later no takes an Accepted back, and a later Changes needed any earlie
   /** Another form of the same merge: its Allow once doesn't cover MERGE, so only the Accepted can let that through. */
   const SQUASH = 'gh pr merge 12 -R o/r --squash';
   const order = (answer: string) => (t: T) => { t.own('Order #3 was not done: keep it?', [KEEP, DROP], { title: 'Keep the order?', order: { orderId: 3 } }, answer); };
+  /** The question about an order for this merge. */
+  const mergeOrder = (answer: string, confirm = false) => (t: T) => { t.own(`Order #3 was not done: keep it?\n\n${SQUASH}`, [KEEP, DROP], { title: 'Keep the order?', order: { orderId: 3, ...(confirm ? { confirm } : {}) } }, answer); };
   const accepted = (t: T) => { t.answer(MERGE_12, accept()); };
   const cases: [string, (t: T) => void, (t: T) => void, 'allow' | 'ask'][] = [
     ['typed', accepted, typed("don't merge #12 yet", true), 'ask'],
@@ -259,6 +268,32 @@ test('any later no takes an Accepted back, and a later Changes needed any earlie
     ['an order kept, the PR called broken', accepted, order(`${KEEP}\n\nNote: PR #12 is broken`), 'ask'],
     ['an order kept, the merge held', accepted, order(`${KEEP}\n\nNote: do not merge PR #12 yet`), 'ask'],
     ['an order kept, the merge agreed to', accepted, order(`${KEEP}\n\nNote: merge PR #12`), 'allow'],
+    // The page's box for the person's own words: what is typed there is the whole answer, and allows nothing.
+    ...(['prompt', undefined] as const).flatMap((held): [string, (t: T) => void, (t: T) => void, 'allow' | 'ask'][] => [
+      ...['Allow it on Monday', 'Allow once, but not before Monday', 'Allow once, but PR #12 is broken', 'Allow once the checks are green', 'Allow always, but not this one', 'Allow once\nbut not yet']
+        .map((words): [string, (t: T) => void, (t: T) => void, 'ask'] => [`"${words}" typed, ${held ?? 'refused'}`, accepted, asked(SQUASH, words, held), 'ask']),
+      ...[ALLOW_ONCE, ALLOW_ALWAYS, ALLOW_ALWAYS_SENSITIVE, `${ALLOW_ALWAYS}\n\nNote: thanks`]
+        .map((button): [string, (t: T) => void, (t: T) => void, 'allow'] => [`the button's "${button}", ${held ?? 'refused'}`, accepted, asked(SQUASH, button, held), 'allow']),
+    ]),
+    ['this merge\'s order kept', accepted, mergeOrder(KEEP), 'allow'],
+    ['"Keep it for later" typed', accepted, mergeOrder('Keep it for later'), 'ask'],
+    ['"Keep it, but not before Monday" typed', accepted, mergeOrder('Keep it, but not before Monday'), 'ask'],
+    ['an order confirmed on a manager\'s question about this PR', accepted, mergeOrder(CONFIRM, true), 'ask'],
+    ['"Confirm order on Monday" typed', accepted, mergeOrder('Confirm order on Monday', true), 'ask'],
+    ['Deny on a merge that names no number', accepted, asked('gh pr merge --squash', DENY), 'ask'],
+    ['Deny on this merge through the API', accepted, asked('gh api -X PUT repos/o/r/pulls/12/merge', DENY), 'ask'],
+    ['typed, the bare number', accepted, typed('leave 12 until Monday', true), 'ask'],
+    ['a newer question with the bare number', accepted, (t) => { t.answer({ ...when, title: 'When should 12 go in?' }, { decisions: [{ key: '', pick: 'b' }] }); }, 'ask'],
+    ['typed about the merge, no number and no holding word', accepted, typed('The merge: on Monday please', false), 'ask'],
+    ['typed, the condition on its own line', accepted, typed('merge it\non Monday', true), 'ask'],
+    ['typed, only a stop', accepted, typed('Wait', false), 'ask'],
+    ['typed, a merge that agrees', accepted, typed('Thanks, merge it', true), 'allow'],
+    ['typed about another merge', accepted, typed('merge #13', true), 'allow'],
+    ['typed, a stop about something else', accepted, typed('Stop #13', true), 'allow'],
+    ['a newer question about the merge that names no number', accepted, (t) => { t.answer({ ...ask, title: 'Merge the cart fix now?' }, { decisions: [{ key: '', pick: 'b' }] }); }, 'ask'],
+    ['a newer review with a condition in its title, Accepted', accepted, (t) => { t.answer({ ...MERGE_12, title: 'Merge PR #12: not before Monday' }, accept()); }, 'ask'],
+    ['the same, this PR in its text only', accepted, (t) => { t.answer({ title: 'The cart fix waits until Monday', review: { solving: 'x', done: 'PR #12' } }, accept()); }, 'ask'],
+    ['another PR\'s merge review that names this one in its text, Accepted', accepted, (t) => { t.answer({ title: 'Merge PR #13: the search page', refs: ['PR #13'], review: { solving: 'x', done: 'It builds on PR #12.' } }, accept()); }, 'allow'],
     ['a typed yes alone', typedYes, () => {}, 'allow'],
     ['Changes needed after a typed yes', typedYes, (t) => { t.answer(MERGE_12, changes('total is wrong')); }, 'ask'],
     ['a note that holds back, after a question\'s yes', pick('a'), (t) => { t.answer({ ...REVIEW_12, title: 'Play check of PR #12' }, accept('but do not merge it yet')); }, 'ask'],
