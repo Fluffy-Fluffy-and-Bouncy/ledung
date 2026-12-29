@@ -1,15 +1,18 @@
-// Where a path leads, looked up once (issue #848). On Windows a session can move a link that is in its project into the
-// place of a folder, also while the next session starts. So what a start opens is a real path, found here one time with
-// the links that led to it; that path is what is checked, and the launcher opens it only while it is no link itself.
+// Where a path leads, looked up once (issue #848). A session can change what is in its project, also while the next one
+// starts. So what a start opens is a real path, found here one time with the links that led to it; that path is what is
+// checked and opened. A link put there later is not followed: Windows' launcher refuses it, and macOS's sandbox goes by
+// where a write really ends.
 import os from 'node:os';
 import path from 'node:path';
 import { nativeWithin } from '../sessions/save-file.ts';
 import { folderFs as fs, rethrowHeld } from '../platform/folder-fs.ts';
 
+// A Mac's disk takes an accented letter written as one sign or as two for the same name.
+const fold = (p: string) => (process.platform === 'darwin' ? p.normalize('NFC') : p).toLowerCase();
 /** The same path, as text: neither is looked up again. */
-export const sameText = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
+export const sameText = (a: string, b: string) => fold(a) === fold(b);
 /** `inner` is `outer` or in it, as text; both real paths. */
-export const insideText = (outer: string, inner: string) => { const rel = path.relative(outer.toLowerCase(), inner.toLowerCase()); return rel === '' || (rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel)); };
+export const insideText = (outer: string, inner: string) => { const rel = path.relative(fold(outer), fold(inner)); return rel === '' || (rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel)); };
 
 const native = (p: string) => { try { return fs.realpathSync.native(p); } catch (e) { rethrowHeld(e); return null; } };
 
@@ -38,6 +41,8 @@ export function wayTo(p: string, known = new Map<string, string | null>()): { li
       rethrowHeld(e);
       return { links, end: path.join(next, ...rest) };
     }
+    // Elsewhere a link always says that it is one.
+    if (target === null && process.platform !== 'win32') { at = next; continue; }
     if (target === null) {
       const real = known.has(next) ? known.get(next)! : native(next);
       known.set(next, real);
@@ -66,11 +71,34 @@ export function settled(p: string): { links: string[]; real: string } {
 }
 
 /**
- * Whether a session can have put this link where it is: it lies in a folder sessions work in. They can't make one to where
- * they can't write, as Windows refuses that, but can move one that is there. Not where the person's home is in the link's
+ * Whether a session can have put this link where it is: it lies in a folder sessions write in. On Windows they can't make
+ * one to where they can't write, but can move one that is there. Not where the person's home is in the link's
  * own folder, as no session works in one that holds it; in the folders beside the home one can (Vibe works in no folder above).
  */
 export function linkOfSession(link: string, folders: readonly string[], home = os.homedir()): boolean {
   const dir = path.dirname(link);
   return folders.some((f) => insideText(f, dir) || nativeWithin(f, dir)) && !nativeWithin(dir, home);
+}
+
+/** The real path of a folder a start is given. Throws when a session can have put a link on the way to it (linkOfSession), which would open what it leads to. */
+export function givenFolder(p: string, folders: readonly string[]): string {
+  const { links, real } = settled(p);
+  const link = links.find((l) => linkOfSession(l, folders));
+  if (link) throw new Error(`${link} is a link to ${wayTo(link).end}, in a folder where sessions can write. A session could have put it there, to be let in where it leads. If it is yours, give Ledung the folder it leads to instead`);
+  return real;
+}
+
+/**
+ * Whether `root`, a real path, is in one of the project's folders. The first of `own` is the one by which the project is
+ * named, and is always looked at; an extra one matters when it has the session's. Throws as givenFolder does.
+ */
+export const inOwnFolders = (root: string, own: readonly string[], folders: readonly string[]): boolean =>
+  own.filter((f, i) => i === 0 || insideText(settled(f).real, root)).map((f) => givenFolder(f, folders)).some((f) => insideText(f, root));
+
+/** Throws when one of these is a link: only the place itself is opened. The first is the session's folder. */
+export function refuseLinks(open: readonly string[]): void {
+  for (const p of open) {
+    const { links, end } = wayTo(p);
+    if (links.length) throw new Error(`${p}, which ${p === open[0] ? 'the session works' : 'commits write'} in, is a link to ${end}`);
+  }
 }

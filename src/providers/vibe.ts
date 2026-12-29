@@ -260,10 +260,14 @@ export function vibeProfile(w: VibeWalls): string {
   const list = paths(w.denied);
   const rule = (d: string) => (d.includes('*') ? { file: `(regex ${pattern(d)})`, socket: `(path-regex ${pattern(d)})` } : { file: `(subpath ${quoted(d)})`, socket: `(subpath ${quoted(d)})` });
   const deny = (d: string) => { const r = rule(d); return [`(deny file-read* file-write* ${r.file})`, `(deny network-outbound (remote unix-socket ${r.socket}))`]; };
+  // What may be written is never looked up again here: a link in its place is no reason to open where that leads. `open` has
+  // real paths (vibeWrites), but for macOS's own links; of `writable` the folder it is in is Ledung's, closed to commands.
+  const open = [...new Set(w.writes.open.flatMap((p) => (/^\/(tmp|var|etc)(\/|$)/.test(p) ? [p, `/private${p}`] : [p])))];
+  const writable = [...new Set(w.writable.flatMap((p) => spellings(path.dirname(p)).map((d) => path.join(d, path.basename(p)))))];
   // Only what is inside a denied folder is allowed again, as the rest never was denied: allowing Ledung's program as such
   // would open a data folder that is inside it (a clone run with its data in it).
-  const reopened = (ps: readonly string[]) => paths(ps).filter((p) => list.some((d) => inside(p, d) || p === d));
-  const readable = reopened([...w.readable, ...w.writable]);
+  const reopened = (ps: readonly string[]) => ps.filter((p) => list.some((d) => inside(p, d) || p === d));
+  const readable = [...new Set(reopened([...paths(w.readable), ...writable]))];
   // Node looks at every folder above a file it opens; seeing that they are there says nothing of what is in them.
   const above = new Set(readable.flatMap(foldersAbove));
   // `.agents` in the home is a second place Vibe takes agents and skills from.
@@ -277,12 +281,12 @@ export function vibeProfile(w: VibeWalls): string {
     '(allow default)',
     '(deny file-write*)',
     `(allow file-write* ${DEVICES})`,
-    ...paths([...w.writes.open, ...w.writable]).map((p) => `(allow file-write* (subpath ${quoted(p)}))`),
+    ...[...new Set([...open, ...writable])].map((p) => `(allow file-write* (subpath ${quoted(p)}))`),
     ...(fixed.length ? [`(deny file-write* ${filters(fixed, CLOSED_NAMES, true).join(' ')})`] : []),
     ...list.flatMap(deny),
     ...[...above].map((p) => `(allow file-read-metadata (literal ${quoted(p)}))`),
     ...readable.map((p) => `(allow file-read* (subpath ${quoted(p)}))`),
-    ...reopened(w.writable).map((p) => `(allow file-write* (subpath ${quoted(p)}))`),
+    ...reopened(writable).map((p) => `(allow file-write* (subpath ${quoted(p)}))`),
     // And what is denied inside one of those stays denied.
     ...list.filter((d) => readable.some((r) => inside(d, r))).flatMap(deny),
     ...own.map((p) => `(deny file-write* (subpath ${quoted(p)}))`),

@@ -9,10 +9,10 @@ import { nativeWithin } from '../sessions/save-file.ts';
 import { FLOW_FOLDER } from '../shared/flow.ts';
 import { folderFs as fs, rethrowHeld } from '../platform/folder-fs.ts';
 import { linkedPaths } from './vibe-fixed.ts';
-import { insideText, linkOfSession, sameText, settled } from './vibe-way.ts';
+import { givenFolder, inOwnFolders, insideText, linkOfSession, refuseLinks, sameText, settled } from './vibe-way.ts';
 
 export interface VibeWrites {
-  /** The folders and files that may be written. */
+  /** The folders and files that may be written, by their real paths: vibeProfile and the launcher don't look them up again. */
   open: string[];
   /** What in them may not, there or not. */
   closed: string[];
@@ -69,14 +69,14 @@ const sharedOf = (own: string) => path.resolve(own, text(path.join(own, 'commond
 
 /**
  * The project's git folder and the one its worktrees share, found as git does, from the project up; null: no repository.
- * `passed`: the first `.git` on the way that is there and was not taken, as one that lost its HEAD. On Windows its folders
- * are real paths, and `cwd` must be one.
+ * `passed`: the first `.git` on the way that is there and was not taken, as one that lost its HEAD. Its folders are
+ * real paths, and `cwd` must be one.
  */
 export function gitAbove(cwd: string): { git: GitFolders | null; passed: string | null } {
   let passed: string | null = null;
   for (let at = path.resolve(cwd); ; at = path.dirname(at)) {
     const git = gitAt(at);
-    if (git && fs.existsSync(path.join(git.own, 'HEAD')) && isFolder(path.join(git.shared, 'objects')) && isFolder(path.join(git.shared, 'refs'))) return { git: process.platform === 'win32' ? settledGit(git) : git, passed };
+    if (git && fs.existsSync(path.join(git.own, 'HEAD')) && isFolder(path.join(git.shared, 'objects')) && isFolder(path.join(git.shared, 'refs'))) return { git: settledGit(git), passed };
     if (passed === null && isNamed(path.join(at, '.git'))) passed = path.join(at, '.git');
     if (path.dirname(at) === at) return { git: null, passed };
   }
@@ -126,12 +126,12 @@ export function gitNamesBack(git: GitFolders, folders: readonly string[]): boole
 }
 
 /**
- * On Windows a missing `.git`, `commondir` or HEAD can be made or taken away by a session (docs/decisions.md, 2026-12-26), and
- * the next start would open what it then finds. Throws unless git's data is the project's: in it, or naming it back.
+ * What a start finds of git's data can be a session's work (docs/decisions.md, 2026-12-26), so it counts only where git's
+ * data agrees. Throws unless git's data is the project's: in it, or naming it back.
  */
 function refusePlanted(cwd: string, { git, passed }: ReturnType<typeof gitAbove>, folders: readonly string[]): void {
   if (!git) return;
-  const see = 'A session could have made it so, to be let into another repository. Look at it, and see "Vibe on Windows" in Ledung\'s README';
+  const see = `A session could have made it so, to be let into another repository. Look at it, and see "Vibe on ${process.platform === 'win32' ? 'Windows' : 'a Mac'}" in Ledung's README`;
   if (passed) throw new Error(`${passed} is there, but is no git repository (any more), so git's data in ${git.shared} would be opened in its place. ${see}`);
   if ([git.own, git.shared].every((d) => insideText(cwd, d)) || gitNamesBack(git, folders)) return;
   const file = !sameText(git.own, git.shared) && git.own === git.link ? path.join(git.own, 'commondir') : git.link;
@@ -382,8 +382,8 @@ async function closedElsewhere(cwd: string, git: { link: string; own: string; sh
   const known = new Set(repositories.map((r) => r.own));
   const inside = new Set<string>();
   for (const g of new Set([...(git ? [git.shared] : []), ...repositories.map((r) => sharedOf(r.own))])) for (const f of await gitFoldersIn(g)) inside.add(f);
-  // On Windows only where that data names the folder: a file a session made elsewhere would keep it open.
-  const checkedOut = (top: string) => { const at = process.platform === 'win32' ? gitAt(top) : null; return !at || gitNamesBack(settledGit(at), folders); };
+  // Only where that data names the folder: a file made elsewhere is no checkout.
+  const checkedOut = (top: string) => { const at = gitAt(top); return !at || gitNamesBack(settledGit(at), folders); };
   const used = repositories.filter((r) => r.top !== r.own && checkedOut(r.top)).flatMap((r) => [r.own, sharedOf(r.own)]);
   // By real path, each looked up once: comparing every one with every other held up all of Ledung for seconds.
   const real = (f: string) => { try { return fs.realpathSync.native(f); } catch { return f; } };
@@ -421,18 +421,21 @@ function onMacDisk(folder: string): boolean {
 
 /**
  * Where a session in `cwd` may write. `kept`: other folders in which a name is closed. `named`: files of the person's own config that say what other sessions run, which may
- * be in the project. `folders`: other folders sessions may have written in. On Windows the first of `open` is the real path of `cwd`, by which
- * everything else is found, so that a link put in its place meanwhile changes nothing. Throws, in words that follow "because", when it can't be told or nothing would be left closed.
+ * be in the project. `folders`: other folders sessions may have written in. `own`: the project's, which the session's
+ * must be in (on Windows writeWindowsPlan looks at those). The first of `open` is the real path of `cwd`, by which everything else is found, so that a link put in its place meanwhile changes nothing. Throws, in words that follow "because", when it can't be told or nothing would be left closed.
  */
-export async function vibeWrites(o: { cwd: string; named?: readonly string[]; kept?: readonly string[]; folders?: readonly string[]; home?: string; tmp?: string }): Promise<VibeWrites> {
+export async function vibeWrites(o: { cwd: string; named?: readonly string[]; kept?: readonly string[]; folders?: readonly string[]; own?: readonly string[]; home?: string; tmp?: string }): Promise<VibeWrites> {
   const home = o.home ?? os.homedir();
   if (nativeWithin(o.cwd, home)) throw new Error(`your whole home folder is in the project, and with it what your ${HERE} starts by itself`);
   await fs.answers(o.cwd);
   const windows = process.platform === 'win32';
-  const cwd = windows ? settled(o.cwd).real : o.cwd;
-  const folders = [cwd, ...o.folders ?? []];
+  // Every session writes in the temporary folders too.
+  const shared = [...o.folders ?? [], ...temporary(home, o.tmp)];
+  const cwd = windows ? settled(o.cwd).real : givenFolder(o.cwd, shared);
+  if (!windows && o.own && !inOwnFolders(cwd, o.own, shared)) throw new Error(`${o.cwd} leads outside the project's folders`);
+  const folders = [cwd, ...shared];
   const found = gitAbove(cwd);
-  if (windows) refusePlanted(cwd, found, folders);
+  refusePlanted(cwd, found, folders);
   const { git } = found;
   const other = [cwd, ...(git ? [git.shared] : []), ...o.kept ?? []].find((d) => !onMacDisk(d));
   if (other !== undefined) throw new Error(`${other} is on a disk that isn't in macOS's own format (APFS), where its sandbox can't keep a file closed by its name`);
@@ -453,8 +456,11 @@ export async function vibeWrites(o: { cwd: string; named?: readonly string[]; ke
     path.join(home, '.gitconfig'), path.join(process.env.XDG_CONFIG_HOME || path.join(home, '.config'), 'git', 'config'),
     ...settings, ...(o.named ?? []), ...elsewhere.closed,
   ];
+  const gits = !git ? [] : git.own === git.shared ? [git.own] : GIT_SHARED.map((f) => path.join(git.shared, f));
+  if (!windows) refuseLinks([cwd, ...gits]);
   return {
-    open: [cwd, ...temporary(home, o.tmp), ...(!git ? [] : git.own === git.shared ? [git.own] : GIT_SHARED.map((f) => path.join(git.shared, f)))],
+    // `/tmp` is macOS's own link, which vibeProfile knows.
+    open: [cwd, ...temporary(home, o.tmp).map((d) => (d === '/tmp' ? d : givenFolder(d, shared))), ...gits],
     closed: [...new Set(closed.flatMap(linkedPaths))],
     sealed: [...new Set(elsewhere.sealed.flatMap(linkedPaths))],
     worktrees: git && path.join(git.shared, 'worktrees'),

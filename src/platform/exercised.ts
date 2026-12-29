@@ -37,3 +37,33 @@ export function exercisedLine(line: string, target: ExercisedTarget = DEFAULT_TA
     // An unwritable data folder: the line is lost, the fix runs on.
   }
 }
+
+/** A line exercisedLine wrote: its time, then EXERCISED and the issue, which may name its repository first (`name#N`). */
+const ENTRY = /^(\d{4}-\d\d-\d\dT[\d:.]+Z) (EXERCISED (?:[\w.-]+(?:\/[\w.-]+)?)?#(\d+)(?!\w).*)$/;
+/** How many lines one issue gets, the newest: they land in a manager's context. */
+const MAX_LINES = 50;
+
+/**
+ * exercised_lines (issue #221): the asked issues' lines, for a manager's play check. The data folder is closed to
+ * sessions (#104), so Ledung reads this one file and gives only lines in the form above whose issue was asked for;
+ * anything else in it is left out. An issue only mentioned in another's text doesn't count.
+ */
+export function exercisedReport(issues: number[], file: string = path.join(userDataDir(), EXERCISED_FILE)): string {
+  let content: string;
+  try {
+    content = fs.readFileSync(file, 'utf8');
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw new Error(`${EXERCISED_FILE} could not be read (${(e as NodeJS.ErrnoException).code ?? 'unknown error'}).`);
+    return `No ${EXERCISED_FILE} on this computer yet: no EXERCISED line has been logged.`;
+  }
+  const entries = content.split(/\r?\n/).map((l) => ENTRY.exec(l)).filter((e) => e !== null);
+  const parts = [...new Set(issues)].map((issue) => {
+    const own = entries.filter((e) => Number(e[3]) === issue);
+    if (!own.length) return `#${issue}: no line.`;
+    const left = own.length - MAX_LINES;
+    return [`#${issue}: ${own.length} line(s)${left > 0 ? `, the newest ${MAX_LINES} shown` : ''}`, ...own.slice(-MAX_LINES).map((e) => `  ${e[1]} ${e[2]}`)].join('\n');
+  });
+  // The file starts over when full, so "no line" says nothing about the time before its first one.
+  if (entries.length) parts.push(`The log on this computer goes back to ${entries[0]![1]}.`);
+  return parts.join('\n');
+}

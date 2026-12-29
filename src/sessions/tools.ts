@@ -44,6 +44,8 @@ const MANAGER_TOOLS = [
   'sensitive_list',
   // Reads what waits for the person from the manager's own project only, and changes nothing (issue #338).
   'waiting_for_you',
+  // Reads the asked issues' EXERCISED lines out of exercised.log, nothing else in the data folder (issue #221).
+  'exercised_lines',
   'mcp_status', 'reconnect_mcp_server',
   // Reads what Settings shows, nothing secret (issue #263); the Settings actions themselves are SETTINGS_TOOLS.
   'settings_status',
@@ -201,6 +203,8 @@ export interface ManagerHandlers {
   awayLog(since?: string): string;
   /** The manager's own sensitive list and dev ship pattern, as they apply to it now (issue #311); read-only. */
   sensitiveList(): string;
+  /** The EXERCISED lines of these issues in this computer's exercised.log (issue #221); read-only. */
+  exercisedLines(issues: number[]): string;
   /** MCP servers (issue #118); id omitted: the manager itself. */
   mcpStatus(id: string | undefined): Promise<string>;
   reconnectMcp(id: string | undefined, name: string): Promise<string>;
@@ -1168,6 +1172,9 @@ export function ledungTools(h: ToolHandlers, describe?: DescribeTools): LedungTo
       }, async (a) => safely(() => m.awayLog(a.since))) as never,
       tool('sensitive_list', `Your own project's sensitive list (command patterns, path patterns, MCP tools: what always goes to ${who}) and its dev ship command pattern, as JSON, as they apply to you now: check a command against them before you run it. The patterns are regular expressions, case ignored; a sensitive one matches anywhere in the command, the dev ship one must match the whole of it. Every project's patterns from Ledung's config are in the lists too, and Ledung's own fixed checks apply besides. Read-only, and only your project: changing them is ${who}'s. A dev ship command changed since you started counts from your next start.`, {},
         async () => safely(() => m.sensitiveList())) as never,
+      tool('exercised_lines', "The `EXERCISED #N` lines this computer's Ledung logged for the issues you name, with their times (UTC): a line means that issue's change ran here, for a play check. Read-only, and only those lines: the rest of Ledung's data folder stays closed.", {
+        issues: z.array(z.number().int().positive()).min(1).max(20).describe('The issue numbers, e.g. [109].'),
+      }, async (a) => safely(() => m.exercisedLines(a.issues))) as never,
       tool('mcp_status', 'List the MCP servers of one of your running sessions, or your own, with each one\'s status (connected, failed, needs-auth, pending, disabled), version and number of tools.', {
         id: z.string().min(8).optional().describe('The session id, as list_sessions shows it. Leave out for your own.'),
       }, async (a) => safely(() => m.mcpStatus(a.id))) as never,

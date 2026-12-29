@@ -824,6 +824,129 @@ test('where a session would be left open unseen, or could write in all of the ho
   assert.ok(w.closed.includes(m.at('home/plain/.git')), 'with no repository, none can be made with settings of its own');
 });
 
+/** What the next start in `cwd` says: 'started', or why not. `folders`: those of all projects, `own`: this one's. */
+const nextStart = (m: ReturnType<typeof mac>, cwd: string, o: { folders?: string[]; own?: string[] } = {}) =>
+  vibeWrites({ cwd: m.at(cwd), home: m.at('home'), tmp: m.at('tmp'), folders: o.folders?.map((d) => m.at(d)), own: o.own?.map((d) => m.at(d)) }).then(() => 'started', (e: Error) => e.message);
+
+test("a start opens git's data only where it is the project's: not a repository above one that lost its HEAD, nor one a .git or commondir file names", DARWIN, async () => {
+  const m = mac('own-data');
+  const inner = 'home/shop/inner';
+  fs.mkdirSync(m.at(inner));
+  m.git(inner, 'init', '-q');
+  assert.equal(await nextStart(m, inner), 'started', 'premise');
+  assert.equal((await m.session(inner))('mv .git/HEAD kept').status, 0, 'premise: a commit needs that file open');
+  assert.match(await nextStart(m, inner), /inner\/\.git is there, but is no git repository \(any more\), so git's data in .*home\/shop\/\.git would be opened in its place\. .*"Vibe on a Mac" in Ledung's README/);
+  fs.renameSync(m.at(inner, 'kept'), m.at(inner, '.git/HEAD'));
+  assert.equal(await nextStart(m, inner), 'started');
+  // A folder of the project that is a project too.
+  for (const d of ['home/shop/named', 'home/shop/tree', 'home/shop/common']) fs.mkdirSync(m.at(d));
+  const run = await m.session('home/shop');
+  const other = m.at('home/other/.git');
+  m.git('.', 'clone', '-q', m.at('origin'), m.at('home/other'));
+  for (const s of [`echo 'gitdir: ${other}' > named/.git`, `echo 'gitdir: ${m.at('home/shop/.git/worktrees/tree')}' > tree/.git`, `git init -q common && echo '${other}' > common/.git/commondir`]) { const r = run(s); assert.equal(r.status, 0, `${s}: ${r.stderr}`); }
+  for (const [d, file, data] of [['named', '.git', 'other/.git'], ['tree', '.git', 'worktrees/tree'], ['common', '.git/commondir', 'other/.git']] as const) {
+    const said = await nextStart(m, `home/shop/${d}`);
+    assert.ok(said.startsWith(`${m.at('home/shop', d, file)} says that git's data of this folder is in `) && said.includes(`${data}, and that does not name this folder`), said);
+  }
+});
+
+test('a start follows no link that lies where sessions can write: not to its folder, a folder of its project, nor in git\'s data', DARWIN, async () => {
+  const m = mac('links');
+  for (const d of ['elsewhere/sub', 'home/shop/inner']) fs.mkdirSync(m.at(d), { recursive: true });
+  const all = { folders: ['home/shop', 'home/shop/inner'], own: ['home/shop/inner'] };
+  assert.equal(await nextStart(m, 'home/shop/inner', all), 'started', 'premise');
+  assert.equal((await m.session('home/shop'))(`rmdir inner && ln -s '${m.at('elsewhere')}' inner`).status, 0, 'premise');
+  const said = /home\/shop\/inner is a link to .*\/links\/elsewhere, in a folder where sessions can write/;
+  assert.match(await nextStart(m, 'home/shop/inner', all), said);
+  // A folder in it is by then given by its real path.
+  assert.match(await nextStart(m, 'elsewhere/sub', all), said);
+  assert.match(await nextStart(m, 'elsewhere', { own: ['home/shop'] }), /leads outside the project's folders/);
+  // The temporary folder is every session's.
+  fs.symlinkSync(m.at('elsewhere'), m.at('tmp/link'));
+  assert.match(await nextStart(m, 'tmp/link'), /tmp\/link is a link to .*elsewhere, in a folder where sessions can write/);
+  // Nor to the temporary folder, where it lies in another one; a plain one there is opened.
+  const within = fs.mkdtempSync('/tmp/ledung-vibe-within-');
+  try {
+    const at = path.join(within, 't');
+    const open = () => vibeWrites({ cwd: m.at('home/shop'), home: m.at('home'), tmp: at }).then((w) => w.open.join('\n'), (e: Error) => e.message);
+    fs.mkdirSync(at);
+    assert.ok((await open()).split('\n').includes(fs.realpathSync(at)), 'premise');
+    fs.rmdirSync(at);
+    fs.symlinkSync(m.at('elsewhere'), at);
+    assert.match(await open(), /\/t is a link to .*elsewhere, in a folder where sessions can write/);
+  } finally {
+    fs.rmSync(within, { recursive: true });
+  }
+  // Git's data that a worktree's commits write in.
+  const logs = m.at('home/shop/.git/logs');
+  assert.equal((await m.session('home/tree'))(`mv '${logs}' was && ln -s '${m.at('elsewhere')}' '${logs}'`).status, 0, 'premise');
+  assert.match(await nextStart(m, 'home/tree'), /\.git\/logs, which commits write in, is a link to .*\/links\/elsewhere$/);
+});
+
+test('the profile opens a folder where it is, not where a link in its place leads', DARWIN, () => {
+  const top = path.join(base, 'in-place');
+  const at = (...p: string[]) => path.join(top, ...p);
+  for (const d of ['project', 'data/homes', 'data/s', 'data/unread', '.vibe', 'elsewhere']) fs.mkdirSync(at(d), { recursive: true });
+  fs.writeFileSync(at('elsewhere/file'), 'AS IT WAS');
+  fs.writeFileSync(at('data/unread/key'), 'KEY');
+  fs.writeFileSync(at('data/s/plain'), '');
+  const can = (script: string, home: string, held: string, open = at('project')) => {
+    fs.writeFileSync(at('walls.sb'), vibeProfile({ writes: to(open), denied: [at('data')], readable: [], writable: [home, held], folder: at('.vibe'), commandsHome: home }));
+    return spawnSync('/usr/bin/sandbox-exec', ['-f', at('walls.sb'), '/bin/sh', '-c', script], { stdio: 'ignore' }).status === 0;
+  };
+  const write = `echo x > '${at('elsewhere/new')}'`;
+  const [plain, home, held] = [at('data/s/plain'), at('data/homes/h'), at('data/s/held')];
+  fs.symlinkSync(at('elsewhere'), home);
+  fs.symlinkSync(at('elsewhere/file'), held);
+  fs.symlinkSync(at('elsewhere'), at('project-link'));
+  assert.equal(can(write, home, plain), false);
+  assert.equal(can(`echo x > '${at('elsewhere/file')}'`, home, held), false);
+  assert.equal(can(write, home, plain, at('project-link')), false);
+  fs.unlinkSync(home);
+  fs.symlinkSync(at('data/unread'), home);
+  assert.equal(can(`cat '${at('data/unread/key')}'`, home, plain), false, 'nor is what it leads to read');
+  // Each works where the folder is open, and Ledung's own data folder can be reached through a link of the person's.
+  assert.equal(can(write, at('elsewhere'), plain), true, 'premise');
+  assert.equal(can(`echo x > '${at('elsewhere/file')}'`, at('data/homes'), at('elsewhere/file')), true, 'premise');
+  assert.equal(can(`cat '${at('data/unread/key')}'`, at('data/unread'), plain), true, 'premise');
+  fs.symlinkSync(at('data'), at('data-link'));
+  fs.mkdirSync(at('data/homes/real'));
+  assert.equal(can(`echo x > '${at('data/homes/real/new')}'`, at('data-link/homes/real'), plain), true);
+});
+
+test("a submodule's data that isn't checked out stays closed whatever another folder says it uses", DARWIN, async () => {
+  const m = mac('unused');
+  const file = ['-c', 'protocol.file.allow=always'];
+  m.git('home/shop', ...file, 'submodule', '--quiet', 'add', m.at('origin'), 'sub');
+  m.git('home/shop', 'commit', '-qm', 'sub');
+  const write = 'echo x > .git/modules/sub/refs/heads/new && rm .git/modules/sub/refs/heads/new';
+  assert.equal((await m.session('home/shop'))(write).status, 0, 'premise: open while it is checked out');
+  m.git('home/shop', 'submodule', '--quiet', 'deinit', '-f', 'sub');
+  const first = await m.session('home/shop');
+  assert.match(first(write).stderr, /not permitted/);
+  assert.equal(first("mkdir new && echo 'gitdir: ../.git/modules/sub' > new/.git").status, 0, 'premise');
+  assert.match((await m.session('home/shop'))(write).stderr, /not permitted/);
+});
+
+test("an ordinary project starts and commits: its own repository, one inside another, a worktree, a submodule, data kept apart that names it, and a folder reached by the person's own link", DARWIN, async () => {
+  const m = mac('ordinary');
+  m.git('.', 'clone', '-q', m.at('origin'), m.at('home/shop/inner'));
+  m.git('home/shop', '-c', 'protocol.file.allow=always', 'submodule', '--quiet', 'add', m.at('origin'), 'sub');
+  m.git('.', 'init', '-q', `--separate-git-dir=${m.at('home/apart-data')}`, m.at('home/apart'));
+  assert.match(await nextStart(m, 'home/apart'), /apart\/\.git says that .*apart-data, and that does not name this folder/);
+  m.git('.', `--git-dir=${m.at('home/apart-data')}`, 'config', 'core.worktree', m.at('home/apart'));
+  fs.symlinkSync(m.at('home/shop'), m.at('home/by-link'));
+  // Named with its accent as one sign, and opened with it as two.
+  m.git('.', 'clone', '-q', m.at('origin'), m.at('home/caf\u00e9'));
+  const all = ['home/shop', 'home/shop/inner', 'home/tree', 'home/shop/sub', 'home/apart', 'home/by-link', 'home/cafe\u0301'];
+  for (const [i, cwd] of all.entries()) {
+    assert.equal(await nextStart(m, cwd, { folders: all, own: [cwd] }), 'started', cwd);
+    const r = (await m.session(cwd))(`echo ${i} > n && git add n && git commit -qm more-${i} && git switch -q -c work-${i}`);
+    assert.equal(r.status, 0, `${cwd}: ${r.stderr}`);
+    assert.equal(m.git(cwd, 'log', '-1', '--format=%s', `work-${i}`), `more-${i}`);
+  }
+});
+
 test("a file tool's write the sandbox refuses is told before anyone is asked, with what it is and that Allow doesn't change it", () => {
   const top = path.join(base, 'told');
   fs.mkdirSync(path.join(top, 'shop', '.claude'), { recursive: true });
