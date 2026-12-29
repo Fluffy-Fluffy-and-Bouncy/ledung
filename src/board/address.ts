@@ -122,15 +122,56 @@ function assignsSecret(text: string): boolean {
 }
 
 /**
- * The project's sensitive patterns applied to a post (decision 6): path patterns against each word that
- * could be a path, command patterns against each line. The first match in plain words, or null.
+ * A word that reads a property called `key` or `env` in code, not a file: names joined by dots (`pair.Key`,
+ * `this.key`, `process.env`, `pair?.Key`), also right after an operator (`a=e.key`, `!e.key`, `...e.key`). Those two
+ * are everyday property names as well as file endings; `.pem`, `.json` and the rest are not, so they stay file names. A
+ * slash, backslash, colon or hyphen in the name makes it a file (`keys/server.key`, `host:.env`, `my-site.key`).
  */
-export function sensitiveInText(text: string, rules: { commandPatterns: string[]; pathPatterns: string[] }): string | null {
-  const words = text.split(/[\s"'`()<>[\]{},;]+/).filter(Boolean);
+const PROPERTY_READ = /^(?:\.{3}|[^/\\:]*[=!&|+*%^~])?(?:[\p{L}_$][\p{L}\p{N}_$]*[!?]?\.#?)+(key|env)$/iu;
+
+/** Whether `word` met the pattern only by an ending it shares with a property read; a pattern that names more counts. */
+function readsProperty(word: string, re: RegExp): boolean {
+  const ending = PROPERTY_READ.exec(word)?.[1];
+  return ending !== undefined && re.test(`x.${ending}`);
+}
+
+type OutgoingRules = { commandPatterns: string[]; pathPatterns: string[] };
+let exercised903 = false;
+
+/**
+ * The project's sensitive patterns applied to a post or a text file's content (decision 6): path patterns against
+ * each word that could be a path, command patterns against each line. The first match in plain words, or null. A
+ * word that only reads a property in code is not a path (issue #903), as in shell commands (#278, CODE_LIKE_WORD),
+ * but narrower: what this lets through leaves the computer. A file's own name goes through sensitiveInName.
+ */
+export function sensitiveInText(text: string, rules: OutgoingRules): string | null {
+  return sensitiveIn(text, rules, true);
+}
+
+/** The same for the name or path of a file that leaves: `server.key` is a file there, whatever it looks like. */
+export function sensitiveInName(name: string, rules: OutgoingRules): string | null {
+  return sensitiveIn(name, rules, false);
+}
+
+function sensitiveIn(text: string, rules: OutgoingRules, code: boolean): string | null {
+  const words = [...text.matchAll(/[^\s"'`()<>[\]{},;]+/g)].map((m) => {
+    // `items[0].key` and `first().env.PORT` go on from the bracket: with a name in its place they read as code.
+    const goesOn = code && /^[!?]?\./.test(m[0]) && /[)\]]/.test(text[m.index - 1] ?? '');
+    return { shown: m[0], word: goesOn ? `x${m[0]}` : m[0] };
+  });
   for (const p of rules.pathPatterns) {
     const re = new RegExp(p, 'i');
-    const hit = words.find((w) => re.test(w.replace(/[.:!?]+$/, '')) || re.test(w));
-    if (hit) return `"${hit}" matches the sensitive path pattern /${p}/`;
+    const hit = words.find(({ word }) => {
+      const bare = word.replace(/[.:!?]+$/, '');
+      if (!re.test(bare) && !re.test(word)) return false;
+      if (!code || !readsProperty(bare, re)) return true;
+      if (!exercised903) {
+        exercised903 = true;
+        exercisedLine('EXERCISED #903 a property read in outgoing text not taken for a key file');
+      }
+      return false;
+    });
+    if (hit) return `"${hit.shown}" matches the sensitive path pattern /${p}/`;
   }
   const lines = text.split(/\r?\n/);
   for (const p of rules.commandPatterns) {

@@ -113,7 +113,7 @@ import { outgoingFinding } from '../board/outgoing.ts';
 import { LinkedFileError, LinkedFiles, LINKED_FILE_PREFIX, parseFileMeta, type ByteTotals } from '../remote/linked-files.ts';
 import { LinkedOutbox, type StreamOffer } from '../remote/linked-outbox.ts';
 import { linkOutgoing, zipProblem, type OutgoingStream } from '../remote/stream-kinds.ts';
-import { sensitiveInText, tokenLike } from '../board/address.ts';
+import { sensitiveInName, sensitiveInText, tokenLike } from '../board/address.ts';
 import { PLACE_LABELS, SIGNATURE_PLACES, sameSignature, signatureTexts, type SignatureLaunch } from '../shared/signature.ts';
 import type { RepoDirectory } from '../board/repos.ts';
 import { BoardStore } from '../board/store.ts';
@@ -5500,7 +5500,7 @@ ${firstMessage}`);
       }
       // Audio or a zip (issue #159): its path checked now, as an image's is; a zip's entries on the snapshot.
       if ('streamed' in f) {
-        const sensitive = sensitiveInText(f.inside, rules);
+        const sensitive = sensitiveInName(f.inside, rules);
         if (sensitive) throw new UserError(`Not sent: attachment ${f.inside}: ${sensitive}, one of the project's sensitive patterns.`);
         return f;
       }
@@ -5538,7 +5538,7 @@ ${firstMessage}`);
     if (f.kind !== 'zip') return offer;
     const rules = this.outgoingRules(managerId);
     const problem = await zipProblem(this.linkedOutbox.fileOf(linkId, offer.id, offer.kind), {
-      name: (entry) => sensitiveInText(entry, { commandPatterns: [], pathPatterns: rules.pathPatterns }),
+      name: (entry) => sensitiveInName(entry, { commandPatterns: [], pathPatterns: rules.pathPatterns }),
       text: (entry, text) => {
         const found = outgoingFinding({ inside: entry, text }, rules, (t) => this.secrets?.holdsValue(t) ?? false);
         if (!found) return null;

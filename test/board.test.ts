@@ -11,6 +11,8 @@ import { BoardStore, type RepoStore } from '../src/board/store.ts';
 import { FakeBackend, FakeBoard } from '../src/board/fake.ts';
 import { parseAddress, readHeader, sensitiveInText, tokenLike, withHeader } from '../src/board/address.ts';
 import { outgoingFinding } from '../src/board/outgoing.ts';
+import { withSuggestions } from '../src/shared/sensitive-suggestions.ts';
+import { outgoingFinding } from '../src/board/outgoing.ts';
 import { BoardError } from '../src/board/types.ts';
 import type { RepoDirectory } from '../src/board/repos.ts';
 import type { BoardStatus } from '../src/shared/protocol.ts';
@@ -51,6 +53,8 @@ const REPO = 'org/board';
 const ON = (over: Partial<ProjectBoardInput> = {}): ProjectBoardInput => ({ enabled: true, repo: REPO, allow: ['alice', 'me'], channels: [], frontDesk: false, ...over });
 
 function rig(opts: {
+  /** The project's sensitive path patterns; default: .env files. */
+  pathPatterns?: string[];
   board?: Record<string, unknown>; projects?: string[]; managers?: Record<string, string>; login?: string | null;
   /** One board per repo; default: just org/board. */
   fakes?: Record<string, FakeBoard>; fake?: FakeBoard;
@@ -101,7 +105,7 @@ function rig(opts: {
     },
     inbox: (id, source, text) => void r.inbox.push({ id, source, text }),
     wake: async (id) => void r.wakes.push(id),
-    sensitive: () => ({ commandPatterns: [String.raw`\bkubectl\b`], pathPatterns: [String.raw`(^|[\\/])\.env(\.[^\\/]*)?$`] }),
+    sensitive: () => ({ commandPatterns: [String.raw`\bkubectl\b`], pathPatterns: opts.pathPatterns ?? [String.raw`(^|[\\/])\.env(\.[^\\/]*)?$`] }),
     askUser: (managerId, question, options) => {
       r.asked.push({ managerId, question, options });
       return 100 + r.asked.length;
@@ -801,4 +805,47 @@ test("the Board view lists threads and posts read-only: verified senders, where 
   assert.throws(() => r.boards.viewThread('other/repo', '1'), /No project here uses the board/);
   // Looking changed nothing: the channel post is still unread for Other.
   assert.deepEqual(r.store.unread('Other'), [{ threadId: '2', count: 2 }]);
+});
+
+// #903: a property called `key` or `env`, read in code, is not a key file in text that leaves; the suggested patterns
+// plus a hand-written `\.env$`, which is what `process.env` meets. The words are made up, none comes from a run.
+const SUGGESTED = withSuggestions({ commandPatterns: [] as string[], pathPatterns: [] as string[] });
+const GUARDED = { commandPatterns: [], pathPatterns: [...SUGGESTED.pathPatterns, String.raw`\.env$`] };
+
+test('#903: a property read in code is not taken for a key file in outgoing text', () => {
+  for (const code of [
+    'foreach (var pair in map) total[pair.Key] += pair.Value;', 'return this.key;', 'const port = process.env.PORT ?? process.env;', 'import.meta.env',
+    'if (event.key === "Enter") send();', 'press `event.key`.', 'case e.key:', 'pair?.Key', 'this.pair!.key', 'this.#pair.key', '$row.Key', 'värde.Key',
+    'a=e.key', '!e.key', 'a&&e.key', 'n+e.key', '*p.key', '{ ...e.key }', 'items[0].key', 'first().Key', 'items[0]!.key', 'first()?.key', 'app().env.PORT', 'app().env',
+  ]) assert.equal(sensitiveInText(code, GUARDED), null, code);
+});
+
+test('#903: a text that names a key file is still refused, next to code too', () => {
+  for (const file of [
+    'config/.env', 'keys/server.key', './server.key', '../server.key', '~/server.key', '/etc/ssl/server.key', 'keys\\server.key', 'C:\\keys\\server.key', '.\\server.key',
+    '.env', '.env.local', '.key', 'host:server.key', 'host:.env', 'FILE=.env', 'KEY=keys/server.key', 'my-site.key', 'example.com-2.key', '2026.key', '-f.env', '@.env', '${name}.key',
+    'server.pem', 'store.p12', 'store.pfx', 'first().pem', 'credentials.json', 'credentials.key', 'user.credentials',
+  ]) {
+    assert.match(sensitiveInText(`pair.Key and ${file} here`, GUARDED) ?? 'sent', /^".+" matches the sensitive path pattern/, file);
+    assert.ok(sensitiveInText(`see (${file}).`, GUARDED), `${file} in brackets, before a full stop`);
+  }
+  assert.equal(sensitiveInText('items[0].pem', GUARDED)?.startsWith('".pem" matches'), true, 'the word is shown as it was written');
+  // An entry that names more than the ending is about that file, so the word is refused.
+  assert.ok(sensitiveInText('see prod.env', { commandPatterns: [], pathPatterns: [String.raw`prod\.env$`] }));
+  assert.ok(sensitiveInText('run kubectl on pair.Key', { commandPatterns: ['kubectl'], pathPatterns: GUARDED.pathPatterns }), 'command patterns as before');
+});
+
+test("#903: a file's own name is never read as code", () => {
+  for (const name of ['server.key', 'prod.env', 'certs/server.key', '.env', 'items[0].key']) assert.ok(outgoingFinding({ inside: name, text: null }, GUARDED), name);
+  assert.equal(outgoingFinding({ inside: 'src/keys.ts', text: 'return pair.Key;' }, GUARDED), null);
+});
+
+test('#903: a post that quotes event.key goes out; one that names keys/server.key does not', async () => {
+  const r = rig({ pathPatterns: GUARDED.pathPatterns });
+  await r.board.pollOnce();
+  r.settings.approveContact('alice', null, 0);
+  await assert.rejects(r.boards.post('m-desk', 'Desk', { to: ['@alice'], text: 'The key is in keys/server.key' }), /"keys\/server\.key" matches the sensitive path pattern/);
+  assert.equal(r.backend.sent.length, 0);
+  await r.boards.post('m-desk', 'Desk', { to: ['@alice'], title: 'event.key on a phone', text: 'It is empty when `event.key` is read late.' });
+  assert.equal(r.backend.sent.length, 1);
 });
