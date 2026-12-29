@@ -17,13 +17,15 @@ import { useOneVideo } from './oneVideo.ts';
 import { ZoomImage } from './ZoomImage.tsx';
 import { PageFrame } from './ProjectPage.tsx';
 import { evidencePageUrl } from '../pages.ts';
+import { ProjectPdf } from './ProjectPdf.tsx';
+import { evidencePdfUrl } from '../pdf.ts';
 import { useRoving } from '../roving.ts';
 
 /**
  * Where the arrow keys and Space belong to what has the focus, not to the page (design section 4): a player, as in a
- * text box, and an unfolded text file or Markdown, which scroll with them.
+ * text box, and an unfolded text file or Markdown or a PDF's pages, which scroll with them.
  */
-export const MEDIA_OR_LOG = '.rev-text-body, .ev-md-body.open, video, audio';
+export const MEDIA_OR_LOG = '.rev-text-body, .ev-md-body.open, .pdf-pages, video, audio';
 
 /** A folded text file shows this many lines. */
 const FOLDED_LINES = 8;
@@ -31,15 +33,16 @@ const FOLDED_LINES = 8;
 type Asked = Pick<QuestionInfo, 'id' | 'sessionId'>;
 
 /** What a file is shown as: a picture unless Ledung found otherwise (an older review's has no kind); .md is rendered (D5). */
-export function shownAs(e: ReviewEvidence): 'image' | 'page' | 'video' | 'audio' | 'markdown' | 'text' {
+export function shownAs(e: ReviewEvidence): 'image' | 'page' | 'pdf' | 'video' | 'audio' | 'markdown' | 'text' {
   if (e.kind === 'video' || e.kind === 'audio') return e.kind;
   if (e.kind === 'html') return 'page';
+  if (e.kind === 'pdf') return 'pdf';
   if (e.kind === 'text') return /\.md$/i.test(shownFile(e.file)) ? 'markdown' : 'text';
   return 'image';
 }
 
-/** The order the block shows them in (design section 4): pictures, pages (issue #683), video, audio, Markdown, text and logs. */
-const ORDER = ['image', 'page', 'video', 'audio', 'markdown', 'text'] as const;
+/** The order the block shows them in (design section 4): pictures, pages (issue #683), PDFs (issue #913), video, audio, Markdown, text and logs. */
+const ORDER = ['image', 'page', 'pdf', 'video', 'audio', 'markdown', 'text'] as const;
 
 /** The pictures of a question's files, in the order the block shows them: what the large view steps through. */
 export const evidenceImages = (files: readonly ReviewEvidence[]): ReviewEvidence[] => files.filter((e) => shownAs(e) === 'image');
@@ -72,6 +75,7 @@ export function EvidenceBlock(props: { q: Asked; files: readonly ReviewEvidence[
         </div>
       )}
       {of('page').map(({ e, n }) => <PageEvidence key={n} q={q} n={n} ev={e} />)}
+      {of('pdf').map(({ e, n }) => <PdfEvidence key={n} q={q} n={n} ev={e} />)}
       {of('video').map(({ e, n }) => <MediaEvidence key={n} q={q} n={n} ev={e} />)}
       {of('audio').map(({ e, n }) => <MediaEvidence key={n} q={q} n={n} ev={e} />)}
       {of('markdown').map(({ e, n }) => <MarkdownEvidence key={n} q={q} n={n} ev={e} />)}
@@ -152,6 +156,16 @@ function PageEvidence({ q, n, ev }: { q: Asked; n: number; ev: ReviewEvidence })
     <div className="rev-text ev-page">
       <FileHead ev={ev} />
       <PageFrame src={evidencePageUrl(q.id, n)} title={ev.caption} />
+    </div>
+  );
+}
+
+/** A PDF (issue #913) in Ledung's own viewer, loaded once it is near the screen: the copy Ledung kept when it was asked. */
+function PdfEvidence({ q, n, ev }: { q: Asked; n: number; ev: ReviewEvidence }) {
+  return (
+    <div className="rev-text ev-pdf">
+      <FileHead ev={ev} />
+      <ProjectPdf url={evidencePdfUrl(q.id, n)} title={ev.caption} />
     </div>
   );
 }

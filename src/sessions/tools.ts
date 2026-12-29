@@ -808,7 +808,7 @@ export function ledungTools(h: ToolHandlers, describe?: DescribeTools): LedungTo
           z.object({
             text: z.string().min(1).optional().describe('What you checked, in Markdown: test results, quotes, links. Shown folded.'),
             files: z.array(evidenceFile).min(1).optional().describe(`Files that show it, on any question, no verdict per file; at most ${MAX_EVIDENCE_FILES}, and ${MAX_REQUEST_FILES} with the screenshots. ` +
-              'PNG, JPEG, GIF or WebP up to 5 MB; .txt, .log or .md up to 512 KB (.md is shown rendered); .html or .htm up to 2 MB, shown as the live page, its scripts running in a sandbox (only what the file holds inline: nothing loads from your folder or the network); audio (WAV, MP3, Ogg, Opus, FLAC, M4A, AAC) and video (MP4, M4V, MOV, WebM, OGV) of any size, ' +
+              'PNG, JPEG, GIF or WebP up to 5 MB; .txt, .log or .md up to 512 KB (.md is shown rendered); .html or .htm up to 2 MB, shown as the live page, its scripts running in a sandbox (only what the file holds inline: nothing loads from your folder or the network); .pdf up to 50 MB, its pages shown; audio (WAV, MP3, Ogg, Opus, FLAC, M4A, AAC) and video (MP4, M4V, MOV, WebM, OGV) of any size, ' +
               'played from your folder and not copied, so leave the file in place; not from a container project. ' +
               // The browser's hardware decoder fails full-range VP9 about 1 play in 5, even one video at a time (#744, PR #745);
               // Martin chose telling sessions over re-encoding on attach (2026-12-18, Ledung question #2814, issue #747).

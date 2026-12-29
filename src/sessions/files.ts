@@ -363,6 +363,36 @@ export function readProjectModel(root: string, link: string): ProjectModel {
   return asModel(inside, fs.readFileSync(real));
 }
 
+/**
+ * A PDF file for the page's own viewer (issue #913). The page reads the bytes and draws the pages itself, so they are
+ * never sent as a type the browser would open.
+ */
+export const PDF_NAME = /\.pdf$/i;
+/** Read whole, here and in the page, as a 3D model is. */
+export const MAX_PDF_BYTES = 50 * 1024 * 1024;
+
+/** A PDF starts with its header (ISO 32000-1 §7.5.2); some programs put a byte order mark or an empty line before it. */
+export const pdfBytesOk = (bytes: Buffer): boolean => /^(\xef\xbb\xbf)?\s*%PDF-\d/.test(bytes.toString('latin1', 0, 64));
+
+/** The file as a PDF when its bytes are one's; a renamed file of another kind is refused. */
+export function asPdf(inside: string, bytes: Buffer): { path: string; bytes: Buffer } {
+  if (!pdfBytesOk(bytes)) throw new FileError(`${inside} is not really a PDF, or it is damaged.`);
+  return { path: inside, bytes };
+}
+
+/** Why the file named `inside` is not one the PDF viewer reads, by its name alone, or null. */
+export const pdfNameProblem = (inside: string): string | null => (PDF_NAME.test(inside) ? null : `${inside} is not a PDF file.`);
+
+/** A PDF file from the project folder, with readProjectFile's path rules. */
+export function readProjectPdf(root: string, link: string): { path: string; bytes: Buffer } {
+  const { real, inside } = resolveInside(root, link);
+  const problem = pdfNameProblem(inside);
+  if (problem) throw new FileError(problem);
+  const size = fs.statSync(real).size;
+  if (size > MAX_PDF_BYTES) throw new FileError(`${inside} is too large to show (${(size / 1048576).toFixed(1)} MB; the limit is ${MAX_PDF_BYTES / 1048576} MB).`);
+  return asPdf(inside, fs.readFileSync(real));
+}
+
 /** A handoff must be fresh, so an old file can't stand in for one (clear_self, docs/steps/clear-and-compact.md). */
 export const HANDOFF_MAX_AGE_MS = 60 * 60 * 1000;
 

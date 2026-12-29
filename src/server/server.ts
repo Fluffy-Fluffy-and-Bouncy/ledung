@@ -238,6 +238,9 @@ const CONTENT_TYPES: Record<string, string> = {
   '.woff2': 'font/woff2',
 };
 
+/** The EXERCISED line of issue #913, once per run. */
+let exercised913 = false;
+
 class HttpError extends Error {
   readonly status: number;
   constructor(status: number, message: string) {
@@ -1156,6 +1159,22 @@ export class LedungServer {
         const { bytes } = await this.opts.manager.readModel(decodeURIComponent(model[1]!), url.searchParams.get('path') ?? '', paneFolder(url));
         res.writeHead(200, { ...this.headersFor(res), 'Content-Type': 'application/octet-stream', 'Content-Length': bytes.length });
         res.end(bytes);
+        return;
+      }
+      // A PDF's bytes for the page's own viewer (issue #913), from the session's folder or a question's evidence (only a
+      // file the question lists as one): as a model's, never a type the browser would open in a viewer of its own.
+      const pdf = req.method === 'GET' ? /^\/api\/sessions\/([^/]+)\/pdf$/.exec(url.pathname) : null;
+      const evidencePdf = req.method === 'GET' ? /^\/api\/questions\/(\d+)\/evidence\/(\d+)\/pdf$/.exec(url.pathname) : null;
+      if (pdf || evidencePdf) {
+        const { bytes } = pdf
+          ? await this.opts.manager.readPdf(decodeURIComponent(pdf[1]!), url.searchParams.get('path') ?? '', paneFolder(url))
+          : this.opts.manager.readEvidencePdf(Number(evidencePdf![1]), Number(evidencePdf![2]));
+        res.writeHead(200, { ...this.headersFor(res), 'Content-Type': 'application/octet-stream', 'Content-Length': bytes.length });
+        res.end(bytes);
+        if (!exercised913) {
+          exercised913 = true;
+          exercisedLine("EXERCISED #913 a PDF handed to the page's viewer");
+        }
         return;
       }
       // A video for the page's player (issue #520): the file viewer's rules, then streamed in parts from disk, never held;
