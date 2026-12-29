@@ -128,8 +128,6 @@ let kindDroppedExercised = false;
 let byHandExercised = false;
 /** The EXERCISED line of issue #150, once per run. */
 let subagentGrantExercised = false;
-/** The EXERCISED line of issue #192, once per run. */
-let reviewMergeExercised = false;
 /** A merge by GitHub's CLI (sensitive-suggestions.ts): a Codex manager's is never judged (#606). */
 const MERGE_RE = new RegExp(MERGE_PATTERN);
 /** The stale-tools note for a Codex worker (#606): Codex takes tools only when a thread starts, so a resume can't help. */
@@ -1121,10 +1119,6 @@ export class Session {
     if (command === null) return null;
     // An agent that runs only what it asked (Codex, #604) is told the pinned form, before anything is recorded as allowed.
     if (fixed && command !== input.command) return pinnedOnly(command);
-    if (review && !reviewMergeExercised) {
-      reviewMergeExercised = true;
-      exercisedLine('EXERCISED #192 a merge let through on an Accepted merge review');
-    }
     const how = !hit ? `by accepting review #${review!.id}` : hit.questionId < 0
       ? `in what they typed at ${new Date(typed[-hit.questionId - 1]!.at).toLocaleTimeString()}`
       : `in their answer to question #${hit.questionId}`;
