@@ -119,9 +119,6 @@ let pinnedMergeExercised = false;
 let otherRefusalExercised = false;
 /** The EXERCISED line of issue #146, once per run. */
 let kindDroppedExercised = false;
-/** The EXERCISED lines of issues #311 and #263, once per run. */
-let sensitiveListExercised = false;
-let devShipCheckExercised = false;
 /** The EXERCISED line of Project-Ledung#470, once per run. */
 let byHandExercised = false;
 /** The EXERCISED line of issue #150, once per run. */
@@ -841,10 +838,6 @@ export class Session {
         return formatLog(this.away.log(id, from), this.away.current(), this.userName, this.away.period());
       },
       sensitiveList: () => {
-        if (!sensitiveListExercised) {
-          sensitiveListExercised = true;
-          exercisedLine('EXERCISED #311 a manager read its own sensitive list and dev ship pattern');
-        }
         // What this session is checked with, not the stored settings: it may differ until the next start.
         const { commandPatterns = [], pathPatterns = [], mcpTools = [] } = this.sensitiveRules;
         return JSON.stringify({ sensitive: { commandPatterns, pathPatterns, mcpTools }, devShipCommand: this.devShip }, null, 2);
@@ -1861,10 +1854,6 @@ export class Session {
       : null;
     this.devShipOff = devShipMismatch(text, this.devShip);
     this.devShipChecked?.(this.devShipOff);
-    if (this.devShipOff && !devShipCheckExercised) {
-      devShipCheckExercised = true;
-      exercisedLine("EXERCISED #263 a manager's start found the documented dev ship command does not match the project's pattern");
-    }
   }
 
   /**
