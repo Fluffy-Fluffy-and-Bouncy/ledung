@@ -54,6 +54,7 @@ put('fonts.pdf', fonts(fs.readFileSync(path.join(pdfjs, 'standard_fonts', 'Liber
 put('mixed.pdf', pdf([{ draw: '0 0 1 rg 0 0 842 595 re f\n', size: [842, 595] }, { draw: '1 0 0 rg 0 0 300 300 re f\n', size: [300, 300] },
   // Turned a quarter clockwise: its point (20, 150) is then 150 across and 20 down of 200 by 300.
   { draw: line(20, 150, 20, 'Turned text'), size: [300, 200], rotate: 90 }]));
+put('one.pdf', report(1));
 put('locked.pdf', report(3, 'secret'));
 put('damaged.pdf', Buffer.from('%PDF-1.7\nnothing more of it came through\n'));
 put('renamed.pdf', Buffer.from('PK\x03\x04 a word processor file'));
@@ -70,7 +71,7 @@ fs.writeFileSync(path.join(work, 'data', 'auth-token'), TOKEN, { mode: 0o600 });
 const store = new Store(openDatabase(path.join(work, 'data', 'ledung.db')));
 const manager = refuseRealSignInStores(new SessionManager(parseConfig({ port: PORT, projects: [{ name: 'p', runner: 'local', path: project }] }), store, () => {}));
 store.createSession({ id: 's1', project: 'p', runner: 'local', title: 'Garden report', parentId: null, permissionMode: 'default', role: 'session' });
-const links = ['report', 'pictures', 'fonts', 'mixed', 'long'].map((n) => `docs/${n}.pdf`).concat(REFUSED.map(([f]) => f));
+const links = ['report', 'pictures', 'fonts', 'mixed', 'long', 'one'].map((n) => `docs/${n}.pdf`).concat(REFUSED.map(([f]) => f));
 store.addMessage('s1', 'sdk', { type: 'assistant', parent_tool_use_id: null, message: { content: [{ type: 'text', text: `The report is ready:\n\n${links.map((l) => `- [${l}](${l})`).join('\n')}` }] } });
 // As ask_user takes them: kept first, then checked.
 const m = manager as unknown as { keepContainerFiles(id: string, f: { file: string; as: 'evidence' }[]): Promise<string[]>; management: { evidence(id: string, e: { file: string; caption: string }[]): { kind?: string }[] } };
@@ -82,7 +83,7 @@ const server = new LedungServer({ port: PORT, token: TOKEN, store, manager });
 await server.listen();
 const ORIGIN = `http://127.0.0.1:${PORT}`;
 
-const browser = await chromium.launch({ executablePath: CHROME });
+const browser = await chromium.launch({ executablePath: CHROME, ignoreDefaultArgs: ['--hide-scrollbars'] });
 /** What the policy refused, what went wrong on the page, and every address asked for. */
 const problems: string[] = [];
 const asked: string[] = [];
@@ -277,6 +278,42 @@ async function long(): Promise<void> {
   check(page.workers().length === 0, 'a closed PDF leaves no worker behind', page.workers().length);
 }
 
+/** A box whose scrollbar takes room, and what a closed PDF leaves. */
+async function lasting(): Promise<void> {
+  const page = await open();
+  // A scrollbar that takes room, as on Windows, and every height at which one page just fits or just doesn't.
+  await page.addStyleTag({ content: '::-webkit-scrollbar { width: 15px; height: 15px; }' });
+  await show(page, 'docs/one.pdf');
+  await drawn(page, 1);
+  const bar = await page.locator('.pdf-pages').evaluate((b: any) => b.offsetWidth - b.clientWidth);
+  check(bar === 15, 'the premise: the scrollbar takes room', bar);
+  const restless: number[] = [];
+  const start = await page.evaluate(() => { const g = globalThis as any; const b = g.document.querySelector('.pdf-pages'); return Math.round(g.innerHeight + b.querySelector('.pdf-page').offsetHeight - b.clientHeight); });
+  for (let height = start - 30; height <= start + 50; height += 5) {
+    await page.setViewportSize({ width: 1360, height });
+    await page.waitForTimeout(150);
+    const widths = await page.evaluate(async () => {
+      const g = globalThis as any;
+      const seen = new Set<number>();
+      for (let i = 0; i < 12; i++) { await new Promise((r) => g.requestAnimationFrame(r)); seen.add(g.document.querySelector('.pdf-page').offsetWidth); }
+      return seen.size;
+    });
+    if (widths > 1) restless.push(height);
+  }
+  check(restless.length === 0, 'the page comes to rest at every height, with a scrollbar that takes room', restless);
+  await page.setViewportSize({ width: 1360, height: 820 });
+  await close(page);
+
+  await show(page, 'docs/fonts.pdf');
+  await drawn(page, 1);
+  const own = () => page.evaluate(() => [...(globalThis as any).document.fonts].filter((f: any) => /^g_/.test(f.family)).length);
+  const [opened, workers] = [await own(), page.workers().length];
+  await close(page);
+  await page.waitForTimeout(500);
+  check(opened > 0 && (await own()) === 0, 'a closed PDF takes its fonts with it', { opened, left: await own() });
+  check(workers === 1 && page.workers().length === 0, 'and its worker', { workers, left: page.workers().length });
+}
+
 async function asEvidence(options: object, name: string): Promise<void> {
   const page = await open(options, `#/waiting/q/${question.id}`, 'text=Is the garden report right?');
   const first = page.locator('.ev-pdf').first();
@@ -355,7 +392,7 @@ async function desktopApp(electron: string): Promise<void> {
 }
 
 for (const [what, run] of [
-  ['desktop', desktop], ['long', long], ['question', () => asEvidence({}, 'desktop')], ['question at phone width', () => asEvidence(PHONE, 'phone')], ['phone', phone],
+  ['desktop', desktop], ['long', long], ['lasting', lasting], ['question', () => asEvidence({}, 'desktop')], ['question at phone width', () => asEvidence(PHONE, 'phone')], ['phone', phone],
   ...(process.env.ELECTRON ? [['desktop app', () => desktopApp(process.env.ELECTRON!)] as const] : []),
 ] as [string, () => Promise<void>][]) {
   try {

@@ -43,9 +43,13 @@ export async function showPdf(box: HTMLElement, bytes: Uint8Array<ArrayBuffer>, 
   const worker = new PDFWorker({ port: thread as unknown as null });
   let task: PDFDocumentLoadingTask | null = null;
   const end = () => {
-    void task?.destroy().catch(() => {});
-    worker.destroy();
-    thread.terminate();
+    // pdf.js takes the PDF's fonts out of the page only once its worker has answered, so the worker is ended after that,
+    // or after two seconds if it is stuck.
+    const late = new Promise((r) => setTimeout(r, 2000));
+    void Promise.race([task?.destroy(), late]).catch(() => {}).then(() => {
+      worker.destroy();
+      thread.terminate();
+    });
   };
   try {
     const broken = new Promise<never>((_, refuse) => {
@@ -119,6 +123,8 @@ function lay(
     s.stop?.();
     s.stop = null;
     s.div.replaceChildren();
+    // pdf.js keeps a page's decoded pictures until it is told.
+    s.page?.cleanup();
   };
 
   /** Draws a page at the size it has now; what was drawn stays, stretched, until the new drawing is whole. */

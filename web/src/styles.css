@@ -575,7 +575,8 @@ button.conv svg, .conv-row svg { width: 16px; height: 16px; }
 .pdf-stage { position: relative; height: 70vh; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); overflow: hidden; }
 .pdf-view.fill .pdf-stage { flex: 1; height: auto; min-height: 12rem; }
 .pdf-stage > p { padding: 0 1rem; }
-.pdf-pages { position: absolute; inset: 0; overflow: auto; padding: 8px; }
+/* Always with its scrollbar: one that came and went would change the width the pages are fitted to, over and over. */
+.pdf-pages { position: absolute; inset: 0; overflow: auto scroll; padding: 8px; }
 .pdf-pages:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .pdf-page { position: relative; margin: 0 auto 8px; background: #fff; overflow: hidden; }
 .pdf-page canvas { display: block; width: 100%; height: 100%; }
