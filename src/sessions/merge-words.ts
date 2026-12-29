@@ -39,9 +39,6 @@ function partsOf(q: Answered): RequestModel | null {
   return m.parts > 1 || m.shots ? m : null;
 }
 
-/** Whether the answer to a question that names #pr has parts, and so is read by them (issue #900). */
-export const readByParts = (q: Answered, pr: number): boolean => names(q.question, pr) && partsOf(q) !== null;
-
 /**
  * The ways to say merge that count in an answer of several parts: "Merge", "merge it now", "Merge PR #12", "Squash and
  * merge". An allow-list, as word.ts's and NOTE_AGREES: a list of words that hold back always misses a phrasing ("Skip the
