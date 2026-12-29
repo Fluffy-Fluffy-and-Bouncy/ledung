@@ -128,3 +128,20 @@ test('a typed merge word counts only when typed on this computer; an answer to t
   assert.match(answered.reason, new RegExp(`in their answer to question #${q.id}`));
   assert.equal((await t.hook('gh pr merge 13 -R x/r')).decision, 'ask', 'and still only in the project repository');
 });
+
+// Issue #907: the apostrophe phones type, through the manager's own hook.
+test('"Don\u2019t merge #12" typed to the manager, or answered to its question, is asked; the plain yes runs', async () => {
+  const t = setup();
+  for (const text of ['Don\u2019t merge #12', 'Skip the merge of #12', 'Merge #12 on Monday']) {
+    t.store.addMessage('mgr', 'user', { text, here: true });
+    assert.equal((await t.hook('gh pr merge 12 -R o/r')).decision, 'ask', `typed: ${text}`);
+  }
+  const ask = (answer: string) => {
+    const q = t.session.ask('Merge PR #12?', ['Merge', 'Hold'], null, null, { tier: 'Process' });
+    assert.ok(t.store.answerQuestion(q.id, answer, 'user'));
+  };
+  ask('Don\u2019t merge #12');
+  assert.equal((await t.hook('gh pr merge 12 -R o/r')).decision, 'ask', 'answered');
+  ask('Merge');
+  assert.equal((await t.hook('gh pr merge 12 -R o/r')).decision, 'allow', 'the plain yes');
+});
