@@ -1189,7 +1189,7 @@ export class SessionManager {
     return project && project.managerId === id ? project.config.managerIdleStopMinutes ?? 0 : 0;
   }
 
-  /** A note from Ledung to every manager that has not ended, delivered now (issue #328). */
+  /** A note from Ledung to every manager, delivered now (issues #328 and #333). */
   private tellManagers(text: string): void {
     for (const s of this.store.listSessions()) {
       if (s.role !== 'manager') continue;

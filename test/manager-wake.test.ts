@@ -11,12 +11,13 @@ import os from 'node:os';
 import path from 'node:path';
 import { parseConfig } from '../src/config.ts';
 import { LocalRunner } from '../src/runners/local-runner.ts';
+import { Away } from '../src/sessions/away.ts';
 import { SessionManager, UserError } from '../src/sessions/manager.ts';
 import type { Management } from '../src/sessions/management.ts';
 import { idleReason, waitingDeliveries, type IdleState } from '../src/sessions/idle.ts';
 import { openDatabase } from '../src/store/database.ts';
 import { Store } from '../src/store/store.ts';
-import type { PermissionInfo, SessionInfo } from '../src/shared/protocol.ts';
+import type { AwayKind, PermissionInfo, SessionInfo } from '../src/shared/protocol.ts';
 import { removeTemp } from './temp.ts';
 import { refuseRealSignInStores } from './signin-stores.ts';
 
@@ -123,6 +124,13 @@ function assertWoken(t: ReturnType<typeof asleepManager>, what: string, text: Re
   if (text) assert.ok(t.store.undeliveredInbox('mgr-p').some((i) => text.test(i.text)), `${what}: its note is there for the delivery`);
 }
 
+/** An away period already on, set by an Away that tells no manager. */
+function quietlyAway(store: Store, allow: AwayKind[]) {
+  const away = new Away(store, () => {});
+  away.start('23:59', allow);
+  away.stop();
+}
+
 for (const reason of STOPS) {
   test(`#524: every wake-up kind resumes a manager that ended with "${reason}", then delivers`, async () => {
     const kinds: [string, (t: ReturnType<typeof asleepManager>) => Promise<unknown> | unknown, RegExp | null][] = [
@@ -142,14 +150,17 @@ for (const reason of STOPS) {
         t.store.createQuestion({ sessionId: 'mgr-p', question: 'Review', options: null, addressedTo: 'user', details: { review: { solving: 's', done: 'd' } } as never }).id, 'Accepted.'), null],
       ['a run\'s step', (t) => t.inner.flowRuns.p.tell('mgr-p', 'Your next step: Build.'), /Your next step: Build\./],
       ['an order\'s note (the morning report)', (t) => t.inner.orders.o.tell('mgr-p', 'While you were away: 2 orders done.'), /While you were away/],
-      ['away mode\'s end', (t) => { t.manager.setAway('23:59', ['computerControl']); t.manager.away.end(); }, /./],
+      ['away mode\'s start (#333)', (t) => t.manager.setAway('23:59', ['merge']), /turned on away mode at/],
+      // The period of these was set without telling anyone, so that what wakes the manager is the note named.
+      ['a change of away mode (#333)', (t) => { quietlyAway(t.store, ['merge']); t.manager.setAway('23:59', ['devShip']); }, /changed away mode at .*still away until/],
+      ['away mode\'s end', (t) => { quietlyAway(t.store, ['computerControl']); t.manager.away.end(); }, /is back \(pressed Back/],
       // A board post addressed to its project: the board's own wake (Boards' context), as SessionManager gives it.
       ['a board post to it', (t) => {
         t.manager.attachBoards(() => { throw new Error('no board backend in tests'); });
         return (t.manager as unknown as { boards: { ctx: { wake(id: string): Promise<void> } } }).boards.ctx.wake('mgr-p');
       }, null],
-      // Away mode changed while away so that computer control ends: the note a (re)start of away mode sends (Away.start).
-      ['away mode\'s "computer control ended"', (t) => { t.manager.setAway('23:59', ['computerControl']); t.manager.setAway('23:59', []); }, /./],
+      // Away mode changed while away so that computer control ends.
+      ['away mode\'s "computer control ended"', (t) => { quietlyAway(t.store, ['computerControl']); t.manager.setAway('23:59', []); }, /computer control ended/],
     ];
     for (const [what, wake, text] of kinds) {
       const t = asleepManager(reason);
