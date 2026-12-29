@@ -2,7 +2,7 @@
 // has said yes on the review's page, so the manager's `gh pr merge N` isn't asked about again. An "Accepted." never
 // says what it accepts, so everything is read from what was asked, and anything unclear is asked as before.
 import type { QuestionInfo } from '../shared/protocol.ts';
-import { signsOff } from '../shared/questions.ts';
+import { keepsItsShape, signsOff } from '../shared/questions.ts';
 import { requestModel } from '../shared/requests.ts';
 import { aboutMerge, namedNumbers } from './merge-record.ts';
 import type { OwnRepo } from './sensitive.ts';
@@ -13,8 +13,22 @@ const MOST_OTHERS = 5;
 
 /** A title that asks for the merge of one numbered pull request: "Merge PR #12: …", "Merge #12?". Not "Merge PR #12's plan" or "Merge PR #12, 13 and 14". */
 const TITLE_ASKS = /^\W*merge\s+(?:the\s+)?(?:(?:PR|pull request)\s+#?|#)(\d+)(?=\s*$|\s*[?:]|\s*\(#|\s+[-–—]\s)([\s\S]*)$/i;
-/** What such a title may not go on with: a condition ("Merge PR #12: not before Monday"), or a cleanup, whose merge has a step of its own. */
-const TITLE_HOLDS = /^\W*(?:not|no\b(?!\s+longer)|don['’]?t|never|only|once|when|if|unless|until|after|before|but|or|wait|hold|later)\b|^\W*(?:the\s+)?clean-?\s?up(?:\s+(?:only|of|for|after)\b|\s*[^\w\s]|\s*$)|\bEXERCISED\b/i;
+/**
+ * What no part of such a title may start with, wherever it stands ("Merge PR #12 (#7): the cart, once the check has
+ * passed"): a condition, or a cleanup, whose merge has a step of its own. A part ends at a comma, colon, bracket, dash
+ * or end mark. Not a bare "or", which real titles go on with ("they leave the list, or fold into one line?").
+ */
+const PART_HOLDS = /^\W*(?:not|no\b(?!\s+longer)|don['’]?t|never|only|once|when|if|unless|until|after|before|but|wait|hold|later)\b|^\W*(?:the\s+)?clean-?\s?up(?:\s+(?:only|of|for|after)\b|\s*$)/i;
+/**
+ * What it may not say anywhere: a day, a choice, or something to wait for. Not every "when" or "after": titles tell what
+ * a change does with them ("every manager is told when you go away"), so a condition in other words is not seen.
+ */
+const TITLE_HOLDS = new RegExp([
+  String.raw`\b(?:later|tomorrow|tonight|next week|(?:mon|tues|wednes|thurs|fri|satur|sun)day|EXERCISED)\b`,
+  String.raw`\bor\s+(?:not|wait|hold|close|leave|rework|drop|revert)\b`,
+  String.raw`\b(?:once|when|if|unless|until|after|before)\b[^,;:()]*\b(?:checks?|CI|tests?|pass(?:es|ed)?|green|approv\w+|review(?:s|ed)?|looked|agrees?|says?)\b`,
+].join('|'), 'i');
+const titleHolds = (rest: string) => /^\W*or\b/i.test(rest) || TITLE_HOLDS.test(rest) || rest.split(/[,;:?!.()]|\s[-–—]\s/).some((part) => PART_HOLDS.test(part));
 /** At a run's merge step, a title with one of these, or any other question, may ask for the opposite ("Close PR #12 without merging it"). */
 const STEP_TITLE_TURNS = /merg|clos|revert|abandon|drop|reject|hold|wait|instead|\bnot\b|n['’]t\b|clean-?\s?up|EXERCISED/i;
 /** A run's person step that is the merge's: "Owner: merge?". Not "Owner: play check after the merge". */
@@ -30,8 +44,11 @@ const CHANGES = /^(?:Sign-off: )?Changes needed:/m;
  */
 const NOTE_AGREES = /^(?:ok(?:ay)?|yes|great|good|nice|perfect|fine|lgtm|thanks|thank you|(?:good|nice|great) (?:job|work)|(?:(?:it|this|all) )?(?:looks|looking|works) (?:good|great|fine|well)(?: to me)?|go(?: ahead)?|do it|merge(?: it| this| the PR)?)$/i;
 
-/** A title or text that names the number, however: enough to take a yes back, never to give one. */
-const mentions = (text: string, pr: number) => new RegExp(`(?:#|\\bPRs?\\s+|\\bpull requests?\\s+|pull/)${pr}\\b`, 'i').test(text);
+/** A text that names the number, however ("PR12", a `gh pr merge 12` too): enough to take a yes back, never to give one. */
+const mentions = (text: string, pr: number) =>
+  new RegExp(`(?:#|\\bPRs?[\\s-]*|\\bpull[\\s-]requests?[\\s-]*|pull/|\\bpr\\s+merge\\s(?:[^\\n;&|]*\\s)?)${pr}\\b`, 'i').test(text);
+/** The yes to one of Ledung's own questions about a call or an order: no yes to a merge (issue #822), but no no either. */
+const ALLOWS = /^(?:Allow\b|Keep it\b|(?:ok — )?Confirm order\b)/;
 const headsOf = (q: QuestionInfo) => [q.details?.title ?? q.question, ...(q.details?.refs ?? [])];
 
 /** An "Accepted."'s note in its parts, or null for any other answer. Only these end marks and smileys say nothing: a "?" or 👎 does, and so does any other script. */
@@ -48,7 +65,8 @@ const saysMerge = (part: string, pr: number) => /^merge (?:PR #?|#)(\d+)$/i.exec
  * When the person last said no to merging #pr, or 0; a yes from before that is no yes any more. `forYes`: which yes.
  * One given in words (`words`) is taken back by a sign-off that names #pr, or whose answer does, and says "Changes
  * needed" or holds back. An Accepted (`accepted`) by anything later that names #pr anywhere, the question's whole text
- * and the answer included: a list of holding words would miss "On Monday". Only another sign-off's Accepted that
+ * and the answer included: a list of holding words would miss "On Monday". Ledung's own questions count too: a Deny on
+ * this merge, an order about it dropped. Only another sign-off's Accepted that
  * agrees leaves it be; a yes to a question lets the merge through by itself (mergeAnswered). So does any line in
  * `typed`, what they typed on this computer or the phone, also one that holds back merging and names no number. At
  * worst the merge is asked.
@@ -57,6 +75,7 @@ export function heldBackAt(forYes: 'words' | 'accepted', answers: QuestionInfo[]
   const isNo = (q: QuestionInfo, answer: string) => {
     if (forYes === 'words') return signsOff(q.details) && [...headsOf(q), answer].some((t) => mentions(t, pr)) && (CHANGES.test(answer) || holds(answer));
     if (!mentions(`${q.question}\n${JSON.stringify(q.details)}\n${answer}`, pr)) return false;
+    if (keepsItsShape(q) && ALLOWS.test(answer.trim())) return holds(answer);
     const note = signsOff(q.details) ? acceptedNote(answer) : null;
     return !note || !agrees(note, pr);
   };
@@ -71,7 +90,7 @@ function asksMerge(q: QuestionInfo, pr: number): boolean {
   if (aboutMerge(q, true) !== 'merge') return false;
   const title = d.title ?? '';
   const titled = TITLE_ASKS.exec(title);
-  if (titled) return Number(titled[1]) === pr && !TITLE_HOLDS.test(titled[2]!);
+  if (titled) return Number(titled[1]) === pr && !titleHolds(titled[2]!);
   // Ledung's own late card names no pull request, only the run's ticket: a write-up by its coordinator does.
   return !!d.run?.writeUp && STEP_ASKS.test(d.run.blockTitle.trim()) && !STEP_TITLE_TURNS.test(title) && !/\?\W*$/.test(title);
 }

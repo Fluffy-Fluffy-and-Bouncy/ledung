@@ -1106,8 +1106,8 @@ export class Session {
     const no = heldBackAt('words', signOffs, pr);
     const words = own.filter((q) => !signsOff(q.details) && (q.answeredAt ?? 0) > no);
     const hit = mergeAnswered(input.command, this.sensitiveRules, [...words, ...typed.filter((m) => m.at > no)], this.matchOptions);
-    // An Accepted is a yes until any later no, typed on the phone too.
-    const lastNo = hit ? 0 : heldBackAt('accepted', own, pr, said.map((m) => ({ text: m.data.text as string, at: m.at })));
+    // An Accepted is a yes until any later no: typed on the phone too, and a Deny on Ledung's own question, which `own` leaves out.
+    const lastNo = hit ? 0 : heldBackAt('accepted', answered, pr, said.map((m) => ({ text: m.data.text as string, at: m.at })));
     const reviews = hit ? [] : signOffs.filter((q) => (q.answeredAt ?? 0) > lastNo);
     if (!hit && !reviews.length) return null;
     // The word names a PR of this project: the merge must be in its repository, read from its git remote.

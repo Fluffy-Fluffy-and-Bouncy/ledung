@@ -11,6 +11,8 @@ import { openDatabase } from '../src/store/database.ts';
 import { Store } from '../src/store/store.ts';
 import { Management } from '../src/sessions/management.ts';
 import { Session } from '../src/sessions/session.ts';
+import { DENY, ALLOW_ONCE, refusalQuestion } from '../src/sessions/refusals.ts';
+import { DROP, KEEP } from '../src/shared/orders.ts';
 import { requestAnswer, type AnswerParts } from '../src/shared/requests.ts';
 import type { QuestionInfo, QuestionShot } from '../src/shared/protocol.ts';
 import type { QuestionDetails } from '../src/shared/questions.ts';
@@ -75,8 +77,14 @@ function setup() {
     store.database.prepare('UPDATE questions SET answered_at = ? WHERE id = ?').run(Date.now() - 60_000 + ++n * 10, id);
     return { id, answer: given.answer };
   };
+  /** One of Ledung's own questions, with the answer its button gives. */
+  const own = (question: string, options: string[], details: QuestionDetails, given: string) => {
+    const id = s.ask(question, options, null, null, { tier: 'Process', ...details }).id;
+    assert.ok(store.answerQuestion(id, given, 'user'));
+    store.database.prepare('UPDATE questions SET answered_at = ? WHERE id = ?').run(Date.now() - 60_000 + ++n * 10, id);
+  };
   const events = () => store.listMessages('mgr', { limit: 100 }).filter((m) => m.kind === 'event').map((m) => String(m.data.text));
-  return { store, github, hook, answer, events, done: () => fs.rmSync(folder, { recursive: true, force: true }) };
+  return { store, github, hook, answer, own, events, done: () => fs.rmSync(folder, { recursive: true, force: true }) };
 }
 
 const accept = (note = ''): AnswerParts => ({ signOff: { verdict: 'accept' }, ...(note ? { note } : {}) });
@@ -126,6 +134,11 @@ test('the ways a merge review is written', async () => {
     ['a question mark', { ...MERGE_12, title: 'Merge PR #12?' }],
     ['the number alone, the issue in brackets', { title: 'Merge #12: the cart total (#7)', review }],
     ['the pull request in the title only', { title: 'Merge the pull request #12 - the cart total', review }],
+    // Titles of real merge reviews, with the number changed: what a change does, not a condition.
+    ...['programs on Windows no longer seem to hang after they finish', 'every manager is told when you go away',
+      'a manager can see its own rules, and is warned when its dev ship pattern is out of date',
+      'orders that need nothing from you leave Waiting for you, or fold into one line?',
+      '"Drop it" with a note can no longer let a merge run?'].map((t): [string, QuestionDetails] => [t, { ...MERGE_12, title: `Merge PR #12: ${t}` }]),
     ['a title about cleanups', { ...MERGE_12, title: 'Merge PR #12: cleanup merges are checked and logged' }],
     ['pull request, no #', { title: 'Merge pull request 12: the cart', review }],
     ['a sign-off without a review\'s sections', { title: 'Merge PR #12?', signOff: true }],
@@ -156,13 +169,20 @@ test('a review that asks for something else, or not for exactly that one PR, unl
     ['a list of PRs', { title: 'Merge PR #12, 13 and 14?', review }],
     ['a condition in the title', { ...MERGE_12, title: 'Merge PR #12, once the play check has passed?' }],
     ['a condition after the colon', { ...MERGE_12, title: 'Merge PR #12: not before Monday' }],
+    ...['(#7): not before Monday', '(#7), once the play check has passed?', '(#7) after the play check', '(#7): cleanup only',
+      ': the cart total, once the play check has passed', ': the cart total (not before Monday)', ': now or on Monday?',
+      ': the cart total once the play check has passed', '? Or close it', ': the cart total - not yet', ': the cart total, or rework it?',
+    ].map((t): [string, QuestionDetails] => [t, { ...MERGE_12, title: `Merge PR #12${t.startsWith('(') ? ' ' : ''}${t}` }]),
+    ['another repository later in the title', { ...MERGE_12, title: 'Merge PR #12: the fix for other/thing' }],
+    ['another repository alone in the refs', { ...MERGE_12, refs: ['PR #12', 'other/thing'] }],
+    ['words joined by a slash', { ...MERGE_12, title: 'Merge PR #12: the on/off switch' }],
     ['another repository in brackets', { ...MERGE_12, title: 'Merge PR #12 (agent-workflow): cart' }],
     ['a merge of a cleanup', { ...MERGE_12, title: 'Merge PR #12: cleanup only, for #7' }],
     ['the opposite at a run\'s merge step', { title: 'Close PR #12 without merging it?', refs: ['PR #12'], review, run: STEP }],
     ['a question at a run\'s merge step', { title: 'Leave PR #12 open for now?', refs: ['PR #12'], review, run: STEP }],
     ['a hold at a run\'s merge step', { title: 'Don\'t merge PR #12 yet: rework it first', refs: ['PR #12'], review, run: STEP }],
     ['the PR in the text only', { title: 'Merge the cart fix?', review: { solving: 'x', done: 'PR #12' } }],
-    ['Ledung\'s own late card', { title: 'Ledung\'s own card: Owner: merge?, PR #12', refs: ['#7'], review, run: { ...STEP, writeUp: undefined } }],
+    ['Ledung\'s own late card, by nothing but who wrote it', { title: 'The cart total is right again', refs: ['#7', 'PR #12'], review, run: { ...STEP, writeUp: undefined } }],
     ['a review as context only, with no sign-off', { ...MERGE_12, signOff: false, options: [{ key: 'a', text: '**Blue**' }, { key: 'b', text: '**Red**' }] }],
   ];
   for (const [name, details] of cases) {
@@ -196,6 +216,14 @@ test('any later no takes an Accepted back, and a later Changes needed any earlie
   type T = ReturnType<typeof setup>;
   const typed = (text: string, here: boolean) => (t: T) => { t.store.addMessage('mgr', 'user', { text, ...(here ? { here } : {}) }); };
   const pick = (key: string) => (t: T) => { t.answer(ask, { decisions: [{ key: '', pick: key }] }); };
+  /** A yes typed on this computer, an hour before anything answered here. */
+  const typedYes = (t: T) => { typed('merge #12', true)(t); t.store.database.prepare("UPDATE messages SET at = at - 3600000 WHERE kind = 'user'").run(); };
+  /** Ledung's own question about a call it held or auto mode refused, answered by the person. */
+  const asked = (command: string, answer: string, held?: 'prompt') => (t: T) => {
+    const q = refusalQuestion({ toolName: 'Bash', input: { command }, reason: 'x', toolUseId: 't1', ...(held ? { held } : {}) }, { title: 'Manager: p', project: 'p' }, 'Process');
+    t.own(q.question, q.options, q.details, answer);
+  };
+  const order = (answer: string) => (t: T) => { t.own('Order #3 was not done: keep it?', [KEEP, DROP], { title: 'Keep the order?', order: { orderId: 3 } }, answer); };
   const accepted = (t: T) => { t.answer(MERGE_12, accept()); };
   const cases: [string, (t: T) => void, (t: T) => void, 'allow' | 'ask'][] = [
     ['typed', accepted, typed("don't merge #12 yet", true), 'ask'],
@@ -211,6 +239,19 @@ test('any later no takes an Accepted back, and a later Changes needed any earlie
     ['another PR\'s review, no word on this one', accepted, (t) => { t.answer({ title: 'The search page', refs: ['PR #13'], review }, changes('too slow')); }, 'allow'],
     ['a newer play check, "Merge it on Monday"', accepted, (t) => { t.answer({ ...REVIEW_12, title: 'Play check of PR #12' }, accept('Merge it on Monday')); }, 'ask'],
     ['a newer review that spells pull request', accepted, (t) => { t.answer({ title: 'Merge pull request 12: the cart', refs: ['#7'], review }, changes('broken')); }, 'ask'],
+    ['typed as PR12', accepted, typed('PR12 is broken, fix it first', true), 'ask'],
+    ['typed as PR-12', accepted, typed('PR-12 is broken', true), 'ask'],
+    ['a typed line about PR 120', accepted, typed('PR120 is broken', true), 'allow'],
+    ['Deny on this merge, held', accepted, asked(MERGE, DENY, 'prompt'), 'ask'],
+    ['Deny on this merge, refused by auto mode', accepted, asked(MERGE, DENY), 'ask'],
+    ['Deny on this merge, its options first', accepted, asked('gh pr merge --squash -R o/r 12', DENY), 'ask'],
+    ['Deny on another merge', accepted, asked('gh pr merge 13 -R o/r', DENY), 'allow'],
+    ['Allow once on this merge', accepted, asked(MERGE, ALLOW_ONCE, 'prompt'), 'allow'],
+    ['an order dropped with a word on this PR', accepted, order(`${DROP}\n\nNote: PR #12 is broken`), 'ask'],
+    ['an order kept with a word on this PR', accepted, order(`${KEEP}\n\nNote: PR #12 is fine`), 'allow'],
+    ['a typed yes alone', typedYes, () => {}, 'allow'],
+    ['Changes needed after a typed yes', typedYes, (t) => { t.answer(MERGE_12, changes('total is wrong')); }, 'ask'],
+    ['a note that holds back, after a question\'s yes', pick('a'), (t) => { t.answer({ ...REVIEW_12, title: 'Play check of PR #12' }, accept('but do not merge it yet')); }, 'ask'],
     ['a newer question', accepted, pick('b'), 'ask'],
     ['a newer review whose title has a slash, the PR in no ref', accepted, (t) => { t.answer({ title: 'Merge PR #12: the on/off switch', refs: ['#7'], review }, changes('broken')); }, 'ask'],
     ['the same, Accepted with a condition', accepted, (t) => { t.answer({ title: 'Merge PR #12: the on/off switch', refs: ['#7'], review }, accept('after the play check')); }, 'ask'],
