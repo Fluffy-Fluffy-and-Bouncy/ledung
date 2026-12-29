@@ -17,8 +17,6 @@ import { exercisedLine } from '../platform/exercised.ts';
 let unnamedHeldExercised = false;
 /** The EXERCISED line of issue #149, once per run. */
 let pinnedRecordExercised = false;
-/** The EXERCISED line of issue #264, once per run. */
-let notShipExercised = false;
 
 const KEY = 'away';
 /** How long a floor check may take (ask-martin's gate uses the same). */
@@ -434,10 +432,6 @@ export async function decide(a: AwayInfo, userName: string, command: string, dev
   const held = (reason: string, extra: Partial<AwayDecision> = {}): AwayDecision =>
     ({ kind: p.kind, allowed: false, reason: `held for ${userName}: ${reason}`, pr: null, repo: null, floors: [], ...extra });
   if (p.kind === 'other') {
-    if (p.notShip && a.allow.includes('devShip') && !notShipExercised) {
-      notShipExercised = true;
-      exercisedLine("EXERCISED #264 an away hold said the command is not the project's dev ship command, with the pattern");
-    }
     if (p.shipLike) {
       return held(a.allow.includes('devShip') ? `${userName} is away, and this is not a dev ship away mode lets through: ${p.why}` : `${userName} is away and did not allow dev ship`);
     }
