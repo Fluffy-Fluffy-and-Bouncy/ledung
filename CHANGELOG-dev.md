@@ -9,6 +9,9 @@ together, are in [CHANGELOG.md](CHANGELOG.md). Online: https://projectledung.com
 ([docs/changes/README.md](docs/changes/README.md)); `npm run publish:dev` and `npm run publish:public` fold them in
 here under the version they publish, and push the result to main.
 
+## v8.21 — 2026-12-29 14:00 CET
+- A session's manager gets one message when the checks of the session's pull request finish: "PR #7: checks passed", or "checks failed" with their names. The session gets it too if it is waiting, so nobody has to watch CI (#39)
+
 ## v8.20 — 2026-12-29 11:20 CET
 - A manager can read the `EXERCISED` lines of the issues it names (`exercised_lines`), so a play check no longer needs your approval; the rest of Ledung's data folder stays closed to it. (#221)
 - On a Mac, a Mistral Vibe session does not start where a `.git` file, a `commondir` file or a link leads to a folder that isn't the project's, and says which one. One case is left, as on Windows, git data that still names a folder it no longer belongs to: the README says how to put each right. (Fluffy-Fluffy-and-Bouncy/Project-Ledung#508)
