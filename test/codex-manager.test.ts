@@ -32,7 +32,7 @@ import { shownPercent } from '../src/shared/usage-stop-text.ts';
 import { removeTemp } from './temp.ts';
 import { spawnSync } from 'node:child_process';
 import { codexHookEntry } from '../src/platform/paths.ts';
-import { HOOK_FAILED_DENY, HOOK_STATE_VAR, hookCommand, hookLauncher, takeHeld, writeHookLauncher } from '../src/providers/codex-hook.ts';
+import { HOOK_FAILED_DENY, HOOK_STATE_VAR, hookCommand, hookLauncher, hookVerdict, takeHeld, writeHookLauncher } from '../src/providers/codex-hook.ts';
 import { codexHookRuns, codexHookTrust } from '../src/runners/codex-job.ts';
 import { WAIT_MS } from './limits.ts';
 
@@ -597,6 +597,53 @@ test("a Codex manager's hook-held command while away is away mode's: a held one 
     c.codexSays(hookBlocked);
     await waitUntil(() => t.refusals('cm-away').length === 1);
     assert.equal(t.refusals('cm-away')[0]!.details!.refusal!.held, 'away');
+  } finally {
+    t.away.stop();
+  }
+});
+
+test("#213: a Codex session's hook holds merge-cleanup only while the person is away, from the away time in its state file", async () => {
+  const t = setup();
+  const session = t.make('cm-cleanup');
+  const c = await connect(session);
+  const env = c.extra.hook!.env;
+  const cleanup = 'python /srv/agent-workflow/tools/lead/merge-cleanup 211 -R o/r';
+  assert.equal(runHook(env, cleanup), null, 'here: it runs');
+  t.away.start(later(), []);
+  try {
+    session.awayChanged();
+    assert.equal(runHook(env, cleanup)?.permissionDecision, 'deny');
+    c.codexSays(hookBlocked);
+    await waitUntil(() => t.refusals('cm-cleanup').length === 1);
+    assert.match(t.refusals('cm-cleanup')[0]!.details!.refusal!.reason, /did not allow merge/);
+    assert.deepEqual(t.away.log('cm-cleanup').records.map((r) => [r.kind, r.allowed]), [['merge', false]]);
+    t.away.end();
+    session.awayChanged();
+    assert.equal(runHook(env, cleanup), null, 'after Back: it runs');
+    // An away time that ran out with nobody to write the file again (Ledung not running) holds nothing either.
+    const verdict = (awayUntil: number) => hookVerdict({ rules: {}, allowed: [], heldMessage: 'held', awayUntil }, { tool_name: 'Bash', tool_input: { command: cleanup } }, 1000);
+    assert.equal(verdict(1001)?.held, 'held');
+    assert.equal(verdict(999), null, 'the away time has passed');
+  } finally {
+    t.away.stop();
+  }
+});
+
+test("#213: a Codex manager's merge-cleanup whose floors pass is let past the hook as it was sent, and its retry runs", async () => {
+  const t = setup({ gh: () => JSON.stringify({ state: 'OPEN', mergeable: 'MERGEABLE', statusCheckRollup: [], url: 'https://github.com/o/r/pull/211', headRefOid: 'a'.repeat(40) }) });
+  const session = t.make('cm-cleanup-ok');
+  const c = await connect(session);
+  const env = c.extra.hook!.env;
+  const cleanup = 'python /srv/agent-workflow/tools/lead/merge-cleanup 211 -R o/r';
+  t.away.start(later(), ['merge']);
+  try {
+    session.awayChanged();
+    assert.equal(runHook(env, cleanup, 'exec-m1')?.permissionDecision, 'deny', 'premise: held before it runs');
+    c.codexSays(hookBlocked);
+    await waitUntil(() => t.store.undeliveredInbox('cm-cleanup-ok').some((i) => i.text.includes('now allowed by away mode. Run it again')));
+    assert.equal(runHook(env, cleanup, 'exec-m2'), null, 'the retry passes');
+    assert.equal(t.refusals('cm-cleanup-ok').length, 0, 'no question');
+    assert.deepEqual(t.away.log('cm-cleanup-ok').records.map((r) => [r.kind, r.pr, r.allowed, r.command]), [['merge', 211, true, cleanup]]);
   } finally {
     t.away.stop();
   }

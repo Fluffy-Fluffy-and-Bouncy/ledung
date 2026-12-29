@@ -39,7 +39,7 @@ import {
   buildDelivery, CLEAR_NOTE_SOURCE, COMPACT_ALERT_MINUTES, compactCommand, compactRequester, isClear, isCompact, isRestart, parseClear, promptContextLine,
   newProjectMode, type CompactOutcome, type Management, type ShotInput,
 } from './management.ts';
-import { matchSensitive, mergeAnswered, pinMergeRepo, routePermission, sensitiveHookOutput, type MatchOptions, type SensitiveRules } from './sensitive.ts';
+import { matchSensitive, mergeAnswered, pinMergeRepo, routePermission, runsMergeCleanup, sensitiveHookOutput, type MatchOptions, type SensitiveRules } from './sensitive.ts';
 import { promptTimeLine } from './elapsed.ts';
 import { settingsAction, wordsFor, type Word } from './word.ts';
 import { promptAwayLine, classify, CLASSIFIER_REFUSED, decide as awayDecide, KIND_NAMES, mergeWithoutReview, FLOOR_TIMEOUT_MS, formatLog, orderedMergeFloors, type Away, type AwayDecision, type Floor, type ViewPr } from './away.ts';
@@ -1083,7 +1083,7 @@ export class Session {
     const typed = this.store.userMessagesSince(this.id, since)
       .filter((m) => !m.data.from && m.data.here === true && typeof m.data.text === 'string')
       .map((m, k) => ({ id: -(k + 1), question: m.data.text as string, answer: m.data.text as string, answeredBy: 'user', typed: true, at: m.at }));
-    const hit = mergeAnswered(input.command, this.sensitiveRules, [...own, ...typed]);
+    const hit = mergeAnswered(input.command, this.sensitiveRules, [...own, ...typed], this.matchOptions);
     if (!hit || subagentCall(agentId, 'merge on an answer')) return null;
     // The word names a PR of this project: the merge must be in its repository, read from its git remote.
     const state = await Promise.resolve(this.runner.gitState?.()).catch(() => null);
@@ -1205,9 +1205,9 @@ export class Session {
     return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'allow', permissionDecisionReason: `Allowed by Ledung: ${why}.` } };
   }
 
-  /** How this session's calls meet the sensitive check: an agent such as Codex calls its PowerShell commands Bash too (issue #813). */
+  /** How this session's calls meet the sensitive check: an agent such as Codex calls its PowerShell commands Bash too (issue #813); while the person is away merge-cleanup is a merge (issue #213). */
   private get matchOptions(): MatchOptions {
-    return { unknownShell: !this.can.namesShell };
+    return { unknownShell: !this.can.namesShell, awayMerge: !!this.away?.current() };
   }
 
   /** The rule a settings change's prompt shows, as onPermission gives it: the project's sensitive list, else what it loosens. */
@@ -1326,8 +1326,9 @@ export class Session {
     this.keepAwayDecision(toolUseId, decision);
     this.record('event', { text: decision.reason });
     this.allowedBy.away(toolUseId, decision.reason);
-    // What runs is the merge pinned to the PR read and its head (issues #143, #144), not the command as sent.
-    if (!pinnedMergeExercised) {
+    // What runs is the merge pinned to the PR read and its head (issues #143, #144), not the command as sent; merge-cleanup
+    // runs as sent (issue #213).
+    if (decision.command && !pinnedMergeExercised) {
       pinnedMergeExercised = true;
       exercisedLine('EXERCISED #143 an away merge run pinned to the PR its floors were read for, at that head (#144)');
     }
@@ -3495,8 +3496,9 @@ export class Session {
     for (const [command, until] of this.hookAllowed) if (until <= now) this.hookAllowed.delete(command);
     writeHookState(this.hookStateFile(), {
       rules: this.sensitiveRules,
+      awayUntil: this.away?.current()?.until ?? 0,
       allowed: [...this.hookAllowed].map(([command, until]) => ({ command, until })),
-      heldMessage: `Ledung held this command before it ran: it is on the project's sensitive list, so only ${this.userName} can allow it. `
+      heldMessage: `Ledung held this command before it ran: it is on the project's sensitive list${this.away?.current() ? `, or merges while ${this.userName} is away` : ''}, so only ${this.userName} can allow it. `
         + `Ledung asks for it and tells you the answer as a message; don't run it another way meanwhile.`,
       ...(this.acp ? { dataFolder: { dir: userDataDir(), home: os.homedir() }, ...(this.acpWrites ? { writes: this.acpWrites } : {}) } : {}),
     });
@@ -3534,6 +3536,11 @@ export class Session {
       }
       return;
     }
+  }
+
+  /** Away mode was set, changed or ended: the hook reads until when merge-cleanup is a merge (issue #213). */
+  awayChanged(): void {
+    if (this.hookStateGiven) this.setSensitive(this.sensitiveRules);
   }
 
   /** Lets exactly this command past the hook for HOOK_ALLOW_MS, and its one approval to run outside the sandbox. */
@@ -3590,7 +3597,7 @@ export class Session {
       choices: { session: false, denyEndsTurn: false },
     };
     const manager = this.store.getSession(this.id)?.role === 'manager';
-    this.record('event', { text: `Ledung's check held \`${h.command}\` before ${agentName(this.provider)} ran it: it is on the project's sensitive list.` });
+    this.record('event', { text: `Ledung's check held \`${h.command}\` before ${agentName(this.provider)} ran it: it is ${this.matchOptions.awayMerge && runsMergeCleanup(h.command) ? `a merge, and ${this.userName} is away` : "on the project's sensitive list"}.` });
     console.log(`Ledung's hook held a command of ${agentName(this.provider)} ${manager ? 'manager' : 'session'} ${this.id}: ${judgedCall('Bash', input)}`);
     // The person already allowed it once, and the answer waits for the manager's turn to end (issue #655): a retry made
     // before the answer reached it (Codex 0.175 and 0.177 both) is held, but asks no second question and keeps the

@@ -433,7 +433,12 @@ export class SessionManager {
     // When an away period ends, its orders that are not done ask whether they stay (issue #105).
     // The name is read when used, so one given in the setup reaches them at once (code review, finding 3).
     const self = this;
-    this.away = new Away(store, publish, { get userName() { return self.config.userName; }, notify: (text) => this.tellManagers(text), onEnded: (since, end) => void this.orders.settleAway(since, end) });
+    // Another agent's hook (Codex) reads the away time from its session's file, written again at each change (issue #213).
+    const awayPublish = (event: ServerEvent) => {
+      for (const s of this.live.values()) if (!isDefaultAgent(s.info.provider)) s.awayChanged();
+      publish(event);
+    };
+    this.away = new Away(store, awayPublish, { get userName() { return self.config.userName; }, notify: (text) => this.tellManagers(text), onEnded: (since, end) => void this.orders.settleAway(since, end) });
     this.orders = new Orders({
       // Through this.publish, so its questions get their Waiting for you lines (issue #350).
       store, get userName() { return self.config.userName; }, publish: this.publish,
