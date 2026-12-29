@@ -9,6 +9,9 @@ together, are in [CHANGELOG.md](CHANGELOG.md). Online: https://projectledung.com
 ([docs/changes/README.md](docs/changes/README.md)); `npm run publish:dev` and `npm run publish:public` fold them in
 here under the version they publish, and push the result to main.
 
+## v8.25 — 2026-12-29 19:06 CET
+- "Don’t merge #45" with the curly apostrophe phones type, "Skip the merge of #45" and "Merge #45 on Monday" no longer let that merge run: in a message to a manager or the answer to a single question, only a plain yes such as "merge #45" or "Merge" does, and anything else is asked (#907)
+
 ## v8.24 — 2026-12-29 16:17 CET
 - On a request with several decisions or screenshots, only what you pick or write yourself can say yes to a merge, never a title or file name around it: "Not until Monday" under "Merge PR #12?" no longer lets the merge run (#900)
 
