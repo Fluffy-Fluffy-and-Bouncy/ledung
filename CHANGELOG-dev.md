@@ -9,6 +9,9 @@ together, are in [CHANGELOG.md](CHANGELOG.md). Online: https://projectledung.com
 ([docs/changes/README.md](docs/changes/README.md)); `npm run publish:dev` and `npm run publish:public` fold them in
 here under the version they publish, and push the result to main.
 
+## v8.28 — 2026-12-29 22:35 CET
+- PDF files open beside the chat and on a question or review: scroll, zoom, select and copy text, on a phone too; up to 50 MB (#913)
+
 ## v8.27 — 2026-12-29 21:50 CET
 - When away mode merges the pull request a workflow run's review asks you for, the run goes on by itself, its history says "Merged away, nobody was asked", and the review leaves Waiting for you (#210)
 - A run's history marks a person's step that a session reported, with no answer from you to it in Ledung, as the session's own report (#210)
