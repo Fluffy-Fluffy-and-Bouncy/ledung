@@ -34,8 +34,9 @@ export interface RunStep {
    */
   check?: { name: string; result: 'passed' | 'unchecked' | 'anyway' };
   /**
-   * A person's step a session reported while Ledung had no answer from the person (issue #210): the session's own
-   * report, so its word is never read as the person's.
+   * A person's step a session reported while Ledung had no answer from the person to it (issue #210): the session's own
+   * report, so its word is never read as the person's. They may have said it elsewhere: typed in the chat, or to a
+   * question that wasn't the step's (in a fork's branch no other can be asked).
    */
   unanswered?: true;
 }

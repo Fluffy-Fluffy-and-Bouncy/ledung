@@ -574,7 +574,7 @@ export class FlowRuns {
         counts.length ? `Counts: ${counts.join('; ')}.` : '',
         sessions.length ? `Sessions: ${sessions.join('; ')}.` : '',
         earlier.length ? `Earlier rounds' sessions: ${earlier.join('; ')}${helper ? '.' : '; read_session reads one, send_message resumes it.'}` : '',
-        run.history.length ? `History:\n${run.history.map((h) => `- ${new Date(h.at).toISOString().slice(0, 16).replace('T', ' ')} ${titleOf(run, h.block)}${h.branch ? ` ("${h.branch}" branch)` : ''}: "${h.word}"${h.n > 1 ? ` (${ordinal(h.n)} time)` : ''} by ${h.by}${h.unanswered ? `, its own report (${this.p.userName} had not answered)` : ''} → ${h.to === null ? 'end' : titleOf(run, h.to)}`).join('\n')}` : 'No steps yet.',
+        run.history.length ? `History:\n${run.history.map((h) => `- ${new Date(h.at).toISOString().slice(0, 16).replace('T', ' ')} ${titleOf(run, h.block)}${h.branch ? ` ("${h.branch}" branch)` : ''}: "${h.word}"${h.n > 1 ? ` (${ordinal(h.n)} time)` : ''} by ${h.by}${h.unanswered ? `, its own report (Ledung has no answer from ${this.p.userName} to this step)` : ''} → ${h.to === null ? 'end' : titleOf(run, h.to)}`).join('\n')}` : 'No steps yet.',
       ].filter(Boolean).join('\n');
     }
     const runs = this.p.runs.list(project, { limit: STATUS_LISTED });
@@ -723,7 +723,7 @@ export class FlowRuns {
       : `${by} reported "${said}" for "${block.title}" of ${run.id} instead of waiting for your answer, and the run went on; its history on the workflow page says so.`);
     this.p.blockLeft?.(run.project, run.id, block.id, `No longer needed: "${block.title}" of ${run.id} ended ("${said}").`);
     const counted = decision.kind === 'move' && decision.outcome.times && !from.away ? ` (its ${ordinal(decision.n)} time)` : '';
-    const own = unanswered ? `, marked in its history as your own report, as ${this.p.userName} had not answered` : '';
+    const own = unanswered ? `, marked in its history as your own report, as Ledung has no answer from ${this.p.userName} to this step` : '';
     const handoff = this.handoff(run, flow, block, note);
     if (decision.kind === 'end') {
       // A branch that ends the flow ends the whole run, its other branches with it (#193).
@@ -1569,10 +1569,13 @@ export class FlowRuns {
       await this.one(project, async () => {
         const run = this.p.runs.get(found.id)!;
         // Answered meanwhile, though its step may still wait in this queue; or the run moved.
-        if (run.question !== q.id || this.p.question!(q.id)?.status !== 'open') return;
+        const settled = () => run.question !== q.id || this.p.question!(q.id)?.status !== 'open';
+        if (settled()) return;
         const head = `Ledung: PR #${pr} was merged in away mode, which review #${q.id} of ${runLabel(run)} asked ${this.p.userName} for.`;
         try {
           const flows = await this.flowsOf(project);
+          // Again after the wait: from here to the withdrawal nothing waits, so no answer can come in between.
+          if (settled()) return;
           const flow = this.flowOf(flows, run);
           const block = flow.blocks.find((b) => b.id === run.at);
           const word = block && answerWord(block, ACCEPTED);

@@ -67,9 +67,9 @@ async function setup(opts: { provider?: 'claude' | 'codex'; flow?: object } = {}
     runner: {
       cwd: folder, currentBranch: async () => null, skillFiles: async () => [],
       gitState: async () => ({ head: 'main', config: 'remote.origin.url https://github.com/o/r.git', refs: '' }),
-      pullRequestView: async (pr: number) => {
+      pullRequestView: async (pr: number, repo: string) => {
         github.reads++;
-        return { json: JSON.stringify({ state: github.merged.has(pr) ? 'MERGED' : 'OPEN', mergeable: 'MERGEABLE', statusCheckRollup: [], url: `https://github.com/o/r/pull/${pr}`, headRefOid: HEAD }) };
+        return { json: JSON.stringify({ state: github.merged.has(pr) ? 'MERGED' : 'OPEN', mergeable: 'MERGEABLE', statusCheckRollup: [], url: `https://github.com/${repo.replace(/^https:.*/, 'o/r')}/pull/${pr}`, headRefOid: HEAD }) };
       },
       ghApi: async (args: string[]) => {
         const n = Number(/\/issues\/(\d+)$/.exec(args[0]!)?.[1]);
@@ -79,11 +79,11 @@ async function setup(opts: { provider?: 'claude' | 'codex'; flow?: object } = {}
   } as never);
   // Running, as far as the manager can tell, and its inbox left for the test to read: nothing is ever resumed.
   (manager as unknown as { live: Map<string, unknown> }).live.set('mgr', { deliver: () => {}, awayChanged: () => {}, info: store.getSession('mgr') });
-  const s = session as unknown as { q: unknown; input: unknown; awayMerges: AwayMerges; onMessage(m: unknown): void };
+  const s = session as unknown as { q: unknown; input: unknown; awayMerges?: AwayMerges; onMessage(m: unknown): void };
   s.q = {};
   s.input = { push: () => {} };
   // Seconds between the looks at GitHub, shortened.
-  s.awayMerges.waits = [0, 0.05, 0.05];
+  if (s.awayMerges) s.awayMerges.waits = [0, 0.05, 0.05];
   const hooks = async (name: 'PreToolUse' | 'PostToolUse' | 'PostToolUseFailure') =>
     (await session.claudeOptions({ onLine: () => {}, onStderr: () => {} })).hooks![name]![0]!.hooks[0]! as unknown as Hook;
   const signal = { signal: new AbortController().signal };
@@ -214,6 +214,44 @@ test("#210: the person's answer that comes while the away merge runs moves the r
   } finally { t.done(); }
 });
 
+test("#210: an answer that comes while Ledung reads the flow for the move still wins", async () => {
+  const t = await setup();
+  try {
+    const id = await t.atReview('Merge PR #12: the cart total');
+    t.manager.away.start(later(), ['merge']);
+    const ports = (t.runs as unknown as { p: { flows(p: string): Promise<unknown> } }).p;
+    const read = ports.flows;
+    let answered: Promise<unknown> | null = null;
+    // The next read of the flow is the away merge's: the answer is stored during it.
+    ports.flows = async (p) => {
+      ports.flows = read;
+      const flows = await read(p);
+      answered = t.manager.answerQuestion(id, 'Changes needed: rounding');
+      return flows;
+    };
+    await t.bash(MERGE, { merges: 12 });
+    assert.ok(answered, 'premise: the answer came during the move');
+    await answered;
+    assert.deepEqual(t.get().history.map((h) => h.word), ['PR opened', 'Changes needed']);
+    assert.equal(t.store.getQuestion(id)!.status, 'answered');
+  } finally { t.done(); }
+});
+
+test("#210: another repository's pull request of the same number moves nothing", async () => {
+  const t = await setup();
+  try {
+    const id = await t.atReview('Merge PR #12: the cart total');
+    t.manager.away.start(later(), ['merge']);
+    assert.equal(await t.bash('gh pr merge 12 -R other/repo --merge', { merges: 12 }), 'allow');
+    assert.equal(t.get().at, 'owner-merge');
+    assert.equal(t.store.getQuestion(id)!.status, 'open');
+    // The same number in the project's own repository does.
+    t.github.merged.clear();
+    assert.equal(await t.bash(MERGE, { merges: 12 }), 'allow');
+    assert.equal(t.get().at, 'merge');
+  } finally { t.done(); }
+});
+
 test('#210: a review that asks for something else, or for the merge on a condition, stays the person\'s after an away merge', async () => {
   for (const [title, refs] of [['Merge PR #12: not before Monday', ['PR #12']], ['Merge PR #12: the cart total', ['other/repo#12']], ['Close PR #12 without merging it', ['PR #12']]] as const) {
     const t = await setup();
@@ -246,10 +284,10 @@ test("#210: a manager reporting a person's step the person has not answered is m
   try {
     const id = await t.atReview('Merge PR #12: the cart total');
     const said = await t.runs.step('mgr', { run: 'run-1', outcome: 'Accepted' });
-    assert.match(said, /^Recorded "Accepted" for "Owner: merge\?", marked in its history as your own report, as Ada had not answered: /);
+    assert.match(said, /^Recorded "Accepted" for "Owner: merge\?", marked in its history as your own report, as Ledung has no answer from Ada to this step: /);
     assert.deepEqual(t.get().history.map((h) => h.unanswered), [undefined, true]);
     assert.equal(t.store.getQuestion(id)!.status, 'withdrawn');
-    assert.match(await t.runs.status('mgr', 'run-1'), /"Accepted" by manager "Manager: shop", its own report \(Ada had not answered\) → Merge/);
+    assert.match(await t.runs.status('mgr', 'run-1'), /"Accepted" by manager "Manager: shop", its own report \(Ledung has no answer from Ada to this step\) → Merge/);
     // Answered in words that are none of the outcomes, which the manager then reads and reports.
     const second = await t.atReview('Merge PR #12: the cart total', 'run-2');
     t.store.answerQuestion(second, 'Ask Bo first, then go on.', 'user');
