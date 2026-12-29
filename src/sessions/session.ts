@@ -99,7 +99,7 @@ import { conversationBefore } from './earlier.ts';
 import { attachSources, type SourceContext } from './sources.ts';
 import type { SessionRole, ShellBlock } from '../shared/protocol.ts';
 import { CHATS, effortLevel, MODEL_CHOICES, type EffortLevel } from '../shared/protocol.ts';
-import { exercisedLine } from '../platform/exercised.ts';
+import { exercisedLine, exercisedReport } from '../platform/exercised.ts';
 import { CARRY_SCAN, carryText, personsLastWords } from './clear-carry.ts';
 import { allowedCallText, alwaysOffer, askedMessage, callText, classifierReason, closeRefusalQuestions, declinedMessage, guardedWrite, heldMessage, MANAGER_DECLINED_TOOLS, ONCE_ACTION, ONCE_GRANT_MS, onceGrant, refusalOf, refusalQuestion, SANDBOX_NETWORK, sameCall, saysBlocked } from './refusals.ts';
 import { canonical, orderNote, type Orders } from './orders.ts';
@@ -847,6 +847,8 @@ export class Session {
         const { commandPatterns = [], pathPatterns = [], mcpTools = [] } = this.sensitiveRules;
         return JSON.stringify({ sensitive: { commandPatterns, pathPatterns, mcpTools }, devShipCommand: this.devShip }, null, 2);
       },
+      // Ledung reads the file itself: the session stays refused the data folder (#104, boundary.ts).
+      exercisedLines: (issues) => exercisedReport(issues),
       listProjects: (computer) => m.listProjectsOn(id, computer),
       addProject: (args) => m.addProject(id, args),
       createProject: (args) => m.createProject(id, args),

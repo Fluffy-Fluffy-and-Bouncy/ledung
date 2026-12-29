@@ -432,7 +432,7 @@ export class SessionManager {
     // The config file's accounts, then the note in every sign-in folder, also those added in the page (issue #425).
     this.accountsFromConfig();
     for (const a of this.accounts.list()) if (!config.claudeAccounts[a.name]) this.accounts.writeAbout(a.name);
-    // When computer control or away mode ends, every manager hears it at once, an idle one too (issue #328).
+    // When away mode starts, changes or ends, every manager hears it at once, an idle one too (issues #328 and #333).
     // When an away period ends, its orders that are not done ask whether they stay (issue #105).
     // The name is read when used, so one given in the setup reaches them at once (code review, finding 3).
     const self = this;
@@ -1192,7 +1192,7 @@ export class SessionManager {
     return project && project.managerId === id ? project.config.managerIdleStopMinutes ?? 0 : 0;
   }
 
-  /** A note from Ledung to every manager that has not ended, delivered now (issue #328). */
+  /** A note from Ledung to every manager, delivered now (issues #328 and #333). */
   private tellManagers(text: string): void {
     for (const s of this.store.listSessions()) {
       if (s.role !== 'manager') continue;
