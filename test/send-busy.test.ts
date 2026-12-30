@@ -7,6 +7,7 @@ import { once } from 'node:events';
 import path from 'node:path';
 import WebSocket from 'ws';
 import { api, connectionClosed, connectionHello, openConnection } from '../web/src/api.ts';
+import { HANG_MS } from './limits.ts';
 
 const TOKEN = 'b'.repeat(64);
 const realFetch = globalThis.fetch;
@@ -58,7 +59,7 @@ async function arrived(text: string): Promise<number> {
   return texts.filter((t) => t === text).length;
 }
 
-test('sent while Ledung is held for 10 s and the page has no live connection: it arrives, once', { timeout: 60_000 }, async () => {
+test('sent while Ledung is held for 10 s and the page has no live connection: it arrives, once', { timeout: HANG_MS }, async () => {
   globalThis.fetch = browserFetch;
   await hold(10_000);
   const from = Date.now();
@@ -68,7 +69,20 @@ test('sent while Ledung is held for 10 s and the page has no live connection: it
   assert.equal(await arrived('held'), 1);
 });
 
-test('the answer lost on the way: it goes again with the same id, and arrives once', { timeout: 60_000 }, async () => {
+test('sent while Ledung is held and the connection gives up meanwhile: it goes again until Ledung answers, and arrives once', { timeout: HANG_MS }, async () => {
+  connect();
+  globalThis.fetch = browserFetch;
+  await api.send('m', 'before');
+  // As through the relay, which drops a computer that stays silent: each request is cut after 2 s without an answer.
+  let cut = 0;
+  globalThis.fetch = (url, init) => browserFetch(url, { ...init, signal: AbortSignal.timeout(2000) }).catch((e) => { cut++; throw e; });
+  await hold(6000);
+  await api.send('m', 'cut');
+  assert.ok(cut > 0, 'a request was cut while Ledung was held');
+  assert.equal(await arrived('cut'), 1);
+});
+
+test('the answer lost on the way: it goes again with the same id, and arrives once', { timeout: HANG_MS }, async () => {
   connect();
   let sends = 0;
   // Ledung took the first one; the page only sees its connection fail, as when the tunnel drops on a busy computer.
@@ -82,7 +96,7 @@ test('the answer lost on the way: it goes again with the same id, and arrives on
   assert.equal(await arrived('lost'), 1);
 });
 
-test('the same words sent twice on purpose arrive twice', { timeout: 60_000 }, async () => {
+test('the same words sent twice on purpose arrive twice', { timeout: HANG_MS }, async () => {
   globalThis.fetch = browserFetch;
   connect();
   await api.send('m', 'again');
@@ -90,7 +104,7 @@ test('the same words sent twice on purpose arrive twice', { timeout: 60_000 }, a
   assert.equal(await arrived('again'), 2);
 });
 
-test('an id that is not one is refused, and nothing arrives', { timeout: 60_000 }, async () => {
+test('an id that is not one is refused, and nothing arrives', { timeout: HANG_MS }, async () => {
   let key = '';
   connect();
   sockets.at(-1)!.on('message', (d) => { key ||= JSON.parse(String(d)).pageKey ?? ''; });
