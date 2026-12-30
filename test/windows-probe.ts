@@ -28,12 +28,27 @@ static class Probe {
         var s = CreateWindowStation(null, 0, 0xe037f, IntPtr.Zero); Ok(s != IntPtr.Zero && SetProcessWindowStation(s), "station");
         Ok(CreateDesktop("Default", IntPtr.Zero, IntPtr.Zero, 0, 0xe01ff, IntPtr.Zero) != IntPtr.Zero, "desktop"); return Start(a.Skip(1).ToArray(), IntPtr.Zero, Name(s) + "\\Default");
       }
+      // Whether that program, and what it starts from then on, may write past access rules, as an administrator's can: "on" or
+      // "off". Says which it was; "none" for a user who hasn't got it.
+      if (a[0] == "restore") {
+        var h = OpenProcess(0x400, false, int.Parse(a[1])); IntPtr t; Ok(h != IntPtr.Zero, "open"); Ok(OpenProcessToken(h, 0x28, out t), "token");
+        var to = new TP { N = 1, A = a[2] == "on" ? 2 : 0 }; TP was; int n; Ok(LookupPrivilegeValue(null, "SeRestorePrivilege", out to.L), "name");
+        bool done = AdjustTokenPrivileges(t, false, ref to, Marshal.SizeOf(to), out was, out n); int e = Marshal.GetLastWin32Error();
+        if (done && e == 1300) { Console.Write("none"); return 0; }
+        if (!done || e != 0) throw new Win32Exception(e, "adjust");
+        // Windows gives back only what it changed.
+        Console.Write(was.N == 0 ? a[2] : a[2] == "on" ? "off" : "on"); return 0;
+      }
       return 9;
     } catch (Win32Exception e) { Console.WriteLine(e.Message + " " + e.NativeErrorCode); return 5; }
   }
   [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)] struct SI { public int cb; public string r, desktop, title; public int x, y, xs, ys, xc, yc, fill, flags; public short show, cb2; public IntPtr r2, i, o, e; }
   [StructLayout(LayoutKind.Sequential)] struct SIX { public SI S; public IntPtr L; }
   [StructLayout(LayoutKind.Sequential)] struct PI { public IntPtr p, t; public int pid, tid; }
+  [StructLayout(LayoutKind.Sequential, Pack = 4)] struct TP { public int N; public long L; public int A; }
+  [DllImport("advapi32", SetLastError = true)] static extern bool OpenProcessToken(IntPtr p, uint a, out IntPtr t);
+  [DllImport("advapi32", SetLastError = true, CharSet = CharSet.Unicode)] static extern bool LookupPrivilegeValue(string s, string n, out long l);
+  [DllImport("advapi32", SetLastError = true)] static extern bool AdjustTokenPrivileges(IntPtr t, bool all, ref TP to, int size, out TP was, out int n);
   [DllImport("kernel32", SetLastError = true)] static extern IntPtr OpenProcess(uint a, bool i, int pid);
   [DllImport("kernel32")] static extern uint WaitForSingleObject(IntPtr h, uint ms);
   [DllImport("kernel32")] static extern bool GetExitCodeProcess(IntPtr h, out int c);

@@ -83,6 +83,18 @@ async function project(o: { cwd?: string; denied?: string[]; named?: string[]; l
   return { cwd, at, id, exe, plan, made, write, inside, stays, env, own };
 }
 const J = JSON.stringify;
+/**
+ * Runs `f` with or without the right to change rules that don't let this user (SeRestorePrivilege), and puts it back as it
+ * was. An administrator has it, and whether it is in use depends on where the tests were started: Git Bash turns it on for
+ * all it starts, a git hook among them, PowerShell doesn't (issue #892). False, and `f` not run, where this user can't have it.
+ */
+async function mayRestore(to: 'on' | 'off', f: () => Promise<void>): Promise<boolean> {
+  const set = (v: string) => { const r = spawnSync(windowsProbe(path.join(base, 'probe')), ['restore', String(process.pid), v], { encoding: 'utf8', windowsHide: true }); assert.equal(r.status, 0, r.stdout + r.stderr); return r.stdout; };
+  const was = set(to);
+  if (was === 'none' && to === 'on') return false;
+  try { await f(); } finally { if (was !== 'none') set(was); }
+  return true;
+}
 const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
 const until = async (what: () => boolean, said: string) => { for (const end = Date.now() + WAIT_MS; !what();) { if (Date.now() > end) throw new Error(`waited too long for ${said}`); await new Promise((r) => setTimeout(r, 50)); } };
 
@@ -699,7 +711,7 @@ test('an end leaves the files of a project whose session ended before it alone, 
   assert.match(written, /^whole\t$/m, 'premise: a start that got to its end says so');
   // As one that was cut off leaves it.
   fs.writeFileSync(file, `${written.replace(/^whole\t\n/m, '')}path\t0\t${stuck}\n`);
-  await recoverWalls(dataDir);
+  await mayRestore('off', () => recoverWalls(dataDir));
   assert.deepEqual(fs.readdirSync(dir), ['common']);
 });
 
@@ -1103,7 +1115,7 @@ test('a link in the project to a folder elsewhere takes no rule there; labels th
   await assert.rejects(project({ cwd: `${cwd}y` }), /has 241 characters, and 240 is the most here/);
 });
 
-test("the person's folders that Windows opens to such programs are closed to every session while it runs, and theirs as before after", WINDOWS, async () => {
+test("the person's folders that Windows opens to such programs are closed to every session while it runs, and theirs as before after", WINDOWS, async (t) => {
   const home = path.join(base, 'person-with-low');
   const [low, inet, favorites] = ['AppData/LocalLow', 'AppData/Local/Microsoft/Windows/INetCache/Low', 'Favorites'].map((d) => path.join(home, d)) as [string, string, string];
   for (const d of [low, inet, favorites]) { fs.mkdirSync(d, { recursive: true }); icacls(d, '/setintegritylevel', '(OI)(CI)L'); }
@@ -1133,10 +1145,23 @@ test("the person's folders that Windows opens to such programs are closed to eve
   icacls(stuck, '/inheritance:r', '/grant:r', `${me}:M`, '/grant', '*S-1-3-4:R');
   const was = rules(stuck);
   const c = await project({ low: lowFolders(home) });
-  assert.deepEqual(await applyWalls(c.exe, c.plan, c.id), [stuck]);
-  assert.deepEqual(c.inside(tries), shut);
-  await releaseWalls(c.exe, c.plan, c.id);
+  await mayRestore('off', async () => {
+    assert.deepEqual(await applyWalls(c.exe, c.plan, c.id), [stuck]);
+    assert.deepEqual(c.inside(tries), shut);
+    await releaseWalls(c.exe, c.plan, c.id);
+  });
   assert.deepEqual([...files, stuck].map(rules), [...before, was]);
+  // An administrator's Ledung can have the right to change them all the same: then it is closed as the rest, not named, and
+  // the session gets no way to open it again. An end puts it back also without that right.
+  const tryStuck = `t('stuck',()=>fs.appendFileSync(${J(stuck)},'x'));t('its rules',()=>{const r=require('child_process').spawnSync(process.env.SystemRoot+'/System32/icacls.exe',[${J(stuck)},'/reset']);if(r.status!==0)throw Object.assign(new Error(),{code:'REFUSED'})})`;
+  const could = await mayRestore('on', async () => {
+    assert.deepEqual(c.inside(tryStuck), { stuck: 'open', 'its rules': 'REFUSED' }, 'premise: open without the rules');
+    assert.deepEqual(await applyWalls(c.exe, c.plan, c.id), []);
+    assert.deepEqual(c.inside(`${tries};${tryStuck}`), { ...shut, stuck: 'EPERM', 'its rules': 'REFUSED' });
+    await mayRestore('off', () => releaseWalls(c.exe, c.plan, c.id));
+    assert.deepEqual([...files, stuck].map(rules), [...before, was]);
+  });
+  if (!could) t.diagnostic('not tried with the right to change any rules: this user has no such right');
   // A file that another program holds for a moment stays until the next clean-up.
   const notes = path.join(dataDir, 'agents', 'windows', 'rules');
   for (const end = Date.now() + WAIT_MS; fs.readdirSync(notes).length > 1 && Date.now() < end;) { await new Promise((r) => setTimeout(r, 200)); await recoverWalls(dataDir); }
@@ -1203,6 +1228,8 @@ test('the hook runs in Git Bash and in PowerShell, and holds the call in both wh
 });
 
 test('its environment has no key of the person\'s, and with PowerShell nothing Vibe could find a Git Bash by', WINDOWS, async () => {
+  // Of its own: a session that another test left there keeps the old copies, as it should.
+  const dataDir = path.join(base, 'git-data');
   const git = path.join(base, 'Git');
   for (const f of ['bin/bash.exe', 'cmd/git.exe', 'usr/bin/bash.exe', 'usr/bin/msys-2.0.dll', 'mingw64/bin/git.exe']) put(path.join(git, f));
   const tools = path.join(base, 'tools');
