@@ -111,8 +111,6 @@ import { heldImageNames, heldText } from '../store/store.ts';
 import { onToolServerConnected, STALE_TOOLS_NOTE, toolSchemaHash } from './tool-schema.ts';
 import { folderFs, unanswered } from '../platform/folder-fs.ts';
 
-/** The EXERCISED line of issue #896, once per run. */
-let exercised896 = false;
 /** The EXERCISED line of issue #164, once per run. */
 let staleToolsExercised = false;
 /** A Vibe session on Windows ran behind its walls, logged once per Ledung run (issue #848). */
@@ -4964,17 +4962,12 @@ export class Session {
       // The host closes Claude Code's input, waits for it, then ends anything left over.
       await Promise.race([exited, new Promise((r) => setTimeout(r, 20000))]);
     }
-    const inTime = !connection || connection.exitCode !== null;
     this.input.close();
     this.agent.close();
     await Promise.race([this.finished, new Promise((r) => setTimeout(r, 3000))]);
     await this.acpEnding;
     // On Windows a folder a program runs in can't be removed or renamed, and this git runs in the session's (issue #896).
     if (this.branchReads.size) await Promise.race([Promise.allSettled(this.branchReads), new Promise((r) => setTimeout(r, 5000))]);
-    if (this.acpWindows && !exercised896) {
-      exercised896 = true;
-      exercisedLine(`EXERCISED #896 a Mistral Vibe session on Windows stopped ${inTime ? "within the stop's limit" : "past the stop's limit"}`);
-    }
     this.endCompact({ kind: 'ended' });
     // After Claude Code is gone: a result that could still come has had its chance.
     this.orderRunsLost();
