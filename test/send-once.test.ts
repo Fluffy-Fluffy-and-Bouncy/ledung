@@ -2,6 +2,7 @@
 import { afterEach, mock, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { SendOnce } from '../src/sessions/send-once.ts';
+import { HANG_MS } from './limits.ts';
 import { openDatabase } from '../src/store/database.ts';
 import { Store } from '../src/store/store.ts';
 import { ALREADY_ARRIVED, api, connectionClosed, connectionHello, OPEN_PAGE_ONLY, NOT_ANSWERED } from '../web/src/api.ts';
@@ -15,7 +16,7 @@ afterEach(() => {
   connectionClosed();
 });
 
-test('a repeat while the first is still on its way waits for it, and one after it sends nothing', async () => {
+test('a repeat while the first is still on its way waits for it, and one after it sends nothing', { timeout: HANG_MS }, async () => {
   const once = new SendOnce(new Store(openDatabase(':memory:')));
   let sent = 0;
   let finish = () => {};
@@ -117,6 +118,9 @@ test('the id of a message that got no answer is in the tab\'s storage, so a relo
   Object.defineProperty(globalThis, 'sessionStorage', { configurable: true, value: { getItem: (k: string) => kept.get(k) ?? null, setItem: (k: string, v: string) => void kept.set(k, v) } });
   try {
     const id = await lose('m7', 'hello');
+    const stored = [...kept.values()].join();
+    assert.ok(stored.includes(id), 'the id is there');
+    assert.ok(!stored.includes('hello'), 'the text is not: a secret in it may be locked later (#468)');
     // A reloaded page is the module read afresh, with the same tab's storage.
     const reloaded = await import(new URL('../web/src/api.ts?reloaded', import.meta.url).href) as { api: typeof api; connectionHello: typeof connectionHello };
     reloaded.connectionHello('key');
@@ -127,6 +131,52 @@ test('the id of a message that got no answer is in the tab\'s storage, so a relo
     if (real) Object.defineProperty(globalThis, 'sessionStorage', real);
     else delete (globalThis as { sessionStorage?: unknown }).sessionStorage;
   }
+});
+
+const refused = (error: string, status = 403) => async () => new Response(JSON.stringify({ error }), { status });
+const LOCKED = 'This device is locked: unlock it with its passkey to make changes from here.';
+
+test('no answer, then a refusal: the message may have arrived, so the next Send keeps its id', async () => {
+  mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  connectionHello('key');
+  let tries = 0;
+  const first = page(() => (++tries === 1 ? fails() : refused(LOCKED)()));
+  const failed = assert.rejects(api.send('m8', 'hello'), { message: LOCKED });
+  await pass(2000);
+  await failed;
+  assert.equal(first.length, 2);
+  const sent = page(ok);
+  await api.send('m8', 'hello');
+  assert.equal(sent[0]!.sendId, first[0]!.sendId);
+});
+
+test('a message remembered as unanswered keeps its id through a refused Send', async () => {
+  const id = await lose('m9', 'hello');
+  page(refused(LOCKED));
+  await assert.rejects(api.send('m9', 'hello'), { message: LOCKED });
+  const sent = page(ok);
+  await api.send('m9', 'hello');
+  await api.send('m9', 'hello');
+  assert.deepEqual([sent[0]!.sendId === id, sent[1]!.sendId === id], [true, false], 'until it arrived');
+});
+
+test("a gateway's page for a Ledung it can't reach is no answer: it goes again with the same id", async () => {
+  mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  connectionHello('key');
+  let tries = 0;
+  const sent = page(async () => (++tries === 1 ? new Response('<!doctype html><title>Offline</title>', { status: 503, headers: { 'Content-Type': 'text/html' } }) : new Response('{}')));
+  const sending = api.send('m10', 'hello');
+  await pass(2000);
+  await sending;
+  assert.equal(sent.length, 2);
+  assert.equal(sent[1]!.sendId, sent[0]!.sendId);
+});
+
+test("a 503 with Ledung's own words is shown at once and not sent again", async () => {
+  connectionHello('key');
+  const sent = page(refused('Docker does not answer.', 503));
+  await assert.rejects(api.send('m11', 'hello'), { message: 'Docker does not answer.' });
+  assert.equal(sent.length, 1);
 });
 
 test('after no answer, a changed text is a new message', async () => {

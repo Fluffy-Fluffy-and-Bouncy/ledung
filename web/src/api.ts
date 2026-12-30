@@ -224,7 +224,7 @@ const SEND_WAIT_MS = 30_000;
 /** How long between tries of a message that got no answer. */
 const SEND_AGAIN_MS = 1000;
 /** Shown when no answer came in all that time; the message box has its text back. Busy, off and offline look the same from here. */
-export const NOT_ANSWERED = "This computer is slow to answer or can't be reached, so your message may not have arrived. Send it again as it is: it arrives only once.";
+export const NOT_ANSWERED = "This computer is slow to answer or can't be reached, so your message may not have arrived. Sent again unchanged, it arrives only once; if you change it or add to it, check the conversation first.";
 /** Shown when a message sent again after that had arrived the first time. */
 export const ALREADY_ARRIVED = 'This message had already arrived, so it was not sent again. Send it once more if you want it twice.';
 
@@ -314,14 +314,16 @@ async function call<T>(method: string, path: string, body?: unknown, raw?: Blob,
  * A change that must survive a computer too busy to answer (issue #922): it waits longer for the live connection, and
  * goes again when no answer came, for SEND_WAIT_MS in all. Only for a change that may arrive twice without harm.
  * An answer that is slow to come is waited for as long as the browser does: a session may be resuming.
+ * `noAnswer` is called for each try that got none.
  */
-async function patient<T>(path: string, body?: unknown, raw?: Blob): Promise<T> {
+async function patient<T>(path: string, body?: unknown, raw?: Blob, noAnswer?: () => void): Promise<T> {
   const until = Date.now() + SEND_WAIT_MS;
   for (;;) {
     try {
       return await call<T>('POST', path, body, raw, until);
     } catch (e) {
       if (!(e instanceof NoAnswer)) throw e;
+      noAnswer?.();
       if (Date.now() + SEND_AGAIN_MS >= until) throw new Error(NOT_ANSWERED);
       await new Promise((resolve) => setTimeout(resolve, SEND_AGAIN_MS));
     }
@@ -331,8 +333,9 @@ async function patient<T>(path: string, body?: unknown, raw?: Blob): Promise<T> 
 /** A send's own random id. Not crypto.randomUUID: a page opened over the local network's plain http doesn't have it. */
 const newSendId = (): string => [...crypto.getRandomValues(new Uint8Array(16))].map((b) => b.toString(16).padStart(2, '0')).join('');
 /**
- * The messages that got no answer, by session and content, with the id each went out with: sent again unchanged, a
- * message keeps its id, so Ledung takes it once. In the tab's storage as well, since the box's text survives a reload
+ * The messages a try of which got no answer, as a fingerprint of session and content, with the id each went out with:
+ * sent again unchanged, a message keeps its id, so Ledung takes it once. Never the text: a secret in it may be locked
+ * afterwards, and must then be gone from this browser (issue #468). In the tab's storage as well, since the box's text survives a reload
  * too (issue #73). Only the newest few: each is a message someone may still send again.
  */
 const UNANSWERED_KEY = 'ledung.unanswered';
@@ -365,23 +368,35 @@ function keepUnanswered(what: string, sendId: string | null): void {
   }
 }
 
+/** Tells one message from another (cyrb53, 53 bits, and the length). Not crypto.subtle: plain http doesn't have it. */
+function fingerprint(s: string): string {
+  let a = 0xdeadbeef;
+  let b = 0x41c6ce57;
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i);
+    a = Math.imul(a ^ c, 2654435761);
+    b = Math.imul(b ^ c, 1597334677);
+  }
+  a = Math.imul(a ^ (a >>> 16), 2246822507) ^ Math.imul(b ^ (b >>> 13), 3266489909);
+  b = Math.imul(b ^ (b >>> 16), 2246822507) ^ Math.imul(a ^ (a >>> 13), 3266489909);
+  return `${(4294967296 * (2097151 & b) + (a >>> 0)).toString(36)}-${s.length}`;
+}
+
 /** A message to a session, which arrives once however often it had to be sent. */
 async function sendMessage(sessionId: string, text: string, images?: string[]): Promise<void> {
   const message = images?.length ? { text, images } : { text };
-  const what = JSON.stringify([sessionId, message]);
+  const what = fingerprint(JSON.stringify([sessionId, message]));
   const before = unanswered().get(what);
   const sendId = before ?? newSendId();
-  let answer: { already?: boolean };
-  try {
-    answer = await patient<{ already?: boolean }>(`/api/sessions/${sessionId}/messages`, { ...message, sendId });
-  } catch (e) {
-    // Refused, so it did not arrive: the next try is a new message. No answer: it may have.
-    if ((e as Error).message === NOT_ANSWERED) keepUnanswered(what, sendId);
-    else if (before) keepUnanswered(what, null);
-    throw e;
-  }
+  // Kept from the first try without an answer until one succeeds. A refusal in between (a locked device, no sign-in)
+  // says nothing of the try before it, which may have arrived; an id Ledung refused costs nothing to use again.
+  let kept = before !== undefined;
+  const answer = await patient<{ already?: boolean }>(`/api/sessions/${sessionId}/messages`, { ...message, sendId }, undefined, () => {
+    kept = true;
+    keepUnanswered(what, sendId);
+  });
+  if (kept) keepUnanswered(what, null);
   if (!before) return;
-  keepUnanswered(what, null);
   // Said, never swallowed: the person may have meant the same words as a new message, which the next Send is.
   if (answer.already) throw new Error(ALREADY_ARRIVED);
 }
