@@ -83,7 +83,7 @@ export function shortModel(model: string): string {
   return model.replace(/^claude-/, '').replace(/-\d{8}$/, '');
 }
 
-function startOfDay(at: number): number {
+export function startOfDay(at: number): number {
   const d = new Date(at);
   d.setHours(0, 0, 0, 0);
   return d.getTime();
@@ -140,6 +140,15 @@ export function periodStart(period: UsageFilter['period'], limits: LimitInfo[], 
     case '90d': return startOfDay(now - 89 * DAY);
     default: return 0;
   }
+}
+
+/** A session's tokens and cost, for the session list and Usage → Sessions. */
+export interface SessionTotals {
+  today: number;
+  total: number;
+  costTotal: number;
+  calls: number;
+  unpriced: number;
 }
 
 export class UsageQueries {
@@ -324,6 +333,17 @@ export class UsageQueries {
     ).all(today) as { session_id: string; total: number; cost: number; calls: number; unpriced: number; today: number }[];
     for (const r of rows) out[r.session_id] = { today: Number(r.today), total: Number(r.total), costTotal: Number(r.cost), calls: Number(r.calls), unpriced: Number(r.unpriced) };
     return out;
+  }
+
+  /** One session's part of perSession, with `today` counted from `today` on: the overview reads only what changed (issue #922). */
+  sessionTotals(sessionId: string, today: number): SessionTotals {
+    const r = this.db.prepare(
+      `SELECT COALESCE(SUM(input + cache_write + cache_read + output), 0) AS total, COALESCE(SUM(cost), 0) AS cost,
+              COUNT(*) AS calls, COALESCE(SUM(cost IS NULL), 0) AS unpriced,
+              COALESCE(SUM(CASE WHEN at >= ? THEN input + cache_write + cache_read + output ELSE 0 END), 0) AS today
+       FROM usage WHERE session_id = ?`,
+    ).get(today, sessionId) as { total: number; cost: number; calls: number; unpriced: number; today: number };
+    return { today: Number(r.today), total: Number(r.total), costTotal: Number(r.cost), calls: Number(r.calls), unpriced: Number(r.unpriced) };
   }
 
   /** Tokens today across Ledung. */

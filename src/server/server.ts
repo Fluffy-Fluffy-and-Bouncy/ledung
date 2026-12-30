@@ -33,7 +33,7 @@ import { capTurnCores, typicalCosts } from '../resources/typical.ts';
 import { BoardError } from '../board/types.ts';
 import { MAX_PROJECT_BOARDS, type ProjectBoardInput } from '../board/boards.ts';
 import type { ProjectConfig } from '../config.ts';
-import type { DesktopAppInfo, Overview, Priority, ProviderId, UsageFilter, UsagePeriod } from '../shared/protocol.ts';
+import type { DesktopAppInfo, Priority, ProviderId, UsageFilter, UsagePeriod } from '../shared/protocol.ts';
 import { isRequest, type AnswerParts } from '../shared/requests.ts';
 import type { SecretLifetime } from '../shared/secrets.ts';
 import { levelProblem, NO_LOCKDOWN } from '../projects/lockdown.ts';
@@ -56,6 +56,8 @@ import { MAX_IMAGE_BYTES } from '../board/attachments.ts';
 import { ManagementError, type SettingsPort } from '../sessions/management.ts';
 import { waitingCount } from '../shared/waiting.ts';
 import { agentById, DEFAULT_AGENT, PROVIDER_IDS } from '../shared/agents.ts';
+import { OverviewReader } from '../usage/overview.ts';
+import { SEND_ID, SendOnce } from '../sessions/send-once.ts';
 import { helloSessions } from '../shared/hello-sessions.ts';
 import { compressible, IMMUTABLE, isHashedAsset, PACK_MIN_BYTES, PackedFiles, packAnswer, pickEncoding } from './static-files.ts';
 import { byteRange } from './range.ts';
@@ -342,6 +344,8 @@ const ACME_TLS = 'acme-tls/1';
 
 export class LedungServer {
   private readonly servers: http.Server[] = [];
+  private overview: OverviewReader | null = null;
+  private readonly sendOnce: SendOnce;
   private readonly wss = new WebSocketServer({ noServer: true, maxPayload: 64 * 1024 });
   /** The desktop app's connection (issue #749): its answers carry screenshots, so they may be larger than the page's. */
   private readonly desktopWss = new WebSocketServer({ noServer: true, maxPayload: 32 * 1024 * 1024 });
@@ -411,6 +415,7 @@ export class LedungServer {
 
   constructor(opts: ServerOptions) {
     this.opts = opts;
+    this.sendOnce = new SendOnce(opts.store);
     this.devices = new Devices(opts.store.database, opts.now);
     // An old computer cookie used after its renewal: two browsers had it, so the device was revoked; its pages close.
     this.devices.onReuse = (device) => {
@@ -2365,16 +2370,8 @@ export class LedungServer {
         return this.opts.usage.session(id);
       case 'GET overview': {
         if (!this.opts.usage) throw new HttpError(404, 'Usage is not available.');
-        const per = this.opts.usage.perSession();
-        const overview: Overview = { todayTokens: this.opts.usage.todayTotal(), sessions: {} };
-        for (const s of manager.sessions()) {
-          const last = s.status === 'ended' && !per[s.id] ? null : store.lastReply(s.id);
-          overview.sessions[s.id] = {
-            today: per[s.id]?.today ?? 0, total: per[s.id]?.total ?? 0, costTotal: per[s.id]?.costTotal ?? 0, calls: per[s.id]?.calls ?? 0, unpriced: per[s.id]?.unpriced ?? 0,
-            lastReply: last?.text ?? null, lastReplyAt: last?.at ?? null,
-          };
-        }
-        return overview;
+        this.overview ??= new OverviewReader(store, this.opts.usage);
+        return this.overview.read();
       }
       // Projects (projects and accounts, P1). The project's name is the id in the path.
       case 'GET projects':
@@ -2895,7 +2892,11 @@ export class LedungServer {
         const body = await readJson(req);
         // Typed here, not through the public name: it can name a manager's Settings action (issue #263, Martin's b on
         // question #447). Either way it is the person's, typed on the page, and can back an order (issue #765).
-        await manager.send(id, String(body.text ?? ''), this.typedOn(req), body.images);
+        const send = () => manager.send(id, String(body.text ?? ''), this.typedOn(req), body.images);
+        // The page names each message, so one it sends again because no answer came arrives once (issue #922).
+        if (body.sendId === undefined) await send();
+        else if (typeof body.sendId === 'string' && SEND_ID.test(body.sendId)) await this.sendOnce.once(id, body.sendId, send);
+        else throw new HttpError(400, 'A send\'s id is 32 hex characters.');
         return;
       }
       // An image for the message box's next message (issue #128): the bytes alone, one per request, checked again by

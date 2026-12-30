@@ -219,8 +219,18 @@ export function openConnection(url: string): WebSocket {
 /** How long a change waits for the live connection to come back (a dropped connection, Restart Ledung). */
 const KEY_WAIT_MS = 5000;
 
+/** The same for a message (issue #922): a busy computer can take many seconds, and the text is worth the wait. */
+const SEND_WAIT_MS = 30_000;
+/** How long between tries of a message that got no answer. */
+const SEND_AGAIN_MS = 1000;
+/** Shown above the message box, with the text back in it, when Ledung didn't answer in all that time. */
+export const SLOW_COMPUTER = 'This computer is slow to answer, so your message may not have arrived. It is still in the message box: send it again as it is, and it arrives only once.';
+
+/** No answer came: the connection failed, or something between answered for a Ledung it couldn't reach. */
+class NoAnswer extends Error {}
+
 /** The live connection's key, waiting for the page to reconnect when it has none; null if it doesn't in time. */
-function liveKey(): Promise<string | null> {
+function liveKey(waitMs = KEY_WAIT_MS): Promise<string | null> {
   if (pageKey) return Promise.resolve(pageKey);
   return new Promise((resolve) => {
     const got = (key: string) => {
@@ -230,7 +240,7 @@ function liveKey(): Promise<string | null> {
     const timer = setTimeout(() => {
       keyWaiters = keyWaiters.filter((w) => w !== got);
       resolve(null);
-    }, KEY_WAIT_MS);
+    }, waitMs);
     keyWaiters.push(got);
   });
 }
@@ -238,18 +248,21 @@ function liveKey(): Promise<string | null> {
 /** The words a refusal carries, read from a copy so the answer can still be read. */
 const errorOf = async (res: Response): Promise<string | undefined> => ((await res.clone().json().catch(() => ({}))) as { error?: string }).error;
 
-/** `raw`: bytes sent as they are, with their own type (an image for the message box, issue #128), instead of JSON. */
-async function call<T>(method: string, path: string, body?: unknown, raw?: Blob): Promise<T> {
+/**
+ * `raw`: bytes sent as they are, with their own type (an image for the message box, issue #128), instead of JSON.
+ * `keyWaitMs`: how long a change waits for the live connection's key.
+ */
+async function call<T>(method: string, path: string, body?: unknown, raw?: Blob, keyWaitMs = KEY_WAIT_MS): Promise<T> {
   // The exact text sent, once: through the public name a passkey signs its hash (#160).
   const text = raw || body === undefined ? undefined : JSON.stringify(body);
   const send = (key: string | null, proof?: [string, string]) => {
     const headers: Record<string, string> = raw ? { 'Content-Type': raw.type } : text === undefined ? {} : { 'Content-Type': 'application/json' };
     if (key) headers['X-Ledung-Page'] = key;
     if (proof) headers[proof[0]] = proof[1];
-    return fetch(path, { method, credentials: 'same-origin', headers, body: raw ?? text });
+    return fetch(path, { method, credentials: 'same-origin', headers, body: raw ?? text }).catch((e: Error) => { throw new NoAnswer(e.message); });
   };
   const change = method !== 'GET';
-  let key = change ? await liveKey() : null;
+  let key = change ? await liveKey(keyWaitMs) : null;
   let res = await send(key);
   // Refused for the very key the page still holds: Ledung no longer has its connection, though no close reached
   // the page (#303). A new connection brings a new key; the old one is dropped, so it can't be used again.
@@ -261,7 +274,7 @@ async function call<T>(method: string, path: string, body?: unknown, raw?: Blob)
   // Refused with a key that died with its connection (Restart Ledung, a dropped connection): Ledung refuses
   // before doing anything, so once the page has its new key the same request goes again, once (#104 review).
   if (change && res.status === 403 && pageKey !== key) {
-    const fresh = await liveKey();
+    const fresh = await liveKey(keyWaitMs);
     if (fresh) res = await send((key = fresh));
   }
   // Through the public name, a page-key action also needs the passkey; Ledung refused before doing anything,
@@ -283,8 +296,53 @@ async function call<T>(method: string, path: string, body?: unknown, raw?: Blob)
     }
   }
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error((data as { error?: string }).error ?? `Request failed (${res.status}).`);
+  if (!res.ok) {
+    const error = (data as { error?: string }).error;
+    // Ledung's own refusals carry their words; a gateway's page for a Ledung it couldn't reach doesn't.
+    if (error === undefined && [502, 503, 504].includes(res.status)) throw new NoAnswer(`Request failed (${res.status}).`);
+    // Still no live connection after the whole wait: Ledung didn't answer the page, which is what to say.
+    if (change && pageKey === null && error?.startsWith(OPEN_PAGE_ONLY)) throw new NoAnswer(error);
+    throw new Error(error ?? `Request failed (${res.status}).`);
+  }
   return data as T;
+}
+
+/**
+ * A change that must survive a computer too busy to answer (issue #922): it waits longer for the live connection, and
+ * goes again when no answer came, for SEND_WAIT_MS in all. Only for a change that may arrive twice without harm.
+ * An answer that is slow to come is waited for as long as the browser does: a session may be resuming.
+ */
+async function patient<T>(path: string, body?: unknown, raw?: Blob): Promise<T> {
+  const until = Date.now() + SEND_WAIT_MS;
+  for (;;) {
+    try {
+      return await call<T>('POST', path, body, raw, Math.max(0, until - Date.now()));
+    } catch (e) {
+      if (!(e instanceof NoAnswer)) throw e;
+      if (Date.now() + SEND_AGAIN_MS >= until) throw new Error(SLOW_COMPUTER);
+      await new Promise((resolve) => setTimeout(resolve, SEND_AGAIN_MS));
+    }
+  }
+}
+
+/** A send's own random id. Not crypto.randomUUID: a page opened over the local network's plain http doesn't have it. */
+const newSendId = (): string => [...crypto.getRandomValues(new Uint8Array(16))].map((b) => b.toString(16).padStart(2, '0')).join('');
+/** Per session, the message that got no answer: sent again unchanged, it keeps its id, so Ledung takes it once. */
+const unanswered = new Map<string, { what: string; sendId: string }>();
+
+/** A message to a session, which arrives once however often it had to be sent. */
+async function sendMessage(sessionId: string, text: string, images?: string[]): Promise<unknown> {
+  const message = images?.length ? { text, images } : { text };
+  const what = JSON.stringify(message);
+  const before = unanswered.get(sessionId);
+  const sendId = before?.what === what ? before.sendId : newSendId();
+  unanswered.delete(sessionId);
+  try {
+    return await patient(`/api/sessions/${sessionId}/messages`, { ...message, sendId });
+  } catch (e) {
+    if ((e as Error).message === SLOW_COMPUTER) unanswered.set(sessionId, { what, sendId });
+    throw e;
+  }
 }
 
 export const api = {
@@ -331,9 +389,9 @@ export const api = {
   /** A computer tab's name or colour (issue #240); null: the config's again. */
   editComputer: (id: string, edit: { name?: string | null; colour?: ComputerColour | null }) => call<ComputerInfo[]>('POST', '/api/computers', { id, ...edit }),
   /** images: names from uploadImage (issue #128). */
-  send: (sessionId: string, text: string, images?: string[]) => call('POST', `/api/sessions/${sessionId}/messages`, images?.length ? { text, images } : { text }),
+  send: sendMessage,
   /** An image for the next message, scaled down already (issue #128); its name goes with send. */
-  uploadImage: (sessionId: string, image: Blob) => call<{ id: string }>('POST', `/api/sessions/${sessionId}/images`, undefined, image),
+  uploadImage: (sessionId: string, image: Blob) => patient<{ id: string }>(`/api/sessions/${sessionId}/images`, undefined, image),
   /** A dropped file Ledung can't attach as an image (issue #339): saved in the session's folder; its path goes in the box. */
   uploadDrop: (sessionId: string, file: Blob, name: string) =>
     call<{ path: string }>('POST', `/api/sessions/${sessionId}/drops?name=${encodeURIComponent(name)}`, undefined, new Blob([file], { type: 'application/octet-stream' })),
