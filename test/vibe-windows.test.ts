@@ -13,6 +13,8 @@ import { VIBE_HOOK_FAILED } from '../src/providers/vibe.ts';
 import { writeHookState } from '../src/providers/codex-hook.ts';
 import { VIBE_HOOK_STATE_VAR } from '../src/providers/vibe-hook.ts';
 import { CANARY_TEXT } from '../src/runners/codex-job.ts';
+import { actOn } from '../src/platform/process-control.ts';
+import { listAll } from '../src/platform/process-tree.ts';
 import { windowsProbe } from './windows-probe.ts';
 import { onlyOwnHome, removeTemp, tempOutsideRepositories } from './temp.ts';
 import { HANG_MS, WAIT_MS } from './limits.ts';
@@ -766,6 +768,28 @@ test('what a session started outside its job ends with it too, however the sessi
     await until(() => !alive(pid), `it to go, ended by ${end}`);
   }
   assert.ok(alive(bystander), "another session's stays");
+});
+
+test("putting a session's rules back ends once its launcher is gone, so that its folder can be removed then", WINDOWS, async () => {
+  const p = await project();
+  const s = await p.stays('late');
+  // Its launcher is held as a busy computer would: what Ledung's stop still waits for when it gives up on the host (#896).
+  const pid = s.child.pid!;
+  const target = [{ pid, started: Number(BigInt((await listAll()).find((q) => q.pid === pid)!.started) / 10000n) - 11644473600000 }];
+  assert.equal((await actOn(target, 'suspend')).done, 1);
+  let done = false;
+  const back = releaseWalls(p.exe, p.plan, 'late').then(() => { done = true; });
+  try {
+    await until(() => !alive(s.pid), "the session's program to go");
+    await new Promise((r) => setTimeout(r, 2000));
+    assert.throws(() => fs.rmdirSync(p.cwd), /EBUSY/, 'premise: the launcher holds the folder');
+    assert.equal(done, false, 'it waits for the launcher');
+  } finally {
+    await actOn(target, 'resume');
+  }
+  await back;
+  fs.rmdirSync(p.cwd);
+  await s.gone;
 });
 
 test('two projects at once: neither session writes in the other, nor after the other has ended; one in a folder of the other does', WINDOWS, async () => {

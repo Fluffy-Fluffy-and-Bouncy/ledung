@@ -221,6 +221,14 @@ export interface QuestionSnapshotRow {
   createdAt: number;
 }
 
+/** The page's sends that arrived, in meta (issue #922): a page tries one again for a minute at most, so a few hundred are plenty. */
+const SENDS_KEY = 'page-sends';
+const SENDS_KEPT = 300;
+
+/** A closed question's columns without `earlier` and `sources`: by far the largest, and never shown in a list. */
+const LIGHT_COLUMNS = `id, session_id, asked_at, question, options, addressed_to, status, answer, answered_at, answered_by, delivered_at,
+  withdrawn_reason, about_question, forwarded_from, about_request, details, answer_parts, shots`;
+
 /** The inbox source of a question's "still open" notice (issue #816). */
 const openQuestionSource = (questionId: number) => `open-question:${questionId}`;
 
@@ -277,6 +285,26 @@ export class Store {
 
   listSessions(): SessionInfo[] {
     return this.db.prepare('SELECT * FROM sessions ORDER BY created_at DESC').all().map(toSession);
+  }
+
+  /** Every session's id and status, without the rest of its row (the overview, issue #922). */
+  sessionStatuses(): { id: string; status: SessionStatus }[] {
+    return this.db.prepare('SELECT id, status FROM sessions').all() as { id: string; status: SessionStatus }[];
+  }
+
+  /**
+   * Goes up when a message or a model call is stored for the session, in this run of Ledung: what was read of them
+   * before is then out of date (the overview, issue #922). A new writer of `messages` or `usage` whose rows the
+   * overview shows must count here too.
+   */
+  revision(sessionId: string): number {
+    return this.revisions.get(sessionId) ?? 0;
+  }
+
+  private readonly revisions = new Map<string, number>();
+
+  private changed(sessionId: string): void {
+    this.revisions.set(sessionId, this.revision(sessionId) + 1);
   }
 
   /** Sessions dragged into this order among their siblings in the sidebar (issue #88): 0, 1, 2, … */
@@ -453,6 +481,7 @@ export class Store {
             .get(sessionId, at, 'sdk', this.json(trimForStorage(data)), seq);
       this.db.prepare('UPDATE sessions SET host_seq = ? WHERE id = ? AND host_seq < ?').run(seq, sessionId, seq);
       this.db.exec('COMMIT');
+      if (r) this.changed(sessionId);
       return r ? toMessage(r) : null;
     } catch (e) {
       this.db.exec('ROLLBACK');
@@ -475,6 +504,7 @@ export class Store {
     const r = this.db
       .prepare('INSERT INTO messages (session_id, at, kind, data) VALUES (?, ?, ?, ?) RETURNING *')
       .get(sessionId, at, kind, this.json(data));
+    this.changed(sessionId);
     return toMessage(r!);
   }
 
@@ -649,6 +679,7 @@ export class Store {
       )
       .run(u.sessionId, u.messageId, u.at, u.model, u.input, u.cacheWrite, u.cacheRead, u.output, u.thinking, u.cost,
         u.project, u.role, u.team, u.subagent, u.branch, u.trigger, u.machine, u.account ?? 'default', u.kind ?? 'call');
+    this.changed(u.sessionId);
   }
 
   /** The session's smallest main-thread call (its fixed part plus a first message), for the context figure after a compact. */
@@ -845,6 +876,16 @@ export class Store {
       changed = true;
     }
     if (changed) this.setMeta(key, JSON.stringify(Object.fromEntries(times)));
+  }
+
+  /** The page's sends that arrived (send-once.ts, issue #922), as "session:send id" → when; the newest SENDS_KEPT. */
+  wasSent(key: string): boolean {
+    return this.timesIn(SENDS_KEY).has(key);
+  }
+
+  noteSent(key: string, at: number): void {
+    const times = [...this.timesIn(SENDS_KEY).set(key, at)].slice(-SENDS_KEPT);
+    this.setMeta(SENDS_KEY, JSON.stringify(Object.fromEntries(times)));
   }
 
   /** Manager tool uses, as "server:<key>" or "plugin:<name>" (issue #431). */
@@ -1092,11 +1133,15 @@ export class Store {
    * questions a day, so 30 days is some 2,800 questions).
    */
   questionHistory(perProject: number, since: number): QuestionInfo[] {
-    const rows = this.db.prepare(`SELECT * FROM (
-        SELECT q.*, ROW_NUMBER() OVER (PARTITION BY s.project, q.status = 'answered' ORDER BY COALESCE(q.answered_at, q.asked_at) DESC, q.id DESC) AS place
+    // Ranked by id and time alone, then each row read by its id: sorting whole rows, kept conversations and all, held
+    // Ledung for 0.3 s with 3,500 questions (issue #922).
+    const found = this.db.prepare(`SELECT id FROM (
+        SELECT q.id AS id, COALESCE(q.answered_at, q.asked_at) AS closed,
+          ROW_NUMBER() OVER (PARTITION BY s.project, q.status = 'answered' ORDER BY COALESCE(q.answered_at, q.asked_at) DESC, q.id DESC) AS place
         FROM questions q LEFT JOIN sessions s ON s.id = q.session_id WHERE q.status != 'open')
-      WHERE place <= ? OR COALESCE(answered_at, asked_at) >= ? ORDER BY COALESCE(answered_at, asked_at) DESC, id DESC`).all(perProject, since) as Row[];
-    return rows.map((r) => lightQuestion(toQuestion({ ...r, earlier: null, sources: null })));
+      WHERE place <= ? OR closed >= ? ORDER BY closed DESC, id DESC`).all(perProject, since) as { id: number }[];
+    const one = this.db.prepare(`SELECT ${LIGHT_COLUMNS} FROM questions WHERE id = ?`);
+    return found.map(({ id }) => lightQuestion(toQuestion(one.get(id)!)));
   }
 
   /**
@@ -1108,7 +1153,9 @@ export class Store {
     const read = (r: Row) => toQuestion(refs ? r : { ...r, earlier: null, sources: null });
     const open = this.db.prepare(`SELECT * FROM questions WHERE status = 'open' ORDER BY asked_at`).all().map(read);
     const closed = this.db
-      .prepare(`SELECT * FROM questions WHERE status != 'open' ORDER BY COALESCE(answered_at, asked_at) DESC LIMIT ?`)
+      // The newest found by id first, so only those rows are read whole (issue #922).
+      .prepare(`SELECT * FROM questions WHERE id IN (SELECT id FROM questions WHERE status != 'open' ORDER BY COALESCE(answered_at, asked_at) DESC LIMIT ?)
+        ORDER BY COALESCE(answered_at, asked_at) DESC`)
       .all(recent)
       .map(read);
     return refs ? [...open, ...closed].map((q) => this.withOriginal(q)) : [...open, ...closed];

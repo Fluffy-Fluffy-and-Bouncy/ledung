@@ -3794,10 +3794,13 @@ export class SessionManager {
   }
 
   sessions(): SessionInfo[] {
+    // Each project's settings are read once, not once per session: thousands of sessions share a few (issue #922).
+    const patterns = new Map<string, ProjectConfig['tickets']>();
     return this.store.listSessions().map((s) => {
       const live = this.live.get(s.id);
       if (live) return live.info;
-      const tickets = this.projectStore.get(s.project)?.config.tickets;
+      if (!patterns.has(s.project)) patterns.set(s.project, this.projectStore.get(s.project)?.config.tickets);
+      const tickets = patterns.get(s.project);
       return { ...s, tickets: findTickets([s.title, s.branch, s.pr?.title], tickets) };
     });
   }

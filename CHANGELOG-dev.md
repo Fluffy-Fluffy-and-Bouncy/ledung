@@ -9,6 +9,16 @@ together, are in [CHANGELOG.md](CHANGELOG.md). Online: https://projectledung.com
 ([docs/changes/README.md](docs/changes/README.md)); `npm run publish:dev` and `npm run publish:public` fold them in
 here under the version they publish, and push the result to main.
 
+## v9 — 2026-12-30 23:02 CET
+The public release. Everything since v8: v8.1, v8.2, v8.3, v8.4, v8.5, v8.6, v8.7, v8.8, v8.9, v8.10, v8.11, v8.12, v8.13, v8.14, v8.15, v8.16, v8.17, v8.18, v8.19, v8.20, v8.21, v8.22, v8.23, v8.24, v8.25, v8.26, v8.27, v8.28, v8.29, v8.30.
+
+## v8.30 — 2026-12-30 22:26 CET
+- Ledung no longer stops answering for a second or two at a time when its history is long: opening a conversation, also from another computer, stays quick (#922)
+- A message sent while the computer is too busy to answer arrives, and only once; if there is no answer for half a minute, the page says the computer is slow or out of reach and keeps your text, also when you typed on or opened another session (#922)
+
+## v8.29 — 2026-12-30 21:35 CET
+- On Windows, stopping a Mistral Vibe session is quick also on a computer with many PowerShell modules, where it took 13 seconds or more, and its launcher no longer holds the project's folder for a moment after (#896)
+
 ## v8.28 — 2026-12-29 22:35 CET
 - PDF files open beside the chat and on a question or review: scroll, zoom, select and copy text, on a phone too; up to 50 MB (#913)
 

@@ -2992,7 +2992,7 @@ export class Session {
 
   /** Reads the branch again (on start and after each turn), then has its pull request looked up; tells the page what changed. */
   private refreshBranch(): void {
-    void this.runner.currentBranch(this.gitFolder()).then((branch) => {
+    const read = this.runner.currentBranch(this.gitFolder()).then((branch) => {
       if (branch !== this.branch) {
         this.branch = branch;
         if (this.store.getSession(this.id)) this.update({ branch });
@@ -3001,7 +3001,13 @@ export class Session {
       // The poll in the session manager looks it up with the other sessions, and every few minutes while live (issue #252).
       this.pullRequests?.watch(this.id, this.prSource());
     });
+    this.branchReads.add(read);
+    const over = () => this.branchReads.delete(read);
+    void read.then(over, (e) => { over(); console.error(`Branch of session ${this.id}: ${(e as Error).message}`); });
   }
+
+  /** The branch lookups under way: each is a git that runs in the session's folder, which a stop waits for (issue #896). */
+  private readonly branchReads = new Set<Promise<unknown>>();
 
   /** Where the session's git is read now (issue #902). Never throws: one session must not end a round of the poll for all. */
   private gitFolder(): string | undefined {
@@ -4960,6 +4966,8 @@ export class Session {
     this.agent.close();
     await Promise.race([this.finished, new Promise((r) => setTimeout(r, 3000))]);
     await this.acpEnding;
+    // On Windows a folder a program runs in can't be removed or renamed, and this git runs in the session's (issue #896).
+    if (this.branchReads.size) await Promise.race([Promise.allSettled(this.branchReads), new Promise((r) => setTimeout(r, 5000))]);
     this.endCompact({ kind: 'ended' });
     // After Claude Code is gone: a result that could still come has had its chance.
     this.orderRunsLost();
