@@ -26,15 +26,18 @@ export interface Runner {
    * session's locked secrets (issue #468), whose values are in input.env; never put on a command line.
    */
   launchSpec(input: LaunchInput, secrets?: LaunchSecrets): LaunchSpec;
-  /** The git branch of the session's folder, or null if it isn't a repository (step 5). */
-  currentBranch(): Promise<string | null>;
+  /**
+   * The git branch of the session's folder, or null if it isn't a repository (step 5). `folder`: the worktree the
+   * session moved itself into (issue #902), on this computer only; default: the folder it was started in.
+   */
+  currentBranch(folder?: string): Promise<string | null>;
   /**
    * Whose `gh` login the GitHub calls below use: sessions with the same scope share one batched pull request
    * query and one budget (issue #252). "local" for this computer; a container's own otherwise.
    */
   readonly ghScope: string;
-  /** What git knows locally about the branch and its remote, for the pull request poll (issue #252); null: not a repository. Free: no GitHub call. */
-  gitState(): Promise<GitState | null>;
+  /** What git knows locally about the branch and its remote, for the pull request poll (issue #252); null: not a repository. Free: no GitHub call. `folder`: as for currentBranch. */
+  gitState(folder?: string): Promise<GitState | null>;
   /** `gh api <args>` where the session runs, with `input` on its standard input. Never throws. */
   ghApi(args: string[], input: string | null, timeoutMs: number): Promise<GhAnswer>;
   /**

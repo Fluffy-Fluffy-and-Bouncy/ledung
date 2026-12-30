@@ -8,8 +8,8 @@
 // plain filler; anything else, of any kind, and the action asks. Missing an instruction costs one tap; a false
 // allow costs a key.
 
-/** Words that hold an action back: such a line or answer never counts as a yes (shared with the merge gate). */
-export const HOLDS_BACK = /\b(don'?t|do not|not yet|no\b|hold|wait|later|stop|cancel|close)\b/i;
+/** Words that hold an action back: such a line or answer never counts as a yes (shared with the merge gate). Phones type ’. */
+export const HOLDS_BACK = /\b(don['’]?t|do not|not yet|no\b|hold|wait|later|stop|cancel|close)\b/i;
 /** The Settings gate's extra net over the whole of the user's words, behind the allow-list: holds and retractions. */
 const RETRACTS = /\b(?:not|never|leave it|second thought|never ?mind|scratch that|forget (?:it|that)|actually|maybe|instead|rather|keep|unless|if)\b/i;
 

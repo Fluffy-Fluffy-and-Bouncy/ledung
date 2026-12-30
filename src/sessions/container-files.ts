@@ -9,7 +9,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { SECRET_RUNTIME_PATTERN } from '../shared/secrets.ts';
 import { bytesKind, type AttachmentKind } from '../board/attachments.ts';
-import { asModel, FileError, imageKindsWords, MAX_MODEL_BYTES, modelNameProblem, motionKind, MOTION_NAME, PAGE_NAME, pageBytesOk, sensitivePathProblem, type MotionKind, type ProjectFile, type ProjectImage, type ProjectModel } from './files.ts';
+import { asPdf, asModel, FileError, imageKindsWords, MAX_MODEL_BYTES, MAX_PDF_BYTES, modelNameProblem, PDF_NAME, pdfBytesOk, pdfNameProblem, motionKind, MOTION_NAME, PAGE_NAME, pageBytesOk, sensitivePathProblem, type MotionKind, type ProjectFile, type ProjectImage, type ProjectModel } from './files.ts';
 import type { TreeEntry, TreeListing } from '../shared/files-pane.ts';
 import { GIT_READ_MAX_BYTES, type GitRead } from './git-read.ts';
 import { isWebp } from './webp.ts';
@@ -274,6 +274,13 @@ export async function readContainerModel(access: ContainerAccess, root: string, 
   return asModel(f.path, f.bytes);
 }
 
+/** The PDF viewer's file, from a container (issue #913): the local reader's kind and limit, and not from a hidden folder. */
+export async function readContainerPdf(access: ContainerAccess, root: string, link: string): Promise<{ path: string; bytes: Buffer }> {
+  const f = await readContainerBytes(access, root, link, MAX_PDF_BYTES, (inside) =>
+    pdfNameProblem(inside) ?? (inside.split('/').some(hiddenName) ? `${inside} can't be shown from a container: it is in a hidden folder (a name starting with . or $).` : null));
+  return asPdf(f.path, f.bytes);
+}
+
 /** One folder of a container project's tree, with the local tree's rules (src/sessions/tree.ts). */
 export async function listContainerFolder(access: ContainerAccess, root: string, rel: string): Promise<TreeListing> {
   const wanted = rel.replace(/\\/g, '/').replace(/\/+$/g, '');
@@ -375,7 +382,7 @@ export function isCopyRef(file: string): boolean {
  * What a kept copy is: as an attachment, a WebP made from a PNG or JPEG (issue #306), or a GIF or WebP kept as it came
  * (issue #552).
  */
-export type CopyKind = AttachmentKind | MotionKind | 'html';
+export type CopyKind = AttachmentKind | MotionKind | 'html' | 'pdf';
 
 /** Removes the project's copies no question names (`named`: their hashes) that were kept before `before`. */
 export function pruneCopies(dir: string, project: string, named: ReadonlySet<string>, before: number): void {
@@ -457,10 +464,12 @@ export function readCopy(dir: string, project: string, ref: string, kinds: reado
   // A GIF or WebP named as one was kept as it came (issue #552): it counts only where `kinds` takes it.
   // A page (issue #683) by its name and its bytes being text, as evidenceKindOrThrow took it.
   const page = PAGE_NAME.test(m[2]!) && pageBytesOk(bytes) ? 'html' : null;
-  const kind: CopyKind | null = converted ? 'webp' : page ?? motionKind(bytes, m[2]!) ?? bytesKind(bytes, m[2]!);
+  // A PDF (issue #913) likewise, by its name and first bytes.
+  const pdf = PDF_NAME.test(m[2]!) && pdfBytesOk(bytes) ? 'pdf' : null;
+  const kind: CopyKind | null = converted ? 'webp' : page ?? pdf ?? motionKind(bytes, m[2]!) ?? bytesKind(bytes, m[2]!);
   if (!kind || (!converted && !kinds.includes(kind))) {
     const images = imageKindsWords(kinds.includes('gif') || kinds.includes('webp'));
-    throw new FileError(`${m[2]} is not ${kinds.includes('text') ? `a ${images} image or a .txt, .log or .md file${kinds.includes('html') ? ' or an .html page' : ''}` : `a ${images} image`}.`);
+    throw new FileError(`${m[2]} is not ${kinds.includes('text') ? `a ${images} image or a .txt, .log or .md file${kinds.includes('html') ? ' or an .html page' : ''}${kinds.includes('pdf') ? ' or a PDF' : ''}` : `a ${images} image`}.`);
   }
   return { path: m[2]!, kind, bytes };
 }

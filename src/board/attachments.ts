@@ -9,7 +9,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { motionKind, MOTION_NAME, MAX_PAGE_BYTES, PAGE_NAME, pageBytesOk, readProjectBytes, readProjectImage, FileError, type MotionKind } from '../sessions/files.ts';
+import { asPdf, motionKind, MOTION_NAME, MAX_PAGE_BYTES, MAX_PDF_BYTES, PAGE_NAME, pageBytesOk, PDF_NAME, readProjectBytes, readProjectImage, FileError, type MotionKind } from '../sessions/files.ts';
 
 export type AttachmentKind = 'png' | 'jpeg' | 'text';
 
@@ -152,19 +152,23 @@ export function readEvidence(root: string, link: string): { path: string; kind: 
 /**
  * The kinds a question's evidence file may be, as ask_user's description gives them (issue #576): audio and video are
  * checked by name before this file's kinds (manager.ts, evidenceFile) and played from the project folder. An .html page
- * (issue #683) is taken too but not named here yet: three tests hold this sentence word for word (PR #683's brief).
+ * (issue #683) and a PDF (issue #913) are taken too but not named here yet: three tests hold this sentence word for word
+ * (PR #683's brief).
  */
 export const EVIDENCE_KINDS = 'a PNG, JPEG, GIF or WebP image; a .txt, .log or .md text file; audio (WAV, MP3, Ogg, Opus, FLAC, M4A, AAC); or video (MP4, M4V, MOV, WebM, OGV)';
 
-/** A review's evidence kind: an attachment's, a GIF or WebP (issue #552), or an HTML page shown sandboxed (issue #683). */
-export type EvidenceKind = AttachmentKind | MotionKind | 'html';
+/** A review's evidence kind: an attachment's, a GIF or WebP (issue #552), an HTML page shown sandboxed (issue #683) or a PDF (issue #913). */
+export type EvidenceKind = AttachmentKind | MotionKind | 'html' | 'pdf';
+
+/** How much of a file is read for evidence, by the name it is given under: a PDF's limit is its own (issue #913). */
+export const evidenceMaxBytes = (link: string): number => (PDF_NAME.test(link.replace(/[?#].*$/, '')) ? MAX_PDF_BYTES : MAX_IMAGE_BYTES);
 
 /**
  * A review's evidence file from a project folder: readEvidence's kinds and limits, and a GIF or WebP too (issue #552),
- * by its first bytes and name, at most an image's size. Board posts still take only readEvidence's kinds.
+ * by its first bytes and name, at most an image's size, or a PDF at most its own (issue #913). Board posts still take only readEvidence's kinds.
  */
 export function readQuestionEvidence(root: string, link: string): { path: string; kind: EvidenceKind; bytes: Buffer } {
-  const f = readProjectBytes(root, link, MAX_IMAGE_BYTES);
+  const f = readProjectBytes(root, link, evidenceMaxBytes(link));
   return { path: f.path, kind: evidenceKindOrThrow(f.bytes, f.path), bytes: f.bytes };
 }
 
@@ -173,6 +177,12 @@ export function readQuestionEvidence(root: string, link: string): { path: string
  * refused here too. Shared by a project folder's file and a container's.
  */
 export function evidenceKindOrThrow(bytes: Buffer, name: string): EvidenceKind {
+  if (PDF_NAME.test(name)) {
+    asPdf(name, bytes);
+    return 'pdf';
+  }
+  // A link named .pdf that leads to another kind was read up to a PDF's limit.
+  if (bytes.length > MAX_IMAGE_BYTES) throw new FileError(`${name} is too large (${Math.round(bytes.length / 1024)} KB).`);
   // A page (issue #683): text, as large as the file viewer shows one; only a question takes it, never a board post.
   if (PAGE_NAME.test(name)) {
     if (!pageBytesOk(bytes)) throw new FileError(`${name} is not a text file.`);

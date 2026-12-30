@@ -1158,6 +1158,18 @@ export class LedungServer {
         res.end(bytes);
         return;
       }
+      // A PDF's bytes for the page's own viewer (issue #913), from the session's folder or a question's evidence (only a
+      // file the question lists as one): as a model's, never a type the browser would open in a viewer of its own.
+      const pdf = req.method === 'GET' ? /^\/api\/sessions\/([^/]+)\/pdf$/.exec(url.pathname) : null;
+      const evidencePdf = req.method === 'GET' ? /^\/api\/questions\/(\d+)\/evidence\/(\d+)\/pdf$/.exec(url.pathname) : null;
+      if (pdf || evidencePdf) {
+        const { bytes } = pdf
+          ? await this.opts.manager.readPdf(decodeURIComponent(pdf[1]!), url.searchParams.get('path') ?? '', paneFolder(url))
+          : this.opts.manager.readEvidencePdf(Number(evidencePdf![1]), Number(evidencePdf![2]));
+        res.writeHead(200, { ...this.headersFor(res), 'Content-Type': 'application/octet-stream', 'Content-Length': bytes.length });
+        res.end(bytes);
+        return;
+      }
       // A video for the page's player (issue #520): the file viewer's rules, then streamed in parts from disk, never held;
       // ?download=1 sends it as a file, as a question's evidence does, for a player that failed (issue #734).
       const video = req.method === 'GET' ? /^\/api\/sessions\/([^/]+)\/video$/.exec(url.pathname) : null;
