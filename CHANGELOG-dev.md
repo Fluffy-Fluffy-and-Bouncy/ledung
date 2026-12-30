@@ -9,6 +9,51 @@ together, are in [CHANGELOG.md](CHANGELOG.md). Online: https://projectledung.com
 ([docs/changes/README.md](docs/changes/README.md)); `npm run publish:dev` and `npm run publish:public` fold them in
 here under the version they publish, and push the result to main.
 
+## v9 — 2026-12-30 23:02 CET
+The public release. Everything since v8: v8.1, v8.2, v8.3, v8.4, v8.5, v8.6, v8.7, v8.8, v8.9, v8.10, v8.11, v8.12, v8.13, v8.14, v8.15, v8.16, v8.17, v8.18, v8.19, v8.20, v8.21, v8.22, v8.23, v8.24, v8.25, v8.26, v8.27, v8.28, v8.29, v8.30.
+
+## v8.30 — 2026-12-30 22:26 CET
+- Ledung no longer stops answering for a second or two at a time when its history is long: opening a conversation, also from another computer, stays quick (#922)
+- A message sent while the computer is too busy to answer arrives, and only once; if there is no answer for half a minute, the page says the computer is slow or out of reach and keeps your text, also when you typed on or opened another session (#922)
+
+## v8.29 — 2026-12-30 21:35 CET
+- On Windows, stopping a Mistral Vibe session is quick also on a computer with many PowerShell modules, where it took 13 seconds or more, and its launcher no longer holds the project's folder for a moment after (#896)
+
+## v8.28 — 2026-12-29 22:35 CET
+- PDF files open beside the chat and on a question or review: scroll, zoom, select and copy text, on a phone too; up to 50 MB (#913)
+
+## v8.27 — 2026-12-29 21:50 CET
+- When away mode merges the pull request a workflow run's review asks you for, the run goes on by itself, its history says "Merged away, nobody was asked", and the review leaves Waiting for you (#210)
+- A run's history marks a person's step that a session reported, with no answer from you to it in Ledung, as the session's own report (#210)
+
+## v8.26 — 2026-12-29 20:39 CET
+- A zip or text file of ordinary code that reads `pair.Key`, `this.key` or `process.env`, and a board post that quotes `event.key`, are no longer refused as naming a key file; files named `server.key` or `.env`, and text that names one by its path, still are (#903)
+
+## v8.25 — 2026-12-29 19:06 CET
+- "Don’t merge #45" with the curly apostrophe phones type, "Skip the merge of #45" and "Merge #45 on Monday" no longer let that merge run: in a message to a manager or the answer to a single question, only a plain yes such as "merge #45" or "Merge" does, and anything else is asked (#907)
+
+## v8.24 — 2026-12-29 16:17 CET
+- On a request with several decisions or screenshots, only what you pick or write yourself can say yes to a merge, never a title or file name around it: "Not until Monday" under "Merge PR #12?" no longer lets the merge run (#900)
+
+## v8.23 — 2026-12-29 15:42 CET
+- A session that moved itself into a git worktree with EnterWorktree shows that worktree's branch and pull request, so it and its manager are told when the checks finish (#902)
+- The Files pane and dropped files follow a session into its worktree again; newer Claude Code versions word the answer differently (#902)
+
+## v8.22 — 2026-12-29 15:00 CET
+- Accepted on a review that asks to merge one pull request lets your manager merge that pull request without asking you again (#192)
+- "Changes needed" on a review never lets a merge through, also when your note has the word "merge" in it (#192)
+
+## v8.21 — 2026-12-29 14:00 CET
+- A session's manager gets one message when the checks of the session's pull request finish: "PR #7: checks passed", or "checks failed" with their names. The session gets it too if it is waiting, so nobody has to watch CI (#39)
+
+## v8.20 — 2026-12-29 11:20 CET
+- A manager can read the `EXERCISED` lines of the issues it names (`exercised_lines`), so a play check no longer needs your approval; the rest of Ledung's data folder stays closed to it. (#221)
+- On a Mac, a Mistral Vibe session does not start where a `.git` file, a `commondir` file or a link leads to a folder that isn't the project's, and says which one. One case is left, as on Windows, git data that still names a folder it no longer belongs to: the README says how to put each right. (Fluffy-Fluffy-and-Bouncy/Project-Ledung#508)
+- On a Mac, the git data of a submodule that isn't checked out stays closed to a Vibe session, whatever other folder says it uses it. (Fluffy-Fluffy-and-Bouncy/Project-Ledung#508)
+
+## v8.19 — 2026-12-29 09:33 CET
+- When you turn on away mode, or change its time or what it allows, every manager gets a message saying so and an idle manager wakes (#333)
+
 ## v8.18 — 2026-12-29 03:28 CET
 - Mistral Vibe can run a project's sessions on Windows too (`"vibe": {"enabled": true}`), in Git Bash or PowerShell; it writes only in the project, and your sensitive files stay unread. (#848)
 - On Windows, a Vibe session does not start where a `.git` file, a `commondir` file or a link that an earlier session could have put there would let it write in another repository or folder, also one put there while the session starts. One case is left, git data that still names a folder it no longer belongs to: the README says how to put it right. (#848)

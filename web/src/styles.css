@@ -568,6 +568,37 @@ p.explain { padding: 0.25rem 0.6rem; }
 .page-frame:not(.fill) .page-frame-stage { height: 70vh; }
 .page-frame.fill .page-frame-stage { flex: 1; }
 .page-frame iframe { width: 100%; max-width: 100%; height: 100%; border: 1px solid var(--border); border-radius: 6px; background: #fff; }
+/* A PDF (issue #913): its pages one under the other, white as the file has them in dark mode too, in a box that scrolls;
+   in the file viewer it fills the panel, on a question it is as high as a page there. */
+.pdf-view { display: flex; flex-direction: column; gap: 0.5rem; }
+.pdf-view.fill { height: 100%; }
+.pdf-stage { position: relative; height: 70vh; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); overflow: hidden; }
+.pdf-view.fill .pdf-stage { flex: 1; height: auto; min-height: 12rem; }
+.pdf-stage > p { padding: 0 1rem; }
+/* Always with its scrollbar: one that came and went would change the width the pages are fitted to, over and over. */
+.pdf-pages { position: absolute; inset: 0; overflow: auto scroll; padding: 8px; }
+.pdf-pages:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.pdf-page { position: relative; margin: 0 auto 8px; background: #fff; overflow: hidden; }
+.pdf-page canvas { display: block; width: 100%; height: 100%; }
+.pdf-page > p { position: absolute; inset: 0; margin: 0; padding: 1rem; color: #333; }
+.pdf-page > a { position: absolute; z-index: 2; }
+.pdf-page > a:hover { background: rgb(255 230 0 / 0.2); }
+.pdf-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.5rem; font-size: 0.85em; }
+.pdf-bar > div { display: flex; align-items: center; gap: 0.35rem; margin-left: auto; }
+.pdf-zoom { min-width: 3.2em; text-align: center; font-variant-numeric: tabular-nums; }
+/* pdf.js's text layer (its web/pdf_viewer.css, cut to what is used): each line of the page's text, see-through over the
+   drawn one, so it can be selected and copied. .pdf-end keeps a selection dragged past a line from jumping to the page's end. */
+.pdf-text { position: absolute; inset: 0; overflow: clip; line-height: 1; text-align: initial; letter-spacing: normal; word-spacing: normal; -webkit-text-size-adjust: none; text-size-adjust: none; forced-color-adjust: none; transform-origin: 0 0; --scale-round-x: 1px; --scale-round-y: 1px; --min-font-size: 1; --text-scale-factor: calc(var(--total-scale-factor) * var(--min-font-size)); --min-font-size-inv: calc(1 / var(--min-font-size)); }
+.pdf-text[data-main-rotation="90"] { transform: rotate(90deg) translateY(-100%); }
+.pdf-text[data-main-rotation="180"] { transform: rotate(180deg) translate(-100%, -100%); }
+.pdf-text[data-main-rotation="270"] { transform: rotate(270deg) translateX(-100%); }
+.pdf-text :is(span, br) { color: transparent; position: absolute; white-space: pre; cursor: text; transform-origin: 0 0; user-select: text; -webkit-user-select: text; }
+.pdf-text > :not(.markedContent), .pdf-text .markedContent span:not(.markedContent) { z-index: 1; --font-height: 0; font-size: calc(var(--text-scale-factor) * var(--font-height)); --scale-x: 1; --rotate: 0deg; transform: rotate(var(--rotate)) scaleX(var(--scale-x)) scale(var(--min-font-size-inv)); }
+.pdf-text .markedContent { display: contents; }
+.pdf-text ::selection { background: rgb(0 90 255 / 0.3); color: transparent; }
+.pdf-text br::selection { background: transparent; }
+.pdf-text .pdf-end { display: block; position: absolute; inset: 100% 0 0; z-index: 0; cursor: default; user-select: none; -webkit-user-select: none; }
+.pdf-text.selecting .pdf-end { top: 0; }
 /* An audio file's player (issue #569): the browser's own, as wide as the panel. */
 .project-audio { display: block; width: 100%; }
 /* A failed player's own words (issue #734), small under the sentence, so the next report carries the real reason. */

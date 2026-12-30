@@ -73,6 +73,7 @@ import { deskStepsInto, isDeskView, leaveShots } from './deskNav.ts';
 import { backToList, deskFallback, phoneClass, type ListSteps } from './phonePane.ts';
 import { NARROW_QUERY } from './sidebarSize.ts';
 import { useDraft } from './useDraft.ts';
+import { giveBack } from './drafts.ts';
 import { putLine, takeLine, type SpotBox } from './spots.ts';
 import { readDraft, writeDraft } from './drafts.ts';
 import { dropProblem, dropToken, insertAt, splitDropped } from './drops.ts';
@@ -2294,8 +2295,8 @@ function Composer({ session, tint, run, quoteInto, actionsInto, bangShell, manag
         for (const i of sending) i.id ??= (await api.uploadImage(session.id, i.blob)).id;
         await api.send(session.id, t, sending.map((i) => i.id!));
       } catch (e) {
-        setText(t);
-        setImages(sending);
+        giveBack(localStorage, session.id, t);
+        setImages((since) => [...sending, ...since]);
         throw e;
       }
     });

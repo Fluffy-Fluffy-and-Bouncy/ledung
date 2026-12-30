@@ -2,7 +2,7 @@
 // (issue #323). It is still kept per session in this browser (issue #73), but written a moment after the last key
 // rather than on every key, and at once when the session is left or the page hidden or closed.
 import { useCallback, useEffect, useRef, useState, type Dispatch, type SetStateAction } from 'react';
-import { readDraft, writeDraft, type DraftStore } from './drafts.ts';
+import { boxShown, joinDraft, readDraft, writeDraft, type DraftStore } from './drafts.ts';
 
 /** How long after the last key the draft is written (issue #323). */
 export const DRAFT_WRITE_DELAY = 300;
@@ -43,6 +43,8 @@ export function useDraft(sessionId: string, store: DraftStore = localStorage): [
       flush();
     };
   }, [flush]);
+  // A text that didn't arrive comes back here, whichever box sent it (issue #922).
+  useEffect(() => boxShown(sessionId, (back) => setText((typed) => joinDraft(back, typed))), [sessionId]);
   const saveNow = useCallback((next: string) => {
     latest.current = next;
     saved.current = next;

@@ -78,12 +78,12 @@ import {
 import { resolveWorkFolder, WorkFolderError } from './work-folder.ts';
 import { saveIntoWorktree, type Saved } from './save-file.ts';
 import { saveDrop, type Dropped } from './drops.ts';
-import { FileError, heldFileError, handoffProblem, hiddenProblem, sensitivePathProblem, openProjectAudio, openProjectVideo, PAGE_NAME, readProjectFile, readProjectImage, readProjectModel, readProjectPage, type ProjectAudio, type ProjectFile, type ProjectImage, type ProjectModel, type ProjectMedia, type ProjectVideo } from './files.ts';
+import { FileError, heldFileError, handoffProblem, hiddenProblem, sensitivePathProblem, openProjectAudio, openProjectVideo, PAGE_NAME, readProjectFile, readProjectImage, readProjectModel, readProjectPdf, readProjectPage, type ProjectAudio, type ProjectFile, type ProjectImage, type ProjectModel, type ProjectMedia, type ProjectVideo } from './files.ts';
 import { listTree, type TreeListing } from './tree.ts';
 import type { PaneFolderKey, PaneFolders } from '../shared/files-pane.ts';
 import { sessionChanges, type SessionChanges } from './changes.ts';
 import {
-  CONTAINER_IMAGE_MAX_BYTES, containerGit, diffHidden, isCopyRef, keepCopy, KEPT_FILE_PREFIX, listContainerFolder, moveCopies, pruneCopies, readContainerBytes, readContainerImage, readContainerModel, readContainerText, readCopy,
+  CONTAINER_IMAGE_MAX_BYTES, containerGit, diffHidden, isCopyRef, keepCopy, KEPT_FILE_PREFIX, listContainerFolder, moveCopies, pruneCopies, readContainerBytes, readContainerImage, readContainerModel, readContainerPdf, readContainerText, readCopy,
   type ContainerAccess, type ContainerExec, type CopyKind,
 } from './container-files.ts';
 import { toWebp } from './webp.ts';
@@ -106,14 +106,14 @@ import { idleReason, idleStopBlocker, quiet, type IdleState } from './idle.ts';
 import { chooseProfile, FULL_PROFILE, pluginIdsIn, profileByName, profileNames, settingsFilePath, type Profile } from './profiles.ts';
 import { Boards } from '../board/boards.ts';
 import {
-  BOARD_FILE_PREFIX, evidenceKindOrThrow, MAX_IMAGE_BYTES as EVIDENCE_IMAGE_MAX_BYTES, MAX_TEXT_BYTES as EVIDENCE_TEXT_MAX_BYTES, readLinkOutgoing, readQuestionEvidence,
+  BOARD_FILE_PREFIX, evidenceKindOrThrow, evidenceMaxBytes, MAX_TEXT_BYTES as EVIDENCE_TEXT_MAX_BYTES, readLinkOutgoing, readQuestionEvidence,
   type AttachmentKind, type EvidenceKind, type OutgoingFile,
 } from '../board/attachments.ts';
 import { outgoingFinding } from '../board/outgoing.ts';
 import { LinkedFileError, LinkedFiles, LINKED_FILE_PREFIX, parseFileMeta, type ByteTotals } from '../remote/linked-files.ts';
 import { LinkedOutbox, type StreamOffer } from '../remote/linked-outbox.ts';
 import { linkOutgoing, zipProblem, type OutgoingStream } from '../remote/stream-kinds.ts';
-import { sensitiveInText, tokenLike } from '../board/address.ts';
+import { sensitiveInName, sensitiveInText, tokenLike } from '../board/address.ts';
 import { PLACE_LABELS, SIGNATURE_PLACES, sameSignature, signatureTexts, type SignatureLaunch } from '../shared/signature.ts';
 import type { RepoDirectory } from '../board/repos.ts';
 import { BoardStore } from '../board/store.ts';
@@ -434,7 +434,7 @@ export class SessionManager {
     // The config file's accounts, then the note in every sign-in folder, also those added in the page (issue #425).
     this.accountsFromConfig();
     for (const a of this.accounts.list()) if (!config.claudeAccounts[a.name]) this.accounts.writeAbout(a.name);
-    // When computer control or away mode ends, every manager hears it at once, an idle one too (issue #328).
+    // When away mode starts, changes or ends, every manager hears it at once, an idle one too (issues #328 and #333).
     // When an away period ends, its orders that are not done ask whether they stay (issue #105).
     // The name is read when used, so one given in the setup reaches them at once (code review, finding 3).
     const self = this;
@@ -476,6 +476,8 @@ export class SessionManager {
     });
     this.pullRequests = new PullRequestPoller({
       show: (id, pr) => this.live.get(id)?.showPullRequest(pr),
+      stored: (id) => this.store.getSession(id)?.pr ?? null,
+      onChecks: (id, result) => this.management.onChecksFinished(id, result),
       onBudget: (github) => this.publish({ type: 'github', github }),
       enterpriseHosts: () => this.config.githubHosts,
     });
@@ -568,7 +570,7 @@ export class SessionManager {
           return { file: file.startsWith(LINKED_FILE_PREFIX) ? file : m.path, kind: media, size: m.size, mtime: m.mtime, type: m.type };
         }
         const ev = this.readEvidenceFile(id, file, true);
-        return { file: ev.file, kind: ev.kind === 'text' || ev.kind === 'html' ? ev.kind : 'image' };
+        return { file: ev.file, kind: ev.kind === 'text' || ev.kind === 'html' || ev.kind === 'pdf' ? ev.kind : 'image' };
       },
     });
     this.proposals = new ProposalStore(store.database);
@@ -674,6 +676,9 @@ export class SessionManager {
         return q;
       },
       markDelivered: (id) => this.store.markDelivered([id]),
+      question: (id) => this.store.getQuestion(id),
+      personAnswered: (run, block, since) => this.store.answeredAfter(since - 1)
+        .some((q) => q.answeredBy === 'user' && q.details?.run?.run === run && q.details.run.block === block),
       withdraw: (id, reason) => {
         if (this.store.withdrawQuestion(id, reason)) this.publish({ type: 'question', question: this.store.getQuestion(id)! });
       },
@@ -992,7 +997,7 @@ export class SessionManager {
       return { file, kind: copy.kind, bytes: copy.bytes };
     }
     if (isCopyRef(file)) {
-      const copy = this.readContainerCopy(sessionId, file, [...QUESTION_IMAGE_KINDS, 'text', 'html']);
+      const copy = this.readContainerCopy(sessionId, file, [...QUESTION_IMAGE_KINDS, 'text', 'html', 'pdf']);
       if (copy.kind === 'text' && copy.bytes.length > EVIDENCE_TEXT_MAX_BYTES) throw new UserError(`${copy.path} is too large.`);
       return { file, kind: copy.kind, bytes: copy.bytes };
     }
@@ -1043,6 +1048,16 @@ export class SessionManager {
     if (!q || !ev || ev.kind !== 'html') throw new UserError('That question has no such page.');
     const f = this.readEvidenceFile(q.sessionId, ev.file, false);
     if (f.kind !== 'html') throw new UserError(`${shownFile(ev.file)} is no longer an HTML page.`);
+    return { path: shownFile(f.file), bytes: f.bytes };
+  }
+
+  /** A question's PDF for the page's viewer (GET /api/questions/:id/evidence/:n/pdf, issue #913), by readEvidencePage's rules. */
+  readEvidencePdf(questionId: number, n: number): { path: string; bytes: Buffer } {
+    const q = this.store.getQuestion(questionId);
+    const ev = Number.isInteger(n) ? evidenceFiles(q?.details)[n] : undefined;
+    if (!q || !ev || ev.kind !== 'pdf') throw new UserError('That question has no such PDF.');
+    const f = this.readEvidenceFile(q.sessionId, ev.file, false);
+    if (f.kind !== 'pdf') throw new UserError(`${shownFile(ev.file)} is no longer a PDF.`);
     return { path: shownFile(f.file), bytes: f.bytes };
   }
 
@@ -1194,7 +1209,7 @@ export class SessionManager {
     return project && project.managerId === id ? project.config.managerIdleStopMinutes ?? 0 : 0;
   }
 
-  /** A note from Ledung to every manager that has not ended, delivered now (issue #328). */
+  /** A note from Ledung to every manager, delivered now (issues #328 and #333). */
   private tellManagers(text: string): void {
     for (const s of this.store.listSessions()) {
       if (s.role !== 'manager') continue;
@@ -1724,6 +1739,13 @@ export class SessionManager {
       // The board tools, for a manager whose project has the board on (decision 9); looked at on every start and resume.
       board: launch.board ? this.boards : null,
       pullRequests: this.pullRequests,
+      // A merge away mode lets through moves the run whose review asked for it (issue #210).
+      awayMerged: info.role === 'manager' && info.project !== CHATS && !helper ? {
+        waiting: () => this.flowRuns.waitsOnQuestion(this.store.getSession(info.id)?.project ?? info.project),
+        merged: (pr: number, asks: (q: QuestionInfo) => Promise<boolean>) => this.flowRuns.awayMerged(this.store.getSession(info.id)?.project ?? info.project, pr, info.id, asks),
+      } : null,
+      // A container's session doesn't move itself, so only one on this computer is followed (issue #902).
+      folderNow: project.runner === 'local' ? () => this.folderNow(info.id) : undefined,
       secrets: this.sessionSecrets(project, info),
       // The person's images, read when their message goes in (issue #128).
       images: this.chatImages,
@@ -3774,10 +3796,13 @@ export class SessionManager {
   }
 
   sessions(): SessionInfo[] {
+    // Each project's settings are read once, not once per session: thousands of sessions share a few (issue #922).
+    const patterns = new Map<string, ProjectConfig['tickets']>();
     return this.store.listSessions().map((s) => {
       const live = this.live.get(s.id);
       if (live) return live.info;
-      const tickets = this.projectStore.get(s.project)?.config.tickets;
+      if (!patterns.has(s.project)) patterns.set(s.project, this.projectStore.get(s.project)?.config.tickets);
+      const tickets = patterns.get(s.project);
       return { ...s, tickets: findTickets([s.title, s.branch, s.pr?.title], tickets) };
     });
   }
@@ -5426,6 +5451,13 @@ ${firstMessage}`);
     return model;
   }
 
+  /** A PDF from the session's folder for the page's viewer (issue #913), by readModel's rules. */
+  async readPdf(sessionId: string, link: string, folder?: PaneFolderKey): Promise<{ path: string; bytes: Buffer }> {
+    const { project, root } = this.paneRoot(sessionId, folder);
+    if (project.runner === 'docker') return this.fromContainer(() => readContainerPdf(this.containerAccess(project), root, link));
+    return this.readFrom(sessionId, link, readProjectPdf, folder, true);
+  }
+
   // --- A container project's files (issue #122) --------------------------------------------------------
 
   /** How a container project's files are read; tests put a fake in its place. */
@@ -5498,7 +5530,7 @@ ${firstMessage}`);
       }
       // Audio or a zip (issue #159): its path checked now, as an image's is; a zip's entries on the snapshot.
       if ('streamed' in f) {
-        const sensitive = sensitiveInText(f.inside, rules);
+        const sensitive = sensitiveInName(f.inside, rules);
         if (sensitive) throw new UserError(`Not sent: attachment ${f.inside}: ${sensitive}, one of the project's sensitive patterns.`);
         return f;
       }
@@ -5536,7 +5568,7 @@ ${firstMessage}`);
     if (f.kind !== 'zip') return offer;
     const rules = this.outgoingRules(managerId);
     const problem = await zipProblem(this.linkedOutbox.fileOf(linkId, offer.id, offer.kind), {
-      name: (entry) => sensitiveInText(entry, { commandPatterns: [], pathPatterns: rules.pathPatterns }),
+      name: (entry) => sensitiveInName(entry, { commandPatterns: [], pathPatterns: rules.pathPatterns }),
       text: (entry, text) => {
         const found = outgoingFinding({ inside: entry, text }, rules, (t) => this.secrets?.holdsValue(t) ?? false);
         if (!found) return null;
@@ -5693,19 +5725,19 @@ ${firstMessage}`);
     // Evidence: the kinds and limits of an attachment (src/board/attachments.ts) and a GIF or WebP (issue #552), by the
     // real file's name and first bytes; a text file named as one is read only up to its own limit.
     if (PAGE_NAME.test(f.file)) throw new UserError("An HTML page can't be attached from a container project yet.");
-    const max = /\.(md|txt|log)$/i.test(f.file) ? EVIDENCE_TEXT_MAX_BYTES : EVIDENCE_IMAGE_MAX_BYTES;
-    const ev = await readContainerBytes(access, root, f.file, max, (inside) => (/\.(png|jpe?g|gif|webp|md|txt|log)$/i.test(inside) ? null : `${inside} is not a PNG, JPEG, GIF or WebP image or a .txt, .log or .md text file.`));
+    const max = /\.(md|txt|log)$/i.test(f.file) ? EVIDENCE_TEXT_MAX_BYTES : evidenceMaxBytes(f.file);
+    const ev = await readContainerBytes(access, root, f.file, max, (inside) => (/\.(png|jpe?g|gif|webp|md|txt|log|pdf)$/i.test(inside) ? null : `${inside} is not a PNG, JPEG, GIF or WebP image, a .txt, .log or .md text file or a PDF.`));
     const kind = evidenceKindOrThrow(ev.bytes, ev.path);
     return keepCopy(this.containerCopiesDir(), project, ev.path, await this.keptBytes(ev.bytes, kind, ev.path));
   }
 
   /**
-   * What is kept of a file (issue #306): a PNG or JPEG as WebP, text as it is. A conversion that fails keeps the image
+   * What is kept of a file (issue #306): a PNG or JPEG as WebP, text and a PDF as they are. A conversion that fails keeps the image
    * as it came, said in Ledung's log, so a question is never refused for it. A GIF or WebP is kept as it came (issue
    * #552): the converter decodes one frame, so a clip would be flattened to a still.
    */
   private async keptBytes(bytes: Buffer, kind: EvidenceKind, name: string): Promise<Buffer> {
-    if (kind === 'text' || kind === 'html' || kind === 'gif' || kind === 'webp') return bytes;
+    if (kind === 'text' || kind === 'html' || kind === 'pdf' || kind === 'gif' || kind === 'webp') return bytes;
     try {
       return await toWebp(bytes, kind);
     } catch (e) {
@@ -5734,9 +5766,10 @@ ${firstMessage}`);
     const start = info.workDir ?? project.path;
     if (info.project === CHATS) return start;
     const call = this.store.lastToolCall(info.id, ['EnterWorktree', 'ExitWorktree']);
-    if (!call || call.name !== 'EnterWorktree' || call.isError) return start;
+    if (!call || call.name !== 'EnterWorktree') return start;
     const given = typeof call.input.path === 'string' && call.input.path ? path.resolve(start, call.input.path)
-      : /worktree at (.+?) on branch /.exec(call.result ?? '')?.[1]
+      // Claude Code puts the path in curly quotes (2.1.358); older versions had none (issue #902).
+      : /worktree at ["'“‘`]?(.+?)["'”’`]? on branch /.exec(call.result ?? '')?.[1]
         ?? (typeof call.input.name === 'string' ? path.join(start, '.claude', 'worktrees', call.input.name) : null);
     if (!given) return start;
     try {
@@ -5744,6 +5777,12 @@ ${firstMessage}`);
     } catch {
       return start;
     }
+  }
+
+  /** The same, for the session's branch and pull request (issue #902): read again at each look. */
+  private folderNow(sessionId: string): string {
+    const { info, project } = this.paneSession(sessionId);
+    return this.sessionFolder(info, project);
   }
 
   /** The folders a chat's file viewer and tree never show from (Martin, question #317). */

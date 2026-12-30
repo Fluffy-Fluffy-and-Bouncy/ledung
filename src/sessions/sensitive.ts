@@ -4,7 +4,8 @@
 // of 2026-10-12): the patterns are the config's global ones plus the project's own list, which starts
 // out with the suggestions in src/shared/sensitive-suggestions.ts and which the user can edit.
 import { suggestionName } from '../shared/sensitive-suggestions.ts';
-import { HOLDS_BACK, SETTINGS_RULE, settingsAction } from './word.ts';
+import { saysYesToMerge, type Answered } from './merge-words.ts';
+import { SETTINGS_RULE, settingsAction } from './word.ts';
 import { SECRET_FILE_PATTERN, SECRET_FILE_RULE } from '../shared/secrets.ts';
 import { namesSecretFile } from './secret-file.ts';
 import os from 'node:os';
@@ -475,20 +476,27 @@ export const runsMergeCleanup = (command: string): boolean => mergesByCleanup(re
 // agent-manager's gate let a merge through when the owner had said "merge #N" in the lead pane; Ledung
 // asked twice, once as the manager's question and again as the merge's prompt (6 of 40 on 2026-10-13).
 
-/** An answer that says yes to a merge: it says merge, and nothing that holds it back. */
-const SAYS_MERGE = /\bmerge/i;
-
 /**
  * The question whose answer from the user lets this command merge, if any: the command merges exactly one
  * PR (`gh pr merge N`) and runs nothing else that is sensitive, and the user answered one of the manager's
- * questions about #N with a yes to merging it. Null when anything is unclear: then it is asked as before.
+ * questions about #N with a yes to merging it, in their own pick or words (merge-words.ts, issue #900). Null when
+ * anything is unclear: then it is asked as before.
+ * Never given a review or other sign-off: acceptedMergeReview (merge-review.ts) reads those (issue #192).
  */
 export function mergeAnswered(
   command: string,
   rules: Partial<SensitiveRules>,
-  questions: { id: number; question: string; answer: string | null; answeredBy: string | null; typed?: boolean }[],
+  questions: Answered[],
   options: MatchOptions = {},
 ): { pr: number; questionId: number } | null {
+  const pr = onlyMerge(command, rules, options);
+  if (pr === null) return null;
+  const q = questions.find((x) => saysYesToMerge(x, pr));
+  return q ? { pr, questionId: q.id } : null;
+}
+
+/** The PR a command merges when it merges exactly one (`gh pr merge N`) and runs nothing else that is sensitive; else null. */
+export function onlyMerge(command: string, rules: Partial<SensitiveRules>, options: MatchOptions = {}): number | null {
   const { segments, merges } = mergeSegments(command);
   const hits = merges.filter((m): m is RegExpExecArray => !!m);
   if (hits.length !== 1) return null;
@@ -496,15 +504,7 @@ export function mergeAnswered(
   for (const [k, s] of segments.entries()) {
     if (!merges[k] && (matchSensitive('Bash', { command: s }, rules, [], options) || /\bgh\s+(?:pr\s+merge|api\b.*\/merge)\b/i.test(s))) return null;
   }
-  const pr = Number(hits[0]![1]);
-  const names = new RegExp(`(?:#|PR\\s+|pull/)${pr}\\b`, 'i');
-  // Typed text (no question around it) counts only where "merge" and the PR stand together, in one line:
-  // "merge #45", "#45: merge it", "Q54, merge" does not name a PR and so doesn't count.
-  const together = new RegExp(`\\bmerge\\b[^.\\n]{0,40}(?:#|PR\\s+)${pr}\\b|(?:#|PR\\s+)${pr}\\b[^.\\n]{0,40}\\bmerge`, 'i');
-  const q = questions.find((x) => x.answeredBy === 'user' && x.answer !== null
-    && (x.typed ? x.answer.split('\n').some((line) => together.test(line) && !HOLDS_BACK.test(line))
-      : names.test(x.question) && SAYS_MERGE.test(x.answer) && !HOLDS_BACK.test(x.answer.replace(/\(recommended\)/i, ''))));
-  return q ? { pr, questionId: q.id } : null;
+  return Number(hits[0]![1]);
 }
 
 /** A command's simple commands as they run, and for each the plain `gh pr merge N` it is, if any. */

@@ -3,11 +3,11 @@
 // the whole machine every 5 s even with no local session, and sent `machine` to every page each time.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { listAll, commandLines, type ProcessInfo } from '../src/platform/process-tree.ts';
+import { listAll, commandLines, WINDOWS_LIST, type ProcessInfo } from '../src/platform/process-tree.ts';
 import { SharedLister, listShared, parseListLines } from '../src/platform/process-lister.ts';
 import { PowerShellWorker } from '../src/platform/powershell-worker.ts';
 import { ProcessSampler } from '../src/platform/processes.ts';
@@ -17,7 +17,7 @@ import { LocalRunner } from '../src/runners/local-runner.ts';
 import { machineSender } from '../src/shared/machine-shown.ts';
 import type { MachineInfo } from '../src/shared/protocol.ts';
 import { removeTemp } from './temp.ts';
-import { WAIT_MS } from './limits.ts';
+import { HANG_MS, WAIT_MS } from './limits.ts';
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -148,6 +148,21 @@ test('the shared lister gives what listAll gives: this process, its parent and s
   assert.equal(me.ppid, process.ppid);
   assert.equal(me.started, plain.find((p) => p.pid === process.pid)?.started);
   assert.ok(shared.length > 1);
+});
+
+test('on Windows, listing the processes loads no PowerShell module: that takes long where there are many, in a session\'s own home', { skip: process.platform === 'win32' ? false : 'Windows only', timeout: HANG_MS }, () => {
+  // What the script printed, and the modules PowerShell has loaded after it.
+  const after = (script: string) => {
+    const r = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', `${script}; "MODULES"; Get-Module | ForEach-Object { $_.Name }`], { encoding: 'utf8', windowsHide: true, timeout: WAIT_MS });
+    const [list, modules] = r.stdout.split(/^MODULES\r?$/m);
+    return { list: parseListLines(list!.split(/\r?\n/)), modules: modules!.split(/\r?\n/).filter(Boolean), stderr: r.stderr };
+  };
+  // By its path too: that was as slow on GitHub's machine (#896).
+  assert.ok(after('Import-Module "$PSHOME\\Modules\\CimCmdlets\\CimCmdlets.psd1"').modules.includes('CimCmdlets'), 'premise: a loaded module is seen');
+  const { list, modules, stderr } = after(WINDOWS_LIST);
+  assert.deepEqual(modules, []);
+  assert.equal(stderr, '');
+  assert.equal(list.find((p) => p.pid === process.pid)?.ppid, process.ppid, 'this process is listed');
 });
 
 test('lines from the Windows list read as listAll reads them', () => {

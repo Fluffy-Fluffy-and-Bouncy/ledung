@@ -19,7 +19,7 @@ import { CANARY_TEXT, DENIED_MARK } from '../runners/codex-job.ts';
 import { gitBashPath } from '../runners/shell-run.ts';
 import { nativeWithin } from '../sessions/save-file.ts';
 import { BY_NAME, pathFolders } from './vibe-fixed.ts';
-import { insideText, linkOfSession, sameText, settled, wayTo } from './vibe-way.ts';
+import { givenFolder, inOwnFolders, insideText, refuseLinks, sameText, settled, wayTo } from './vibe-way.ts';
 import { foldersAbove, spellings, VIBE_HOOK_STATE_VAR } from './vibe-hook.ts';
 import { LAUNCHER_SOURCE } from './vibe-windows-launcher.ts';
 import { VIBE_HOOK_FAILED, vibeFolder, vibeHookCommand, vibeSettingsEnv } from './vibe.ts';
@@ -301,12 +301,8 @@ export function programsInside(cwd: string, named: readonly string[], PATH = get
 
 /** Where a session may write by the plan, what in there is closed, and which closed names aren't there yet. */
 export function windowsWrites(writes: VibeWrites, fixed: readonly string[] = []): { open: string[]; here: string[]; closed: string[]; missing: string[]; keep: string[]; sealed: string[]; links: string[] } {
-  // These are real paths (vibeWrites) and stay as they are: looked up again, one could lead elsewhere by now. A link that a
-  // command put in the place of git's data would open the folder it leads to, to the next session.
-  for (const p of writes.open) {
-    const { links, end } = wayTo(p);
-    if (links.length) throw new Error(`${p}, which ${p === writes.open[0] ? 'the session works' : 'commits write'} in, is a link to ${end}`);
-  }
+  // These are real paths (vibeWrites) and stay as they are: looked up again, one could lead elsewhere by now.
+  refuseLinks(writes.open);
   // Long before short names, so that every spelling of a path is one.
   const real = (l: readonly string[]) => [...new Set(l.map((p) => spellings(path.resolve(p)).at(-1)!))];
   const open = outermost(writes.open.filter((p) => folderFs.existsSync(p)));
@@ -362,14 +358,6 @@ function ofProject(root: string, top: string, folders: readonly string[]): boole
   return sameText(here.git.shared, there.git.shared) && gitNamesBack(here.git, folders) && gitNamesBack(there.git, folders);
 }
 
-/** The real path of a folder a start is given. Throws when a session can have put a link on the way to it (linkOfSession), which would open what it leads to. */
-function givenFolder(p: string, folders: readonly string[]): string {
-  const { links, real } = settled(p);
-  const link = links.find((l) => linkOfSession(l, folders));
-  if (link) throw new Error(`${link} is a link to ${wayTo(link).end}, in a folder where sessions can write. A session could have put it there, to be let in where it leads. If it is yours, give Ledung the folder it leads to instead`);
-  return real;
-}
-
 /** Writes the launcher's plan for a session and gives its file, with the closed names that aren't there yet. */
 export function writeWindowsPlan(file: string, w: WindowsWalls): { missing: string[]; closed: string[]; open: string[]; low: string[] } {
   const sessions = [...(w.folders?.all ?? []), w.dataDir];
@@ -378,9 +366,7 @@ export function writeWindowsPlan(file: string, w: WindowsWalls): { missing: stri
   if (root.length > VIBE_PROJECT_MAX) throw new Error(`the path of the project folder has ${root.length} characters, and ${VIBE_PROJECT_MAX} is the most here, as Windows starts no program in a folder much deeper`);
   const moved = (what: string) => new Error(`${w.cwd} ${what} while the session was starting. A session could have done that, to be let in elsewhere. Start it again`);
   if (!sameText(root, path.resolve(w.writes.open[0]!))) throw moved('came to lead to another folder');
-  // The first is the folder by which the project is named. An extra one matters when it has the session's.
-  const given = (w.folders?.own ?? []).filter((f, i) => i === 0 || insideText(settled(f).real, root)).map((f) => givenFolder(f, sessions));
-  if (w.folders && !given.some((f) => insideText(f, root))) throw moved("came to be outside the project's folders");
+  if (w.folders && !inOwnFolders(root, w.folders.own, sessions)) throw moved("came to be outside the project's folders");
   const ids = identities(w.dataDir, root, nameOf(root, w.project ? givenFolder(w.project, sessions) : root, sessions));
   const folder = vibeFolder(w.home);
   const writes = windowsWrites(w.writes, w.fixed);

@@ -40,15 +40,18 @@ import {
   buildDelivery, CLEAR_NOTE_SOURCE, COMPACT_ALERT_MINUTES, compactCommand, compactRequester, isClear, isCompact, isRestart, parseClear, promptContextLine,
   newProjectMode, type CompactOutcome, type Management, type ShotInput,
 } from './management.ts';
-import { matchSensitive, mergeAnswered, pinMergeRepo, routePermission, runsMergeCleanup, sensitiveHookOutput, type MatchOptions, type SensitiveRules } from './sensitive.ts';
+import { matchSensitive, mergeAnswered, onlyMerge, pinMergeRepo, routePermission, runsMergeCleanup, sensitiveHookOutput, type MatchOptions, type SensitiveRules } from './sensitive.ts';
 import { promptTimeLine } from './elapsed.ts';
 import { settingsAction, wordsFor, type Word } from './word.ts';
 import { promptAwayLine, classify, CLASSIFIER_REFUSED, decide as awayDecide, KIND_NAMES, mergeWithoutReview, FLOOR_TIMEOUT_MS, formatLog, orderedMergeFloors, type Away, type AwayDecision, type Floor, type ViewPr } from './away.ts';
 import type { AwayInfo } from '../shared/protocol.ts';
-import { deskQuestion, keepsItsShape, questionText, type QuestionDetails, type RefusalDetails } from '../shared/questions.ts';
+import { deskQuestion, keepsItsShape, questionText, signsOff, type QuestionDetails, type RefusalDetails } from '../shared/questions.ts';
 import { CODEX_ACCOUNT, compactionUsage, contextAfterCompact, usageAccount, UsageRecorder, type SessionFacts } from '../usage/recorder.ts';
 import { findTickets } from '../usage/links.ts';
-import { projectRepo, type PullRequestPoller } from './pr-poll.ts';
+import { acceptedMergeReview, heldBackAt } from './merge-review.ts';
+import { isPullRequest } from './merge-record.ts';
+import { AwayMerges, type AwayMergePorts } from './away-merge.ts';
+import { projectRepo, type PrSource, type PullRequestPoller } from './pr-poll.ts';
 import { helperTools, type HelperHandlers } from './helper-tools.ts';
 import { helperInstructions, helperSkillAllowed, MODE_WORDS } from './helper.ts';
 import { REFRESH_REQUESTER, instructionsFingerprint } from './instructions-refresh.ts';
@@ -99,7 +102,7 @@ import { conversationBefore } from './earlier.ts';
 import { attachSources, type SourceContext } from './sources.ts';
 import type { SessionRole, ShellBlock } from '../shared/protocol.ts';
 import { CHATS, effortLevel, MODEL_CHOICES, type EffortLevel } from '../shared/protocol.ts';
-import { exercisedLine } from '../platform/exercised.ts';
+import { exercisedLine, exercisedReport } from '../platform/exercised.ts';
 import { CARRY_SCAN, carryText, personsLastWords } from './clear-carry.ts';
 import { allowedCallText, alwaysOffer, askedMessage, callText, classifierReason, closeRefusalQuestions, declinedMessage, guardedWrite, heldMessage, MANAGER_DECLINED_TOOLS, ONCE_ACTION, ONCE_GRANT_MS, onceGrant, refusalOf, refusalQuestion, SANDBOX_NETWORK, sameCall, saysBlocked } from './refusals.ts';
 import { canonical, orderNote, type Orders } from './orders.ts';
@@ -143,6 +146,8 @@ const PAUSED_TURN = 'it was paused mid-turn and picks up where it stopped when r
 export const HOOK_ALLOW_MS = 10 * 60_000;
 /** The request id a held command's routing carries (issue #631), so its question is marked as the hook's. */
 const HOOK_REQUEST = 'codex-hook:';
+/** How long the end of an away merge waits for its run to move (issue #210). */
+const AWAY_MERGE_HOLD_MS = 15_000;
 
 /** Notes for after a call, one per line; undefined when there are none. */
 function joinNotes(...notes: (string | undefined)[]): string | undefined {
@@ -392,8 +397,15 @@ export interface SessionOptions {
    * this computer; a container is its own wall). null: not level B.
    */
   airgap?: { network: string[]; folders: string[]; sandbox: boolean } | null;
+  /** A merge away mode let through may move a run (issue #210); none: no runs to move (chats, the Ledung Helper). */
+  awayMerged?: { waiting(): boolean; merged: AwayMergePorts['merged'] } | null;
   /** The one pull request poll, in the session manager (issue #252); none: the branch's pull request isn't looked up. */
   pullRequests?: Pick<PullRequestPoller, 'watch' | 'forget'> | null;
+  /**
+   * The folder the session works in now, when it can move itself into a worktree (issue #902): asked at each look, as it
+   * can enter or leave one, or the worktree can be removed, between two. None: the folder it was started in.
+   */
+  folderNow?: () => string;
   /** Its locked secrets (issue #468); none: no secrets reach it. */
   secrets?: SessionSecrets | null;
   /** The person's images sent with their messages (issue #128); none: messages carry no images. */
@@ -512,11 +524,14 @@ export class Session {
   private readonly orders: Orders | null;
   /** Calls let through by an order, by tool use id, so the end of the run is recorded on it (issue #105). */
   private readonly orderedRuns = new Map<string, number>();
+  /** Merges away mode let through, until GitHub says they are merged (issue #210); null: no runs to move. */
+  private readonly awayMerges: AwayMerges | null;
   private readonly devShip: string | null;
   /** The documented dev ship command its pattern doesn't take, as its start found (issue #263). */
   private devShipOff: DevShipMismatch | null = null;
   private readonly devShipChecked: SessionOptions['devShipChecked'];
   private readonly pullRequests: SessionOptions['pullRequests'];
+  private readonly folderNow: SessionOptions['folderNow'];
   /** Ends a clear's countdown (clear_session). */
   private clearTimer: NodeJS.Timeout | null = null;
   private readonly input = new PromptQueue();
@@ -779,6 +794,18 @@ export class Session {
     this.openQuery = opts.query;
     this.board = opts.board ?? null;
     this.pullRequests = opts.pullRequests ?? null;
+    const runs = opts.awayMerged;
+    this.awayMerges = runs ? new AwayMerges({
+      waiting: () => runs.waiting(),
+      merged: (pr, asks) => runs.merged(pr, asks),
+      read: (m) => this.runner.pullRequestView(m.pr, m.repo, 'state', FLOOR_TIMEOUT_MS),
+      ownRepo: async () => {
+        const state = await this.runner.gitState?.();
+        return state ? projectRepo(state) : null;
+      },
+      isPull: (own, n) => isPullRequest(this.runner, own, n),
+    }) : null;
+    this.folderNow = opts.folderNow;
     this.lockdown = opts.lockdown ?? null;
     this.signature = opts.signature ?? null;
     this.trackerAsked = opts.trackerAsked ?? null;
@@ -845,6 +872,8 @@ export class Session {
         const { commandPatterns = [], pathPatterns = [], mcpTools = [] } = this.sensitiveRules;
         return JSON.stringify({ sensitive: { commandPatterns, pathPatterns, mcpTools }, devShipCommand: this.devShip }, null, 2);
       },
+      // Ledung reads the file itself: the session stays refused the data folder (#104, boundary.ts).
+      exercisedLines: (issues) => exercisedReport(issues),
       listProjects: (computer) => m.listProjectsOn(id, computer),
       addProject: (args) => m.addProject(id, args),
       createProject: (args) => m.createProject(id, args),
@@ -1070,11 +1099,14 @@ export class Session {
    * A manager's `gh pr merge N` that the user already said yes to, as an answer to one of its own questions
    * about #N in the last two days: allowed without asking again, recorded with the question (decided
    * 2026-10-13; agent-manager's gate did the same with the owner's word in the lead pane). Not a subagent's call
-   * (issue #150). Only a merge in the project's own repository (Project-Ledung#475, pinMergeRepo). Null: as before.
+   * (issue #150). An "Accepted." on a review that asks for that merge counts too (issue #192, acceptedMergeReview).
+   * Only a merge in the project's own repository (Project-Ledung#475, pinMergeRepo). Null: as before.
    */
   private async mergeOnAnswer(toolName: string, input: Record<string, unknown>, toolUseId: string | undefined, agentId: unknown, fixed = false): Promise<Record<string, unknown> | null> {
     if (toolName !== 'Bash' || typeof input.command !== 'string') return null;
     if (this.store.getSession(this.id)?.role !== 'manager') return null;
+    const pr = onlyMerge(input.command, this.sensitiveRules, this.matchOptions);
+    if (pr === null) return null;
     const since = Date.now() - 2 * 24 * 3600 * 1000;
     // Only this session's answers and typed words since then, read by a query with those conditions (issue #232).
     // A withdrawn question has no answer and no answerer, so the answered ones are all mergeAnswered can use.
@@ -1087,24 +1119,36 @@ export class Session {
     // The user's own words typed into the manager count as well, as the lead pane did in agent-manager:
     // a stored user message without `from` is theirs; Ledung's deliveries carry from: 'ledung'. Ids < 0.
     // Only words typed on this computer, as for settings words (settingsOnWord; Project-Ledung#475).
-    const typed = this.store.userMessagesSince(this.id, since)
-      .filter((m) => !m.data.from && m.data.here === true && typeof m.data.text === 'string')
+    const said = this.store.userMessagesSince(this.id, since).filter((m) => !m.data.from && typeof m.data.text === 'string');
+    const typed = said.filter((m) => m.data.here === true)
       .map((m, k) => ({ id: -(k + 1), question: m.data.text as string, answer: m.data.text as string, answeredBy: 'user', typed: true, at: m.at }));
-    const hit = mergeAnswered(input.command, this.sensitiveRules, [...own, ...typed], this.matchOptions);
-    if (!hit || subagentCall(agentId, 'merge on an answer')) return null;
+    // A sign-off is read by what it was asked, never by a "merge" in its answer: "Changes needed: the merge button is
+    // off" said yes to a merge, and so did a request's answer that quotes its own title. And it takes an earlier yes
+    // back (issue #192).
+    const signOffs = own.filter((q) => signsOff(q.details));
+    const no = heldBackAt('words', signOffs, pr);
+    const words = own.filter((q) => !signsOff(q.details) && (q.answeredAt ?? 0) > no);
+    const hit = mergeAnswered(input.command, this.sensitiveRules, [...words, ...typed.filter((m) => m.at > no)], this.matchOptions);
+    // An Accepted is a yes until any later no: typed on the phone too, and a Deny on Ledung's own question, which `own` leaves out.
+    const lastNo = hit ? 0 : heldBackAt('accepted', answered, pr, said.map((m) => ({ text: m.data.text as string, at: m.at })));
+    const reviews = hit ? [] : signOffs.filter((q) => (q.answeredAt ?? 0) > lastNo);
+    if (!hit && !reviews.length) return null;
     // The word names a PR of this project: the merge must be in its repository, read from its git remote.
     const state = await Promise.resolve(this.runner.gitState?.()).catch(() => null);
+    const repo = state ? projectRepo(state) : null;
+    const review = !hit && repo ? await acceptedMergeReview(reviews, pr, repo, (n) => isPullRequest(this.runner, repo, n)) : null;
+    if ((!hit && !review) || subagentCall(agentId, 'merge on an answer')) return null;
     const shellAt = toolUseId ? this.shellFolders.get(toolUseId) : undefined;
     const inProject = shellAt !== undefined && (await shellFolderInside(this.runner.cwd, shellAt)) !== null;
-    const command = pinMergeRepo(input.command, state ? projectRepo(state) : null, inProject);
+    const command = pinMergeRepo(input.command, repo, inProject);
     if (command === null) return null;
     // An agent that runs only what it asked (Codex, #604) is told the pinned form, before anything is recorded as allowed.
     if (fixed && command !== input.command) return pinnedOnly(command);
-    const said = hit.questionId < 0
+    const how = !hit ? `by accepting review #${review!.id}` : hit.questionId < 0
       ? `in what they typed at ${new Date(typed[-hit.questionId - 1]!.at).toLocaleTimeString()}`
       : `in their answer to question #${hit.questionId}`;
-    const why = `${this.userName} said yes to merging #${hit.pr} ${said}`;
-    this.record('event', { text: `Merge of #${hit.pr} allowed: ${why}.` });
+    const why = `${this.userName} said yes to merging #${pr} ${how}`;
+    this.record('event', { text: `Merge of #${pr} allowed: ${why}.` });
     this.allowedBy.answered(toolUseId, why);
     // A merge that named no repository runs pinned to the project's (pinMergeRepo).
     const pinned = command === input.command ? {} : { updatedInput: { ...input, command } };
@@ -1333,6 +1377,7 @@ export class Session {
     this.keepAwayDecision(toolUseId, decision);
     this.record('event', { text: decision.reason });
     this.allowedBy.away(toolUseId, decision.reason);
+    this.awayMergeAllowed(toolUseId, decision);
     // What runs is the merge pinned to the PR read and its head (issues #143, #144), not the command as sent; merge-cleanup
     // runs as sent (issue #213).
     if (decision.command && !pinnedMergeExercised) {
@@ -1340,6 +1385,23 @@ export class Session {
       exercisedLine('EXERCISED #143 an away merge run pinned to the PR its floors were read for, at that head (#144)');
     }
     return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'allow', permissionDecisionReason: decision.reason, updatedInput: pinnedInput(input, decision) } };
+  }
+
+  /** Away mode let a merge through: the run whose review asks for it moves once it is merged (issue #210). */
+  private awayMergeAllowed(toolUseId: string | undefined, d: AwayDecision): void {
+    if (d.kind === 'merge' && d.pr !== null && d.repo !== null) this.awayMerges?.allowed(toolUseId, { pr: d.pr, repo: d.repo });
+  }
+
+  /**
+   * The end of such a merge in Claude Code's hook, waited for so the run has moved before the manager goes on and
+   * reports the step itself; not for long, as the move may start a session.
+   */
+  private async awayMergeEnded(toolUseId: string | undefined, ok: boolean): Promise<void> {
+    const done = this.awayMerges?.ended(toolUseId, ok);
+    if (!done) return;
+    let timer: NodeJS.Timeout | undefined;
+    await Promise.race([done, new Promise<void>((resolve) => { timer = setTimeout(resolve, AWAY_MERGE_HOLD_MS); })]);
+    clearTimeout(timer);
   }
 
   /** An away decision into the record, saying when it was about a Codex session (issue #606). */
@@ -1674,7 +1736,11 @@ export class Session {
       // Only an error result: a successful one that merely shows the words (a grep of this file) is no refusal.
       if (m.type === 'user' && b.type === 'tool_result' && b.is_error === true && b.tool_use_id) {
         const reason = classifierReason(b.content);
-        if (reason === null) continue;
+        if (reason === null) {
+          void this.awayMerges?.ended(b.tool_use_id, false);
+          continue;
+        }
+        this.awayMerges?.dropped(b.tool_use_id);
         const parent = (m as { parent_tool_use_id?: string | null }).parent_tool_use_id;
         const away = this.awayMergeRefused(b.tool_use_id, reason, parent);
         if (away) {
@@ -1688,6 +1754,8 @@ export class Session {
       // A call that ran (issue #548): after a refusal, the session got on; and a refused call of the same kind is no longer needed.
       if (m.type === 'user' && b.type === 'tool_result' && b.is_error !== true && b.tool_use_id) {
         this.ranSeq++;
+        // Codex has no hook after a call; for Claude Code its PostToolUse hook took it already (issue #210).
+        void this.awayMerges?.ended(b.tool_use_id, true);
         const call = this.toolCalls.get(b.tool_use_id);
         if (call) this.refusedCallRan(call.toolName, call.input);
         if (this.turnOpen && !this.ranInTurn && this.turnStartedAt !== null) {
@@ -2153,7 +2221,9 @@ export class Session {
     const fixed = vibeFixed({ program, node: process.execPath, env: process.env, dataDir: userDataDir(), named: this.vibe?.programs?.() });
     if (!fixed) throw new Error(`${agent.name} at ${program} is not installed in a Python environment of its own, so Ledung can't tell which files to keep its commands from changing. Install it with \`uv tool install mistral-vibe==${agent.versions.at(-1)}\`, and name that one in Ledung's config if the PATH has both ("vibe": {"program": "<full path to vibe-acp>"}).`);
     const home = vibeHome(settings, userDataDir());
-    const writes = await vibeWrites({ cwd: this.runner.cwd, named: this.vibe?.settingsFiles?.(), kept: [vibeFolder(home), this.acpCommandsHome()] }).catch((e: Error) => { throw new Error(`Ledung can't keep this ${agent.name} session's writes in bounds here, because ${e.message}, so it did not start.`); });
+    // Ledung's own folder, in which commands write: a link in its place is taken away.
+    if (fs.lstatSync(this.acpCommandsHome(), { throwIfNoEntry: false })?.isSymbolicLink()) fs.unlinkSync(this.acpCommandsHome());
+    const writes = await vibeWrites({ cwd: this.runner.cwd, named: this.vibe?.settingsFiles?.(), kept: [vibeFolder(home), this.acpCommandsHome()], folders: [...(this.vibe?.folders?.().all ?? []), userDataDir()], own: this.vibe?.folders?.().own }).catch((e: Error) => { throw new Error(`Ledung can't keep this ${agent.name} session's writes in bounds here, because ${e.message}, so it did not start.`); });
     this.acpWrites = { open: writes.open.flatMap(spellings), closed: writes.closed.flatMap(spellings) };
     const hookCommand = vibeHookCommand(process.execPath, vibeHookEntry());
     writeVibeHome(home, hookCommand);
@@ -2691,6 +2761,7 @@ export class Session {
           this.trackerRan((input as { tool_use_id?: string }).tool_use_id, true, (input as { tool_response?: unknown }).tool_response);
           this.orderRunEnded((input as { tool_use_id?: string }).tool_use_id, true, null);
           this.shellCallEnded((input as { tool_use_id?: string }).tool_use_id);
+          await this.awayMergeEnded((input as { tool_use_id?: string }).tool_use_id, true);
           // And, after a Ledung call, that its Ledung tools are old (issue #164).
           const note = joinNotes(this.allowedBy.take((input as { tool_use_id?: string }).tool_use_id), this.staleToolsNote((input as { tool_name?: string }).tool_name), this.secretsNote((input as { tool_use_id?: string }).tool_use_id));
           return note === undefined ? {} : { hookSpecificOutput: { hookEventName: 'PostToolUse' as const, additionalContext: note } };
@@ -2700,6 +2771,7 @@ export class Session {
           this.trackerRan(failed.tool_use_id, false, null);
           this.orderRunEnded(failed.tool_use_id, false, typeof failed.error === 'string' ? failed.error : null);
           this.shellCallEnded(failed.tool_use_id);
+          await this.awayMergeEnded(failed.tool_use_id, false);
           // A refused new parameter is the likeliest way old tools show (issue #164's evidence), so here too.
           const note = joinNotes(this.allowedBy.take(failed.tool_use_id), this.staleToolsNote(failed.tool_name), this.secretsNote(failed.tool_use_id));
           return note === undefined ? {} : { hookSpecificOutput: { hookEventName: 'PostToolUseFailure' as const, additionalContext: note } };
@@ -2920,15 +2992,40 @@ export class Session {
 
   /** Reads the branch again (on start and after each turn), then has its pull request looked up; tells the page what changed. */
   private refreshBranch(): void {
-    void this.runner.currentBranch().then((branch) => {
+    const read = this.runner.currentBranch(this.gitFolder()).then((branch) => {
       if (branch !== this.branch) {
         this.branch = branch;
         if (this.store.getSession(this.id)) this.update({ branch });
       }
       if (this.stopping || this.detaching || !branch || branch === 'HEAD') return;
       // The poll in the session manager looks it up with the other sessions, and every few minutes while live (issue #252).
-      this.pullRequests?.watch(this.id, this.runner);
+      this.pullRequests?.watch(this.id, this.prSource());
     });
+    this.branchReads.add(read);
+    const over = () => this.branchReads.delete(read);
+    void read.then(over, (e) => { over(); console.error(`Branch of session ${this.id}: ${(e as Error).message}`); });
+  }
+
+  /** The branch lookups under way: each is a git that runs in the session's folder, which a stop waits for (issue #896). */
+  private readonly branchReads = new Set<Promise<unknown>>();
+
+  /** Where the session's git is read now (issue #902). Never throws: one session must not end a round of the poll for all. */
+  private gitFolder(): string | undefined {
+    try {
+      return this.folderNow?.();
+    } catch {
+      return undefined;
+    }
+  }
+
+  /** What the poll asks: the runner, with the folder looked up at each round and not when the turn ended. */
+  private prSource(): PrSource {
+    const runner = this.runner;
+    return {
+      ghScope: runner.ghScope,
+      gitState: async () => runner.gitState(this.gitFolder()),
+      ghApi: (args, input, timeoutMs) => runner.ghApi(args, input, timeoutMs),
+    };
   }
 
   /** The pull request the poll found for the branch (null: none); the page is told only of a change. */
@@ -3807,6 +3904,8 @@ export class Session {
     if (decision.allowed) {
       this.record('event', { text: decision.reason });
       this.allowedBy.away(opts.toolUseID, decision.reason);
+      // A command Codex's hook held runs again under another id (codexHookRoute), so its end can't be told by this one.
+      if (!fromSession) this.awayMergeAllowed(opts.requestId?.startsWith(HOOK_REQUEST) ? undefined : opts.toolUseID, decision);
       return { behavior: 'allow', updatedInput: pinnedInput(input, decision) };
     }
     // A manager's own held call returns at once as a question (issue #262), so its turn and inbox go on. When the person
@@ -4867,6 +4966,8 @@ export class Session {
     this.agent.close();
     await Promise.race([this.finished, new Promise((r) => setTimeout(r, 3000))]);
     await this.acpEnding;
+    // On Windows a folder a program runs in can't be removed or renamed, and this git runs in the session's (issue #896).
+    if (this.branchReads.size) await Promise.race([Promise.allSettled(this.branchReads), new Promise((r) => setTimeout(r, 5000))]);
     this.endCompact({ kind: 'ended' });
     // After Claude Code is gone: a result that could still come has had its chance.
     this.orderRunsLost();

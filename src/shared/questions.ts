@@ -88,10 +88,10 @@ export interface ReviewEvidence {
 }
 
 /**
- * What an evidence file is, as Ledung checked it on asking: a kept picture or text, streamed audio or video (#576), or a
- * kept HTML page shown live in a sandboxed frame (#683).
+ * What an evidence file is, as Ledung checked it on asking: a kept picture or text, streamed audio or video (#576), a
+ * kept HTML page shown live in a sandboxed frame (#683), or a kept PDF (#913).
  */
-export type EvidenceFileKind = 'image' | 'text' | 'audio' | 'video' | 'html';
+export type EvidenceFileKind = 'image' | 'text' | 'audio' | 'video' | 'html' | 'pdf';
 
 /** Audio and video by their names (issue #576): the side panel's kinds (#520, #569), streamed, never kept as copies. */
 export const AUDIO_FILE = /\.(wav|mp3|ogg|oga|opus|flac|m4a|aac)$/i;
