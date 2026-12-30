@@ -9,6 +9,9 @@ together, are in [CHANGELOG.md](CHANGELOG.md). Online: https://projectledung.com
 ([docs/changes/README.md](docs/changes/README.md)); `npm run publish:dev` and `npm run publish:public` fold them in
 here under the version they publish, and push the result to main.
 
+## v8.29 — 2026-12-30 21:35 CET
+- On Windows, stopping a Mistral Vibe session is quick also on a computer with many PowerShell modules, where it took 13 seconds or more, and its launcher no longer holds the project's folder for a moment after (#896)
+
 ## v8.28 — 2026-12-29 22:35 CET
 - PDF files open beside the chat and on a question or review: scroll, zoom, select and copy text, on a phone too; up to 50 MB (#913)
 
