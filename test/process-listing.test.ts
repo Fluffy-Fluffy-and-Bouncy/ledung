@@ -7,7 +7,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { listAll, commandLines, type ProcessInfo } from '../src/platform/process-tree.ts';
+import { listAll, commandLines, WINDOWS_LIST, type ProcessInfo } from '../src/platform/process-tree.ts';
 import { SharedLister, listShared, parseListLines } from '../src/platform/process-lister.ts';
 import { PowerShellWorker } from '../src/platform/powershell-worker.ts';
 import { ProcessSampler } from '../src/platform/processes.ts';
@@ -150,24 +150,19 @@ test('the shared lister gives what listAll gives: this process, its parent and s
   assert.ok(shared.length > 1);
 });
 
-test("on Windows, listing the processes searches none of the computer's PowerShell modules, which takes long in a session's own home", { skip: process.platform === 'win32' ? false : 'Windows only', timeout: HANG_MS }, async () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ledung-modules-'));
-  try {
-    // A module with a command of the same name, first where PowerShell looks: a search finds this one.
-    const decoy = path.join(dir, 'modules', 'Decoy');
-    fs.mkdirSync(decoy, { recursive: true });
-    fs.writeFileSync(path.join(decoy, 'Decoy.psm1'), 'function Get-CimInstance { [pscustomobject]@{ ProcessId = 1; ParentProcessId = 0; CreationDate = [datetime]::Now; Name = "from the search" } }');
-    // Windows has one variable whatever its letters' case, but a copy can hold two: what started this may spell it otherwise.
-    const rest = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^PSModulePath$/i.test(k)));
-    const env = { ...rest, PSModulePath: `${path.join(dir, 'modules')};${path.join(process.env.SystemRoot!, 'System32', 'WindowsPowerShell', 'v1.0', 'Modules')}`, LOCALAPPDATA: dir };
-    const said = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', '(Get-CimInstance Win32_Process).Name'], { env, encoding: 'utf8', windowsHide: true, timeout: WAIT_MS });
-    assert.equal(said.stdout.trim(), 'from the search', 'premise: a search finds it');
-    const list = spawnSync(process.execPath, ['-e', `import(${JSON.stringify(new URL('../src/platform/process-tree.ts', import.meta.url).href)}).then(async (m) => console.log(JSON.stringify(await m.listAll())))`], { env, encoding: 'utf8', windowsHide: true, timeout: WAIT_MS });
-    const names = (JSON.parse(list.stdout) as ProcessInfo[]).map((p) => p.name);
-    assert.ok(names.includes('node.exe') && !names.includes('from the search'), names.slice(0, 5).join());
-  } finally {
-    removeTemp(dir);
-  }
+test('on Windows, listing the processes loads no PowerShell module: that takes long where there are many, in a session\'s own home', { skip: process.platform === 'win32' ? false : 'Windows only', timeout: HANG_MS }, () => {
+  // What the script printed, and the modules PowerShell has loaded after it.
+  const after = (script: string) => {
+    const r = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', `${script}; "MODULES"; Get-Module | ForEach-Object { $_.Name }`], { encoding: 'utf8', windowsHide: true, timeout: WAIT_MS });
+    const [list, modules] = r.stdout.split(/^MODULES\r?$/m);
+    return { list: parseListLines(list!.split(/\r?\n/)), modules: modules!.split(/\r?\n/).filter(Boolean), stderr: r.stderr };
+  };
+  // By its path too: that was as slow on GitHub's machine (#896).
+  assert.ok(after('Import-Module "$PSHOME\\Modules\\CimCmdlets\\CimCmdlets.psd1"').modules.includes('CimCmdlets'), 'premise: a loaded module is seen');
+  const { list, modules, stderr } = after(WINDOWS_LIST);
+  assert.deepEqual(modules, []);
+  assert.equal(stderr, '');
+  assert.equal(list.find((p) => p.pid === process.pid)?.ppid, process.ppid, 'this process is listed');
 });
 
 test('lines from the Windows list read as listAll reads them', () => {

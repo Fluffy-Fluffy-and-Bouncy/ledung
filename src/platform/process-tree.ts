@@ -17,15 +17,20 @@ export interface ProcessInfo {
   name: string;
 }
 
+/**
+ * The process list on Windows, with no command of a PowerShell module, not even of one loaded by its path. The session
+ * host lists in its session's environment, and in a Mistral Vibe session's own, loading the module of Get-CimInstance
+ * took 13 s on GitHub's Windows machine, which has many, against 0.2 s for this (measured there, issue #896). It took a
+ * stop to its limit. A start time comes as local time and its minutes from UTC (20261230031500.123456+060). What is
+ * printed must be what process-lister.ts prints, to the last digit: a process is told by its start time.
+ */
+export const WINDOWS_LIST =
+  '([wmisearcher]"SELECT ProcessId,ParentProcessId,CreationDate,Name FROM Win32_Process").Get() | ForEach-Object { "$($_.ProcessId)`t$($_.ParentProcessId)`t$(if ($d = $_.CreationDate) { [datetime]::ParseExact($d.Substring(0, 21), "yyyyMMddHHmmss.ffffff", [cultureinfo]::InvariantCulture).AddMinutes(-[int]$d.Substring(21)).ToFileTimeUtc() })`t$($_.Name)" }';
+
 /** Every process this user can see. */
 export async function listAll(): Promise<ProcessInfo[]> {
   if (process.platform === 'win32') {
-    // The host lists in the session's environment. A Mistral Vibe session's has a home folder of its own, where PowerShell
-    // has no cache of its modules and would search every one on the computer for this command: 15 s with many, and more
-    // under load, which took a stop past its limit (issue #896). Loaded by its path, nothing is searched.
-    const script =
-      'Import-Module "$PSHOME\\Modules\\CimCmdlets\\CimCmdlets.psd1"; Get-CimInstance Win32_Process | ForEach-Object { "$($_.ProcessId)`t$($_.ParentProcessId)`t$($_.CreationDate.ToFileTimeUtc())`t$($_.Name)" }';
-    const { stdout } = await run('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], {
+    const { stdout } = await run('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', WINDOWS_LIST], {
       windowsHide: true,
       maxBuffer: 16 * 1024 * 1024,
     });
