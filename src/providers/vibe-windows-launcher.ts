@@ -514,17 +514,16 @@ static class Walls {
     return OpenProcess(0x100000, false, pid);
   }
   static void Release(Plan p, string user) {
-    T("release"); var rules = Path.GetDirectoryName(p.Rules);
+    var rules = Path.GetDirectoryName(p.Rules);
     // By what its start wrote down: the plan can be a later start's by now. Before the lock, as in Recover.
     var f = Path.Combine(p.Rules, user + ".user"); if (File.Exists(f)) {
       var u = File.ReadAllText(f).Split('\t');
       if (u.Length == 3) { var launcher = Launcher(int.Parse(u[0]), long.Parse(u[1])); EndAll(u[2]); if (launcher != IntPtr.Zero) { WaitForSingleObject(launcher, 30000); CloseHandle(launcher); } }
     }
-    T("ended all");
     Locked(rules, () => {
-      T("locked"); if (File.Exists(f)) File.Delete(f);
+      if (File.Exists(f)) File.Delete(f);
       var r = new Record(p.Rules); if (r.Sid != null && !r.Used()) r.Undo(); return 0;
-    }); T("rules back");
+    });
   }
   /** A program that saves by putting a new file in the place of the old takes the rule away with it: it is set again. */
   static void Again(Plan p, string user) {
@@ -584,7 +583,6 @@ static class Walls {
     foreach (var c in a) { if (c == '\\') { slashes++; continue; } if (c == '"') s.Append('\\', slashes * 2 + 1); else s.Append('\\', slashes); slashes = 0; s.Append(c); }
     return s.Append('\\', slashes * 2).Append('"').ToString();
   }
-  static string LogAt; static void T(string s) { if (LogAt != null) try { File.AppendAllText(LogAt, DateTime.UtcNow.ToString("o") + " MEASURE launcher " + Process.GetCurrentProcess().Id + " " + s + "\n"); } catch { } }
   static int Run(Plan p, string[] command, Action tick) {
     var token = Token(p); var job = CreateJobObject(IntPtr.Zero, null); var limits = new EXT(); limits.B.Flags = 0x2000;
     Ok(SetInformationJobObject(job, 9, ref limits, Marshal.SizeOf(limits)), "making its job");
@@ -598,7 +596,7 @@ static class Walls {
     if (!AssignProcessToJobObject(job, pi.p)) { TerminateProcess(pi.p, 1); Ok(false, "putting it in its job"); }
     ResumeThread(pi.t); CloseHandle(pi.t);
     while (WaitForSingleObject(pi.p, 2000) == 0x102) if (tick != null) tick();
-    int code; GetExitCodeProcess(pi.p, out code); T("program ended " + code);
+    int code; GetExitCodeProcess(pi.p, out code);
     // Whatever its commands left, whoever started it.
     TerminateJobObject(job, 1); CloseHandle(job); return code;
   }
@@ -641,7 +639,6 @@ static class Walls {
 
   static int Main(string[] a) {
     try {
-      if (a[0] == "run" || a[0] == "release") LogAt = Path.Combine(Path.GetDirectoryName(a[1]), "measure.log");
       int at = Array.IndexOf(a, "--"); var command = at < 0 ? new string[0] : a.Skip(at + 1).ToArray();
       switch (a[0]) {
         // Only here: what "run" prints is the agent's.

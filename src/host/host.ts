@@ -142,7 +142,7 @@ async function stop(reason: string, code = 0): Promise<void> {
   if (stopping) return;
   stopping = true;
   log(`stopping: ${reason}`);
-  const ended = await stopSession(child, spec.stop, log);
+  const ended = await stopSession(child, spec.stop);
   if (ended.length) log(`ended what was still running: ${ended.join(', ')}`);
   if (exitLine) send(exitLine);
   client?.end();

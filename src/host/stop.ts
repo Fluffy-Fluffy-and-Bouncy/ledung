@@ -18,17 +18,14 @@ export function waitForExit(child: ChildProcess, timeoutMs: number): Promise<voi
 }
 
 /** Closes Claude Code's input (its signal to finish), then ends whatever is left. Returns what was ended. */
-export async function stopSession(child: ChildProcess, spec: StopSpec, log: (s: string) => void = () => {}): Promise<string[]> {
+export async function stopSession(child: ChildProcess, spec: StopSpec): Promise<string[]> {
   if (spec.kind === 'local') {
     // On Windows, background commands outlive claude.exe and can't be found through it afterwards,
     // so the tree is recorded first (docs/steps/step-1a-spike.md, finding 2).
     const recorded = child.pid && child.exitCode === null ? await snapshotTree(child.pid).catch(() => []) : [];
-    log(`MEASURE listed ${recorded.length}`);
     child.stdin?.end();
     await waitForExit(child, 5000);
-    log(`MEASURE waited, code ${child.exitCode}`);
     const ended = await killRecorded(recorded).catch(() => []);
-    log(`MEASURE killed ${ended.length}`);
     return ended.map((p) => `${p.name} (${p.pid})`);
   }
   child.stdin?.end();
