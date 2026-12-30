@@ -2895,7 +2895,7 @@ export class LedungServer {
         const send = () => manager.send(id, String(body.text ?? ''), this.typedOn(req), body.images);
         // The page names each message, so one it sends again because no answer came arrives once (issue #922).
         if (body.sendId === undefined) await send();
-        else if (typeof body.sendId === 'string' && SEND_ID.test(body.sendId)) await this.sendOnce.once(id, body.sendId, send);
+        else if (typeof body.sendId === 'string' && SEND_ID.test(body.sendId)) return { already: await this.sendOnce.once(id, body.sendId, send) };
         else throw new HttpError(400, 'A send\'s id is 32 hex characters.');
         return;
       }

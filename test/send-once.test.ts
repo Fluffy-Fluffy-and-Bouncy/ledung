@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { SendOnce } from '../src/sessions/send-once.ts';
 import { openDatabase } from '../src/store/database.ts';
 import { Store } from '../src/store/store.ts';
-import { api, connectionClosed, connectionHello, OPEN_PAGE_ONLY, SLOW_COMPUTER } from '../web/src/api.ts';
+import { ALREADY_ARRIVED, api, connectionClosed, connectionHello, OPEN_PAGE_ONLY, NOT_ANSWERED } from '../web/src/api.ts';
 
 const A = 'a'.repeat(32);
 const B = 'b'.repeat(32);
@@ -35,8 +35,8 @@ test('a repeat while the first is still on its way waits for it, and one after i
 test('a repeat after Ledung restarted sends nothing either', async () => {
   const db = openDatabase(':memory:');
   let sent = 0;
-  await new SendOnce(new Store(db)).once('s', A, async () => { sent++; });
-  await new SendOnce(new Store(db)).once('s', A, async () => { sent++; });
+  assert.equal(await new SendOnce(new Store(db)).once('s', A, async () => { sent++; }), false);
+  assert.equal(await new SendOnce(new Store(db)).once('s', A, async () => { sent++; }), true);
   assert.equal(sent, 1);
 });
 
@@ -69,7 +69,7 @@ test('no answer for half a minute: the page says the computer is slow, and the s
   mock.timers.enable({ apis: ['setTimeout', 'Date'] });
   connectionHello('key');
   const lost = page(fails);
-  const failed = assert.rejects(api.send('m1', 'hello'), { message: SLOW_COMPUTER });
+  const failed = assert.rejects(api.send('m1', 'hello'), { message: NOT_ANSWERED });
   await pass(31_000);
   await failed;
   assert.ok(lost.length > 1);
@@ -82,11 +82,58 @@ test('no answer for half a minute: the page says the computer is slow, and the s
   assert.notEqual(sent[1]!.sendId, sent[0]!.sendId, 'once it arrived, the same words are a new message');
 });
 
+/** A message to `session` that got no answer; its id. */
+async function lose(session: string, text: string): Promise<string> {
+  mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  connectionHello('key');
+  const lost = page(fails);
+  const failed = assert.rejects(api.send(session, text), { message: NOT_ANSWERED });
+  await pass(31_000);
+  await failed;
+  return lost[0]!.sendId;
+}
+
+test('sent again after it had arrived: the page says so, and the next Send is a new message', async () => {
+  const id = await lose('m5', 'continue');
+  const sent = page(async () => new Response(JSON.stringify({ already: true })));
+  await assert.rejects(api.send('m5', 'continue'), { message: ALREADY_ARRIVED });
+  const next = page(ok);
+  await api.send('m5', 'continue');
+  assert.equal(sent[0]!.sendId, id);
+  assert.notEqual(next[0]!.sendId, id);
+});
+
+test('another message in between does not lose the id of the one that got no answer', async () => {
+  const id = await lose('m6', 'hello');
+  const sent = page(ok);
+  await api.send('m6', '/compact');
+  await api.send('m6', 'hello');
+  assert.deepEqual([sent[0]!.sendId === id, sent[1]!.sendId === id], [false, true]);
+});
+
+test('the id of a message that got no answer is in the tab\'s storage, so a reload keeps it', async () => {
+  const real = Object.getOwnPropertyDescriptor(globalThis, 'sessionStorage');
+  const kept = new Map<string, string>();
+  Object.defineProperty(globalThis, 'sessionStorage', { configurable: true, value: { getItem: (k: string) => kept.get(k) ?? null, setItem: (k: string, v: string) => void kept.set(k, v) } });
+  try {
+    const id = await lose('m7', 'hello');
+    // A reloaded page is the module read afresh, with the same tab's storage.
+    const reloaded = await import(new URL('../web/src/api.ts?reloaded', import.meta.url).href) as { api: typeof api; connectionHello: typeof connectionHello };
+    reloaded.connectionHello('key');
+    const sent = page(ok);
+    await reloaded.api.send('m7', 'hello');
+    assert.equal(sent[0]!.sendId, id);
+  } finally {
+    if (real) Object.defineProperty(globalThis, 'sessionStorage', real);
+    else delete (globalThis as { sessionStorage?: unknown }).sessionStorage;
+  }
+});
+
 test('after no answer, a changed text is a new message', async () => {
   mock.timers.enable({ apis: ['setTimeout', 'Date'] });
   connectionHello('key');
   const lost = page(fails);
-  const failed = assert.rejects(api.send('m2', 'hello'), { message: SLOW_COMPUTER });
+  const failed = assert.rejects(api.send('m2', 'hello'), { message: NOT_ANSWERED });
   await pass(31_000);
   await failed;
   const sent = page(ok);
@@ -97,7 +144,7 @@ test('after no answer, a changed text is a new message', async () => {
 test('no live connection in all that time: the page says the computer is slow, not that it is the wrong page', async () => {
   mock.timers.enable({ apis: ['setTimeout', 'Date'] });
   page(async () => new Response(JSON.stringify({ error: `${OPEN_PAGE_ONLY}: it can allow a sensitive call.` }), { status: 403 }));
-  const failed = assert.rejects(api.send('m3', 'hello'), { message: SLOW_COMPUTER });
+  const failed = assert.rejects(api.send('m3', 'hello'), { message: NOT_ANSWERED });
   await pass(62_000);
   await failed;
 });

@@ -223,8 +223,10 @@ const KEY_WAIT_MS = 5000;
 const SEND_WAIT_MS = 30_000;
 /** How long between tries of a message that got no answer. */
 const SEND_AGAIN_MS = 1000;
-/** Shown above the message box, with the text back in it, when Ledung didn't answer in all that time. */
-export const SLOW_COMPUTER = 'This computer is slow to answer, so your message may not have arrived. It is still in the message box: send it again as it is, and it arrives only once.';
+/** Shown when no answer came in all that time; the message box has its text back. Busy, off and offline look the same from here. */
+export const NOT_ANSWERED = "This computer is slow to answer or can't be reached, so your message may not have arrived. Send it again as it is: it arrives only once.";
+/** Shown when a message sent again after that had arrived the first time. */
+export const ALREADY_ARRIVED = 'This message had already arrived, so it was not sent again. Send it once more if you want it twice.';
 
 /** No answer came: the connection failed, or something between answered for a Ledung it couldn't reach. */
 class NoAnswer extends Error {}
@@ -250,9 +252,10 @@ const errorOf = async (res: Response): Promise<string | undefined> => ((await re
 
 /**
  * `raw`: bytes sent as they are, with their own type (an image for the message box, issue #128), instead of JSON.
- * `keyWaitMs`: how long a change waits for the live connection's key.
+ * `keyUntil`: until when a change waits for the live connection's key; left out, KEY_WAIT_MS each time.
  */
-async function call<T>(method: string, path: string, body?: unknown, raw?: Blob, keyWaitMs = KEY_WAIT_MS): Promise<T> {
+async function call<T>(method: string, path: string, body?: unknown, raw?: Blob, keyUntil?: number): Promise<T> {
+  const keyWait = () => (keyUntil === undefined ? KEY_WAIT_MS : Math.max(0, keyUntil - Date.now()));
   // The exact text sent, once: through the public name a passkey signs its hash (#160).
   const text = raw || body === undefined ? undefined : JSON.stringify(body);
   const send = (key: string | null, proof?: [string, string]) => {
@@ -262,7 +265,7 @@ async function call<T>(method: string, path: string, body?: unknown, raw?: Blob,
     return fetch(path, { method, credentials: 'same-origin', headers, body: raw ?? text }).catch((e: Error) => { throw new NoAnswer(e.message); });
   };
   const change = method !== 'GET';
-  let key = change ? await liveKey(keyWaitMs) : null;
+  let key = change ? await liveKey(keyWait()) : null;
   let res = await send(key);
   // Refused for the very key the page still holds: Ledung no longer has its connection, though no close reached
   // the page (#303). A new connection brings a new key; the old one is dropped, so it can't be used again.
@@ -274,7 +277,7 @@ async function call<T>(method: string, path: string, body?: unknown, raw?: Blob,
   // Refused with a key that died with its connection (Restart Ledung, a dropped connection): Ledung refuses
   // before doing anything, so once the page has its new key the same request goes again, once (#104 review).
   if (change && res.status === 403 && pageKey !== key) {
-    const fresh = await liveKey(keyWaitMs);
+    const fresh = await liveKey(keyWait());
     if (fresh) res = await send((key = fresh));
   }
   // Through the public name, a page-key action also needs the passkey; Ledung refused before doing anything,
@@ -316,10 +319,10 @@ async function patient<T>(path: string, body?: unknown, raw?: Blob): Promise<T> 
   const until = Date.now() + SEND_WAIT_MS;
   for (;;) {
     try {
-      return await call<T>('POST', path, body, raw, Math.max(0, until - Date.now()));
+      return await call<T>('POST', path, body, raw, until);
     } catch (e) {
       if (!(e instanceof NoAnswer)) throw e;
-      if (Date.now() + SEND_AGAIN_MS >= until) throw new Error(SLOW_COMPUTER);
+      if (Date.now() + SEND_AGAIN_MS >= until) throw new Error(NOT_ANSWERED);
       await new Promise((resolve) => setTimeout(resolve, SEND_AGAIN_MS));
     }
   }
@@ -327,22 +330,60 @@ async function patient<T>(path: string, body?: unknown, raw?: Blob): Promise<T> 
 
 /** A send's own random id. Not crypto.randomUUID: a page opened over the local network's plain http doesn't have it. */
 const newSendId = (): string => [...crypto.getRandomValues(new Uint8Array(16))].map((b) => b.toString(16).padStart(2, '0')).join('');
-/** Per session, the message that got no answer: sent again unchanged, it keeps its id, so Ledung takes it once. */
-const unanswered = new Map<string, { what: string; sendId: string }>();
+/**
+ * The messages that got no answer, by session and content, with the id each went out with: sent again unchanged, a
+ * message keeps its id, so Ledung takes it once. In the tab's storage as well, since the box's text survives a reload
+ * too (issue #73). Only the newest few: each is a message someone may still send again.
+ */
+const UNANSWERED_KEY = 'ledung.unanswered';
+const UNANSWERED_KEPT = 20;
+let unansweredHere: [string, string][] = [];
+const tabStore = (): Storage | null => {
+  try {
+    return globalThis.sessionStorage ?? null;
+  } catch {
+    return null;
+  }
+};
+function unanswered(): Map<string, string> {
+  try {
+    const kept = tabStore()?.getItem(UNANSWERED_KEY);
+    return new Map(kept ? JSON.parse(kept) as [string, string][] : unansweredHere);
+  } catch {
+    return new Map(unansweredHere);
+  }
+}
+function keepUnanswered(what: string, sendId: string | null): void {
+  const all = unanswered();
+  all.delete(what);
+  if (sendId) all.set(what, sendId);
+  unansweredHere = [...all].slice(-UNANSWERED_KEPT);
+  try {
+    tabStore()?.setItem(UNANSWERED_KEY, JSON.stringify(unansweredHere));
+  } catch {
+    // Private mode or a full store: kept until the page is left.
+  }
+}
 
 /** A message to a session, which arrives once however often it had to be sent. */
-async function sendMessage(sessionId: string, text: string, images?: string[]): Promise<unknown> {
+async function sendMessage(sessionId: string, text: string, images?: string[]): Promise<void> {
   const message = images?.length ? { text, images } : { text };
-  const what = JSON.stringify(message);
-  const before = unanswered.get(sessionId);
-  const sendId = before?.what === what ? before.sendId : newSendId();
-  unanswered.delete(sessionId);
+  const what = JSON.stringify([sessionId, message]);
+  const before = unanswered().get(what);
+  const sendId = before ?? newSendId();
+  let answer: { already?: boolean };
   try {
-    return await patient(`/api/sessions/${sessionId}/messages`, { ...message, sendId });
+    answer = await patient<{ already?: boolean }>(`/api/sessions/${sessionId}/messages`, { ...message, sendId });
   } catch (e) {
-    if ((e as Error).message === SLOW_COMPUTER) unanswered.set(sessionId, { what, sendId });
+    // Refused, so it did not arrive: the next try is a new message. No answer: it may have.
+    if ((e as Error).message === NOT_ANSWERED) keepUnanswered(what, sendId);
+    else if (before) keepUnanswered(what, null);
     throw e;
   }
+  if (!before) return;
+  keepUnanswered(what, null);
+  // Said, never swallowed: the person may have meant the same words as a new message, which the next Send is.
+  if (answer.already) throw new Error(ALREADY_ARRIVED);
 }
 
 export const api = {
