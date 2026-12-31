@@ -63,6 +63,7 @@ export function namedCall(call: AcpCall | null | undefined, agent: AcpAgent, ser
   if (!call?.tool) return null;
   const as = { tool: call.tool, input: isObject(call.input) ? call.input : {} };
   const { tool, input } = agent.plain?.(as.tool, as.input) ?? as;
+  if (!tool) return null;
   const own = agent.ownTool(tool);
   // An agent that names the server apart from the tool can't be calling its shell here.
   if (own !== null && agent.plain) return { name: `mcp__${server}__${own}`, input };

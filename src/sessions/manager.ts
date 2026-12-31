@@ -1807,7 +1807,7 @@ export class SessionManager {
         settingsFiles: () => [...new Set([project, ...this.projectStore.list().map((p) => p.config)].flatMap((p) => this.settingsFilesOf(p)))],
       },
       antigravity: helper ? null : {
-        settings: () => this.config.antigravity,
+        settings: () => this.config.antigravity, blank: <T>(data: T): T => this.agentKeys.blankDeep(data),
         key: async () => this.agentKeys.add(await this.antigravityKeyWith()),
         keepsFiles: (rules: { pathPatterns?: string[] }) => !!rules.pathPatterns?.length || this.lockedFoldersBesides(project.name).length > 0,
         // As they are now, under the project's name now.

@@ -2,7 +2,7 @@
 // what differs between them is an entry here. What each may do, and why, is in the trial's findings
 // (docs/steps/acp-spike.md, #843). Mistral Vibe and Google's Antigravity (issue #931) run as workers.
 import type { ProviderId } from '../shared/protocol.ts';
-import { leavesSandbox } from './antigravity-hook.ts';
+import { leavesSandbox, strayField } from './antigravity-hook.ts';
 
 export interface AcpAgent {
   readonly id: ProviderId;
@@ -90,6 +90,8 @@ export const ANTIGRAVITY: AcpAgent = {
       if (input.ServerName === ACP_TOOL_SERVER && typeof input.ToolName === 'string') return { tool: `${AGY_OWN}${input.ToolName}`, input: args };
       return { tool: `mcp__${String(input.ServerName)}__${String(input.ToolName)}`, input: args };
     }
+    // The hook refuses it; if one gets here it has no name, so it is the person's alone.
+    if (strayField(tool, input)) return { tool: '', input: {} };
     // Only a call to Ledung's server has a name of that form.
     if (tool.startsWith(AGY_OWN)) return { tool: `unknown ${tool}`, input };
     const fields = Object.fromEntries(Object.entries(input).map(([k, v]) => [AGY_FIELDS[k] ?? k, v]));

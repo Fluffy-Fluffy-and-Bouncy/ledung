@@ -433,7 +433,7 @@ export interface SessionOptions {
    * Google's Antigravity (issue #931): its settings, the API key it runs with (throws with how to give it), whether this
    * project keeps files from its sessions, and what else its settings allow. All read as they are now.
    */
-  antigravity?: { settings: () => AntigravitySettings; key: () => Promise<string>; keepsFiles: (rules: Partial<SensitiveRules>) => boolean; allows: () => { webSearch: boolean; subagents: boolean } } | null;
+  antigravity?: { settings: () => AntigravitySettings; /** Takes the key out. */ blank: <T>(data: T) => T; key: () => Promise<string>; keepsFiles: (rules: Partial<SensitiveRules>) => boolean; allows: () => { webSearch: boolean; subagents: boolean } } | null;
   /** The browser in the side panel (issue #749); null or left out: no browser tools (lockdown at launch, the Helper). */
   browser?: Omit<BrowserHandlers, 'session'> | null;
   /**
@@ -2293,6 +2293,7 @@ export class Session {
     const hook = this.antigravityHook();
     writeAntigravityHome(home, this.codexDenied, hook);
     fs.mkdirSync(path.dirname(this.hookStateFile()), { recursive: true });
+    fs.writeFileSync(this.acpFile('hook-command'), hook, { mode: 0o600 });
     this.writeHookState();
     // git says 1 for a name that isn't set.
     const git = async (name: string) => (await runWithInput('git', ['-C', this.runner.cwd, 'config', '--get', name], null, 10_000).catch(() => ({ stdout: '' }))).stdout.trim();
@@ -2328,7 +2329,8 @@ export class Session {
     const real = (f: string) => { try { return folderFs.realpathSync(f); } catch { return null; } };
     return {
       program: { command: program, args: ANTIGRAVITY_ARGS },
-      confirm: () => confirmAntigravityHome(home, this.antigravityHook()),
+      // With the command it was started with: Ledung or Node can have moved since (an update, then /clear).
+      confirm: () => confirmAntigravityHome(home, fs.readFileSync(this.acpFile('hook-command'), 'utf8')),
       hookSaw: (id, tool, input) => hookLetOn(readSeen(this.hookStateFile(), this.antigravitySeen), id, tool, input),
       // By its real path, so no link in there leads out.
       ownFile: (input) => {
@@ -2525,7 +2527,8 @@ export class Session {
       } : {}),
       saved: {
         read: () => { try { return JSON.parse(fs.readFileSync(this.acpFile('state.json'), 'utf8')) as AcpSaved; } catch { return null; } },
-        write: (s) => writeFileSafely(this.acpFile('state.json'), JSON.stringify(s), { mode: 0o600 }),
+        // What it says of calls, which can have Antigravity's key in them.
+        write: (s) => writeFileSafely(this.acpFile('state.json'), JSON.stringify({ ...s, ...(this.antigravity ? this.antigravity.blank({ told: s.told, ...(s.asked ? { asked: s.asked } : {}) }) : {}) }), { mode: 0o600 }),
       },
       promptContext: (text) => this.promptContext(text),
       instructions: async () => {

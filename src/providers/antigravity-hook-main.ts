@@ -4,7 +4,7 @@
 // call (antigravityHookCommand).
 import fs from 'node:fs';
 import { heldFile, readHookState } from './codex-hook.ts';
-import { antigravityHookVerdict, seenFile, type AntigravityHookInput, type AntigravityHookState } from './antigravity-hook.ts';
+import { antigravityHookVerdict, argsHash, seenFile, type AntigravityHookInput, type AntigravityHookState } from './antigravity-hook.ts';
 
 const stateFile = process.argv[2] ?? '';
 let raw = '';
@@ -18,7 +18,7 @@ try {
 const verdict = antigravityHookVerdict(readHookState(stateFile) as AntigravityHookState | null, input);
 const note = (file: string, o: unknown) => fs.appendFileSync(file, `${JSON.stringify(o)}\n`, { mode: 0o600 });
 // Not noted is not seen: this may throw, and the call is then refused.
-if (stateFile) note(seenFile(stateFile), { id: input?.toolCall?.id, name: input?.toolCall?.name, args: input?.toolCall?.args, refused: !!verdict, at: Date.now() });
+if (stateFile) note(seenFile(stateFile), { id: input?.toolCall?.id, name: input?.toolCall?.name, args: argsHash(input?.toolCall?.args), refused: !!verdict, at: Date.now() });
 if (verdict) {
   if (stateFile && verdict.command) {
     try {

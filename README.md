@@ -133,7 +133,7 @@ The config file is `ledung.config.json` in the user data folder (see [Install an
 
 1. Read and accept Google's terms for Antigravity and for the Gemini API yourself. Installing Antigravity accepts its terms, so Ledung neither installs it nor accepts them for you.
 2. Install Antigravity CLI **1.6.4**. Ledung starts no other version and switches its updates off, since another version may ask about less.
-3. Make a Gemini API key, used for this only, and put it in the macOS Keychain: `security add-generic-password -U -s "Ledung Antigravity" -a "gemini-api-key" -w` asks for it. **The commands an Antigravity session runs can see this key.** Ledung reads it at each start, gives it to no other session, and takes it out of what it stores and shows.
+3. Make a Gemini API key, used for this only, and put it in the macOS Keychain: `security add-generic-password -U -s "Ledung Antigravity" -a "gemini-api-key" -w` asks for it. **The commands an Antigravity session runs can see this key.** Any program you run can ask the Keychain for it the same way, commands of other sessions included. Ledung reads it at each start, gives it to Antigravity sessions only, and takes it out of the conversations it stores and shows.
 4. Set `{"enabled": true}`. `"program"` is a full path to `agy` when it isn't on the PATH, and `"model"` the model sessions start on (default `gemini-3.6-flash`). Then right-click a project, **New Antigravity session**, or make it the project's agent.
 
 What to know about an Antigravity session:

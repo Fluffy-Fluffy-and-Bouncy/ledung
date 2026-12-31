@@ -6,6 +6,7 @@
 //
 // A prompt says what the "model" does, in lines of its own, one after another; the rest is echoed as its answer:
 //   DO run|bypass <command>   a command it asks about, in its sandbox or outside; then really runs
+//                             @KEY@ in it is its API key, which a model could have read
 //   DO read|write <file>      a file tool
 //   DO tool <name> <json>     a tool of the MCP server it was given; first it asks to read what the tool is, as the real one
 //   DO call <tool> <json>     any other tool of its own, which never asks; "runs" by writing the file ran-<tool>
@@ -129,7 +130,7 @@ async function prompt(m) {
   for (const [, verb, rest] of text.matchAll(/^DO (\w+) ?(.*)$/gm)) {
     const [first, more] = [rest.split(' ')[0], rest.slice(rest.indexOf(' ') + 1)];
     let go = true;
-    if (verb === 'run') go = await call('run_command', { CommandLine: rest });
+    if (verb === 'run') go = await call('run_command', { CommandLine: rest.replaceAll('@KEY@', process.env.GEMINI_API_KEY) });
     else if (verb === 'bypass') go = await call('run_command', { BypassSandbox: true, CommandLine: rest });
     else if (verb === 'child') go = await call('run_command', { CommandLine: rest }, { child: `${randomUUID()}:` });
     else if (verb === 'read') go = await call('read_file', { Path: rest });

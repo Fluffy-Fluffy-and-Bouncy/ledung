@@ -1,6 +1,7 @@
 // What Ledung's hook in Google's Antigravity checks (issue #931, antigravity.ts): Antigravity runs it before every tool,
 // also those it never asks about (docs/steps/acp-spike.md, Q2 and Q4). Apart from antigravity.ts, as the hook starts
 // before every call and loads only this.
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { hookVerdict, type HookState } from './codex-hook.ts';
@@ -35,7 +36,22 @@ export interface AntigravityHookInput {
 /** What the hook noted of a call it was shown, one JSON line each: Ledung answers no request the hook didn't see. */
 export const seenFile = (stateFile: string) => `${stateFile}.seen.jsonl`;
 
-/** A call as the hook noted it. */
+/** What each tool's fields for a command, a file and its text are called (its documentation). */
+const FIELDS: Readonly<Record<string, readonly string[]>> = {
+  run_command: ['CommandLine', 'Cwd'], read_file: ['Path'], write_file: ['Path', 'Content'], edit_file: ['Path', 'Target', 'Replacement'],
+};
+const TELLING = new Set(['command', 'commandline', 'cwd', 'path', 'filepath', 'file', 'content', 'target', 'replacement', 'oldstring', 'newstring']);
+
+/**
+ * A field that says what a call does under a name its tool doesn't have, or null: the person would be shown one of the two
+ * and Antigravity might run the other. No model needs one.
+ */
+export function strayField(name: string, args: Record<string, unknown>): string | null {
+  const own = FIELDS[name];
+  return own ? Object.keys(args).find((k) => !own.includes(k) && TELLING.has(k.toLowerCase().replace(/[^a-z]/g, ''))) ?? null : null;
+}
+
+/** A call as the hook noted it: its fields only as a hash, since a command can have the API key in it. */
 export interface SeenCall { id?: unknown; name?: unknown; args?: unknown; refused?: boolean }
 
 /** The calls noted since the last look, kept with those before them. */
@@ -53,12 +69,14 @@ export function readSeen(stateFile: string, seen: { calls: SeenCall[]; bytes: nu
   return seen.calls;
 }
 
-const sameArgs = (v: unknown): string => JSON.stringify(v, (_k, x) => (x && typeof x === 'object' && !Array.isArray(x) ? Object.fromEntries(Object.entries(x).sort(([a], [b]) => (a < b ? -1 : 1))) : x)) ?? '';
+/** The same for the same fields, in whatever order. */
+export const argsHash = (v: unknown): string => createHash('sha256')
+  .update(JSON.stringify(v, (_k, x) => (x && typeof x === 'object' && !Array.isArray(x) ? Object.fromEntries(Object.entries(x).sort(([a], [b]) => (a < b ? -1 : 1))) : x)) ?? '').digest('hex');
 
 /** Whether the hook let this call on: by its id (a subagent's has its conversation before it), else by what it does. */
 export function hookLetOn(calls: readonly SeenCall[], id: string, name: string, args: unknown): boolean {
   const last = id.slice(id.lastIndexOf(':') + 1);
-  const note = calls.findLast((c) => c.id === id || c.id === last) ?? calls.findLast((c) => c.name === name && sameArgs(c.args) === sameArgs(args));
+  const note = calls.findLast((c) => c.id === id || c.id === last) ?? calls.findLast((c) => c.name === name && c.args === argsHash(args));
   return !!note && !note.refused;
 }
 
@@ -96,6 +114,8 @@ export function antigravityHookVerdict(state: AntigravityHookState | null, input
     return ['list', 'status', 'kill'].includes(String(args.Action)) ? null : no('Not run: Ledung lets you list tasks, see their status and end them, not type into one. Run a new command instead.');
   }
   if (!GO_ON.has(name) && name !== 'search_web' && !SUBAGENTS.has(name)) return no(`Not run: Ledung has not tried Antigravity's tool ${name}, so it doesn't let it run. Do it another way.`);
+  const stray = strayField(name, args);
+  if (stray) return no(`Not run: ${name} has no field "${stray}", so Ledung can't tell what this call does. Send it again with that tool's own fields only.`);
   if (FILE_WRITES.has(name)) {
     if (typeof args.Path !== 'string') return no('Ledung could not read which file this writes, so its check holds it. Tell the person.');
     const fold = (s: string) => s.normalize('NFC').toLowerCase();
