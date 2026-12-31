@@ -323,6 +323,14 @@ test('a worker runs: a command and a file asked once each, its instructions, its
   assert.deepEqual(files.filter((f) => fs.readFileSync(f, 'utf8').includes(KEY)), []);
   l.manager.decide(keyed.id, { behavior: 'deny', message: 'NOT THIS FILE' } as never);
   await idle(l, s.id);
+  // The next prompt tells of the refused command, and is kept there while its turn runs.
+  await l.manager.send(s.id, 'DO run touch later');
+  const later = await until(() => l.store.pendingPermissions().find((x) => x.sessionId === s.id && x.id !== keyed.id), 'the later prompt', l, s.id);
+  const kept = fs.readFileSync(files.find((f) => f.endsWith('state.json'))!, 'utf8');
+  assert.ok(!kept.includes(KEY));
+  assert.match(kept, /"sent":.*echo \[Antigravity's API key\]/, 'premise: the refusal is in the prompt that is kept');
+  l.manager.decide(later.id, { behavior: 'deny', message: 'NOT THIS FILE' } as never);
+  await idle(l, s.id);
   assert.match(text, /CLAUDE RULE/);
   assert.doesNotMatch(text, /AGENTS RULE/, 'it reads that one itself');
   const run = l.got().find((m) => m.started);

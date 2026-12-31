@@ -2527,8 +2527,8 @@ export class Session {
       } : {}),
       saved: {
         read: () => { try { return JSON.parse(fs.readFileSync(this.acpFile('state.json'), 'utf8')) as AcpSaved; } catch { return null; } },
-        // What it says of calls, which can have Antigravity's key in them.
-        write: (s) => writeFileSafely(this.acpFile('state.json'), JSON.stringify({ ...s, ...(this.antigravity ? this.antigravity.blank({ told: s.told, ...(s.asked ? { asked: s.asked } : {}) }) : {}) }), { mode: 0o600 }),
+        // Calls are named in it, in the prompt that tells of them too, and they can have Antigravity's key in them.
+        write: (s) => writeFileSafely(this.acpFile('state.json'), JSON.stringify(this.antigravity ? this.antigravity.blank(s) : s), { mode: 0o600 }),
       },
       promptContext: (text) => this.promptContext(text),
       instructions: async () => {
