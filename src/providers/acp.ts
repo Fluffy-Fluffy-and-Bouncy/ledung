@@ -52,6 +52,8 @@ export interface AcpSaved {
   context: string[];
   /** What Ledung declined since the last prompt, and why: the agent's answer has no room for a reason. */
   told: string[];
+  /** Requests that wait for an answer now, by the call's id, in words: an agent that doesn't send them again loses them when it dies. */
+  asked?: Record<string, string>;
 }
 
 export interface AcpExtra {
@@ -72,6 +74,12 @@ export interface AcpExtra {
   saved?: { read: () => AcpSaved | null; write: (s: AcpSaved) => void };
   /** A call Ledung has stored, by its id: what a request names after either side restarted. */
   knownCall?: (id: string) => NamedCall | undefined;
+  /** Throws unless the agent still has the settings Ledung wrote, by which it asks: read before a prompt is sent. */
+  confirm?: () => void;
+  /** Whether this read is of a file the agent keeps for itself, which asks nobody. */
+  ownFile?: (input: Record<string, unknown>) => boolean;
+  /** Whether Ledung's hook was shown this call and let it on; left out: the agent stops a call by itself when the hook doesn't run. */
+  hookSaw?: (id: string, tool: string, input: unknown) => boolean;
   /** Something for the transcript. */
   note?: (text: string) => void;
   /** A prompt goes to the agent now. */
@@ -161,6 +169,8 @@ export class AcpConnection implements AgentConnection {
   private silent: ReturnType<typeof setTimeout> | null = null;
   private modeConfirmed = false;
   private closed = false;
+  /** The calls this connection saw begin, by id: whether each asked. */
+  private readonly begun = new Map<string, boolean>();
   readonly ready: Promise<void>;
 
   constructor(host: HostConnection, start: AgentStart, extra: AcpExtra) {
@@ -178,6 +188,9 @@ export class AcpConnection implements AgentConnection {
       confirmed: false, instructionsDue: !start.resume, queue: [], sent: null, context: [], told: [],
       ...(extra.reattachThread ? before : start.resume && before ? { instructionsDue: before.instructionsDue, context: before.context, told: before.told } : {}),
     };
+    // What waited for an answer when the agent died with nobody there to say it (a crash of the computer).
+    if (!extra.reattachThread && before) this.saved.told.push(...this.lost(before.asked));
+    this.saved.asked = extra.reattachThread ? before?.asked ?? {} : {};
     // A new process has no turn to wait for: what an earlier one never got isn't sent by surprise.
     const lost = extra.reattachThread ? 0 : before?.queue.filter((q) => ('blocks' in q ? q.kind === 'prompt' : !q.contextOnly && !q.text.startsWith('/'))).length ?? 0;
     if (lost) extra.note?.(`${lost === 1 ? 'A message' : `${lost} messages`} sent while ${this.agent.name} worked had not reached it when it stopped. Send ${lost === 1 ? 'it' : 'them'} again if still wanted.`);
@@ -234,6 +247,7 @@ export class AcpConnection implements AgentConnection {
     if (!this.agent.versions.includes(version)) {
       throw new Error(`this is ${this.agent.name} ${version ?? 'of an unknown version'}, and Ledung was tested with ${this.agent.versions.join(', ')} only: another version may ask before fewer of its calls. Install ${this.agent.versions.at(-1)}.`);
     }
+    if (this.agent.signIn) await this.request('init', 'authenticate', { methodId: this.agent.signIn });
     if (this.start.resume) {
       await this.request('resume', 'session/resume', { sessionId: this.start.resume, ...this.sessionParams() });
       this.thread = this.start.resume;
@@ -262,6 +276,7 @@ export class AcpConnection implements AgentConnection {
     if (mode !== this.agent.askMode) {
       throw new Error(`it did not confirm the approval mode "${this.agent.askMode}", in which it asks before it acts (it answered ${JSON.stringify(mode ?? null)}), so Ledung did not use it.`);
     }
+    this.extra.confirm?.();
     this.modeConfirmed = true;
     this.save({ confirmed: true });
     if (this.effort && !this.agent.efforts[this.effort]) this.extra.note?.(`${this.agent.name} has no effort "${this.effort}", so it runs on its own.`);
@@ -299,6 +314,12 @@ export class AcpConnection implements AgentConnection {
     if (!m || typeof m !== 'object') return;
     // Read first: a request that carries its call is then known by it.
     for (const shown of this.lines.take(m)) this.show(shown);
+    const wrong = this.unchecked(m);
+    if (wrong) {
+      this.host.stop();
+      this.ended(new Error(wrong));
+      return;
+    }
     if (typeof m.method === 'string' && m.id !== undefined && m.id !== null) {
       void this.answer(m);
       return;
@@ -325,6 +346,35 @@ export class AcpConnection implements AgentConnection {
       return;
     }
     if (m.method === 'session/update') this.onUpdate(m.params?.update);
+  }
+
+  /**
+   * Why the agent is to be stopped for this line, or null: a call that Ledung's hook wasn't shown (nothing else says that
+   * the agent doesn't run it), or one that ran without asking though it is set to ask.
+   */
+  private unchecked(m: any): string | null {
+    const asks = m.method === 'session/request_permission';
+    const u = asks ? m.params?.toolCall : m.method === 'session/update' && ['tool_call', 'tool_call_update'].includes(m.params?.update?.sessionUpdate) ? m.params.update : null;
+    const id = u?.toolCallId;
+    if (typeof id !== 'string') return null;
+    // After a restart of Ledung only a call whose beginning came to this one: an earlier Ledung may have been asked.
+    if (asks) this.begun.set(id, true);
+    else if (!this.begun.has(id) && (u.sessionUpdate === 'tool_call' || !this.extra.reattachThread)) this.begun.set(id, false);
+    // Its hook runs before the request, and before the call: a call still beginning may be ahead of it.
+    if (!asks && (u.status !== 'completed' || !this.begun.has(id))) return null;
+    const { tool, input } = this.lines.call(id) ?? {};
+    if (this.extra.hookSaw && !this.extra.hookSaw(id, tool ?? '', input)) {
+      return `${this.agent.name} ${asks ? 'asked for' : 'ran'} a call (${tool ?? 'no name'}) that Ledung's check had not let on, so its hook does not work here and Ledung stopped it.`;
+    }
+    if (!asks && this.agent.unasked && !this.begun.get(id) && !this.agent.unasked.has(tool ?? '')) return `${this.agent.name} ran a call (${tool ?? 'no name'}) without asking, though it is set to ask, so Ledung stopped it.`;
+    return null;
+  }
+
+  /** What to tell the agent of the requests that died with it, said to the person now. */
+  private lost(asked: Record<string, string> | undefined): string[] {
+    const all = this.agent.resends ? [] : Object.values(asked ?? {});
+    for (const what of all) this.extra.note?.(`${this.agent.name} stopped while ${what} waited for an answer. That request is lost: the call did not run. If it is still wanted, the session has to ask again.`);
+    return all.map((what) => `${what[0]!.toUpperCase()}${what.slice(1)} did not run: you were stopped while it waited for an answer, and the request is lost. Ask again if it is still needed.`);
   }
 
   private show(m: Record<string, unknown>): void {
@@ -412,16 +462,22 @@ export class AcpConnection implements AgentConnection {
     if (call?.name.startsWith(own) && this.start.tools.tools.some((t) => t.name === call.name.slice(own.length))) {
       return acpOutcome({ behavior: 'allow' }, p.options);
     }
+    // The first call to a tool of Ledung's also asks to read what the tool is, a file the agent keeps in its own home.
+    if (call?.name === 'Read' && this.extra.ownFile?.(call.input)) return acpOutcome({ behavior: 'allow' }, p.options);
     const name = call?.name ?? 'Unknown call';
     const input: Record<string, unknown> = call?.input ?? { call: id, title: this.lines.call(id)?.title ?? p.toolCall?.title ?? 'not said' };
+    const what = name === 'Bash' ? `the command \`${String(input.command)}\`` : `the ${name} call${typeof input.file_path === 'string' ? ` on ${input.file_path}` : ''}`;
+    this.save({ asked: { ...this.saved.asked, [id]: what } });
+    const over = () => { const { [id]: _done, ...rest } = this.saved.asked ?? {}; this.save({ asked: rest }); };
+    signal.addEventListener('abort', over, { once: true });
     const answer = await this.start.onPermission(name, input, {
       signal, requestId: `acp:${this.thread ?? this.start.resume ?? ''}:${id}`, toolUseID: id, choices: { session: false, denyEndsTurn: false },
-      ...(call ? {} : { personOnly: `${this.agent.name} asked to run a call it did not describe, so only you can allow it` }),
+      ...(call?.personOnly ? { personOnly: call.personOnly } : call ? {} : { personOnly: `${this.agent.name} asked to run a call it did not describe, so only you can allow it` }),
     });
     if (answer.behavior === 'deny' && answer.message.trim() && !signal.aborted) {
-      const what = name === 'Bash' ? `the command \`${String(input.command)}\`` : `the ${name} call${typeof input.file_path === 'string' ? ` on ${input.file_path}` : ''}`;
       this.save({ told: [...this.saved.told, `Ledung declined ${what}: ${answer.message.trim()}`] });
     }
+    over();
     return acpOutcome(answer, p.options);
   }
 
@@ -467,6 +523,10 @@ export class AcpConnection implements AgentConnection {
           await this.newThread('clear');
           await this.settle();
           this.save({ queue: rest(), context: [], told: [], instructionsDue: true });
+        } else if (/^\/compact(\s|$)/.test(p.text) && !this.agent.compacts) {
+          this.save({ queue: rest() });
+          this.stream.push({ type: 'result', subtype: 'error_during_execution', is_error: true, num_turns: 0, duration_ms: 0, result: `Ledung has not tried compacting ${this.agent.name}, so it did not. A clear starts a new conversation.`, session_id: this.thread });
+          this.extra.note?.(`Ledung has not tried compacting ${this.agent.name}, so it did not. A clear starts a new conversation.`);
         } else if (/^\/compact(\s|$)/.test(p.text)) {
           await this.turn('compact', [text(p.text)], { instructionsDue: true });
         } else {
@@ -492,7 +552,8 @@ export class AcpConnection implements AgentConnection {
   private async free(): Promise<boolean> {
     while (!this.closed && (this.ownTurn || this.saved.sent)) {
       const left = (this.extra.unseenMs ?? UNSEEN_END_MS) - (Date.now() - this.heardAt);
-      if (left <= 0 && !this.answering.size) {
+      // An agent that takes a prompt during a turn wouldn't refuse it: the one it has is waited for, however quiet.
+      if (left <= 0 && !this.answering.size && !(this.agent.busyCode === null && this.saved.sent)) {
         this.ownTurn = false;
         this.save({ sent: null, earlier: this.saved.sent?.id ?? this.saved.earlier });
         break;
@@ -572,8 +633,10 @@ export class AcpConnection implements AgentConnection {
   /** Its approval mode is Ledung's to set, and always the one that asks. */
   async setPermissionMode(_mode: PermissionMode): Promise<void> {}
 
-  private ended(error?: Error): void {
+  private ended(error?: Error, letGo = false): void {
     if (this.closed) return;
+    // Ledung letting go for a restart leaves them waiting in the host.
+    if (!letGo && !this.agent.resends && Object.keys(this.saved.asked ?? {}).length) this.save({ told: [...this.saved.told, ...this.lost(this.saved.asked)], asked: {} });
     this.closed = true;
     if (this.quiet) clearTimeout(this.quiet);
     if (this.silent) clearTimeout(this.silent);
@@ -586,7 +649,7 @@ export class AcpConnection implements AgentConnection {
   }
 
   close(): void {
-    this.ended();
+    this.ended(undefined, true);
     this.host.kill();
   }
 }
@@ -594,7 +657,6 @@ export class AcpConnection implements AgentConnection {
 export const acpProvider = (agent: AcpAgent): AgentProvider<AcpExtra, AcpConnection> => ({
   id: agent.id,
   async start(start: AgentStart, extra: AcpExtra): Promise<AcpConnection> {
-    if (agent.refused) throw new Error(agent.refused);
     const host = start.launch({ ...extra.program, cwd: start.cwd, env: start.env });
     return new AcpConnection(host, start, extra);
   },

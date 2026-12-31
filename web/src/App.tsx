@@ -800,7 +800,7 @@ export function App() {
               <Suspense fallback={<div className="page-view"><p className="muted page-body">Loading the workflow page…</p></div>}>
                 <WorkflowView
                   project={openId.slice(3)}
-                  projectAgent={ledung.projects.find((p) => p.name === openId.slice(3))?.agent} container={ledung.projects.find((p) => p.name === openId.slice(3))?.runner === 'docker'} codex={ledung.codex ?? undefined} vibe={agentsOn(ledung.helper, ledung.codex).includes('vibe')}
+                  projectAgent={ledung.projects.find((p) => p.name === openId.slice(3))?.agent} container={ledung.projects.find((p) => p.name === openId.slice(3))?.runner === 'docker'} codex={ledung.codex ?? undefined} agentsOn={agentsOn(ledung.helper, ledung.codex).join(' ')}
                   liveRuns={ledung.runs[openId.slice(3)]}
                   connected={ledung.hellos}
                   sessions={ledung.sessions}

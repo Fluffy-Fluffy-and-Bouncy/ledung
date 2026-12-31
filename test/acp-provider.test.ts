@@ -9,7 +9,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { acpOutcome, acpProvider, type AcpConnection, type AcpExtra, type AcpSaved } from '../src/providers/acp.ts';
-import { ANTIGRAVITY, VIBE } from '../src/providers/acp-agents.ts';
+import { VIBE } from '../src/providers/acp-agents.ts';
 import { accountWindows, AcpMessages, namedCall } from '../src/providers/acp-messages.ts';
 import { PromptQueue, type PermissionAnswer, type PermissionContext } from '../src/providers/provider.ts';
 import { removeTemp } from './temp.ts';
@@ -316,8 +316,4 @@ test('of the account only the windows are read: never the organisation or the wo
 test('a line that is not a message, or of a kind Ledung does not know, makes nothing', () => {
   const m = new AcpMessages(VIBE, 'ledung', '/w', 't');
   for (const line of [null, 5, {}, { method: 'session/update' }, { method: 'session/update', params: { update: { sessionUpdate: 'new_kind' } } }, { id: 'other', result: {} }]) assert.deepEqual(m.take(line), []);
-});
-
-test('Antigravity is refused in plain words, whoever starts it', async () => {
-  await assert.rejects(acpProvider(ANTIGRAVITY).start({} as never, {} as never), /Antigravity sessions are not available in Ledung yet/);
 });

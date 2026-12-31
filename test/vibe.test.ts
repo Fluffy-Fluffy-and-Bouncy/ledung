@@ -1170,9 +1170,10 @@ test("its turns, context and plan windows are recorded under its own account", (
   assert.deepEqual(limits.map((l) => [l.kind, l.status, l.utilization, l.account]), [['seven_day', 'rejected', 1, facts.account], ['month', 'allowed', 0.05, facts.account]]);
 });
 
-test('the page offers the agents switched on, as an entry each beside the project\'s own, and never Antigravity', () => {
+test('the page offers the agents switched on, as an entry each beside the project\'s own', () => {
   const on = agentsOn({ agents: [{ id: 'claude' }, { id: 'vibe' }] }, { enabled: true });
   assert.deepEqual(on, ['claude', 'codex', 'vibe']);
+  assert.deepEqual(agentsOn({ agents: [{ id: 'claude' }, { id: 'antigravity' }] }, null), ['claude', 'antigravity']);
   assert.deepEqual(agentsOn({ agents: [{ id: 'claude' }, { id: 'codex' }] }, { enabled: false }), ['claude'], "Codex's own switch is the newer word");
   assert.deepEqual(agentsOn(null, null), ['claude']);
   assert.deepEqual(otherAgents('claude', on, false), ['codex', 'vibe']);
@@ -1181,15 +1182,15 @@ test('the page offers the agents switched on, as an entry each beside the projec
   assert.deepEqual(groupActions('project', false, false, 0, ['codex', 'vibe']).slice(0, 4), ['newSession', 'newSession:codex', 'newSession:vibe', 'settings']);
 });
 
-test('a flow block or a project on Antigravity is told that Ledung does not run it, not to switch it on', () => {
+test('a flow block or a project on an agent that is switched off is told so', () => {
   const block = (agent: string) => ({ id: 'b', title: 'Build', kind: 'agent', runs: 'new-session', agent, outcomes: [], substeps: [{ id: 's', title: 'Look' }] }) as never;
   const say = (agent: string) => blockAgentProblems({ blocks: [] } as never, block(agent), { default: 'claude', on: ['claude'] } as never).map((p) => p.message).join(' ');
-  assert.match(say('antigravity'), /Antigravity, which Ledung does not run yet/);
+  assert.match(say('antigravity'), /Antigravity, which is switched off on this computer/);
   assert.match(say('vibe'), /Mistral Vibe, which is switched off on this computer/);
   assert.match(say('vibe'), /"Look" is a sub-step of "Build", which runs on Mistral Vibe, and Ledung keeps Mistral Vibe from starting subagents/);
   assert.doesNotMatch(say('claude'), /sub-step/, 'premise: the same block on Claude Code has no such problem');
-  assert.match(say('otter'), /it knows Claude Code \("claude"\), Codex \("codex"\), Mistral Vibe \("vibe"\)\./);
+  assert.match(say('otter'), /it knows Claude Code \("claude"\), Codex \("codex"\), Mistral Vibe \("vibe"\), Antigravity \("antigravity"\)\./);
   const on = AGENTS.filter((a) => a.id === 'claude');
-  assert.match(basicsAgentProblem({ project: 'p', agent: 'antigravity' } as never, { runner: 'local' } as never, on) ?? '', /doesn't run a project's workers/);
+  assert.match(basicsAgentProblem({ project: 'p', agent: 'antigravity' } as never, { runner: 'local' } as never, on) ?? '', /switched off in Ledung: switch it on first/);
   assert.match(basicsAgentProblem({ project: 'p', agent: 'vibe' } as never, { runner: 'local' } as never, on) ?? '', /switched off in Ledung: switch it on first/);
 });

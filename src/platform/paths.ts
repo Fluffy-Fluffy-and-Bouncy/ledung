@@ -133,6 +133,10 @@ export function codexHookEntry(packaged = PACKAGED): string {
 export function vibeHookEntry(packaged = PACKAGED): string {
   return packaged ? path.join(appDir(), 'dist', 'vibe-hook.js') : path.join(appDir(), 'src', 'providers', 'vibe-hook-main.ts');
 }
+/** The hook Antigravity runs before a session's calls (issue #931). */
+export function antigravityHookEntry(packaged = PACKAGED): string {
+  return packaged ? path.join(appDir(), 'dist', 'antigravity-hook.js') : path.join(appDir(), 'src', 'providers', 'antigravity-hook-main.ts');
+}
 export function acpToolsEntry(packaged = PACKAGED): string {
   return packaged ? path.join(appDir(), 'dist', 'acp-tools.js') : path.join(appDir(), 'src', 'providers', 'acp-tools-main.ts');
 }

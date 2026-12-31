@@ -10,6 +10,7 @@
 # The agent goes into <repo>/.test/acp-trial at the version named here, checked by its hash, and runs with home folders
 # of its own in there. Delete that folder to remove everything. Mac with an Apple chip only.
 # Without an account: "vibe --fake" (all of Part A) and "agy --stand-in" (tries this script and the runner, not Antigravity).
+# For Ledung's own settings and hook with the sandbox (#931): TRIAL_CASES="Ledung's settings" TRIAL_WAYS=cat-in,script bash partb.sh agy reads
 # After those words, step names run only those steps: start plan asks tight restart hooks reads tools rest extras.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)

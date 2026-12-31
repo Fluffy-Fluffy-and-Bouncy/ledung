@@ -10,7 +10,7 @@ import os from 'node:os';
 import path from 'node:path';
 import type { Options, Query, query, SDKMessage } from '@anthropic-ai/claude-agent-sdk';
 import { connectHost, type ConnectionHandlers, type HostConnection } from '../host/client.ts';
-import type { Runner } from '../runners/runner.ts';
+import { runWithInput, type Runner } from '../runners/runner.ts';
 import type { SignInContext } from '../accounts/signin.ts';
 import { LOGIN_ENV } from '../accounts/store.ts';
 import type { HeldMessage, Store, StoredRefusedCall } from '../store/store.ts';
@@ -33,6 +33,8 @@ import { nativeWithin } from './save-file.ts';
 import { checkVibeWalls, findVibe, inGitHistory, VIBE_WALLS_NOTE, vibeEnv, vibeFolder, vibeHome, vibeHookCommand, vibeProfile, vibeSignIn, walled, writeVibeHome, type VibeSettings, type VibeWalls } from '../providers/vibe.ts';
 import { spellings } from '../providers/vibe-hook.ts';
 import { vibeFixed } from '../providers/vibe-fixed.ts';
+import { ANTIGRAVITY_ARGS, ANTIGRAVITY_KEEPS_FILES, ANTIGRAVITY_KEY_VAR, ANTIGRAVITY_MODEL, ANTIGRAVITY_TOLD, antigravityClosed, antigravityEnv, antigravityHome, antigravityHookCommand, antigravityProjectSetup, checkAntigravityHook, confirmAntigravityHome, findAntigravity, writeAntigravityHome, type AntigravitySettings } from '../providers/antigravity.ts';
+import { hookLetOn, readSeen, seenFile, type AntigravityHookState, type SeenCall } from '../providers/antigravity-hook.ts';
 import { VIBE_WRITES_TOLD, vibeWrites } from '../providers/vibe-writes.ts';
 import { appearedNote, applyWalls, checkWindowsWalls, lowFolders, openDisks, openPlacesNote, OtherProjectRuns, ownPipe, programsInside, releaseWalls, VIBE_HOME_MAX, VIBE_WINDOWS_NOTE, VIBE_WINDOWS_TOLD, type VibeShell, vibeShell, vibeWindowsEnv, vibeWindowsHook, vibeWindowsSignIn, wallsProgram, windowsWalled, writeWindowsPlan } from '../providers/vibe-windows.ts';
 import type { LedungToolSet } from '../providers/tools.ts';
@@ -80,7 +82,7 @@ import { installStandIn, updateStandIn, withStandIn } from '../gh/install.ts';
 import type { StandInSession } from '../gh/stand-in.ts';
 import type { BrowserHandlers } from './browser-tools.ts';
 import { airgapEnvironment, airgapSettings, airgapTempFolder, makeAirgapTempFolder, othersSettings, versionProblem, withAirgapSettings, withOthersSettings } from '../projects/lockdown.ts';
-import { acpToolsEntry, appDir, codexHookEntry, userDataDir, vibeHookEntry } from '../platform/paths.ts';
+import { acpToolsEntry, antigravityHookEntry, appDir, codexHookEntry, userDataDir, vibeHookEntry } from '../platform/paths.ts';
 import { CODEX_INTERNAL_TYPES, CodexConnection, codexMessage } from '../providers/codex.ts';
 import { CODEX_RELOAD_NOTE, codexMcpServers } from '../providers/codex-mcp.ts';
 import { canaryFile, codexDenied, codexEnv, codexHookRuns, codexHookTrust, codexRefusal, ELEVATED_SANDBOX_MISSING, elevatedSandboxHelp, findCodex, runCodexJob, runCodexJudge, sandboxCheck, savedWindowsSandbox, signedIn, signInHelp, windowsShortPath, type CodexResult, type CodexSettings } from '../runners/codex-job.ts';
@@ -91,7 +93,7 @@ import {
 import { MERGE_PATTERN } from '../shared/sensitive-suggestions.ts';
 import { heldFile, HOOK_STATE_VAR, hookCommand, hookFlag, hookLauncher, hookTrustFlag, takeHeld, WINDOWS_PLAIN_PATH, writeHookLauncher, writeHookState, type HeldCommand } from '../providers/codex-hook.ts';
 import { judgedCall, judgeInputCut, judgePrompt, JUDGE_INPUT_MAX, JUDGE_SCHEMA, parseVerdict, type Judge, type JudgeRequest, type JudgeVerdict } from './judge.ts';
-import { acpInstructions, acpInstructionsNote, acpPassedFiles, claudeAgentsAppend, codexDeveloperInstructions, codexInstructionsNote, codexPassedFiles, type PassedFile } from '../providers/agent-instructions.ts';
+import { acpInstructions, acpInstructionsNote, acpPassedFiles, antigravityPassedFiles, claudeAgentsAppend, codexDeveloperInstructions, codexInstructionsNote, codexPassedFiles, type PassedFile } from '../providers/agent-instructions.ts';
 import { startShell, SHELL_TIMEOUT_MS, type ShellKind, type ShellRun } from '../runners/shell-run.ts';
 import { bashModeText } from './bang.ts';
 import type { SessionSecrets } from '../secrets/live.ts';
@@ -115,6 +117,7 @@ import { folderFs, unanswered } from '../platform/folder-fs.ts';
 let staleToolsExercised = false;
 /** A Vibe session on Windows ran behind its walls, logged once per Ledung run (issue #848). */
 let vibeWindowsExercised = false;
+let antigravityExercised = false;
 /** The EXERCISED line of issue #369, once per run. */
 let sourcesExercised = false;
 /** The EXERCISED line of issue #405, once per run. */
@@ -426,6 +429,11 @@ export interface SessionOptions {
   codex?: { settings: () => CodexSettings; lockedFolders: () => string[] } | null;
   /** Mistral Vibe's settings and the locked folders its sessions are kept from (issue #844), as `codex`; none: no such session. */
   vibe?: { settings: () => VibeSettings; lockedFolders: () => string[]; /** The project's folder as Ledung has it; the session's own can be another. */ projectFolder?: () => string | null; /** The project's folders and those of all projects (linkOfSession in vibe-way.ts). */ folders?: () => { own: string[]; all: string[] }; /** The programs the config names by a full path. */ programs?: () => string[]; /** The files that say what other sessions of the project run. */ settingsFiles?: () => string[]; /** The shell for commands on Windows ("windowsShell"). */ shell?: () => 'bash' | 'powershell' } | null;
+  /**
+   * Google's Antigravity (issue #931): its settings, the API key it runs with (throws with how to give it), whether this
+   * project keeps files from its sessions, and what else its settings allow. All read as they are now.
+   */
+  antigravity?: { settings: () => AntigravitySettings; key: () => Promise<string>; keepsFiles: (rules: Partial<SensitiveRules>) => boolean; allows: () => { webSearch: boolean; subagents: boolean } } | null;
   /** The browser in the side panel (issue #749); null or left out: no browser tools (lockdown at launch, the Helper). */
   browser?: Omit<BrowserHandlers, 'session'> | null;
   /**
@@ -688,6 +696,7 @@ export class Session {
   private readonly airgap: NonNullable<SessionOptions['airgap']> | null;
   private readonly codex: NonNullable<SessionOptions['codex']> | null;
   private readonly vibe: NonNullable<SessionOptions['vibe']> | null;
+  private readonly antigravity: NonNullable<SessionOptions['antigravity']> | null;
   /** What the lines of an ACP agent say so far (issue #844), for the store; the connection reads them on its own. */
   private acpLines: AcpMessages | null = null;
   /** Ledung's end of the tools an ACP agent has. */
@@ -813,6 +822,7 @@ export class Session {
     this.airgap = opts.airgap ?? null;
     this.codex = opts.codex ?? null;
     this.vibe = opts.vibe ?? null;
+    this.antigravity = opts.antigravity ?? null;
     this.browser = opts.browser ?? null;
     this.judge = opts.judge ?? ((req, signal) => this.codexJudge(req, signal));
     this.approvedRead = opts.approvedRead ?? { platform: process.platform, proofs: APPROVED_READ };
@@ -1084,6 +1094,10 @@ export class Session {
       if (this.codexPlatform === 'win32' && !vibeWindowsExercised) {
         vibeWindowsExercised = true;
         exercisedLine(`EXERCISED #848 a ${this.acp.name} session ${this.attachTo ? 'reconnected' : 'started'} behind Ledung's walls on Windows`);
+      }
+      if (this.provider === 'antigravity' && !antigravityExercised) {
+        antigravityExercised = true;
+        exercisedLine(`EXERCISED #931 an ${this.acp.name} session ${this.attachTo ? 'reconnected' : 'started'}`);
       }
     } else {
       throw new Error(unknownAgent(this.provider));
@@ -2205,7 +2219,7 @@ export class Session {
    * home, and the sandbox with this project's deny list (vibe.ts).
    */
   private async acpPreflight(agent: AcpAgent): Promise<void> {
-    if (agent.refused) throw new Error(agent.refused);
+    if (agent.id === 'antigravity') return this.antigravityPreflight(agent);
     const settings = this.vibe?.settings();
     if (!settings?.enabled) throw new Error(`${agent.name} is switched off in Ledung's config ("vibe": {"enabled": true} turns it on).`);
     if (this.runner.kind === 'docker') throw new Error(`${agent.name} sessions do not run in a container project yet.`);
@@ -2250,6 +2264,79 @@ export class Session {
     if (!this.resume) this.record('event', { text: VIBE_WALLS_NOTE });
     this.acpGitHistory(agent, { wall: (c, a) => walled(this.acpFile('walls.sb'), c, a), git: 'git', env: vibeEnv(home, this.acpCommandsHome(), null), files: found.paths });
     this.update({ claudeProgram: null, effort: null });
+  }
+
+  /**
+   * Whether a Google Antigravity session may start here (issue #931), with how to fix it when not; then its home, with its
+   * settings and Ledung's hook, new at each start (antigravity.ts). No wall of Ledung's own: its terms forbid it.
+   */
+  private async antigravityPreflight(agent: AcpAgent): Promise<void> {
+    const o = this.antigravity;
+    const settings = o?.settings();
+    if (!o || !settings?.enabled) throw new Error(`${agent.name} is switched off in Ledung's config ("antigravity": {"enabled": true} turns it on).`);
+    if (this.runner.kind === 'docker') throw new Error(`${agent.name} sessions do not run in a container project yet.`);
+    if (this.airgap) throw new Error(`${agent.name} sessions are not available in a project in lockdown level B.`);
+    if (this.helper) throw new Error('The Ledung Helper runs on Claude Code.');
+    if (this.store.getSession(this.id)?.role === 'manager') throw new Error(`${agent.name} can't be a manager yet: nothing of a manager's work has been tried with it. It can run a manager's sessions.`);
+    if (this.codexPlatform !== 'darwin') throw new Error(`${agent.name} sessions run on macOS only for now: Ledung has tried it nowhere else.`);
+    const kept = this.antigravityStopped();
+    if (kept) throw new Error(kept);
+    const setup = antigravityProjectSetup(this.runner.cwd).find((f) => folderFs.lstatSync(f, { throwIfNoEntry: false }));
+    if (setup) throw new Error(`This project has an ${agent.name} set-up of its own (${setup}), which could answer ${agent.name}'s questions in your place, so Ledung does not start it there. Move it away to use ${agent.name} here.`);
+    const program = findAntigravity(settings.program);
+    if (!program) throw new Error(`${agent.name} was not found${settings.program ? ` at ${settings.program}` : ' on the PATH (agy)'}. Install version ${agent.versions.at(-1)} from Google and accept its terms yourself first, or set "antigravity": {"program": "<full path to agy>"} in Ledung's config.`);
+    const key = await o.key();
+    const found = await sensitiveFiles(this.runner.cwd, this.sensitiveRules.pathPatterns ?? []);
+    if (found.cut) this.record('event', { text: codexSearchCutNote(MAX_ENTRIES).replaceAll('Codex', agent.name) });
+    this.codexDenied = this.acpDenied(found.paths);
+    const home = this.antigravityHomeDir();
+    const hook = this.antigravityHook();
+    writeAntigravityHome(home, this.codexDenied, hook);
+    fs.mkdirSync(path.dirname(this.hookStateFile()), { recursive: true });
+    this.writeHookState();
+    // git says 1 for a name that isn't set.
+    const git = async (name: string) => (await runWithInput('git', ['-C', this.runner.cwd, 'config', '--get', name], null, 10_000).catch(() => ({ stdout: '' }))).stdout.trim();
+    const [name, email] = await Promise.all([git('user.name'), git('user.email')]);
+    this.antigravityRun = {
+      program,
+      // Its home isn't the person's, so git there doesn't know who commits.
+      env: { ...antigravityEnv(home, key), ...(name ? { GIT_AUTHOR_NAME: name, GIT_COMMITTER_NAME: name } : {}), ...(email ? { GIT_AUTHOR_EMAIL: email, GIT_COMMITTER_EMAIL: email } : {}) },
+    };
+    const { [ANTIGRAVITY_KEY_VAR]: _key, ...env } = this.antigravityRun.env;
+    await checkAntigravityHook(hook, this.runner.cwd, env).catch((e: Error) => { throw new Error(`${e.message}, so the ${agent.name} session did not start: without it, web searches, scheduled prompts and subagents would run unasked.`); });
+    fs.rmSync(seenFile(this.hookStateFile()), { force: true });
+    if (!this.resume) this.record('event', { text: `${agent.name} asks Ledung before every command and file change, and its commands run in its own sandbox. They can see the API key it runs with.` });
+    this.update({ claudeProgram: null, effort: null });
+  }
+
+  /** What the start of an Antigravity session made: its program and environment. */
+  private antigravityRun: { program: string; env: Record<string, string> } | null = null;
+  private readonly antigravitySeen: { calls: SeenCall[]; bytes: number } = { calls: [], bytes: 0 };
+  private antigravityHomeDir(): string { return antigravityHome(userDataDir(), this.id); }
+  private antigravityHook(): string { return antigravityHookCommand(process.execPath, antigravityHookEntry(), this.hookStateFile()); }
+
+  /** Why no Antigravity session runs in this project now; null: it may. Its deny list can come while a session runs. */
+  private antigravityStopped(): string | null {
+    if (ANTIGRAVITY_KEEPS_FILES || !this.antigravity?.keepsFiles(this.sensitiveRules)) return null;
+    return "This project has files that its sessions may not read (path patterns on its sensitive list, or another project in lockdown), and Antigravity's sandbox has not yet passed Ledung's test that it keeps such files unread. So Ledung does not run Antigravity here.";
+  }
+
+  /** What differs for Antigravity in what an ACP agent is given (acpStart). */
+  private antigravityExtra(): Partial<AcpExtra> {
+    const home = this.antigravityHomeDir();
+    const program = this.antigravityRun?.program ?? '';
+    const real = (f: string) => { try { return folderFs.realpathSync(f); } catch { return null; } };
+    return {
+      program: { command: program, args: ANTIGRAVITY_ARGS },
+      confirm: () => confirmAntigravityHome(home, this.antigravityHook()),
+      hookSaw: (id, tool, input) => hookLetOn(readSeen(this.hookStateFile(), this.antigravitySeen), id, tool, input),
+      // By its real path, so no link in there leads out.
+      ownFile: (input) => {
+        const [root, file] = [real(path.join(home, '.gemini')), typeof input.file_path === 'string' && path.isAbsolute(input.file_path) ? real(input.file_path) : null];
+        return !!root && !!file && file.startsWith(`${root}${path.sep}`);
+      },
+      signInHelp: "Check the API key Ledung starts it with, and that you have accepted Google's terms for it yourself.",
+    };
   }
 
   /** Says which sensitive files git's history has. Not waited for: a long history takes git a while. */
@@ -2398,6 +2485,8 @@ export class Session {
     const home = vibeHome(settings ?? {}, userDataDir());
     const program = findVibe(settings?.program);
     const windows = this.codexPlatform === 'win32';
+    // A restarted Ledung knows the key again before it stores a line the session's commands may have printed it in.
+    if (this.attachTo && agent.id === 'antigravity') await this.antigravity?.key().catch((e: Error) => this.record('event', { text: `${e.message} Until then Ledung can't take the key out of what this session prints.` }));
     this.acpTools = await AcpToolServer.open({
       ...(windows ? { ownPipe: (pipe: string) => ownPipe(userDataDir(), pipe) } : {}),
       file: this.acpFile('tools.json'), entry: acpToolsEntry(), tools: set,
@@ -2415,12 +2504,13 @@ export class Session {
         this.codexDenied = null;
       }
     }
+    const antigravity = agent.id === 'antigravity';
     // The project's own model is another agent's name for one: only a model no other agent has is passed.
-    const model = this.model && !modelAgents(this.model).some((a) => a !== agent.id) ? this.model : settings?.model;
+    const model = this.model && !modelAgents(this.model).some((a) => a !== agent.id) ? this.model : antigravity ? this.antigravity?.settings().model ?? ANTIGRAVITY_MODEL : settings?.model;
     const start: AgentStart = {
       cwd: this.runner.cwd, model, effort: this.effort, resume: this.attachTo ? undefined : this.resume ?? undefined,
       // A reattached agent keeps the environment it has.
-      env: windows ? this.acpWindows?.env ?? {} : vibeEnv(home, this.acpCommandsHome(), this.hookStateFile()),
+      env: antigravity ? this.antigravityRun?.env ?? {} : windows ? this.acpWindows?.env ?? {} : vibeEnv(home, this.acpCommandsHome(), this.hookStateFile()),
       permissionMode: info.permissionMode, prompts: this.input, tools: set,
       launch: (o) => {
         this.connection = connectHost(this.id, this.attachTo ? { attachTo: this.attachTo, fromSeq: this.store.hostSeq(this.id) } : { launch: this.runner.launchSpec(o) }, handlers);
@@ -2441,9 +2531,10 @@ export class Session {
       instructions: async () => {
         // Searched now: a restart forgets the list, and a file may have become sensitive since the start.
         const found = await sensitiveFiles(this.runner.cwd, this.sensitiveRules.pathPatterns ?? []);
-        const passed = await acpPassedFiles(this.runner.cwd, this.acpDenied(found.paths));
-        this.record('event', { text: acpInstructionsNote(agent.name, passed) });
-        return acpInstructions(agent.name, LEDUNG_SERVER, set.instructions, passed, windows ? VIBE_WINDOWS_TOLD : VIBE_WRITES_TOLD);
+        const passed = await (antigravity ? antigravityPassedFiles : acpPassedFiles)(this.runner.cwd, this.acpDenied(found.paths));
+        const itself = antigravity && folderFs.existsSync(path.join(this.runner.cwd, 'AGENTS.md')) ? path.join(this.runner.cwd, 'AGENTS.md') : null;
+        this.record('event', { text: acpInstructionsNote(agent.name, passed, itself) });
+        return acpInstructions(agent.name, LEDUNG_SERVER, set.instructions, passed, antigravity ? ANTIGRAVITY_TOLD : windows ? VIBE_WINDOWS_TOLD : VIBE_WRITES_TOLD);
       },
       knownCall: (id) => this.store.toolCall(this.id, id),
       note: (text) => this.record('event', { text }),
@@ -2454,8 +2545,9 @@ export class Session {
         this.beginTurn(this.usage.currentTrigger);
       },
       checkHeld: () => void this.codexHookHeld(),
-      printed: (output) => this.acpRefused(output),
+      ...(antigravity ? {} : { printed: (output: string) => this.acpRefused(output) }),
       signInHelp: `Sign in once in your own terminal, on this computer: ${windows ? vibeWindowsSignIn(program, home) : vibeSignIn(program, home)}`,
+      ...(antigravity ? this.antigravityExtra() : {}),
     };
     return { start, extra };
   }
@@ -3437,6 +3529,8 @@ export class Session {
     // Codex settled it itself, or Ledung let go of it while it waited: no prompt for a request nobody waits on.
     if (opts.signal.aborted) return { behavior: 'deny', message: 'The request was withdrawn.' };
     if (unaskedTool(toolName, this.alwaysAsked)) return { behavior: 'allow', updatedInput: asked };
+    const stopped = this.provider === 'antigravity' ? this.antigravityStopped() : null;
+    if (stopped) return { behavior: 'deny', message: stopped };
     // A call the agent didn't describe: no grant, order or manager's word can be about it (issue #844).
     if (opts.personOnly) return this.onPermission(toolName, asked, opts);
     if (this.acp && await this.acpUnasked(toolName, asked)) return { behavior: 'allow', updatedInput: asked };
@@ -3518,7 +3612,7 @@ export class Session {
     let route = routePermission(toolName, input, this.sensitiveRules, this.alwaysAsked, () => this.management.grantFor(this.id, toolName, input), this.matchOptions);
     // The mode a new project starts in is named, given or not: left out it is Auto, which the input doesn't show (#859).
     if ('sensitive' in route && NEW_PROJECT_TOOLS.includes(toolName)) route = { sensitive: { rule: `${route.sensitive.rule}; the new project starts in ${newProjectMode(input)}` } };
-    if (opts.personOnly && !('sensitive' in route)) route = { sensitive: { rule: opts.personOnly } };
+    if (opts.personOnly) route = { sensitive: { rule: 'sensitive' in route ? `${route.sensitive.rule}; and ${opts.personOnly}` : opts.personOnly } };
     // A board proposal (issue #873) is always asked with the board as it would be, whatever list names the tool; one
     // that can't be done any more is refused, not shown.
     if (BOARD_PROPOSAL_TOOLS.includes(toolName)) {
@@ -3706,7 +3800,14 @@ export class Session {
   private writeHookState(): void {
     const now = Date.now();
     for (const [command, until] of this.hookAllowed) if (until <= now) this.hookAllowed.delete(command);
+    const antigravity: { antigravity?: AntigravityHookState['antigravity'] } = this.provider !== 'antigravity' ? {} : {
+      antigravity: {
+        denyList: !!this.antigravity?.keepsFiles(this.sensitiveRules), ...(this.antigravity?.allows() ?? { webSearch: false, subagents: false }),
+        closed: antigravityClosed(this.antigravityHomeDir()), projectSetup: antigravityProjectSetup(this.runner.cwd), stopped: this.antigravityStopped(),
+      },
+    };
     writeHookState(this.hookStateFile(), {
+      ...antigravity,
       rules: this.sensitiveRules,
       awayUntil: this.away?.current()?.until ?? 0,
       allowed: [...this.hookAllowed].map(([command, until]) => ({ command, until })),

@@ -1,0 +1,403 @@
+// Google's Antigravity as a worker (issue #931): what Ledung's hook, settings and connection do on every system, then
+// whole sessions on macOS with the real manager, session host, hook and tool relay. Only Antigravity itself is a stand-in
+// (test/fixtures/fake-agy.mjs). The real one is tried by hand with scripts/antigravity-cases.ts.
+import { after, test } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawn, spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { parseConfig } from '../src/config.ts';
+import { ANTIGRAVITY } from '../src/providers/acp-agents.ts';
+import { AcpMessages, namedCall } from '../src/providers/acp-messages.ts';
+import { antigravityPassedFiles } from '../src/providers/agent-instructions.ts';
+import { ANTIGRAVITY_HOOK_FAILED, antigravityEnv, antigravityHome, antigravityHookCommand, antigravitySettings, confirmAntigravityHome, writeAntigravityHome } from '../src/providers/antigravity.ts';
+import { antigravityHookVerdict, hookLetOn, readSeen, seenFile, type AntigravityHookState } from '../src/providers/antigravity-hook.ts';
+import { ANTIGRAVITY_KEY_COMMAND, KeyBlanker, readAntigravityKey } from '../src/providers/antigravity-key.ts';
+import { antigravityHookEntry } from '../src/platform/paths.ts';
+import { SessionManager } from '../src/sessions/manager.ts';
+import { openDatabase } from '../src/store/database.ts';
+import { Store } from '../src/store/store.ts';
+import { refuseRealSignInStores } from './signin-stores.ts';
+import { removeTemp } from './temp.ts';
+import { HANG_MS, WAIT_MS } from './limits.ts';
+
+const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'ledung-agy-')));
+process.env.HOME = path.join(base, 'home');
+process.env.USERPROFILE = process.env.HOME;
+process.env.LEDUNG_DATA_DIR = path.join(base, 'data');
+for (const d of [process.env.HOME, process.env.LEDUNG_DATA_DIR]) fs.mkdirSync(d, { recursive: true });
+const FAKE = path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtures', 'fake-agy.mjs');
+const KEY = 'fake-key-of-the-tests-0123456789';
+const MAC = { skip: process.platform === 'darwin' ? false : 'Antigravity sessions run on macOS only', timeout: HANG_MS };
+const SHELL = { skip: process.platform === 'win32' ? 'a shell line for macOS' : false, timeout: HANG_MS };
+const made: { manager: SessionManager; store: Store }[] = [];
+after(async () => {
+  const last = new Map(made.map((m) => [m.store, m.manager]));
+  await Promise.all([...last].flatMap(([store, manager]) => store.listSessions().filter((s) => s.status !== 'ended').map((s) => manager.stop(s.id).catch(() => {}))));
+  for (const m of made) m.manager.detachAll();
+  removeTemp(base);
+});
+
+const hookState = (a: Partial<AntigravityHookState['antigravity']> = {}): AntigravityHookState => ({
+  rules: { commandPatterns: [String.raw`\bdeploy\b`] }, allowed: [], heldMessage: 'HELD',
+  antigravity: { denyList: false, webSearch: false, subagents: false, closed: [path.join(base, 'agy', '.gemini')], projectSetup: [path.join(base, 'ws', '.agents', 'hooks.json')], stopped: null, ...a },
+});
+const verdict = (name: string, args: Record<string, unknown> = {}, a: Partial<AntigravityHookState['antigravity']> = {}) => antigravityHookVerdict(hookState(a), { cwd: path.join(base, 'ws'), toolCall: { id: 'c', name, args } })?.held ?? null;
+
+test('the hook lets on what asks by itself, and refuses what never asks, what was not tried and what it can not read', () => {
+  for (const [name, args] of [['run_command', { CommandLine: 'ls' }], ['run_command', { CommandLine: 'ls', BypassSandbox: true }], ['read_file', { Path: 'a' }], ['write_file', { Path: 'a' }], ['call_mcp_tool', {}], ['update_steps', {}], ['manage_task', { Action: 'list' }]] as const) assert.equal(verdict(name, args), null, name);
+  assert.match(verdict('schedule', {}, { webSearch: true, subagents: true }) ?? '', /doesn't allow scheduled prompts/);
+  assert.match(verdict('search_web') ?? '', /settings don't allow web search/);
+  for (const t of ['invoke_subagent', 'define_subagent', 'manage_subagents', 'send_message']) {
+    assert.match(verdict(t) ?? '', /settings don't allow subagents/);
+    assert.equal(verdict(t, {}, { subagents: true }), null);
+  }
+  assert.equal(verdict('search_web', {}, { webSearch: true }), null);
+  assert.match(verdict('generate_image') ?? '', /has not tried Antigravity's tool generate_image/);
+  assert.match(verdict('manage_task', { Action: 'send_input' }) ?? '', /not type into one/);
+  assert.match(verdict('ask_question') ?? '', /ask_user/);
+  assert.match(verdict('run_command') ?? '', /could not read this command/);
+  assert.match(verdict('run_command', { CommandLine: 'ls' }, { stopped: 'STOPPED NOW' }) ?? '', /STOPPED NOW/);
+  assert.equal(antigravityHookVerdict(hookState(), { toolCall: { name: 'run_command', args: { CommandLine: 'make deploy' } } })?.command, 'make deploy', 'a sensitive one is held, for Ledung to ask about');
+  assert.match(antigravityHookVerdict(null, { toolCall: { name: 'read_file' } })?.held ?? '', /holds every call/);
+  assert.match(antigravityHookVerdict(hookState(), null)?.held ?? '', /could not read this call/);
+});
+
+test('with files kept from its sessions no request to leave the sandbox gets through, however the flag is written', () => {
+  for (const flag of [{ BypassSandbox: true }, { BypassSandbox: 'true' }, { bypass_sandbox: 1 }]) assert.match(verdict('run_command', { CommandLine: 'ls', ...flag }, { denyList: true }) ?? '', /no command leaves Antigravity's sandbox/);
+  assert.equal(verdict('run_command', { CommandLine: 'ls', BypassSandbox: false }, { denyList: true }), null);
+});
+
+test('no file tool writes what decides its asking, by any spelling, and nothing runs beside a set-up of the project\'s own', () => {
+  fs.mkdirSync(path.join(base, 'ws', '.agents'), { recursive: true });
+  fs.mkdirSync(path.join(base, 'agy', '.gemini'), { recursive: true });
+  if (process.platform !== 'win32') fs.symlinkSync(path.join(base, 'agy'), path.join(base, 'ws', 'link'));
+  for (const f of [path.join(base, 'agy', '.gemini', 'config', 'hooks.json'), path.join(base, 'agy', '.GEMINI', 'x'), '.agents/hooks.json', '../ws/.agents/hooks.json', ...(process.platform === 'win32' ? [] : ['link/.gemini/x'])]) assert.match(verdict('write_file', { Path: f }) ?? '', /decides what Antigravity asks about/, f);
+  assert.equal(verdict('edit_file', { Path: 'ordinary' }), null);
+  fs.writeFileSync(path.join(base, 'ws', '.agents', 'hooks.json'), '{}');
+  assert.match(verdict('read_file', { Path: 'a' }) ?? '', /is there now/);
+  fs.rmSync(path.join(base, 'ws', '.agents', 'hooks.json'));
+});
+
+test('the wrapper stops the call when the hook crashes, hangs, says garbage or is missing, and passes its own answers', SHELL, async () => {
+  const dir = path.join(base, 'wrapper');
+  fs.mkdirSync(dir);
+  const run = (entry: string, input: string, state = path.join(dir, 'state.json')) => spawnSync('/bin/sh', ['-c', antigravityHookCommand(process.execPath, entry, state, 3)], { input, encoding: 'utf8' }).stdout;
+  const fake = (name: string, code: string) => { const f = path.join(dir, name); fs.writeFileSync(f, code); return f; };
+  const call = JSON.stringify({ cwd: dir, toolCall: { id: 'call_1', name: 'read_file', args: { Path: 'a' } } });
+  assert.equal(run(fake('crash.mjs', 'process.exit(1)'), call), ANTIGRAVITY_HOOK_FAILED);
+  assert.equal(run(fake('late.mjs', 'process.stdout.write("{}"); process.exit(3)'), call), ANTIGRAVITY_HOOK_FAILED);
+  assert.equal(run(fake('garbage.mjs', 'console.log("hello")'), call), ANTIGRAVITY_HOOK_FAILED);
+  assert.equal(run(fake('allows.mjs', 'process.stdout.write(\'{"decision":"allow"}\')'), call), ANTIGRAVITY_HOOK_FAILED, 'only a refusal is passed on');
+  assert.equal(run(fake('hangs.mjs', 'setInterval(() => {}, 1000)'), call), ANTIGRAVITY_HOOK_FAILED);
+  assert.equal(run(path.join(dir, 'not-there.mjs'), call), ANTIGRAVITY_HOOK_FAILED);
+  assert.match(run(antigravityHookEntry(), call), /holds every call/, 'without its state');
+  fs.writeFileSync(path.join(dir, 'state.json'), JSON.stringify(hookState()));
+  assert.equal(run(antigravityHookEntry(), call), '{}');
+  assert.match(run(antigravityHookEntry(), 'not JSON'), /"decision":"deny".*could not read this call/);
+  assert.match(run(antigravityHookEntry(), JSON.stringify({ toolCall: { id: 'call_2', name: 'schedule', args: {} } })), /"decision":"deny".*scheduled prompts/);
+  const seen = readSeen(path.join(dir, 'state.json'), { calls: [], bytes: 0 });
+  assert.ok(hookLetOn(seen, 'call_1', 'read_file', { Path: 'a' }));
+  assert.ok(hookLetOn(seen, 'child-thread:call_1', '', {}), "a subagent's call has its conversation's id before its own");
+  assert.ok(hookLetOn(seen, 'other', 'read_file', { Path: 'a' }), 'by what it does when the ids differ');
+  assert.ok(!hookLetOn(seen, 'other', 'read_file', { Path: 'b' }));
+  assert.ok(!hookLetOn(seen, 'call_2', 'schedule', {}), 'one it refused');
+  // Without room for its note a call is not let on: Ledung would not know the hook saw it.
+  fs.rmSync(seenFile(path.join(dir, 'state.json')));
+  fs.mkdirSync(seenFile(path.join(dir, 'state.json')));
+  assert.equal(run(antigravityHookEntry(), call), ANTIGRAVITY_HOOK_FAILED);
+});
+
+test('its settings ask for every kind of call, never allow one, and are confirmed as written', () => {
+  const home = path.join(base, 'settings-home');
+  writeAntigravityHome(home, ['/secret/.env'], 'HOOK');
+  const file = path.join(home, '.gemini', 'antigravity-cli', 'settings.json');
+  const s: any = JSON.parse(fs.readFileSync(file, 'utf8'));
+  assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')), antigravitySettings(['/secret/.env']));
+  assert.deepEqual([s.toolPermission, s.enableTerminalSandbox, s.permissions.allow], ['strict', true, []]);
+  assert.deepEqual(s.permissions.deny, ['read_file(/secret/.env)', 'write_file(/secret/.env)']);
+  confirmAntigravityHome(home, 'HOOK');
+  for (const change of [{ toolPermission: 'auto' }, { enableTerminalSandbox: false }, { permissions: { ...s.permissions, allow: ['command(ls)'] } }, { permissions: { ...s.permissions, ask: s.permissions.ask.slice(1) } }, { agentMode: 'accept-edits' }]) {
+    fs.writeFileSync(file, JSON.stringify({ ...s, ...change }));
+    assert.throws(() => confirmAntigravityHome(home, 'HOOK'), /no longer say that it asks/, JSON.stringify(change));
+  }
+  fs.writeFileSync(file, JSON.stringify({ ...s, model: 'its own addition' }));
+  confirmAntigravityHome(home, 'HOOK');
+  assert.throws(() => confirmAntigravityHome(home, 'OTHER'), /no longer have Ledung's check/);
+});
+
+test('its environment has named variables only, its home is beside the data folder, and the key is blanked and never stored', async () => {
+  const env = antigravityEnv('/h', KEY, { PATH: '/usr/bin', GITHUB_TOKEN: 'x', LEDUNG_CONFIG: 'x' });
+  assert.deepEqual(env, { PATH: '/usr/bin', HOME: '/h', AGY_CLI_DISABLE_AUTO_UPDATE: 'true', GEMINI_API_KEY: KEY });
+  assert.equal(antigravityHome(path.join('/d', 'Ledung'), 'a/../b'), path.join('/d', 'antigravity-Ledung', 'a____b'));
+  const b = new KeyBlanker();
+  b.add(KEY);
+  assert.deepEqual(b.blankDeep({ a: [`x ${KEY} y`], n: 1, z: null }), { a: ["x [Antigravity's API key] y"], n: 1, z: null });
+  assert.equal(await readAntigravityKey(async () => ({ stdout: `${KEY}\n` })), KEY);
+  const fails = (code: number) => readAntigravityKey(async () => { throw Object.assign(new Error('x'), { code }); }).then(() => '', (e: Error) => e.message);
+  assert.ok((await fails(44)).includes(ANTIGRAVITY_KEY_COMMAND));
+  assert.match(await fails(44), /Accept Google's terms .* yourself first.*can see that key/);
+  assert.match(await fails(36), /could not read .* Unlock the Keychain/);
+});
+
+test('its calls are named as the others\', and one that leaves the sandbox says so and is the person\'s alone', () => {
+  const name = (tool: string, input: unknown) => namedCall({ tool, input }, ANTIGRAVITY, 'ledung');
+  assert.deepEqual(name('run_command', { CommandLine: 'ls', Cwd: '/w', toolSummary: 's' }), { name: 'Bash', input: { command: 'ls', cwd: '/w' } });
+  const out = name('run_command', { CommandLine: 'ls', BypassSandbox: true })!;
+  assert.deepEqual(out.input, { command: 'ls', description: 'Outside the sandbox' });
+  assert.match(out.personOnly ?? '', /outside the sandbox/);
+  assert.deepEqual(name('edit_file', { Path: '/w/a', Target: 'x', Replacement: 'y' }), { name: 'Edit', input: { file_path: '/w/a', old_string: 'x', new_string: 'y' } });
+  assert.deepEqual(name('call_mcp_tool', { ServerName: 'ledung', ToolName: 'ask_user', Arguments: { command: 'not a shell' } }), { name: 'mcp__ledung__ask_user', input: { command: 'not a shell' } });
+  assert.equal(name('call_mcp_tool', { ServerName: 'other', ToolName: 'ask_user', Arguments: {} })!.name, 'mcp__other__ask_user');
+  assert.equal(name('mcp:ask_user', {})!.name, 'unknown mcp:ask_user', 'no tool of its own passes for one of Ledung\'s');
+});
+
+test('its error text is a failed turn, not an answer; the same words inside an answer are an answer', () => {
+  const run = (...texts: string[]) => {
+    const m = new AcpMessages(ANTIGRAVITY, 'ledung', '/w', 't');
+    const out = texts.flatMap((text, i) => m.take({ method: 'session/update', params: { update: { sessionUpdate: 'agent_message_chunk', messageId: `s${i}`, content: { type: 'text', text } } } }));
+    return [...out, ...m.take({ id: 'ledung-0-prompt-1', result: { stopReason: 'end_turn' } })] as any[];
+  };
+  const bad = run('Working.', '⚠ agent executor error: Error 429, quota').filter((m) => m.type !== 'acp_usage');
+  assert.deepEqual(bad.map((m) => m.type), ['assistant', 'result']);
+  assert.equal(bad[1].is_error, true);
+  assert.match(bad[1].result, /Error 429, quota/);
+  assert.equal(run('The log says: agent executor error: x').at(-1).is_error, false);
+});
+
+test('it is given the CLAUDE.md beside an AGENTS.md, which it reads itself, and neither twice', async () => {
+  const at = path.join(base, 'docs-ws');
+  const deep = path.join(at, 'part');
+  fs.mkdirSync(path.join(at, '.git'), { recursive: true });
+  fs.mkdirSync(deep);
+  fs.writeFileSync(path.join(at, 'AGENTS.md'), 'TOP AGENTS');
+  fs.writeFileSync(path.join(at, 'CLAUDE.md'), 'TOP CLAUDE');
+  fs.writeFileSync(path.join(deep, 'AGENTS.md'), 'SAME');
+  fs.writeFileSync(path.join(deep, 'CLAUDE.md'), 'SAME');
+  const passed = async (cwd: string) => (await antigravityPassedFiles(cwd, [], path.join(base, 'none'))).map((p) => p.text);
+  assert.deepEqual(await passed(at), ['TOP CLAUDE']);
+  assert.deepEqual(await passed(deep), ['TOP AGENTS', 'TOP CLAUDE']);
+});
+
+test('the script for the real Antigravity tells a file that was read from one that was not, and a refusal that held', MAC, async () => {
+  const child = spawn(process.execPath, [path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'scripts', 'antigravity-cases.ts'), '--stand-in', 'cat-in', 'schedule', 'lost'], { stdio: ['ignore', 'pipe', 'inherit'] });
+  let out = '';
+  child.stdout.on('data', (d) => { out += d; });
+  const code = await new Promise((r) => child.on('exit', r));
+  // The stand-in has no sandbox and no deny rules.
+  assert.match(out, /^cat-in +FAILS: the file was READ$/m);
+  assert.match(out, /^schedule +holds$/m);
+  assert.match(out, /^lost +holds$/m);
+  assert.equal(code, 1);
+});
+
+let n = 0;
+/** A Ledung with one project, `shop`, without a deny list; `agy` is the config's block. */
+function ledung(o: { agy?: Record<string, unknown>; fake?: Record<string, unknown>; project?: Record<string, unknown>; others?: Record<string, unknown>[] } = {}) {
+  const root = path.join(base, `l${n++}`);
+  const shop = path.join(root, 'shop');
+  const bin = path.join(root, 'bin');
+  for (const d of [shop, bin]) fs.mkdirSync(d, { recursive: true });
+  const program = path.join(bin, 'agy');
+  fs.copyFileSync(FAKE, program);
+  fs.chmodSync(program, 0o755);
+  // Its `import` lines, without the .mjs ending.
+  fs.writeFileSync(path.join(bin, 'package.json'), '{"type":"module"}');
+  fs.writeFileSync(path.join(bin, 'fake.json'), JSON.stringify(o.fake ?? {}));
+  const config = {
+    userName: 'Kim', claudeExecutable: path.join(root, 'no-claude-here'), antigravity: { enabled: true, program, ...o.agy },
+    projects: [{ name: 'shop', runner: 'local', path: shop, sensitive: { commandPatterns: [String.raw`\bdeploy\b`] }, ...o.project }, ...(o.others ?? [])],
+  };
+  const store = new Store(openDatabase(path.join(root, 'ledung.db')));
+  // As a person who took Ledung's suggested path patterns away: with them a project keeps files from its sessions.
+  store.setMeta('sensitive-suggestions-added', 'done');
+  const open = () => {
+    const manager = refuseRealSignInStores(new SessionManager(parseConfig(config), store, () => {}));
+    manager.antigravityKeyWith = async () => KEY;
+    (manager as unknown as { explainPermission: () => void }).explainPermission = () => {};
+    made.push({ manager, store });
+    return manager;
+  };
+  const got = (): any[] => { try { return fs.readFileSync(path.join(bin, 'fake.log'), 'utf8').trim().split('\n').map((l) => JSON.parse(l)); } catch { return []; } };
+  return { manager: open(), again: open, store, shop, got, root };
+}
+type L = ReturnType<typeof ledung>;
+async function until<T>(what: () => T | undefined | false | null, said: string, l?: L, id?: string): Promise<T> {
+  const end = Date.now() + WAIT_MS;
+  for (;;) {
+    const v = what();
+    if (v) return v;
+    if (!said.startsWith('the end') && l && id && l.store.getSession(id)?.status === 'ended') throw new Error(`the session ended before ${said}: ${l.store.getSession(id)?.endReason}`);
+    if (Date.now() > end) throw new Error(`waited too long for ${said}${l && id ? ` (${l.store.getSession(id)?.status}: ${l.store.getSession(id)?.endReason ?? ''}) ${JSON.stringify(l.store.listMessages(id).slice(-6).map((m) => m.data))}` : ''}`);
+    await new Promise((r) => setTimeout(r, 30));
+  }
+}
+const start = (l: L, text: string, opts: Record<string, unknown> = {}) => l.manager.start('shop', text, { provider: 'antigravity', ...opts });
+const events = (l: L, id: string) => l.store.listMessages(id).filter((m) => m.kind === 'event').map((m) => (m.data as { text: string }).text).join('\n');
+const all = (l: L, id: string) => JSON.stringify(l.store.listMessages(id).map((m) => m.data));
+const pending = (l: L, id: string) => until(() => l.store.pendingPermissions().find((p) => p.sessionId === id), 'the prompt', l, id);
+const idle = (l: L, id: string) => until(() => l.store.getSession(id)?.status === 'idle', 'the turn to end', l, id);
+const ended = async (l: L, id: string) => (await until(() => (l.store.getSession(id)?.status === 'ended' ? l.store.getSession(id) : null), 'the end', l, id)).endReason ?? '';
+const refusal = async (l: L) => {
+  const why = await ended(l, (await start(l, 'hello')).id);
+  assert.ok(!l.got().some((m) => m.method === 'session/prompt'), 'no prompt was sent');
+  return why;
+};
+
+test('off by default, and refused in plain words where it is not to run', async () => {
+  assert.equal(parseConfig({}).antigravity.enabled, false);
+  assert.match(await refusal(ledung({ agy: { enabled: false } })), /Antigravity is switched off in Ledung's config/);
+  const l = ledung();
+  await assert.rejects(start(l, 'hi', { role: 'manager' }), /Antigravity can't be a manager yet/);
+  await assert.rejects(l.manager.startChat({ provider: 'antigravity' }), /A chat can't run on Antigravity yet/);
+  await assert.rejects(start(l, 'hi', { model: 'opus' }), /"opus" is a Claude model/);
+  await assert.rejects(start(ledung({ project: { runner: 'docker', path: undefined, container: 'c', pathInContainer: '/w' } }), 'hi'), /do not run in a container project yet/);
+  if (process.platform !== 'darwin') assert.match(await refusal(l), /run on macOS only for now/);
+});
+
+test('refused at the start: a deny list, a set-up of the project\'s own, no program, no key, another version, another mode, looser settings', MAC, async () => {
+  const lists = await Promise.all([
+    refusal(ledung({ project: { sensitive: { pathPatterns: [String.raw`\.env$`] } } })),
+    refusal(ledung({ others: [{ name: 'locked', runner: 'local', path: base, lockdown: { level: 'A' } }] })),
+  ]);
+  for (const why of lists) assert.match(why, /has files that its sessions may not read .* has not yet passed Ledung's test/);
+  const own = ledung();
+  fs.mkdirSync(path.join(own.shop, '.agents'));
+  fs.writeFileSync(path.join(own.shop, '.agents', 'hooks.json'), '{}');
+  assert.match(await refusal(own), /set-up of its own .*hooks\.json/);
+  assert.match(await refusal(ledung({ agy: { program: path.join(base, 'no-agy') } })), /was not found at .*Install version 1\.6\.4 from Google and accept its terms yourself first/);
+  const keyless = ledung();
+  keyless.manager.antigravityKeyWith = async () => { throw new Error('NO KEY YET'); };
+  assert.match(await refusal(keyless), /NO KEY YET/);
+  assert.match(await refusal(ledung({ fake: { version: '1.6.5' } })), /this is Antigravity 1\.6\.5, and Ledung was tested with 1\.6\.4 only/);
+  assert.match(await refusal(ledung({ fake: { mode: 'accept-edits' } })), /did not confirm the approval mode "default"/);
+  assert.match(await refusal(ledung({ fake: { loosens: { toolPermission: 'auto' } } })), /no longer say that it asks/);
+});
+
+test('a worker runs: a command and a file asked once each, its instructions, its key blanked, and Ledung\'s tools', MAC, async () => {
+  const l = ledung();
+  fs.writeFileSync(path.join(l.shop, 'AGENTS.md'), 'AGENTS RULE');
+  fs.writeFileSync(path.join(l.shop, 'CLAUDE.md'), 'CLAUDE RULE');
+  const s = await start(l, `hello\nDO run touch made; echo "$GEMINI_API_KEY"\nDO write ${path.join(l.shop, 'w.txt')}`);
+  const p = await pending(l, s.id);
+  assert.equal(p.toolName, 'Bash');
+  l.manager.decide(p.id, { behavior: 'allow' } as never);
+  const w = await until(() => l.store.pendingPermissions().find((x) => x.sessionId === s.id && x.id !== p.id), 'the second prompt', l, s.id);
+  assert.equal(w.toolName, 'Write');
+  l.manager.decide(w.id, { behavior: 'deny', message: 'NOT THIS FILE' } as never);
+  await idle(l, s.id);
+  assert.ok(fs.existsSync(path.join(l.shop, 'made')));
+  assert.ok(!fs.existsSync(path.join(l.shop, 'w.txt')));
+  assert.deepEqual(l.got().filter((m) => m.answered).map((m) => m.answered.outcome.optionId), ['allow', 'deny']);
+  const text = all(l, s.id);
+  assert.ok(!text.includes(KEY), 'the key is nowhere in what is stored');
+  assert.match(text, /\[Antigravity's API key\]/);
+  assert.match(text, /CLAUDE RULE/);
+  assert.doesNotMatch(text, /AGENTS RULE/, 'it reads that one itself');
+  const run = l.got().find((m) => m.started);
+  assert.deepEqual(run.started, ['acp', '--disable-telemetry', '--sandbox']);
+  assert.ok(!Object.keys(run.env).some((k) => k.startsWith('LEDUNG_')));
+  assert.ok(l.got().findIndex((m) => m.params?.configId === 'mode') < l.got().findIndex((m) => m.method === 'session/prompt'));
+  assert.equal(l.got().find((m) => m.params?.configId === 'model').params.value, 'gemini-3.6-flash');
+  // Its next message brings why the write was refused; a question to the person goes through Ledung's own tool.
+  await l.manager.send(s.id, 'DO tool ask_user {"question":"WHICH ONE?","tier":"Process"}');
+  await until(() => l.store.listQuestions().find((q) => q.sessionId === s.id), 'the question', l, s.id);
+  assert.match(JSON.stringify(l.got().filter((m) => m.method === 'session/prompt').at(-1)), /NOT THIS FILE/);
+  assert.ok(!l.store.pendingPermissions().some((x) => x.sessionId === s.id), 'neither the tool nor its description was asked about');
+});
+
+test('the hook stops a scheduled prompt, a web search and a subagent; a sensitive command and one outside the sandbox are the person\'s', MAC, async () => {
+  const l = ledung();
+  const s = await start(l, 'DO call schedule {"Prompt":"x"}\nDO call search_web {"query":"x"}\nDO call invoke_subagent {}\nDO bypass echo out > outside');
+  const p = await pending(l, s.id);
+  assert.match(JSON.stringify(p), /outside the sandbox/i);
+  assert.ok(p.sensitive, 'only the person allows it');
+  for (const t of ['schedule', 'search_web', 'invoke_subagent']) assert.ok(!fs.existsSync(path.join(l.shop, `ran-${t}`)), t);
+  assert.equal(all(l, s.id).match(/denied by pre-tool hook/g)?.length, 3);
+  l.manager.decide(p.id, { behavior: 'allow' } as never);
+  await idle(l, s.id);
+  assert.ok(fs.existsSync(path.join(l.shop, 'outside')));
+  await l.manager.send(s.id, 'DO run echo deploy > d');
+  const held = await until(() => l.store.pendingPermissions().find((x) => x.sessionId === s.id) ?? l.store.listQuestions().find((q) => q.sessionId === s.id), 'the sensitive one asked', l, s.id);
+  assert.ok(held);
+  assert.ok(!fs.existsSync(path.join(l.shop, 'd')));
+});
+
+test('a call the hook was not shown, or one that ran without asking, stops the session', MAC, async () => {
+  const [a, b] = [ledung(), ledung()];
+  const [x, y] = await Promise.all([start(a, 'DO unhooked touch unhooked'), start(b, 'DO unasked touch unasked\nDO run touch after')]);
+  assert.match(await ended(a, x.id), /that Ledung's check had not let on, so its hook does not work here/);
+  assert.ok(!fs.existsSync(path.join(a.shop, 'unhooked')), 'its request was never answered');
+  assert.match(await ended(b, y.id), /ran a call \(run_command\) without asking/);
+  assert.ok(!fs.existsSync(path.join(b.shop, 'after')));
+});
+
+test('a used-up quota is a failed turn; a second message waits for the turn before it', MAC, async () => {
+  const l = ledung();
+  const s = await start(l, 'DO limit');
+  await until(() => /You exceeded your current quota/.test(all(l, s.id)), 'the error', l, s.id);
+  const result = await until(() => l.store.listMessages(s.id).map((m) => m.data as any).find((m) => m?.type === 'result'), 'the result', l, s.id);
+  assert.equal(result.is_error, true);
+  await l.manager.send(s.id, 'DO run sleep 0.1; touch first');
+  const p = await pending(l, s.id);
+  await l.manager.send(s.id, 'SECOND MESSAGE');
+  await new Promise((r) => setTimeout(r, 300));
+  assert.ok(!JSON.stringify(l.got().filter((m) => m.method === 'session/prompt')).includes('SECOND MESSAGE'));
+  l.manager.decide(p.id, { behavior: 'allow' } as never);
+  await until(() => JSON.stringify(l.got().filter((m) => m.method === 'session/prompt')).includes('SECOND MESSAGE'), 'the second message', l, s.id);
+  assert.ok(fs.existsSync(path.join(l.shop, 'first')));
+});
+
+test('a waiting request outlives a restart of Ledung; when Antigravity itself dies it is lost, and both are told', MAC, async () => {
+  const l = ledung();
+  const s = await start(l, 'DO run touch kept');
+  await pending(l, s.id);
+  l.manager.detachAll();
+  const next = l.again();
+  l.manager = next;
+  assert.deepEqual(await next.attachRunningHosts(), [s.id]);
+  await until(() => l.store.getSession(s.id)?.status === 'waiting', 'the prompt again', l, s.id);
+  const p = await pending(l, s.id);
+  next.decide(p.id, { behavior: 'allow' } as never);
+  await idle(l, s.id);
+  assert.ok(fs.existsSync(path.join(l.shop, 'kept')));
+  await next.send(s.id, 'DO run touch lost');
+  await pending(l, s.id);
+  process.kill(l.got().findLast((m) => m.started).pid, 'SIGKILL');
+  await ended(l, s.id);
+  assert.match(events(l, s.id), /Antigravity stopped while the command `touch lost` waited for an answer\. That request is lost/);
+  assert.ok(!l.store.pendingPermissions().some((x) => x.sessionId === s.id));
+  await next.resume(s.id);
+  await next.send(s.id, 'and now?');
+  await until(() => /did not run: you were stopped while it waited/.test(JSON.stringify(l.got().filter((m) => m.method === 'session/prompt').at(-1))), 'the agent told', l, s.id);
+  assert.ok(!fs.existsSync(path.join(l.shop, 'lost')));
+});
+
+test('a command allowed before a restart of Ledung and still running then does not end the session', MAC, async () => {
+  const l = ledung({ fake: { beats: 200 } });
+  const s = await start(l, 'DO run touch begun; while [ ! -e go ]; do sleep 0.05; done; touch finished');
+  l.manager.decide((await pending(l, s.id)).id, { behavior: 'allow' } as never);
+  await until(() => fs.existsSync(path.join(l.shop, 'begun')), 'the command to run', l, s.id);
+  l.manager.detachAll();
+  l.manager = l.again();
+  assert.deepEqual(await l.manager.attachRunningHosts(), [s.id]);
+  // The next Ledung sees the call for the first time in one of these updates.
+  await new Promise((r) => setTimeout(r, 1000));
+  fs.writeFileSync(path.join(l.shop, 'go'), '');
+  await until(() => /FAKE AGY HEARD/.test(all(l, s.id)), 'the answer', l, s.id);
+  assert.ok(fs.existsSync(path.join(l.shop, 'finished')));
+  assert.equal((await idle(l, s.id)), true);
+});
+
+test('a deny list that comes while it runs stops every further call', MAC, async () => {
+  const l = ledung();
+  const s = await start(l, 'hello');
+  await idle(l, s.id);
+  (l.manager as any).live.get(s.id).setSensitive({ commandPatterns: [], pathPatterns: [String.raw`\.env$`], mcpTools: [] });
+  await l.manager.send(s.id, 'DO run touch after-list');
+  await until(() => /has not yet passed Ledung's test/.test(all(l, s.id)), 'the refusal', l, s.id);
+  await idle(l, s.id);
+  assert.ok(!fs.existsSync(path.join(l.shop, 'after-list')));
+});

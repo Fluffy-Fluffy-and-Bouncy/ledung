@@ -21,6 +21,7 @@ export function refuseRealSignInStores<M extends SessionManager>(manager: M): M 
     reached.push(`${what}, ${at}`);
     throw new Error(`a test reached the real ${what} (#347): set its own`);
   };
+  manager.antigravityKeyWith = refuse("Antigravity key's Keychain entry");
   manager.signOutWith = refuse('sign-out');
   manager.checkSignInWith = refuse('sign-in check');
   manager.checkContainerSignInWith = refuse('container sign-in check');
