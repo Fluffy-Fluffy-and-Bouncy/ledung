@@ -1810,7 +1810,11 @@ export class SessionManager {
         settings: () => this.config.antigravity,
         key: async () => this.agentKeys.add(await this.antigravityKeyWith()),
         keepsFiles: (rules: { pathPatterns?: string[] }) => !!rules.pathPatterns?.length || this.lockedFoldersBesides(project.name).length > 0,
-        allows: () => ({ webSearch: false, subagents: false }),
+        // As they are now, under the project's name now.
+        allows: () => {
+          const c = this.projectStore.get(this.store.getSession(info.id)?.project ?? project.name)?.config;
+          return c?.runner === 'local' ? { webSearch: c.antigravityWebSearch === true, subagents: c.antigravitySubagents === true } : { webSearch: false, subagents: false };
+        },
       },
       // The browser in the side panel (issue #749): none for the Helper or a locked project (lockdown A or B, design
       // choice 6); a lockdown set since the start is refused at each call.
@@ -3594,7 +3598,9 @@ export class SessionManager {
       }
       // A pattern added or taken out reaches its running sessions at once (issue #650): before, a Codex manager's hook
       // read the list it started with until it was stopped and resumed.
-      if (JSON.stringify(before?.sensitive) !== JSON.stringify(p.config.sensitive)) this.handOnSensitive(p.config.name);
+      // So do Antigravity's two switches, which its hook reads from the same file (issue #931).
+      const switches = (c: ProjectConfig | undefined) => (c?.runner === 'local' ? [c.antigravityWebSearch === true, c.antigravitySubagents === true] : [false, false]).join();
+      if (JSON.stringify(before?.sensitive) !== JSON.stringify(p.config.sensitive) || switches(before) !== switches(p.config)) this.handOnSensitive(p.config.name);
       return this.projectInfo(p);
     } catch (e) {
       throw new UserError((e as Error).message);
@@ -6579,6 +6585,7 @@ function projectInfo(p: StoredProject): ProjectInfo {
     managerGrant: c.managerGrant ?? null,
     projectToolsUnasked: c.projectToolsUnasked ?? false,
     projectSettingsTools: c.projectSettingsTools ?? false,
+    ...(c.runner === 'local' ? { antigravityWebSearch: c.antigravityWebSearch === true, antigravitySubagents: c.antigravitySubagents === true } : {}),
     publishUsageName: c.publishUsageName ?? false,
     usageRepo: c.usageRepo ?? null,
     profiles: { manager: c.profiles?.manager ?? null, session: c.profiles?.session ?? null },

@@ -297,7 +297,7 @@ test('locked projects, its own included, are refused outright, and nothing outsi
   const locked = await change(id, { project: 'island', questionTiers: ['Now'] });
   assert.equal(locked.decision, 'deny', 'refused, not asked');
   assert.match(locked.reason, /"island" is locked/);
-  for (const field of [{ lockdown: { level: 'off' } }, { projectToolsUnasked: true }, { projectSettingsTools: true }, { account: 'x' }, { path: '/elsewhere' }]) {
+  for (const field of [{ lockdown: { level: 'off' } }, { projectToolsUnasked: true }, { projectSettingsTools: true }, { antigravityWebSearch: true }, { antigravitySubagents: true }, { account: 'x' }, { path: '/elsewhere' }]) {
     const c = await change(id, { project: 'other', ...field });
     assert.equal(c.decision, 'deny', JSON.stringify(field));
     assert.match(c.reason, /set_project_settings changes only managerGrant, workflow, questionTiers, sensitive, devShipCommand, tickets/);

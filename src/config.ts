@@ -318,6 +318,9 @@ const LocalProject = z.object({
   projectToolsUnasked: z.boolean().optional(),
   /** Its manager reads and changes the workflow settings of projects that aren't locked, its own too (issue #306). */
   projectSettingsTools: z.boolean().optional(),
+  /** Its Antigravity sessions search the web, and start subagents, which Antigravity asks nobody about (issue #931); none: refused. */
+  antigravityWebSearch: z.boolean().optional(),
+  antigravitySubagents: z.boolean().optional(),
   /** Its usage is published to the shared usage repo under its name (issue #363); none: as `other#` and a hash. */
   publishUsageName: z.boolean().optional(),
   /** The usage repo it publishes to, owner/name (issue #380); none: the computer's default one (Settings → Publish usage). */

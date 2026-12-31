@@ -2028,6 +2028,10 @@ const gateLoosening = (): [string, string, Record<string, unknown>][] => [
   // Issue #306: a manager that may change projects' settings.
   ["projects' settings tools", '/api/projects/p', plainSettings({ projectSettingsTools: true })],
   ["a new project's settings tools", '/api/projects', { name: 'q', runner: 'local', path: path.join(projectRoot, 'nope'), projectSettingsTools: true }],
+  // Issue #931: what Antigravity asks nobody about.
+  ["Antigravity's web search", '/api/projects/p', plainSettings({ antigravityWebSearch: true })],
+  ["Antigravity's subagents", '/api/projects/p', plainSettings({ antigravitySubagents: true })],
+  ["a new project's Antigravity web search", '/api/projects', { name: 'q', runner: 'local', path: path.join(projectRoot, 'nope'), antigravityWebSearch: true }],
   ['a dev ship command', '/api/projects/p', plainSettings({ devShipCommand: '.*' })],
   ["a new project's grant", '/api/projects', { name: 'q', runner: 'local', path: path.join(projectRoot, 'nope'), managerGrant: 'may merge anything' }],
   ["a new project's unasked tools", '/api/projects', { name: 'q', runner: 'local', path: path.join(projectRoot, 'nope'), projectToolsUnasked: true }],

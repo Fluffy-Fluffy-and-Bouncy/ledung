@@ -125,6 +125,16 @@ try {
   check(await tab.getByText("FAKE AGY HEARD").count() > 0 , 'and the turn went on to its answer');
   await shot('4-done');
   check(!fs.readFileSync(path.join(data, 'ledung.db')).includes(KEY) && !fs.readFileSync(path.join(work, 'ledung.log'), 'utf8').includes(KEY), 'the key is in neither the database nor the log');
+  await tab.goto(`${page.origin}/#/ps/shop/general`);
+  const web = tab.getByRole('checkbox', { name: /Antigravity sessions may search the web/ });
+  await web.waitFor({ timeout: 20_000 });
+  check(!await web.isChecked() && !await tab.getByRole('checkbox', { name: /Antigravity sessions may start subagents/ }).isChecked(), 'the two switches are there, and off');
+  await web.check();
+  await web.scrollIntoViewIfNeeded();
+  await shot('6-switches');
+  await tab.getByRole('button', { name: /^Save/ }).first().click();
+  await until(async () => JSON.stringify((await page.api('GET', 'projects')).json).includes('"antigravityWebSearch":true'), 'the switch saved');
+  check(true, 'the switch is saved from the page');
   const refused = (await page.api('POST', 'sessions', { project: 'vault', prompt: 'hello', provider: 'antigravity' })).json;
   await tab.goto(`${page.origin}/#/s/${refused.id ?? refused.session?.id}`);
   await tab.getByText(/has files that its sessions may not read/).first().waitFor({ timeout: 20_000 });

@@ -8,7 +8,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { parseConfig } from '../src/config.ts';
+import { parseConfig, parseProject } from '../src/config.ts';
 import { ANTIGRAVITY } from '../src/providers/acp-agents.ts';
 import { AcpMessages, namedCall } from '../src/providers/acp-messages.ts';
 import { antigravityPassedFiles } from '../src/providers/agent-instructions.ts';
@@ -323,6 +323,26 @@ test('the hook stops a scheduled prompt, a web search and a subagent; a sensitiv
   const held = await until(() => l.store.pendingPermissions().find((x) => x.sessionId === s.id) ?? l.store.listQuestions().find((q) => q.sessionId === s.id), 'the sensitive one asked', l, s.id);
   assert.ok(held);
   assert.ok(!fs.existsSync(path.join(l.shop, 'd')));
+});
+
+test('web search and subagents run once the project allows them, also in a session that already runs, and stop when it no longer does', MAC, async () => {
+  const l = ledung();
+  const s = await start(l, 'DO call search_web {"query":"x"}');
+  const ran = (t: string) => fs.existsSync(path.join(l.shop, `ran-${t}`));
+  await until(() => /settings don't allow web search/.test(all(l, s.id)), 'the refusal', l, s.id);
+  await idle(l, s.id);
+  assert.ok(!ran('search_web'));
+  const config = { name: 'shop', runner: 'local', path: l.shop };
+  const turns = () => all(l, s.id).match(/FAKE AGY HEARD/g)?.length ?? 0;
+  const next = async (text: string) => { const n = turns(); await l.manager.send(s.id, text); await until(() => turns() > n, 'the answer', l, s.id); await idle(l, s.id); };
+  l.manager.updateProject('shop', parseProject({ ...config, antigravityWebSearch: true }));
+  await next('DO call search_web {"query":"x"}\nDO call invoke_subagent {}');
+  assert.ok(ran('search_web'), 'allowed now, and not taken for a call that should have asked');
+  assert.ok(!ran('invoke_subagent'), 'one switch allows one thing');
+  l.manager.updateProject('shop', parseProject({ ...config, antigravitySubagents: true }));
+  fs.rmSync(path.join(l.shop, 'ran-search_web'));
+  await next('DO call search_web {"query":"x"}\nDO call invoke_subagent {}');
+  assert.ok(ran('invoke_subagent') && !ran('search_web'));
 });
 
 test('a call the hook was not shown, or one that ran without asking, stops the session', MAC, async () => {
