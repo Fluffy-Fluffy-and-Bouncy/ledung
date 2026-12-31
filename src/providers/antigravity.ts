@@ -50,7 +50,7 @@ export const ANTIGRAVITY_HOOK_FAILED = JSON.stringify({ decision: 'deny', reason
 
 /** How long the hook may take before its wrapper refuses the call, and Antigravity's own limit, which must be the longer one: past it the call would go on. */
 const HOOK_SECONDS = 20;
-const HOOK_LIMIT_SECONDS = 60;
+export const HOOK_LIMIT_SECONDS = 60;
 
 const q = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
 

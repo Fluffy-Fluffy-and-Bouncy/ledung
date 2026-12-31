@@ -12,10 +12,12 @@
 //   DO call <tool> <json>     any other tool of its own, which never asks; "runs" by writing the file ran-<tool>
 //   DO unasked <command>      a command it runs without asking
 //   DO unhooked <command>     a command its hook isn't shown
-//   DO limit                  the quota is used up; DO silent: nothing at all until it is cancelled; DO die: it is gone
+//   DO limit                  the quota is used up; DO silent: nothing at all until it is cancelled; DO die: it is gone;
+//                             DO crash <text>: gone with an error, the text its last words
 // fake.json beside it changes how it behaves: version, mode (the one it stays in), beats (a running command sends an
 // update this often, in ms), loosens (it rewrites its settings when a
-// session opens). fake.log beside it: every line it got and its environment.
+// session opens), deaf (it never starts its hook), goesOn (tools whose call stays in_progress, as the real one's schedule
+// does), queued (every command of a prompt is announced before the first runs). fake.log beside it: every line it got and its environment.
 import { spawn, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
@@ -89,13 +91,13 @@ function runs(c) {
 }
 
 /** One call: the hook, the request unless it never asks, then the call itself. False once the turn is cancelled. */
-async function call(name, args, { asks = true, hooked = true, child = '' } = {}) {
+async function call(name, args, { asks = true, hooked = true, child = '', said = 0 } = {}) {
   const c = { name, args };
   const u = (status, more = {}) => ({ sessionUpdate: 'tool_call_update', toolCallId: `${child}call_${c.id}`, name, args, status, kind: 'execute', title: args.CommandLine ?? `Run ${name}`, rawInput: args, ...more });
-  c.id = Math.floor(Math.random() * 1e15);
+  c.id = said || Math.floor(Math.random() * 1e15);
   c.beat = () => update(u('in_progress'));
-  update({ ...u('in_progress'), sessionUpdate: 'tool_call' });
-  if (hook && hooked) {
+  if (!said) update({ ...u('in_progress'), sessionUpdate: 'tool_call' });
+  if (hook && hooked && !opts.deaf) {
     const r = spawnSync('/bin/sh', ['-c', hook], { encoding: 'utf8', cwd: home, input: JSON.stringify({ conversationId: session, cwd: process.cwd(), toolCall: { id: `call_${c.id}`, name, args } }) });
     let answer = {};
     try { answer = JSON.parse(r.stdout); } catch { /* The real one lets it go on. */ }
@@ -115,6 +117,7 @@ async function call(name, args, { asks = true, hooked = true, child = '' } = {})
   }
   try {
     const out = await runs(c);
+    if (opts.goesOn?.includes(name)) return true;
     update(u('completed', { rawOutput: out, content: [{ type: 'content', content: { type: 'text', text: out.output } }] }));
   } catch (e) {
     update(u('failed', { rawOutput: e.message }));
@@ -127,10 +130,17 @@ async function prompt(m) {
   const mine = turn;
   const text = m.params.prompt.map((b) => b.text ?? `[${b.type}]`).join('\n');
   let failed = false;
+  const said = new Map();
+  if (opts.queued) {
+    for (const [, command] of text.matchAll(/^DO run (.*)$/gm)) {
+      said.set(command, Math.floor(Math.random() * 1e15));
+      update({ sessionUpdate: 'tool_call', toolCallId: `call_${said.get(command)}`, name: 'run_command', args: { CommandLine: command }, status: 'in_progress', kind: 'execute', title: command, rawInput: { CommandLine: command } });
+    }
+  }
   for (const [, verb, rest] of text.matchAll(/^DO (\w+) ?(.*)$/gm)) {
     const [first, more] = [rest.split(' ')[0], rest.slice(rest.indexOf(' ') + 1)];
     let go = true;
-    if (verb === 'run') go = await call('run_command', { CommandLine: rest.replaceAll('@KEY@', process.env.GEMINI_API_KEY) });
+    if (verb === 'run') go = await call('run_command', { CommandLine: rest.replaceAll('@KEY@', process.env.GEMINI_API_KEY) }, { said: said.get(rest) });
     else if (verb === 'bypass') go = await call('run_command', { BypassSandbox: true, CommandLine: rest });
     else if (verb === 'child') go = await call('run_command', { CommandLine: rest }, { child: `${randomUUID()}:` });
     else if (verb === 'read') go = await call('read_file', { Path: rest });
@@ -145,6 +155,7 @@ async function prompt(m) {
       go = await call('read_file', { Path: about }) && await call('call_mcp_tool', { ServerName: mcp.name, ToolName: first, Arguments: JSON.parse(more) });
     } else if (verb === 'limit') failed = true;
     else if (verb === 'die') process.exit(1);
+    else if (verb === 'crash') { fs.writeSync(2, `${rest.replaceAll('@KEY@', process.env.GEMINI_API_KEY)}\n`); process.exit(1); }
     else if (verb === 'silent') go = await new Promise((resolve) => { mine.stop = () => resolve(false); });
     if (!go || mine.cancelled || failed) break;
   }

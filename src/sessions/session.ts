@@ -33,7 +33,7 @@ import { nativeWithin } from './save-file.ts';
 import { checkVibeWalls, findVibe, inGitHistory, VIBE_WALLS_NOTE, vibeEnv, vibeFolder, vibeHome, vibeHookCommand, vibeProfile, vibeSignIn, walled, writeVibeHome, type VibeSettings, type VibeWalls } from '../providers/vibe.ts';
 import { spellings } from '../providers/vibe-hook.ts';
 import { vibeFixed } from '../providers/vibe-fixed.ts';
-import { ANTIGRAVITY_ARGS, ANTIGRAVITY_KEEPS_FILES, ANTIGRAVITY_KEY_VAR, ANTIGRAVITY_MODEL, ANTIGRAVITY_TOLD, antigravityClosed, antigravityEnv, antigravityHome, antigravityHookCommand, antigravityProjectSetup, checkAntigravityHook, confirmAntigravityHome, findAntigravity, writeAntigravityHome, type AntigravitySettings } from '../providers/antigravity.ts';
+import { HOOK_LIMIT_SECONDS, ANTIGRAVITY_ARGS, ANTIGRAVITY_KEEPS_FILES, ANTIGRAVITY_KEY_VAR, ANTIGRAVITY_MODEL, ANTIGRAVITY_TOLD, antigravityClosed, antigravityEnv, antigravityHome, antigravityHookCommand, antigravityProjectSetup, checkAntigravityHook, confirmAntigravityHome, findAntigravity, writeAntigravityHome, type AntigravitySettings } from '../providers/antigravity.ts';
 import { hookLetOn, readSeen, seenFile, type AntigravityHookState, type SeenCall } from '../providers/antigravity-hook.ts';
 import { VIBE_WRITES_TOLD, vibeWrites } from '../providers/vibe-writes.ts';
 import { appearedNote, applyWalls, checkWindowsWalls, lowFolders, openDisks, openPlacesNote, OtherProjectRuns, ownPipe, programsInside, releaseWalls, VIBE_HOME_MAX, VIBE_WINDOWS_NOTE, VIBE_WINDOWS_TOLD, type VibeShell, vibeShell, vibeWindowsEnv, vibeWindowsHook, vibeWindowsSignIn, wallsProgram, windowsWalled, writeWindowsPlan } from '../providers/vibe-windows.ts';
@@ -2331,6 +2331,7 @@ export class Session {
       program: { command: program, args: ANTIGRAVITY_ARGS },
       // With the command it was started with: Ledung or Node can have moved since (an update, then /clear).
       confirm: () => confirmAntigravityHome(home, fs.readFileSync(this.acpFile('hook-command'), 'utf8')),
+      hookLimitMs: HOOK_LIMIT_SECONDS * 1000 + 1000,
       hookSaw: (id, tool, input) => hookLetOn(readSeen(this.hookStateFile(), this.antigravitySeen), id, tool, input),
       // By its real path, so no link in there leads out.
       ownFile: (input) => {
@@ -3914,7 +3915,7 @@ export class Session {
     };
     const manager = this.store.getSession(this.id)?.role === 'manager';
     this.record('event', { text: `Ledung's check held \`${h.command}\` before ${agentName(this.provider)} ran it: it is ${this.matchOptions.awayMerge && runsMergeCleanup(h.command) ? `a merge, and ${this.userName} is away` : "on the project's sensitive list"}.` });
-    console.log(`Ledung's hook held a command of ${agentName(this.provider)} ${manager ? 'manager' : 'session'} ${this.id}: ${judgedCall('Bash', input)}`);
+    console.log(`Ledung's hook held a command of ${agentName(this.provider)} ${manager ? 'manager' : 'session'} ${this.id}: ${this.store.blanked(judgedCall('Bash', input))}`);
     // The person already allowed it once, and the answer waits for the manager's turn to end (issue #655): a retry made
     // before the answer reached it (Codex 0.175 and 0.177 both) is held, but asks no second question and keeps the
     // grant, which the answer's delivery claims (promptContext) as it tells the manager to retry, once.

@@ -48,7 +48,7 @@ fs.writeFileSync(path.join(work, 'config.json'), JSON.stringify({
 const db = openDatabase(path.join(data, 'ledung.db'));
 new Store(db).setMeta('sensitive-suggestions-added', 'done');
 db.close();
-const PROMPT = 'Please look around the shop.\nDO run touch made-by-agy\nDO bypass curl -sS https://example.com';
+const PROMPT = 'Please look around the shop.\nDO run touch made-by-agy\nDO bypass curl -sS https://example.com\nDO run echo "its key: $GEMINI_API_KEY"';
 
 const page = new Page(PORT, data);
 let ledung: ChildProcess | null = null;
@@ -119,12 +119,17 @@ try {
   // The first press opens a box for the reason.
   await tab.getByRole('button', { name: /^Deny/ }).first().click();
   await tab.getByRole('button', { name: 'Deny', exact: true }).first().click();
+  // The third command prints the key, which Ledung takes out of what it stores and shows.
+  await tab.getByText(/its key: \$GEMINI_API_KEY/).first().waitFor({ timeout: 20_000 });
+  await allow.click();
   await tab.waitForTimeout(2500);
   check(true, 'allowed after the restart, the command ran');
   check(await tab.getByText('Antigravity').count() > 0, 'the page names the agent');
   check(await tab.getByText("FAKE AGY HEARD").count() > 0 , 'and the turn went on to its answer');
   await shot('4-done');
-  check(!fs.readFileSync(path.join(data, 'ledung.db')).includes(KEY) && !fs.readFileSync(path.join(work, 'ledung.log'), 'utf8').includes(KEY), 'the key is in neither the database nor the log');
+  const stored = () => ['ledung.db', 'ledung.db-wal'].map((n) => path.join(data, n)).filter((n) => fs.existsSync(n)).map((n) => fs.readFileSync(n, 'latin1')).join('');
+  check(stored().includes("its key: [Antigravity's API key]"), 'the printed key was taken out of what is stored');
+  check(!stored().includes(KEY) && !fs.readFileSync(path.join(work, 'ledung.log'), 'utf8').includes(KEY), 'the key is in neither the database nor the log');
   await tab.goto(`${page.origin}/#/ps/shop/general`);
   const web = tab.getByRole('checkbox', { name: /Antigravity sessions may search the web/ });
   await web.waitFor({ timeout: 20_000 });
@@ -132,6 +137,17 @@ try {
   await web.check();
   await web.scrollIntoViewIfNeeded();
   await shot('6-switches');
+  // Every sample size of a changed page (the web-maker skill).
+  const wide: string[] = [];
+  for (const [name, width, height] of [['phone', 390, 844], ['tablet', 820, 1180], ['half-1080p', 960, 950], ['half-1440p', 1280, 1300], ['half-16x10', 1280, 1500], ['monitor-5x4', 1280, 1024], ['laptop', 1440, 900], ['desktop', 1920, 1080], ['wide', 2560, 1440]] as const) {
+    await tab.setViewportSize({ width, height });
+    await tab.waitForTimeout(300);
+    await web.scrollIntoViewIfNeeded();
+    await shot(`switches-${name}`);
+    if (!await web.isVisible() || await tab.evaluate('document.documentElement.scrollWidth > innerWidth')) wide.push(name);
+  }
+  check(!wide.length, `the switches fit at every sample size${wide.length ? `, but not ${wide.join(', ')}` : ''}`);
+  await tab.setViewportSize({ width: 1280, height: 1100 });
   await tab.getByRole('button', { name: /^Save/ }).first().click();
   await until(async () => JSON.stringify((await page.api('GET', 'projects')).json).includes('"antigravityWebSearch":true'), 'the switch saved');
   check(true, 'the switch is saved from the page');

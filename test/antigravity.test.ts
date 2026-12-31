@@ -288,6 +288,16 @@ test('refused at the start: a deny list, a set-up of the project\'s own, no prog
   fs.writeFileSync(path.join(own.shop, '.agents', 'hooks.json'), '{}');
   assert.match(await refusal(own), /set-up of its own .*hooks\.json/);
   assert.match(await refusal(ledung({ agy: { program: path.join(base, 'no-agy') } })), /was not found at .*Install version 1\.6\.4 from Google and accept its terms yourself first/);
+  const node = process.execPath;
+  const noHook = ledung();
+  process.execPath = path.join(noHook.root, 'no-node-here');
+  try {
+    const why = await refusal(noHook);
+    assert.match(why, /Ledung's check of its calls does not run on this computer, so the Antigravity session did not start/);
+  } finally {
+    process.execPath = node;
+  }
+  assert.ok(!noHook.got().some((m) => m.started), 'nor was it started');
   const keyless = ledung();
   keyless.manager.antigravityKeyWith = async () => { throw new Error('NO KEY YET'); };
   assert.match(await refusal(keyless), /NO KEY YET/);
@@ -391,6 +401,82 @@ test('a call the hook was not shown, or one that ran without asking, stops the s
   assert.ok(!fs.existsSync(path.join(b.shop, 'after')));
 });
 
+/** Runs with other things given to the connection than a session gives. */
+async function withExtra(more: Record<string, unknown>, body: () => Promise<void>): Promise<void> {
+  const real = (Session.prototype as any).antigravityExtra;
+  (Session.prototype as any).antigravityExtra = function (this: unknown) {
+    const given = real.call(this);
+    assert.equal(given.hookLimitMs, 61_000, "a session's own: past Antigravity's limit for its hook");
+    return { ...given, ...more };
+  };
+  try { await body(); } finally { (Session.prototype as any).antigravityExtra = real; }
+}
+
+test('a scheduled prompt or a subagent that stays running, with its hook never run, ends the session', MAC, () => withExtra({ hookLimitMs: 800 }, async () => {
+  await Promise.all(['schedule', 'invoke_subagent'].map(async (tool) => {
+    const l = ledung({ fake: { deaf: true, goesOn: [tool] } });
+    const s = await start(l, `DO call ${tool} {"Prompt":"x"}`);
+    assert.match(await ended(l, s.id), new RegExp(`ran a call \\(${tool}\\) that Ledung's check had not let on`));
+    assert.ok(fs.existsSync(path.join(l.shop, `ran-${tool}`)), 'premise: it ran');
+    assert.ok(!/"status":"completed"/.test(all(l, s.id)));
+  }));
+}));
+
+test('a call the hook let on may run past the hook\'s limit, and one may wait behind it', MAC, () => withExtra({ hookLimitMs: 800 }, async () => {
+  const l = ledung({ project: { antigravitySubagents: true }, fake: { goesOn: ['invoke_subagent'], beats: 200, queued: true } });
+  const s = await start(l, 'DO call invoke_subagent {}\nDO run sleep 2; touch slow\nDO run touch next');
+  const slow = await pending(l, s.id);
+  await new Promise((r) => setTimeout(r, 1200));
+  l.manager.decide(slow.id, { behavior: 'allow' } as never);
+  const next = await until(() => l.store.pendingPermissions().find((p) => p.sessionId === s.id && p.id !== slow.id), 'the next prompt', l, s.id);
+  assert.ok(fs.existsSync(path.join(l.shop, 'slow')));
+  l.manager.decide(next.id, { behavior: 'allow' } as never);
+  await idle(l, s.id);
+  await new Promise((r) => setTimeout(r, 1200));
+  assert.equal(l.store.getSession(s.id)!.status, 'idle');
+}));
+
+test('the key is in neither the reason a session ends with nor Ledung\'s log of a held command', MAC, async () => {
+  const l = ledung();
+  const lines: string[] = [];
+  const log = console.log;
+  console.log = (...a: unknown[]) => { lines.push(a.join(' ')); };
+  try {
+    const s = await start(l, 'DO run deploy @KEY@');
+    await until(() => lines.some((x) => /hook held a command/.test(x)), 'the held command', l, s.id);
+    await idle(l, s.id);
+    await l.manager.send(s.id, 'DO crash bad key @KEY@');
+    assert.match(await ended(l, s.id), /exited with code 1\.[\s\S]*bad key \[Antigravity's API key\]/);
+    assert.match(lines.join('\n'), /deploy \[Antigravity's API key\]/);
+    assert.ok(![...lines, JSON.stringify(l.store.getSession(s.id)), all(l, s.id)].some((x) => x.includes(KEY)));
+  } finally {
+    console.log = log;
+  }
+});
+
+test('a read outside the project and its own folder asks, also through a link in there; a compact is refused', MAC, async () => {
+  const l = ledung();
+  fs.writeFileSync(path.join(l.root, 'outside.txt'), 'NOT FOR IT');
+  const s = await start(l, `DO read ${path.join(l.root, 'outside.txt')}`);
+  const p = await pending(l, s.id);
+  assert.equal(p.toolName, 'Read');
+  l.manager.decide(p.id, { behavior: 'deny', message: 'no' } as never);
+  await idle(l, s.id);
+  const own = path.join(antigravityHome(process.env.LEDUNG_DATA_DIR!, s.id), '.gemini');
+  fs.symlinkSync(l.root, path.join(own, 'out'));
+  fs.writeFileSync(path.join(own, 'its-own.txt'), 'ITS OWN WORDS');
+  await l.manager.send(s.id, `DO read ${path.join(own, 'its-own.txt')}\nDO read ${path.join(own, 'out', 'outside.txt')}`);
+  const q = await until(() => l.store.pendingPermissions().find((x) => x.sessionId === s.id && x.id !== p.id), 'the read through the link', l, s.id);
+  assert.match(JSON.stringify(q.input), /out\/outside\.txt/);
+  assert.match(all(l, s.id), /ITS OWN WORDS/, 'premise: its own file asked nobody');
+  l.manager.decide(q.id, { behavior: 'deny', message: 'no' } as never);
+  await idle(l, s.id);
+  assert.ok(!all(l, s.id).includes('NOT FOR IT'));
+  await l.manager.send(s.id, '/compact');
+  await until(() => /Ledung has not tried compacting Antigravity/.test(events(l, s.id)), 'the refusal', l, s.id);
+  assert.ok(!l.got().some((m) => m.method === 'session/prompt' && JSON.stringify(m).includes('/compact')));
+});
+
 test('a used-up quota is a failed turn; a second message waits for the turn before it', MAC, async () => {
   const l = ledung();
   const s = await start(l, 'DO limit');
@@ -407,6 +493,21 @@ test('a used-up quota is a failed turn; a second message waits for the turn befo
   assert.ok(fs.existsSync(path.join(l.shop, 'first')));
 });
 
+test('a second message waits for the turn before it, however quiet that is, also after a restart', MAC, () => withExtra({ unseenMs: 200 }, async () => {
+  const l = ledung();
+  const s = await start(l, 'DO silent');
+  const prompts = () => l.got().filter((m) => m.method === 'session/prompt').length;
+  await until(() => prompts() === 1, 'the quiet turn', l, s.id);
+  l.manager.detachAll();
+  l.manager = l.again();
+  assert.deepEqual(await l.manager.attachRunningHosts(), [s.id]);
+  await l.manager.send(s.id, 'SECOND MESSAGE');
+  await new Promise((r) => setTimeout(r, 1200));
+  assert.equal(prompts(), 1, 'the quiet turn still has it');
+  await l.manager.interrupt(s.id);
+  await until(() => prompts() === 2, 'the second message', l, s.id);
+}));
+
 test('a waiting request outlives a restart of Ledung; when Antigravity itself dies it is lost, and both are told', MAC, async () => {
   const l = ledung();
   const s = await start(l, 'DO run touch kept');
@@ -420,6 +521,12 @@ test('a waiting request outlives a restart of Ledung; when Antigravity itself di
   next.decide(p.id, { behavior: 'allow' } as never);
   await idle(l, s.id);
   assert.ok(fs.existsSync(path.join(l.shop, 'kept')));
+  // The Ledung after the restart takes the key out too.
+  await next.send(s.id, 'DO run echo "after: $GEMINI_API_KEY"');
+  next.decide((await pending(l, s.id)).id, { behavior: 'allow' } as never);
+  await until(() => /after: \[Antigravity's API key\]/.test(all(l, s.id)), 'the key taken out', l, s.id);
+  await idle(l, s.id);
+  assert.ok(!all(l, s.id).includes(KEY));
   await next.send(s.id, 'DO run touch lost');
   await pending(l, s.id);
   process.kill(l.got().findLast((m) => m.started).pid, 'SIGKILL');

@@ -80,6 +80,8 @@ export interface AcpExtra {
   ownFile?: (input: Record<string, unknown>) => boolean;
   /** Whether Ledung's hook was shown this call and let it on; left out: the agent stops a call by itself when the hook doesn't run. */
   hookSaw?: (id: string, tool: string, input: unknown) => boolean;
+  /** With hookSaw: how long the agent may take over its hook. A call still running after that is past it. */
+  hookLimitMs?: number;
   /** Something for the transcript. */
   note?: (text: string) => void;
   /** A prompt goes to the agent now. */
@@ -171,6 +173,11 @@ export class AcpConnection implements AgentConnection {
   private closed = false;
   /** The calls this connection saw begin, by id: whether each asked. */
   private readonly begun = new Map<string, boolean>();
+  /** Those of them that haven't ended, by id: since when. */
+  private readonly going = new Map<string, number>();
+  /** When a call last ended or a request was last answered: one that waited its turn starts then. */
+  private settledAt = 0;
+  private overdue: ReturnType<typeof setTimeout> | null = null;
   readonly ready: Promise<void>;
 
   constructor(host: HostConnection, start: AgentStart, extra: AcpExtra) {
@@ -360,8 +367,50 @@ export class AcpConnection implements AgentConnection {
     // After a restart of Ledung only a call whose beginning came to this one: an earlier Ledung may have been asked.
     if (asks) this.begun.set(id, true);
     else if (!this.begun.has(id) && (u.sessionUpdate === 'tool_call' || !this.extra.reattachThread)) this.begun.set(id, false);
-    // Its hook runs before the request, and before the call: a call still beginning may be ahead of it.
+    if (['completed', 'failed', 'cancelled'].includes(u.status)) {
+      this.going.delete(id);
+      this.settledAt = Date.now();
+    } else if (this.begun.has(id) && !this.going.has(id)) {
+      this.going.set(id, Date.now());
+      this.watchOpen();
+    }
+    // Its hook runs before the request, and before the call: a call still beginning may be ahead of it (overdueCall).
     if (!asks && (u.status !== 'completed' || !this.begun.has(id))) return null;
+    return this.uncheckedCall(id, asks);
+  }
+
+  /** Looks again at the calls that go on, once the hook must have answered for them: a scheduled prompt never says it is done. */
+  private watchOpen(ms = this.extra.hookLimitMs): void {
+    if (ms === undefined || this.overdue || this.closed) return;
+    this.overdue = setTimeout(() => {
+      this.overdue = null;
+      const { wrong, again } = this.overdueCall(this.extra.hookLimitMs!);
+      if (wrong) {
+        this.host.stop();
+        this.ended(new Error(wrong));
+      } else if (again !== null) this.watchOpen(again);
+    }, ms);
+    this.overdue.unref?.();
+  }
+
+  /** Why to stop the agent for a call that runs unasked past the hook's limit, or in how long to look again. */
+  private overdueCall(limit: number): { wrong: string | null; again: number | null } {
+    const unasked = [...this.going].filter(([id]) => !this.begun.get(id));
+    let again: number | null = null;
+    for (const [id, since] of unasked) {
+      const wrong = this.uncheckedCall(id, false);
+      if (!wrong) continue;
+      // During a turn it may be waiting behind a request or another call, its hook not run yet.
+      const behind = this.answering.size > 0 || ((this.prompting || this.ownTurn) && [...this.going.keys()].some((o) => o !== id && !this.uncheckedCall(o, false)));
+      const left = behind ? limit : Math.max(since, this.settledAt) + limit - Date.now();
+      if (left <= 0) return { wrong, again: null };
+      again = Math.min(again ?? limit, left);
+    }
+    return { wrong: null, again };
+  }
+
+  /** Why the agent is to be stopped for this call, which asked or ran; null: it is as it should be. */
+  private uncheckedCall(id: string, asks: boolean): string | null {
     const { tool, input } = this.lines.call(id) ?? {};
     if (this.extra.hookSaw && !this.extra.hookSaw(id, tool ?? '', input)) {
       return `${this.agent.name} ${asks ? 'asked for' : 'ran'} a call (${tool ?? 'no name'}) that Ledung's check had not let on, so its hook does not work here and Ledung stopped it.`;
@@ -420,6 +469,8 @@ export class AcpConnection implements AgentConnection {
   /** The turn this connection didn't start is over. */
   private turnOver(): void {
     this.ownTurn = false;
+    // One that was cut off may never say so; nothing of the next turn waits behind it.
+    for (const id of this.going.keys()) if (this.begun.get(id)) this.going.delete(id);
     if (this.quiet) clearTimeout(this.quiet);
     this.quiet = null;
     this.extra.checkHeld?.();
@@ -449,6 +500,7 @@ export class AcpConnection implements AgentConnection {
       }
     } finally {
       if (this.answering.get(key)?.abort === abort) this.answering.delete(key);
+      this.settledAt = Date.now();
       this.heard();
     }
   }
@@ -640,6 +692,7 @@ export class AcpConnection implements AgentConnection {
     this.closed = true;
     if (this.quiet) clearTimeout(this.quiet);
     if (this.silent) clearTimeout(this.silent);
+    if (this.overdue) clearTimeout(this.overdue);
     this.wake?.();
     for (const m of this.lines.flush()) this.show(m);
     for (const w of this.waiting.values()) w.reject(error ?? new Error('The session has ended.'));
