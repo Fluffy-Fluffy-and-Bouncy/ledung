@@ -9,6 +9,9 @@ together, are in [CHANGELOG.md](CHANGELOG.md). Online: https://projectledung.com
 ([docs/changes/README.md](docs/changes/README.md)); `npm run publish:dev` and `npm run publish:public` fold them in
 here under the version they publish, and push the result to main.
 
+## v9.1 — 2026-12-31 15:25 CET
+- Ledung no longer stops answering for several seconds every 3 minutes, or after a turn, when live sessions have long histories. (#929)
+
 ## v9 — 2026-12-30 23:02 CET
 The public release. Everything since v8: v8.1, v8.2, v8.3, v8.4, v8.5, v8.6, v8.7, v8.8, v8.9, v8.10, v8.11, v8.12, v8.13, v8.14, v8.15, v8.16, v8.17, v8.18, v8.19, v8.20, v8.21, v8.22, v8.23, v8.24, v8.25, v8.26, v8.27, v8.28, v8.29, v8.30.
 
