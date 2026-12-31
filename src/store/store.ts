@@ -33,6 +33,7 @@ import { DEFAULT_AGENT } from '../shared/agents.ts';
 import type { AnswerParts } from '../shared/requests.ts';
 import type { OrderInfo, OrderStatus } from '../shared/orders.ts';
 import type { WaitingLine } from '../shared/waiting-line.ts';
+import { ToolCallReader, type LastToolCall } from './tool-calls.ts';
 import { trimForStorage } from './trim.ts';
 import { exercisedLine } from '../platform/exercised.ts';
 
@@ -234,9 +235,11 @@ const openQuestionSource = (questionId: number) => `open-question:${questionId}`
 
 export class Store {
   private readonly db: DatabaseSync;
+  private readonly toolCalls: ToolCallReader;
 
   constructor(db: DatabaseSync) {
     this.db = db;
+    this.toolCalls = new ToolCallReader(db);
   }
 
   private lastSaved = 0;
@@ -636,29 +639,16 @@ export class Store {
   /**
    * The session's own last call of one of the tools `names` (not a subagent's), with its result's text, or null
    * (the Files pane finds the worktree a session entered this way, issue #225). A failed call did nothing, so the one
-   * before it counts: an ExitWorktree that was refused leaves the session where it is (#902). Newest twenty candidates only.
+   * before it counts: an ExitWorktree that was refused leaves the session where it is (#902). What is not read yet is
+   * read now, in one go: `readToolCalls` first where a long history must not hold the others up.
    */
-  lastToolCall(sessionId: string, names: readonly string[]): { name: string; input: Record<string, unknown>; result: string | null } | null {
-    const likes = names.map(() => 'data LIKE ?').join(' OR ');
-    const rows = this.db
-      .prepare(`SELECT data FROM messages WHERE session_id = ? AND kind = 'sdk' AND data LIKE '{"type":"assistant"%' AND (${likes}) ORDER BY id DESC LIMIT 20`)
-      .all(sessionId, ...names.map((n) => `%"name":"${n}"%`)) as { data: string }[];
-    for (const row of rows) {
-      const m = JSON.parse(row.data);
-      if (m.parent_tool_use_id != null) continue;
-      const blocks = Array.isArray(m.message?.content) ? m.message.content : [];
-      const call = [...blocks].reverse().find((b: any) => b?.type === 'tool_use' && names.includes(b.name));
-      if (!call) continue;
-      const res = this.db
-        .prepare(`SELECT data FROM messages WHERE session_id = ? AND kind = 'sdk' AND data LIKE '{"type":"user"%' AND data LIKE ? ORDER BY id DESC LIMIT 1`)
-        .get(sessionId, `%"tool_use_id":"${String(call.id).replace(/[%"\\]/g, '')}"%`) as { data: string } | undefined;
-      const block = res ? (JSON.parse(res.data).message?.content ?? []).find?.((b: any) => b?.type === 'tool_result' && b.tool_use_id === call.id) : null;
-      if (block?.is_error === true) continue;
-      const content = block?.content;
-      const text = typeof content === 'string' ? content : Array.isArray(content) ? content.map((c: any) => (typeof c?.text === 'string' ? c.text : '')).join('\n') : null;
-      return { name: call.name, input: call.input ?? {}, result: text };
-    }
-    return null;
+  lastToolCall(sessionId: string, names: readonly string[]): LastToolCall | null {
+    return this.toolCalls.last(sessionId, names);
+  }
+
+  /** Reads what `lastToolCall` needs, a little at a time with room for others in between (issue #929). */
+  readToolCalls(sessionId: string, names: readonly string[]): Promise<void> {
+    return this.toolCalls.read(sessionId, names);
   }
 
   /**

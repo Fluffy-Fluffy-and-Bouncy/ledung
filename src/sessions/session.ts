@@ -405,7 +405,7 @@ export interface SessionOptions {
    * The folder the session works in now, when it can move itself into a worktree (issue #902): asked at each look, as it
    * can enter or leave one, or the worktree can be removed, between two. None: the folder it was started in.
    */
-  folderNow?: () => string;
+  folderNow?: () => Promise<string>;
   /** Its locked secrets (issue #468); none: no secrets reach it. */
   secrets?: SessionSecrets | null;
   /** The person's images sent with their messages (issue #128); none: messages carry no images. */
@@ -2992,7 +2992,7 @@ export class Session {
 
   /** Reads the branch again (on start and after each turn), then has its pull request looked up; tells the page what changed. */
   private refreshBranch(): void {
-    const read = this.runner.currentBranch(this.gitFolder()).then((branch) => {
+    const read = this.gitFolder().then((folder) => (this.branchReadsOver ? this.branch : this.runner.currentBranch(folder))).then((branch) => {
       if (branch !== this.branch) {
         this.branch = branch;
         if (this.store.getSession(this.id)) this.update({ branch });
@@ -3008,11 +3008,13 @@ export class Session {
 
   /** The branch lookups under way: each is a git that runs in the session's folder, which a stop waits for (issue #896). */
   private readonly branchReads = new Set<Promise<unknown>>();
+  /** A stop has done its waiting: a lookup still reading a long history (issue #929) starts no git in the folder any more. */
+  private branchReadsOver = false;
 
   /** Where the session's git is read now (issue #902). Never throws: one session must not end a round of the poll for all. */
-  private gitFolder(): string | undefined {
+  private async gitFolder(): Promise<string | undefined> {
     try {
-      return this.folderNow?.();
+      return await this.folderNow?.();
     } catch {
       return undefined;
     }
@@ -3023,7 +3025,7 @@ export class Session {
     const runner = this.runner;
     return {
       ghScope: runner.ghScope,
-      gitState: async () => runner.gitState(this.gitFolder()),
+      gitState: async () => runner.gitState(await this.gitFolder()),
       ghApi: (args, input, timeoutMs) => runner.ghApi(args, input, timeoutMs),
     };
   }
@@ -4968,6 +4970,7 @@ export class Session {
     await this.acpEnding;
     // On Windows a folder a program runs in can't be removed or renamed, and this git runs in the session's (issue #896).
     if (this.branchReads.size) await Promise.race([Promise.allSettled(this.branchReads), new Promise((r) => setTimeout(r, 5000))]);
+    this.branchReadsOver = true;
     this.endCompact({ kind: 'ended' });
     // After Claude Code is gone: a result that could still come has had its chance.
     this.orderRunsLost();

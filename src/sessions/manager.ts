@@ -228,6 +228,8 @@ const CHATS_MODEL_KEY = 'chats-model';
 const DEFAULT_MODEL = 'default';
 /** A name the user gives a session (issue #223): as long as a title from a first message may be. */
 const MAX_SESSION_NAME = 80;
+/** The calls that move a session to another folder (sessionFolder). */
+const WORKTREE_TOOLS = ['EnterWorktree', 'ExitWorktree'];
 /** Tell a session's manager when it has waited this long for a free place. */
 const WAITING_LONG_MS = 10 * 60 * 1000;
 
@@ -5763,7 +5765,7 @@ ${firstMessage}`);
     if (project.runner === 'docker') return info.workDir ?? project.pathInContainer;
     const start = info.workDir ?? project.path;
     if (info.project === CHATS) return start;
-    const call = this.store.lastToolCall(info.id, ['EnterWorktree', 'ExitWorktree']);
+    const call = this.store.lastToolCall(info.id, WORKTREE_TOOLS);
     if (!call || call.name !== 'EnterWorktree') return start;
     const given = typeof call.input.path === 'string' && call.input.path ? path.resolve(start, call.input.path)
       // Claude Code puts the path in curly quotes (2.1.358); older versions had none (issue #902).
@@ -5778,9 +5780,16 @@ ${firstMessage}`);
   }
 
   /** The same, for the session's branch and pull request (issue #902): read again at each look. */
-  private folderNow(sessionId: string): string {
+  private async folderNow(sessionId: string): Promise<string> {
+    await this.readFolderCalls(sessionId);
     const { info, project } = this.paneSession(sessionId);
     return this.sessionFolder(info, project);
+  }
+
+  /** Before `sessionFolder` where it can wait: a long history is then read without holding the others up (issue #929). */
+  private async readFolderCalls(sessionId: string): Promise<void> {
+    const { info, project } = this.paneSession(sessionId);
+    if (project.runner === 'local' && info.project !== CHATS) await this.store.readToolCalls(info.id, WORKTREE_TOOLS);
   }
 
   /** The folders a chat's file viewer and tree never show from (Martin, question #317). */
@@ -5789,7 +5798,8 @@ ${firstMessage}`);
   }
 
   /** The folders the Files pane offers: where the session works, and the project folder when that is another one. */
-  paneFolders(sessionId: string): PaneFolders {
+  async paneFolders(sessionId: string): Promise<PaneFolders> {
+    await this.readFolderCalls(sessionId);
     const { info, project } = this.paneSession(sessionId);
     const own = this.sessionFolder(info, project);
     const folders: PaneFolders['folders'] = [{ key: 'session', path: own, label: info.project === CHATS ? "This chat's folder" : "This session's folder" }];
@@ -5811,6 +5821,7 @@ ${firstMessage}`);
 
   /** One folder of the tree, with the viewer's rules (src/sessions/tree.ts). */
   async listFolder(sessionId: string, folder: PaneFolderKey, rel: string): Promise<TreeListing> {
+    await this.readFolderCalls(sessionId);
     const { info, project, root } = this.paneRoot(sessionId, folder);
     if (project.runner === 'docker') return this.fromContainer(() => listContainerFolder(this.containerAccess(project), root, rel));
     try {
@@ -5827,6 +5838,7 @@ ${firstMessage}`);
 
   /** What the session changed, in the folder it works in (src/sessions/changes.ts). */
   async changes(sessionId: string): Promise<SessionChanges> {
+    await this.readFolderCalls(sessionId);
     const { info, project } = this.paneSession(sessionId);
     const own = this.sessionFolder(info, project);
     if (project.runner === 'docker') {

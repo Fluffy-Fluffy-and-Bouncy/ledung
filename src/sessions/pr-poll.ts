@@ -253,6 +253,8 @@ export interface PullRequestPollerOptions {
   schedule?: (fn: () => void, ms: number) => () => void;
 }
 
+const nextTurn = () => new Promise<void>((resolve) => setImmediate(resolve));
+
 const realSchedule = (fn: () => void, ms: number) => {
   const t = setTimeout(fn, ms);
   t.unref?.();
@@ -368,7 +370,7 @@ export class PullRequestPoller {
     for (const id of ids) this.wanted.delete(id);
     // 1. Local and free: where each branch's pull request would be, and whether to ask at all.
     const groups = new Map<string, { source: PrSource; host: string; owner: string; name: string; branches: Map<string, string[]> }>();
-    await Promise.all(ids.map(async (id) => {
+    const look = async (id: string): Promise<void> => {
       const w = this.watched.get(id);
       if (!w) return;
       const state = await w.source.gitState();
@@ -398,7 +400,16 @@ export class PullRequestPoller {
       const group = groups.get(g) ?? { source: w.source, host: t.host, owner: t.owner, name: t.name, branches: new Map() };
       group.branches.set(t.remoteBranch, [...group.branches.get(t.remoteBranch) ?? [], id]);
       groups.set(g, group);
-    }));
+    };
+    // Others get a turn between two sessions: starting git for all of them at once holds Ledung up (issue #929).
+    const looks: Promise<void>[] = [];
+    for (const id of ids) {
+      const l = look(id);
+      l.catch(() => {});
+      looks.push(l);
+      await nextTurn();
+    }
+    await Promise.all(looks);
     // 2. Per repo: one query, if the budget allows it.
     const readThisRound = new Set<string>();
     let budgetsChanged = false;
