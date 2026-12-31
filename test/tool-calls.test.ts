@@ -109,9 +109,12 @@ test('#929: long histories are read a little at a time, one after the other, and
   let turns = 0;
   let going = true;
   const others = (async () => { while (going) { turns++; await new Promise((r) => setImmediate(r)); } })();
-  await Promise.all([w.store.readToolCalls('s', MOVES), w.store.readToolCalls('two', MOVES)]);
-  going = false;
-  await others;
+  try {
+    await Promise.all([w.store.readToolCalls('s', MOVES), w.store.readToolCalls('two', MOVES)]);
+  } finally {
+    going = false;
+    await others;
+  }
   assert.ok(w.read.rows >= 2 * FILLER, 'both were read');
   assert.ok(w.read.most <= 50, `at most 50 messages in one go, not ${w.read.most}`);
   assert.ok(turns >= (2 * FILLER) / 50, `others had ${turns} turns`);

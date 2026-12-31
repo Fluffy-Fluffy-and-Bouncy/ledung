@@ -182,9 +182,12 @@ async function turnsDuring(work: () => Promise<unknown>): Promise<number> {
   let turns = 0;
   let going = true;
   const others = (async () => { while (going) { turns++; await new Promise((r) => setImmediate(r)); } })();
-  await work();
-  going = false;
-  await others;
+  try {
+    await work();
+  } finally {
+    going = false;
+    await others;
+  }
   return turns;
 }
 
