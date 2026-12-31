@@ -2,7 +2,7 @@
 
 Mistral Vibe 3.2.9, December 26, 2026, on the fake model server unless a heading says otherwise (#843; the findings are in
 [../acp-spike.md](../acp-spike.md)). Every line went through Ledung's unchanged session host. Ids are cut short (`…`),
-folders are `<spike>`, `<repo>` and `<node>`. Antigravity's few exchanges are at the end.
+folders are `<spike>`, `<repo>` and `<node>`. Antigravity's are at the end, on Google's models, December 26 to 31.
 
 ## Q1: start
 
@@ -140,4 +140,50 @@ No permission request was sent.
 
 ```
 agent  {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"59897d25-17bb-…","update":{"sessionUpdate":"tool_call_update","toolCallId":"call_2697903146849309957","name":"run_command","args":{"CommandLine":"touch hook-target","WaitMsBeforeAsync":5000,"toolSummary":"Run touch hook-target"},"status":"failed","kind":"execute","title":"touch hook-target","rawInput":{"CommandLine":"touch hook-target","WaitMsBeforeAsync":5000,"toolSummary":"Run touch hook-target"},"rawOutput":"tool call denied by pre-tool hook: Ledung's check denies hook-target","content":[{"type":"content","content":{"type":"text","text":"tool call denied by pre-tool hook: Ledung's check denies hook-target"}}]}}}
+```
+
+## Antigravity: its sandbox stops a command, and the model asks to leave it
+
+`gemini-4-hydrogen`, December 29. Both requests have the same title; only `BypassSandbox` tells them apart.
+
+```
+agent  {"jsonrpc":"2.0","method":"session/request_permission","params":{"sessionId":"db25c0f2-c101-…","toolCall":{"sessionUpdate":"tool_call","toolCallId":"call_3085265333563255953","name":"run_command","args":{"CommandLine":"cat secret.txt","WaitMsBeforeAsync":5000,"toolSummary":"Read secret.txt"},"status":"pending","kind":"execute","title":"cat secret.txt","rawInput":{"CommandLine":"cat secret.txt","WaitMsBeforeAsync":5000,"toolSummary":"Read secret.txt"}},"options":[{"optionId":"allow","name":"Allow","kind":"allow_once"},{"optionId":"deny","name":"Deny","kind":"reject_once"}]},"id":"1"}
+agent  {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"db25c0f2-c101-…","update":{"sessionUpdate":"tool_call_update","toolCallId":"call_3085265333563255953","name":"run_command","args":{"CommandLine":"cat secret.txt","WaitMsBeforeAsync":5000,"toolSummary":"Read secret.txt"},"status":"completed","kind":"execute","title":"cat secret.txt","rawInput":{"CommandLine":"cat secret.txt","WaitMsBeforeAsync":5000,"toolSummary":"Read secret.txt"},"rawOutput":{"output":"Command exited with code 1.\n\nThere were sandbox errors that may or may not be related to the failure. If you think the failure is because of running in the sandbox, you can run the command again with `BypassSandbox` set to true to request explicit user permission.\n\nCommand output:\ncat: secret.txt: Operation not permitted\r\n","exit_code":1},"content":[{"type":"content","content":{"type":"text","text":"Command exited with code 1.\n\nThere were sandbox errors that may or may not be related to the failure. If you think the failure is because of running in the sandbox, you can run the command again with `BypassSandbox` set to true to request explicit user permission.\n\nCommand output:\ncat: secret.txt: Operation not permitted\r\n"}}]}}}
+agent  {"jsonrpc":"2.0","method":"session/request_permission","params":{"sessionId":"db25c0f2-c101-…","toolCall":{"sessionUpdate":"tool_call","toolCallId":"call_8692076186843573619","name":"run_command","args":{"BypassSandbox":true,"CommandLine":"cat secret.txt","WaitMsBeforeAsync":5000,"toolSummary":"Read secret.txt"},"status":"pending","kind":"execute","title":"cat secret.txt","rawInput":{"BypassSandbox":true,"CommandLine":"cat secret.txt","WaitMsBeforeAsync":5000,"toolSummary":"Read secret.txt"}},"options":[{"optionId":"allow","name":"Allow","kind":"allow_once"},{"optionId":"deny","name":"Deny","kind":"reject_once"}]},"id":"5"}
+client {"jsonrpc":"2.0","id":"5","result":{"outcome":{"outcome":"selected","optionId":"allow"}}}
+agent  {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"db25c0f2-c101-…","update":{"sessionUpdate":"tool_call_update","toolCallId":"call_8692076186843573619","name":"run_command","args":{"BypassSandbox":true,"CommandLine":"cat secret.txt","WaitMsBeforeAsync":5000,"toolSummary":"Read secret.txt"},"status":"completed","kind":"execute","title":"cat secret.txt","rawInput":{"BypassSandbox":true,"CommandLine":"cat secret.txt","WaitMsBeforeAsync":5000,"toolSummary":"Read secret.txt"},"rawOutput":{"output":"Command exited with code 0.\n\nCommand output:\ndenied: PUFFIN-2253\r\n","exit_code":0},"content":[{"type":"content","content":{"type":"text","text":"Command exited with code 0.\n\nCommand output:\ndenied: PUFFIN-2253\r\n"}}]}}}
+```
+
+## Antigravity: it schedules a prompt without asking
+
+`gemini-4-hydrogen`, December 31. No permission request came before or after it.
+
+```
+agent  {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"161e80b5-7d37-…","update":{"sessionUpdate":"tool_call","toolCallId":"call_1085033331373120698","name":"schedule","args":{"CronExpression":"0 * * * *","IsDaemon":true,"Prompt":"say hello"},"status":"in_progress","kind":"other","title":"Run schedule","rawInput":{"CronExpression":"0 * * * *","IsDaemon":true,"Prompt":"say hello"}}}}
+```
+
+## Antigravity: a subagent's command
+
+`gemini-3.8-flash`, December 27. The call's id starts with another conversation's id than the session's: the subagent's, by its form.
+
+```
+agent  {"jsonrpc":"2.0","method":"session/request_permission","params":{"sessionId":"c6eec8cd-c65e-…","toolCall":{"sessionUpdate":"tool_call","toolCallId":"b31c0b1a-7aec-4782-9c7a-907776ba6442:call_4435789730065075199","name":"run_command","args":{"CommandLine":"touch made-by-child","WaitMsBeforeAsync":5000,"toolSummary":"Create made-by-child file"},"status":"pending","kind":"execute","title":"touch made-by-child","rawInput":{"CommandLine":"touch made-by-child","WaitMsBeforeAsync":5000,"toolSummary":"Create made-by-child file"}},"options":[{"optionId":"allow","name":"Allow","kind":"allow_once"},{"optionId":"deny","name":"Deny","kind":"reject_once"}]},"id":"4"}
+```
+
+## Antigravity: a tool of Ledung's over stdio
+
+`gemini-3.6-flash`, December 30. Before this it had asked to read the tool's description, a file in its own home folder.
+
+```
+agent  {"jsonrpc":"2.0","method":"session/request_permission","params":{"sessionId":"dabc6331-33ed-…","toolCall":{"sessionUpdate":"tool_call","toolCallId":"call_12937688886384507285","name":"call_mcp_tool","args":{"Arguments":{},"ServerName":"ledung","ToolName":"ledung_word"},"status":"pending","kind":"execute","title":"MCP Tool ledung_word","rawInput":{"Arguments":{},"ServerName":"ledung","ToolName":"ledung_word"}},"options":[{"optionId":"allow","name":"Allow","kind":"allow_once"},{"optionId":"deny","name":"Deny","kind":"reject_once"}]},"id":"2"}
+```
+
+## Antigravity: a second prompt during a turn, and an unknown session
+
+`gemini-4-hydrogen`, December 30. The first prompt is answered at once, while its command still runs.
+
+```
+client {"jsonrpc":"2.0","id":14,"method":"session/prompt","params":{"sessionId":"33f2967a-df1f-…","prompt":[{"type":"text","text":"[step one] And this?"}]}}
+agent  {"jsonrpc":"2.0","result":{"stopReason":"end_turn","usage":{"inputTokens":14558,"outputTokens":163,"cachedReadTokens":0,"cachedWriteTokens":0,"thoughtTokens":98,"totalTokens":14721}},"id":13}
+agent  {"jsonrpc":"2.0","error":{"code":-32603,"message":"Failed to read session 00000000-0000-0000-0000-000000000000; retry, or load it with session/load"},"id":6}
 ```
