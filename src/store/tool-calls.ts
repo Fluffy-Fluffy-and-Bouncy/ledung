@@ -12,7 +12,7 @@ const SLICE_MS = 15;
 /** Messages in the first slice; the next ones follow how long the last took. */
 const FIRST_ROWS = 20;
 /** No more, however quick they were: a tool's result can be 64 KB, and the next ones may be. */
-const MAX_ROWS = 200;
+const MAX_ROWS = 50;
 
 interface Kept {
   /** The newest message read. */

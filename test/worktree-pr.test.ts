@@ -42,6 +42,7 @@ function world(t: { after(fn: () => void): void }) {
     project(name: string): unknown;
     sessionOptions(project: unknown, info: SessionInfo): { runner: Runner };
     live: Map<string, unknown>;
+    folderNow(id: string): Promise<string>;
     pullRequests: PullRequestPoller;
   };
   const poller = inner.pullRequests;
@@ -77,7 +78,9 @@ function world(t: { after(fn: () => void): void }) {
   let calls = 0;
   const shown = () => { const s = store.getSession('w')!; return { branch: s.branch, pr: s.pr?.number ?? null }; };
   return {
-    git, worktree, shown,
+    git, worktree, shown, manager, session, runner: options.runner, folderNow: () => inner.folderNow('w'),
+    /** A long history after what the session did so far. */
+    longHistory() { for (let i = 0; i < 2000; i++) store.addMessage('w', 'sdk', { type: 'assistant', parent_tool_use_id: null, message: { content: [{ type: 'text', text: 'working' }] } }); },
     /** The session calls a tool and gets its answer. */
     tool(name: string, input: Record<string, unknown>, result: string, isError = false) {
       const id = `toolu_${++calls}`;
@@ -172,4 +175,56 @@ test('#902: once the worktree is removed the branch of the folder it was started
   await w.look();
   assert.equal(w.shown().pr, null);
   await w.turnEnds('main');
+});
+
+/** How many turns others had while `work` ran. */
+async function turnsDuring(work: () => Promise<unknown>): Promise<number> {
+  let turns = 0;
+  let going = true;
+  const others = (async () => { while (going) { turns++; await new Promise((r) => setImmediate(r)); } })();
+  await work();
+  going = false;
+  await others;
+  return turns;
+}
+
+for (const [what, look] of [
+  ['the branch and the poll', (w: World) => w.folderNow()],
+  ['the Files pane', (w: World) => w.manager.paneFolders('w')],
+] as const) {
+  test(`#929: with a long history, others get their turn while ${what} look for the worktree`, async (t) => {
+    const w = world(t);
+    enter(w);
+    w.longHistory();
+    const first = await turnsDuring(() => look(w));
+    assert.ok(first >= 30, `others had ${first} turns`);
+    assert.equal(await w.folderNow(), w.worktree);
+    const again = await turnsDuring(() => look(w));
+    assert.ok(again < 10, `the second look reads nothing again, yet it took ${again} turns`);
+  });
+}
+
+test('#929: a session stopped while its long history is read starts no git in its folder afterwards', async (t) => {
+  const w = world(t);
+  enter(w);
+  w.longHistory();
+  const inner = w.session as unknown as { prSource(): { gitState(): Promise<unknown> }; refreshBranch(): void; branchReads: Set<Promise<unknown>>; branchReadsOver: boolean };
+  let gits = 0;
+  const { gitState, currentBranch } = w.runner;
+  w.runner.gitState = (folder) => { gits++; return gitState.call(w.runner, folder); };
+  w.runner.currentBranch = (folder) => { gits++; return currentBranch.call(w.runner, folder); };
+  const look = async () => {
+    inner.refreshBranch();
+    const reads = [...inner.branchReads];
+    const state = inner.prSource().gitState();
+    return async () => { await Promise.all(reads); return state; };
+  };
+  const running = await look();
+  // What a stop does once it has waited long enough.
+  inner.branchReadsOver = true;
+  assert.equal(await (await running)(), null);
+  assert.equal(gits, 0);
+  inner.branchReadsOver = false;
+  assert.ok(await (await look())());
+  assert.equal(gits, 2, 'a session that runs does start them');
 });

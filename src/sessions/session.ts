@@ -3025,7 +3025,10 @@ export class Session {
     const runner = this.runner;
     return {
       ghScope: runner.ghScope,
-      gitState: async () => runner.gitState(await this.gitFolder()),
+      gitState: async () => {
+        const folder = await this.gitFolder();
+        return this.branchReadsOver ? null : runner.gitState(folder);
+      },
       ghApi: (args, input, timeoutMs) => runner.ghApi(args, input, timeoutMs),
     };
   }

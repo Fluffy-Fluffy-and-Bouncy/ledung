@@ -5379,6 +5379,7 @@ ${firstMessage}`);
    * A container project's is read in its container (issue #122).
    */
   async readFile(sessionId: string, link: string, folder?: PaneFolderKey): Promise<ProjectFile> {
+    if (folder === 'session') await this.readFolderCalls(sessionId);
     const { project, root } = this.paneRoot(sessionId, folder);
     if (project.runner === 'docker') return this.fromContainer(() => readContainerText(this.containerAccess(project), root, link));
     return this.readFrom(sessionId, link, readProjectFile, folder, true);
@@ -5399,6 +5400,7 @@ ${firstMessage}`);
       const type = copy.kind === 'webp' ? 'image/webp' : copy.kind === 'gif' ? 'image/gif' : copy.kind === 'png' ? 'image/png' : 'image/jpeg';
       return { path: copy.path, type, bytes: copy.bytes };
     }
+    if (folder === 'session') await this.readFolderCalls(sessionId);
     const { project, root } = this.paneRoot(sessionId, folder);
     if (project.runner === 'docker') return this.fromContainer(() => readContainerImage(this.containerAccess(project), root, link));
     return this.readImageHere(sessionId, link, folder, false, true);
@@ -5444,6 +5446,7 @@ ${firstMessage}`);
    * (issue #545), by the image viewer's rules, from its container for a container project.
    */
   async readModel(sessionId: string, link: string, folder?: PaneFolderKey): Promise<ProjectModel> {
+    if (folder === 'session') await this.readFolderCalls(sessionId);
     const { project, root } = this.paneRoot(sessionId, folder);
     const model = project.runner === 'docker'
       ? await this.fromContainer(() => readContainerModel(this.containerAccess(project), root, link))
@@ -5453,6 +5456,7 @@ ${firstMessage}`);
 
   /** A PDF from the session's folder for the page's viewer (issue #913), by readModel's rules. */
   async readPdf(sessionId: string, link: string, folder?: PaneFolderKey): Promise<{ path: string; bytes: Buffer }> {
+    if (folder === 'session') await this.readFolderCalls(sessionId);
     const { project, root } = this.paneRoot(sessionId, folder);
     if (project.runner === 'docker') return this.fromContainer(() => readContainerPdf(this.containerAccess(project), root, link));
     return this.readFrom(sessionId, link, readProjectPdf, folder, true);
