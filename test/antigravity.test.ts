@@ -34,10 +34,13 @@ const KEY = 'fake-key-of-the-tests-0123456789';
 const MAC = { skip: process.platform === 'darwin' ? false : 'Antigravity sessions run on macOS only', timeout: HANG_MS };
 const SHELL = { skip: process.platform === 'win32' ? 'a shell line for macOS' : false, timeout: HANG_MS };
 const made: { manager: SessionManager; store: Store }[] = [];
+const databases: ReturnType<typeof openDatabase>[] = [];
 after(async () => {
   const last = new Map(made.map((m) => [m.store, m.manager]));
   await Promise.all([...last].flatMap(([store, manager]) => store.listSessions().filter((s) => s.status !== 'ended').map((s) => manager.stop(s.id).catch(() => {}))));
   for (const m of made) m.manager.detachAll();
+  // Windows can't remove a file that is still open.
+  for (const d of databases) d.close();
   removeTemp(base);
 });
 
@@ -230,7 +233,9 @@ function ledung(o: { agy?: Record<string, unknown>; fake?: Record<string, unknow
     userName: 'Kim', claudeExecutable: path.join(root, 'no-claude-here'), antigravity: { enabled: true, program, ...o.agy },
     projects: [{ name: 'shop', runner: 'local', path: shop, sensitive: { commandPatterns: [String.raw`\bdeploy\b`] }, ...o.project }, ...(o.others ?? [])],
   };
-  const store = new Store(openDatabase(path.join(root, 'ledung.db')));
+  const db = openDatabase(path.join(root, 'ledung.db'));
+  databases.push(db);
+  const store = new Store(db);
   // As a person who took Ledung's suggested path patterns away: with them a project keeps files from its sessions.
   store.setMeta('sensitive-suggestions-added', 'done');
   const open = () => {
