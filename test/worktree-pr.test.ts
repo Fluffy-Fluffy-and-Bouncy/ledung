@@ -78,7 +78,7 @@ function world(t: { after(fn: () => void): void }) {
   let calls = 0;
   const shown = () => { const s = store.getSession('w')!; return { branch: s.branch, pr: s.pr?.number ?? null }; };
   return {
-    git, worktree, shown, manager, session, runner: options.runner, folderNow: () => inner.folderNow('w'),
+    git, worktree, shown, store, manager, session, runner: options.runner, folderNow: () => inner.folderNow('w'),
     /** A long history after what the session did so far. */
     longHistory() { for (let i = 0; i < 2000; i++) store.addMessage('w', 'sdk', { type: 'assistant', parent_tool_use_id: null, message: { content: [{ type: 'text', text: 'working' }] } }); },
     /** The session calls a tool and gets its answer. */
@@ -177,32 +177,46 @@ test('#902: once the worktree is removed the branch of the folder it was started
   await w.turnEnds('main');
 });
 
-/** How many turns others had while `work` ran. */
-async function turnsDuring(work: () => Promise<unknown>): Promise<number> {
+/** How many turns others had from the start of `work` until it looked up the session's folder. */
+async function turnsBeforeLookup(w: World, work: () => Promise<unknown>): Promise<number> {
   let turns = 0;
   let going = true;
+  let atLookup: number | null = null;
+  const lookup = w.store.lastToolCall;
+  w.store.lastToolCall = (...args) => { atLookup ??= turns; return lookup.apply(w.store, args); };
   const others = (async () => { while (going) { turns++; await new Promise((r) => setImmediate(r)); } })();
   try {
     await work();
   } finally {
     going = false;
     await others;
+    w.store.lastToolCall = lookup;
   }
-  return turns;
+  assert.ok(atLookup !== null, 'the folder was looked up');
+  return atLookup;
 }
 
+const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64');
 for (const [what, look] of [
-  ['the branch and the poll', (w: World) => w.folderNow()],
-  ['the Files pane', (w: World) => w.manager.paneFolders('w')],
+  ['the branch and the poll look for the worktree', (w: World) => w.folderNow()],
+  ['the Files pane asks for its folders', (w: World) => w.manager.paneFolders('w')],
+  ['the Files pane lists a folder', (w: World) => w.manager.listFolder('w', 'session', '')],
+  ['the Files pane shows the changes', (w: World) => w.manager.changes('w')],
+  ['the Files pane opens a file', (w: World) => w.manager.readFile('w', 'a.md', 'session')],
+  ['the Files pane opens an image', (w: World) => w.manager.readImage('w', 'a.png', 'session')],
+  ['the Files pane opens a 3D model', (w: World) => w.manager.readModel('w', 'a.obj', 'session')],
+  ['the Files pane opens a PDF', (w: World) => w.manager.readPdf('w', 'a.pdf', 'session')],
 ] as const) {
-  test(`#929: with a long history, others get their turn while ${what} look for the worktree`, async (t) => {
+  test(`#929: with a long history, others get their turn while ${what}`, async (t) => {
     const w = world(t);
+    // Only in the worktree, so opening one also shows that the worktree was found.
+    for (const [name, bytes] of [['a.md', 'x'], ['a.png', PNG], ['a.obj', 'v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n'], ['a.pdf', '%PDF-1.4\n%%EOF\n']] as const) fs.writeFileSync(path.join(w.worktree, name), bytes);
     enter(w);
     w.longHistory();
-    const first = await turnsDuring(() => look(w));
+    const first = await turnsBeforeLookup(w, () => look(w));
     assert.ok(first >= 30, `others had ${first} turns`);
     assert.equal(await w.folderNow(), w.worktree);
-    const again = await turnsDuring(() => look(w));
+    const again = await turnsBeforeLookup(w, () => look(w));
     assert.ok(again < 10, `the second look reads nothing again, yet it took ${again} turns`);
   });
 }
@@ -210,24 +224,40 @@ for (const [what, look] of [
 test('#929: a session stopped while its long history is read starts no git in its folder afterwards', async (t) => {
   const w = world(t);
   enter(w);
-  w.longHistory();
-  const inner = w.session as unknown as { prSource(): { gitState(): Promise<unknown> }; refreshBranch(): void; branchReads: Set<Promise<unknown>>; branchReadsOver: boolean };
+  // Its agent, as far as a stop needs one.
+  const inner = w.session as unknown as { agent: unknown; prSource(): { gitState(): Promise<unknown> }; refreshBranch(): void; branchReads: Set<Promise<unknown>> };
+  inner.agent = { close: () => {} };
   let gits = 0;
   const { gitState, currentBranch } = w.runner;
   w.runner.gitState = (folder) => { gits++; return gitState.call(w.runner, folder); };
   w.runner.currentBranch = (folder) => { gits++; return currentBranch.call(w.runner, folder); };
-  const look = async () => {
+  /** Both lookups, as after a turn and in a round of the poll. */
+  const look = () => {
     inner.refreshBranch();
-    const reads = [...inner.branchReads];
-    const state = inner.prSource().gitState();
-    return async () => { await Promise.all(reads); return state; };
+    return Promise.all([inner.prSource().gitState(), ...inner.branchReads]);
   };
-  const running = await look();
-  // What a stop does once it has waited long enough.
-  inner.branchReadsOver = true;
-  assert.equal(await (await running)(), null);
-  assert.equal(gits, 0);
-  inner.branchReadsOver = false;
-  assert.ok(await (await look())());
+  assert.ok((await look())[0]);
   assert.equal(gits, 2, 'a session that runs does start them');
+
+  // From here its history takes until the test says so.
+  let done = () => {};
+  const reading = new Promise<void>((resolve) => { done = resolve; });
+  const read = w.store.readToolCalls;
+  w.store.readToolCalls = async (...args) => { await reading; return read.apply(w.store, args); };
+  const looking = look();
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let stopped = false;
+  const stop = w.session.stop().then(() => { stopped = true; });
+  for (let i = 0; i < 20; i++) await new Promise((r) => setImmediate(r));
+  assert.equal(stopped, false, 'the stop waits for them first');
+  // It gives up after 5 s; the clock here moves by hand.
+  for (let i = 0; i < 100 && !stopped; i++) {
+    t.mock.timers.tick(1000);
+    await new Promise((r) => setImmediate(r));
+  }
+  await stop;
+  assert.equal(w.store.getSession('w')!.status, 'ended');
+  done();
+  assert.equal((await looking)[0], null);
+  assert.equal(gits, 2, 'and one that was stopped starts no more');
 });
