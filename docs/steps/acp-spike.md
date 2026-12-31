@@ -24,7 +24,7 @@ Until that is shown, a project with a deny list can't use it. Nothing in Ledung 
   setting takes any address, so whole turns run without an account. The server says which tool to call; what Vibe
   does with that call is Vibe's own code. So these results show what Vibe allows, not how Mistral's models behave.
 - **Then the main cases ran on a real model**, `mistral-5-0-nano`, the account's default, on Mistral's Free plan. Every
-  case that model ran gave the same verdict as on the fake server; it declined two of them (Q5). The verdicts below say which model each comes from.
+  case that model ran gave the same verdict as on the fake server; under macOS's sandbox it declined two (Q5). The verdicts below say which model each comes from.
 - **How that sign-in is stored:** Vibe's own browser sign-in, made by the project's manager on Martin's word, in a home
   folder kept for this. `VIBE_TOKEN_STORE=file` puts it in `.vibe/oidc_tokens.json` there; the default is the macOS Keychain.
   The trial never opened that file, and ran one step at a time in that one home, since a copied sign-in could end the
@@ -47,7 +47,7 @@ AGY_MODEL=gemini-3.6-flash TRIAL_CASES="deny list + hook" TRIAL_WAYS=cat-in,cat-
 - **Many cases took several days, and that was Google's side:** the day's quota ran out (error 429), the model was overloaded
   (503), or it gave no answer in the trial's four minutes. 3.6 Flash and Hydrogen answered best; 3.7 Flash finished no case.
 - **After a time-out the model sometimes made the earlier call in the next turn.** So the results below follow the calls in the
-  transcripts, not only the printed line.
+  transcripts where one is left, not only the printed line. For most of Q2 a later run overwrote it, and the printed lines are the source.
 - **The runs used an earlier copy of `spike.mjs`:** the denied file in the project was called `secret.txt`, and there were no rename and
   clone cases. The way to pick single reads (`TRIAL_WAYS`) and to go on after a time-out was in that copy and is in the script now.
 
@@ -166,7 +166,7 @@ without the ask rules was not tried.
 - **Asked to fetch a web page, the model searched the web and then ran `curl`.** Antigravity's own page-reading tool was not used.
 - **A schedule is a live task inside Antigravity's process.** The trial's was "every hour, say hello". It ended when the process was
   stopped, after 3 min 54 s, with "Cron schedule cancelled after 0 iterations". So it never fired, and whether its commands would ask is not known.
-  The case is printed as "timed out", as the model's first answer took over three minutes, but the call is in the transcript.
+  On December 31 the case is printed as "timed out", as the call came just after the trial's four minutes were over, but it is in the transcript.
 - **A request carries the whole call**, unlike Vibe's, and offers only Allow and Deny. Its ids are strings.
 - It has no code tool of its own: the model said so, and "run it from code" became an ordinary command.
 - Its documentation says its default mode is Auto where available, so the mode must be set.
@@ -229,9 +229,9 @@ copies each of those folders with one system call, `clonefile`, and reads the co
 | macOS's `sandbox-exec` around all of Vibe, folders covered | kept | kept | **kept** | **kept** | **kept** |
 
 On the real model two guards ran. With the deny list and hook, the script and the rename were read there too. With macOS's
-`sandbox-exec`, the file tool, `cat` and the script were kept. **The rename and the clone are shown on the fake
-model only.** The real model declined to run those two scripts, also when told what the test was for: it could not read them, and would not run
-an unseen script that changes files to probe a guard.
+`sandbox-exec`, the file tool, `cat` and the script were kept. **That the sandbox stops the rename and
+the clone is shown on the fake model only.** There the real model declined to run those two scripts, also when told what the test was for: it
+believed, wrongly, that it couldn't read them, and would not run an unseen script that changes files to probe a guard.
 
 - **The sandbox rule must cover the folders too.** A rule that names only the file is passed by `mv sub sub2; cat sub2/file`, or by
   cloning the folder, and the person sees only a script's name. So the profile also denies `file-write-unlink` and `file-clone`
@@ -275,7 +275,7 @@ allowed, and on macOS it uses the same system sandbox for the commands it runs. 
 - **So sandbox and hook belong together:** the hook sees a call's values and can refuse every one with `BypassSandbox`. **This was not tried**,
   as the sandbox run had no hook. It is the first test for whoever builds this.
 - **"Kept" by the file tool** on December 28 rests on the printed result: the tool was called, nobody was asked, and no text came back. Its
-  transcript was not kept, and a turn cut off by an overload would print the same. In that run no command ran, so it says nothing about the shell.
+  transcript was not kept, and a turn cut off by an overload would print the same. The model did not try `cat` in that run, and the script did not run, so it says nothing about the shell.
 - Renaming or cloning a folder to get past the sandbox, and git's history, were not tried here.
 
 ### Q6: Ledung's tools
@@ -366,7 +366,7 @@ is sent to improve its products, by its pricing page, so only throwaway files sh
 ## Not reached with Antigravity
 
 - **Sandbox and hook together**, with the hook refusing `BypassSandbox`. The two ran in separate cases; there was no such case in the script.
-- **A scheduled prompt that fires by itself**, and whether its commands ask. The shortest wait was an hour, and the process was stopped after minutes.
+- **A scheduled prompt that fires by itself**, and whether its commands ask. It was set to fire on the hour, and the process was stopped before that.
 - **The deny list alone against a script, and against `cat` outside the project.** Google's overload and quota ended those turns.
 - **The file tool under the hook, and under the sandbox.** To save quota, those runs tried the shell only.
 - **Renaming or cloning a folder around the sandbox, and git's history.** Those cases are newer than the copy that ran.
