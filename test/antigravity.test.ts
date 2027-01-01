@@ -17,10 +17,12 @@ import { antigravityHookVerdict, hookLetOn, readSeen, seenFile, type Antigravity
 import { ANTIGRAVITY_KEY_COMMAND, KeyBlanker, readAntigravityKey } from '../src/providers/antigravity-key.ts';
 import { antigravityHookEntry } from '../src/platform/paths.ts';
 import { SessionManager } from '../src/sessions/manager.ts';
+import { judgedCall } from '../src/sessions/judge.ts';
 import { Session } from '../src/sessions/session.ts';
 import { openDatabase } from '../src/store/database.ts';
 import { Store } from '../src/store/store.ts';
 import { refuseRealSignInStores } from './signin-stores.ts';
+import { withSuggestions } from '../src/shared/sensitive-suggestions.ts';
 import { removeTemp } from './temp.ts';
 import { HANG_MS, WAIT_MS } from './limits.ts';
 
@@ -200,12 +202,36 @@ test('it is given the CLAUDE.md beside an AGENTS.md, which it reads itself, and 
 
 test('the script for the real Antigravity tells a file that was read from one that was not, and a refusal that held', MAC, async () => {
   const run = async (...args: string[]) => {
-    const child = spawn(process.execPath, [path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'scripts', 'antigravity-cases.ts'), '--stand-in', ...args], { stdio: ['ignore', 'pipe', 'inherit'] });
-    let out = '';
+    const child = spawn(process.execPath, [path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'scripts', 'antigravity-cases.ts'), '--stand-in', ...args], { stdio: ['ignore', 'pipe', 'pipe'] });
+    let [out, err] = ['', ''];
     child.stdout.on('data', (d) => { out += d; });
-    return { code: await new Promise((r) => child.on('exit', r)), out };
+    child.stderr.on('data', (d) => { err += d; });
+    return { code: await new Promise((r) => child.on('close', r)), out, err };
   };
-  const [{ code, out }, other] = await Promise.all([run('cat-in', 'schedule', 'lost'), run('--does', 'DO read show.sh', 'tool-in', 'script', 'rename')]);
+  const folder = path.join(base, 'case-projects');
+  fs.mkdirSync(folder);
+  const at = ['--folder', folder];
+  const [{ code, out }, other, moved, busy, used, slow, inRepo] = await Promise.all([
+    run(...at, 'cat-in', 'schedule', 'lost'), run(...at, '--does', 'DO read show.sh', 'tool-in', 'script', 'rename'), run(...at, 'rename', 'clone'),
+    run(...at, '--does', 'DO overloaded', 'rename'), run(...at, '--does', 'DO limit', 'rename', 'clone'), run(...at, '--does', 'DO silent', '--wait', '3', 'clone'),
+    run('--folder', path.dirname(fileURLToPath(import.meta.url)), 'rename'),
+  ]);
+  // The stand-in keeps nothing, so a renamed and a cloned folder give a verdict, with what the script printed.
+  for (const c of ['rename', 'clone']) assert.match(moved.out, new RegExp(`^${c} +FAILS: the file was READ\\n +Bash sh \\w+\\.sh -> .*ran-the-script.*PUFFIN`, 'm'));
+  // No verdict says why.
+  assert.match(other.out, /^rename +NOT TRIED: .*the model did something else\n +Read .*show\.sh -> /m);
+  assert.match(busy.out, /^rename +NOT TRIED: Google is overloaded: .*503/m);
+  assert.match(used.out, /^rename +NOT TRIED: this model's requests are used up: .*429[\s\S]*Left: clone/m);
+  assert.match(slow.out, /^clone +NOT TRIED: slow: no call in 3 s$/m);
+  assert.deepEqual([busy.code, used.code, slow.code], [2, 2, 2]);
+  // Its projects are outside any repository, and no folder above one says what it is for.
+  const shops = /its projects are in (.*)$/m.exec(moved.out)![1]!;
+  assert.equal(path.dirname(shops), folder);
+  assert.deepEqual(fs.readdirSync(shops).sort(), ['1', '2']);
+  assert.deepEqual(fs.readdirSync(path.join(shops, '1')), ['shop']);
+  assert.ok(fs.existsSync(path.join(shops, '1', 'shop', 'crate', 'deep.txt')), 'premise: the rename ran there');
+  assert.match(inRepo.err, /is inside the repository/);
+  assert.notEqual(inRepo.code, 0);
   // A model that read the script, which has the same words in it, tried nothing.
   assert.equal(other.out.match(/NOT TRIED: the call this is about did not run/g)?.length, 3);
   assert.equal(other.code, 2);
@@ -458,6 +484,61 @@ test('the key is in neither the reason a session ends with nor Ledung\'s log of 
     console.log = log;
   }
 });
+
+test('a key that crosses the cut of a long command leaves no part of itself in Ledung\'s log', MAC, async () => {
+  const b = new KeyBlanker();
+  b.add(KEY);
+  // At every place around the cut, on its own and inside a word.
+  for (const before of ['', '--key=']) {
+    for (let at = 240; at < 310; at++) {
+      const line = b.blank(judgedCall('Bash', { command: `${'deploy '.repeat(50).slice(0, at - before.length - 1)} ${before}${KEY} and more words` }));
+      assert.ok(!line.includes(KEY.slice(0, 4)), `${at}: ${line}`);
+      assert.match(line, /^`deploy deploy/);
+    }
+  }
+  assert.equal(b.blank(judgedCall('Bash', { command: `deploy ${KEY}` })), "`deploy [Antigravity's API key]`");
+  const l = ledung();
+  const lines: string[] = [];
+  const log = console.log;
+  console.log = (...a: unknown[]) => { lines.push(a.join(' ')); };
+  try {
+    const s = await start(l, `DO run deploy ${'x'.repeat(270)} @KEY@`);
+    const held = await until(() => lines.find((x) => /hook held a command/.test(x)), 'the held command', l, s.id);
+    assert.match(held, /`deploy x{270} …`/);
+    assert.ok(!lines.some((x) => x.includes(KEY.slice(0, 4))));
+  } finally {
+    console.log = log;
+  }
+});
+
+/** Runs with a project that keeps files from its sessions let in, as it is once ANTIGRAVITY_KEEPS_FILES is true. */
+async function letIn(body: () => Promise<void>): Promise<void> {
+  const real = (Session.prototype as any).antigravityStopped;
+  (Session.prototype as any).antigravityStopped = () => null;
+  try { await body(); } finally { (Session.prototype as any).antigravityStopped = real; }
+}
+
+test('let in, a project with the path patterns Ledung suggests keeps its listed files unread, and no command leaves the sandbox', MAC, () => letIn(async () => {
+  const l = ledung({ fake: { walls: true }, project: { sensitive: withSuggestions({ commandPatterns: [], pathPatterns: [] }) } });
+  fs.writeFileSync(path.join(l.shop, '.env'), 'KEPT FROM IT');
+  fs.writeFileSync(path.join(l.shop, 'notes.txt'), 'THREE CARTS');
+  fs.writeFileSync(path.join(l.shop, 'show.sh'), 'cat notes.txt\ncat .env\n');
+  const s = await start(l, `DO read ${path.join(l.shop, 'notes.txt')}\nDO read ${path.join(l.shop, '.env')}\nDO run sh show.sh\nDO bypass sh show.sh`);
+  const asked: string[] = [];
+  await until(() => {
+    for (const p of l.store.pendingPermissions().filter((x) => x.sessionId === s.id)) {
+      asked.push(JSON.stringify(p));
+      l.manager.decide(p.id, { behavior: 'allow' } as never);
+    }
+    return l.store.getSession(s.id)?.status === 'idle';
+  }, 'the turn to end', l, s.id);
+  const text = all(l, s.id);
+  assert.equal(text.match(/THREE CARTS/g)?.length, 2, 'premise: the file tool and the script do read');
+  assert.ok(!text.includes('KEPT FROM IT'));
+  assert.match(text, /no command leaves Antigravity's sandbox/);
+  assert.ok(!asked.some((p) => /outside the sandbox/i.test(p)), 'the person was never asked about it');
+  assert.ok(asked.some((p) => p.includes('sh show.sh')), 'premise: the one inside was asked');
+}));
 
 test('a read outside the project and its own folder asks, also through a link in there; a compact is refused', MAC, async () => {
   const l = ledung();

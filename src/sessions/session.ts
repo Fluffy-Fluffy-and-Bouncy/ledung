@@ -118,6 +118,7 @@ let staleToolsExercised = false;
 /** A Vibe session on Windows ran behind its walls, logged once per Ledung run (issue #848). */
 let vibeWindowsExercised = false;
 let antigravityExercised = false;
+let antigravityKeepsExercised = false;
 /** The EXERCISED line of issue #369, once per run. */
 let sourcesExercised = false;
 /** The EXERCISED line of issue #405, once per run. */
@@ -1098,6 +1099,10 @@ export class Session {
       if (this.provider === 'antigravity' && !antigravityExercised) {
         antigravityExercised = true;
         exercisedLine(`EXERCISED #931 an ${this.acp.name} session ${this.attachTo ? 'reconnected' : 'started'}`);
+      }
+      if (!this.attachTo && !antigravityKeepsExercised && this.antigravity?.keepsFiles(this.sensitiveRules)) {
+        antigravityKeepsExercised = true;
+        exercisedLine(`EXERCISED #933 an ${this.acp.name} session started in a project that keeps files from its sessions`);
       }
     } else {
       throw new Error(unknownAgent(this.provider));
