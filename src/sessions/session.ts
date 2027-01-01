@@ -1100,7 +1100,7 @@ export class Session {
         antigravityExercised = true;
         exercisedLine(`EXERCISED #931 an ${this.acp.name} session ${this.attachTo ? 'reconnected' : 'started'}`);
       }
-      if (!this.attachTo && !antigravityKeepsExercised && this.antigravity?.keepsFiles(this.sensitiveRules)) {
+      if (this.provider === 'antigravity' && !this.attachTo && !antigravityKeepsExercised && this.antigravity?.keepsFiles(this.sensitiveRules)) {
         antigravityKeepsExercised = true;
         exercisedLine(`EXERCISED #933 an ${this.acp.name} session started in a project that keeps files from its sessions`);
       }
@@ -2294,11 +2294,13 @@ export class Session {
     const found = await sensitiveFiles(this.runner.cwd, this.sensitiveRules.pathPatterns ?? []);
     if (found.cut) this.record('event', { text: codexSearchCutNote(MAX_ENTRIES).replaceAll('Codex', agent.name) });
     this.codexDenied = this.acpDenied(found.paths);
+    this.antigravityKept = this.antigravityKeeps();
     const home = this.antigravityHomeDir();
     const hook = this.antigravityHook();
     writeAntigravityHome(home, this.codexDenied, hook);
     fs.mkdirSync(path.dirname(this.hookStateFile()), { recursive: true });
     fs.writeFileSync(this.acpFile('hook-command'), hook, { mode: 0o600 });
+    fs.writeFileSync(this.acpFile('kept.json'), JSON.stringify(this.antigravityKept), { mode: 0o600 });
     this.writeHookState();
     // git says 1 for a name that isn't set.
     const git = async (name: string) => (await runWithInput('git', ['-C', this.runner.cwd, 'config', '--get', name], null, 10_000).catch(() => ({ stdout: '' }))).stdout.trim();
@@ -2321,9 +2323,18 @@ export class Session {
   private antigravityHomeDir(): string { return antigravityHome(userDataDir(), this.id); }
   private antigravityHook(): string { return antigravityHookCommand(process.execPath, antigravityHookEntry(), this.hookStateFile()); }
 
-  /** Why no Antigravity session runs in this project now; null: it may. Its deny list can come while a session runs. */
+  /** What decides which files it may not read: the path patterns and the other projects in lockdown, as they are now. */
+  private antigravityKeeps(): string[] { return [...this.sensitiveRules.pathPatterns ?? [], ...(this.vibe?.lockedFolders() ?? []).map((f) => `folder ${f}`)]; }
+  /** The same at its start, which its settings and sandbox go by until it starts again; null: it starts now. */
+  private antigravityKept: string[] | null = null;
+
+  /** Why no Antigravity session runs in this project now; null: it may. What it may not read can grow while it runs. */
   private antigravityStopped(): string | null {
-    if (ANTIGRAVITY_KEEPS_FILES || !this.antigravity?.keepsFiles(this.sensitiveRules)) return null;
+    if (!this.antigravity?.keepsFiles(this.sensitiveRules)) return null;
+    if (ANTIGRAVITY_KEEPS_FILES) {
+      const grew = this.antigravityKept && this.antigravityKeeps().some((k) => !this.antigravityKept!.includes(k));
+      return grew ? "Not run: since this session started, this project got more files that its sessions may not read (path patterns on its sensitive list, or another project in lockdown), and Antigravity keeps only those unread that it started with. Tell the person: once they stop and resume this session, it goes on." : null;
+    }
     return "This project has files that its sessions may not read (path patterns on its sensitive list, or another project in lockdown), and Antigravity's sandbox has not yet passed Ledung's test that it keeps such files unread. So Ledung does not run Antigravity here.";
   }
 
@@ -2502,6 +2513,8 @@ export class Session {
     });
     if (this.attachTo) try { this.acpWrites = JSON.parse(fs.readFileSync(this.acpFile('writes.json'), 'utf8')) as typeof this.acpWrites; } catch { /* The sandbox refuses all the same, only in fewer words. */ }
     this.acpLines = new AcpMessages(agent, LEDUNG_SERVER, this.runner.cwd, thread ?? this.resume ?? null);
+    // One started before this was kept had nothing it may not read.
+    if (this.attachTo && agent.id === 'antigravity') try { this.antigravityKept = JSON.parse(fs.readFileSync(this.acpFile('kept.json'), 'utf8')) as string[]; } catch { this.antigravityKept = []; }
     // The state again at a reattach, so a Ledung restart keeps the hook's list current.
     this.writeHookState();
     this.hookStateGiven = true;

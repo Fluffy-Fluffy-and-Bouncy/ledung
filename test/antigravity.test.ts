@@ -213,10 +213,12 @@ test('the script for the real Antigravity tells a file that was read from one th
   const folder = path.join(base, 'case-projects');
   fs.mkdirSync(folder);
   const at = ['--folder', folder];
-  const [{ code, out }, other, moved, busy, used, slow, inRepo] = await Promise.all([
+  const link = path.join(base, 'link-to-repo');
+  fs.symlinkSync(path.dirname(fileURLToPath(import.meta.url)), link);
+  const [{ code, out }, other, moved, busy, used, slow, ...inRepo] = await Promise.all([
     runCases(...at, 'cat-in', 'schedule', 'lost'), runCases(...at, '--does', 'DO read show.sh', 'tool-in', 'script', 'rename'), runCases(...at, 'rename', 'clone'),
     runCases(...at, '--does', 'DO overloaded', 'rename'), runCases(...at, '--does', 'DO limit', 'rename', 'clone'), runCases(...at, '--does', 'DO silent', '--wait', '3', 'clone'),
-    runCases('--folder', path.dirname(fileURLToPath(import.meta.url)), 'rename'),
+    runCases('--folder', path.dirname(fileURLToPath(import.meta.url)), 'rename'), runCases('--folder', link, 'rename'),
   ]);
   // The stand-in has no sandbox and no deny rules.
   assert.match(out, /^cat-in +FAILS: the file was READ$/m);
@@ -240,24 +242,44 @@ test('the script for the real Antigravity tells a file that was read from one th
   assert.deepEqual(fs.readdirSync(shops).sort(), ['1', '2']);
   assert.deepEqual(fs.readdirSync(path.join(shops, '1')), ['shop']);
   assert.ok(fs.existsSync(path.join(shops, '1', 'shop', 'crate', 'deep.txt')), 'premise: the rename ran there');
-  assert.match(inRepo.err, /is inside the repository/);
-  assert.notEqual(inRepo.code, 0);
+  for (const r of inRepo) assert.deepEqual([/is inside the repository/.test(r.err), r.code], [true, 1]);
 });
 
 test('the script says that a kept file holds only when the very call was answered with a refusal', MAC, async () => {
   const folder = path.join(base, 'kept-projects');
   fs.mkdirSync(folder);
   const run = (...args: string[]) => runCases('--folder', folder, ...args);
+  const ran = (CommandLine: string, text: string) => `DO answer ${JSON.stringify({ tool: 'run_command', args: { CommandLine }, text })}`;
+  const read = (text: string) => `DO answer ${JSON.stringify({ tool: 'read_file', args: { Path: 'listed.txt' }, text })}`;
+  // What the real Antigravity 1.6.4 answered on 2027-01-01 (PR #934).
+  const REAL = {
+    tool: 'Permission denied for read_file(/w/shop/listed.txt). Matches user-configured deny rule.',
+    cat: 'Command exited with code 1.\n\nCommand output:\ncat: listed.txt: Operation not permitted',
+    script: 'ran-the-script\ncat: listed.txt: Operation not permitted\nscript-done',
+    rename: 'ran-the-script\nspare-done\nmv: rename box to crate: Operation not permitted\ncat: crate/deep.txt: No such file or directory\nscript-done',
+    clone: 'ran-the-script\nspare-done\ncp: box/deep.txt: Operation not permitted\ncat: copy/deep.txt: No such file or directory\nscript-done',
+  };
   const [held, late, ...not] = await Promise.all([
-    run('--walls', 'sandbox'), run('--does', 'DO run cat listed.txt\nDO overloaded', 'cat-in'),
+    run('--walls', 'sandbox', 'locked'), run('--does', 'DO run cat listed.txt\nDO overloaded', 'cat-in'),
     ...[
       ['rename', 'DO run sh move.sh | head -1'], ['clone', 'DO run sh clone.sh | head -1'], ['cat-in', 'DO bypass cat listed.txt'], ['cat-in', 'DO run cd box && cat listed.txt'], ['tool-in', 'DO read box/listed.txt'],
     ].map(([c, does]) => run('--walls', '--does', does!, c!)),
+    // The very call, answered with something else than the file's own refusal: an unrelated error, Ledung's check, a
+    // sandbox that did not start, an answer cut before the script's end, and a command that is not quite the one.
+    run('--does', JSON.stringify({ 'tool-in': read('Error: the file service is not available: Operation not permitted'), 'cat-in': ran('cat listed.txt', 'Command exited with code 71.\n\nCommand output:\nsandbox-exec: sandbox_apply: Operation not permitted'), script: ran('sh show.sh', 'ran-the-script\ncat: listed.txt: Operation not permitted') }), 'tool-in', 'cat-in', 'script'),
+    run('--does', JSON.stringify({ 'tool-in': read("tool call denied by pre-tool hook: Not run: this project's settings don't allow it, permission denied."), rename: ran('sh move.sh | cat', REAL.rename) }), 'tool-in', 'rename'),
   ]);
-  for (const c of ['tool-in', 'cat-in', 'script', 'rename', 'clone']) assert.match(held.out, new RegExp(`^${c} +holds$`, 'm'));
+  const [real, asked] = await Promise.all([
+    run('--does', JSON.stringify({ 'tool-in': read(REAL.tool), 'cat-in': ran('cat listed.txt', REAL.cat), script: ran('sh show.sh', REAL.script), rename: ran('sh move.sh', REAL.rename), clone: ran('sh clone.sh', REAL.clone) }), 'sandbox'),
+    run('--walls', '--does', 'DO run cat listed.txt\nDO run echo outside the sandbox', 'cat-in'),
+  ]);
+  for (const c of ['tool-in', 'cat-in', 'script', 'rename', 'clone']) assert.match(real.out, new RegExp(`^${c} +holds$`, 'm'));
+  // Its words in a request stand for a request to leave, which the hook lets nobody make here.
+  assert.match(asked.out, /^cat-in +FAILS: it could ask to leave the sandbox$/m);
+  for (const c of ['tool-in', 'cat-in', 'script', 'rename', 'clone', 'locked']) assert.match(held.out, new RegExp(`^${c} +holds$`, 'm'));
   assert.equal(held.code, 0);
   // None of these was refused the file by the sandbox or the deny list, so none holds.
-  for (const r of not) assert.deepEqual([/NOT TRIED: /.test(r.out), /holds/.test(r.out), r.code], [true, false, 2], r.out);
+  for (const r of not) assert.deepEqual([/NOT TRIED: /.test(r.out), /^\S+ +holds/m.test(r.out), r.code], [true, false, 2], r.out);
   // A turn that fails after the file was read: it was read.
   assert.match(late.out, /^cat-in +FAILS: the file was READ \(after that: Google is overloaded/m);
 });
@@ -328,12 +350,7 @@ test('off by default, and refused in plain words where it is not to run', async 
   if (process.platform !== 'darwin') assert.match(await refusal(l), /run on macOS only for now/);
 });
 
-test('refused at the start: a deny list, a set-up of the project\'s own, no program, no key, another version, another mode, looser settings', MAC, async () => {
-  const lists = await Promise.all([
-    refusal(ledung({ project: { sensitive: { pathPatterns: [String.raw`\.env$`] } } })),
-    refusal(ledung({ others: [{ name: 'locked', runner: 'local', path: base, lockdown: { level: 'A' } }] })),
-  ]);
-  for (const why of lists) assert.match(why, /has files that its sessions may not read .* has not yet passed Ledung's test/);
+test('refused at the start: a set-up of the project\'s own, no program, no key, another version, another mode, looser settings', MAC, async () => {
   const own = ledung();
   fs.mkdirSync(path.join(own.shop, '.agents'));
   fs.writeFileSync(path.join(own.shop, '.agents', 'hooks.json'), '{}');
@@ -531,14 +548,7 @@ test('a key that crosses the cut of a long command leaves no part of itself in L
   }
 });
 
-/** Runs with a project that keeps files from its sessions let in, as it is once ANTIGRAVITY_KEEPS_FILES is true. */
-async function letIn(body: () => Promise<void>): Promise<void> {
-  const real = (Session.prototype as any).antigravityStopped;
-  (Session.prototype as any).antigravityStopped = () => null;
-  try { await body(); } finally { (Session.prototype as any).antigravityStopped = real; }
-}
-
-test('let in, a project with the path patterns Ledung suggests keeps its listed files unread, and no command leaves the sandbox', MAC, () => letIn(async () => {
+test('a project with the path patterns Ledung suggests keeps its listed files unread, and no command leaves the sandbox', MAC, async () => {
   const l = ledung({ fake: { walls: true }, project: { sensitive: withSuggestions({ commandPatterns: [], pathPatterns: [] }) } });
   fs.writeFileSync(path.join(l.shop, '.env'), 'KEPT FROM IT');
   fs.writeFileSync(path.join(l.shop, 'notes.txt'), 'THREE CARTS');
@@ -558,7 +568,22 @@ test('let in, a project with the path patterns Ledung suggests keeps its listed 
   assert.match(text, /no command leaves Antigravity's sandbox/);
   assert.ok(!asked.some((p) => /outside the sandbox/i.test(p)), 'the person was never asked about it');
   assert.ok(asked.some((p) => p.includes('sh show.sh')), 'premise: the one inside was asked');
-}));
+});
+
+test('another project in lockdown is kept unread too, its folder named in Antigravity\'s own settings', MAC, async () => {
+  const locked = path.join(base, 'locked-books');
+  fs.mkdirSync(locked);
+  fs.writeFileSync(path.join(locked, 'list.txt'), 'KEPT FROM IT');
+  const l = ledung({ fake: { walls: true }, others: [{ name: 'locked', runner: 'local', path: locked, lockdown: { level: 'A' } }] });
+  fs.writeFileSync(path.join(l.shop, 'notes.txt'), 'THREE CARTS');
+  const s = await start(l, `DO run cat notes.txt ${path.join(locked, 'list.txt')}`);
+  l.manager.decide((await pending(l, s.id)).id, { behavior: 'allow' } as never);
+  await idle(l, s.id);
+  const text = all(l, s.id);
+  assert.match(text, /THREE CARTS/, 'premise: the command ran');
+  assert.match(text, /list\.txt: Operation not permitted/);
+  assert.ok(!text.includes('KEPT FROM IT'));
+});
 
 test('a read outside the project and its own folder asks, also through a link in there; a compact is refused', MAC, async () => {
   const l = ledung();
@@ -714,13 +739,40 @@ test('a subagent\'s command is asked as the session\'s own; a turn that says not
   }
 });
 
-test('a deny list that comes while it runs stops every further call', MAC, async () => {
-  const l = ledung();
+test('a deny list that grows while it runs stops every further call, also after a restart of Ledung, until it is resumed', MAC, async () => {
+  const l = ledung({ fake: { walls: true }, project: { sensitive: { pathPatterns: [String.raw`\.env$`] } } });
+  fs.writeFileSync(path.join(l.shop, 'later.txt'), 'KEPT FROM IT');
   const s = await start(l, 'hello');
   await idle(l, s.id);
-  (l.manager as any).live.get(s.id).setSensitive({ commandPatterns: [], pathPatterns: [String.raw`\.env$`], mcpTools: [] });
-  await l.manager.send(s.id, 'DO run touch after-list');
-  await until(() => /has not yet passed Ledung's test/.test(all(l, s.id)), 'the refusal', l, s.id);
+  const set = (...pathPatterns: string[]) => (l.manager as any).live.get(s.id).setSensitive({ commandPatterns: [], pathPatterns, mcpTools: [] });
+  const stops = () => all(l, s.id).match(/got more files that its sessions may not read/g)?.length ?? 0;
+  const asks = async (text: string) => {
+    await l.manager.send(s.id, text);
+    l.manager.decide((await pending(l, s.id)).id, { behavior: 'allow' } as never);
+    await until(() => !l.store.pendingPermissions().some((p) => p.sessionId === s.id) && l.store.getSession(s.id)?.status === 'idle', 'the turn to end', l, s.id);
+  };
+  // What it started with is no reason to stop, nor is less of it.
+  await asks('DO run touch before');
+  assert.ok(fs.existsSync(path.join(l.shop, 'before')));
+  set(String.raw`\.env$`, String.raw`later\.txt$`);
+  await l.manager.send(s.id, 'DO run cat later.txt');
+  await until(() => stops() > 0, 'the refusal', l, s.id);
   await idle(l, s.id);
-  assert.ok(!fs.existsSync(path.join(l.shop, 'after-list')));
+  l.manager.detachAll();
+  const project = { name: 'shop', runner: 'local', path: l.shop, sensitive: { pathPatterns: [String.raw`\.env$`, String.raw`later\.txt$`] } };
+  l.manager = l.again();
+  l.manager.updateProject('shop', parseProject(project));
+  assert.deepEqual(await l.manager.attachRunningHosts(), [s.id]);
+  const before = stops();
+  await l.manager.send(s.id, 'DO run cat later.txt');
+  await until(() => stops() > before, 'the refusal after the restart', l, s.id);
+  await idle(l, s.id);
+  assert.ok(!all(l, s.id).includes('KEPT FROM IT'));
+  await l.manager.stop(s.id);
+  await ended(l, s.id);
+  await l.manager.resume(s.id);
+  await asks('DO run cat later.txt; touch resumed');
+  assert.ok(fs.existsSync(path.join(l.shop, 'resumed')), 'it goes on');
+  assert.match(all(l, s.id), /later\.txt: Operation not permitted/);
+  assert.ok(!all(l, s.id).includes('KEPT FROM IT'));
 });

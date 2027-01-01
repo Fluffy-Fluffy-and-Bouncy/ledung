@@ -91,10 +91,11 @@ export const ANTIGRAVITY_MODEL = 'gemini-3.6-flash';
 
 /**
  * Whether the real Antigravity has passed the test of its sandbox and Ledung's hook together (issue #931): a file kept from
- * the session stays unread by a file tool, `cat`, a script, through a renamed folder and in a clone. Until it has, no
- * session starts in a project that keeps files from its sessions. scripts/antigravity-cases.ts runs that test.
+ * the session stays unread by a file tool, `cat`, a script, through a renamed folder and in a clone. Version 1.6.4 has, on
+ * 2027-01-01 (issue #933); without it no session starts in a project that keeps files from its sessions. Another version
+ * needs the test again: scripts/antigravity-cases.ts runs it.
  */
-export const ANTIGRAVITY_KEEPS_FILES = false;
+export const ANTIGRAVITY_KEEPS_FILES: boolean = true;
 
 /** The program to run: the config's, else `agy` on the PATH; null: not found. */
 export function findAntigravity(program: string | undefined, env: Record<string, string | undefined> = process.env): string | null {

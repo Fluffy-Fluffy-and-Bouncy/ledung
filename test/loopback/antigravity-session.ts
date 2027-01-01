@@ -5,7 +5,7 @@
 //
 // Antigravity is the stand-in of test/fixtures/fake-agy.mjs, and `security` one that knows a made-up key, so the Keychain
 // is not touched. A session is started from the project's menu; its command waits across a restart of Ledung and runs; one
-// that asks to leave the sandbox says so. Then a project that keeps files is refused. Exit code 1 on any FAIL.
+// that asks to leave the sandbox says so. Then a session in a project that keeps files reads them not. Exit code 1 on any FAIL.
 import { type ChildProcess, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -15,7 +15,7 @@ import { Store } from '../../src/store/store.ts';
 import { check, failed, Page, repo, until } from './linked-pair.ts';
 import { removeTemp } from '../temp.ts';
 
-const PORT = 4397;
+const PORT = Number(process.env.PORT ?? 4397);
 const work = path.join(repo, '.test', 'antigravity-loopback');
 if (process.platform !== 'darwin') throw new Error('This loopback is for macOS.');
 if (!process.env.PLAYWRIGHT) throw new Error('Set PLAYWRIGHT to playwright-core (its index.mjs).');
@@ -36,6 +36,8 @@ fs.copyFileSync(path.join(repo, 'test', 'fixtures', 'fake-agy.mjs'), path.join(b
 fs.writeFileSync(path.join(bin, 'package.json'), '{"type":"module"}');
 // Only Antigravity's entry is made up; for any other it says there is none.
 fs.writeFileSync(path.join(bin, 'security'), `#!/bin/sh\ncase "$*" in *"Ledung Antigravity"*) echo ${KEY};; *) exit 44;; esac\n`);
+fs.writeFileSync(path.join(bin, 'fake.json'), '{"walls":true}');
+fs.writeFileSync(path.join(vault, '.env'), 'KEPT FROM IT\n');
 for (const f of ['agy', 'security']) fs.chmodSync(path.join(bin, f), 0o755);
 fs.writeFileSync(path.join(shop, 'AGENTS.md'), 'Keep the shop tidy.\n');
 fs.writeFileSync(path.join(shop, 'notes.txt'), 'Three carts, one till.\n');
@@ -151,11 +153,14 @@ try {
   await tab.getByRole('button', { name: /^Save/ }).first().click();
   await until(async () => JSON.stringify((await page.api('GET', 'projects')).json).includes('"antigravityWebSearch":true'), 'the switch saved');
   check(true, 'the switch is saved from the page');
-  const refused = (await page.api('POST', 'sessions', { project: 'vault', prompt: 'hello', provider: 'antigravity' })).json;
-  await tab.goto(`${page.origin}/#/s/${refused.id ?? refused.session?.id}`);
-  await tab.getByText(/has files that its sessions may not read/).first().waitFor({ timeout: 20_000 });
-  check(true, 'a project that keeps files is refused, and the page says why');
-  await shot('5-refused');
+  const kept = (await page.api('POST', 'sessions', { project: 'vault', prompt: 'DO run cat .env\nDO bypass cat .env', provider: 'antigravity' })).json;
+  await tab.goto(`${page.origin}/#/s/${kept.id ?? kept.session?.id}`);
+  await allow.waitFor({ timeout: 30_000 });
+  await allow.click();
+  await tab.getByText(/FAKE AGY HEARD/).first().waitFor({ timeout: 30_000 });
+  check(stored().includes('.env: Operation not permitted') && !stored().includes('KEPT FROM IT'), 'a session starts in a project that keeps files, and its listed file stays unread');
+  check(stored().includes("no command leaves Antigravity's sandbox"), 'its request to leave the sandbox was refused');
+  await shot('5-kept');
 } catch (e) {
   check(false, 'the walk through the page', (e as Error).stack);
 } finally {
