@@ -118,6 +118,8 @@ function ledung(toggle = true) {
       { name: 'island', runner: 'local', path: at('island'), lockdown: { level: 'A' } },
     ],
   }), store, () => {}));
+  // A question's explanation (#891) would start a real Claude Code: not this test's subject.
+  (manager as unknown as { explainQuestion: () => void }).explainQuestion = () => {};
   const start = async (project: string) => {
     const s = await manager.start(project, undefined, { role: 'manager' });
     store.updateSession(s.id, { status: 'running' });

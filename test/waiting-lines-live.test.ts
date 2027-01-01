@@ -33,6 +33,8 @@ function setup() {
     userName: 'Simon',
     projects: [{ name: 'p', runner: 'local', path: dir, sensitive: { commandPatterns: [String.raw`\bgit\s+push\b.*\bmain\b`] } }, { name: 'q', runner: 'local', path: dir }],
   }), store, () => {}));
+  // A question's explanation (#891) would start a real Claude Code: not this test's subject.
+  (manager as unknown as { explainQuestion: () => void }).explainQuestion = () => {};
   const inner = manager as unknown as {
     project(name: string): unknown;
     sessionOptions(project: unknown, info: SessionInfo): object;

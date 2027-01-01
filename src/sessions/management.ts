@@ -8,6 +8,7 @@ import { REFRESH_REQUESTER } from './instructions-refresh.ts';
 import { quiet } from './idle.ts';
 import { dimLabel, formatDim } from '../resources/limits.ts';
 import type { Store } from '../store/store.ts';
+import { REQUEST_ANSWERS } from '../shared/explained-call.ts';
 import { CHATS, effortLevel, HELPER, NEW_PROJECT_MODE, unknownEffort } from '../shared/protocol.ts';
 import { applyBasics, basicsAgentProblem, basicsKey, basicsLoosening, basicsRule, MODE_WORDS, parseBasics, type BasicsPatch } from './helper.ts';
 import type { ProviderId } from '../shared/protocol.ts';
@@ -579,7 +580,7 @@ export class Management {
     const question =
       `**Session "${plainTitle(this.title(p.sessionId))}" asks permission for ${what}**, through its manager "${manager}".\n\n` +
       `${requestText(p)}\n\n` +
-      `"${ALLOW_ONCE}" allows exactly this request, once. Any other answer denies it, and your words reach the session as the reason.` +
+      `${REQUEST_ANSWERS} Any other answer denies it, and your words reach the session as the reason.` +
       (note.trim() ? `\n\n**Note from manager "${manager}"** (the manager's words, not Ledung's):\n\n${note.trim()}` : '');
     return { question, options: [ALLOW_ONCE, DENY] };
   }

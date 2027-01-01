@@ -96,3 +96,37 @@ export function oneLineDescription(description: string | null | undefined, max =
   const first = end ? text.slice(0, end.index + 1) : text;
   return first.length > max ? `${first.slice(0, max - 1)}…` : first;
 }
+
+/** Inline code that the text can't close early. */
+function inlineCode(text: string): string {
+  const longest = Math.max(0, ...(text.match(/`+/g) ?? []).map((s) => s.length));
+  const ticks = '`'.repeat(longest + 1);
+  return longest ? `${ticks} ${text} ${ticks}` : `${ticks}${text}${ticks}`;
+}
+
+/**
+ * The call as the person reads it (issue #399): a shell command as it is; any other tool by name ("Ledung · release")
+ * with its full name, what it does when its description is known, the file or URL it touches, and the rest of its
+ * input as `key: value` lines. A call without input says so, never `{}`.
+ */
+export function callBlock(r: { toolName: string; input: Record<string, unknown>; description?: string }): string {
+  const command = r.input.command;
+  if (isShell(r.toolName) && typeof command === 'string') return fenced(command, r.toolName === 'Bash' ? 'bash' : 'powershell');
+  const label = toolLabel(r.toolName);
+  const description = oneLineDescription(r.description);
+  const key = keyInput(r.toolName, r.input);
+  const head = `**${label}**${label !== r.toolName ? ` (${inlineCode(r.toolName)})` : ''}${description ? `: ${inlineCode(description)}` : ''}`;
+  const lines = inputLines(r.input, key ? [key.key] : []);
+  return [
+    head,
+    ...(key ? [`**${key.label}:** ${inlineCode(key.value)}`] : []),
+    lines ? `${key ? 'The rest of its input' : 'Its input'}:\n\n${fenced(lines)}` : key ? '' : 'It has no input.',
+  ].filter(Boolean).join('\n\n');
+}
+
+/** A fenced block that the text can't close early. */
+export function fenced(text: string, lang = ''): string {
+  const longest = Math.max(2, ...(text.match(/`+/g) ?? []).map((s) => s.length));
+  const fence = '`'.repeat(longest + 1);
+  return `${fence}${lang}\n${text}\n${fence}`;
+}

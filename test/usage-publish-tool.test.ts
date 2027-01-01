@@ -40,6 +40,8 @@ function ledung(published: Partial<UsagePublishView> = {}) {
       { name: 'island', runner: 'local', path: at('island'), lockdown: { level: 'A' } },
     ],
   }), store, () => {}));
+  // A question's explanation (#891) would start a real Claude Code: not this test's subject.
+  (manager as unknown as { explainQuestion: () => void }).explainQuestion = () => {};
   // A stand-in for the server's Settings: the page's switch, counted; the publisher's own work is tested in usage-publish.
   const view: UsagePublishView = { enabled: false, repo: null, allAccounts: false, accounts: [], computer: 'Studio', lastPublishedAt: null, error: null, hasKey: false, ...published };
   const switched: { enabled: boolean; repo: string | null }[] = [];

@@ -1082,6 +1082,12 @@ const MIGRATIONS: Migration[] = [
     const sessions = db.prepare('PRAGMA table_info(sessions)').all() as { name: string }[];
     if (!sessions.some((c) => c.name === 'replaced_by')) db.exec('ALTER TABLE sessions ADD COLUMN replaced_by TEXT');
   },
+  // The explanation of the call a question is about (issue #891), as JSON (PermissionExplanation), as a prompt's is kept
+  // (issue #730). A column of its own: a question's details are rewritten by others. Null: none asked for. Only what is missing.
+  (db) => {
+    const questions = db.prepare('PRAGMA table_info(questions)').all() as { name: string }[];
+    if (!questions.some((c) => c.name === 'explanation')) db.exec('ALTER TABLE questions ADD COLUMN explanation TEXT');
+  },
 ];
 
 const UNPRICED_DAILY = `

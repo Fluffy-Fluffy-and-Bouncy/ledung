@@ -15,6 +15,7 @@ import { focusFilter, showAll, withManager, type Aside, type WaitingFocus } from
 import { nameTint, questionLabel, withChatsColour } from '../nameTint.ts';
 import { Markdown } from './Markdown.tsx';
 import { formatTime } from './MessageList.tsx';
+import { ExplainedText } from './Explanation.tsx';
 import { PermissionCard } from './PermissionCard.tsx';
 import { RefersTo } from './RefersTo.tsx';
 import { ReviewAnswer, ReviewSections } from './ReviewView.tsx';
@@ -800,7 +801,7 @@ function QuestionPage({ ctx, item, list, onAnswered }: { ctx: DeskContext; item:
           )}
           <RefersTo q={q} userName={props.userName} nameOf={nameOf} tintOf={tintOf} onOpenConversation={(s, id) => props.onGoToConversation(id, s)} onOpenMessage={props.onGoToMessage} onOpenQuestion={(id) => props.questions.some((x) => x.id === id) ? () => props.onOpenQuestion(id) : null} />
 
-          {v.issue && <section className="block"><h4>The issue</h4><div className="issue prose">{mdText(v.issue)}</div></section>}
+          {v.issue && <section className="block"><h4>The issue</h4><div className="issue prose"><ExplainedText question={q} text={v.issue} render={mdText} /></div></section>}
           {orders && (
             <OrderCommands
               asked={orders}

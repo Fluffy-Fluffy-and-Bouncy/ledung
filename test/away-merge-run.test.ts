@@ -56,6 +56,8 @@ async function setup(opts: { provider?: 'claude' | 'codex'; flow?: object } = {}
   const manager = refuseRealSignInStores(new SessionManager(parseConfig({
     userName: 'Ada', projects: [{ name: 'shop', runner: 'local', path: folder, sensitive: { commandPatterns: [String.raw`\bgh\s+pr\s+merge\b`] } }],
   }), store, () => {}));
+  // A question's explanation (#891) would start a real Claude Code: not this test's subject.
+  (manager as unknown as { explainQuestion: () => void }).explainQuestion = () => {};
   store.createSession({ id: 'mgr', project: 'shop', runner: 'local', title: 'Manager: shop', parentId: null, permissionMode: 'auto', role: 'manager', provider: opts.provider ?? 'claude' });
   store.updateSession('mgr', { status: 'idle' });
   manager.projectStore.setManager('shop', 'mgr');

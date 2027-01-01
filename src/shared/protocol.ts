@@ -909,8 +909,8 @@ export interface PermissionChoices {
 }
 
 /**
- * A sensitive prompt's explanation in plain words (issue #730): being written, written, or none (the model call
- * failed; the card then says nothing more than a quiet "No explanation").
+ * A sensitive prompt's explanation in plain words (issue #730), or a question's about a call (issue #891): being
+ * written, written, or none (the model call failed; the card then says nothing more than a quiet "No explanation").
  */
 export type PermissionExplanation =
   | { state: 'writing' }
@@ -988,6 +988,11 @@ export interface QuestionInfo {
    * Ledung wrote the question; the user's answer decides that request, once.
    */
   aboutRequest: string | null;
+  /**
+   * "What this does" for a question about a call (issue #891), as a sensitive prompt has it: made once by a small model.
+   * Left out: none asked for.
+   */
+  explanation?: PermissionExplanation;
   /** Screenshots to judge (issue #60); the verdicts become the answer. */
   shots: QuestionShot[] | null;
   /** When the answer reached the session; null while it waits for the session to be free. */

@@ -240,6 +240,8 @@ function ledung(projectToolsUnasked = false) {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'ledung-settings-word-')));
   const store = new Store(openDatabase(':memory:'));
   const manager = refuseRealSignInStores(new SessionManager(parseConfig({ userName: 'Simon', projects: [{ name: 'p', runner: 'local', path: path.join(root, 'missing'), projectToolsUnasked }] }), store, () => {}));
+  // A question's explanation (#891) would start a real Claude Code: not this test's subject.
+  (manager as unknown as { explainQuestion: () => void }).explainQuestion = () => {};
   // A stand-in for the server's Settings, counting what runs; the routes' own code is the server's.
   const ran: string[] = [];
   // One linked computer, for unlink_computer (issue #346).

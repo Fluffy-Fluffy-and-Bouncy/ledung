@@ -6,6 +6,7 @@ import { deskQuestion, isReview, shownFile } from '../../../src/shared/questions
 import { isRequest, requestKinds } from '../../../src/shared/requests.ts';
 import { plainColours } from '../../../src/shared/chat-colours.ts';
 import { api } from '../api.ts';
+import { ExplainedText } from './Explanation.tsx';
 import { Markdown } from './Markdown.tsx';
 import { formatTime } from './MessageList.tsx';
 import { imageUrl } from './ProjectImage.tsx';
@@ -85,7 +86,7 @@ export function QuestionCard(props: {
   );
   const text = review
     ? <div className="question-text"><strong>{plainColours(review.title || deskQuestion(q).title)}</strong></div>
-    : <div className="question-text"><Markdown text={q.question} onOpenFile={props.onOpenFile} writer={q.sessionId} /></div>;
+    : <div className="question-text"><ExplainedText question={q} text={q.question} render={(t) => <Markdown text={t} onOpenFile={props.onOpenFile} writer={q.sessionId} />} /></div>;
   const answeredBy =
     q.answeredBy === 'user'
       ? q.forwardedFrom !== null ? `${props.userName} (passed on by the manager)` : props.userName
