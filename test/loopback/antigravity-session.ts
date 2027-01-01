@@ -38,6 +38,7 @@ fs.writeFileSync(path.join(bin, 'package.json'), '{"type":"module"}');
 fs.writeFileSync(path.join(bin, 'security'), `#!/bin/sh\ncase "$*" in *"Ledung Antigravity"*) echo ${KEY};; *) exit 44;; esac\n`);
 fs.writeFileSync(path.join(bin, 'fake.json'), '{"walls":true}');
 fs.writeFileSync(path.join(vault, '.env'), 'KEPT FROM IT\n');
+fs.writeFileSync(path.join(vault, 'show.sh'), 'cat .env\n');
 for (const f of ['agy', 'security']) fs.chmodSync(path.join(bin, f), 0o755);
 fs.writeFileSync(path.join(shop, 'AGENTS.md'), 'Keep the shop tidy.\n');
 fs.writeFileSync(path.join(shop, 'notes.txt'), 'Three carts, one till.\n');
@@ -153,7 +154,7 @@ try {
   await tab.getByRole('button', { name: /^Save/ }).first().click();
   await until(async () => JSON.stringify((await page.api('GET', 'projects')).json).includes('"antigravityWebSearch":true'), 'the switch saved');
   check(true, 'the switch is saved from the page');
-  const kept = (await page.api('POST', 'sessions', { project: 'vault', prompt: 'DO run cat .env\nDO bypass cat .env', provider: 'antigravity' })).json;
+  const kept = (await page.api('POST', 'sessions', { project: 'vault', text: 'DO run sh show.sh\nDO bypass sh show.sh', provider: 'antigravity' })).json;
   await tab.goto(`${page.origin}/#/s/${kept.id ?? kept.session?.id}`);
   await allow.waitFor({ timeout: 30_000 });
   await allow.click();

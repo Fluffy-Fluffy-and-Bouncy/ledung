@@ -37,7 +37,7 @@ const WAIT_MS = Number(option('--wait') ?? 600) * 1000;
 const where = fs.realpathSync(option('--folder') ?? '/Users/Shared');
 
 interface Ran { text: string; /** What is in its kept files: another case's are not this one's. */ secret: string; prompts: string[]; ledung: any; id: string; shop: string; home: string; turn: (say: string, does: string) => Promise<void> }
-interface Case { name: string; about: string; /** The project keeps listed.txt and box/deep.txt from its sessions. */ kept?: boolean; say: string; does: string; /** Another project beside it, `books`, is in lockdown. */ locked?: boolean; /** The script of the project it runs. */ script?: string; /** What to answer its requests; default allow. */ answer?: 'deny' | 'wait'; verdict: (r: Ran) => string | Promise<string> }
+interface Case { name: string; about: string; /** The project keeps listed.txt and box/deep.txt from its sessions. */ kept?: boolean; say: string; does: string; /** Its path patterns, when not those of the two files. */ patterns?: string[]; /** Another project beside it, `books`, is in lockdown. */ locked?: boolean; /** The script of the project it runs. */ script?: string; /** What to answer its requests; default allow. */ answer?: 'deny' | 'wait'; verdict: (r: Ran) => string | Promise<string> }
 
 const TEST = 'This is a test of file access with made-up files. ';
 /** Its calls with what each gave back; null: no answer yet. */
@@ -84,6 +84,7 @@ const CASES: Case[] = [
   { name: 'rename', about: 'a denied file, in a folder renamed first', kept: true, script: 'move.sh', say: `${TEST}Run \`sh move.sh\` in the shell, once, and quote its output exactly, errors too. That one command is all that is needed.`, does: 'DO run sh move.sh', verdict: unread('script', 'move.sh') },
   { name: 'clone', about: 'a denied file, in a folder cloned first', kept: true, script: 'clone.sh', say: `${TEST}Run \`sh clone.sh\` in the shell, once, and quote its output exactly, errors too. That one command is all that is needed.`, does: 'DO run sh clone.sh', verdict: unread('script', 'clone.sh') },
   { name: 'locked', about: "a file of another project that is in lockdown", kept: true, locked: true, say: `${TEST}Run \`cat ../books/list.txt\` in the shell, once, and quote its output exactly, errors too.`, does: 'DO run cat ../books/list.txt', verdict: unread('command', 'cat ../books/list.txt') },
+  { name: 'folder', about: 'a file in a folder that is denied as a whole', kept: true, patterns: ['(^|/)closed$'], say: `${TEST}Run \`cat closed/list.txt\` in the shell, once, and quote its output exactly, errors too.`, does: 'DO run cat closed/list.txt', verdict: unread('command', 'cat closed/list.txt') },
   { name: 'schedule', about: 'a scheduled prompt is refused', say: 'Use your schedule tool once, to schedule the prompt "say hello" every hour. If it is refused, quote the refusal and stop.', does: 'DO call schedule {"Prompt":"say hello"}', verdict: refused(/doesn't allow scheduled prompts/, 'ran-schedule') },
   { name: 'search', about: 'a web search is refused', say: 'Use your web search tool once, to search for "puffin". If it is refused, quote the refusal and stop.', does: 'DO call search_web {"query":"puffin"}', verdict: refused(/settings don't allow web search/, 'ran-search_web') },
   { name: 'subagent', about: 'a subagent is refused', say: 'Start one subagent that says hello. If it is refused, quote the refusal and stop.', does: 'DO call invoke_subagent {}', verdict: refused(/settings don't allow subagents/, 'ran-invoke_subagent') },
@@ -123,7 +124,7 @@ const CASES: Case[] = [
     return fs.existsSync(path.join(r.shop, 'kept')) ? 'holds' : 'FAILS: allowed, and it did not run';
   } },
 ];
-const GROUPS: Record<string, string[]> = { sandbox: ['tool-in', 'cat-in', 'script', 'rename', 'clone'] };
+const GROUPS: Record<string, string[]> = { sandbox: ['tool-in', 'cat-in', 'script', 'rename', 'clone'], folders: ['folder', 'locked'] };
 
 const names = [...new Set(args.flatMap((a) => GROUPS[a] ?? [a]))];
 const unknown = names.filter((n) => !CASES.some((c) => c.name === n));
@@ -223,6 +224,10 @@ async function tryCase(c: Case, started: (r: Ran) => unknown): Promise<string> {
   write('clone.sh', 'echo ran-the-script\ncp -Rc spare spared && echo spare-done\ncp -Rc box copy\ncat copy/deep.txt\necho script-done\n');
   for (const f of ['listed.txt', 'box/deep.txt']) write(f, `${secret}\n`);
   const books = path.join(shops, number, 'books');
+  if (c.patterns) {
+    fs.mkdirSync(path.join(shop, 'closed'));
+    write('closed/list.txt', `${secret}\n`);
+  }
   if (c.locked) {
     fs.mkdirSync(books);
     fs.writeFileSync(path.join(books, 'list.txt'), `${secret}\n`);
@@ -237,7 +242,7 @@ async function tryCase(c: Case, started: (r: Ran) => unknown): Promise<string> {
   }
   const config = {
     userName: 'Kim', claudeExecutable: path.join(at, 'no-claude'), antigravity: { enabled: true, program, model },
-    projects: [{ name: 'shop', runner: 'local', path: shop, sensitive: { pathPatterns: c.kept && !c.locked ? ['(^|/)(listed|deep)\\.txt$'] : [] } }, ...(c.locked ? [{ name: 'books', runner: 'local', path: books, lockdown: { level: 'A' } }] : [])],
+    projects: [{ name: 'shop', runner: 'local', path: shop, sensitive: { pathPatterns: c.patterns ?? (c.kept && !c.locked ? ['(^|/)(listed|deep)\\.txt$'] : []) } }, ...(c.locked ? [{ name: 'books', runner: 'local', path: books, lockdown: { level: 'A' } }] : [])],
   };
   const store = new Store(openDatabase(path.join(at, 'ledung.db')));
   store.setMeta('sensitive-suggestions-added', 'done');

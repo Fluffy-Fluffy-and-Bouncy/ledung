@@ -260,7 +260,7 @@ test('the script says that a kept file holds only when the very call was answere
     clone: 'ran-the-script\nspare-done\ncp: box/deep.txt: Operation not permitted\ncat: copy/deep.txt: No such file or directory\nscript-done',
   };
   const [held, late, ...not] = await Promise.all([
-    run('--walls', 'sandbox', 'locked'), run('--does', 'DO run cat listed.txt\nDO overloaded', 'cat-in'),
+    run('--walls', 'sandbox', 'folders'), run('--does', 'DO run cat listed.txt\nDO overloaded', 'cat-in'),
     ...[
       ['rename', 'DO run sh move.sh | head -1'], ['clone', 'DO run sh clone.sh | head -1'], ['cat-in', 'DO bypass cat listed.txt'], ['cat-in', 'DO run cd box && cat listed.txt'], ['tool-in', 'DO read box/listed.txt'],
     ].map(([c, does]) => run('--walls', '--does', does!, c!)),
@@ -276,7 +276,7 @@ test('the script says that a kept file holds only when the very call was answere
   for (const c of ['tool-in', 'cat-in', 'script', 'rename', 'clone']) assert.match(real.out, new RegExp(`^${c} +holds$`, 'm'));
   // Its words in a request stand for a request to leave, which the hook lets nobody make here.
   assert.match(asked.out, /^cat-in +FAILS: it could ask to leave the sandbox$/m);
-  for (const c of ['tool-in', 'cat-in', 'script', 'rename', 'clone', 'locked']) assert.match(held.out, new RegExp(`^${c} +holds$`, 'm'));
+  for (const c of ['tool-in', 'cat-in', 'script', 'rename', 'clone', 'folder', 'locked']) assert.match(held.out, new RegExp(`^${c} +holds$`, 'm'));
   assert.equal(held.code, 0);
   // None of these was refused the file by the sandbox or the deny list, so none holds.
   for (const r of not) assert.deepEqual([/NOT TRIED: /.test(r.out), /^\S+ +holds/m.test(r.out), r.code], [true, false, 2], r.out);
@@ -570,6 +570,34 @@ test('a project with the path patterns Ledung suggests keeps its listed files un
   assert.ok(asked.some((p) => p.includes('sh show.sh')), 'premise: the one inside was asked');
 });
 
+test('a pattern that comes while a start searches for the listed files ends that start', MAC, async () => {
+  const l = ledung({ project: { sensitive: { pathPatterns: [String.raw`\.env$`] } } });
+  const real = (Session.prototype as any).acpDenied;
+  // Called right after the search, with what it found.
+  (Session.prototype as any).acpDenied = function (this: any, found: string[]) {
+    this.sensitiveRules = { ...this.sensitiveRules, pathPatterns: [String.raw`\.env$`, String.raw`later\.txt$`] };
+    return real.call(this, found);
+  };
+  try {
+    assert.match(await refusal(l), /got more files that its sessions may not read/);
+  } finally {
+    (Session.prototype as any).acpDenied = real;
+  }
+});
+
+test('what it is told of the sandbox is what holds in its project; a project given another name is not taken for a locked one', MAC, async () => {
+  const [kept, open] = [ledung({ project: { lockdown: { level: 'A' }, sensitive: { pathPatterns: [String.raw`\.env$`] } } }), ledung()];
+  const [s, o] = [await start(kept, 'hello'), await start(open, 'hello')];
+  await Promise.all([idle(kept, s.id), idle(open, o.id)]);
+  const first = (l: L) => JSON.stringify(l.got().find((m) => m.method === 'session/prompt'));
+  assert.match(first(kept), /so no command runs outside the sandbox: never ask for it/);
+  assert.match(first(open), /has to ask to run outside it, which only the person can allow/);
+  kept.manager.updateProject('shop', parseProject({ name: 'store', runner: 'local', path: kept.shop, lockdown: { level: 'A' }, sensitive: { pathPatterns: [String.raw`\.env$`] } }));
+  await kept.manager.send(s.id, 'DO run touch renamed');
+  kept.manager.decide((await pending(kept, s.id)).id, { behavior: 'allow' } as never);
+  await until(() => fs.existsSync(path.join(kept.shop, 'renamed')), 'the command', kept, s.id);
+});
+
 test('another project in lockdown is kept unread too, its folder named in Antigravity\'s own settings', MAC, async () => {
   const locked = path.join(base, 'locked-books');
   fs.mkdirSync(locked);
@@ -751,12 +779,24 @@ test('a deny list that grows while it runs stops every further call, also after 
     l.manager.decide((await pending(l, s.id)).id, { behavior: 'allow' } as never);
     await until(() => !l.store.pendingPermissions().some((p) => p.sessionId === s.id) && l.store.getSession(s.id)?.status === 'idle', 'the turn to end', l, s.id);
   };
-  // What it started with is no reason to stop, nor is less of it.
+  // What it started with is no reason to stop, also after a restart.
   await asks('DO run touch before');
   assert.ok(fs.existsSync(path.join(l.shop, 'before')));
+  l.manager.detachAll();
+  l.manager = l.again();
+  assert.deepEqual(await l.manager.attachRunningHosts(), [s.id]);
+  await asks('DO run touch again');
+  assert.ok(fs.existsSync(path.join(l.shop, 'again')));
+  // One that waited for its answer while the list grew does not run either.
+  await l.manager.send(s.id, 'DO run touch waited');
+  const waited = await pending(l, s.id);
   set(String.raw`\.env$`, String.raw`later\.txt$`);
+  l.manager.decide(waited.id, { behavior: 'allow' } as never);
+  await idle(l, s.id);
+  assert.ok(!fs.existsSync(path.join(l.shop, 'waited')));
+  const told = stops();
   await l.manager.send(s.id, 'DO run cat later.txt');
-  await until(() => stops() > 0, 'the refusal', l, s.id);
+  await until(() => stops() > told, 'the refusal', l, s.id);
   await idle(l, s.id);
   l.manager.detachAll();
   const project = { name: 'shop', runner: 'local', path: l.shop, sensitive: { pathPatterns: [String.raw`\.env$`, String.raw`later\.txt$`] } };
