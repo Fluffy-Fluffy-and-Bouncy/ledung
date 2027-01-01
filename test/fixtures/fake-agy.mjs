@@ -18,7 +18,7 @@
 // update this often, in ms), loosens (it rewrites its settings when a
 // session opens), deaf (it never starts its hook), goesOn (tools whose call stays in_progress, as the real one's schedule
 // does), queued (every command of a prompt is announced before the first runs), walls (it keeps the files its settings deny
-// from its file tool, and from its commands with macOS's sandbox unless they leave it, as the real one is to; without it nothing is kept). fake.log beside it: every line it got and its environment.
+// from its file tool, and from its commands with macOS's sandbox unless they leave it, their folders not renamed or cloned, as the real one is to; without it nothing is kept). fake.log beside it: every line it got and its environment.
 import { spawn, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
@@ -75,7 +75,7 @@ function runs(c) {
   const a = c.args;
   if (c.name === 'read_file' && denied().includes(fs.realpathSync(a.Path))) throw new Error('denied by your permission settings');
   if (c.name === 'run_command' && opts.walls && !a.BypassSandbox) {
-    const profile = `(version 1)(allow default)${denied().map((f) => `(deny file-read* (literal ${JSON.stringify(f)}))`).join('')}`;
+    const profile = `(version 1)(allow default)${denied().map((f) => `(deny file-read* (literal ${JSON.stringify(f)}))(deny file-write-unlink file-clone (literal ${JSON.stringify(path.dirname(f))}))`).join('')}`;
     const r = spawnSync('/usr/bin/sandbox-exec', ['-p', profile, '/bin/sh', '-c', a.CommandLine], { encoding: 'utf8', timeout: 20000 });
     return { output: `Command exited with code ${r.status}.\n\nCommand output:\n${r.stdout}${r.stderr}`, exit_code: r.status };
   }

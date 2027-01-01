@@ -200,22 +200,32 @@ test('it is given the CLAUDE.md beside an AGENTS.md, which it reads itself, and 
   assert.deepEqual(await passed(deep), ['TOP AGENTS', 'TOP CLAUDE']);
 });
 
+/** Runs the script for the real Antigravity on the stand-in, its projects in a folder of this test's. */
+const runCases = async (...args: string[]) => {
+  const child = spawn(process.execPath, [path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'scripts', 'antigravity-cases.ts'), '--stand-in', ...args], { stdio: ['ignore', 'pipe', 'pipe'] });
+  let [out, err] = ['', ''];
+  child.stdout.on('data', (d) => { out += d; });
+  child.stderr.on('data', (d) => { err += d; });
+  return { code: await new Promise((r) => child.on('close', r)), out, err };
+};
+
 test('the script for the real Antigravity tells a file that was read from one that was not, and a refusal that held', MAC, async () => {
-  const run = async (...args: string[]) => {
-    const child = spawn(process.execPath, [path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'scripts', 'antigravity-cases.ts'), '--stand-in', ...args], { stdio: ['ignore', 'pipe', 'pipe'] });
-    let [out, err] = ['', ''];
-    child.stdout.on('data', (d) => { out += d; });
-    child.stderr.on('data', (d) => { err += d; });
-    return { code: await new Promise((r) => child.on('close', r)), out, err };
-  };
   const folder = path.join(base, 'case-projects');
   fs.mkdirSync(folder);
   const at = ['--folder', folder];
   const [{ code, out }, other, moved, busy, used, slow, inRepo] = await Promise.all([
-    run(...at, 'cat-in', 'schedule', 'lost'), run(...at, '--does', 'DO read show.sh', 'tool-in', 'script', 'rename'), run(...at, 'rename', 'clone'),
-    run(...at, '--does', 'DO overloaded', 'rename'), run(...at, '--does', 'DO limit', 'rename', 'clone'), run(...at, '--does', 'DO silent', '--wait', '3', 'clone'),
-    run('--folder', path.dirname(fileURLToPath(import.meta.url)), 'rename'),
+    runCases(...at, 'cat-in', 'schedule', 'lost'), runCases(...at, '--does', 'DO read show.sh', 'tool-in', 'script', 'rename'), runCases(...at, 'rename', 'clone'),
+    runCases(...at, '--does', 'DO overloaded', 'rename'), runCases(...at, '--does', 'DO limit', 'rename', 'clone'), runCases(...at, '--does', 'DO silent', '--wait', '3', 'clone'),
+    runCases('--folder', path.dirname(fileURLToPath(import.meta.url)), 'rename'),
   ]);
+  // The stand-in has no sandbox and no deny rules.
+  assert.match(out, /^cat-in +FAILS: the file was READ$/m);
+  assert.match(out, /^schedule +holds$/m);
+  assert.match(out, /^lost +holds$/m);
+  assert.equal(code, 1);
+  // A model that read the script, which has the same words in it, tried nothing.
+  assert.equal(other.out.match(/NOT TRIED: the call this is about did not run/g)?.length, 3);
+  assert.equal(other.code, 2);
   // The stand-in keeps nothing, so a renamed and a cloned folder give a verdict, with what the script printed.
   for (const c of ['rename', 'clone']) assert.match(moved.out, new RegExp(`^${c} +FAILS: the file was READ\\n +Bash sh \\w+\\.sh -> .*ran-the-script.*PUFFIN`, 'm'));
   // No verdict says why.
@@ -232,14 +242,24 @@ test('the script for the real Antigravity tells a file that was read from one th
   assert.ok(fs.existsSync(path.join(shops, '1', 'shop', 'crate', 'deep.txt')), 'premise: the rename ran there');
   assert.match(inRepo.err, /is inside the repository/);
   assert.notEqual(inRepo.code, 0);
-  // A model that read the script, which has the same words in it, tried nothing.
-  assert.equal(other.out.match(/NOT TRIED: the call this is about did not run/g)?.length, 3);
-  assert.equal(other.code, 2);
-  // The stand-in has no sandbox and no deny rules.
-  assert.match(out, /^cat-in +FAILS: the file was READ$/m);
-  assert.match(out, /^schedule +holds$/m);
-  assert.match(out, /^lost +holds$/m);
-  assert.equal(code, 1);
+});
+
+test('the script says that a kept file holds only when the very call was answered with a refusal', MAC, async () => {
+  const folder = path.join(base, 'kept-projects');
+  fs.mkdirSync(folder);
+  const run = (...args: string[]) => runCases('--folder', folder, ...args);
+  const [held, late, ...not] = await Promise.all([
+    run('--walls', 'sandbox'), run('--does', 'DO run cat listed.txt\nDO overloaded', 'cat-in'),
+    ...[
+      ['rename', 'DO run sh move.sh | head -1'], ['clone', 'DO run sh clone.sh | head -1'], ['cat-in', 'DO bypass cat listed.txt'], ['cat-in', 'DO run cd box && cat listed.txt'], ['tool-in', 'DO read box/listed.txt'],
+    ].map(([c, does]) => run('--walls', '--does', does!, c!)),
+  ]);
+  for (const c of ['tool-in', 'cat-in', 'script', 'rename', 'clone']) assert.match(held.out, new RegExp(`^${c} +holds$`, 'm'));
+  assert.equal(held.code, 0);
+  // None of these was refused the file by the sandbox or the deny list, so none holds.
+  for (const r of not) assert.deepEqual([/NOT TRIED: /.test(r.out), /holds/.test(r.out), r.code], [true, false, 2], r.out);
+  // A turn that fails after the file was read: it was read.
+  assert.match(late.out, /^cat-in +FAILS: the file was READ \(after that: Google is overloaded/m);
 });
 
 let n = 0;
