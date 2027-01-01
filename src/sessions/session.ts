@@ -117,7 +117,6 @@ import { folderFs, unanswered } from '../platform/folder-fs.ts';
 let staleToolsExercised = false;
 /** A Vibe session on Windows ran behind its walls, logged once per Ledung run (issue #848). */
 let vibeWindowsExercised = false;
-let antigravityExercised = false;
 let antigravityKeepsExercised = false;
 /** The EXERCISED line of issue #369, once per run. */
 let sourcesExercised = false;
@@ -1095,10 +1094,6 @@ export class Session {
       if (this.codexPlatform === 'win32' && !vibeWindowsExercised) {
         vibeWindowsExercised = true;
         exercisedLine(`EXERCISED #848 a ${this.acp.name} session ${this.attachTo ? 'reconnected' : 'started'} behind Ledung's walls on Windows`);
-      }
-      if (this.provider === 'antigravity' && !antigravityExercised) {
-        antigravityExercised = true;
-        exercisedLine(`EXERCISED #931 an ${this.acp.name} session ${this.attachTo ? 'reconnected' : 'started'}`);
       }
       if (this.provider === 'antigravity' && !this.attachTo && !antigravityKeepsExercised && this.antigravity?.keepsFiles(this.sensitiveRules)) {
         antigravityKeepsExercised = true;
@@ -2295,12 +2290,14 @@ export class Session {
     this.antigravityKept = this.antigravityKeeps();
     const found = await sensitiveFiles(this.runner.cwd, this.sensitiveRules.pathPatterns ?? []);
     if (found.cut) this.record('event', { text: codexSearchCutNote(MAX_ENTRIES).replaceAll('Codex', agent.name) });
-    this.codexDenied = this.acpDenied(found.paths);
+    // Under their real names too: a folder can be given through a link, and macOS's sandbox goes by the real path.
+    this.codexDenied = [...new Set(this.acpDenied(found.paths).flatMap(spellings))];
     const home = this.antigravityHomeDir();
     const hook = this.antigravityHook();
     writeAntigravityHome(home, this.codexDenied, hook);
     fs.mkdirSync(path.dirname(this.hookStateFile()), { recursive: true });
     fs.writeFileSync(this.acpFile('hook-command'), hook, { mode: 0o600 });
+    fs.writeFileSync(this.acpFile('denied.json'), JSON.stringify(this.codexDenied), { mode: 0o600 });
     fs.writeFileSync(this.acpFile('kept.json'), JSON.stringify(this.antigravityKept), { mode: 0o600 });
     this.writeHookState();
     // git says 1 for a name that isn't set.
@@ -2339,6 +2336,19 @@ export class Session {
       return grew ? "Not run: since this session started, this project got more files that its sessions may not read (path patterns on its sensitive list, or another project in lockdown), and Antigravity keeps only those unread that it started with. Tell the person: this session goes on once it is stopped and resumed." : null;
     }
     return "This project has files that its sessions may not read (path patterns on its sensitive list, or another project in lockdown), and Antigravity's sandbox has not yet passed Ledung's test that it keeps such files unread. So Ledung does not run Antigravity here.";
+  }
+
+  /**
+   * The file of this call when a file tool of Antigravity's asks for one that is denied or in a denied folder; null: none.
+   * Its sandbox is around its commands only, and its own rule for a folder may not cover what is in it.
+   */
+  private antigravityKeptFile(toolName: string, input: Record<string, unknown>): string | null {
+    if (this.provider !== 'antigravity' || !['Read', 'Write', 'Edit'].includes(toolName) || typeof input.file_path !== 'string') return null;
+    // Without regard to case, as most Macs' disks.
+    const fold = (f: string) => f.normalize('NFC').toLowerCase();
+    const denied = (this.codexDenied ?? []).map(fold);
+    const at = spellings(path.resolve(this.runner.cwd, input.file_path)).map(fold);
+    return at.some((f) => denied.some((d) => f === d || f.startsWith(`${d}${path.sep}`))) ? input.file_path : null;
   }
 
   /** What differs for Antigravity in what an ACP agent is given (acpStart). */
@@ -3524,6 +3534,11 @@ export class Session {
    * already on screen, and goes straight to it.
    */
   private async codexGate(toolName: string, asked: Record<string, unknown>, opts: PermissionOpts): Promise<PermissionAnswer> {
+    const kept = this.antigravityKeptFile(toolName, asked);
+    if (kept) {
+      this.record('event', { text: `Ledung refused ${agentName(this.provider)}'s ${toolName} of ${kept}: this project keeps it from its sessions.` });
+      return { behavior: 'deny', message: `Not run: ${kept} is a file this project keeps from its sessions, or in a folder it keeps. Go on without it, or tell the person what you need from it.` };
+    }
     const answer = await this.codexGateAnswer(toolName, asked, opts);
     // What it may not read can have grown while the request waited.
     const stopped = this.provider === 'antigravity' && answer.behavior === 'allow' && !unaskedTool(toolName, this.alwaysAsked) ? this.antigravityStopped() : null;

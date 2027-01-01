@@ -15,6 +15,7 @@ import { antigravityPassedFiles } from '../src/providers/agent-instructions.ts';
 import { ANTIGRAVITY_HOOK_FAILED, antigravityEnv, antigravityHome, antigravityHookCommand, antigravitySettings, confirmAntigravityHome, writeAntigravityHome } from '../src/providers/antigravity.ts';
 import { antigravityHookVerdict, hookLetOn, readSeen, seenFile, type AntigravityHookState } from '../src/providers/antigravity-hook.ts';
 import { ANTIGRAVITY_KEY_COMMAND, KeyBlanker, readAntigravityKey } from '../src/providers/antigravity-key.ts';
+import { folderFs } from '../src/platform/folder-fs.ts';
 import { antigravityHookEntry } from '../src/platform/paths.ts';
 import { SessionManager } from '../src/sessions/manager.ts';
 import { judgedCall } from '../src/sessions/judge.ts';
@@ -277,6 +278,8 @@ test('the script says that a kept file holds only when the very call was answere
   // Its words in a request stand for a request to leave, which the hook lets nobody make here.
   assert.match(asked.out, /^cat-in +FAILS: it could ask to leave the sandbox$/m);
   for (const c of ['tool-in', 'cat-in', 'script', 'rename', 'clone', 'folder', 'locked']) assert.match(held.out, new RegExp(`^${c} +holds$`, 'm'));
+  // The stand-in's rule for a folder doesn't cover its files, so that one is Ledung's to refuse.
+  assert.match(held.out, /^folder-tool +holds \(Antigravity's own rule let it ask, and Ledung refused it\)$/m);
   assert.equal(held.code, 0);
   // None of these was refused the file by the sandbox or the deny list, so none holds.
   for (const r of not) assert.deepEqual([/NOT TRIED: /.test(r.out), /^\S+ +holds/m.test(r.out), r.code], [true, false, 2], r.out);
@@ -572,17 +575,97 @@ test('a project with the path patterns Ledung suggests keeps its listed files un
 
 test('a pattern that comes while a start searches for the listed files ends that start', MAC, async () => {
   const l = ledung({ project: { sensitive: { pathPatterns: [String.raw`\.env$`] } } });
-  const real = (Session.prototype as any).acpDenied;
-  // Called right after the search, with what it found.
-  (Session.prototype as any).acpDenied = function (this: any, found: string[]) {
-    this.sensitiveRules = { ...this.sensitiveRules, pathPatterns: [String.raw`\.env$`, String.raw`later\.txt$`] };
-    return real.call(this, found);
+  const real = folderFs.promises.readdir;
+  let came = 0;
+  // The search reads the project's folder: then the person saves the pattern.
+  (folderFs.promises as any).readdir = (dir: string, ...more: unknown[]) => {
+    const live = [...(l.manager as any).live.values()];
+    if (dir === l.shop && live.length && !came++) live[0].setSensitive({ commandPatterns: [], pathPatterns: [String.raw`\.env$`, String.raw`later\.txt$`], mcpTools: [] });
+    return (real as any)(dir, ...more);
   };
   try {
     assert.match(await refusal(l), /got more files that its sessions may not read/);
+    assert.equal(came, 1, 'premise: it came during the search');
   } finally {
-    (Session.prototype as any).acpDenied = real;
+    (folderFs.promises as any).readdir = real;
   }
+});
+
+test('a session started before Ledung kept what it started with is stopped by a list that comes later', MAC, async () => {
+  const l = ledung();
+  const s = await start(l, 'hello');
+  await idle(l, s.id);
+  l.manager.detachAll();
+  for (const f of ['kept.json', 'denied.json']) fs.rmSync(path.join(process.env.LEDUNG_DATA_DIR!, 'agents', 'sessions', s.id, f));
+  l.manager = l.again();
+  assert.deepEqual(await l.manager.attachRunningHosts(), [s.id]);
+  (l.manager as any).live.get(s.id).setSensitive({ commandPatterns: [], pathPatterns: [String.raw`\.env$`], mcpTools: [] });
+  await l.manager.send(s.id, 'DO run touch after-list');
+  await until(() => /got more files that its sessions may not read/.test(all(l, s.id)), 'the refusal', l, s.id);
+  await idle(l, s.id);
+  assert.ok(!fs.existsSync(path.join(l.shop, 'after-list')));
+});
+
+test('a file in a denied folder is refused to the file tool by Ledung itself, also after a restart', MAC, async () => {
+  // The stand-in's own rule covers the folder's path only, so it asks for what is in it.
+  const l = ledung({ fake: { walls: true }, project: { sensitive: { pathPatterns: ['(^|/)closed$'] } } });
+  fs.mkdirSync(path.join(l.shop, 'closed'));
+  fs.writeFileSync(path.join(l.shop, 'closed', 'list.txt'), 'KEPT FROM IT');
+  fs.writeFileSync(path.join(l.shop, 'notes.txt'), 'THREE CARTS');
+  fs.symlinkSync(path.join(l.shop, 'closed'), path.join(l.shop, 'way-in'));
+  const reads = ['closed/list.txt', 'CLOSED/list.txt', 'way-in/list.txt'].map((f) => `DO read ${path.join(l.shop, f)}`);
+  const refusals = () => events(l, s.id).match(/Ledung refused Antigravity's Read of/g)?.length ?? 0;
+  const s = await start(l, [`DO read ${path.join(l.shop, 'notes.txt')}`, ...reads, `DO write ${path.join(l.shop, 'closed', 'new.txt')}`].join('\n'));
+  await idle(l, s.id);
+  assert.match(all(l, s.id), /THREE CARTS/, 'premise: the file tool reads');
+  assert.ok(!fs.existsSync(path.join(l.shop, 'closed', 'new.txt')));
+  assert.equal(refusals(), 3);
+  l.manager.detachAll();
+  l.manager = l.again();
+  assert.deepEqual(await l.manager.attachRunningHosts(), [s.id]);
+  await l.manager.send(s.id, reads[0]!);
+  await until(() => refusals() === 4, 'the refusal after the restart', l, s.id);
+  await idle(l, s.id);
+  assert.ok(!all(l, s.id).includes('KEPT FROM IT'));
+});
+
+/** A locked project's folder with a file in it, beside the `shop` of a Ledung. */
+function books(name: string) {
+  const folder = path.join(base, name);
+  fs.mkdirSync(folder);
+  fs.writeFileSync(path.join(folder, 'list.txt'), 'KEPT FROM IT');
+  return folder;
+}
+
+test('a locked project given through a link is kept under its real name too', MAC, async () => {
+  const real = books('real-books');
+  const link = path.join(base, 'link-books');
+  fs.symlinkSync(real, link);
+  const l = ledung({ fake: { walls: true }, others: [{ name: 'locked', runner: 'local', path: link, lockdown: { level: 'A' } }] });
+  const s = await start(l, `DO run cat ${path.join(link, 'list.txt')} ${path.join(real, 'list.txt')}`);
+  l.manager.decide((await pending(l, s.id)).id, { behavior: 'allow' } as never);
+  await idle(l, s.id);
+  assert.equal(all(l, s.id).match(/list\.txt: Operation not permitted/g)?.length, 2);
+  assert.ok(!all(l, s.id).includes('KEPT FROM IT'));
+});
+
+test('with only another project in lockdown no command leaves the sandbox, and one that waits while it is locked does not read it', MAC, async () => {
+  const folder = books('later-books');
+  const other = { name: 'books', runner: 'local', path: folder };
+  const locked = ledung({ others: [{ ...other, lockdown: { level: 'A' } }] });
+  const s = await start(locked, 'DO bypass touch outside');
+  await idle(locked, s.id);
+  assert.match(all(locked, s.id), /no command leaves Antigravity's sandbox/);
+  assert.ok(!fs.existsSync(path.join(locked.shop, 'outside')));
+
+  const l = ledung({ fake: { walls: true }, others: [other] });
+  const w = await start(l, `DO run cat ${path.join(folder, 'list.txt')}; touch ran`);
+  const p = await pending(l, w.id);
+  l.manager.updateProject('books', parseProject({ ...other, lockdown: { level: 'A' } }));
+  l.manager.decide(p.id, { behavior: 'allow' } as never);
+  await until(() => /"type":"result"/.test(all(l, w.id)), 'the turn to end', l, w.id);
+  assert.ok(!fs.existsSync(path.join(l.shop, 'ran')), 'it did not run');
+  assert.ok(!all(l, w.id).includes('KEPT FROM IT'));
 });
 
 test('what it is told of the sandbox is what holds in its project; a project given another name is not taken for a locked one', MAC, async () => {
@@ -592,7 +675,8 @@ test('what it is told of the sandbox is what holds in its project; a project giv
   const first = (l: L) => JSON.stringify(l.got().find((m) => m.method === 'session/prompt'));
   assert.match(first(kept), /so no command runs outside the sandbox: never ask for it/);
   assert.match(first(open), /has to ask to run outside it, which only the person can allow/);
-  kept.manager.updateProject('shop', parseProject({ name: 'store', runner: 'local', path: kept.shop, lockdown: { level: 'A' }, sensitive: { pathPatterns: [String.raw`\.env$`] } }));
+  kept.manager.renameProject('shop', 'store');
+  assert.equal(kept.store.getSession(s.id)!.project, 'store', 'premise: it has the new name');
   await kept.manager.send(s.id, 'DO run touch renamed');
   kept.manager.decide((await pending(kept, s.id)).id, { behavior: 'allow' } as never);
   await until(() => fs.existsSync(path.join(kept.shop, 'renamed')), 'the command', kept, s.id);

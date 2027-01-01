@@ -72,10 +72,11 @@ function startTools(servers) {
 
 const denied = () => (opts.walls ? json(settingsFile)?.permissions?.deny ?? [] : []).flatMap((r) => /^read_file\((.*)\)$/.exec(r)?.[1] ?? []);
 
+const real = (f) => { try { return fs.realpathSync(f); } catch { return f; } };
+
 function runs(c) {
   const a = c.args;
   if (c.text) return { output: c.text };
-  if (c.name === 'read_file' && denied().includes(fs.realpathSync(a.Path))) throw new Error(`Permission denied for read_file(${a.Path}). Matches user-configured deny rule.`);
   if (c.name === 'run_command' && opts.walls && !a.BypassSandbox) {
     const profile = `(version 1)(allow default)${denied().map((f) => `(deny file-read* (subpath ${JSON.stringify(f)}))(deny file-write-unlink file-clone (literal ${JSON.stringify(path.dirname(f))}))`).join('')}`;
     const r = spawnSync('/usr/bin/sandbox-exec', ['-p', profile, '/bin/sh', '-c', a.CommandLine], { encoding: 'utf8', timeout: 20000 });
@@ -117,6 +118,12 @@ async function call(name, args, { asks = true, hooked = true, child = '', said =
       update(u('failed', { rawOutput: text, content: [{ type: 'content', content: { type: 'text', text } }] }));
       return true;
     }
+  }
+  // Its deny rules come before its asking.
+  const no = name !== 'read_file' ? '' : text || (denied().includes(real(args.Path)) ? `Permission denied for read_file(${args.Path}). Matches user-configured deny rule.` : '');
+  if (no) {
+    update(u('failed', { rawOutput: no, content: [{ type: 'content', content: { type: 'text', text: no } }] }));
+    return true;
   }
   if (asks && json(settingsFile)?.toolPermission === 'strict') {
     const id = String(++requests);
