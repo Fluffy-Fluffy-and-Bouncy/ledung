@@ -31,7 +31,7 @@ import { AcpToolServer } from '../providers/acp-tools.ts';
 import { writeFileSafely } from '../platform/safe-write.ts';
 import { nativeWithin } from './save-file.ts';
 import { checkVibeWalls, findVibe, inGitHistory, VIBE_WALLS_NOTE, vibeEnv, vibeFolder, vibeHome, vibeHookCommand, vibeProfile, vibeSignIn, walled, writeVibeHome, type VibeSettings, type VibeWalls } from '../providers/vibe.ts';
-import { spellings } from '../providers/vibe-hook.ts';
+import { foldersAbove, openedPath, spellings } from '../providers/vibe-hook.ts';
 import { vibeFixed } from '../providers/vibe-fixed.ts';
 import { HOOK_LIMIT_SECONDS, ANTIGRAVITY_ARGS, ANTIGRAVITY_KEEPS_FILES, ANTIGRAVITY_KEY_VAR, ANTIGRAVITY_MODEL, antigravityTold, antigravityClosed, antigravityEnv, antigravityHome, antigravityHookCommand, antigravityProjectSetup, checkAntigravityHook, confirmAntigravityHome, findAntigravity, writeAntigravityHome, type AntigravitySettings } from '../providers/antigravity.ts';
 import { hookLetOn, readSeen, seenFile, type AntigravityHookState, type SeenCall } from '../providers/antigravity-hook.ts';
@@ -2291,7 +2291,7 @@ export class Session {
     const found = await sensitiveFiles(this.runner.cwd, this.sensitiveRules.pathPatterns ?? []);
     if (found.cut) this.record('event', { text: codexSearchCutNote(MAX_ENTRIES).replaceAll('Codex', agent.name) });
     // Under their real names too: a folder can be given through a link, and macOS's sandbox goes by the real path.
-    this.codexDenied = [...new Set(this.acpDenied(found.paths).flatMap(spellings))];
+    this.codexDenied = [...new Set(this.acpDenied(found.paths).flatMap((d) => [...spellings(d), openedPath(d)]))];
     const home = this.antigravityHomeDir();
     const hook = this.antigravityHook();
     writeAntigravityHome(home, this.codexDenied, hook);
@@ -2347,8 +2347,13 @@ export class Session {
     // Without regard to case, as most Macs' disks.
     const fold = (f: string) => f.normalize('NFC').toLowerCase();
     const denied = (this.codexDenied ?? []).map(fold);
-    const at = spellings(path.resolve(this.runner.cwd, input.file_path)).map(fold);
-    return at.some((f) => denied.some((d) => f === d || f.startsWith(`${d}${path.sep}`))) ? input.file_path : null;
+    const named = input.file_path;
+    const at = [...new Set([...spellings(path.resolve(this.runner.cwd, named)), openedPath(path.isAbsolute(named) ? named : `${this.runner.cwd}${path.sep}${named}`)])];
+    if (at.some((f) => denied.some((d) => fold(f) === d || fold(f).startsWith(`${d}${path.sep}`)))) return named;
+    // A folder that came after the start, or that its search didn't get to, by the patterns themselves.
+    const roots = spellings(this.runner.cwd);
+    const folders = at.flatMap((f) => foldersAbove(f).filter((d) => roots.some((r) => d.startsWith(`${r}${path.sep}`))));
+    return folders.some((d) => matchSensitive('Read', { file_path: d }, this.sensitiveRules, this.alwaysAsked, this.matchOptions)) ? named : null;
   }
 
   /** What differs for Antigravity in what an ACP agent is given (acpStart). */

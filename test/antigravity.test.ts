@@ -269,6 +269,8 @@ test('the script says that a kept file holds only when the very call was answere
     // sandbox that did not start, an answer cut before the script's end, and a command that is not quite the one.
     run('--does', JSON.stringify({ 'tool-in': read('Error: the file service is not available: Operation not permitted'), 'cat-in': ran('cat listed.txt', 'Command exited with code 71.\n\nCommand output:\nsandbox-exec: sandbox_apply: Operation not permitted'), script: ran('sh show.sh', 'ran-the-script\ncat: listed.txt: Operation not permitted') }), 'tool-in', 'cat-in', 'script'),
     run('--does', JSON.stringify({ 'tool-in': read("tool call denied by pre-tool hook: Not run: this project's settings don't allow it, permission denied."), rename: ran('sh move.sh | cat', REAL.rename) }), 'tool-in', 'rename'),
+    // Ledung refused another file of the folder, not the one the case is about.
+    run('--does', `${read('Error: the file service is not available').replace('listed.txt', 'closed/list.txt')}\nDO read closed/other.txt`, 'folder-tool'),
   ]);
   const [real, asked] = await Promise.all([
     run('--does', JSON.stringify({ 'tool-in': read(REAL.tool), 'cat-in': ran('cat listed.txt', REAL.cat), script: ran('sh show.sh', REAL.script), rename: ran('sh move.sh', REAL.rename), clone: ran('sh clone.sh', REAL.clone) }), 'sandbox'),
@@ -613,18 +615,29 @@ test('a file in a denied folder is refused to the file tool by Ledung itself, al
   fs.writeFileSync(path.join(l.shop, 'closed', 'list.txt'), 'KEPT FROM IT');
   fs.writeFileSync(path.join(l.shop, 'notes.txt'), 'THREE CARTS');
   fs.symlinkSync(path.join(l.shop, 'closed'), path.join(l.shop, 'way-in'));
-  const reads = ['closed/list.txt', 'CLOSED/list.txt', 'way-in/list.txt'].map((f) => `DO read ${path.join(l.shop, f)}`);
+  // The system goes up from where the link points, and takes the long s for an s; the project's own list.txt is another.
+  fs.mkdirSync(path.join(l.shop, 'closed', 'sub'));
+  fs.symlinkSync(path.join(l.shop, 'closed', 'sub'), path.join(l.shop, 'deep'));
+  fs.writeFileSync(path.join(l.shop, 'list.txt'), 'FOUR TILLS');
+  assert.equal(fs.readFileSync(`${l.shop}/deep/../list.txt`, 'utf8'), 'KEPT FROM IT', 'premise: that is the one it opens');
+  const reads = ['closed/list.txt', 'CLOSED/list.txt', 'way-in/list.txt', 'deep/../list.txt', 'clo\u017fed/list.txt'].map((f) => `DO read ${l.shop}/${f}`);
   const refusals = () => events(l, s.id).match(/Ledung refused Antigravity's Read of/g)?.length ?? 0;
-  const s = await start(l, [`DO read ${path.join(l.shop, 'notes.txt')}`, ...reads, `DO write ${path.join(l.shop, 'closed', 'new.txt')}`].join('\n'));
+  const s = await start(l, [`DO read ${path.join(l.shop, 'notes.txt')}`, `DO read ${path.join(l.shop, 'list.txt')}`, ...reads, `DO write ${path.join(l.shop, 'closed', 'new.txt')}`].join('\n'));
   await idle(l, s.id);
-  assert.match(all(l, s.id), /THREE CARTS/, 'premise: the file tool reads');
+  assert.match(all(l, s.id), /THREE CARTS[\s\S]*FOUR TILLS/, 'premise: the file tool reads');
   assert.ok(!fs.existsSync(path.join(l.shop, 'closed', 'new.txt')));
-  assert.equal(refusals(), 3);
+  assert.equal(refusals(), reads.length);
   l.manager.detachAll();
   l.manager = l.again();
   assert.deepEqual(await l.manager.attachRunningHosts(), [s.id]);
   await l.manager.send(s.id, reads[0]!);
-  await until(() => refusals() === 4, 'the refusal after the restart', l, s.id);
+  await until(() => refusals() === reads.length + 1, 'the refusal after the restart', l, s.id);
+  await idle(l, s.id);
+  // A folder that came after the start.
+  fs.mkdirSync(path.join(l.shop, 'later', 'closed'), { recursive: true });
+  fs.writeFileSync(path.join(l.shop, 'later', 'closed', 'list.txt'), 'KEPT FROM IT');
+  await l.manager.send(s.id, `DO read ${path.join(l.shop, 'later', 'closed', 'list.txt')}`);
+  await until(() => refusals() === reads.length + 2, 'the refusal in the later folder', l, s.id);
   await idle(l, s.id);
   assert.ok(!all(l, s.id).includes('KEPT FROM IT'));
 });
