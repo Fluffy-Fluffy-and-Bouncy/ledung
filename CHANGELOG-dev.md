@@ -9,6 +9,12 @@ together, are in [CHANGELOG.md](CHANGELOG.md). Online: https://projectledung.com
 ([docs/changes/README.md](docs/changes/README.md)); `npm run publish:dev` and `npm run publish:public` fold them in
 here under the version they publish, and push the result to main.
 
+## v9.2 — 2027-01-01 02:54 CET
+- A project's session can run Google's Antigravity (Gemini models) on a Mac. It is off by default; the README says how to set it up, starting with Google's terms. (#931)
+- Antigravity doesn't start yet in a project that keeps files from its sessions, such as `.env` files on its sensitive list. (#931)
+- A command that asks to run outside Antigravity's own sandbox says so, and only you can allow it. (#931)
+- A project's settings page can allow its Antigravity sessions to search the web and to start subagents; both are off until you do. (#931)
+
 ## v9.1 — 2026-12-31 15:25 CET
 - Ledung no longer stops answering for several seconds every 3 minutes, or after a turn, when live sessions have long histories. (#929)
 
