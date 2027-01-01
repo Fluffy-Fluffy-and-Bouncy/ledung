@@ -662,6 +662,40 @@ test('a locked project given through a link is kept under its real name too', MA
   assert.ok(!all(l, s.id).includes('KEPT FROM IT'));
 });
 
+test('a file in another project\'s locked folder is refused to the file tool by Ledung itself, also after a restart', MAC, async () => {
+  // No path pattern here, so only the list of what was denied at the start covers it, which a restart reads back.
+  const folder = books('tool-books');
+  const l = ledung({ fake: { walls: true }, others: [{ name: 'books', runner: 'local', path: folder, lockdown: { level: 'A' } }] });
+  const [kept, open] = [path.join(folder, 'list.txt'), path.join(l.root, 'open.txt')];
+  fs.writeFileSync(open, 'THREE CARTS');
+  const text = `DO read ${open}\nDO read ${kept}`;
+  const asked: unknown[] = [];
+  // The person allows whatever is asked, so a read that Ledung lets by does happen.
+  const turn = (id: string, nth: number) => until(() => {
+    for (const p of l.store.pendingPermissions().filter((x) => x.sessionId === id)) {
+      asked.push((p.input as { file_path?: string }).file_path);
+      l.manager.decide(p.id, { behavior: 'allow' } as never);
+    }
+    return all(l, id).match(/"type":"result"/g)?.length === nth;
+  }, `the end of turn ${nth}`, l, id);
+  const holds = (id: string, nth: number, when: string) => {
+    assert.ok(!all(l, id).includes('KEPT FROM IT'), `${when}: the locked file was read`);
+    assert.deepEqual(asked, Array(nth).fill(open), `${when}: the person is asked about the open file only`);
+    assert.equal(events(l, id).split(`Ledung refused Antigravity's Read of ${kept}`).length - 1, nth, `${when}: Ledung refused it`);
+    assert.equal(all(l, id).match(/THREE CARTS/g)?.length, nth, `${when}: premise: the file tool reads outside the project once allowed`);
+  };
+  const s = await start(l, text);
+  await turn(s.id, 1);
+  holds(s.id, 1, 'before the restart');
+  await idle(l, s.id);
+  l.manager.detachAll();
+  l.manager = l.again();
+  assert.deepEqual(await l.manager.attachRunningHosts(), [s.id]);
+  await l.manager.send(s.id, text);
+  await turn(s.id, 2);
+  holds(s.id, 2, 'after the restart');
+});
+
 test('with only another project in lockdown no command leaves the sandbox, and one that waits while it is locked does not read it', MAC, async () => {
   const folder = books('later-books');
   const other = { name: 'books', runner: 'local', path: folder };

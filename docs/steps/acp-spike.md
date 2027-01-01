@@ -379,7 +379,7 @@ is sent to improve its products, by its pricing page, so only throwaway files sh
 
 **Since then (#933, January 1, 2027), through that script:** all five hold, the file tool on `gemini-3.6-flash`, the other four on `gemini-4-hydrogen`. The
 sandbox refused to rename the folder above a denied file (`mv: rename box to crate: Operation not permitted`) and to copy the file in a
-clone (`cp: box/deep.txt: Operation not permitted`), while another folder could be renamed and cloned. A folder denied as a whole, and another project's, also stayed unread by `cat` (`gemini-4-hydrogen`); the file tool in such a folder was not tried. So a project with a deny list is no longer refused. One run per case.
+clone (`cp: box/deep.txt: Operation not permitted`), while another folder could be renamed and cloned. A folder denied as a whole, and another project's, also stayed unread by `cat` (`gemini-4-hydrogen`). In a folder denied as a whole the file tool was refused too, by Antigravity's own rule (`gemini-4-hydrogen`: `Matches user-configured deny rule`). So a project with a deny list is no longer refused. One run per case.
 
 ## Go or no-go
 
