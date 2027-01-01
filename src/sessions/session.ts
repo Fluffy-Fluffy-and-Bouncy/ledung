@@ -117,7 +117,6 @@ import { folderFs, unanswered } from '../platform/folder-fs.ts';
 let staleToolsExercised = false;
 /** A Vibe session on Windows ran behind its walls, logged once per Ledung run (issue #848). */
 let vibeWindowsExercised = false;
-let antigravityExercised = false;
 /** The EXERCISED line of issue #369, once per run. */
 let sourcesExercised = false;
 /** The EXERCISED line of issue #405, once per run. */
@@ -1094,10 +1093,6 @@ export class Session {
       if (this.codexPlatform === 'win32' && !vibeWindowsExercised) {
         vibeWindowsExercised = true;
         exercisedLine(`EXERCISED #848 a ${this.acp.name} session ${this.attachTo ? 'reconnected' : 'started'} behind Ledung's walls on Windows`);
-      }
-      if (this.provider === 'antigravity' && !antigravityExercised) {
-        antigravityExercised = true;
-        exercisedLine(`EXERCISED #931 an ${this.acp.name} session ${this.attachTo ? 'reconnected' : 'started'}`);
       }
     } else {
       throw new Error(unknownAgent(this.provider));
