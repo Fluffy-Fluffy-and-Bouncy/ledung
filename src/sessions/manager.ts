@@ -147,6 +147,7 @@ import { codexVersion, codexVersionProblem, readCodexVersion } from '../provider
 import { codexHomeOf, codexUserConfig, userConfigRefusal } from '../providers/codex-profile.ts';
 import { acpAgent } from '../providers/acp-agents.ts';
 import { vibeHome } from '../providers/vibe.ts';
+import { KeyBlanker, readAntigravityKey } from '../providers/antigravity-key.ts';
 import { appearedSince, recoverWalls } from '../providers/vibe-windows.ts';
 import { CODEX_NEWEST } from '../providers/codex-versions.ts';
 import { stepsText } from '../shared/setup-steps.ts';
@@ -370,6 +371,7 @@ export class SessionManager {
     if (given) config.userName = given;
     this.config = config;
     this.store = store;
+    store.setBlanker({ text: (s) => this.agentKeys.blank(s), deep: (d) => this.agentKeys.blankDeep(d) });
     // Access rules a Vibe session on Windows left on the person's files when it, Ledung or the computer went down (issue #848).
     void recoverWalls(userDataDir()).catch((e) => console.error(`Access rules of ended Mistral Vibe sessions: ${(e as Error).message}`));
     // Only this computer's sessions: a container's Claude Code has a setup of its own (issue #431).
@@ -839,9 +841,15 @@ export class SessionManager {
     this.secretsDir = localDir;
     this.oldSecretsDir = oldLocalDir;
     this.secretBook = metaPlaceBook({ get: (k) => this.store.getMeta(k), set: (k, v) => this.store.setMeta(k, v) });
-    this.store.setBlanker({ text: (s) => secrets.blank(s), deep: (d) => secrets.blankDeep(d) });
+    // Antigravity's API key too, which its commands can print (issue #931).
+    this.store.setBlanker({ text: (s) => secrets.blank(this.agentKeys.blank(s)), deep: (d) => secrets.blankDeep(this.agentKeys.blankDeep(d)) });
     secrets.onChange = (change) => this.secretsChanged(change);
   }
+
+  /** The key Antigravity's sessions run with, by each start; given by tests, which must not reach the Keychain. */
+  antigravityKeyWith: () => Promise<string> = readAntigravityKey;
+  /** The keys sessions were given, never stored or shown. */
+  private readonly agentKeys = new KeyBlanker();
 
   private sessionSecrets(project: ProjectConfig, info: SessionInfo): SessionSecrets | null {
     if (!this.secrets || !this.secretBook) return null;
@@ -1166,7 +1174,7 @@ export class SessionManager {
     this.publish({ type: 'projects', projects: this.projects() });
     this.publish({ type: 'chats', chats: this.chats() });
     // The agents switched on, which the page's menus offer (issue #844).
-    if (changed.includes('vibe')) this.publishHelper();
+    if (changed.includes('vibe') || changed.includes('antigravity')) this.publishHelper();
   }
 
   configStatus(): ConfigStatus | undefined {
@@ -1797,6 +1805,16 @@ export class SessionManager {
         programs: () => [this.config.claudeExecutable, this.codexSettings().program].filter((p): p is string => !!p && path.isAbsolute(p)),
         // Another project's folder can be inside this one's.
         settingsFiles: () => [...new Set([project, ...this.projectStore.list().map((p) => p.config)].flatMap((p) => this.settingsFilesOf(p)))],
+      },
+      antigravity: helper ? null : {
+        settings: () => this.config.antigravity, blank: <T>(data: T): T => this.agentKeys.blankDeep(data),
+        key: async () => this.agentKeys.add(await this.antigravityKeyWith()),
+        keepsFiles: (rules: { pathPatterns?: string[] }) => !!rules.pathPatterns?.length || this.lockedFoldersBesides(project.name).length > 0,
+        // As they are now, under the project's name now.
+        allows: () => {
+          const c = this.projectStore.get(this.store.getSession(info.id)?.project ?? project.name)?.config;
+          return c?.runner === 'local' ? { webSearch: c.antigravityWebSearch === true, subagents: c.antigravitySubagents === true } : { webSearch: false, subagents: false };
+        },
       },
       // The browser in the side panel (issue #749): none for the Helper or a locked project (lockdown A or B, design
       // choice 6); a lockdown set since the start is refused at each call.
@@ -3580,7 +3598,9 @@ export class SessionManager {
       }
       // A pattern added or taken out reaches its running sessions at once (issue #650): before, a Codex manager's hook
       // read the list it started with until it was stopped and resumed.
-      if (JSON.stringify(before?.sensitive) !== JSON.stringify(p.config.sensitive)) this.handOnSensitive(p.config.name);
+      // So do Antigravity's two switches, which its hook reads from the same file (issue #931).
+      const switches = (c: ProjectConfig | undefined) => (c?.runner === 'local' ? [c.antigravityWebSearch === true, c.antigravitySubagents === true] : [false, false]).join();
+      if (JSON.stringify(before?.sensitive) !== JSON.stringify(p.config.sensitive) || switches(before) !== switches(p.config)) this.handOnSensitive(p.config.name);
       return this.projectInfo(p);
     } catch (e) {
       throw new UserError((e as Error).message);
@@ -4007,6 +4027,7 @@ export class SessionManager {
       if (!c.account) return 'no Codex account added yet';
       return `Codex account added, ${c.signedIn === true ? 'signed in' : c.signedIn === false ? 'not signed in' : 'sign-in not checked yet'}`;
     }
+    if (id === 'antigravity') return 'runs with an API key from the macOS Keychain; whether there is one shows when a session starts';
     if (id === 'vibe') return `its home folder is ${vibeHome(this.config.vibe, userDataDir())}; whether it is signed in shows when a session starts`;
     return null;
   }
@@ -6564,6 +6585,7 @@ function projectInfo(p: StoredProject): ProjectInfo {
     managerGrant: c.managerGrant ?? null,
     projectToolsUnasked: c.projectToolsUnasked ?? false,
     projectSettingsTools: c.projectSettingsTools ?? false,
+    ...(c.runner === 'local' ? { antigravityWebSearch: c.antigravityWebSearch === true, antigravitySubagents: c.antigravitySubagents === true } : {}),
     publishUsageName: c.publishUsageName ?? false,
     usageRepo: c.usageRepo ?? null,
     profiles: { manager: c.profiles?.manager ?? null, session: c.profiles?.session ?? null },

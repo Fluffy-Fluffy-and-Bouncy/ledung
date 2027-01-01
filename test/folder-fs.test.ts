@@ -222,8 +222,9 @@ const OWN_FILES: Record<string, string[]> = {
     'platform/background.ts', 'platform/desktop-app.ts', 'platform/gpu.ts', 'platform/memory.ts', 'platform/process-control.ts', 'platform/shortcuts.ts',
     'platform/tray.ts', 'runners/claude-program.ts', 'runners/shell-run.ts',
   ],
-  "processes of their own, outside the core": ['gh/install.ts', 'gh/stand-in.ts', 'host/host.ts', 'host/protocol.ts', 'providers/codex-hook-main.ts', 'providers/codex-hook.ts', 'providers/vibe-hook-main.ts'],
+  "processes of their own, outside the core": ['gh/install.ts', 'gh/stand-in.ts', 'host/host.ts', 'host/protocol.ts', 'providers/antigravity-hook-main.ts', 'providers/antigravity-hook.ts', 'providers/codex-hook-main.ts', 'providers/codex-hook.ts', 'providers/vibe-hook-main.ts'],
   "Vibe's home folder, which is Ledung's, and its sessions' tool sockets": ['providers/acp-tools.ts', 'providers/vibe.ts', 'providers/vibe-hook.ts'],
+  "an Antigravity session's home folder, which is Ledung's, and the PATH's folders": ['providers/antigravity.ts'],
   "Ledung's own program and folders for a Vibe session on Windows, and Git's to copy; the project's side goes through folderFs": ['providers/vibe-windows.ts'],
   "the links to installed programs, in the PATH's folders and where they are installed": ['providers/vibe-fixed.ts'],
   "Claude Code's and Codex's folders in the home folder; the project's side of each goes through folderFs": [

@@ -129,7 +129,7 @@ test('off by default, and refused in plain words where it is not to run: nothing
     return info.endReason ?? '';
   };
   assert.match(await ended(ledung({ program: FAKE })), /Mistral Vibe is switched off in Ledung's config/);
-  assert.match(await ended(ledung(), 'antigravity'), /Antigravity sessions are not available in Ledung yet/);
+  assert.match(await ended(ledung(), 'antigravity'), /Antigravity is switched off in Ledung's config/, "Vibe's switch is not its");
   const l = ledung();
   await assert.rejects(l.manager.start('shop', 'hi', { provider: 'vibe', role: 'manager' }), /Mistral Vibe can't be a manager yet/);
   await assert.rejects(l.manager.startChat({ provider: 'vibe' }), /A chat can't run on Mistral Vibe yet/);

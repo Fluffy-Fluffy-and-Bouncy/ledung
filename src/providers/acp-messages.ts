@@ -31,6 +31,8 @@ export interface AcpCall {
 export interface NamedCall {
   name: string;
   input: Record<string, unknown>;
+  /** Why only the person may allow it. */
+  personOnly?: string;
 }
 
 const isObject = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
@@ -59,14 +61,22 @@ function withFile(name: string, input: Record<string, unknown>): Record<string, 
  */
 export function namedCall(call: AcpCall | null | undefined, agent: AcpAgent, server: string): NamedCall | null {
   if (!call?.tool) return null;
-  const input = isObject(call.input) ? call.input : {};
+  const as = { tool: call.tool, input: isObject(call.input) ? call.input : {} };
+  const { tool, input } = agent.plain?.(as.tool, as.input) ?? as;
+  if (!tool) return null;
+  const own = agent.ownTool(tool);
+  // An agent that names the server apart from the tool can't be calling its shell here.
+  if (own !== null && agent.plain) return { name: `mcp__${server}__${own}`, input };
   if (typeof input.command === 'string') {
     if (!input.command.trim()) return null;
-    return { name: 'Bash', input: { command: input.command, ...(typeof input.cwd === 'string' ? { cwd: input.cwd } : {}) } };
+    const personOnly = agent.personOnly?.(as.tool, as.input);
+    return {
+      name: 'Bash', input: { command: input.command, ...(typeof input.cwd === 'string' ? { cwd: input.cwd } : {}), ...(personOnly && typeof input.description === 'string' ? { description: input.description } : {}) },
+      ...(personOnly ? { personOnly } : {}),
+    };
   }
-  const own = agent.ownTool(call.tool);
   if (own !== null) return { name: `mcp__${server}__${own}`, input };
-  const known = agent.tools[agent.toolGroups.reduce((t, g) => (t.startsWith(g) ? t.slice(g.length) : t), call.tool)];
+  const known = agent.tools[agent.toolGroups.reduce((t, g) => (t.startsWith(g) ? t.slice(g.length) : t), tool)];
   if (known === 'Bash') return null;
   // A tool whose call always has fields came with none: what it would do isn't said.
   if (known && known !== 'TodoWrite' && !Object.keys(input).length) return null;
@@ -74,7 +84,7 @@ export function namedCall(call: AcpCall | null | undefined, agent: AcpAgent, ser
     const file = withFile(known, input);
     return file && { name: known, input: file };
   }
-  return { name: known ?? call.tool, input };
+  return { name: known ?? tool, input };
 }
 
 const assistant = (id: string, content: unknown[]) => ({ type: 'assistant', message: { id, role: 'assistant', content }, parent_tool_use_id: null });
@@ -189,7 +199,9 @@ export class AcpMessages {
     const id: string = u.toolCallId;
     const call = this.calls.get(id) ?? {};
     if (typeof u._meta?.tool_name === 'string') call.tool = u._meta.tool_name;
-    if (u.rawInput !== undefined && u.rawInput !== null) call.input = u.rawInput;
+    else if (typeof u.name === 'string') call.tool = u.name;
+    const raw = u.rawInput ?? u.args;
+    if (raw !== undefined && raw !== null) call.input = raw;
     if (typeof u.title === 'string') call.title = u.title;
     if (u.sessionUpdate === 'tool_call') call.announced = true;
     this.calls.set(id, call);
@@ -200,8 +212,8 @@ export class AcpMessages {
     // the agent sends again after a restart names only the call). One that began before a restart is in the store: only
     // its end is told here.
     const shown = named ?? (ended && !call.shown && call.announced ? { name: call.tool ?? 'Unknown call', input: isObject(call.input) ? call.input : { title: call.title ?? '' } } : null);
-    if (shown && JSON.stringify(shown) !== call.shown && !call.ended) {
-      call.shown = JSON.stringify(shown);
+    if (shown && JSON.stringify([shown.name, shown.input]) !== call.shown && !call.ended) {
+      call.shown = JSON.stringify([shown.name, shown.input]);
       out.push(assistant(`${id}:${this.n++}`, [{ type: 'tool_use', id, name: shown.name, input: shown.input }]));
     }
     if (ended) {
@@ -242,12 +254,16 @@ export class AcpMessages {
       case 'compact': {
         // Refused because a turn runs: the connection sends it again, so no turn ended.
         if (m.error && m.error.code === this.agent.busyCode) return [];
+        // Antigravity says a failed turn, a used-up quota among them, as its answer's last words and ends as if all went well.
+        const failed = this.agent.failedText && this.saying?.kind === 'text' && this.agent.failedText.test(this.saying.text) ? this.saying.text.trim() : null;
+        if (failed) this.saying = null;
         const said = this.flush();
         const turns = kind === 'compact' ? 0 : 1;
         if (m.error) return [...said, this.result(m.id, 'error_during_execution', true, acpErrorText(m.error, this.agent), turns)];
         const usage = r?.usage ? [{ type: 'acp_usage', id: `acp:${this.thread ?? ''}:${m.id}`, model: this.model, usage: r.usage }] : [];
         if (kind === 'compact') said.push({ type: 'system', subtype: 'compact_boundary', compact_metadata: { trigger: 'manual' }, parent_tool_use_id: null });
         const stop = String(r?.stopReason ?? 'end_turn');
+        if (failed && stop !== 'cancelled') return [...said, ...usage, this.result(m.id, 'error_during_execution', true, failed, turns)];
         if (stop === 'end_turn') return [...said, ...usage, this.result(m.id, 'success', false, '', turns)];
         if (stop === 'cancelled') return [...said, ...usage, this.result(m.id, 'error_during_execution', false, '', turns)];
         return [...said, ...usage, this.result(m.id, 'error_during_execution', true, STOPS[stop] ?? `${this.agent.name} stopped: ${stop}.`, turns)];

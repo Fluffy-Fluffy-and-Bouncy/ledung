@@ -492,6 +492,9 @@ export interface ProjectInfo {
   projectToolsUnasked: boolean;
   /** Its manager reads and changes projects' workflow settings (issue #306); changes that loosen what reaches the user stay asked. */
   projectSettingsTools?: boolean;
+  /** Its Antigravity sessions may search the web, and start subagents, unasked (issue #931). */
+  antigravityWebSearch?: boolean;
+  antigravitySubagents?: boolean;
   /** Its usage is published by its name to the shared usage repo (issue #363); otherwise as `other#` and a hash. */
   publishUsageName?: boolean;
   /** The usage repo it publishes to, owner/name (issue #380); null or none: the computer's default one. */

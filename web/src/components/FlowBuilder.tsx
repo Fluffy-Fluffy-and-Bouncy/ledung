@@ -12,7 +12,7 @@ import { usePlainTyping } from '../usePlainTyping.ts';
 import { BLOCK_KINDS, DEFAULT_BRANCH, DEFAULT_FLOW, DEFAULT_TIDY, STOPPED_ENDING, FLOW_FILE, flowEndings, flowFileOf, MANAGER_FILE, outcomeName, runsSession, SUBSTEP_TO, SUBSTEP_WHEN, WRITABLE_FLOW_FILE, type BlockKind, type FlowBlock, type FlowProblem, type FlowSubstep, type FlowSubstepOutcome, type FlowView, type FlowWorktree, type Runs, type SubstepTo } from '../../../src/shared/flow.ts';
 import { NAME_COLOURS, type NameColour } from '../../../src/shared/name-colours.ts';
 import { agentOf, inFolder, type FlowAgents } from '../../../src/shared/flow-check.ts';
-import { AGENTS, agentById, agentName, DEFAULT_AGENT } from '../../../src/shared/agents.ts';
+import { AGENTS, agentById, agentName, DEFAULT_AGENT, type AgentDef } from '../../../src/shared/agents.ts';
 import { actorLine, BLOCK_HEIGHT, BLOCK_WIDTH, blockSize, flowLine, KIND_LABEL, layoutFlow, outcomeHandles, substepText, substepToText, type PlacedKind, type Point } from '../flowLayout.ts';
 import { addBlock, addEndings, addFlow, addFrame, addOutcome, addOverlay, addSubstep, amendedBy, arrange, boxRound, connect, deleteBlocks, deleteFlow, deleteFrame, deleteOutcome, deleteOverlay, deleteSubstep, flowNameProblem, flowOf, frameMembers, framesInside, moveBlock, moveFrame, moveSubstep, newBrief, newManagerFile, newOverlayFile, newSubstepBrief, outcomeKeys, PALETTE, pinned, renameFlow, setBlock, setCredit, setFollow, setFlowTitle, setFrame, setManager, setOutcome, setOutcomeCheck, setOverlay, setSubstep, substepKeys, toggleAmends, wireOutcome, withDraft, withOrigin, workspaceBlocksSaving, workspaceProblems, workspaceWrites, type Draft, type DraftFlow, type Workspace } from '../flowEdit.ts';
 import { setLeaveGuard } from '../flowNav.ts';
@@ -1081,7 +1081,7 @@ function AgentSelect({ value, agents, none, onChange }: { value?: string; agents
   return (
     <select value={value ?? ''} onChange={(e) => onChange(optional(e.target.value))}>
       <option value="">{none}</option>
-      {AGENTS.filter((a) => a.on !== 'never' || a.id === value).map((a) => <option key={a.id} value={a.id}>{a.name}{agents.on && !agents.on.includes(a.id) ? ' (switched off here)' : ''}</option>)}
+      {(AGENTS as readonly AgentDef[]).filter((a) => a.on !== 'never' || a.id === value).map((a) => <option key={a.id} value={a.id}>{a.name}{agents.on && !agents.on.includes(a.id) ? ' (switched off here)' : ''}</option>)}
       {value !== undefined && !agentById(value) && <option value={value}>{value} (not known here)</option>}
     </select>
   );

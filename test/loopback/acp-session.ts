@@ -77,7 +77,7 @@ try {
   await tab.locator('.project-row', { hasText: 'shop' }).first().click({ button: 'right' });
   const item = tab.getByRole('menuitem', { name: /New Mistral Vibe session/ });
   await item.waitFor({ timeout: 10_000 });
-  check(await tab.getByRole('menuitem', { name: /Antigravity/ }).count() === 0, 'the menu offers Mistral Vibe, and never Antigravity');
+  check(await tab.getByRole('menuitem', { name: /Antigravity/ }).count() === 0, 'the menu offers Mistral Vibe, and not Antigravity, which is off');
   await shot('1-menu');
   await item.click();
   tab.setDefaultTimeout(12_000);

@@ -257,6 +257,11 @@ export class Store {
   /** A locked secret's exact value becomes 🔑name in everything stored (issue #468); none set: unchanged. */
   private blank: { text: (s: string) => string; deep: <T>(data: T) => T } = { text: (s) => s, deep: (d) => d };
 
+  /** Text for somewhere else than the database, with the same taken out. */
+  blanked(text: string): string {
+    return this.blank.text(text);
+  }
+
   setBlanker(blank: { text: (s: string) => string; deep: <T>(data: T) => T }): void {
     this.blank = blank;
   }
@@ -364,7 +369,8 @@ export class Store {
       requestedEffort: 'requested_effort',
       effort: 'effort',
     };
-    const entries = Object.entries(fields).filter(([k]) => k in columns);
+    // An end's reason has the program's last lines in it, blanked as its messages are.
+    const entries = Object.entries(typeof fields.endReason === 'string' ? { ...fields, endReason: this.blank.text(fields.endReason) } : fields).filter(([k]) => k in columns);
     if (entries.length === 0) return;
     // A status that changes restarts its clock (issue #265); the same status set again keeps it.
     const since = fields.status !== undefined ? ', status_since = CASE WHEN status IS ? THEN status_since ELSE ? END' : '';

@@ -58,7 +58,7 @@ export function vibeInstall(program: string): string[] | null {
  * (test/started-programs.ts), so a new one that is missing here fails it.
  */
 export const BY_NAME: readonly string[] = [
-  'zsh', 'bash', 'sh', 'vibe-acp', 'node', 'npm', 'npx', 'ledung', 'git', 'gh', 'docker', 'claude', 'codex',
+  'zsh', 'bash', 'sh', 'vibe-acp', 'agy', 'node', 'npm', 'npx', 'ledung', 'git', 'gh', 'docker', 'claude', 'codex',
   'ps', 'security', 'open', 'osascript', 'vm_stat', 'ioreg', 'nvidia-smi',
   // What git and docker start by name in their turn, as they reach a server.
   'ssh', 'gpg', 'git-lfs', 'git-credential-osxkeychain', 'docker-credential-osxkeychain', 'docker-credential-desktop',

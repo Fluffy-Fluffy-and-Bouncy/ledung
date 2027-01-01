@@ -22,6 +22,9 @@ export function loosensGate(before: ProjectConfig | null, after: Record<string, 
   if (after.projectToolsUnasked === true && before?.projectToolsUnasked !== true) return true;
   // A manager that may change projects' settings could change its own sensitive list (issue #306).
   if (after.projectSettingsTools === true && before?.projectSettingsTools !== true) return true;
+  // Antigravity asks nobody about these two, and what is searched for leaves the computer (issue #931).
+  if (after.antigravityWebSearch === true && !(before && 'antigravityWebSearch' in before && before.antigravityWebSearch)) return true;
+  if (after.antigravitySubagents === true && !(before && 'antigravitySubagents' in before && before.antigravitySubagents)) return true;
   // Free text and a pattern: a changed one may say more than the old, so any new one counts.
   // The worktree setup command (part 3f) is run by Ledung itself at each run's start, past every prompt and pattern
   // (final review of part 3, finding 1): a new or changed one is the user's alone, as a grant is.

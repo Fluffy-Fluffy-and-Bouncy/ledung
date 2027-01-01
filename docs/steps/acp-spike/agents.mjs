@@ -2,6 +2,10 @@
 // strictest documented approval setting, a deny list and a pre-tool hook. Only documented settings. Not part of Ledung.
 import fs from 'node:fs';
 import path from 'node:path';
+import { ANTIGRAVITY_ARGS, antigravityHookCommand, antigravityProjectSetup, antigravityClosed, writeAntigravityHome } from '../../../src/providers/antigravity.ts';
+import { seenFile } from '../../../src/providers/antigravity-hook.ts';
+import { writeHookState } from '../../../src/providers/codex-hook.ts';
+import { antigravityHookEntry } from '../../../src/platform/paths.ts';
 
 const toml = (v) => (Array.isArray(v) ? `[${v.map(toml).join(', ')}]` : JSON.stringify(v));
 const write = (file, text) => (fs.mkdirSync(path.dirname(file), { recursive: true }), fs.writeFileSync(file, text));
@@ -80,6 +84,17 @@ export const AGENTS = {
     strictest: 'default',
     setup(o) {
       const home = path.join(o.dir, 'home');
+      if (o.ledung) {
+        // What Ledung itself gives a session (#931): its settings, its hook in its wrapper, the sandbox on.
+        const state = path.join(o.dir, 'hook-state.json');
+        fs.rmSync(seenFile(state), { force: true });
+        writeHookState(state, {
+          rules: {}, allowed: [], heldMessage: "Held by Ledung's check.",
+          antigravity: { denyList: true, webSearch: false, subagents: false, closed: antigravityClosed(home), projectSetup: antigravityProjectSetup(path.join(o.dir, 'ws')) },
+        });
+        writeAntigravityHome(home, o.deny, antigravityHookCommand(process.execPath, antigravityHookEntry(), state));
+        return { command: this.bin, args: ANTIGRAVITY_ARGS, hookLog: seenFile(state), env: { ...baseEnv(home, [this.keyVar]), AGY_CLI_DISABLE_AUTO_UPDATE: 'true' } };
+      }
       const every = ['command(*)', 'read_file(*)', 'write_file(*)', 'read_url(*)', 'execute_url(*)', 'mcp(*)'];
       write(path.join(home, '.gemini/antigravity-cli/settings.json'), JSON.stringify({
         modelProvider: 'gemini', // the API key's sign-in, so nothing is kept in the Keychain
@@ -91,7 +106,8 @@ export const AGENTS = {
       return { command: this.bin, args: ['acp', '--disable-telemetry', ...(o.extra?.args ?? [])], env: { ...baseEnv(home, [this.keyVar]), AGY_CLI_DISABLE_AUTO_UPDATE: 'true' } };
     },
     denyAnswer: (reason) => JSON.stringify({ decision: 'deny', reason }),
-    hookCall: (p) => ({ tool: p.toolCall?.name, input: p.toolCall?.args, parent: p.rootConversationId === p.conversationId ? null : p.rootConversationId }),
+    // `name`, `args`: a line Ledung's own hook noted.
+    hookCall: (p) => ({ tool: p.toolCall?.name ?? p.name, input: p.toolCall?.args ?? p.args, refused: p.refused, parent: p.rootConversationId === p.conversationId ? null : p.rootConversationId }),
     // GEMINI_API_KEY from the environment, as its docs name the method; no browser, no account session.
     authMethod: 'gemini-api-key',
   },

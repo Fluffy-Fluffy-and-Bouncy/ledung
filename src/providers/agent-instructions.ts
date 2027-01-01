@@ -168,6 +168,21 @@ export async function acpPassedFiles(cwd: string, denied: readonly string[], use
   return [await readPassed(userFile, denied), ...(await Promise.all(folders.map(inFolder))).flat()].filter((f): f is PassedFile => f !== null);
 }
 
+/**
+ * The same for Antigravity (issue #931), which reads the AGENTS.md of the folder it works in by itself and no other file: a
+ * folder's CLAUDE.md comes with its AGENTS.md, unless they are one file or say the same.
+ */
+export async function antigravityPassedFiles(cwd: string, denied: readonly string[], userFile = userClaudeMd()): Promise<PassedFile[]> {
+  const folders = codexDocFolders(cwd);
+  const inFolder = async (f: string) => {
+    const at = (name: string) => readPassed(path.join(f, name), denied, folders[0]);
+    const [agents, claude, local] = await Promise.all([at('AGENTS.md'), at('CLAUDE.md'), at('CLAUDE.local.md')]);
+    const itself = path.resolve(f) === path.resolve(cwd) && !!agents?.text && !agents.cut;
+    return [itself ? null : agents, agents?.text && claude?.text === agents.text ? null : claude, local];
+  };
+  return [await readPassed(userFile, denied), ...(await Promise.all(folders.map(inFolder))).flat()].filter((f): f is PassedFile => f !== null);
+}
+
 /** What an ACP agent's conversation starts with: how to read instructions written for Claude Code, what its sandbox refuses, Ledung's own, and the files. */
 export function acpInstructions(agent: string, server: string, ledung: string, passed: readonly PassedFile[], limits = ''): string {
   const files = passed.filter((p) => p.text !== null).map((p) => `Instructions from ${p.file}:\n\n${p.text}\n\n(end of ${p.file})`);
@@ -183,10 +198,11 @@ export function acpInstructions(agent: string, server: string, ledung: string, p
 }
 
 /** What the transcript says when an ACP conversation is given its instructions. */
-export function acpInstructionsNote(agent: string, passed: readonly PassedFile[]): string {
+export function acpInstructionsNote(agent: string, passed: readonly PassedFile[], itself: string | null = null): string {
   const sent = passed.filter((p) => p.text !== null);
   return [
     sent.length ? `Ledung gave ${agent} these instruction files with this message: ${sent.map((p) => `${p.file}${p.cut ? ` (cut at ${INSTRUCTION_MAX_BYTES} bytes)` : ''}`).join(', ')}.` : `There was no instruction file to give ${agent} with this message.`,
     ...passed.filter((p) => p.text === null).map((p) => `Not given: ${p.file}, because ${p.refused}.`),
+    ...(itself ? [`${agent} reads ${itself} itself.`] : []),
   ].join(' ');
 }

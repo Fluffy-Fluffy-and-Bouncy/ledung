@@ -318,6 +318,9 @@ const LocalProject = z.object({
   projectToolsUnasked: z.boolean().optional(),
   /** Its manager reads and changes the workflow settings of projects that aren't locked, its own too (issue #306). */
   projectSettingsTools: z.boolean().optional(),
+  /** Its Antigravity sessions search the web, and start subagents, which Antigravity asks nobody about (issue #931); none: refused. */
+  antigravityWebSearch: z.boolean().optional(),
+  antigravitySubagents: z.boolean().optional(),
   /** Its usage is published to the shared usage repo under its name (issue #363); none: as `other#` and a hash. */
   publishUsageName: z.boolean().optional(),
   /** The usage repo it publishes to, owner/name (issue #380); none: the computer's default one (Settings → Publish usage). */
@@ -521,6 +524,18 @@ const Config = z.object({
     /** The model its sessions run on; default the account's own. */
     model: z.string().min(1).optional(),
   }).default({ enabled: false }),
+  /**
+   * Google's Antigravity as a session's agent (issue #931), over the Agent Client Protocol: a worker, on macOS. Off by
+   * default; read at each start. Its API key is never here: it is in the macOS Keychain (antigravity-key.ts).
+   */
+  antigravity: z.object({
+    $comment: z.string().optional(),
+    enabled: z.boolean().default(false),
+    /** The program: a full path to `agy`; default the one on the PATH. */
+    program: z.string().min(1).refine((v) => path.isAbsolute(v), 'antigravity.program is a full path to agy.').optional(),
+    /** The model its sessions run on; default ANTIGRAVITY_MODEL. */
+    model: z.string().min(1).optional(),
+  }).default({ enabled: false }),
   board: BoardSetting,
   remote: RemoteSetting,
   relayJoin: RelayJoinSetting,
@@ -686,6 +701,7 @@ export const SETTING_RELOAD = {
   githubHosts: 'live',
   codex: 'live',
   vibe: 'live',
+  antigravity: 'live',
   board: 'restart',
   remote: 'restart',
   relayJoin: 'restart',

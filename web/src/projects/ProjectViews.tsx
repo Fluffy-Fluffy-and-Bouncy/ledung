@@ -168,6 +168,23 @@ function AgentField(f: FieldProps & { agents: readonly ProviderId[]; container: 
   );
 }
 
+/** What Antigravity asks nobody about, so Ledung refuses it unless the person allows it here (issue #931). */
+function AntigravitySwitches(f: FieldProps & { agents: readonly ProviderId[]; container: boolean }) {
+  if ((!f.agents.includes('antigravity') || f.container) && !f.value.antigravityWebSearch && !f.value.antigravitySubagents) return null;
+  return (
+    <>
+      <label className="toggle">
+        <input type="checkbox" checked={f.value.antigravityWebSearch} onChange={(e) => f.onChange({ ...f.value, antigravityWebSearch: e.target.checked })} />
+        {' '}<span><span className="field-name">Its Antigravity sessions may search the web</span> <span className="muted">(without asking you: what they search for goes to Google)</span></span>
+      </label>
+      <label className="toggle">
+        <input type="checkbox" checked={f.value.antigravitySubagents} onChange={(e) => f.onChange({ ...f.value, antigravitySubagents: e.target.checked })} />
+        {' '}<span><span className="field-name">Its Antigravity sessions may start subagents</span> <span className="muted">(without asking you; a subagent's commands and file changes are still asked)</span></span>
+      </label>
+    </>
+  );
+}
+
 /** No "Ledung default" line: a project's mode is its own from the start, so it follows none (issue #859). */
 function ModeField(f: FieldProps) {
   return (
@@ -953,6 +970,7 @@ export function ProjectSettingsView({ view, project, projects, run, onOpen, onRe
           <div className="form">
             <NameField {...f} />
             <AgentField {...f} agents={agents} container={container} />
+            <AntigravitySwitches {...f} agents={agents} container={container} />
             <AccountField {...f} accounts={accounts} container={container} />
             <ModelFields {...f} />
             <ModeField {...f} />

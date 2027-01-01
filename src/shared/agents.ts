@@ -131,11 +131,13 @@ export const AGENTS = [
     models: '^(?:mistral-|devstral|codestral|magistral)',
   },
   {
-    // Prepared and refused (issue #844): see ANTIGRAVITY in src/providers/acp-agents.ts for why.
-    id: 'antigravity', name: 'Antigravity', maker: 'Google', on: 'never',
-    signIn: { link: 'accounts', where: 'nowhere yet', how: 'Ledung does not run it yet' },
-    workers: false, containers: false,
+    // Over the Agent Client Protocol too (issue #931), as a worker on macOS only, with none of the capabilities either.
+    id: 'antigravity', name: 'Antigravity', maker: 'Google', on: { key: 'antigravity', field: 'enabled', default: false },
+    program: { key: 'antigravity', field: 'program', value: 'a full path to agy, or null for agy on the PATH' },
+    signIn: { link: 'accounts', where: "the person's own terminal", how: "the person first accepts Google's terms for Antigravity and the Gemini API themselves, then makes an API key and puts it in the macOS Keychain with the command a session without one ends with. Commands an Antigravity session runs can see that key" },
+    workers: true, containers: false,
     account: 'Antigravity (Google)',
+    models: '^gemini-',
   },
 ] as const satisfies readonly AgentDef[];
 
@@ -171,7 +173,7 @@ export function agentAccount(id: string | undefined, agents: readonly AgentDef[]
 
 /** Why a session on an agent this Ledung doesn't know is not run, on any agent. */
 export const unknownAgent = (id: string): string =>
-  `This session runs on "${id}", an agent this Ledung doesn't know, so Ledung does not run it. An agent it knows: ${AGENTS.filter((a) => a.on !== 'never').map((a) => `${a.id} (${a.name})`).join(', ')}.`;
+  `This session runs on "${id}", an agent this Ledung doesn't know, so Ledung does not run it. An agent it knows: ${(AGENTS as readonly AgentDef[]).filter((a) => a.on !== 'never').map((a) => `${a.id} (${a.name})`).join(', ')}.`;
 
 /** A value at an agent's place in a config (the parsed one or the file's own object); its default when not there. */
 export function agentValue(config: Record<string, unknown>, place: AgentConfigPlace): unknown {

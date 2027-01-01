@@ -28,6 +28,9 @@ export interface Settings {
   projectToolsUnasked: boolean;
   /** Its manager reads and changes projects' workflow settings (issue #306). */
   projectSettingsTools: boolean;
+  /** What its Antigravity sessions may do unasked (issue #931). */
+  antigravityWebSearch: boolean;
+  antigravitySubagents: boolean;
   /** Its usage is published by its name (issue #363). */
   publishUsageName: boolean;
   /** The usage repo it publishes to, owner/name (issue #380); empty: the computer's default one. */
@@ -83,7 +86,7 @@ export interface Settings {
 }
 
 export const emptySettings = (name = ''): Settings => ({
-  name, account: '', agent: '', model: '', managerModel: '', effort: '', managerEffort: '', managerIdleStopMinutes: '', permissionMode: NEW_PROJECT_MODE, managerGrant: '', projectToolsUnasked: false, projectSettingsTools: false, publishUsageName: false, usageRepo: '', managerProfile: '', sessionProfile: '', skills: {}, skillSource: '', ...withSuggestions({ commandPatterns: [], pathPatterns: [] }), devShipCommand: '', ticketPattern: '', ticketUrl: '', questionTiers: DEFAULT_TIERS.join('\n'), chatColours: true, postMergeAnswers: false, extraFolders: '', workflowUse: null, workflowName: '', workflowConfig: '', followFlow: true, worktreeSetup: '', flowChecks: [],
+  name, account: '', agent: '', model: '', managerModel: '', effort: '', managerEffort: '', managerIdleStopMinutes: '', permissionMode: NEW_PROJECT_MODE, managerGrant: '', projectToolsUnasked: false, projectSettingsTools: false, antigravityWebSearch: false, antigravitySubagents: false, publishUsageName: false, usageRepo: '', managerProfile: '', sessionProfile: '', skills: {}, skillSource: '', ...withSuggestions({ commandPatterns: [], pathPatterns: [] }), devShipCommand: '', ticketPattern: '', ticketUrl: '', questionTiers: DEFAULT_TIERS.join('\n'), chatColours: true, postMergeAnswers: false, extraFolders: '', workflowUse: null, workflowName: '', workflowConfig: '', followFlow: true, worktreeSetup: '', flowChecks: [],
   lockdownLevel: 'off', lockdownBoard: false, lockdownRemoteControl: false, lockdownNetwork: '', lockdownDockerNetwork: '',
   signatureOff: false, signature: { ...LEDUNG_DEFAULT_SIGNATURE }, recordPosts: true,
 });
@@ -95,6 +98,7 @@ export function settingsOf(p: ProjectInfo): Settings {
     managerIdleStopMinutes: p.managerIdleStopMinutes ? String(p.managerIdleStopMinutes) : '',
     projectToolsUnasked: p.projectToolsUnasked,
     projectSettingsTools: p.projectSettingsTools === true,
+    antigravityWebSearch: p.antigravityWebSearch === true, antigravitySubagents: p.antigravitySubagents === true,
     publishUsageName: p.publishUsageName === true,
     usageRepo: p.usageRepo ?? '',
     managerProfile: p.profiles.manager ?? '', sessionProfile: p.profiles.session ?? '',
@@ -131,6 +135,8 @@ export function toApi(s: Settings, keep: ProjectInfo | null): Record<string, unk
     ...(s.managerGrant.trim() ? { managerGrant: s.managerGrant.trim() } : {}),
     ...(s.projectToolsUnasked ? { projectToolsUnasked: true } : {}),
     ...(s.projectSettingsTools ? { projectSettingsTools: true } : {}),
+    ...(s.antigravityWebSearch ? { antigravityWebSearch: true } : {}),
+    ...(s.antigravitySubagents ? { antigravitySubagents: true } : {}),
     ...(s.publishUsageName ? { publishUsageName: true } : {}),
     ...(s.usageRepo.trim() ? { usageRepo: s.usageRepo.trim() } : {}),
     ...(s.managerProfile || s.sessionProfile
@@ -229,7 +235,7 @@ export function chooseWorkflow(s: Settings, name: string, container: boolean): S
  * Message board's own fields and the name colours (saved at once) are not here.
  */
 export const FIELD_GROUP: Record<keyof Settings, string> = {
-  name: 'general', account: 'general', agent: 'general', model: 'general', managerModel: 'general', effort: 'general', managerEffort: 'general', managerIdleStopMinutes: 'general', permissionMode: 'general', extraFolders: 'general', publishUsageName: 'general', usageRepo: 'general',
+  name: 'general', account: 'general', agent: 'general', antigravityWebSearch: 'general', antigravitySubagents: 'general', model: 'general', managerModel: 'general', effort: 'general', managerEffort: 'general', managerIdleStopMinutes: 'general', permissionMode: 'general', extraFolders: 'general', publishUsageName: 'general', usageRepo: 'general',
   commandPatterns: 'safety', pathPatterns: 'safety',
   managerGrant: 'powers', projectToolsUnasked: 'powers', projectSettingsTools: 'powers', devShipCommand: 'powers',
   lockdownLevel: 'powers', lockdownBoard: 'powers', lockdownRemoteControl: 'powers', lockdownNetwork: 'powers', lockdownDockerNetwork: 'powers',

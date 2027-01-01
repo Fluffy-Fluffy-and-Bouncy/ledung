@@ -374,6 +374,8 @@ is sent to improve its products, by its pricing page, so only throwaway files sh
 - **The browser sign-in, and starting with no sign-in.** The trial had an API key only.
 - **Managers and away mode.** Outside this trial.
 
+**Since then (#931, December 31), with the settings and the hook Ledung really gives a session, on the real Antigravity 1.6.4:** a denied file stayed unread by the file tool (`gemini-3.8-flash`), by `cat` and by a script (both `gemini-3.6-flash`). With `cat` the model asked to leave the sandbox, and the hook refused. Renaming and cloning a folder were started three times each and never reached a verdict (quota or no answer in time), so a project with a deny list stays refused. One run per case. `scripts/antigravity-cases.ts` now runs these and the other cases with Ledung's own sessions.
+
 ## Go or no-go
 
 | | Mistral Vibe | Antigravity CLI |
