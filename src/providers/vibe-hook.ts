@@ -27,6 +27,19 @@ export function spellings(p: string): string[] {
   }
 }
 
+/** The file the system opens for a path, by its name on the disk: a `..` after a link goes up from where the link points. */
+export function openedPath(p: string): string {
+  const rest: string[] = [];
+  for (let at = p; ; at = path.dirname(at)) {
+    try {
+      return path.join(fs.realpathSync.native(at), ...rest.reverse());
+    } catch {
+      if (path.dirname(at) === at) return p;
+      rest.push(path.basename(at));
+    }
+  }
+}
+
 /** Every folder above a path, the root left out. */
 export const foldersAbove = (p: string): string[] => { const up: string[] = []; for (let d = path.dirname(p); d !== path.dirname(d); d = path.dirname(d)) up.push(d); return up; };
 

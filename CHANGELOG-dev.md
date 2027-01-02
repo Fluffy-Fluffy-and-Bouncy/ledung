@@ -9,6 +9,11 @@ together, are in [CHANGELOG.md](CHANGELOG.md). Online: https://projectledung.com
 ([docs/changes/README.md](docs/changes/README.md)); `npm run publish:dev` and `npm run publish:public` fold them in
 here under the version they publish, and push the result to main.
 
+## v9.3 — 2027-01-02 01:16 CET
+- Antigravity sessions also start in projects that keep files from their sessions (path patterns such as `.env`, or another project in lockdown); those files stay unread, and no command leaves Antigravity's sandbox there. (#933)
+- When such a list grows while an Antigravity session runs, no new call runs in it until it starts again. (#933)
+- A long command with Antigravity's API key in it no longer leaves the first part of that key in Ledung's log or in the conversation. (#933)
+
 ## v9.2 — 2027-01-01 02:54 CET
 - A project's session can run Google's Antigravity (Gemini models) on a Mac. It is off by default; the README says how to set it up, starting with Google's terms. (#931)
 - Antigravity doesn't start yet in a project that keeps files from its sessions, such as `.env` files on its sensitive list. (#931)

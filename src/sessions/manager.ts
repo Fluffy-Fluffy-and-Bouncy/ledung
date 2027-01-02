@@ -1742,6 +1742,8 @@ export class SessionManager {
         if (!attaching) throw new UserError(withWarning(`${(e as Error).message} The session was started with it.`, profiles));
       }
     }
+    /** Its project's name now: it can have been given another since the start. */
+    const nameNow = () => this.store.getSession(info.id)?.project ?? project.name;
     return {
       account, profile, pluginsOff: profiles.pluginsOff,
       learnedTools: this.learnedToolsFor(project, info, profiles.learnManagerTools && !helper && !launch.airgap),
@@ -1825,7 +1827,7 @@ export class SessionManager {
       // Codex jobs (issue #573), read at each call so a config change counts at once; never for the Ledung Helper.
       codex: helper ? null : { settings: () => this.codexSettings(), lockedFolders: () => this.lockedFoldersBesides(project.name) },
       vibe: helper ? null : {
-        settings: () => this.config.vibe, lockedFolders: () => this.lockedFoldersBesides(project.name), projectFolder: () => (project.runner === 'local' ? project.path : null), folders: () => ({ own: projectFolders(project), all: this.projectStore.list().flatMap((p) => projectFolders(p.config)) }), shell: () => this.config.windowsShell,
+        settings: () => this.config.vibe, lockedFolders: () => this.lockedFoldersBesides(nameNow()), projectFolder: () => (project.runner === 'local' ? project.path : null), folders: () => ({ own: projectFolders(project), all: this.projectStore.list().flatMap((p) => projectFolders(p.config)) }), shell: () => this.config.windowsShell,
         programs: () => [this.config.claudeExecutable, this.codexSettings().program].filter((p): p is string => !!p && path.isAbsolute(p)),
         // Another project's folder can be inside this one's.
         settingsFiles: () => [...new Set([project, ...this.projectStore.list().map((p) => p.config)].flatMap((p) => this.settingsFilesOf(p)))],
@@ -1833,10 +1835,10 @@ export class SessionManager {
       antigravity: helper ? null : {
         settings: () => this.config.antigravity, blank: <T>(data: T): T => this.agentKeys.blankDeep(data),
         key: async () => this.agentKeys.add(await this.antigravityKeyWith()),
-        keepsFiles: (rules: { pathPatterns?: string[] }) => !!rules.pathPatterns?.length || this.lockedFoldersBesides(project.name).length > 0,
+        keepsFiles: (rules: { pathPatterns?: string[] }) => !!rules.pathPatterns?.length || this.lockedFoldersBesides(nameNow()).length > 0,
         // As they are now, under the project's name now.
         allows: () => {
-          const c = this.projectStore.get(this.store.getSession(info.id)?.project ?? project.name)?.config;
+          const c = this.projectStore.get(nameNow())?.config;
           return c?.runner === 'local' ? { webSearch: c.antigravityWebSearch === true, subagents: c.antigravitySubagents === true } : { webSearch: false, subagents: false };
         },
       },

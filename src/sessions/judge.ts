@@ -97,9 +97,12 @@ export function judgeInputCut(req: Pick<JudgeRequest, 'toolName' | 'input'>): bo
   return JSON.stringify({ tool: req.toolName, input: req.input }, null, 2).length > JUDGE_INPUT_MAX;
 }
 
+/** At most 300 characters, cut between words: half a key would no longer be known as one and taken out (issue #933). */
+const shortened = (s: string) => (s.length <= 300 ? s : `${s.slice(0, Math.max(0, s.lastIndexOf(' ', 300)))} …`);
+
 /** The call in one line, for the log and the transcript. */
 export function judgedCall(toolName: string, input: Record<string, unknown>): string {
-  if (typeof input.command === 'string') return `\`${input.command.replace(/\s+/g, ' ').slice(0, 300)}\``;
-  if (Array.isArray(input.file_paths)) return `${toolName} on ${input.file_paths.join(', ').slice(0, 300)}`;
+  if (typeof input.command === 'string') return `\`${shortened(input.command.replace(/\s+/g, ' '))}\``;
+  if (Array.isArray(input.file_paths)) return `${toolName} on ${shortened(input.file_paths.join(', '))}`;
   return toolName;
 }

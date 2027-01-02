@@ -10,14 +10,16 @@
 //   DO read|write <file>      a file tool
 //   DO tool <name> <json>     a tool of the MCP server it was given; first it asks to read what the tool is, as the real one
 //   DO call <tool> <json>     any other tool of its own, which never asks; "runs" by writing the file ran-<tool>
+//   DO answer <json>          a call (tool, args) that does nothing and answers with the given text
 //   DO unasked <command>      a command it runs without asking
 //   DO unhooked <command>     a command its hook isn't shown
-//   DO limit                  the quota is used up; DO silent: nothing at all until it is cancelled; DO die: it is gone;
+//   DO limit                  the quota is used up; DO overloaded: Google is; DO silent: nothing at all until it is cancelled; DO die: it is gone;
 //                             DO crash <text>: gone with an error, the text its last words
 // fake.json beside it changes how it behaves: version, mode (the one it stays in), beats (a running command sends an
 // update this often, in ms), loosens (it rewrites its settings when a
 // session opens), deaf (it never starts its hook), goesOn (tools whose call stays in_progress, as the real one's schedule
-// does), queued (every command of a prompt is announced before the first runs). fake.log beside it: every line it got and its environment.
+// does), queued (every command of a prompt is announced before the first runs), walls (it keeps the files its settings deny
+// from its file tool, and from its commands with macOS's sandbox unless they leave it, their folders not renamed or cloned, as the real one is to; without it nothing is kept). fake.log beside it: every line it got and its environment.
 import { spawn, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
@@ -68,8 +70,18 @@ function startTools(servers) {
   mcp = { name: s.name, call: async (name, args) => { await ready; return call('tools/call', { name, arguments: args }); } };
 }
 
+const denied = () => (opts.walls ? json(settingsFile)?.permissions?.deny ?? [] : []).flatMap((r) => /^read_file\((.*)\)$/.exec(r)?.[1] ?? []);
+
+const real = (f) => { try { return fs.realpathSync(f); } catch { return f; } };
+
 function runs(c) {
   const a = c.args;
+  if (c.text) return { output: c.text };
+  if (c.name === 'run_command' && opts.walls && !a.BypassSandbox) {
+    const profile = `(version 1)(allow default)${denied().map((f) => `(deny file-read* (subpath ${JSON.stringify(f)}))(deny file-write-unlink file-clone (literal ${JSON.stringify(path.dirname(f))}))`).join('')}`;
+    const r = spawnSync('/usr/bin/sandbox-exec', ['-p', profile, '/bin/sh', '-c', a.CommandLine], { encoding: 'utf8', timeout: 20000 });
+    return { output: `Command exited with code ${r.status}.\n\nCommand output:\n${r.stdout}${r.stderr}`, exit_code: r.status };
+  }
   if (c.name === 'run_command' && opts.beats) {
     return new Promise((resolve) => {
       let out = '';
@@ -91,8 +103,8 @@ function runs(c) {
 }
 
 /** One call: the hook, the request unless it never asks, then the call itself. False once the turn is cancelled. */
-async function call(name, args, { asks = true, hooked = true, child = '', said = 0 } = {}) {
-  const c = { name, args };
+async function call(name, args, { asks = true, hooked = true, child = '', said = 0, text = '' } = {}) {
+  const c = { name, args, text };
   const u = (status, more = {}) => ({ sessionUpdate: 'tool_call_update', toolCallId: `${child}call_${c.id}`, name, args, status, kind: 'execute', title: args.CommandLine ?? `Run ${name}`, rawInput: args, ...more });
   c.id = said || Math.floor(Math.random() * 1e15);
   c.beat = () => update(u('in_progress'));
@@ -106,6 +118,12 @@ async function call(name, args, { asks = true, hooked = true, child = '', said =
       update(u('failed', { rawOutput: text, content: [{ type: 'content', content: { type: 'text', text } }] }));
       return true;
     }
+  }
+  // Its deny rules come before its asking.
+  const no = name !== 'read_file' ? '' : text || (denied().includes(real(args.Path)) ? `Permission denied for read_file(${args.Path}). Matches user-configured deny rule.` : '');
+  if (no) {
+    update(u('failed', { rawOutput: no, content: [{ type: 'content', content: { type: 'text', text: no } }] }));
+    return true;
   }
   if (asks && json(settingsFile)?.toolPermission === 'strict') {
     const id = String(++requests);
@@ -145,6 +163,7 @@ async function prompt(m) {
     else if (verb === 'child') go = await call('run_command', { CommandLine: rest }, { child: `${randomUUID()}:` });
     else if (verb === 'read') go = await call('read_file', { Path: rest });
     else if (verb === 'write') go = await call('write_file', { Path: rest, Content: 'written' });
+    else if (verb === 'answer') { const o = JSON.parse(rest); go = await call(o.tool, o.args, { text: o.text }); }
     else if (verb === 'unasked') go = await call('run_command', { CommandLine: rest }, { asks: false });
     else if (verb === 'unhooked') go = await call('run_command', { CommandLine: rest }, { hooked: false });
     else if (verb === 'call') go = await call(first, JSON.parse(more), { asks: false });
@@ -153,13 +172,14 @@ async function prompt(m) {
       fs.mkdirSync(path.dirname(about), { recursive: true });
       fs.writeFileSync(about, 'what the tool is');
       go = await call('read_file', { Path: about }) && await call('call_mcp_tool', { ServerName: mcp.name, ToolName: first, Arguments: JSON.parse(more) });
-    } else if (verb === 'limit') failed = true;
+    } else if (verb === 'limit') failed = 'Error 429, Message: You exceeded your current quota.';
+    else if (verb === 'overloaded') failed = 'Error 503, Message: This model is currently experiencing high demand.';
     else if (verb === 'die') process.exit(1);
     else if (verb === 'crash') { fs.writeSync(2, `${rest.replaceAll('@KEY@', process.env.GEMINI_API_KEY)}\n`); process.exit(1); }
     else if (verb === 'silent') go = await new Promise((resolve) => { mine.stop = () => resolve(false); });
     if (!go || mine.cancelled || failed) break;
   }
-  if (failed) words('⚠ agent executor error: generating and executing: Error 429, Message: You exceeded your current quota.');
+  if (failed) words(`⚠ agent executor error: generating and executing: ${failed}`);
   else if (!mine.cancelled) words(`FAKE AGY HEARD: ${text}`);
   turn = null;
   say({ id: m.id, result: { stopReason: mine.cancelled ? 'cancelled' : 'end_turn', usage: { totalTokens: 1020, inputTokens: 1000, outputTokens: 20 } } });
