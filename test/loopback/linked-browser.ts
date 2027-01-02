@@ -256,6 +256,14 @@ async function main(): Promise<void> {
     check(local.hits.length === mark, 'nothing of it reached the local server', local.hits.slice(mark).join(', '));
     const typed = await go(`localhost:${local.port}/typed`);
     check(typed.at.endsWith('/typed'), 'typed after that, localhost still opens');
+    // The tab's own check of a redirect, with the request filter in front of it taken away from outside (test review of
+    // #937). The filter does not come back, so this is the last check that needs it.
+    await app.evaluate(({ webContents }: any) => webContents.getAllWebContents().find((w: any) => w.session.storagePath?.includes('browser-')).session.webRequest.onBeforeRequest(null));
+    const before = { local: local.hits.length, asked: site.hits.filter((h) => h.endsWith('/redirect')).length };
+    const alone = await go(`${siteUrl}/redirect`);
+    await page.waitForTimeout(800);
+    if (!alone.problem) alone.problem = await frame().locator('.browser-problem').first().innerText().catch(() => '');
+    check(site.hits.filter((h) => h.endsWith('/redirect')).length > before.asked && /website can't open/.test(alone.problem) && local.hits.length === before.local, 'without the request filter, the tab itself refuses a website\'s redirect to localhost', `${alone.problem} ${local.hits.slice(before.local).join(', ')}`);
 
     console.log('== 5. The proxy, a locked project, and the end ==');
     const proxies = await app.evaluate(async ({ session, webContents }: any) => {

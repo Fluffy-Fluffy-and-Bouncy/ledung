@@ -188,9 +188,11 @@ test('a logged-on tab\'s app gets that computer\'s sessions, and its localhost o
 
   // What its page may show, by that Ledung's own word.
   addProject(pc, 'walled', { lockdown: { level: 'A' } });
-  addProject(pc, 'walled-b', { lockdown: { level: 'B' } });
+  // Level B can't be set on native Windows (test/lockdown-b.test.ts).
+  const levelB = process.platform !== 'win32';
+  if (levelB) addProject(pc, 'walled-b', { lockdown: { level: 'B' } });
   assert.deepEqual(await link.may('shop-s'), { project: 'shop' });
-  for (const s of ['walled-s', 'walled-b-s']) assert.match((await link.may(s) as { refused: string }).refused, /lockdown/, s);
+  for (const s of ['walled-s', ...(levelB ? ['walled-b-s'] : [])]) assert.match((await link.may(s) as { refused: string }).refused, /lockdown/, s);
   assert.match((await link.may('nobody') as { refused: string }).refused, /no such session/);
 
   const local = await localPage(t);
