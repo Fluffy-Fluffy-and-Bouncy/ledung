@@ -184,6 +184,108 @@ read-only browser (*choice 6*).
 - The app reports memory per view (`app.getAppMetrics()` by the view's process id) over its connection. The
   machine panel shows "Browser (desktop app)" with tabs and MB, and each session's resource line includes its tabs.
 
+## In a linked computer's tab (issue #937)
+
+Jan 2, 2027. Martin, 2027-01-02 00:58: "the webbroser doesnt work on computers via the relay, that should be fixed";
+then question #3760 on magto-mini, 01:01: "b — File it and build it now, local test pages too". Written before the code.
+
+Two computers: **this one** runs the desktop app; **the other** is a linked computer whose tab is open in it. The view
+is still this app's own native view. What is new is who may ask for it (the other computer's page and sessions) and
+where its requests go.
+
+### How the app reaches the other computer
+
+```
+ other computer's page, in its frame ──(1) ticket──> app's main process
+ app ──(2) ws 127.0.0.1/desktop-linked, token + name + ticket──> this Ledung
+ this Ledung ──(3) TLS through the relay, link key, /link/browser──> other Ledung
+```
+
+1. The other computer's page, in its frame, asks **its own** Ledung for a ticket (`POST /api/browser-ticket`) and hands
+   it to the app through the preload. The app takes it only from a frame directly under Ledung's own page whose origin
+   is one of the linked computers' (`linked`, #872). The computer's name is that origin's, never what the page says.
+2. The app opens a second connection to its own Ledung, by the rules of `/desktop` (this computer's loopback, no
+   Origin, the token first).
+3. This Ledung checks that the computer is linked and calls it with the link key, as every `/link/*` call goes: TLS that
+   ends at the other Ledung. From there it only carries messages both ways. The relay server is unchanged.
+
+The connection carries JSON text (the commands and answers `/desktop` has) and binary frames for `localhost` streams, in
+the relay tunnel's own format with its back-pressure (`src/remote/mux.ts`).
+
+**What proves it is the paired app:** the link key proves the computer, the ticket proves the tab. The other Ledung gives
+a ticket only to a *computer* device paired in a frame, on its open page (page key), and **logged on**: a device that
+can only look gets none. It is random, kept as a hash, used once, good for 30 seconds, and only with the key of the link
+the device was paired through (one paired by a code made by hand: any linked computer's).
+
+**When it ends:** the other Ledung closes it when the link, the device, its log-on or that page's live connection goes;
+this Ledung when the link goes; the app when the frame goes, and then the tabs close too. A page whose live connection
+only blinked asks for a new ticket, and the tabs stay meanwhile.
+
+### Where the requests go
+
+Each project's partition there has a proxy of the app's own, and everything the view asks for goes through it,
+`localhost` included (`<-loopback>`), WebSockets too; WebRTC may use nothing else. It listens on 127.0.0.1 only, on a
+port the system picks, and takes only requests with a random password Electron gives it. A view loads nothing before the
+proxy is set.
+
+| The address | What happens |
+|---|---|
+| `localhost`, `*.localhost`, `127.*`, `[::1]` over http or ws | Carried to the other Ledung, which checks for itself and connects to its own loopback |
+| The same over https or wss | Refused, with words: the other Ledung could not see what it carries |
+| Either Ledung's public name, or the other Ledung's port on `localhost` | Refused |
+| Any other name or address | This app looks the name up, refuses it when **any** of its addresses is not public, and connects to the address it checked, so a second lookup can't change it |
+
+"Not public" is every private, shared, link-local, loopback, multicast and reserved range, the same inside IPv6
+(mapped, NAT64, 6to4), and the networks either computer is on (each tells its own, for public IPv6 addresses at home).
+Websites are opened from this computer's internet connection, not the other's.
+
+### What the other Ledung checks for itself
+
+For each stream: the link, device, log-on and page are still live; the project exists and has no lockdown; the host is a
+loopback name; the port is not its own. It reads every HTTP request in the stream, never raw bytes, and refuses one
+- whose Host is not that loopback name and port;
+- whose Origin is not itself a `localhost` page's (`null` is refused);
+- that the browser marks cross-site (`Sec-Fetch-Site`), unless its Origin or Referer is a `localhost` page's.
+The browser writes these headers and a page can't. So a website is refused here even if the app's own check failed.
+
+### How it could be misused, and what stops each
+
+| Misuse | What stops it |
+|---|---|
+| A website opened there reaches the other computer's `localhost` (a fetch, a picture, a frame, a form, a link, a redirect, a WebSocket) | The app refuses a loopback request unless the frame asking, and every frame around it, is a `localhost` page; a page's navigation goes by who started it, a redirect by where it came from. Then the other Ledung's header checks |
+| A website reaches a home network, by address or by a name that leads there, also one that changes after the check | The proxy's own lookup, every address checked, and the connection made to the checked address |
+| Anything reaches either Ledung's page or API | Names and ports refused in the app and again in the proxy; the other Ledung refuses its own port on any loopback address; this computer's `localhost` has no route at all |
+| Another program on this computer uses the proxy | The random password; a web page can't send a proxy request |
+| Someone with only the link key (a copied `links.json`) | No ticket: no logged-on tab of theirs |
+| Someone with only a paired, read-only tab | No ticket before it logs on |
+| A stolen or repeated ticket | Once, 30 seconds, and only with that link's key |
+| A linked computer's page draws over this Ledung's page, or drives this computer's own browser | The view is cut to that computer's frame, whose place this Ledung's page gives; each computer has its own tabs, and the app picks them by the frame's origin |
+| A linked computer reads another's sign-ins by claiming its browser id | The partition's hash holds the public name too, which the app takes from the link |
+| A linked computer uses the app to look into this home network | The same proxy rules hold for what its sessions open |
+| A session in a locked project | No tools and no button, as before; and the other Ledung answers the app's question whether the session may browse, and refuses the streams |
+
+What is left: a person logged on to the other computer's tab can already start sessions there, which can reach its
+`localhost`, so this gives them no new power. A program on the other computer that answers on `localhost` to anyone can
+be read by a page the person or a session opens there on purpose, as on that computer itself.
+
+### Which browser a session gets
+
+With no app on its own computer, the linked one. With both, the one where the person last opened a session, so an open
+tab on another computer doesn't take the browser from someone sitting at this one. Reading and screenshots go where the
+session last opened a page. With neither, the tools say both ways to get one.
+
+### Older versions
+
+- **The app, or the Ledung it runs with, is older:** the other computer's page sees the app but not its bridge, and says
+  to update Ledung on the computer the app runs on.
+- **The other Ledung is older:** it doesn't say in `/link/hello` that it has this, and this Ledung's page says above
+  its tab to update it there.
+
+### Limits
+
+`https` on `localhost`; a page in a sandboxed frame without an origin of its own can't reach `localhost`; a name that a
+VPN or a local DNS filter answers with a private address is refused; the system's own proxy settings aren't used.
+
 ## What it replaces or works with
 
 - **Claude in Chrome (the extension):** that drives Simon's own Chrome with his own sign-ins. Ledung's browser never
