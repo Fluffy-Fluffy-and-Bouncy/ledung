@@ -68,6 +68,11 @@ async function tab(mac: Node, pc: Node, framed = true) {
     const r = await nodes.viaTunnel(pc.name, `/api/${route}`, { body: JSON.stringify(body), headers: { cookie, origin: `https://${pc.name}`, 'x-ledung-page': live.key, ...headers } });
     return { status: r.status, json: JSON.parse(r.body) as any };
   };
+  /** One request signed with the tab's passkey. */
+  const signed = async (route: string, body: unknown = {}) => {
+    const challenge = (await api('passkey-challenge', { method: 'POST', path: `/api/${route}`, body: JSON.stringify(body) })).json;
+    return api(route, body, { 'x-ledung-passkey': passkey.header(challenge) });
+  };
   const logOn = async (first = false) => {
     // A frame's first passkey is allowed on that computer's own screen (link-device-allow).
     if (first) {
@@ -75,12 +80,11 @@ async function tab(mac: Node, pc: Node, framed = true) {
       for (const d of (await page('GET', 'devices')).json.devices) await page('POST', `devices/${d.id}/allow-passkey`, {});
     }
     if (first) assert.equal((await api('passkey', { response: passkey.register((await api('passkey-options')).json) })).status, 200);
-    const challenge = (await api('passkey-challenge', { method: 'POST', path: '/api/device-unlock', body: '{}' })).json;
-    const r = await api('device-unlock', {}, { 'x-ledung-passkey': passkey.header(challenge) });
+    const r = await signed('device-unlock');
     assert.equal(r.status, 200, JSON.stringify(r.json));
   };
   return {
-    api, logOn, cookie,
+    api, signed, logOn, cookie,
     ticket: async () => (await api('browser-ticket')).json.ticket as string,
     page: () => live,
     reopen: async () => { live = await open(); },
@@ -148,6 +152,9 @@ const addProject = (node: Node, name: string, extra: Record<string, unknown> = {
   node.manager.addProject({ name, runner: 'local', path: folder, ...extra } as ProjectConfig);
   node.store.createSession({ id: `${name}-s`, project: name, runner: 'local', title: 't', parentId: null, permissionMode: 'default', role: 'session' });
 };
+
+/** Well under the 15 s between an open connection's own checks. */
+const AT_ONCE_MS = 10_000;
 
 let n = 0;
 /** Two linked Ledungs with a logged-on tab, and the app connected. */
@@ -227,6 +234,11 @@ test('only a computer\'s tab, in a frame, logged on and open, gets a ticket', { 
   assert.equal((await framed.api('browser-ticket')).status, 200, 'logged on');
   assert.equal((await framed.api('browser-ticket', {}, { 'x-ledung-page': 'f'.repeat(64) })).status, 403, 'not from its open page');
   assert.equal((await framed.api('browser-ticket', {}, { origin: 'https://evil.example' })).status, 403, 'from another page');
+  // A passkey for this one request is not being logged on: the browser outlives a request.
+  assert.equal((await framed.api('device-logout')).status, 200);
+  const signed = await framed.signed('browser-ticket');
+  assert.equal(signed.status, 403, JSON.stringify(signed.json));
+  assert.equal((await framed.signed('device-name', { name: 'Mac app 2' })).status, 200, 'the same signature lets another change through');
   // A linked computer gives one pairing code in 10 minutes.
   nodes.clock += 11 * 60_000;
   const top = await tab(mac, pc, false);
@@ -303,6 +315,12 @@ test('it ends at once when the tab is logged off, removed or closed, and when th
       const page = await nodes.page(c.pc);
       assert.equal((await page('POST', `links/${(await page('GET', 'links')).json.links[0].id}/remove`, {})).status, 200);
     }],
+    // The other computer can't hear of it, so this one's own end is what counts.
+    ['unlinked here, the other one not reachable', true, async (c) => {
+      nodes.offline(c.pc.name);
+      const page = await nodes.page(c.mac);
+      assert.equal((await page('POST', `links/${(await page('GET', 'links')).json.links[0].id}/remove`, {})).status, 200);
+    }],
     ['unlinked here', true, async (c) => {
       const page = await nodes.page(c.mac);
       assert.equal((await page('POST', `links/${(await page('GET', 'links')).json.links[0].id}/remove`, {})).status, 200);
@@ -312,8 +330,10 @@ test('it ends at once when the tab is logged off, removed or closed, and when th
     const c = await connected();
     const p = await proxyOf(t, c.link, c.mac, c.pc);
     assert.equal((await p.get(`http://localhost:${local.port}/`)).status, 200, `${what}: before`);
+    const at = Date.now();
     await end(c);
     await until(() => c.seen.over !== null, `${what}: the end`);
+    assert.ok(Date.now() - at < AT_ONCE_MS, `${what}: at once, not at the next look round (${Date.now() - at} ms)`);
     assert.equal(c.seen.over, over, `${what}: for good`);
     assert.equal((await p.get(`http://localhost:${local.port}/`)).status, 403, `${what}: localhost after`);
     await until(() => !c.pc.chosen.available(), `${what}: the sessions' browser gone`);
