@@ -11,6 +11,7 @@ import { duplexPair } from 'node:stream';
 import vm from 'node:vm';
 import { DesktopBrowser, NO_BROWSER_ANYWHERE, type AppSocket } from '../src/browser/desktop.ts';
 import { ChosenBrowser, type LinkedBrowser } from '../src/browser/linked.ts';
+import { BROWSER_TOOLS, browserTools } from '../src/sessions/browser-tools.ts';
 import { readTarget, serveLocalhost } from '../src/browser/localhost.ts';
 import { appDir } from '../src/platform/paths.ts';
 import { APP_TOO_OLD, otherTooOld } from '../src/shared/linked-browser.ts';
@@ -18,7 +19,7 @@ import { isLoopbackHost, isPublicAddress, networkList, ownNetworks } from '../sr
 import { WebSocketServer } from 'ws';
 import { LinkedLink } from '../desktop/linked-link.ts';
 import { LinkedProxy, PROXY_USER } from '../desktop/linked-proxy.ts';
-import { HOME_NETWORK, insideFrame, linkedRefusal, LOCAL_HTTPS, localRefusal, navigationRefusal, WEBSITE_TO_LOCAL, type FrameLike, type TwoComputers } from '../desktop/linked-rules.ts';
+import { HOME_NETWORK, insideFrame, linkedRefusal, LOCAL_HTTPS, localRefusal, navigationRefusal, redirectRefusal, RequestOrigins, WEBSITE_TO_LOCAL, type FrameLike, type TwoComputers } from '../desktop/linked-rules.ts';
 import { linkedPartition, projectPartition } from '../desktop/partition.ts';
 import { boxCovered, browserBridge, frameBox } from '../web/src/desktopBrowser.ts';
 import { framedBridge, LinkedConnection } from '../web/src/linkedBrowser.ts';
@@ -105,6 +106,25 @@ test('a page\'s own navigation to localhost goes by who started it', () => {
   assert.equal(navigationRefusal(to, null, []), WEBSITE_TO_LOCAL);
   assert.equal(navigationRefusal(to, null, [LOCAL]), null);
   assert.equal(navigationRefusal('https://example.com/', SITE, [SITE]), null);
+});
+
+test('where a redirect came from is known however many requests a page keeps open', () => {
+  const o = new RequestOrigins();
+  assert.equal(o.asked(1, 'https://example.com/go?x=1'), null, 'a new request');
+  for (let id = 2; id < 20_000; id++) assert.equal(o.asked(id, 'https://example.com/never-answered'), null);
+  const from = o.asked(1, 'http://localhost:3000/anything');
+  assert.equal(from, 'https://example.com');
+  assert.equal(ask(null, 'mainFrame', from), WEBSITE_TO_LOCAL);
+  assert.equal(o.asked(1, 'http://localhost:3000/next'), 'http://localhost:3000', 'the last step counts');
+  o.ended(1);
+  assert.equal(o.asked(1, 'http://localhost:3000/'), null, 'over: forgotten');
+});
+
+test('a page being opened is not redirected from a website to localhost, by a second check of its own', () => {
+  assert.equal(redirectRefusal('https://example.com/go', 'http://localhost:3000/'), WEBSITE_TO_LOCAL);
+  assert.equal(redirectRefusal('', 'http://localhost:3000/'), WEBSITE_TO_LOCAL, 'not known from where');
+  assert.equal(redirectRefusal('http://localhost:3000/a', 'http://127.0.0.1:3000/b'), null);
+  assert.equal(redirectRefusal('http://localhost:3000/a', 'https://example.com/'), null);
 });
 
 test('a linked computer\'s view is moved into its frame and cut to it, never over this Ledung\'s own page', () => {
@@ -409,7 +429,14 @@ test('a session gets the app on its own computer or a linked one: the only one t
 
   assert.equal(chosen.available(), false);
   assert.equal(chosen.missing(), NO_BROWSER_ANYWHERE);
-  assert.match(NO_BROWSER_ANYWHERE, /linked computer/);
+  // As the session gets it, from each of its tools.
+  const tools = browserTools({ backend: chosen, session: 's', project: 'p', own: () => own, refused: () => null });
+  const say = async (name: string) => {
+    const r = await tools.find((x) => x.name === name)!.handler({ url: 'https://example.com/' } as never, {});
+    return { error: r.isError, text: (r.content[0] as { text: string }).text };
+  };
+  for (const name of BROWSER_TOOLS) assert.deepEqual(await say(name), { error: true, text: NO_BROWSER_ANYWHERE }, name);
+  assert.match(NO_BROWSER_ANYWHERE, /no linked computer's app has this computer's tab open and logged on\. .*person/s);
 
   const app = fakeApp('here');
   here.attach(app);
@@ -469,6 +496,18 @@ test('the page connects its browser when logged on, never asks for the passkey b
   c.retry();
   await c.connect();
   assert.equal(attached.length, before + 1, 'the poll leaves a connected one alone');
+  // Logged off while it was open: the app says it is lost, the page says to log on, and once logged on the poll connects.
+  unlockedUntil = null;
+  lost();
+  await c.connect();
+  assert.equal(c.status.kind, 'locked');
+  c.retry();
+  await c.connect();
+  assert.equal(c.status.kind, 'locked', 'still logged off');
+  unlockedUntil = 1;
+  c.retry();
+  await c.connect();
+  assert.equal(c.status.kind, 'connected', 'logged on again');
   why = 'The computers are no longer linked.';
   await c.connect();
   assert.deepEqual(c.status, { kind: 'problem', why });

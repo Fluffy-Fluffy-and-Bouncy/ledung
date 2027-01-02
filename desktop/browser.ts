@@ -12,7 +12,7 @@
 import { app, BrowserWindow, session as sessions, WebContentsView, type NativeImage, type Session, type WebContents, type WebFrameMain } from 'electron';
 import { BROWSER_ID_PATTERN, ledungAddress, MAX_SHOT_WIDTH, normalizeAddress, refusedAddress, type BrowserPage, type OwnAddresses } from '../src/shared/browser.ts';
 import { READ_SCRIPT, READ_WORLD } from './browser-read.ts';
-import type { FrameLike } from './linked-rules.ts';
+import { RequestOrigins, type FrameLike } from './linked-rules.ts';
 import { projectPartition } from './partition.ts';
 
 /** What the page's Browser tab shows above the view: the address bar's state. */
@@ -41,6 +41,8 @@ export interface PlaceRules {
   request(details: { url: string; resourceType: string; frame: FrameLike | null; from: string | null }): string | null;
   /** The same for a page's own navigation, by the frame that started it. */
   navigation(url: string, initiator: FrameLike | null, frames: readonly FrameLike[]): string | null;
+  /** The same for a redirect of a page being opened. */
+  redirect(from: string, url: string): string | null;
   /** The proxy's user and password, when this is the project's proxy. */
   signIn(project: string, port: number): { user: string; password: string } | null;
   /** Why the proxy refused an address, which a failed load doesn't say. */
@@ -166,18 +168,15 @@ export class Browsers {
     const rules = this.rules;
     if (!rules) ses.webRequest.onBeforeRequest((details, callback) => callback({ cancel: ledungAddress(details.url, this.own) }));
     else {
-      // A redirect asks again under the same id: what it came from counts (issue #937).
-      const last = new Map<number, string>();
+      const origins = new RequestOrigins();
       ses.webRequest.onBeforeRequest((details, callback) => {
-        const from = last.get(details.id) ?? null;
-        if (last.size > 2000) last.clear();
-        last.set(details.id, details.url);
+        const from = origins.asked(details.id, details.url);
         const web = /^(https?|wss?):/i.test(details.url);
         const why = web ? rules.refused(details.url) ?? rules.request({ url: details.url, resourceType: details.resourceType, frame: frameLike(details.frame), from }) : null;
         if (why && details.resourceType === 'mainFrame' && details.webContents) this.stop(details.webContents, why);
         callback({ cancel: why !== null });
       });
-      const done = (details: { id: number }) => void last.delete(details.id);
+      const done = (details: { id: number }) => origins.ended(details.id);
       ses.webRequest.onCompleted(done);
       ses.webRequest.onErrorOccurred(done);
       const ready = rules.prepare(ses, project);
@@ -236,6 +235,8 @@ export class Browsers {
     wc.on('will-navigate', (event) => refuse(event, event.url));
     const rules = this.rules;
     if (rules) {
+      // Where the page being opened is so far: its address, then each redirect.
+      let at = '';
       // Who started it, in any frame (issue #937): a website never leads to the computer's localhost.
       wc.on('will-frame-navigate', (event) => {
         const why = rules.navigation(event.url, frameLike(event.initiator), frames(wc));
@@ -252,7 +253,19 @@ export class Browsers {
       // A page's calls (WebRTC) may not go round the proxy.
       wc.setWebRTCIPHandlingPolicy('disable_non_proxied_udp');
       wc.on('did-start-navigation', (details) => {
-        if (details.isMainFrame && !details.isSameDocument) tab.problem = null;
+        if (!details.isMainFrame || details.isSameDocument) return;
+        tab.problem = null;
+        at = details.url;
+      });
+      // A redirect of the page itself, by the tab's own word for where it is coming from: apart from the request filter
+      // above, since a page opened as if typed (window.open) is one the other Ledung can't tell (code review of #937).
+      wc.on('will-redirect', (event) => {
+        if (!event.isMainFrame) return;
+        const why = rules.redirect(at, event.url);
+        at = event.url;
+        if (!why) return;
+        event.preventDefault();
+        this.stop(wc, why);
       });
       // Over http the proxy's refusal is a page that loads: its words are said above it too.
       wc.on('did-navigate', (_event, url) => {

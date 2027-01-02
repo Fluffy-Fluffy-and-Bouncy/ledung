@@ -81,6 +81,32 @@ export function localRefusal(request: { url: string; resourceType: string; frame
 }
 
 /**
+ * Where each request that is still open came from: a redirect asks again under the same id, and a website's must not lead
+ * to localhost. Nothing is ever forgotten while its request is open, however many a page keeps open: a limit here once
+ * let a page push its own redirect out (code review of #937). Only origins are kept, so a long address costs nothing, and
+ * the browser itself limits how many requests a page may have open.
+ */
+export class RequestOrigins {
+  private readonly last = new Map<number, string>();
+
+  /** A request is asked for: the origin it was redirected from, or null for a new one. */
+  asked(id: number, url: string): string | null {
+    const from = this.last.get(id) ?? null;
+    this.last.set(id, URL.canParse(url) ? new URL(url).origin : '');
+    return from;
+  }
+
+  ended(id: number): void {
+    this.last.delete(id);
+  }
+}
+
+/** Why a page being opened may not be redirected on to an address, or null: a website never leads to localhost. */
+export function redirectRefusal(from: string, url: string): string | null {
+  return isLocal(url) && !isLocal(from) ? WEBSITE_TO_LOCAL : null;
+}
+
+/**
  * Why a navigation a page started must not go to the other computer's localhost, or null. `initiator`: the frame that
  * started it; not known: every frame on the page must be a localhost page.
  */

@@ -13,8 +13,10 @@ import path from 'node:path';
 import fs from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { createRequire } from 'node:module';
+import { pathToFileURL } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 import { WebSocketServer } from 'ws';
+import { linkedPartition } from '../../desktop/partition.ts';
 import { check, failed, link, repo, startPair, until } from './linked-pair.ts';
 
 // playwright-core is not a dependency of Ledung: it is given from outside, untyped here (as linked-copy.ts).
@@ -78,6 +80,13 @@ async function webSite(local: () => number) {
         setTimeout(() => { document.title = 'done'; }, 1500);
       </script>`));
     if (req.url === '/navigate') return void res.end(html('Moving', `<script>setTimeout(() => { location.href = '${to}/by-navigation'; }, 300)</script>`));
+    if (req.url?.startsWith('/hang')) return;
+    if (req.url === '/late') return void setTimeout(() => res.writeHead(302, { Location: `${to}/by-flood` }).end(), 4000);
+    if (req.url === '/window') return void res.end(html('Window', `<script>setTimeout(() => window.open('${to}/by-window'), 300)</script>`));
+    if (req.url === '/blank') return void res.end(html('Blank', `<a target="_blank" href="${to}/by-blank">x</a><script>setTimeout(() => document.links[0].click(), 300)</script>`));
+    if (req.url === '/noopener') return void res.end(html('No opener', `<a target="_blank" rel="noopener noreferrer" href="${to}/by-noopener">x</a><script>setTimeout(() => document.links[0].click(), 300)</script>`));
+    // A redirect on its way, opened as if typed, while the page fills whatever remembers it (code review, finding 1).
+    if (req.url === '/flood') return void res.end(html('Flood', `<script>setTimeout(() => { window.open('/late'); for (let i = 0; i < 2300; i++) fetch('/hang?' + i).catch(() => {}); }, 300)</script>`));
     if (req.url === '/form') return void res.end(html('Form', `<form method="post" action="${to}/by-form"><input name="a" value="b"></form><script>setTimeout(() => document.forms[0].submit(), 300)</script>`));
     res.end(html('A website', '<h1>Heron on the web</h1><p>A page from the internet.</p>'));
   });
@@ -88,7 +97,12 @@ async function main(): Promise<void> {
   const loaded = await import(process.env.PLAYWRIGHT!) as any;
   const pw = loaded.default ?? loaded;
   const project = (name: string, extra = {}) => ({ name, runner: 'local', path: path.join(work, `project-${name}`), model: 'haiku', managerModel: 'haiku', permissionMode: 'default', ...extra });
+  // The Ledungs are given a network with public IPv6 addresses the same way, from outside.
+  const net6 = path.join(repo, '.test', 'linked-browser-net.mjs');
+  fs.writeFileSync(net6, "import os from 'node:os';\nconst real = os.networkInterfaces;\nos.networkInterfaces = () => ({ ...real(), test: [{ address: '2a02:aaaa::5', cidr: '2a02:aaaa::5/64', netmask: 'ffff:ffff:ffff:ffff::', mac: '00:00:00:00:00:00', family: 'IPv6', internal: false, scopeid: 0 }] });\n");
+  process.env.NODE_OPTIONS = `--import=${pathToFileURL(net6).href}`;
   const pair = await startPair(work, { mac: [project('Here')], pc: [project('Shop'), project('Walled', { lockdown: { level: 'A' } })] }, { ports: { mac: macPort, pc: pcPort } });
+  delete process.env.NODE_OPTIONS;
   const { mac, pc } = pair.pages;
   const local = await localSite();
   // This computer's own localhost, which nothing in the PC's tab may reach: both are one machine here, so the port tells.
@@ -113,8 +127,12 @@ async function main(): Promise<void> {
       const dns = process.getBuiltinModule('node:dns');
       const net = process.getBuiltinModule('node:net');
       const lookup = dns.promises.lookup;
-      const names: Record<string, string[]> = { 'site.example.test': [o.ip], 'home.example.test': ['192.168.77.1'], 'both.example.test': [o.ip, '10.9.8.7'], 'self.example.test': ['127.0.0.1'] };
-      (dns.promises as any).lookup = async (host: string, opts: any) => (names[host] ? names[host].map((address) => ({ address, family: 4 })) : (lookup as any)(host, opts));
+      const names: Record<string, string[]> = { 'site.example.test': [o.ip], 'home.example.test': ['192.168.77.1'], 'both.example.test': [o.ip, '10.9.8.7'], 'self.example.test': ['127.0.0.1'], 'pcs-v6.example.test': ['2a02:aaaa::77'], 'macs-v6.example.test': ['2a01:bbbb::77'] };
+      // A home network with public IPv6 addresses, as many have; this computer may have none.
+      const os = process.getBuiltinModule('node:os');
+      const real = os.networkInterfaces;
+      (os as any).networkInterfaces = () => ({ ...real(), test: [{ address: '2a01:bbbb::5', cidr: '2a01:bbbb::5/64', family: 'IPv6', internal: false }] });
+      (dns.promises as any).lookup = async (host: string, opts: any) => (names[host] ? names[host].map((address) => ({ address, family: address.includes(':') ? 6 : 4 })) : (lookup as any)(host, opts));
       const connect = net.connect;
       (net as any).connect = (to: any, ...rest: any[]) => (to?.host === o.ip ? connect({ host: '127.0.0.1', port: to.port }) : (connect as any)(to, ...rest));
     }, { ip: SITE_IP, port: site.port });
@@ -200,6 +218,8 @@ async function main(): Promise<void> {
       ['the same over https', 'https://home.example.test/', /home network/],
       ['a name with a public and a home address', 'http://both.example.test/', /home network/],
       ['a name that leads to this computer', `http://self.example.test:${macPort}/`, /home network/],
+      ['a public IPv6 address on the PC\'s own network', 'http://pcs-v6.example.test/', /home network/],
+      ['a public IPv6 address on the Mac\'s own network', 'http://macs-v6.example.test/', /home network/],
       ['a website that redirects home', `${siteUrl}/to-home`, /home network/],
       ['the PC\'s own Ledung by its port', `http://localhost:${pcPort}/`, /Ledung's own page/],
       ['the PC\'s own Ledung by address', `http://127.0.0.1:${pcPort}/api/state`, /Ledung's own page/],
@@ -221,9 +241,14 @@ async function main(): Promise<void> {
       return w ? w.executeJavaScript('document.getElementById("out").textContent') : 'not open';
     });
     check(['fetch', 'nocors', 'redirect', 'ws'].every((k) => out.includes(`${k} blocked`)) && !out.includes('REACHED'), 'each of the page\'s own tries is blocked', out);
-    for (const how of ['navigate', 'form', 'redirect']) {
+    for (const how of ['navigate', 'form', 'redirect', 'window', 'blank', 'noopener', 'flood']) {
       const r = await go(`${siteUrl}/${how}`);
-      await page.waitForTimeout(800);
+      if (how === 'flood') {
+        await until(() => site.hits.some((h) => h.endsWith('/late')) || null, 'the late redirect to be asked for', 10_000);
+        await page.waitForTimeout(6000);
+        r.problem = await frame().locator('.browser-problem').first().innerText().catch(() => '');
+      } else await page.waitForTimeout(800);
+      if (!r.problem) r.problem = await frame().locator('.browser-problem').first().innerText().catch(() => '');
       // The browser's own error page keeps the address it did not open, so the page's origin tells.
       const origin = await app.evaluate(({ webContents }: any) => webContents.getAllWebContents().find((w: any) => w.session.storagePath?.includes('browser-')).mainFrame.origin);
       check(!origin.includes('localhost') && /website can't open/.test(r.problem), `a website's ${how} doesn't open localhost`, `${r.problem} origin ${origin}`);
@@ -240,6 +265,11 @@ async function main(): Promise<void> {
     const proxyPort = Number(/127\.0\.0\.1:(\d+)/.exec(proxies)?.[1]);
     const stranger = await new Promise<number>((resolve, reject) => http.get({ host: '127.0.0.1', port: proxyPort, path: `http://localhost:${local.port}/stranger`, headers: { Host: `localhost:${local.port}` } }, (r) => { r.resume(); resolve(r.statusCode!); }).on('error', reject));
     check(stranger === 407, 'another program can\'t use the app\'s proxy', String(stranger));
+    const ids = new DatabaseSync(path.join(pc.data, 'ledung.db'), { readOnly: true });
+    const ledungId = (ids.prepare("SELECT value FROM meta WHERE key = 'browser-id'").get() as { value: string }).value;
+    ids.close();
+    const stored = await app.evaluate(({ webContents }: any) => webContents.getAllWebContents().find((w: any) => w.session.storagePath?.includes('browser-')).session.storagePath);
+    check(path.basename(stored) === linkedPartition('pc.l.test', ledungId, 'Shop').replace('persist:', ''), 'sign-ins are kept under the PC\'s own name and project', path.basename(stored));
     const walled = await pc.api('POST', 'sessions', { project: 'Walled', text: 'Reply with the single word "ready" and stop.' });
     if (walled.json?.id) {
       sessions.push(walled.json.id);
@@ -247,6 +277,8 @@ async function main(): Promise<void> {
       check(await frame().getByRole('button', { name: 'Browser', exact: true }).count() === 0, 'a locked project shows no Browser button');
     } else check(false, 'a session in the locked project started', JSON.stringify(walled.json));
     await show(session);
+    // The panel opens by itself only soon after a session browsed.
+    if (!(await frame().locator('.browser-box').count())) await frame().getByRole('button', { name: 'Browser', exact: true }).click();
     const rtc = await app.evaluate(({ webContents }: any) => webContents.getAllWebContents().find((w: any) => w.session.storagePath?.includes('browser-')).getWebRTCIPHandlingPolicy());
     check(rtc === 'disable_non_proxied_udp', "a page's calls can't go round the proxy", rtc);
     await page.waitForTimeout(1000);
@@ -268,6 +300,22 @@ async function main(): Promise<void> {
     await page.locator('nav.ctabs button.ctab').first().click();
     await page.waitForTimeout(1000);
     await snap(app, 'own-tab');
+    console.log('== 6. Log out and on again in the tab ==');
+    await page.locator('nav.ctabs a.ctab').first().click();
+    await frame().evaluate(() => { location.hash = '#/settings/remote'; });
+    await frame().getByRole('button', { name: 'Log out' }).first().click({ timeout: 10_000 });
+    await until(async () => (await views()).length === 0 || null, 'the tabs to close at the log-off', 10_000);
+    await show(session);
+    if (!(await frame().locator('.browser-tab').count())) await frame().getByRole('button', { name: 'Browser', exact: true }).click();
+    await frame().getByText('Log on to this computer to use its browser.').waitFor({ timeout: 10_000 });
+    check(await frame().locator('.browser-problem').getByRole('button', { name: 'Log on' }).isVisible(), 'logged off: the tabs close, and the Browser tab says to log on, with its button');
+    await snap(app, 'logged-off');
+    const again = new DatabaseSync(path.join(pc.data, 'ledung.db'));
+    again.prepare("UPDATE devices SET logged_on_at = ? WHERE kind = 'computer'").run(Date.now());
+    again.close();
+    await frame().getByText('Log on to this computer to use its browser.').waitFor({ state: 'detached', timeout: 30_000 });
+    const back = await go(`localhost:${local.port}/again`);
+    check(back.at.endsWith('/again') && !back.problem, 'logged on again: the browser works without a reload', JSON.stringify(back));
     // The browser of the app's own computer, as before: its own localhost straight from here, never its own Ledung.
     const own = await page.evaluate(async (o: { url: string; ledung: string }) => {
       const b = (window as any).ledungDesktop.browser;

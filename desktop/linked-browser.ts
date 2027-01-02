@@ -10,7 +10,7 @@ import { Browsers, type PlaceRules, type Rect, type TabState } from './browser.t
 import { runCommand } from './browser-link.ts';
 import { LinkedLink } from './linked-link.ts';
 import { LinkedProxy, PROXY_USER } from './linked-proxy.ts';
-import { insideFrame, linkedRefusal, localRefusal, navigationRefusal, type TwoComputers } from './linked-rules.ts';
+import { insideFrame, linkedRefusal, localRefusal, navigationRefusal, redirectRefusal, type TwoComputers } from './linked-rules.ts';
 import { linkedPartition } from './partition.ts';
 
 export const LINKED_MESSAGE = 'ledung-linked-browser';
@@ -178,7 +178,11 @@ export class LinkedBrowsers {
       onClose: (over) => {
         if (computer.link !== link) return;
         computer.link = null;
-        if (over) return this.end(computer);
+        if (over) {
+          // Said first: its page then shows why (logged off), and connects again once it may.
+          for (const f of computer.frames) this.send(f, LINKED_LOST_MESSAGE, null);
+          return this.end(computer);
+        }
         computer.lost ??= setTimeout(() => this.end(computer), LOST_MS);
         for (const f of computer.frames) this.send(f, LINKED_LOST_MESSAGE, null);
       },
@@ -223,6 +227,7 @@ export class LinkedBrowsers {
       refused: (url) => linkedRefusal(url, two()),
       request: localRefusal,
       navigation: navigationRefusal,
+      redirect: redirectRefusal,
       signIn: (project, port) => {
         const proxy = computer.proxies.get(project);
         return proxy && proxy.port === port ? { user: PROXY_USER, password: proxy.password } : null;

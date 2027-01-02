@@ -38,7 +38,6 @@ function LiveBrowser(props: { session: SessionInfo; bridge: BrowserBridge; activ
   useEffect(() => {
     let live = true;
     setState(null);
-    void bridge.state(session.id).then((s) => live && setState(s));
     const off = bridge.onState((s) => {
       if (s.session === session.id) setState(s);
     });
@@ -47,6 +46,15 @@ function LiveBrowser(props: { session: SessionInfo; bridge: BrowserBridge; activ
       off();
     };
   }, [bridge, session.id]);
+
+  // Asked when shown, and again when a linked computer's connection changes: a log-off closed its tabs (issue #937).
+  useEffect(() => {
+    let live = true;
+    void bridge.state(session.id).then((s) => live && setState(s));
+    return () => {
+      live = false;
+    };
+  }, [bridge, session.id, link.kind]);
 
   useEffect(() => {
     if (!editing) setAddress(addressText(state));

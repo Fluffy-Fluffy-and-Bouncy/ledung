@@ -248,13 +248,15 @@ loopback name; the port is not its own. It reads every HTTP request in the strea
 - that the browser marks cross-site (`Sec-Fetch-Site`), unless its Origin or Referer is a `localhost` page's.
 The browser writes these headers and a page can't. So a website is refused here even if the app's own check failed, with
 one exception: a website opened by hand that redirects to `localhost`, or opens it as a new window, looks like a typed
-address here. Only the app's rules stop those two.
+address here. Only the app's rules stop those two, so a redirect of a page being opened is checked twice there, each by
+a memory of its own: for the request, kept for as long as it is open and never cleared to save room (a page could
+otherwise push its own redirect out by keeping many requests open), and for the tab.
 
 ### How it could be misused, and what stops each
 
 | Misuse | What stops it |
 |---|---|
-| A website opened there reaches the other computer's `localhost` (a fetch, a picture, a frame, a form, a link, a redirect, a WebSocket) | The app refuses a loopback request unless the frame asking, and every frame around it, is a `localhost` page; a page's navigation goes by who started it, a redirect by where it came from. Then the other Ledung's header checks |
+| A website opened there reaches the other computer's `localhost` (a fetch, a picture, a frame, a form, a link, a redirect, a WebSocket) | The app refuses a loopback request unless the frame asking, and every frame around it, is a `localhost` page; a page's navigation and a new window go by who started it, a redirect by where it came from, however many requests the page keeps open. Then the other Ledung's header checks, which can't tell a new window or a redirect of a typed address |
 | A website reaches a home network, by address or by a name that leads there, also one that changes after the check | The proxy's own lookup, every address checked, and the connection made to the checked address |
 | Anything reaches either Ledung's page or API | Names and ports refused in the app and again in the proxy; the other Ledung refuses its own port on any loopback address; this computer's `localhost` has no route at all |
 | Another program on this computer uses the proxy | The random password; a web page can't send a proxy request |
