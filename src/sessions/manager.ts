@@ -23,7 +23,8 @@ import { remoteControlName } from './remote-control.ts';
 import { loosensGate } from '../projects/gate.ts';
 import { bangRefusal } from './bang.ts';
 import { matchSensitive } from './sensitive.ts';
-import type { DesktopBrowser } from '../browser/desktop.ts';
+import type { BrowserBackend } from '../browser/desktop.ts';
+import type { OwnAddresses } from '../shared/browser.ts';
 import { AIRGAP_PROFILE, isLocked, levelProblem, lockdownOf, opensUp, othersSettings, overlapProblem, projectFolders, within } from '../projects/lockdown.ts';
 import { LATER_SUGGESTIONS, withLaterBatch, withSuggestions } from '../shared/sensitive-suggestions.ts';
 import { isNameColour, parseNameColour } from '../shared/name-colours.ts';
@@ -269,6 +270,10 @@ const WORKFLOWS_FRESH_MS = 3000;
 /** The audio a linked computer streams (issue #159) as a player plays it (issue #576). */
 const LINKED_AUDIO_TYPE = { wav: 'audio/wav', mp3: 'audio/mpeg', flac: 'audio/flac', ogg: 'audio/ogg', m4a: 'audio/mp4' } as const;
 
+/** The browser sessions' tools use (src/main.ts), and Ledung's own addresses, which it never opens. */
+export type SessionBrowser = BrowserBackend & { ownAddresses(): OwnAddresses };
+const NO_BROWSER_LOCKED = 'This project is in lockdown, which has no browser.';
+
 export class SessionManager {
   private readonly live = new Map<string, Session>();
   /** Replaced when the config file changes (issue #353), so it is read when needed, never copied at start. */
@@ -359,7 +364,7 @@ export class SessionManager {
   /** Images sent with the person's messages (issue #128); null: none in this Ledung (tests that don't attach them). */
   private chatImages: ChatImages | null = null;
   /** The desktop app's browser (issue #749), once main.ts gives it. */
-  private desktopBrowser: DesktopBrowser | null = null;
+  private desktopBrowser: SessionBrowser | null = null;
   /** The one pull request poll for every live session (issue #252). */
   private readonly pullRequests: PullRequestPoller;
 
@@ -771,8 +776,27 @@ export class SessionManager {
   // --- Images in the message box (issue #128) --------------------------------------------------------
 
   /** The browser in the desktop app (issue #749), given by src/main.ts; none: sessions get no browser tools. */
-  attachBrowser(browser: DesktopBrowser): void {
+  attachBrowser(browser: SessionBrowser): void {
     this.desktopBrowser = browser;
+  }
+
+  /**
+   * Whether a session may have the browser, asked by a linked computer's app before it shows one (issue #937): its
+   * project, or why not. The page shows no Browser tab for these and the session gets no tools; this check depends on
+   * neither.
+   */
+  mayBrowse(sessionId: string): { project: string } | { refused: string } {
+    const info = this.store.getSession(sessionId);
+    const refused = info ? this.browserProblem(info.project) : 'There is no such session.';
+    return refused !== null ? { refused } : { project: info!.project };
+  }
+
+  /** Why a project's sessions have no browser now, or null (issue #937). Chats are never locked. */
+  browserProblem(projectName: string): string | null {
+    if (projectName === HELPER) return 'The Ledung Helper has no browser.';
+    if (projectName === CHATS) return null;
+    const config = this.projectStore.get(projectName)?.config;
+    return config && !isLocked(config) ? null : NO_BROWSER_LOCKED;
   }
 
   /** Where pasted, dropped and picked images are kept: the data folder's "chat-images" (src/main.ts), a temp folder in tests. */
@@ -1825,13 +1849,13 @@ export class SessionManager {
   }
 
   /** The browser tools' handlers for a session, its lockdown read at each call (issue #749). */
-  private browserFor(id: string, projectName: string, backend: DesktopBrowser): NonNullable<SessionOptions['browser']> {
+  private browserFor(id: string, projectName: string, backend: SessionBrowser): NonNullable<SessionOptions['browser']> {
     return {
       backend, project: projectName, own: () => backend.ownAddresses(),
       refused: () => {
         const info = this.store.getSession(id);
         const now = info ? this.configOrNull(info) : null;
-        return now && !isLocked(now) ? null : 'This project is in lockdown, which has no browser.';
+        return now && !isLocked(now) ? null : NO_BROWSER_LOCKED;
       },
     };
   }

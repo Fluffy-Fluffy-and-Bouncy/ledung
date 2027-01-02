@@ -18,6 +18,7 @@ import fs from 'node:fs';
 import { dataDir, DEFAULT_PORT, findRunning, profileDir } from './attach.ts';
 import { Browsers, type Rect } from './browser.ts';
 import { BrowserLink } from './browser-link.ts';
+import { LINKED_MESSAGE, LinkedBrowsers } from './linked-browser.ts';
 import { CONTEXT_LABELS, contextItems, type ContextItem } from './context-menu.ts';
 import { writeAtOnce } from './cookies.ts';
 import { dockIconLayout, padBitmap } from './dock-icon.ts';
@@ -114,6 +115,8 @@ export const BROWSER_PLACE_MESSAGE = 'ledung-browser:place';
 export const BROWSER_GO_MESSAGE = 'ledung-browser:go';
 export const BROWSER_STATE_MESSAGE = 'ledung-browser:state';
 export const BROWSER_STILL_MESSAGE = 'ledung-browser:still';
+/** Where Ledung's page has a linked computer's frame (#937). */
+export const BROWSER_FRAME_MESSAGE = 'ledung-browser:frame';
 /**
  * The sessions' browser tabs (#749): each tab's changes go to every window's page, which shows the one its Browser tab
  * is about. Ledung's own addresses come from the core when the link connects; until then its port at least.
@@ -122,7 +125,12 @@ const browsers = new Browsers({ port: DEFAULT_PORT, lanNames: [], publicName: nu
   for (const w of openWindows()) if (ownOrigin !== null && sameOrigin(w.webContents.getURL())) w.webContents.send(BROWSER_STATE_MESSAGE, state);
 });
 /** The browser's connection to the attached Ledung (#749). */
-const browserLink = new BrowserLink(browsers, (origins) => { linkedPages = origins; });
+const browserLink = new BrowserLink(browsers, (origins) => {
+  linkedPages = origins;
+  linkedBrowsers.setLinked(origins);
+}, (own) => linkedBrowsers.setHere(own));
+/** The browsers in linked computers' tabs (#937). */
+const linkedBrowsers = new LinkedBrowsers(BROWSER_STATE_MESSAGE);
 /** The windows still open: one being destroyed is in the list until its `closed`. */
 const openWindows = (): BrowserWindow[] => windows.all().filter((w) => !w.isDestroyed());
 /** The app's window that is `w`, if `w` is one: the menu hands its items the focused window as a BaseWindow. */
@@ -257,6 +265,7 @@ async function attach(failed?: string): Promise<void> {
     ownOrigin = origin;
     // The browser's own connection (#749): its port refused at once, the rest of Ledung's addresses when it answers.
     browsers.setOwn({ port: found.port, lanNames: [], publicName: null });
+    linkedBrowsers.setTarget(found.port, found.token);
     browserLink.connect(found.port, found.token);
     // Every window: a window opened while this ran is in the list by now, and shows the page too; taken here, it
     // needs no second load when this ends (self-check round 2, point 1).
@@ -815,6 +824,9 @@ function createWindow(bounds?: { x: number; y: number; width: number; height: nu
       // A made app's page also gets `ledungDesktop.restartForUpdate()` (#408); the preload reads this.
       additionalArguments: made ? [MADE_APP_ARG] : [],
       nodeIntegration: false,
+      // The preload in frames too, with no Node there either: a linked computer's page gets its own computer's browser
+      // from it and nothing else (#937, preload.cjs), and askingFrame says which frames may use it.
+      nodeIntegrationInSubFrames: true,
       // A hidden window keeps its timers at full speed, so notifications come on time (Windows spike: one 13–14 ms
       // after a prompt, 400 s hidden). The page also stays "visible" then, so its polls keep running (#359).
       backgroundThrottling: false,
@@ -894,12 +906,20 @@ function createWindow(bounds?: { x: number; y: number; width: number; height: nu
   });
   w.on('closed', () => windows.remove(w));
   // A hidden window draws nothing, so a browser view in it could give no screenshot: it is parked meanwhile (#749).
-  w.on('hide', () => browsers.windowShown(w));
-  w.on('show', () => browsers.windowShown(w));
-  w.on('closed', () => browsers.windowGone(w));
+  const shown = () => {
+    browsers.windowShown(w);
+    linkedBrowsers.windowShown(w);
+  };
+  const gone = () => {
+    browsers.windowGone(w);
+    linkedBrowsers.windowGone(w);
+  };
+  w.on('hide', shown);
+  w.on('show', shown);
+  w.on('closed', gone);
   // A new page in the window (a reload) has no Browser tab until it says so again.
   contents.on('did-start-navigation', (details) => {
-    if (details.isMainFrame && !details.isSameDocument) browsers.windowGone(w);
+    if (details.isMainFrame && !details.isSameDocument) gone();
   });
   // Out of sight the app may next be quit or killed unseen: its cookies go to disk first (issue #663, fix C).
   w.on('hide', writeCookies);
@@ -926,6 +946,17 @@ function askingWindow(event: Pick<IpcMainEvent, 'sender' | 'senderFrame'>): Brow
   const w = BrowserWindow.fromWebContents(event.sender);
   if (!w || w.isDestroyed() || !windows.has(w) || event.sender !== w.webContents || !frame || frame.parent !== null || !sameOrigin(frame.url)) return null;
   return w;
+}
+
+/**
+ * The window and frame a linked computer's page asked from (#937): a frame directly under Ledung's own page, in a window
+ * of the app. Which computer it is, if any, LinkedBrowsers reads from the frame's origin.
+ */
+function askingFrame(event: Pick<IpcMainEvent, 'sender' | 'senderFrame'>): { window: BrowserWindow; frame: WebFrameMain } | null {
+  const frame = event.senderFrame;
+  const w = BrowserWindow.fromWebContents(event.sender);
+  if (!w || w.isDestroyed() || !windows.has(w) || event.sender !== w.webContents || !frame || !frame.parent || frame.parent.parent !== null || !sameOrigin(frame.parent.url)) return null;
+  return { window: w, frame };
 }
 
 /** The page's box for a browser view, as numbers in reason, or null (#749). */
@@ -1001,6 +1032,15 @@ if (shortcutFile) {
   });
   ipcMain.handle(BROWSER_STATE_MESSAGE, (event, sessionId: unknown) => (askingWindow(event) && typeof sessionId === 'string' ? browsers.state(sessionId) : null));
   ipcMain.handle(BROWSER_STILL_MESSAGE, (event, sessionId: unknown) => (askingWindow(event) && typeof sessionId === 'string' ? browsers.still(sessionId) : null));
+  ipcMain.on(BROWSER_FRAME_MESSAGE, (event, origin: unknown, rect: unknown) => {
+    const w = askingWindow(event);
+    if (w && typeof origin === 'string') linkedBrowsers.frameBox(w, origin, placeRect(rect));
+  });
+  // A linked computer's page, for that computer's browser only (#937).
+  ipcMain.handle(LINKED_MESSAGE, (event, what: unknown, ...args: unknown[]) => {
+    const from = askingFrame(event);
+    return from ? linkedBrowsers.message(from.window, from.frame, what, args, placeRect) : 'Not allowed.';
+  });
   // The find bar's text, steps and close (#445).
   ipcMain.on(FIND_QUERY_MESSAGE, (event, text: unknown) => {
     const w = findBarWindow(event);
@@ -1019,6 +1059,7 @@ if (shortcutFile) {
     quitting = true;
     // The browser's tabs close with the app (#749); a window closing now must not park a view in a new window.
     browsers.quit();
+    linkedBrowsers.quit();
     // Quitting: the cookies to disk now (issue #663, fix C), in case the end that follows doesn't wait for the batch.
     writeCookies();
   });

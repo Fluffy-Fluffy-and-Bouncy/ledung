@@ -11,6 +11,8 @@ import { type Duplex, duplexPair } from 'node:stream';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { WebSocketServer, type WebSocket } from 'ws';
 import type { DesktopBrowser } from '../browser/desktop.ts';
+import type { ChosenBrowser, FramedPage, LinkedBrowser } from '../browser/linked.ts';
+import { CLOSE_REFUSED, DESKTOP_LINKED_PATH, LINK_BROWSER_PATH, PAGE_GONE, TICKET_PATTERN, type LinkedHello } from '../shared/linked-browser.ts';
 import { DESKTOP_PATH, type DesktopHello, type OwnAddresses } from '../shared/browser.ts';
 import { appDir, PACKAGED, runningBuild, runningVersion } from '../platform/paths.ts';
 import { listenAddresses } from '../platform/port-claim.ts';
@@ -267,6 +269,9 @@ export interface ServerOptions {
   lanOpen?: boolean;
   /** The desktop app's browser (issue #749): the app connects to it on DESKTOP_PATH. None: that path is refused. */
   desktopBrowser?: DesktopBrowser;
+  /** The browser in this computer's tab in a linked computer's app, and which one a session gets (issue #937). */
+  linkedBrowser?: LinkedBrowser;
+  chosenBrowser?: ChosenBrowser;
   /** Usage figures (step 5). */
   usage?: UsageQueries;
   /** Settings' Update Ledung (#100). */
@@ -349,6 +354,8 @@ export class LedungServer {
   private readonly wss = new WebSocketServer({ noServer: true, maxPayload: 64 * 1024 });
   /** The desktop app's connection (issue #749): its answers carry screenshots, so they may be larger than the page's. */
   private readonly desktopWss = new WebSocketServer({ noServer: true, maxPayload: 32 * 1024 * 1024 });
+  /** The app's connections this Ledung carries to linked computers (issue #937), by link, to end with it. */
+  private readonly carried = new Map<WebSocket, string>();
   private readonly clients = new Set<WebSocket>();
   /**
    * Each live connection's page key (#104): only Ledung's open page has one; see requirePage. With the
@@ -502,7 +509,7 @@ export class LedungServer {
         dir: this.tunnelTls.dir, publicName, connect: this.opts.linkConnect, now: this.opts.now, port: this.opts.port,
         nameFor: (name) => this.computers().find((c) => c.id === name)?.name ?? null,
         onChange: () => this.computersChanged(),
-        relayCap: (sending) => this.relayCap(sending),
+        relayCap: (sending) => this.relayCap(sending), browser: !!this.opts.linkedBrowser,
       }) : null;
       this.opts.manager.setLinked(this.linked);
       if (this.servers.length) this.linked?.helloAll();
@@ -511,6 +518,8 @@ export class LedungServer {
     // The browser refuses the new public name too (issue #749).
     if (changed) this.opts.desktopBrowser?.setOwn(this.ownAddresses());
     this.opts.desktopBrowser?.setLinked(this.linkedPages());
+    this.opts.linkedBrowser?.ownChanged();
+    this.checkBrowsers();
     if (changed) {
       this.passkeys = publicName ? new Passkeys(this.devices, publicName, this.opts.now, this.frames.ancestors) : null;
       this.guard.setRemote(publicName ? { publicName, device: (cookie) => this.devices.byCookie(cookie) } : null);
@@ -556,6 +565,7 @@ export class LedungServer {
     this.frames = computerFrames(this.knownComputers(), this.publicName ?? undefined);
     this.passkeys?.setFramers(this.frames.ancestors);
     this.opts.desktopBrowser?.setLinked(this.linkedPages());
+    this.checkBrowsers();
     this.devices.closeCodeUnlessLinked(new Set((this.linked?.list() ?? []).map((l) => l.id)));
     // A removed link takes its pairing cards with it (issue #412), on either side's unlinking.
     this.pruneLinkPairings();
@@ -581,6 +591,20 @@ export class LedungServer {
       if (url.pathname === DESKTOP_PATH) {
         if (!this.desktopAllowed(req)) return refuse('403 Forbidden');
         this.desktopWss.handleUpgrade(req, socket, head, (ws) => this.onDesktop(ws));
+        return;
+      }
+      if (url.pathname === DESKTOP_LINKED_PATH) {
+        if (!this.desktopAllowed(req) || !this.linked) return refuse('403 Forbidden');
+        this.desktopWss.handleUpgrade(req, socket, head, (ws) => this.onDesktopLinked(ws));
+        return;
+      }
+      if (url.pathname === LINK_BROWSER_PATH) {
+        // As every /link/ route: only through the tunnel, over TLS that ended here, with a linked computer's key.
+        const browser = this.opts.linkedBrowser;
+        const caller = browser && this.guard.isPublic(req) && (req.socket as tls.TLSSocket).encrypted ? this.linked?.byKey(req.headers.authorization) : null;
+        if (!browser || !caller || req.headers.origin !== undefined) return refuse('403 Forbidden');
+        this.tunnelSenders.get(req.socket)?.(caller.publicName);
+        this.desktopWss.handleUpgrade(req, socket, head, (ws) => browser.accept(ws, caller));
         return;
       }
       if (url.pathname !== '/ws' || !this.guard.hostAllowed(req) || !this.guard.originAllowed(req) || !this.guard.mayUse(req)) return refuse('403 Forbidden');
@@ -629,6 +653,60 @@ export class LedungServer {
       browser.attach(ws);
     });
     ws.on('error', () => {});
+  }
+
+  /**
+   * The app asks for the browser in a linked computer's tab (issue #937, docs/steps/browser-panel.md): the token as on
+   * onDesktop, the computer and the ticket its page gave. This Ledung calls that computer with the link key and then
+   * only carries the messages, both ways, holding one side while the other is behind.
+   */
+  private onDesktopLinked(app: WebSocket): void {
+    const timer = setTimeout(() => app.close(4401, 'No sign-in.'), 5000);
+    app.on('error', () => {});
+    app.once('close', () => clearTimeout(timer));
+    app.once('message', (data) => {
+      clearTimeout(timer);
+      let hello: Partial<LinkedHello> = {};
+      try {
+        hello = JSON.parse(String(data)) as Partial<LinkedHello>;
+      } catch {
+        // Not JSON: refused below.
+      }
+      if (hello?.type !== 'hello' || typeof hello.token !== 'string' || !this.guard.tokenMatches(hello.token)) return app.close(4401, 'Wrong sign-in.');
+      const link = this.linked?.list().find((l) => l.publicName.toLowerCase() === hello.to);
+      if (!link || typeof hello.ticket !== 'string' || !TICKET_PATTERN.test(hello.ticket)) return app.close(CLOSE_REFUSED, 'That computer is not linked with this one.');
+      const far = this.linked!.openSocket(link.id, LINK_BROWSER_PATH);
+      if (!far) return app.close(CLOSE_REFUSED, 'That computer is not linked with this one.');
+      this.carried.set(app, link.id);
+      app.pause();
+      far.once('open', () => {
+        far.send(JSON.stringify({ type: 'ticket', ticket: hello.ticket }));
+        app.resume();
+      });
+      carry(app, far);
+      carry(far, app);
+      far.on('error', () => app.terminate());
+      app.once('close', () => this.carried.delete(app));
+    });
+  }
+
+  /**
+   * The browser in a linked computer's tab ends with what allowed it (issue #937): here the link the app's connection
+   * goes over, there the link, the device, its log-on or its page.
+   */
+  private checkBrowsers(): void {
+    const links = new Set((this.linked?.list() ?? []).map((l) => l.id));
+    for (const [app, link] of this.carried) if (!links.has(link)) app.close(CLOSE_REFUSED, 'That computer is no longer linked with this one.');
+    this.opts.linkedBrowser?.check();
+  }
+
+  /** Why a framed page's app may not have this computer's browser now, or null (issue #937); asked at each stream too. */
+  browserProblem(page: FramedPage, linkId: string): string | null {
+    const device = this.devices.get(page.device);
+    if (!device || device.kind !== 'computer' || !device.partitioned) return 'This tab is no longer paired.';
+    if (!this.linked?.list().some((l) => l.id === linkId)) return 'The computers are no longer linked.';
+    if (!this.passkeys || this.passkeys.unlockedUntil(device.id) === null) return 'This tab is logged off.';
+    return this.pageKeys.get(page.page as WebSocket)?.device === device.id ? null : PAGE_GONE;
   }
 
   /** Ledung's own addresses, which the browser never opens (issue #749). */
@@ -830,6 +908,7 @@ export class LedungServer {
     // The desktop app keeps its connection and never closes it itself, and an open upgraded socket keeps server.close()
     // from finishing, so Stop and Restart Ledung would hang (#749 review, finding 1). terminate(): no wait on the app.
     for (const ws of this.desktopWss.clients) ws.terminate();
+    this.opts.linkedBrowser?.close();
     return Promise.all(this.servers.map((s) => new Promise<void>((resolve) => s.close(() => resolve())))).then(() => {});
   }
 
@@ -889,6 +968,7 @@ export class LedungServer {
       this.clients.delete(ws);
       this.pageKeys.delete(ws);
       this.watching.delete(ws);
+      this.opts.linkedBrowser?.check();
     };
     ws.on('close', gone);
     ws.on('error', gone);
@@ -898,6 +978,7 @@ export class LedungServer {
     ws.on('message', (data, binary) => {
       const watch = binary ? null : parseWatch(String(data));
       if (!watch) return ws.close(1008, 'Use the API.');
+      if (watch.sessionId !== this.watching.get(ws)) this.opts.chosenBrowser?.opened(ws, here);
       this.watching.set(ws, watch.sessionId);
       ws.send(JSON.stringify({ type: 'watching', sessionId: watch.sessionId } satisfies ServerEvent));
     });
@@ -986,10 +1067,13 @@ export class LedungServer {
     const linked = new Set((this.linked?.list() ?? []).map((l) => l.publicName));
     const ids = new Map((this.linked?.list() ?? []).map((l) => [l.publicName, l.id]));
     const trustsUs = new Set((this.linked?.list() ?? []).filter((l) => l.trustsUs).map((l) => l.publicName));
+    // Its Ledung said nothing of the browser in its tab (issue #937), so it is from before that.
+    const older = new Set((this.linked?.list() ?? []).filter((l) => this.opts.linkedBrowser && l.browser === false).map((l) => l.publicName));
     return withEdits(this.computerTabs(), readComputerEdits(this.opts.store.getMeta(COMPUTER_EDITS_KEY))).map((c) => {
       if (!linked.has(c.id)) return c;
+      const noBrowser = older.has(c.id) ? { noBrowser: true } : {};
       const waiting = this.waitingThere.get(ids.get(c.id)!);
-      return { ...c, linked: true, ...(waiting !== undefined ? { waiting } : {}), ...(trustsUs.has(c.id) ? { trustsUs: true } : {}) };
+      return { ...c, linked: true, ...(waiting !== undefined ? { waiting } : {}), ...(trustsUs.has(c.id) ? { trustsUs: true } : {}), ...noBrowser };
     });
   }
 
@@ -1507,6 +1591,7 @@ export class LedungServer {
     const link = this.linked?.list().find((l) => l.id === linkId);
     if (!link || typeof link.trustedAt !== 'number') return;
     for (const device of this.devices.pairedThrough(link.id, this.linked!.list())) this.passkeys?.lock(device.id);
+    this.opts.linkedBrowser?.check();
   }
 
   /** Calls per linked computer in the last minute: past LINK_PER_MINUTE, 429 (manager-link.md, "Loops and floods"). */
@@ -2041,6 +2126,7 @@ export class LedungServer {
   /** Locks a device or browser out: its cookie stops working at once and its open pages are closed. */
   revokeDevice(id: string): boolean {
     const revoked = this.devices.revoke(id);
+    this.opts.linkedBrowser?.check();
     this.passkeys?.lock(id);
     this.push?.unsubscribe(id);
     for (const [ws, { device, browser }] of this.pageKeys) if (device === id || browser === id) ws.close(1008, 'This device was removed from Ledung.');
@@ -2245,7 +2331,21 @@ export class LedungServer {
       case 'POST device-logout': {
         const { device, passkeys } = this.requireDevice(req);
         passkeys.lock(device.id);
+        this.opts.linkedBrowser?.check();
         return { unlockedUntil: null };
+      }
+      // The browser in this computer's tab in a linked computer's desktop app (issue #937): a one-time ticket for the app
+      // around this page. Only a computer's frame, logged on (not one request signed for itself), from its open page.
+      case 'POST browser-ticket': {
+        const { device, passkeys } = this.requireDevice(req);
+        const browser = this.opts.linkedBrowser;
+        if (!browser) throw new HttpError(404, 'This Ledung has no browser.');
+        this.requireOpenPage(req);
+        if (device.kind !== 'computer' || !device.partitioned) throw new HttpError(403, 'Only a computer\'s tab in the desktop app has the browser.');
+        if (passkeys.unlockedUntil(device.id) === null) throw new HttpError(403, this.lockedWords(device));
+        const page = [...this.pageKeys].find(([, p]) => p.device === device.id && p.key === req.headers[PAGE_KEY_HEADER])?.[0];
+        if (!page) throw new HttpError(403, 'Only Ledung\'s open page can do this.');
+        return { ticket: browser.ticket({ device: device.id, link: pairedLink(device, this.linked?.list() ?? [])?.id ?? device.pairedViaLink, page }) };
       }
       case 'POST device-name': {
         const { device } = this.requireDevice(req);
@@ -3449,6 +3549,35 @@ function requestUrl(req: IncomingMessage): URL | null {
     exercisedLine('EXERCISED #467 refused a request path that does not parse');
   }
   return url;
+}
+
+/** How much may wait to go out on one side before the other is held (issue #937). */
+const CARRY_HIGH_WATER = 4 * 1024 * 1024;
+
+/** Passes one WebSocket's messages on to another, and its close with the words (issue #937). */
+function carry(from: WebSocket, to: WebSocket): void {
+  let waiting: NodeJS.Timeout | null = null;
+  from.on('message', (data: Buffer, binary: boolean) => {
+    if (to.readyState !== to.OPEN) return;
+    to.send(data, { binary });
+    if (waiting || to.bufferedAmount <= CARRY_HIGH_WATER) return;
+    from.pause();
+    waiting = setInterval(() => {
+      if (to.readyState === to.OPEN && to.bufferedAmount > CARRY_HIGH_WATER / 2) return;
+      clearInterval(waiting!);
+      waiting = null;
+      from.resume();
+    }, 20);
+  });
+  from.once('close', (code: number, why: Buffer) => {
+    if (waiting) clearInterval(waiting);
+    // A held side reads nothing, so it would not see the close through.
+    to.resume();
+    // Only an application's own codes may be sent on; the rest are said as a plain end.
+    if (to.readyState === to.CONNECTING) to.terminate();
+    else if (code >= 4000) to.close(code, why);
+    else to.close();
+  });
 }
 
 /** A request from this computer itself (loopback), not from another one on the local network (issue #415). */

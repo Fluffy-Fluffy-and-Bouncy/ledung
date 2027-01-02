@@ -3,8 +3,11 @@
 // and looks at pages through its browser tools. The page only keeps the box and the address bar: the site is never in
 // Ledung's page, and holds no Ledung cookie.
 import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { APP_TOO_OLD } from '../../../src/shared/linked-browser.ts';
 import type { SessionInfo } from '../../../src/shared/protocol.ts';
 import { addressText, boxCovered, type BrowserBridge, type BrowserTabState } from '../desktopBrowser.ts';
+import { connectLinked, useLinkedStatus } from '../linkedBrowser.ts';
+import { inFrame } from '../computerFrame.ts';
 import { usePlainTyping } from '../usePlainTyping.ts';
 
 /** How often the box's place and whether something covers it are looked at, besides resizes. */
@@ -12,6 +15,7 @@ const WATCH_MS = 250;
 
 export function BrowserTab(props: { session: SessionInfo; bridge: BrowserBridge | 'old'; active: boolean }) {
   if (props.bridge === 'old') {
+    if (inFrame()) return <p className="muted page-body">{APP_TOO_OLD}</p>;
     return <p className="muted page-body">Update the desktop app to use the browser: it comes with the next restart of the app.</p>;
   }
   return <LiveBrowser session={props.session} bridge={props.bridge} active={props.active} />;
@@ -26,12 +30,14 @@ function LiveBrowser(props: { session: SessionInfo; bridge: BrowserBridge; activ
   const [still, setStill] = useState<string | null>(null);
   const box = useRef<HTMLDivElement>(null);
   const typing = usePlainTyping();
+  const link = useLinkedStatus();
+  const hidden = useRef(false);
+  useEffect(() => bridge.onHidden?.((h) => { hidden.current = h; }), [bridge]);
 
   // The tab's state now and as it changes (a session's open, a link the person clicked).
   useEffect(() => {
     let live = true;
     setState(null);
-    void bridge.state(session.id).then((s) => live && setState(s));
     const off = bridge.onState((s) => {
       if (s.session === session.id) setState(s);
     });
@@ -40,6 +46,15 @@ function LiveBrowser(props: { session: SessionInfo; bridge: BrowserBridge; activ
       off();
     };
   }, [bridge, session.id]);
+
+  // Asked when shown, and again when a linked computer's connection changes: a log-off closed its tabs (issue #937).
+  useEffect(() => {
+    let live = true;
+    void bridge.state(session.id).then((s) => live && setState(s));
+    return () => {
+      live = false;
+    };
+  }, [bridge, session.id, link.kind]);
 
   useEffect(() => {
     if (!editing) setAddress(addressText(state));
@@ -60,7 +75,7 @@ function LiveBrowser(props: { session: SessionInfo; bridge: BrowserBridge; activ
       const r = el.getBoundingClientRect();
       const rect = { x: r.left, y: r.top, width: r.width, height: r.height };
       const shown = rect.width >= 1 && rect.height >= 1;
-      const over = shown && boxCovered(rect, (x, y) => document.elementFromPoint(x, y), (t) => t instanceof Node && el.contains(t));
+      const over = shown && (hidden.current || boxCovered(rect, (x, y) => document.elementFromPoint(x, y), (t) => t instanceof Node && el.contains(t)));
       if (over && !covered) {
         covered = true;
         // The picture first, while the view still shows the page; then the view goes.
@@ -137,7 +152,11 @@ function LiveBrowser(props: { session: SessionInfo; bridge: BrowserBridge; activ
           }}
         />
       </form>
-      {problem && <p className="browser-problem" role="alert">{problem}</p>}
+      {(problem ?? state?.problem) && <p className="browser-problem" role="alert">{problem ?? state?.problem}</p>}
+      {link.kind === 'locked' && (
+        <p className="browser-problem" role="status">Log on to this computer to use its browser. <button type="button" className="small" onClick={() => void connectLinked(true)}>Log on</button></p>
+      )}
+      {link.kind === 'problem' && <p className="browser-problem" role="status">The browser is not connected to the app. {link.why}</p>}
       <div className="browser-box" ref={box}>
         {!hasPage && (
           <div className="browser-empty muted">

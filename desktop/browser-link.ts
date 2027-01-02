@@ -2,11 +2,29 @@
 // connection to Ledung"): from the main process to ws://127.0.0.1:<port>/desktop, signed in with the data folder's
 // token as its first message (never in the address). The core sends commands; the app answers each. It reconnects
 // while the app shows that Ledung, so a Ledung restart finds the tabs again.
-import { DESKTOP_PATH, type DesktopAnswer, type DesktopCommand, type DesktopOwn } from '../src/shared/browser.ts';
+import { DESKTOP_PATH, type DesktopAnswer, type DesktopCommand, type DesktopOwn, type OwnAddresses } from '../src/shared/browser.ts';
 import type { Browsers } from './browser.ts';
 import { linkedOrigins } from './permissions.ts';
 
 const RETRY_MS = 3000;
+
+/** Runs one of a Ledung's commands, this computer's or a linked one's (issue #937), and gives its answer. */
+export async function runCommand(browsers: Pick<Browsers, 'open' | 'read' | 'screenshot'>, message: DesktopCommand): Promise<DesktopAnswer> {
+  try {
+    if (message.op === 'open') return { id: message.id, ok: true, page: await browsers.open(message.session, message.project, message.url) };
+    if (message.op === 'read') {
+      const { text, ...page } = await browsers.read(message.session);
+      return { id: message.id, ok: true, page, text };
+    }
+    if (message.op === 'screenshot') {
+      const { png, ...page } = await browsers.screenshot(message.session);
+      return { id: message.id, ok: true, page, png };
+    }
+    return { id: (message as { id: number }).id, ok: false, error: 'This desktop app does not know that browser command; update it.' };
+  } catch (e) {
+    return { id: (message as { id: number }).id, ok: false, error: (e as Error).message };
+  }
+}
 
 export class BrowserLink {
   private socket: WebSocket | null = null;
@@ -14,9 +32,11 @@ export class BrowserLink {
   private retry: NodeJS.Timeout | null = null;
   private readonly browsers: Browsers;
   private readonly onLinked: (origins: string[]) => void;
+  private readonly onOwn: (own: OwnAddresses) => void;
 
-  /** `onLinked`: the linked computers' pages (#872), each time the core tells; none for another Ledung until it does. */
-  constructor(browsers: Browsers, onLinked: (origins: string[]) => void) {
+  /** `onLinked`: the linked computers' pages (#872), each time the core tells; none for another Ledung until it does. `onOwn`: its own addresses. */
+  constructor(browsers: Browsers, onLinked: (origins: string[]) => void, onOwn: (own: OwnAddresses) => void = () => {}) {
+    this.onOwn = onOwn;
     this.browsers = browsers;
     this.onLinked = onLinked;
   }
@@ -77,24 +97,13 @@ export class BrowserLink {
     if ('type' in message) {
       if (message.type === 'own') {
         this.browsers.setOwn(message.own);
+        this.onOwn(message.own);
         this.onLinked(linkedOrigins(message.linked));
         if (typeof message.ledung === 'string') this.browsers.setLedung(message.ledung);
       }
       return;
     }
-    let answer: DesktopAnswer;
-    try {
-      if (message.op === 'open') answer = { id: message.id, ok: true, page: await this.browsers.open(message.session, message.project, message.url) };
-      else if (message.op === 'read') {
-        const { text, ...page } = await this.browsers.read(message.session);
-        answer = { id: message.id, ok: true, page, text };
-      } else if (message.op === 'screenshot') {
-        const { png, ...page } = await this.browsers.screenshot(message.session);
-        answer = { id: message.id, ok: true, page, png };
-      } else answer = { id: (message as { id: number }).id, ok: false, error: 'This desktop app does not know that browser command; update it.' };
-    } catch (e) {
-      answer = { id: message.id, ok: false, error: (e as Error).message };
-    }
+    const answer = await runCommand(this.browsers, message);
     if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(answer));
   }
 }
