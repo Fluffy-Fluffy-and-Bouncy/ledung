@@ -2,7 +2,7 @@
 // rule on its own, on both computers' sides. Between two Ledungs, with the ticket and the link: linked-browser-link.test.ts.
 import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
-import { EventEmitter } from 'node:events';
+import { EventEmitter, once } from 'node:events';
 import fs from 'node:fs';
 import http from 'node:http';
 import net from 'node:net';
@@ -15,13 +15,15 @@ import { readTarget, serveLocalhost } from '../src/browser/localhost.ts';
 import { appDir } from '../src/platform/paths.ts';
 import { APP_TOO_OLD, otherTooOld } from '../src/shared/linked-browser.ts';
 import { isLoopbackHost, isPublicAddress, networkList, ownNetworks } from '../src/browser/net-addresses.ts';
+import { WebSocketServer } from 'ws';
+import { LinkedLink } from '../desktop/linked-link.ts';
 import { LinkedProxy, PROXY_USER } from '../desktop/linked-proxy.ts';
 import { HOME_NETWORK, insideFrame, linkedRefusal, LOCAL_HTTPS, localRefusal, navigationRefusal, WEBSITE_TO_LOCAL, type FrameLike, type TwoComputers } from '../desktop/linked-rules.ts';
 import { linkedPartition, projectPartition } from '../desktop/partition.ts';
 import { boxCovered, browserBridge, frameBox } from '../web/src/desktopBrowser.ts';
 import { framedBridge, LinkedConnection } from '../web/src/linkedBrowser.ts';
 import { listenOk } from './free-port.ts';
-import { HANG_MS } from './limits.ts';
+import { HANG_MS, WAIT_MS } from './limits.ts';
 
 const TWO: TwoComputers = {
   here: { port: 4317, lanNames: ['192.168.1.20', 'my-mac.local'], publicName: 'mac.example.test' },
@@ -134,6 +136,7 @@ async function localServer(t: TestContext) {
       res.setHeader('Set-Cookie', ['a=1', 'b=2']);
       if (req.url === '/big') return void res.end(Buffer.alloc(6_000_000, 'x'));
       if (req.url === '/to-home') return void res.writeHead(302, { Location: 'http://192.168.1.1/' }).end();
+      if (req.url === '/events') return void res.writeHead(200, { 'Content-Type': 'text/event-stream' }).flushHeaders();
       res.end(`you asked ${req.url}`);
     });
   });
@@ -269,7 +272,7 @@ async function proxied(t: TestContext, names: Record<string, string[]> = {}) {
     req.on('error', reject);
     req.end();
   });
-  return { proxy, site, local, dialled, looked, state, ask, tunnel };
+  return { auth, proxy, site, local, dialled, looked, state, ask, tunnel };
 }
 
 test('the proxy takes only requests with its password, and a page that calls its port gets nothing', { timeout: HANG_MS }, async (t) => {
@@ -325,6 +328,14 @@ test('localhost goes to the other computer whole, both ways, WebSockets too, and
   assert.ok(p.local.asked.at(-1)!.body.equals(body), 'a body with no length said');
   assert.equal((await p.ask(`${base}/to-home`)).headers.location, 'http://192.168.1.1/', 'a redirect is the browser\'s to follow, through here again');
 
+  // An event stream that has said nothing yet: the page hears that it is open.
+  const events = http.request({ host: '127.0.0.1', port: p.proxy.port, agent: false, path: `${base}/events`, headers: { Host: `localhost:${p.local.port}`, ...p.auth } });
+  events.on('error', () => {});
+  events.end();
+  const [open] = await once(events, 'response', { signal: AbortSignal.timeout(WAIT_MS) }) as [http.IncomingMessage];
+  assert.equal(open.headers['content-type'], 'text/event-stream');
+  events.destroy();
+
   const site = await p.ask(`${base}/`, { headers: { Origin: 'https://example.com', 'Sec-Fetch-Site': 'cross-site' } });
   assert.equal(site.status, 403, 'the far side\'s own check');
   assert.match(p.proxy.refusal(`${base}/`) ?? '', /website can't reach/);
@@ -353,6 +364,22 @@ test('localhost goes to the other computer whole, both ways, WebSockets too, and
   const gone = await p.ask(`${base}/`);
   assert.equal(gone.status, 403);
   assert.match(gone.body, /not connected/);
+});
+
+test('whatever the other computer sends as a message, the app goes on', { timeout: HANG_MS }, async (t) => {
+  const server = http.createServer();
+  const wss = new WebSocketServer({ server });
+  wss.on('connection', (ws) => ws.once('message', () => {
+    for (const m of ['null', '7', '"x"', '[]', 'not json', '{"type":"own","ledung":5}', '{"type":"may"}']) ws.send(m);
+    ws.send(JSON.stringify({ type: 'own', own: { port: 1, lanNames: [], publicName: null }, ledung: 'a1'.repeat(16), networks: [] }));
+  }));
+  const port = await listenOk(server);
+  t.after(() => { for (const c of wss.clients) c.terminate(); server.close(); });
+  let owns = 0;
+  const link = new LinkedLink({ port, token: 't', to: 'pc', ticket: 'x', onOwn: () => owns++, onCommand: async (c) => ({ id: c.id, ok: false, error: '' }), onClose: () => {} });
+  assert.equal(await link.ready, null);
+  assert.equal(owns, 1);
+  link.close();
 });
 
 // --- Which browser a session gets -----------------------------------------------------------------------
@@ -467,7 +494,7 @@ test('the preload gives a linked computer\'s frame its own browser and nothing e
   const framed = load(false, 'https:');
   assert.deepEqual(Object.keys(framed.exposed), ['ledungLinkedBrowser']);
   void framed.exposed.ledungLinkedBrowser!.go!('s1', 'claimed project', 'open', 'http://localhost:3000/');
-  assert.deepEqual(framed.invoked, [['ledung-linked-browser', 'go', 's1', 'open', 'http://localhost:3000/']], 'the project it names is not passed on');
+  assert.deepEqual(framed.invoked, [['ledung-linked-browser', 'fresh'], ['ledung-linked-browser', 'go', 's1', 'open', 'http://localhost:3000/']], 'the project it names is not passed on');
   assert.deepEqual(Object.keys(load(false, 'http:').exposed), []);
   assert.deepEqual(Object.keys(load(true, 'http:').exposed), ['ledungDesktop']);
 });

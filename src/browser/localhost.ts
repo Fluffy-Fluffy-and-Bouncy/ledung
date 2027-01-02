@@ -106,6 +106,8 @@ export function serveLocalhost(stream: Duplex, target: StreamTarget, live: () =>
       });
       up.on('response', (from) => {
         res.writeHead(from.statusCode ?? 502, from.statusMessage, rawHeaders(from).filter((_h, i, all) => all[i - (i % 2)]!.toLowerCase() !== WHY_HEADER));
+        // At once: an event stream's first event may be long in coming.
+        res.flushHeaders();
         from.pipe(res);
         from.on('error', () => res.destroy());
       });

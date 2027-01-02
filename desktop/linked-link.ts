@@ -52,6 +52,8 @@ export class LinkedLink {
         } catch {
           return;
         }
+        // That computer's word, so anything may come.
+        if (!m || typeof m !== 'object') return;
         if ('type' in m) {
           if (m.type === 'own' && BROWSER_ID_PATTERN.test(m.ledung)) {
             clearTimeout(late);

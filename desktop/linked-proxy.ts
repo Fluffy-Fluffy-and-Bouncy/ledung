@@ -162,6 +162,8 @@ export class LinkedProxy {
         const why = isLoopbackHost(u.hostname) ? from.headers[WHY_HEADER] : undefined;
         if (typeof why === 'string') this.refusals.set(`${plainHost(u.hostname)}:${u.port || 80}`, words(why));
         res.writeHead(from.statusCode ?? 502, from.statusMessage, rawHeaders(from));
+        // At once: an event stream's first event may be long in coming.
+        res.flushHeaders();
         from.on('error', () => res.destroy());
         from.pipe(res);
       });

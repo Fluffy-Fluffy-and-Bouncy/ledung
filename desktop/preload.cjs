@@ -11,6 +11,8 @@ const { contextBridge, ipcRenderer } = require('electron');
 if (process.isMainFrame === false) {
   if (location.protocol === 'https:') {
     const invoke = (what, ...args) => ipcRenderer.invoke('ledung-linked-browser', what, ...args);
+    // A new page in the frame: what the one before it had placed goes.
+    void invoke('fresh');
     const listen = (channel) => (callback) => {
       const listener = (_event, value) => callback(value);
       ipcRenderer.on(channel, listener);

@@ -22,6 +22,8 @@ const LOST_MS = 60_000;
 const FRAMES_MS = 2000;
 /** How long the other Ledung's yes for a session counts before it is asked again. */
 const MAY_MS = 10_000;
+/** How long this computer's list of networks is used before it is read again. */
+const NETWORKS_MS = 5000;
 const NOT_CONNECTED = 'This computer\'s browser is not connected to the app yet; try again in a moment.';
 
 /** A linked computer's page in a frame, and where it last wanted each session's view. */
@@ -86,6 +88,14 @@ export class LinkedBrowsers {
     if (!origin) return what === 'attach' || what === 'go' ? 'Not allowed.' : null;
     if (what === 'attach') return typeof args[0] === 'string' ? this.attach(window, frame, origin, args[0]) : 'Not allowed.';
     const computer = this.computers.get(origin);
+    if (what === 'fresh') {
+      // A reload ends the page with no word from it, and its views would stay over the new one.
+      for (const f of computer?.frames.filter((x) => x.window === window) ?? []) {
+        for (const session of f.wanted.keys()) computer!.browsers.place(window, session, '', null);
+        f.wanted.clear();
+      }
+      return null;
+    }
     const session = args[0];
     if (typeof session !== 'string') return null;
     if (what === 'state') return computer?.browsers.state(session) ?? null;
@@ -189,11 +199,13 @@ export class LinkedBrowsers {
     const computer: Computer = {
       origin, name: new URL(origin).hostname, browsers: null as never, proxies: new Map(), link: null, own: null, frames: [], may: new Map(), lost: null,
     };
-    const here = networkList(ownNetworks());
-    let near: { from: LinkedOwn | null; list: TwoComputers['near'] } = { from: null, list: [here] };
+    let near: { from: LinkedOwn | null; until: number; list: TwoComputers['near'] } = { from: null, until: 0, list: [] };
     const two = (): TwoComputers => {
       // Its networks once it has said; before that nothing is opened (Browsers makes no tab without its browser id).
-      if (near.from !== computer.own) near = { from: computer.own, list: [here, networkList(computer.own?.networks)] };
+      // This computer's own are read again every few seconds: a laptop moves to another network with the tab open.
+      if (near.from !== computer.own || Date.now() >= near.until) {
+        near = { from: computer.own, until: Date.now() + NETWORKS_MS, list: [networkList(ownNetworks()), networkList(computer.own?.networks)] };
+      }
       const there = computer.own?.own;
       return { here: this.here, there: { port: there?.port ?? -1, lanNames: [], publicName: computer.name }, near: near.list };
     };

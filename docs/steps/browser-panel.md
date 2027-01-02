@@ -246,7 +246,9 @@ loopback name; the port is not its own. It reads every HTTP request in the strea
 - whose Host is not that loopback name and port;
 - whose Origin is not itself a `localhost` page's (`null` is refused);
 - that the browser marks cross-site (`Sec-Fetch-Site`), unless its Origin or Referer is a `localhost` page's.
-The browser writes these headers and a page can't. So a website is refused here even if the app's own check failed.
+The browser writes these headers and a page can't. So a website is refused here even if the app's own check failed, with
+one exception: a website opened by hand that redirects to `localhost`, or opens it as a new window, looks like a typed
+address here. Only the app's rules stop those two.
 
 ### How it could be misused, and what stops each
 
@@ -283,7 +285,8 @@ session last opened a page. With neither, the tools say both ways to get one.
 
 ### Limits
 
-`https` on `localhost`; a page in a sandboxed frame without an origin of its own can't reach `localhost`; a name that a
+`https` on `localhost`; a sign-in on a website that sends you back to a `localhost` page (the address must then be typed
+or opened by the session); a page in a sandboxed frame without an origin of its own can't reach `localhost`; a name that a
 VPN or a local DNS filter answers with a private address is refused; the system's own proxy settings aren't used. A
 website can send its tab back in its own history to a `localhost` page that was open there before, as in any browser; it
 can't read it, or choose the address.

@@ -364,10 +364,11 @@ test('a project locked while its page is open loses localhost at the next reques
     held.once('data', (d: Buffer) => resolve(String(d)));
     held.write(`GET / HTTP/1.1\r\nHost: localhost:${local.port}\r\n\r\n`);
   });
-  await ask();
+  assert.match(await ask(), /^HTTP\/1\.1 200/);
   const config = (c.pc.manager as unknown as { projectStore: { get(n: string): { config: ProjectConfig } } }).projectStore.get('shop').config;
   c.pc.manager.updateProject('shop', { ...config, lockdown: { level: 'A' } } as ProjectConfig);
   const before = local.asked();
+  assert.match(await ask(), /^HTTP\/1\.1 403 [^]*lockdown/, 'on the stream that was open already');
   assert.notEqual((await p.get(`http://localhost:${local.port}/`)).status, 200);
   assert.match((await c.link.may('shop-s') as { refused: string }).refused, /lockdown/);
   assert.equal(local.asked(), before);
