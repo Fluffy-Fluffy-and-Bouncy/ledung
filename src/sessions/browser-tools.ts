@@ -18,17 +18,20 @@ export interface BrowserHandlers {
   refused(): string | null;
 }
 
-/** Said in each description: page text is untrusted, and where localhost is for a container project. */
+/**
+ * Said in each description: where the browser is, and what localhost means there: the computer Ledung runs this session
+ * on, also when the app is a linked computer's (issue #937).
+ */
 const WHERE =
-  "The browser runs in Ledung's desktop app on the person's computer, in the Browser tab of your side panel, where they watch and can browse by hand. " +
-  'localhost there means that computer, not a container: a container\'s server is reached only through a published port.';
+  "The browser runs in Ledung's desktop app, in the Browser tab of your side panel, where the person watches and can browse by hand. " +
+  'localhost there means the computer this session runs on, not a container: a container\'s server is reached only through a published port.';
 
 const text = (t: string, isError = false): ToolResult => ({ content: [{ type: 'text', text: t }], ...(isError ? { isError: true } : {}) });
 
 async function guarded(h: BrowserHandlers, fn: () => Promise<ToolResult>): Promise<ToolResult> {
   const refused = h.refused();
   if (refused) return text(refused, true);
-  if (!h.backend.available()) return text(APP_NOT_RUNNING, true);
+  if (!h.backend.available()) return text(h.backend.missing?.() ?? APP_NOT_RUNNING, true);
   try {
     return await fn();
   } catch (e) {

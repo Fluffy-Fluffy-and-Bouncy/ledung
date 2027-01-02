@@ -706,6 +706,8 @@ export const api = {
   renameListedDevice: (id: string, name: string) => call('POST', `/api/devices/${encodeURIComponent(id)}/rename`, { name }),
   thisDevice: () => call<{ remote: false } | { remote: true; device: DeviceInfo; mayAddPasskey: boolean; passkeyNeedsAllow?: boolean; unlockedUntil: number | null }>('GET', '/api/device'),
   /** Unlocks this device for ordinary changes for 30 minutes, or logs a computer on until it logs out (one passkey prompt). */
+  /** The browser in this computer's tab in the desktop app around this page (issue #937): a one-time ticket for the app. */
+  browserTicket: () => call<{ ticket: string }>('POST', '/api/browser-ticket', {}),
   unlockDevice: () => call<{ unlockedUntil: number }>('POST', '/api/device-unlock', {}),
   /** A one-time link to set this device's passkey up on this Ledung's own page, in a window of its own (issue #241). */
   passkeyEnrolLink: () => call<{ url: string; expiresAt: number }>('POST', '/api/passkey-enrol-link', {}),

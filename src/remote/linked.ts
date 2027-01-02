@@ -20,7 +20,9 @@ import type { IncomingMessage } from 'node:http';
 import https from 'node:https';
 import path from 'node:path';
 import tls from 'node:tls';
+import WebSocket from 'ws';
 import { PUBLIC_NAME } from '../config.ts';
+import { LINKED_BROWSER_VERSION } from '../shared/linked-browser.ts';
 import { writeFileSafely } from '../platform/safe-write.ts';
 
 export const LINKS_FILE = 'links.json';
@@ -68,6 +70,11 @@ export interface LinkedComputer {
   trustedFrom?: 'here' | 'phone';
   /** That computer trusts this one's own screen, as it told over the link (issue #313): the key on its tab here. */
   trustsUs?: boolean;
+  /**
+   * Whether that computer's Ledung has the browser for its tab in the desktop app (issue #937), as it told; false: it
+   * is from before that; left out: not heard from since this one has it.
+   */
+  browser?: boolean;
 }
 
 interface Saved extends LinkedComputer {
@@ -104,6 +111,8 @@ export interface LinkedOptions {
    * for one going out, otherwise for one coming in (a streamed file's pull, #177); null: not capped.
    */
   relayCap?: (sending: boolean) => string | null;
+  /** This Ledung has the browser for its tab in a linked computer's app (issue #937), so it says so. */
+  browser?: boolean;
   now?: () => number;
 }
 
@@ -111,6 +120,8 @@ const portOf = (raw: unknown): { port?: number } => {
   const port = linkPort(raw);
   return port ? { port } : {};
 };
+/** What a linked computer's hello or pairing says of the browser (issue #937): a Ledung from before it says nothing. */
+const browserOf = (raw: unknown): { browser: boolean } => ({ browser: typeof raw === 'number' && raw >= 1 });
 const sha256 = (s: string) => crypto.createHash('sha256').update(s).digest('hex');
 const newKey = () => crypto.randomBytes(32).toString('base64url');
 const sameHash = (a: string, b: string) => a.length === b.length && crypto.timingSafeEqual(Buffer.from(a, 'hex'), Buffer.from(b, 'hex'));
@@ -189,7 +200,7 @@ export class LinkedComputers {
       const answer = await this.call(code.publicName, '/link/pair', { code: code.secret, publicName: this.opts.publicName, key: k21, ...this.ownPort() });
       const k12 = typeof answer.key === 'string' && KEY.test(answer.key) ? answer.key : null;
       if (!k12) throw new LinkError(502, `${code.publicName} gave no usable key.`);
-      return this.save({ name: computerName(rawName, this.defaultName(code.publicName)), publicName: code.publicName, sendKey: k12, acceptSha256: sha256(k21), ...portOf(answer.port) });
+      return this.save({ name: computerName(rawName, this.defaultName(code.publicName)), publicName: code.publicName, sendKey: k12, acceptSha256: sha256(k21), ...portOf(answer.port), ...browserOf(answer.browser) });
     } finally {
       this.pending.delete(sha256(k21));
     }
@@ -222,7 +233,7 @@ export class LinkedComputers {
     });
     if (back.nonce !== nonce) throw new LinkError(502, `${peer} did not confirm the link.`);
     const k12 = newKey();
-    this.save({ name: this.defaultName(peer), publicName: peer, sendKey: k21, acceptSha256: sha256(k12), ...portOf(body.port) });
+    this.save({ name: this.defaultName(peer), publicName: peer, sendKey: k21, acceptSha256: sha256(k12), ...portOf(body.port), ...browserOf(body.browser) });
     return { key: k12, ...this.ownPort() };
   }
 
@@ -281,6 +292,7 @@ export class LinkedComputers {
     this.notePort(id, linkPort(body.port));
     // Said only when true, so a Ledung from before trust (which never says it) counts as not trusting.
     this.noteTrustsUs(id, body.trusts === true);
+    this.noteBrowser(id, browserOf(body.browser).browser);
     return { ...this.ownPort(), ...(this.trusted(id) ? { trusts: true as const } : {}) };
   }
 
@@ -333,6 +345,7 @@ export class LinkedComputers {
         .then((answer) => {
           this.notePort(link.id, linkPort(answer.port));
           this.noteTrustsUs(link.id, answer.trusts === true);
+          this.noteBrowser(link.id, browserOf(answer.browser).browser);
         })
         .catch((e: Error) => console.log(`Linked computers: no hello from ${link.publicName} (${e.message}).`));
     }
@@ -348,8 +361,32 @@ export class LinkedComputers {
     this.opts.onChange?.();
   }
 
-  private ownPort(): { port?: number } {
-    return this.opts.port ? { port: this.opts.port } : {};
+  /** Whether that computer's Ledung has the browser for its tab (issue #937), for the note above it when it hasn't. */
+  private noteBrowser(id: string, browser: boolean): void {
+    const links = this.read();
+    const link = links.find((l) => l.id === id);
+    if (!link || link.browser === browser) return;
+    link.browser = browser;
+    this.write(links);
+    this.opts.onChange?.();
+  }
+
+  private ownPort(): { port?: number; browser?: number } {
+    return { ...(this.opts.port ? { port: this.opts.port } : {}), ...(this.opts.browser ? { browser: LINKED_BROWSER_VERSION } : {}) };
+  }
+
+  /**
+   * A live connection to a linked computer's `/link/` route, with this computer's key for it (issue #937): TLS that
+   * ends at that Ledung, as every call here. Null: no such link.
+   */
+  openSocket(id: string, route: string): WebSocket | null {
+    const link = this.read().find((l) => l.id === id);
+    if (!link) return null;
+    const connect = this.opts.connect ?? ((name: string) => tls.connect({ host: name, port: 443, servername: name, ALPNProtocols: ['http/1.1'] }));
+    return new WebSocket(`wss://${link.publicName}${route}`, {
+      createConnection: (() => connect(link.publicName)) as never, headers: { Authorization: `Bearer ${link.sendKey}` },
+      handshakeTimeout: REQUEST_MS, maxPayload: 32 * 1024 * 1024, perMessageDeflate: false,
+    });
   }
 
   /** Calls another linked computer by its id, with this computer's key for it: the managers' calls (#245). */

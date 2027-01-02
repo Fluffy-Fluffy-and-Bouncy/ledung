@@ -9,6 +9,8 @@ export interface BrowserTabState {
   loading: boolean;
   canGoBack: boolean;
   canGoForward: boolean;
+  /** Why the last address was not opened (issue #937). */
+  problem?: string;
 }
 
 export interface BoxRect {
@@ -25,6 +27,10 @@ export interface BrowserBridge {
   state(session: string): Promise<BrowserTabState | null>;
   still(session: string): Promise<string | null>;
   onState(callback: (state: BrowserTabState) => void): () => void;
+  /** Where a linked computer's frame is in this page (issue #937); null: not shown, or covered. An older app has none. */
+  frame?(origin: string, rect: BoxRect | null): void;
+  /** In a linked computer's frame: the page around it hides or covers the frame, so a still picture stands in. */
+  onHidden?(callback: (hidden: boolean) => void): () => void;
 }
 
 /**
@@ -52,6 +58,17 @@ export function boxCovered(box: BoxRect, top: (x: number, y: number) => unknown,
     }
   }
   return false;
+}
+
+/**
+ * Where a linked computer's page is in this one (issue #937): its frame's box inside the coloured border; null while it
+ * isn't shown or something of this page covers it. The app cuts that computer's browser view to it.
+ */
+export function frameBox(el: { getBoundingClientRect(): { left: number; top: number }; clientLeft: number; clientTop: number; clientWidth: number; clientHeight: number }, top: (x: number, y: number) => unknown): BoxRect | null {
+  const r = el.getBoundingClientRect();
+  const box = { x: r.left + el.clientLeft, y: r.top + el.clientTop, width: el.clientWidth, height: el.clientHeight };
+  if (box.width < 1 || box.height < 1 || boxCovered(box, top, (t) => t === el)) return null;
+  return box;
 }
 
 /** The address bar's text for a tab: its address, or nothing for a new tab. */

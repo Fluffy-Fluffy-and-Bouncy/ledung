@@ -88,6 +88,11 @@ One window opens with your running Ledung's page, signed in. Nothing opens in th
   draws nothing). The app's main process connects to Ledung's `/desktop` (`browser-link.ts`): from this computer only,
   with the data folder's token as its first message, and again after Ledung restarts. Quitting the app closes the
   tabs; sign-ins stay.
+- **The same browser in a linked computer's tab** (#937, [design](../docs/steps/browser-panel.md#in-a-linked-computers-tab-issue-937)).
+  That computer's page, in its frame, places the view and drives its address bar (`linked-browser.ts`), once the tab is
+  paired and logged on. `localhost` there is that computer, over the link; websites open from this one. Everything goes
+  through a proxy of the app's own per project (`linked-proxy.ts`), which refuses home networks and both Ledungs.
+  Sign-ins are kept per computer and project.
 - **⌘O on the Mac** does what Ctrl+O does in the page: Show tool calls. (In a browser the page keeps to Ctrl+O on
   every system, so that ⌘O stays the browser's; in the app ⌘O is the app's own.)
 - **Clicking a notification shows the window.** When a session asks for permission or a question comes, Ledung's

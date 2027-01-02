@@ -24,6 +24,7 @@ import { accountName, composerClosed, reasonParts, switchState, switchTooltip } 
 import { FileViewer } from './components/FileViewer.tsx';
 import { FilesPane, type PaneTab } from './components/FilesPane.tsx';
 import { browserBridge } from './desktopBrowser.ts';
+import { framedBridge, followLinkedBrowser } from './linkedBrowser.ts';
 import { BrowserFollow } from './browserFollow.ts';
 import type { PaneFolderKey } from '../../src/shared/files-pane.ts';
 import { BannerFold } from './components/BannerFold.tsx';
@@ -478,6 +479,10 @@ export function App() {
   useEffect(() => {
     if (fetchArchived) loadArchived().catch(() => {});
   }, [fetchArchived, hellos, loadArchived]);
+  // In a linked computer's tab in the desktop app (issue #937): the browser's connection goes with this page's own.
+  useEffect(() => {
+    if (IN_FRAME && hellos) followLinkedBrowser();
+  }, [hellos]);
 
   // The Ledung Helper (docs/steps/ledung-helper.md): opened from the sidebar, Settings and New project; `text` is the
   // person's own words to it, such as "I want to create a new project".
@@ -1507,7 +1512,7 @@ export function SessionView(props: {
   /** The side panel's tab; the Browser tab only in the desktop app, for a session that may browse (issue #749). */
   const [paneTab, setPaneTab] = useState<PaneTab>('files');
   const browserAllowed = !isHelper && (ledung.projects.find((p) => p.name === session.project)?.lockdown?.level ?? 'off') === 'off';
-  const bridge = useMemo(() => (browserAllowed ? browserBridge() : null), [browserAllowed]);
+  const bridge = useMemo(() => (browserAllowed ? IN_FRAME ? framedBridge() : browserBridge() : null), [browserAllowed]);
   const onBrowser = pane && !!bridge && paneTab === 'browser';
   /** Files and Browser in the header each open the panel on their tab, or close it when it already shows that tab. */
   const togglePane = (tab: 'files' | 'browser') => {

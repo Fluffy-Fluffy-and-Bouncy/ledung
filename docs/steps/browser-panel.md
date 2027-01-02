@@ -284,7 +284,19 @@ session last opened a page. With neither, the tools say both ways to get one.
 ### Limits
 
 `https` on `localhost`; a page in a sandboxed frame without an origin of its own can't reach `localhost`; a name that a
-VPN or a local DNS filter answers with a private address is refused; the system's own proxy settings aren't used.
+VPN or a local DNS filter answers with a private address is refused; the system's own proxy settings aren't used. A
+website can send its tab back in its own history to a `localhost` page that was open there before, as in any browser; it
+can't read it, or choose the address.
+
+### As built
+
+- **The app** (Electron-free where it can be, so the tests run it): `desktop/linked-browser.ts` (one set of tabs, one
+  connection and a proxy per project for each linked computer), `linked-proxy.ts`, `linked-link.ts`, `linked-rules.ts`.
+- **Ledung, both sides:** `/desktop-linked` and the carrying in `src/server/server.ts`; `src/browser/linked.ts`
+  (tickets, the connection, which browser a session gets); `src/browser/localhost.ts` (what reaches this `localhost`).
+- **The page:** `web/src/linkedBrowser.ts` in the frame; `ComputerTabs.tsx` tells the app where each frame is.
+- **Tests:** `test/linked-browser.test.ts` covers each refusal; `test/loopback/linked-browser.ts` runs two throwaway
+  Ledungs, a local relay and the real app.
 
 ## What it replaces or works with
 

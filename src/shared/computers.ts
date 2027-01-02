@@ -50,6 +50,8 @@ export interface ComputerInfo {
    * frame here acts with this screen's vouch instead of a passkey.
    */
   trustsUs?: boolean;
+  /** Linked, and its Ledung is from before the browser in its tab (issue #937): the page says to update it there. */
+  noBrowser?: boolean;
   /** The name and colour from the config, under any the page changed (issue #240). */
   config: { name: string; colour: ComputerColour };
 }

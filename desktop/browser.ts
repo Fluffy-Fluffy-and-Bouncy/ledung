@@ -9,9 +9,10 @@
 //
 // Each view is locked down: sandboxed, no preload, the project's own partition (never the app's), every permission
 // refused, no window of its own, and never Ledung's own page.
-import { app, BrowserWindow, session as sessions, WebContentsView, type NativeImage, type Session, type WebContents } from 'electron';
+import { app, BrowserWindow, session as sessions, WebContentsView, type NativeImage, type Session, type WebContents, type WebFrameMain } from 'electron';
 import { BROWSER_ID_PATTERN, ledungAddress, MAX_SHOT_WIDTH, normalizeAddress, refusedAddress, type BrowserPage, type OwnAddresses } from '../src/shared/browser.ts';
 import { READ_SCRIPT, READ_WORLD } from './browser-read.ts';
+import type { FrameLike } from './linked-rules.ts';
 import { projectPartition } from './partition.ts';
 
 /** What the page's Browser tab shows above the view: the address bar's state. */
@@ -22,6 +23,28 @@ export interface TabState {
   loading: boolean;
   canGoBack: boolean;
   canGoForward: boolean;
+  /** Why the last address was not opened (issue #937), for a linked computer's page to show; left out: it was. */
+  problem?: string;
+}
+
+/**
+ * What differs in a linked computer's tab (issue #937, linked-browser.ts): its own sign-ins, where requests go and what
+ * is refused. Without it this is the browser of the app's own computer.
+ */
+export interface PlaceRules {
+  partition(ledung: string, project: string): string;
+  /** Set up before a view's first request; a view loads nothing if it fails. */
+  prepare(ses: Session, project: string): Promise<void>;
+  /** Why an address is not opened or requested, or null. */
+  refused(url: string): string | null;
+  /** The same for one request, by the frame that asks and where a redirect came from. */
+  request(details: { url: string; resourceType: string; frame: FrameLike | null; from: string | null }): string | null;
+  /** The same for a page's own navigation, by the frame that started it. */
+  navigation(url: string, initiator: FrameLike | null, frames: readonly FrameLike[]): string | null;
+  /** The proxy's user and password, when this is the project's proxy. */
+  signIn(project: string, port: number): { user: string; password: string } | null;
+  /** Why the proxy refused an address, which a failed load doesn't say. */
+  why(project: string, url: string): string | null;
 }
 
 /** The box the page keeps for the view, in the page's CSS pixels. */
@@ -45,6 +68,8 @@ interface Tab {
   driving: number;
   /** Why the last driven navigation was stopped, for the open's answer. */
   stopped: string | null;
+  /** Why the last address was not opened (issue #937). */
+  problem: string | null;
 }
 
 /** A view's size before any page placed it: a common laptop browser's. */
@@ -58,6 +83,17 @@ export function plainUserAgent(agent: string): string {
   return agent.replace(/\s(Electron|ledung-desktop|Ledung)\/\S+/gi, '');
 }
 
+/** A frame as the rules see it (linked-rules.ts); null for one that is gone. */
+function frameLike(frame: WebFrameMain | null | undefined): FrameLike | null {
+  try {
+    return frame ? { origin: frame.origin, url: frame.url, parent: frameLike(frame.parent) } : null;
+  } catch {
+    return null;
+  }
+}
+
+const frames = (wc: WebContents): FrameLike[] => wc.mainFrame.framesInSubtree.map(frameLike).filter((f) => f !== null);
+
 export class Browsers {
   private readonly tabs = new Map<string, Tab>();
   private readonly configured = new WeakSet<Session>();
@@ -69,10 +105,19 @@ export class Browsers {
   /** The attached Ledung's browser id, from its link; null until it has said (no tab is made before). */
   private ledung: string | null = null;
   private readonly onState: (state: TabState) => void;
+  private readonly rules: PlaceRules | null;
+  /** Each partition's set-up (PlaceRules.prepare), which every load waits for. */
+  private readonly prepared = new Map<string, Promise<void>>();
 
-  constructor(own: OwnAddresses, onState: (state: TabState) => void) {
+  constructor(own: OwnAddresses, onState: (state: TabState) => void, rules: PlaceRules | null = null) {
     this.own = own;
     this.onState = onState;
+    this.rules = rules;
+  }
+
+  /** Why this browser doesn't open an address, or null. */
+  private refused(url: string): string | null {
+    return this.rules ? this.rules.refused(url) : refusedAddress(url, this.own);
   }
 
   setOwn(own: OwnAddresses): void {
@@ -107,7 +152,7 @@ export class Browsers {
   }
 
   /** A project's partition, locked down the first time it is used. */
-  private partition(name: string): Session {
+  private partition(name: string, project: string): Session {
     const ses = sessions.fromPartition(name);
     if (this.configured.has(ses)) return ses;
     this.configured.add(ses);
@@ -118,7 +163,27 @@ export class Browsers {
     ses.setDevicePermissionHandler(() => false);
     ses.setUserAgent(plainUserAgent(ses.getUserAgent() || app.userAgentFallback));
     // Nothing from a browser page reaches Ledung's own page or API, not even a picture or a fetch.
-    ses.webRequest.onBeforeRequest((details, callback) => callback({ cancel: ledungAddress(details.url, this.own) }));
+    const rules = this.rules;
+    if (!rules) ses.webRequest.onBeforeRequest((details, callback) => callback({ cancel: ledungAddress(details.url, this.own) }));
+    else {
+      // A redirect asks again under the same id: what it came from counts (issue #937).
+      const last = new Map<number, string>();
+      ses.webRequest.onBeforeRequest((details, callback) => {
+        const from = last.get(details.id) ?? null;
+        if (last.size > 2000) last.clear();
+        last.set(details.id, details.url);
+        const web = /^(https?|wss?):/i.test(details.url);
+        const why = web ? rules.refused(details.url) ?? rules.request({ url: details.url, resourceType: details.resourceType, frame: frameLike(details.frame), from }) : null;
+        if (why && details.resourceType === 'mainFrame' && details.webContents) this.stop(details.webContents, why);
+        callback({ cancel: why !== null });
+      });
+      const done = (details: { id: number }) => void last.delete(details.id);
+      ses.webRequest.onCompleted(done);
+      ses.webRequest.onErrorOccurred(done);
+      const ready = rules.prepare(ses, project);
+      ready.catch(() => {});
+      this.prepared.set(name, ready);
+    }
     // A download the session's open started is cancelled; one the person starts gets the usual save dialog.
     ses.on('will-download', (_event, item, contents) => {
       const tab = contents ? this.tabOf(contents) : null;
@@ -140,18 +205,20 @@ export class Browsers {
     const existing = this.tabs.get(session);
     if (existing && !existing.view.webContents.isDestroyed()) return existing;
     if (this.ledung === null) throw new Error('The desktop app is not connected to Ledung yet; try again in a moment.');
-    const partition = projectPartition(this.ledung, project);
+    const partition = this.rules ? this.rules.partition(this.ledung, project) : projectPartition(this.ledung, project);
     const view = new WebContentsView({
       webPreferences: { partition, sandbox: true, contextIsolation: true, nodeIntegration: false, backgroundThrottling: false, webviewTag: false, spellcheck: false },
     });
     view.setBackgroundColor('#ffffff');
     // The partition is set up before the view's first request.
-    this.partition(partition);
+    this.partition(partition, project);
     const park = this.parking();
     view.setBounds({ x: 0, y: 0, ...DEFAULT_SIZE });
     park.window.contentView.addChildView(view);
-    const tab: Tab = { session, project, view, ready: Promise.resolve(), shownIn: null, driving: 0, stopped: null };
-    tab.ready = park.ready.then(() => view.webContents.loadURL('about:blank')).catch(() => {});
+    const tab: Tab = { session, project, view, ready: Promise.resolve(), shownIn: null, driving: 0, stopped: null, problem: null };
+    const prepared = this.prepared.get(partition);
+    tab.ready = park.ready.then(() => view.webContents.loadURL('about:blank')).catch(() => {}).then(() => prepared);
+    tab.ready.catch(() => {});
     this.tabs.set(session, tab);
     this.lock(tab);
     return tab;
@@ -161,18 +228,54 @@ export class Browsers {
   private lock(tab: Tab): void {
     const wc = tab.view.webContents;
     const refuse = (event: { preventDefault(): void }, url: string) => {
-      const why = refusedAddress(url, this.own);
+      const why = this.refused(url);
       if (!why) return;
       event.preventDefault();
-      if (tab.driving) tab.stopped = why;
+      this.stop(wc, why);
     };
     wc.on('will-navigate', (event) => refuse(event, event.url));
+    const rules = this.rules;
+    if (rules) {
+      // Who started it, in any frame (issue #937): a website never leads to the computer's localhost.
+      wc.on('will-frame-navigate', (event) => {
+        const why = rules.navigation(event.url, frameLike(event.initiator), frames(wc));
+        if (!why) return;
+        event.preventDefault();
+        if (event.isMainFrame) this.stop(wc, why);
+      });
+      wc.on('login', (event, _details, auth, callback) => {
+        const given = auth.isProxy && auth.host === '127.0.0.1' ? rules.signIn(tab.project, auth.port) : null;
+        if (!given) return;
+        event.preventDefault();
+        callback(given.user, given.password);
+      });
+      // A page's calls (WebRTC) may not go round the proxy.
+      wc.setWebRTCIPHandlingPolicy('disable_non_proxied_udp');
+      wc.on('did-start-navigation', (details) => {
+        if (details.isMainFrame && !details.isSameDocument) tab.problem = null;
+      });
+      // Over http the proxy's refusal is a page that loads: its words are said above it too.
+      wc.on('did-navigate', (_event, url) => {
+        const why = rules.why(tab.project, url);
+        if (!why) return;
+        tab.problem = why;
+        this.notify(tab);
+      });
+      wc.on('did-fail-load', (_event, code, description, url, isMainFrame) => {
+        // -3: another load took its place, or it was stopped with its words already said.
+        if (!isMainFrame || code === -3) return;
+        tab.problem = rules.why(tab.project, url) ?? tab.problem ?? `Could not open ${url} (${description}).`;
+        this.notify(tab);
+      });
+    }
     wc.on('will-redirect', (event) => {
       if (event.isMainFrame) refuse(event, event.url);
     });
     // A pop-up or target="_blank" opens in the same tab (one tab per session in step 1), never a window.
     wc.setWindowOpenHandler(({ url }) => {
-      if (!refusedAddress(url, this.own)) void wc.loadURL(url).catch(() => {});
+      const why = this.refused(url) ?? this.rules?.navigation(url, null, frames(wc)) ?? null;
+      if (!why) void wc.loadURL(url).catch(() => {});
+      else if (this.rules) this.stop(wc, why);
       return { action: 'deny' };
     });
     // No <webview> inside a page.
@@ -191,6 +294,16 @@ export class Browsers {
     wc.on('did-stop-loading', changed);
   }
 
+  /** A main page was not opened: said in the open's answer, and in a linked computer's page (issue #937). */
+  private stop(wc: WebContents, why: string): void {
+    const tab = this.tabOf(wc);
+    if (!tab) return;
+    if (tab.driving) tab.stopped = why;
+    if (!this.rules) return;
+    tab.problem = why;
+    this.notify(tab);
+  }
+
   private notify(tab: Tab): void {
     const state = this.state(tab.session);
     if (state) this.onState(state);
@@ -205,6 +318,7 @@ export class Browsers {
     return {
       session, url: url === 'about:blank' ? '' : url, title: wc.getTitle() === url ? '' : wc.getTitle(), loading: wc.isLoading(),
       canGoBack: wc.navigationHistory.canGoBack(), canGoForward: wc.navigationHistory.canGoForward(),
+      ...(tab.problem ? { problem: tab.problem } : {}),
     };
   }
 
@@ -218,7 +332,7 @@ export class Browsers {
   async open(session: string, project: string, input: string): Promise<BrowserPage> {
     const url = normalizeAddress(input);
     if (!url) throw new Error(`"${input}" is not a web address.`);
-    const refused = refusedAddress(url, this.own);
+    const refused = this.refused(url);
     if (refused) throw new Error(refused);
     const tab = this.ensure(session, project);
     await tab.ready;
@@ -230,6 +344,8 @@ export class Browsers {
       // A download ends the load before will-download says so: a moment for it, so the answer names it.
       if (result instanceof Error && !tab.stopped) await sleep(500);
       if (tab.stopped) throw new Error(tab.stopped);
+      // The proxy's own words, or the load's (issue #937).
+      if (this.rules && tab.problem) throw new Error(tab.problem);
       if (result instanceof Error) throw new Error(`Could not open ${url}: ${result.message.replace(/ loading '.*$/, '')}`);
       const page = this.page(tab);
       return result === 'waiting' ? { ...page, title: `${page.title}${page.title ? ' ' : ''}(still loading)` } : page;
@@ -340,6 +456,8 @@ export class Browsers {
   quit(): void {
     this.quitting = true;
     this.closeAll();
+    // Its never-shown window would stay with a linked computer's browser that ended while the app goes on (issue #937).
+    if (this.rules && this.park && !this.park.isDestroyed()) this.park.destroy();
   }
 
   private toPark(tab: Tab): void {
@@ -370,7 +488,7 @@ export class Browsers {
     if (action === 'open') {
       const url = normalizeAddress(input ?? '');
       if (!url) return `"${input ?? ''}" is not a web address.`;
-      const refused = refusedAddress(url, this.own);
+      const refused = this.refused(url);
       if (refused) return refused;
       let tab: Tab;
       try {

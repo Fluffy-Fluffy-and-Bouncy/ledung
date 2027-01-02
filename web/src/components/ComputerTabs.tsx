@@ -6,10 +6,15 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { api } from '../api.ts';
 import type { ComputerInfo } from '../../../src/shared/computers.ts';
+import { otherTooOld } from '../../../src/shared/linked-browser.ts';
+import { browserBridge, frameBox } from '../desktopBrowser.ts';
 import { computerStyle, FRAME_ANSWER_MS, frameAllow, frameAsk, frameWindowKey, pairsByItself, pairsThroughLink, showsHere, tabWaiting, type ComputerFrame, type FramePairing } from '../computerFrame.ts';
 import { frameMessage, type FrameSettingsMessage } from '../frameSettings.ts';
 import { vouchAnswer, vouchAsked } from '../vouch.ts';
 import { framedNewWindow, type NewWindowHost } from '../newWindow.ts';
+
+/** How often a linked computer's frame's place is looked at, besides resizes: as the Browser tab's own box. */
+const FRAME_BOX_MS = 250;
 
 const globe = (
   <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
@@ -130,6 +135,35 @@ export function ComputerFrames({ computers, opened, shown, throughPublicName = f
       }, (e: Error) => setAuto((a) => ({ ...a, [c.id]: { problem: e.message } })));
     }
   });
+  // The app's browser in a linked computer's tab (issue #937): the app is told where each frame is, so it can draw that
+  // computer's browser over the frame's own box for it.
+  const bridge = browserBridge();
+  const place = bridge && bridge !== 'old' ? bridge.frame : undefined;
+  const [noteClosed, setNoteClosed] = useState<string[]>([]);
+  const linkedOrigins = place ? framed.filter((c) => c.linked).map((c) => `${c.id} ${new URL(c.url!).origin}`).join('\n') : '';
+  useEffect(() => {
+    if (!place || !linkedOrigins) return;
+    const pairs = linkedOrigins.split('\n').map((l) => l.split(' ') as [string, string]);
+    const sent = new Map<string, string>();
+    const look = () => {
+      for (const [id, origin] of pairs) {
+        const el = frames.current[id];
+        const box = el ? frameBox(el, (x, y) => document.elementFromPoint(x, y)) : null;
+        const key = JSON.stringify(box);
+        if (sent.get(origin) === key) continue;
+        sent.set(origin, key);
+        place(origin, box);
+      }
+    };
+    look();
+    const timer = setInterval(look, FRAME_BOX_MS);
+    window.addEventListener('resize', look);
+    return () => {
+      clearInterval(timer);
+      window.removeEventListener('resize', look);
+      for (const [, origin] of pairs) place(origin, null);
+    };
+  }, [place, linkedOrigins, shown]);
   const loaded = (c: ComputerInfo) => {
     clearTimeout(timers.current[c.id]);
     setPaired((p) => ({ ...p, [c.id]: 'unknown' }));
@@ -150,6 +184,12 @@ export function ComputerFrames({ computers, opened, shown, throughPublicName = f
           ) : pairsThroughLink(c, throughPublicName, inAFrame, paired[c.id] ?? 'unknown') && !pairing[c.id] && (
             <PairThroughLink computer={c} onCode={(url) => setPairing((p) => ({ ...p, [c.id]: url }))}
               problem={typeof auto[c.id] === 'object' ? (auto[c.id] as { problem: string | null }).problem : null} />
+          )}
+          {place && c.linked && c.noBrowser && !noteClosed.includes(c.id) && (
+            <div className="cframe-bar" style={computerStyle(c)} role="status">
+              <span>{otherTooOld(c.name)}</span>
+              <button type="button" className="small" onClick={() => setNoteClosed((l) => [...l, c.id])}>Close</button>
+            </div>
           )}
           {pairing[c.id]
             // The same handle as the page's frame: after pairing through the link this frame goes on as that computer's
