@@ -5,6 +5,7 @@
 import { useSyncExternalStore } from 'react';
 import { api } from './api.ts';
 import type { BrowserBridge } from './desktopBrowser.ts';
+import { pollWhileShown } from './pollShown.ts';
 
 export interface LinkedBridge extends BrowserBridge {
   /** Null: connected; otherwise why not. */
@@ -74,6 +75,11 @@ export class LinkedConnection {
     return this.busy;
   }
 
+  /** From the poll: one that is connected or on its way is left alone. */
+  retry(): void {
+    if (!this.busy && this.status.kind !== 'connected') void this.connect();
+  }
+
   private async run(ask: boolean): Promise<void> {
     try {
       if (!ask) {
@@ -98,9 +104,8 @@ export function followLinkedBrowser(): void {
   if (!bridge || bridge === 'old') return;
   if (!connection) {
     connection = new LinkedConnection({ bridge, device: api.thisDevice, ticket: api.browserTicket }, () => listeners.forEach((l) => l()));
-    setInterval(() => {
-      if (connection!.status.kind !== 'connected') void connection!.connect();
-    }, AGAIN_MS);
+    // Its first round is now.
+    return void pollWhileShown(() => connection!.retry(), AGAIN_MS);
   }
   void connection.connect();
 }

@@ -7,6 +7,7 @@ import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { api } from '../api.ts';
 import type { ComputerInfo } from '../../../src/shared/computers.ts';
 import { otherTooOld } from '../../../src/shared/linked-browser.ts';
+import { onTick } from '../clock.ts';
 import { browserBridge, frameBox } from '../desktopBrowser.ts';
 import { computerStyle, FRAME_ANSWER_MS, frameAllow, frameAsk, frameWindowKey, pairsByItself, pairsThroughLink, showsHere, tabWaiting, type ComputerFrame, type FramePairing } from '../computerFrame.ts';
 import { frameMessage, type FrameSettingsMessage } from '../frameSettings.ts';
@@ -156,10 +157,10 @@ export function ComputerFrames({ computers, opened, shown, throughPublicName = f
       }
     };
     look();
-    const timer = setInterval(look, FRAME_BOX_MS);
+    const stop = onTick(FRAME_BOX_MS, look);
     window.addEventListener('resize', look);
     return () => {
-      clearInterval(timer);
+      stop();
       window.removeEventListener('resize', look);
       for (const [, origin] of pairs) place(origin, null);
     };

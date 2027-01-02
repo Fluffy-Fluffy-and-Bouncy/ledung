@@ -438,6 +438,10 @@ test('the page connects its browser when logged on, never asks for the passkey b
   await c.connect();
   assert.equal(c.status.kind, 'connected');
   assert.ok(attached.length >= 2 && new Set(attached).size === attached.length, 'a new ticket each time');
+  const before = attached.length;
+  c.retry();
+  await c.connect();
+  assert.equal(attached.length, before + 1, 'the poll leaves a connected one alone');
   why = 'The computers are no longer linked.';
   await c.connect();
   assert.deepEqual(c.status, { kind: 'problem', why });

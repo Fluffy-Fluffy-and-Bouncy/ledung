@@ -88,7 +88,7 @@ async function main(): Promise<void> {
   const loaded = await import(process.env.PLAYWRIGHT!) as any;
   const pw = loaded.default ?? loaded;
   const project = (name: string, extra = {}) => ({ name, runner: 'local', path: path.join(work, `project-${name}`), model: 'haiku', managerModel: 'haiku', permissionMode: 'default', ...extra });
-  const pair = await startPair(work, { pc: [project('Shop'), project('Walled', { lockdown: { level: 'A' } })] }, { ports: { mac: macPort, pc: pcPort } });
+  const pair = await startPair(work, { mac: [project('Here')], pc: [project('Shop'), project('Walled', { lockdown: { level: 'A' } })] }, { ports: { mac: macPort, pc: pcPort } });
   const { mac, pc } = pair.pages;
   const local = await localSite();
   // This computer's own localhost, which nothing in the PC's tab may reach: both are one machine here, so the port tells.
@@ -224,7 +224,9 @@ async function main(): Promise<void> {
     for (const how of ['navigate', 'form', 'redirect']) {
       const r = await go(`${siteUrl}/${how}`);
       await page.waitForTimeout(800);
-      check(!(await views())[0]?.includes('localhost'), `a website's ${how} doesn't open localhost`, r.problem);
+      // The browser's own error page keeps the address it did not open, so the page's origin tells.
+      const origin = await app.evaluate(({ webContents }: any) => webContents.getAllWebContents().find((w: any) => w.session.storagePath?.includes('browser-')).mainFrame.origin);
+      check(!origin.includes('localhost') && /website can't open/.test(r.problem), `a website's ${how} doesn't open localhost`, `${r.problem} origin ${origin}`);
     }
     check(local.hits.length === mark, 'nothing of it reached the local server', local.hits.slice(mark).join(', '));
     const typed = await go(`localhost:${local.port}/typed`);
@@ -251,11 +253,23 @@ async function main(): Promise<void> {
     await page.locator('nav.ctabs button.ctab').first().click();
     await page.waitForTimeout(1000);
     await snap(app, 'own-tab');
+    // The browser of the app's own computer, as before: its own localhost straight from here, never its own Ledung.
+    const own = await page.evaluate(async (o: { url: string; ledung: string }) => {
+      const b = (window as any).ledungDesktop.browser;
+      const opened = await b.go('own-check', 'Here', 'open', o.url);
+      await new Promise((r) => setTimeout(r, 1500));
+      return { opened, at: (await b.state('own-check'))?.url, ledung: await b.go('own-check', 'Here', 'open', o.ledung) };
+    }, { url: `http://localhost:${local.port}/own`, ledung: `http://localhost:${macPort}/` });
+    check(own.opened === null && own.at === `http://localhost:${local.port}/own` && /Ledung's own page/.test(own.ledung ?? ''), "the app's own computer's browser works as before", JSON.stringify(own));
     const link0 = (await mac.api('GET', 'links')).json.links[0];
     await mac.api('POST', `links/${link0.id}/remove`, {});
-    await until(async () => (await views()).length === 0 || null, 'the tabs to close at unlinking', 15_000);
+    await until(async () => (await views()).every((u) => u.endsWith('/own')) || null, 'the tabs to close at unlinking', 15_000);
     check(true, 'unlinked: the tabs are closed');
     check(pair.ledungs.pc.output().includes("EXERCISED #937 a linked computer's browser tab reached this computer's localhost"), 'the log line is there');
+  } catch (e) {
+    const w = await app?.firstWindow().catch(() => null);
+    await w?.screenshot({ path: path.join(shots, 'failed.png') }).catch(() => {});
+    throw e;
   } finally {
     for (const id of sessions) await pc.api('POST', `sessions/${id}/stop`, {}).catch(() => {});
     await app?.evaluate(({ app: a }: any) => a.exit(0)).catch(() => {});
