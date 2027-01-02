@@ -4,7 +4,6 @@
 // again only when something was stored for it since, and a long read is done in slices, so others get their turn.
 import type { Overview } from '../shared/protocol.ts';
 import type { Store } from '../store/store.ts';
-import { exercisedLine } from '../platform/exercised.ts';
 import { startOfDay, type SessionTotals, type UsageQueries } from './queries.ts';
 
 /** How long one slice may hold the event loop before the others get a turn. */
@@ -20,7 +19,6 @@ interface Kept {
 }
 
 const nextTurn = () => new Promise<void>((resolve) => setImmediate(resolve));
-let exercised = false;
 
 export class OverviewReader {
   private readonly store: Store;
@@ -66,10 +64,6 @@ export class OverviewReader {
     const revision = this.store.revision(id);
     // Nothing used today stays nothing until a call is stored; anything else counts for its own day only.
     if (kept && kept.revision === revision && (kept.day === day || kept.totals.today === 0)) {
-      if (!exercised) {
-        exercised = true;
-        exercisedLine('EXERCISED #922 overview answered from what was read before');
-      }
       return kept;
     }
     const read = { revision, day, totals: this.usage.sessionTotals(id, day), reply: this.store.lastReply(id) };

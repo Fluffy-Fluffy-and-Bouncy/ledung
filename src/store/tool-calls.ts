@@ -3,7 +3,6 @@
 // 3 minutes, all in one go, and managers' histories are long: Ledung answered nothing for 4 to 21 s (issue #929). So
 // what was read is kept, only messages stored since are read, and a first read is done in slices.
 import type { DatabaseSync } from 'node:sqlite';
-import { exercisedLine } from '../platform/exercised.ts';
 
 export interface LastToolCall { name: string; input: Record<string, unknown>; result: string | null }
 
@@ -23,7 +22,6 @@ interface Kept {
 }
 
 const nextTurn = () => new Promise<void>((resolve) => setImmediate(resolve));
-let exercised = false;
 
 export class ToolCallReader {
   private readonly db: DatabaseSync;
@@ -45,10 +43,6 @@ export class ToolCallReader {
   read(sessionId: string, names: readonly string[]): Promise<void> {
     const reading = this.queue.then(async () => {
       const k = this.of(sessionId, names);
-      if (k.upTo > 0 && !exercised) {
-        exercised = true;
-        exercisedLine("EXERCISED #929 a session's folder looked up from what was read before");
-      }
       while (!this.slice(k, sessionId, names)) await nextTurn();
     });
     this.queue = reading.catch(() => undefined);
