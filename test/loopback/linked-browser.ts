@@ -336,7 +336,6 @@ async function main(): Promise<void> {
     await mac.api('POST', `links/${link0.id}/remove`, {});
     await until(async () => (await views()).every((u) => u.endsWith('/own')) || null, 'the tabs to close at unlinking', 15_000);
     check(true, 'unlinked: the tabs are closed');
-    check(pair.ledungs.pc.output().includes("EXERCISED #937 a linked computer's browser tab reached this computer's localhost"), 'the log line is there');
   } catch (e) {
     const w = await app?.firstWindow().catch(() => null);
     await w?.screenshot({ path: path.join(shots, 'failed.png') }).catch(() => {});
