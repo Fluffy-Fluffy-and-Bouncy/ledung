@@ -1,15 +1,17 @@
 // The shared ACP connection (issue #844) against a stand-in for Mistral Vibe (test/fixtures/fake-acp.mjs), which answers
 // as the trial recorded (docs/steps/acp-spike/exchanges.md). The connection and the stand-in's process are real; only
 // the session host between them is a pipe, so this runs on every system. test/acp-session.test.ts has the whole session.
-import { after, test } from 'node:test';
+import { after, mock, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
+import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { PassThrough } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import { acpOutcome, acpProvider, type AcpConnection, type AcpExtra, type AcpSaved } from '../src/providers/acp.ts';
-import { VIBE } from '../src/providers/acp-agents.ts';
+import { ANTIGRAVITY, VIBE } from '../src/providers/acp-agents.ts';
 import { accountWindows, AcpMessages, namedCall } from '../src/providers/acp-messages.ts';
 import { PromptQueue, type PermissionAnswer, type PermissionContext } from '../src/providers/provider.ts';
 import { removeTemp } from './temp.ts';
@@ -316,4 +318,60 @@ test('of the account only the windows are read: never the organisation or the wo
 test('a line that is not a message, or of a kind Ledung does not know, makes nothing', () => {
   const m = new AcpMessages(VIBE, 'ledung', '/w', 't');
   for (const line of [null, 5, {}, { method: 'session/update' }, { method: 'session/update', params: { update: { sessionUpdate: 'new_kind' } } }, { id: 'other', result: {} }]) assert.deepEqual(m.take(line), []);
+});
+
+test('a call that waited its turn has the hook\'s whole limit from there, and no more', async () => {
+  // A clock of its own, so no slow computer decides it; the agent is this test.
+  mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  try {
+    const host = Object.assign(new EventEmitter(), { stdin: new PassThrough(), stdout: new PassThrough(), kill: () => true, stop: () => {} });
+    const say = (m: Record<string, unknown>) => host.stdout.write(`${JSON.stringify({ jsonrpc: '2.0', ...m })}\n`);
+    const got: any[] = [];
+    host.stdin.on('data', (d: Buffer) => {
+      for (const m of d.toString('utf8').trim().split('\n').map((l) => JSON.parse(l))) {
+        got.push(m);
+        if (m.method === 'initialize') say({ id: m.id, result: { protocolVersion: 1, agentInfo: { version: '1.6.4' } } });
+        else if (m.method === 'session/new') say({ id: m.id, result: { sessionId: 't' } });
+        else if (m.method === 'session/set_config_option') say({ id: m.id, result: { configOptions: [{ id: 'mode', currentValue: 'default' }] } });
+        else if (m.method && m.method !== 'session/prompt') say({ id: m.id, result: {} });
+      }
+    });
+    // Lines go through streams, which this clock leaves alone.
+    const settle = async () => { for (let i = 0; i < 20; i++) await new Promise((r) => setImmediate(r)); };
+    const prompts = new PromptQueue();
+    let allow: ((a: PermissionAnswer) => void) | undefined;
+    const conn = await acpProvider(ANTIGRAVITY).start({
+      cwd: base, permissionMode: 'default', env: {}, prompts, tools: { name: 'ledung', version: '1', instructions: '', tools: [] } as never,
+      launch: () => host as never, onPermission: () => new Promise((r) => { allow = r; }),
+    }, { agent: ANTIGRAVITY, program: { command: '', args: [] }, mcpServers: [], signInHelp: '', hookLimitMs: 1000, hookSaw: (id) => id === 'first' });
+    let ended: string | null = null;
+    void (async () => { try { for await (const _ of conn.messages); ended = ''; } catch (e) { ended = (e as Error).message; } })();
+    prompts.push('go');
+    await settle();
+    assert.ok(got.some((m) => m.method === 'session/prompt'), 'premise: a turn runs');
+    const call = (id: string, more: Record<string, unknown>) => ({ toolCallId: id, name: 'run_command', args: { CommandLine: id }, rawInput: { CommandLine: id }, ...more });
+    for (const id of ['first', 'second']) say({ method: 'session/update', params: { sessionId: 't', update: call(id, { sessionUpdate: 'tool_call', status: 'in_progress' }) } });
+    say({ id: 'ask', method: 'session/request_permission', params: { sessionId: 't', toolCall: call('first', { status: 'pending' }), options: [{ optionId: 'allow', kind: 'allow_once' }] } });
+    await settle();
+    mock.timers.tick(1000);
+    mock.timers.tick(900);
+    assert.ok(allow, 'premise: the first waits for the person');
+    allow({ behavior: 'allow' });
+    await settle();
+    say({ method: 'session/update', params: { sessionId: 't', update: call('first', { sessionUpdate: 'tool_call_update', status: 'completed' }) } });
+    await settle();
+    // Looked at now, 2000 after it was announced and 100 after its turn came.
+    mock.timers.tick(100);
+    await settle();
+    assert.equal(ended, null);
+    mock.timers.tick(899);
+    await settle();
+    assert.equal(ended, null);
+    mock.timers.tick(1);
+    await settle();
+    assert.match(ended ?? '', /that Ledung's check had not let on/, 'its hook never ran');
+    conn.close();
+  } finally {
+    mock.timers.reset();
+  }
 });

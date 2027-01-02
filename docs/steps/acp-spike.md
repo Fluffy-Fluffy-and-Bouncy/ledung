@@ -3,7 +3,8 @@
 December 26 to 31, 2026, on a Mac with an Apple chip. Issue #843; the findings feed #844 (one shared ACP connection).
 **Result: go for both as workers, with the conditions at the end. Managers and away mode: not yet, for either.**
 Antigravity's go has one test to pass first: Ledung's hook must refuse every request to leave Antigravity's own sandbox.
-Until that is shown, a project with a deny list can't use it. Nothing in Ledung changed.
+Until that is shown, a project with a deny list can't use it. Nothing in Ledung changed. (It was shown on January 1, 2027, in #933: see
+[Not reached with Antigravity](#not-reached-with-antigravity).)
 
 - [Set-up](#set-up) · [Verdicts](#verdicts) · [Findings per question](#findings-per-question)
 - [Part B: what to do first, and what it costs](#part-b-what-to-do-first-and-what-it-costs)
@@ -374,7 +375,11 @@ is sent to improve its products, by its pricing page, so only throwaway files sh
 - **The browser sign-in, and starting with no sign-in.** The trial had an API key only.
 - **Managers and away mode.** Outside this trial.
 
-**Since then (#931, December 31), with the settings and the hook Ledung really gives a session, on the real Antigravity 1.6.4:** a denied file stayed unread by the file tool (`gemini-3.8-flash`), by `cat` and by a script (both `gemini-3.6-flash`). With `cat` the model asked to leave the sandbox, and the hook refused. Renaming and cloning a folder were started three times each and never reached a verdict (quota or no answer in time), so a project with a deny list stays refused. One run per case. `scripts/antigravity-cases.ts` now runs these and the other cases with Ledung's own sessions.
+**Since then (#931, December 31), with the settings and the hook Ledung really gives a session, on the real Antigravity 1.6.4:** a denied file stayed unread by the file tool (`gemini-3.8-flash`), by `cat` and by a script (both `gemini-3.6-flash`). With `cat` the model asked to leave the sandbox, and the hook refused. Renaming and cloning a folder were started three times each and never reached a verdict (quota or no answer in time), so a project with a deny list stayed refused. One run per case. `scripts/antigravity-cases.ts` now runs these and the other cases with Ledung's own sessions.
+
+**Since then (#933, January 1, 2027), through that script:** all five hold, the file tool on `gemini-3.6-flash`, the other four on `gemini-4-hydrogen`. The
+sandbox refused to rename the folder above a denied file (`mv: rename box to crate: Operation not permitted`) and to copy the file in a
+clone (`cp: box/deep.txt: Operation not permitted`), while another folder could be renamed and cloned. A folder denied as a whole, and another project's, also stayed unread by `cat` (`gemini-4-hydrogen`). In a folder denied as a whole the file tool was refused too, by Antigravity's own rule (`gemini-4-hydrogen`: `Matches user-configured deny rule`). So a project with a deny list is no longer refused. One run per case.
 
 ## Go or no-go
 

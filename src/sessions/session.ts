@@ -31,9 +31,9 @@ import { AcpToolServer } from '../providers/acp-tools.ts';
 import { writeFileSafely } from '../platform/safe-write.ts';
 import { nativeWithin } from './save-file.ts';
 import { checkVibeWalls, findVibe, inGitHistory, VIBE_WALLS_NOTE, vibeEnv, vibeFolder, vibeHome, vibeHookCommand, vibeProfile, vibeSignIn, walled, writeVibeHome, type VibeSettings, type VibeWalls } from '../providers/vibe.ts';
-import { spellings } from '../providers/vibe-hook.ts';
+import { foldersAbove, openedPath, spellings } from '../providers/vibe-hook.ts';
 import { vibeFixed } from '../providers/vibe-fixed.ts';
-import { HOOK_LIMIT_SECONDS, ANTIGRAVITY_ARGS, ANTIGRAVITY_KEEPS_FILES, ANTIGRAVITY_KEY_VAR, ANTIGRAVITY_MODEL, ANTIGRAVITY_TOLD, antigravityClosed, antigravityEnv, antigravityHome, antigravityHookCommand, antigravityProjectSetup, checkAntigravityHook, confirmAntigravityHome, findAntigravity, writeAntigravityHome, type AntigravitySettings } from '../providers/antigravity.ts';
+import { HOOK_LIMIT_SECONDS, ANTIGRAVITY_ARGS, ANTIGRAVITY_KEEPS_FILES, ANTIGRAVITY_KEY_VAR, ANTIGRAVITY_MODEL, antigravityTold, antigravityClosed, antigravityEnv, antigravityHome, antigravityHookCommand, antigravityProjectSetup, checkAntigravityHook, confirmAntigravityHome, findAntigravity, writeAntigravityHome, type AntigravitySettings } from '../providers/antigravity.ts';
 import { hookLetOn, readSeen, seenFile, type AntigravityHookState, type SeenCall } from '../providers/antigravity-hook.ts';
 import { VIBE_WRITES_TOLD, vibeWrites } from '../providers/vibe-writes.ts';
 import { appearedNote, applyWalls, checkWindowsWalls, lowFolders, openDisks, openPlacesNote, OtherProjectRuns, ownPipe, programsInside, releaseWalls, VIBE_HOME_MAX, VIBE_WINDOWS_NOTE, VIBE_WINDOWS_TOLD, type VibeShell, vibeShell, vibeWindowsEnv, vibeWindowsHook, vibeWindowsSignIn, wallsProgram, windowsWalled, writeWindowsPlan } from '../providers/vibe-windows.ts';
@@ -117,6 +117,7 @@ import { folderFs, unanswered } from '../platform/folder-fs.ts';
 let staleToolsExercised = false;
 /** A Vibe session on Windows ran behind its walls, logged once per Ledung run (issue #848). */
 let vibeWindowsExercised = false;
+let antigravityKeepsExercised = false;
 /** The EXERCISED line of issue #369, once per run. */
 let sourcesExercised = false;
 /** The EXERCISED line of issue #405, once per run. */
@@ -1093,6 +1094,10 @@ export class Session {
       if (this.codexPlatform === 'win32' && !vibeWindowsExercised) {
         vibeWindowsExercised = true;
         exercisedLine(`EXERCISED #848 a ${this.acp.name} session ${this.attachTo ? 'reconnected' : 'started'} behind Ledung's walls on Windows`);
+      }
+      if (this.provider === 'antigravity' && !this.attachTo && !antigravityKeepsExercised && this.antigravity?.keepsFiles(this.sensitiveRules)) {
+        antigravityKeepsExercised = true;
+        exercisedLine(`EXERCISED #933 an ${this.acp.name} session started in a project that keeps files from its sessions`);
       }
     } else {
       throw new Error(unknownAgent(this.provider));
@@ -2281,14 +2286,19 @@ export class Session {
     const program = findAntigravity(settings.program);
     if (!program) throw new Error(`${agent.name} was not found${settings.program ? ` at ${settings.program}` : ' on the PATH (agy)'}. Install version ${agent.versions.at(-1)} from Google and accept its terms yourself first, or set "antigravity": {"program": "<full path to agy>"} in Ledung's config.`);
     const key = await o.key();
+    // Before the search: a pattern that comes during it is not in what the search finds.
+    this.antigravityKept = this.antigravityKeeps();
     const found = await sensitiveFiles(this.runner.cwd, this.sensitiveRules.pathPatterns ?? []);
     if (found.cut) this.record('event', { text: codexSearchCutNote(MAX_ENTRIES).replaceAll('Codex', agent.name) });
-    this.codexDenied = this.acpDenied(found.paths);
+    // Under their real names too: a folder can be given through a link, and macOS's sandbox goes by the real path.
+    this.codexDenied = [...new Set(this.acpDenied(found.paths).flatMap((d) => [...spellings(d), openedPath(d)]))];
     const home = this.antigravityHomeDir();
     const hook = this.antigravityHook();
     writeAntigravityHome(home, this.codexDenied, hook);
     fs.mkdirSync(path.dirname(this.hookStateFile()), { recursive: true });
     fs.writeFileSync(this.acpFile('hook-command'), hook, { mode: 0o600 });
+    fs.writeFileSync(this.acpFile('denied.json'), JSON.stringify(this.codexDenied), { mode: 0o600 });
+    fs.writeFileSync(this.acpFile('kept.json'), JSON.stringify(this.antigravityKept), { mode: 0o600 });
     this.writeHookState();
     // git says 1 for a name that isn't set.
     const git = async (name: string) => (await runWithInput('git', ['-C', this.runner.cwd, 'config', '--get', name], null, 10_000).catch(() => ({ stdout: '' }))).stdout.trim();
@@ -2298,6 +2308,8 @@ export class Session {
       // Its home isn't the person's, so git there doesn't know who commits.
       env: { ...antigravityEnv(home, key), ...(name ? { GIT_AUTHOR_NAME: name, GIT_COMMITTER_NAME: name } : {}), ...(email ? { GIT_AUTHOR_EMAIL: email, GIT_COMMITTER_EMAIL: email } : {}) },
     };
+    const grew = this.antigravityStopped();
+    if (grew) throw new Error(grew);
     const { [ANTIGRAVITY_KEY_VAR]: _key, ...env } = this.antigravityRun.env;
     await checkAntigravityHook(hook, this.runner.cwd, env).catch((e: Error) => { throw new Error(`${e.message}, so the ${agent.name} session did not start: without it, web searches, scheduled prompts and subagents would run unasked.`); });
     fs.rmSync(seenFile(this.hookStateFile()), { force: true });
@@ -2311,10 +2323,37 @@ export class Session {
   private antigravityHomeDir(): string { return antigravityHome(userDataDir(), this.id); }
   private antigravityHook(): string { return antigravityHookCommand(process.execPath, antigravityHookEntry(), this.hookStateFile()); }
 
-  /** Why no Antigravity session runs in this project now; null: it may. Its deny list can come while a session runs. */
+  /** What decides which files it may not read: the path patterns and the other projects in lockdown, as they are now. */
+  private antigravityKeeps(): string[] { return [...this.sensitiveRules.pathPatterns ?? [], ...(this.vibe?.lockedFolders() ?? []).map((f) => `folder ${f}`)]; }
+  /** The same at its start, which its settings and sandbox go by until it starts again; null: it starts now. */
+  private antigravityKept: string[] | null = null;
+
+  /** Why no Antigravity session runs in this project now; null: it may. What it may not read can grow while it runs. */
   private antigravityStopped(): string | null {
-    if (ANTIGRAVITY_KEEPS_FILES || !this.antigravity?.keepsFiles(this.sensitiveRules)) return null;
+    if (!this.antigravity?.keepsFiles(this.sensitiveRules)) return null;
+    if (ANTIGRAVITY_KEEPS_FILES) {
+      const grew = this.antigravityKept && this.antigravityKeeps().some((k) => !this.antigravityKept!.includes(k));
+      return grew ? "Not run: since this session started, this project got more files that its sessions may not read (path patterns on its sensitive list, or another project in lockdown), and Antigravity keeps only those unread that it started with. Tell the person: this session goes on once it is stopped and resumed." : null;
+    }
     return "This project has files that its sessions may not read (path patterns on its sensitive list, or another project in lockdown), and Antigravity's sandbox has not yet passed Ledung's test that it keeps such files unread. So Ledung does not run Antigravity here.";
+  }
+
+  /**
+   * The file of this call when a file tool of Antigravity's asks for one that is denied or in a denied folder; null: none.
+   * Its sandbox is around its commands only, and its own rule for a folder may not cover what is in it.
+   */
+  private antigravityKeptFile(toolName: string, input: Record<string, unknown>): string | null {
+    if (this.provider !== 'antigravity' || !['Read', 'Write', 'Edit'].includes(toolName) || typeof input.file_path !== 'string') return null;
+    // Without regard to case, as most Macs' disks.
+    const fold = (f: string) => f.normalize('NFC').toLowerCase();
+    const denied = (this.codexDenied ?? []).map(fold);
+    const named = input.file_path;
+    const at = [...new Set([...spellings(path.resolve(this.runner.cwd, named)), openedPath(path.isAbsolute(named) ? named : `${this.runner.cwd}${path.sep}${named}`)])];
+    if (at.some((f) => denied.some((d) => fold(f) === d || fold(f).startsWith(`${d}${path.sep}`)))) return named;
+    // A folder that came after the start, or that its search didn't get to, by the patterns themselves.
+    const roots = spellings(this.runner.cwd);
+    const folders = at.flatMap((f) => foldersAbove(f).filter((d) => roots.some((r) => d.startsWith(`${r}${path.sep}`))));
+    return folders.some((d) => matchSensitive('Read', { file_path: d }, this.sensitiveRules, this.alwaysAsked, this.matchOptions)) ? named : null;
   }
 
   /** What differs for Antigravity in what an ACP agent is given (acpStart). */
@@ -2492,6 +2531,8 @@ export class Session {
     });
     if (this.attachTo) try { this.acpWrites = JSON.parse(fs.readFileSync(this.acpFile('writes.json'), 'utf8')) as typeof this.acpWrites; } catch { /* The sandbox refuses all the same, only in fewer words. */ }
     this.acpLines = new AcpMessages(agent, LEDUNG_SERVER, this.runner.cwd, thread ?? this.resume ?? null);
+    // One started before this was kept had nothing it may not read.
+    if (this.attachTo && agent.id === 'antigravity') try { this.antigravityKept = JSON.parse(fs.readFileSync(this.acpFile('kept.json'), 'utf8')) as string[]; } catch { this.antigravityKept = []; }
     // The state again at a reattach, so a Ledung restart keeps the hook's list current.
     this.writeHookState();
     this.hookStateGiven = true;
@@ -2533,7 +2574,7 @@ export class Session {
         const passed = await (antigravity ? antigravityPassedFiles : acpPassedFiles)(this.runner.cwd, this.acpDenied(found.paths));
         const itself = antigravity && folderFs.existsSync(path.join(this.runner.cwd, 'AGENTS.md')) ? path.join(this.runner.cwd, 'AGENTS.md') : null;
         this.record('event', { text: acpInstructionsNote(agent.name, passed, itself) });
-        return acpInstructions(agent.name, LEDUNG_SERVER, set.instructions, passed, antigravity ? ANTIGRAVITY_TOLD : windows ? VIBE_WINDOWS_TOLD : VIBE_WRITES_TOLD);
+        return acpInstructions(agent.name, LEDUNG_SERVER, set.instructions, passed, antigravity ? antigravityTold(!!this.antigravity?.keepsFiles(this.sensitiveRules)) : windows ? VIBE_WINDOWS_TOLD : VIBE_WRITES_TOLD);
       },
       knownCall: (id) => this.store.toolCall(this.id, id),
       note: (text) => this.record('event', { text }),
@@ -3498,6 +3539,18 @@ export class Session {
    * already on screen, and goes straight to it.
    */
   private async codexGate(toolName: string, asked: Record<string, unknown>, opts: PermissionOpts): Promise<PermissionAnswer> {
+    const kept = this.antigravityKeptFile(toolName, asked);
+    if (kept) {
+      this.record('event', { text: `Ledung refused ${agentName(this.provider)}'s ${toolName} of ${kept}: this project keeps it from its sessions.` });
+      return { behavior: 'deny', message: `Not run: ${kept} is a file this project keeps from its sessions, or in a folder it keeps. Go on without it, or tell the person what you need from it.` };
+    }
+    const answer = await this.codexGateAnswer(toolName, asked, opts);
+    // What it may not read can have grown while the request waited.
+    const stopped = this.provider === 'antigravity' && answer.behavior === 'allow' && !unaskedTool(toolName, this.alwaysAsked) ? this.antigravityStopped() : null;
+    return stopped ? { behavior: 'deny', message: stopped } : answer;
+  }
+
+  private async codexGateAnswer(toolName: string, asked: Record<string, unknown>, opts: PermissionOpts): Promise<PermissionAnswer> {
     // Judged as when it was first asked, so its prompt and any grant from it name the same command (self-check finding 4).
     if (opts.requestId && this.store.pendingPermissionByRequest(this.id, opts.requestId)) return this.onPermission(toolName, this.codexJudged(toolName, asked).input, opts);
     // Not yet a prompt, but held by a pause or usage stop or in the grants: a Pause withdraws it too (self-check of #679).

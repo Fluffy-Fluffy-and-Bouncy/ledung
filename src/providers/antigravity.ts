@@ -91,10 +91,11 @@ export const ANTIGRAVITY_MODEL = 'gemini-3.6-flash';
 
 /**
  * Whether the real Antigravity has passed the test of its sandbox and Ledung's hook together (issue #931): a file kept from
- * the session stays unread by a file tool, `cat`, a script, through a renamed folder and in a clone. Until it has, no
- * session starts in a project that keeps files from its sessions. scripts/antigravity-cases.ts runs that test.
+ * the session stays unread by a file tool, `cat`, a script, through a renamed folder and in a clone. Version 1.6.4 has, on
+ * 2027-01-01 (issue #933); without it no session starts in a project that keeps files from its sessions. Another version
+ * needs the test again: scripts/antigravity-cases.ts runs it.
  */
-export const ANTIGRAVITY_KEEPS_FILES = false;
+export const ANTIGRAVITY_KEEPS_FILES: boolean = true;
 
 /** The program to run: the config's, else `agy` on the PATH; null: not found. */
 export function findAntigravity(program: string | undefined, env: Record<string, string | undefined> = process.env): string | null {
@@ -135,11 +136,13 @@ export async function checkAntigravityHook(hookCommand: string, cwd: string, env
   if (on !== '{}' || !refused.startsWith('{"decision":"deny","reason":"Not run: Ledung doesn')) throw new Error("Ledung's check of its calls does not run on this computer");
 }
 
-/** What its conversation starts with about its limits. */
-export const ANTIGRAVITY_TOLD = [
+/** What its conversation starts with about its limits. `keeps`: the project keeps files from its sessions. */
+export const antigravityTold = (keeps: boolean): string => [
   'What holds in this session:',
   '- Every command and file change is asked about first. A refusal comes with its reason in your next message.',
-  "- Commands run in your own sandbox: they write in the project and temporary folders and have no network. A command that needs more has to ask to run outside it, which only the person can allow, so ask only when it can't be done otherwise.",
+  "- Commands run in your own sandbox: they write in the project and temporary folders and have no network. "
+    + (keeps ? 'This project has files that sessions may not read, so no command runs outside the sandbox: never ask for it, and tell the person which command needs more.'
+      : "A command that needs more has to ask to run outside it, which only the person can allow, so ask only when it can't be done otherwise."),
   "- Scheduled prompts are refused; web search and subagents are too unless the project's settings allow them. Ask the person with Ledung's tool `ask_user`, not `ask_question`.",
 ].join('\n');
 
