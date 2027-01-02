@@ -361,14 +361,22 @@ test('a project locked while its page is open loses localhost at the next reques
   assert.equal((await p.get(`http://localhost:${local.port}/`)).status, 200);
   const held = c.link.stream({ project: 'shop', host: 'localhost', port: local.port })!;
   const ask = () => new Promise<string>((resolve) => {
-    held.once('data', (d: Buffer) => resolve(String(d)));
+    // To the end of its words: head and body may come apart.
+    let text = '';
+    const more = (d: Buffer) => {
+      text += String(d);
+      if (!/the PC's page|lockdown/.test(text)) return;
+      held.off('data', more);
+      resolve(text);
+    };
+    held.on('data', more);
     held.write(`GET / HTTP/1.1\r\nHost: localhost:${local.port}\r\n\r\n`);
   });
-  assert.match(await ask(), /^HTTP\/1\.1 200/);
+  assert.match(await ask(), /HTTP\/1\.1 200 [^]*the PC's page/);
   const config = (c.pc.manager as unknown as { projectStore: { get(n: string): { config: ProjectConfig } } }).projectStore.get('shop').config;
   c.pc.manager.updateProject('shop', { ...config, lockdown: { level: 'A' } } as ProjectConfig);
   const before = local.asked();
-  assert.match(await ask(), /^HTTP\/1\.1 403 [^]*lockdown/, 'on the stream that was open already');
+  assert.match(await ask(), /HTTP\/1\.1 403 [^]*lockdown/, 'on the stream that was open already');
   assert.notEqual((await p.get(`http://localhost:${local.port}/`)).status, 200);
   assert.match((await c.link.may('shop-s') as { refused: string }).refused, /lockdown/);
   assert.equal(local.asked(), before);
