@@ -7,7 +7,6 @@ import { EventEmitter } from 'node:events';
 import { duplexPair } from 'node:stream';
 import type { WebSocket } from 'ws';
 import { decodeFrame, encodeFrame, FRAME, Streams } from '../remote/mux.ts';
-import { exercisedLine } from '../platform/exercised.ts';
 import type { OwnAddresses, BrowserPage } from '../shared/browser.ts';
 import { CLOSE_REFUSED, CLOSE_REPLACED, TICKET_MS, TICKET_PATTERN, type MayAnswer } from '../shared/linked-browser.ts';
 import { ownNetworks } from './net-addresses.ts';
@@ -65,7 +64,6 @@ export class LinkedBrowser {
   private attached: Attached[] = [];
   private timer: NodeJS.Timeout | null = null;
   private readonly unanswered = new WeakSet<WebSocket>();
-  private exercised = false;
 
   constructor(opts: LinkedBrowserOptions) {
     this.opts = opts;
@@ -183,10 +181,6 @@ export class LinkedBrowser {
     theirs.once('close', () => ours.destroy());
     entry.streams.attach(f.id, theirs);
     serveLocalhost(ours, target, () => this.opts.problem(entry.page, entry.link) ?? this.opts.projectProblem(target.project));
-    if (!this.exercised) {
-      this.exercised = true;
-      exercisedLine("EXERCISED #937 a linked computer's browser tab reached this computer's localhost");
-    }
   }
 
   /**
