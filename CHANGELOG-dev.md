@@ -9,6 +9,9 @@ together, are in [CHANGELOG.md](CHANGELOG.md). Online: https://projectledung.com
 ([docs/changes/README.md](docs/changes/README.md)); `npm run publish:dev` and `npm run publish:public` fold them in
 here under the version they publish, and push the result to main.
 
+## v9.4 — 2027-01-02 08:21 CET
+- The desktop app's browser also works in a linked computer's tab: that computer's sessions can open, read and look at pages while you watch, and `localhost` there means that computer. It needs the tab paired and logged on, and this version on both computers (#937)
+
 ## v9.3 — 2027-01-02 01:16 CET
 - Antigravity sessions also start in projects that keep files from their sessions (path patterns such as `.env`, or another project in lockdown); those files stay unread, and no command leaves Antigravity's sandbox there. (#933)
 - When such a list grows while an Antigravity session runs, no new call runs in it until it starts again. (#933)
